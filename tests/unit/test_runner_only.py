@@ -35,6 +35,7 @@ def _ticket(seal: object) -> RunTicket:
         started_at=datetime(2026, 10, 26, tzinfo=UTC),
         model=None,
         bookmarks={},
+        door=None,
         seal=seal,
     )
 

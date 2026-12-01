@@ -1,0 +1,244 @@
+"""Checkpoint 2: every tool call an agent makes goes through one door and the gate (ADR-036, F20 3b-1a).
+
+The runner gives each run one :class:`ToolDoor` on its ticket. An agent that
+wants a tool asks the door, never the tool itself:
+
+1. The kill switches are read **now** (a stop pressed mid-run stops the next call).
+2. :func:`policy.gate.decide` judges the call from server state only: the run,
+   the agent's tools and permission, the split-run rule over the run's **live**
+   trust and data class, the budget, the arguments, the target.
+3. The decision is written to the audit chain, allowed or not.
+4. An allowed **read** runs; its answer enters the run's state (trust and data
+   class only ever go up) and, when untrusted, comes back wrapped in an
+   ``<untrusted source=...>`` block that its own text cannot close.
+5. An allowed **draft or act** never runs: it becomes a proposal (an Action)
+   with the leak check done in :func:`~agentzaaheen.core.runner.leak.checked_action`;
+   a proposal from a tainted run is marked so in the audit chain (ADR-SEC-006).
+   The runner saves the run's proposals with its end (an action must name a run
+   that exists), so a run that never ends leaves none. Nothing leaves until the
+   Chairman approves.
+
+Anything unknown or failing is a refusal with a code, never a crash. The words
+of a call and its answer are never logged or audited: only the tool, the
+decision and sizes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from pydantic import ValidationError
+
+from agentzaaheen.core.llm_gateway import KnownNames
+from agentzaaheen.core.policy import (
+    AgentPolicy,
+    Effect,
+    ProjectPolicy,
+    RunState,
+    Target,
+    ToolCall,
+    audit_draft,
+    decide,
+    load_kill_switches,
+)
+from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.runner.leak import checked_action
+from agentzaaheen.core.sdk import (
+    Action,
+    ActionLevel,
+    SourceError,
+    ToolLevel,
+    ToolSpec,
+    Trust,
+    get_logger,
+    say,
+)
+from agentzaaheen.core.store import Database
+
+MAX_ARGUMENT_BYTES = 8 * 1024
+MAX_ANSWER_CHARS = 200_000  # an answer longer than this is cut before it enters the run
+MAX_PROPOSALS = 20  # per run: more than this is not working
+
+# Runs one read tool: (its arguments, its checked target) -> its answer as text. Fails as ``SourceError``.
+ToolRun = Callable[[Mapping[str, object], Target | None], Awaitable[str]]
+# Checks one tool's arguments: None if they fit, else a short safe reason (never the words).
+ArgsCheck = Callable[[Mapping[str, object]], str | None]
+# Whether a target of one kind exists and belongs to the workspace.
+TargetOwner = Callable[[UUID, Target], bool]
+
+
+@dataclass(frozen=True)
+class ToolAnswer:
+    """What the door said. ``text`` is the answer (wrapped when untrusted); ``reason`` a code when refused."""
+
+    allowed: bool
+    text: str = ""
+    reason: str | None = None
+    proposal_id: UUID | None = None
+
+
+class DoorChecks:
+    """The gate's server-side lookups for one run: argument checks per tool, owners per target kind."""
+
+    def __init__(
+        self,
+        args: Mapping[str, ArgsCheck] | None = None,
+        owners: Mapping[str, TargetOwner] | None = None,
+    ) -> None:
+        self._args = dict(args or {})
+        self._owners = dict(owners or {})
+
+    def validate_args(self, spec: ToolSpec, args: Mapping[str, object]) -> str | None:
+        """Plain data under the size cap, then the tool's own check if it has one."""
+        try:
+            sent = json.dumps(dict(args), separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            return "the arguments are not plain data"
+        if len(sent.encode("utf-8")) > MAX_ARGUMENT_BYTES:
+            return "the arguments are too big"
+        check = self._args.get(spec.name)
+        return None if check is None else check(args)
+
+    def owns_target(self, project_id: UUID, target: Target) -> bool:
+        """Only a kind with a known owner check, and only when it says yes."""
+        owner = self._owners.get(target.kind)
+        return owner is not None and owner(project_id, target) is True
+
+
+def wrapped(source: str, text: str) -> str:
+    """Someone else's text as a run may see it: inside a block its own words cannot close or open."""
+    safe = text.replace("</untrusted", "<\\/untrusted").replace("<untrusted", "<\\untrusted")
+    return f'<untrusted source="{source}">\n{safe}\n</untrusted>'
+
+
+class ToolDoor:
+    """One run's only way to a tool. Made by the runner; an agent only ever calls :meth:`use`."""
+
+    def __init__(  # noqa: PLR0913  # each is a separate, independently sourced fact of the run
+        self,
+        db: Database,
+        tenant_id: UUID,
+        *,
+        state: RunState,
+        agent: AgentPolicy,
+        project: ProjectPolicy,
+        specs: Mapping[str, ToolSpec],
+        runs: Mapping[str, ToolRun],
+        checks: DoorChecks,
+        names: KnownNames | None,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self._db = db
+        self._tenant = tenant_id
+        self._state = state
+        self._agent = agent
+        self._project = project
+        self._specs = {name: specs[name] for name in agent.tools if name in specs}
+        self._runs = {name: run for name, run in runs.items() if name in self._specs}
+        self._checks = checks
+        self._names = names
+        self._clock = clock
+        self._ledger = Ledger(db, tenant_id)
+        self._proposals: list[Action] = []
+        self._log = get_logger("agentzaaheen.runner")
+
+    @property
+    def proposals(self) -> tuple[Action, ...]:
+        """The run's proposals so far, each leak-checked (the runner saves them with the run's end)."""
+        return tuple(self._proposals)
+
+    @property
+    def state(self) -> RunState:
+        """The run as the gate sees it now (trust and data class only ever go up)."""
+        return self._state
+
+    @property
+    def tools(self) -> tuple[ToolSpec, ...]:
+        """The tools this run may ask for (only its own, by name)."""
+        return tuple(self._specs[name] for name in sorted(self._specs))
+
+    async def use(self, tool: str, args: Mapping[str, object], *, target: Target | None = None) -> ToolAnswer:
+        """Ask for one tool call. Refused, run, or turned into a proposal: never raises."""
+        now = self._clock()
+        try:
+            call = ToolCall(run_id=self._state.run_id, tool=tool[:80], args=dict(args), target=target)
+        except ValidationError:
+            return await self._said(tool, "door.bad_call")
+        try:
+            switches = await load_kill_switches(self._db, self._tenant)
+        except Exception:  # noqa: BLE001  # cannot know the switches: never call blind
+            return await self._said(tool, "door.switches_unreadable")
+        spec = self._specs.get(call.tool)
+        decision = decide(
+            call,
+            spec=spec,
+            agent=self._agent,
+            project=self._project,
+            switches=switches,
+            state=self._state,
+            checks=self._checks,
+            now=now,
+        )
+        await self._ledger.record(audit_draft(decision, call, self._state, now=now, correlation_id=uuid4()))
+        if not decision.allowed or spec is None:
+            reason = decision.reason.value if decision.reason is not None else "door.refused"
+            say(self._log, "tool_call_refused", tool=call.tool, reason=reason)
+            return ToolAnswer(allowed=False, reason=reason)
+        if decision.effect is Effect.EXECUTE:
+            return await self._run(call, spec)
+        return await self._propose(call, spec, tainted=decision.proposal_tainted)
+
+    async def _run(self, call: ToolCall, spec: ToolSpec) -> ToolAnswer:
+        run = self._runs.get(spec.name)
+        if run is None:
+            return await self._said(spec.name, "door.no_runner")
+        try:
+            text = (await run(call.args, call.target))[:MAX_ANSWER_CHARS]
+        except SourceError as exc:
+            return await self._said(spec.name, f"door.failed.{exc.reason_code}"[:64])
+        self._state = self._state.after_result(spec, tokens=len(text) // 4)
+        say(self._log, "tool_call_answered", tool=spec.name, chars=len(text))
+        shown = text if spec.result_trust is Trust.TRUSTED else wrapped(f"tool:{spec.name}", text)
+        return ToolAnswer(allowed=True, text=shown)
+
+    async def _propose(self, call: ToolCall, spec: ToolSpec, *, tainted: bool) -> ToolAnswer:
+        target = call.target
+        if target is None:  # pragma: no cover  # the gate refuses a draft or act call without a target
+            return await self._said(spec.name, "gate.missing_target")
+        if len(self._proposals) >= MAX_PROPOSALS:
+            return await self._said(spec.name, "door.too_many_proposals")
+        sent = json.dumps(dict(call.args), sort_keys=True, ensure_ascii=False, default=str)
+        key = hashlib.sha256(f"{self._state.run_id}:{spec.name}:{target.ref}:{sent}".encode()).hexdigest()
+        action, check = checked_action(
+            tenant_id=self._tenant,
+            project_id=self._state.project_id,
+            run_id=self._state.run_id,
+            tool=spec.name,
+            level=ActionLevel.DRAFT if spec.level is ToolLevel.DRAFT else ActionLevel.ACT,
+            payload=dict(call.args),
+            target_kind=target.kind,
+            target_ref=target.ref,
+            data_classes=[self._state.data_class],
+            idempotency_key=key,
+            names=self._names,
+        )
+        same = next((p for p in self._proposals if p.idempotency_key == action.idempotency_key), None)
+        if same is None:
+            self._proposals.append(action)
+        else:
+            action = same  # the same proposal twice in one run is one proposal
+        outcome = ("ready" if check.passed else "held") + ("_from_a_tainted_run" if tainted else "")
+        say(self._log, "tool_call_proposed", tool=spec.name, outcome=outcome)
+        note = "Proposed for the Chairman's approval (kept when the run ends); nothing was sent."
+        if not check.passed:
+            note = "Held: it would carry something that must not leave, so it can never be approved."
+        return ToolAnswer(allowed=True, text=note, proposal_id=action.id)
+
+    async def _said(self, tool: str, reason: str) -> ToolAnswer:
+        say(self._log, "tool_call_refused", tool=tool[:80], reason=reason)
+        return ToolAnswer(allowed=False, reason=reason)

@@ -404,6 +404,22 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A custom MCP server's test did not list its tools (http {status}) after {duration_ms} ms.",
         explains="code",
     ),
+    "tool_call_answered": LogEvent(
+        "info",
+        what="An agent's call to {tool} was allowed by the gate and answered ({chars} characters).",
+        why="Every agent tool call goes through the gate (ADR-036 checkpoint 2); the words are never logged.",
+    ),
+    "tool_call_refused": LogEvent(
+        "info",
+        what="An agent's call to {tool} was refused ({reason}).",
+        why="The gate (or the door before it) found a rule the call breaks; the same is in the audit log.",
+    ),
+    "tool_call_proposed": LogEvent(
+        "info",
+        what="An agent asked to use {tool}, which drafts or acts, so it became a proposal ({outcome}).",
+        why="Agents never draft or act on their own: the Chairman approves every proposal (ADR-SEC-006). "
+        "A held proposal carries something that must not leave and can never be approved.",
+    ),
     "mcp_call_answered": LogEvent(
         "info",
         what="A custom MCP server answered a tool call ({outcome}): {chars} characters back for {entries} "

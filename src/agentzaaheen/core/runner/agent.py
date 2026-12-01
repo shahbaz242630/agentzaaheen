@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Annotated, Protocol
+from typing import TYPE_CHECKING, Annotated, Protocol
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -35,6 +35,9 @@ from agentzaaheen.core.policy import Budget
 from agentzaaheen.core.runner.shape import CheckedModel
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
 from agentzaaheen.core.store import MAX_BOOKMARKS
+
+if TYPE_CHECKING:
+    from agentzaaheen.core.runner.door import ToolDoor
 
 MAX_FINDINGS = 50  # a run that "finds" more than this is not working; the rest would be noise
 
@@ -54,7 +57,8 @@ class RunTicket:
     """One run's facts, handed to the agent by the runner: never made by anyone else.
 
     ``pack`` is the agent's **frozen** role pack (the copy stored when the role
-    was given to the workspace), not the live one in the library.
+    was given to the workspace), not the live one in the library. ``door`` is the
+    run's only way to a tool (checkpoint 2, :mod:`~agentzaaheen.core.runner.door`).
     """
 
     run_id: UUID
@@ -68,6 +72,7 @@ class RunTicket:
     started_at: datetime
     model: CheckedModel | None
     bookmarks: Mapping[str, str]
+    door: ToolDoor | None
     seal: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -88,6 +93,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
     started_at: datetime,
     model: CheckedModel | None,
     bookmarks: Mapping[str, str],
+    door: ToolDoor | None = None,
 ) -> RunTicket:
     """A ticket with the runner's seal (for ``core.runner.run`` only)."""
     return RunTicket(
@@ -102,6 +108,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
         started_at,
         model,
         dict(bookmarks),
+        door,
         _RUNNER,
     )
 

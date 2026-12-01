@@ -166,15 +166,19 @@ class Records:
         bookmarks: Mapping[str, str] | None = None,
         *,
         moved_at: datetime | None = None,
+        proposals: Sequence[Action] = (),
     ) -> None:
-        """Store a run's end, its findings, then its moved bookmarks: all of it is saved, or none of it (F11).
+        """Store a run's end, its findings, its proposals, then its moved bookmarks: all of it, or none (F11).
+
+        Proposals (draft and act calls the gate turned into actions, F20 3b-1a) are saved here, with
+        the run they came from, because an action must name a run that exists.
 
         A bookmark (``bookmarks``, moved at ``moved_at``) is written after the findings in the same
         transaction, so it never moves past a finding that was not saved.
         """
         require_aware(run.started_at)
-        if any(f.run_id != run.id for f in findings):
-            raise ValueError("every finding must name the run it came from")
+        if any(f.run_id != run.id for f in findings) or any(a.run_id != run.id for a in proposals):
+            raise ValueError("every finding and proposal must name the run it came from")
         moves = dict(bookmarks or {})
         if len(moves) > MAX_BOOKMARKS:
             raise ValueError(f"at most {MAX_BOOKMARKS} bookmarks")
@@ -185,10 +189,13 @@ class Records:
             require_aware(moved_at)
         values = _values(run, _RUN_COLUMNS, frozenset({"model"}))
         rows = [_values(f, _FINDING_COLUMNS, frozenset({"evidence", "metric_refs"})) for f in findings]
+        actions = [_values(a, _ACTION_COLUMNS, frozenset({"payload"})) for a in proposals]
         async with self._scope.write("an agent run's end, its findings and its bookmarks") as conn:
             await conn.execute(_INSERT_RUN, *values)
             for row in rows:
                 await conn.execute(_INSERT_FINDING, *row)
+            for action in actions:
+                await conn.fetchval(_INSERT_ACTION, *action)
             for name, value in sorted(moves.items()):
                 await conn.execute(MOVE_BOOKMARK, *self._key, agent_id, name, value, run.id, moved_at)
 
