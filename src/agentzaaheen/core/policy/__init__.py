@@ -54,7 +54,7 @@ from agentzaaheen.core.policy.audit import (
     append,
     verify_chain,
 )
-from agentzaaheen.core.policy.chats import ChatControl
+from agentzaaheen.core.policy.chats import ChatControl, ChatTurn, Conversation
 from agentzaaheen.core.policy.claude_key import (
     ClaudeKeyControl,
     ClaudeKeyStatus,
@@ -127,9 +127,11 @@ __all__ = [
     "ChainReport",
     "Channel",
     "ChatControl",
+    "ChatTurn",
     "ClaudeKeyControl",
     "ClaudeKeyStatus",
     "ClaudeKeyVerdict",
+    "Conversation",
     "CustomMcpControl",
     "Decision",
     "DenyReason",

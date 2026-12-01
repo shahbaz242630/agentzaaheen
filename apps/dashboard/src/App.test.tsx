@@ -19,6 +19,8 @@ function answer(path: string): unknown {
   if (path === "/api/briefings") return { connected: false, briefings: [] };
   if (path.endsWith("/summaries")) return { connected: false, days: [] };
   if (path.startsWith("/api/logs?")) return { kept: false, lines: [], more: false, cut: false };
+  // Sample mode keeps no chat records: every chat opens empty (F19 slice 3).
+  if (path.endsWith("/chat/conversation")) return { kept: false, turns: [] };
   const id = decodeURIComponent(path.replace("/api/workspaces/", ""));
   return (sample.details as Record<string, unknown>)[id];
 }
@@ -356,7 +358,7 @@ describe("the chat with the local model connected", () => {
   it.each([
     ["net.unavailable", 502, /model server isn't running/],
     ["net.timeout", 502, /took too long/],
-    ["chat.busy", 429, /still answering the last question/],
+    ["chat.busy", 429, /Several questions are already waiting/],
     ["chat.not_connected", 503, /so I can.t answer for real/],
     ["net.bad_response", 502, /went wrong asking the model \(net\.bad_response\)\. Nothing was changed\./],
   ])("explains %s in words", async (code, status, words) => {

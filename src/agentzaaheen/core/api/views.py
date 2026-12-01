@@ -180,3 +180,29 @@ class ChatAnswer(_View):
     answer: str = Field(min_length=1, max_length=4000)
     from_sample: bool
     used: tuple[Annotated[str, Field(min_length=1, max_length=120)], ...] = Field(default=(), max_length=8)
+
+
+class ChatTurnOut(_View):
+    """One question and its answer of the conversation going on, as kept (F19 slice 3)."""
+
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=4000)
+    model_id: str = Field(min_length=1, max_length=64)
+    from_sample: bool
+    at: datetime
+
+
+class ChatThreadOut(_View):
+    """The conversation a project's chat shows when opened: its turns, oldest first.
+
+    ``kept`` is false when this dashboard keeps no records (no database): the chat starts empty.
+    """
+
+    kept: bool
+    turns: tuple[ChatTurnOut, ...] = Field(default=(), max_length=50)
+
+
+class ChatEnded(_View):
+    """What New chat did: whether a conversation was going on and is now ended (its record stays)."""
+
+    ended: bool

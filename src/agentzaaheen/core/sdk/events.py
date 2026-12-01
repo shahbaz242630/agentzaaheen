@@ -593,6 +593,34 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A chat answer was shown but could not be kept as a record (the {workspace} chat): {said}",
         explains="code",
     ),
+    "chat_thread_failed": LogEvent(
+        "warning",
+        what="The {workspace} chat's conversation could not be read back or ended: {said}",
+        explains="code",
+        next="The chat still answers new questions. If this repeats, check the laptop database is running.",
+    ),
+    "chat_ended": LogEvent(
+        "info",
+        what="Ended {entries} conversation(s) of the {workspace} chat ({reason}).",
+        why="New chat was pressed: the conversation stays on record and the next question starts a new one.",
+    ),
+    "chats_ended": LogEvent(
+        "info",
+        what="Ended {entries} chat conversation(s) ({reason}).",
+        why="A sign-in started or ended, so every project's conversation starts afresh; records are kept.",
+    ),
+    "chats_end_failed": LogEvent(
+        "warning",
+        what="Could not end the chat conversation of one workspace: {said}",
+        explains="code",
+        next="Nothing to do: that conversation ends by itself after 3 hours idle. "
+        "If this repeats, check the laptop database is running.",
+    ),
+    "chat_waiting": LogEvent(
+        "info",
+        what="A chat question waits its turn: {entries} ahead of it.",
+        why="The model answers one question at a time, so the next waits instead of being refused.",
+    ),
     "chats_forgotten": LogEvent(
         "info",
         what="Removed {entries} chat conversations not used for 12 months.",

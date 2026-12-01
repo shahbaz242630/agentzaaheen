@@ -1,14 +1,10 @@
-import { Bot, Mic, SendHorizontal } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { Bot, Mic, SendHorizontal, SquarePen } from "lucide-react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { ApiError, api, type ChatAnswer, type ModelChoice } from "../api";
+import { type ChatThreads, SAMPLE_NOTE } from "../chatThreads";
 
-interface Message {
-  id: number;
-  from: "you" | "agentzaaheen";
-  text: string;
-  pending?: boolean;
-}
+export { SAMPLE_NOTE };
 
 export const SUGGESTIONS = [
   "Summarise yesterday's actions",
@@ -27,8 +23,6 @@ export function notConnectedReply(model: ModelChoice | undefined, projectName: s
   );
 }
 
-export const SAMPLE_NOTE = "(Some of the numbers behind this answer are sample data.)";
-
 // The answer as shown: the model's words, then the sample note and what it used (skills, reads).
 export function answerText(answer: ChatAnswer): string {
   const notes = [answer.from_sample ? SAMPLE_NOTE : null, answer.used.length > 0 ? `Used: ${answer.used.join(" · ")}` : null];
@@ -42,7 +36,7 @@ export function failureReply(error: unknown, model: ModelChoice | undefined, pro
     case "chat.not_connected":
       return notConnectedReply(model, projectName);
     case "chat.busy":
-      return "I'm still answering the last question. Ask again in a moment.";
+      return "Several questions are already waiting for the model. Ask again in a moment.";
     case "net.timeout":
       return "The model took too long to answer. Try a shorter question, or ask again.";
     case "net.unavailable":
@@ -56,16 +50,16 @@ interface Props {
   models: readonly ModelChoice[];
   projectId: string | null;
   projectName: string | null;
+  threads: ChatThreads; // every chat's conversation, kept while signed in (F19 slice 3)
 }
 
-export function ChatPanel({ models, projectId, projectName }: Props) {
+export function ChatPanel({ models, projectId, projectName, threads }: Props) {
   // Never fall back to an arbitrary (possibly cloud) model: only the local default.
   const fallback = models.find((m) => m.default && m.where === "local");
   const [modelId, setModelId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [waiting, setWaiting] = useState(false);
-  const nextId = useRef(1);
+  const thread = useSyncExternalStore(threads.subscribe, () => threads.get(projectId));
+  const { messages, waiting, loading, note } = thread;
   const endRef = useRef<HTMLDivElement>(null);
   const selectId = useId();
   const inputId = useId();
@@ -73,41 +67,30 @@ export function ChatPanel({ models, projectId, projectName }: Props) {
   const model = models.find((m) => m.id === modelId) ?? fallback;
 
   useEffect(() => {
+    threads.open(projectId);
+  }, [threads, projectId]);
+
+  useEffect(() => {
     const end = endRef.current;
     // jsdom (tests) has no scrollIntoView.
     if (end !== null && "scrollIntoView" in end) end.scrollIntoView({ block: "end" });
   }, [messages]);
 
-  function reply(id: number, text: string) {
-    setMessages((previous) => previous.map((m) => (m.id === id ? { id, from: "agentzaaheen", text } : m)));
-  }
-
   function send(text: string) {
     const question = text.trim();
     if (question === "" || waiting) return;
-    const asked: Message = { id: nextId.current++, from: "you", text: question };
     setDraft("");
     if (model?.available !== true) {
-      const answer: Message = { id: nextId.current++, from: "agentzaaheen", text: notConnectedReply(model, projectName) };
-      setMessages((previous) => [...previous, asked, answer]);
+      threads.say(projectId, question, notConnectedReply(model, projectName));
       return;
     }
-    const id = nextId.current++;
-    setMessages((previous) => [...previous, asked, { id, from: "agentzaaheen", text: "Thinking…", pending: true }]);
-    setWaiting(true);
-    api
-      .ask(projectId, model.id, question)
-      .then(
-        (answer) => {
-          reply(id, answerText(answer));
-        },
-        (error: unknown) => {
-          reply(id, failureReply(error, model, projectName));
-        },
-      )
-      .finally(() => {
-        setWaiting(false);
-      });
+    const chosen = model;
+    // The answer lands in this chat even if another project is open by then.
+    threads.send(projectId, question, () =>
+      api
+        .ask(projectId, chosen.id, question)
+        .then(answerText, (error: unknown) => failureReply(error, chosen, projectName)),
+    );
   }
 
   return (
@@ -116,6 +99,18 @@ export function ChatPanel({ models, projectId, projectName }: Props) {
         <div className="flex items-center gap-2">
           <Bot className="size-5 text-brand" aria-hidden="true" />
           <h2 className="font-semibold text-ink">Ask Agent Zaaheen</h2>
+          <button
+            type="button"
+            disabled={waiting || loading || messages.length === 0}
+            title="End this conversation and start a new one (it stays on record)"
+            onClick={() => {
+              void threads.newChat(projectId);
+            }}
+            className="ml-auto flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1 text-xs text-ink transition-colors hover:border-brand hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-brand"
+          >
+            <SquarePen className="size-3.5" aria-hidden="true" />
+            New chat
+          </button>
         </div>
         <div className="flex flex-col gap-1">
           <label htmlFor={selectId} className="text-xs text-muted">
@@ -146,7 +141,10 @@ export function ChatPanel({ models, projectId, projectName }: Props) {
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4" aria-live="polite">
-        {messages.length === 0 ? (
+        {note !== null && <p className="text-xs text-muted">{note}</p>}
+        {messages.length === 0 && loading ? (
+          <p className="text-sm text-muted">Loading the conversation…</p>
+        ) : messages.length === 0 ? (
           <div className="flex flex-col gap-3">
             <p className="text-sm text-muted">
               Ask about {projectName ?? "all your workspaces (the Board)"} by typing. Voice comes after typing works.

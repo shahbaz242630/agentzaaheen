@@ -40,7 +40,7 @@ from agentzaaheen.core.store import (
 )
 from tests.fixtures.name_prints import PRINTER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
-from tests.integration.conftest import Server, run
+from tests.integration.conftest import Server, connect_as, run
 from tools import chat_tools, dashboard, dashboard_switches, laptop_db, vault_key
 
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -327,6 +327,64 @@ def test_sign_in_and_out_with_windows_hello_and_every_step_is_audited(
         ("session.sign_in", "session.signed_in"),
         ("session.sign_out", "session.by_button"),
     ]
+
+
+def test_each_chat_reads_back_its_conversation_until_new_chat_or_sign_out(
+    ui: Path, laptop_url: SecretStr, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F19 slice 3, end to end: kept sealed, read back, New chat, and a fresh start at every sign-in."""
+    key_file = tmp_path / "vault.key"
+    vault_key.main(["make-key"], key_file=key_file)
+
+    def model(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": "All well."}}]})
+
+    device = SoftAuthenticator()
+    argv = ["--enrol-passkey", "--vault-key", str(key_file), "--model-url", "http://127.0.0.1:8766"]
+    app = start(ui, laptop_url, argv, sign_in=True, transport=httpx.MockTransport(model))
+    code = capsys.readouterr().out.split("The code to type on the Customize page is ")[1].split()[0]
+    question = {"model_id": chat_tools.LOCAL_MODEL_ID, "question": "How is everything?"}
+
+    def turns(client: TestClient) -> list[tuple[str, str]]:
+        thread = client.get("/api/chat/conversation").json()
+        assert thread["kept"] is True
+        return [(t["question"], t["answer"]) for t in thread["turns"]]
+
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        options = client.post("/api/passkey/enrol/options", json={"code": code}, headers=HERE).json()[
+            "options"
+        ]
+        client.post(
+            "/api/passkey/enrol", json={"code": code, "credential": device.register(options)}, headers=HERE
+        )
+        assert turns(client) == []
+        assert client.post("/api/chat", json=question, headers=HERE).json()["answer"] == "All well."
+        assert turns(client) == [("How is everything?", "All well.")]
+        client.post("/api/chat", json=question, headers=HERE)
+        assert len(turns(client)) == 2  # the same conversation goes on
+        assert client.post("/api/chat/new", json={}, headers=HERE).json() == {"ended": True}
+        assert turns(client) == []
+        client.post("/api/chat", json=question, headers=HERE)
+        assert len(turns(client)) == 1
+        client.post("/api/session/sign-out", json={}, headers=HERE)
+        assert client.get("/api/chat/conversation").status_code == 401  # the words only to a signed-in page
+        sign = client.post("/api/session/options", json={}, headers=HERE).json()["options"]
+        client.post("/api/session", json={"credential": device.sign(sign)}, headers=HERE)
+        assert turns(client) == []  # signing out ended it; the records stay
+
+    async def ended() -> list[str | None]:
+        # The Board's chat sits behind Agent Zaaheen's own workspace wall.
+        url = laptop_url.get_secret_value()
+        conn = await connect_as(url, laptop_db.LAPTOP_TENANT, vault_key.CLAUDE_WORKSPACE)
+        try:
+            rows = await conn.fetch(
+                "SELECT ended_why FROM agentzaaheen.chat_conversations WHERE for_board ORDER BY started_at"
+            )
+        finally:
+            await conn.close()
+        return [r["ended_why"] for r in rows]
+
+    assert run(ended()) == ["new_chat", "signed_out"]
 
 
 def ask_after_switching_off(client: TestClient) -> str:

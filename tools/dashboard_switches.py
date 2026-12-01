@@ -51,6 +51,7 @@ from agentzaaheen.core.policy import (
     ClaudeKeyControl,
     ClaudeKeyStatus,
     ClaudeKeyVerdict,
+    Conversation,
     CustomMcpControl,
     Ledger,
     LifecycleVerdict,
@@ -353,6 +354,18 @@ class LaptopSwitches:
         return await (await self._chats_now()).keep(
             workspace, question, answer, model_id=model_id, from_sample=from_sample
         )
+
+    async def going_on(self, workspace: WorkspaceRow | None) -> Conversation | None:
+        """The conversation the next question in this chat would join, opened (F19 slice 3)."""
+        return await (await self._chats_now()).going_on(workspace)
+
+    async def end(self, workspace: WorkspaceRow | None, why: str) -> int:
+        """End the conversation going on in one chat (New chat); its record stays."""
+        return await (await self._chats_now()).end(workspace, why)
+
+    async def end_all_chats(self, workspaces: Sequence[WorkspaceRow]) -> int:
+        """End every chat's conversation, the Board's too: a sign-in started or ended."""
+        return await (await self._chats_now()).end_all(workspaces, "signed_out")
 
     async def forget_old_chats(self, workspaces: Sequence[WorkspaceRow]) -> int:
         """Remove chats not used for 12 months, in every workspace and the Board's."""

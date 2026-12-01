@@ -59,8 +59,27 @@ class FakeSignIns:
         self.audits.append(reason)
 
 
+class FreshChats:
+    """Counts each time every chat was ended (F19 slice 3); can fail like a database that is down."""
+
+    def __init__(self) -> None:
+        self.times = 0
+        self.broken = False
+
+    async def __call__(self) -> int:
+        if self.broken:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        self.times += 1
+        return 0
+
+
 def build(
-    tmp_path: Path, sign_ins: FakeSignIns, clock: Clock, *, switches: FakeSwitches | None = None
+    tmp_path: Path,
+    sign_ins: FakeSignIns,
+    clock: Clock,
+    *,
+    switches: FakeSwitches | None = None,
+    fresh: FreshChats | None = None,
 ) -> tuple[FastAPI, TestClient]:
     (tmp_path / "index.html").write_text("<!doctype html><title>Agent Zaaheen</title>", encoding="utf-8")
     app = create_app(
@@ -68,7 +87,7 @@ def build(
         static_dir=tmp_path,
         registry=registry_page(REGISTRY, {}),
         switches=switches,
-        session=SessionGate(sign_ins, clock),
+        session=SessionGate(sign_ins, clock, fresh_chats=fresh),
     )
     return app, TestClient(app, base_url="http://localhost:8765")
 
@@ -290,3 +309,53 @@ def test_without_a_gate_nothing_is_asked(tmp_path: Path, path: str) -> None:
     assert client.get("/api/session").json() == {"required": False, "signed_in": False}
     refused = client.post("/api/session", json={"credential": GOOD}, headers={REQUEST_HEADER: "1"})
     assert (refused.status_code, refused.json()) == (404, {"detail": "session.not_needed"})
+
+
+# ---------------------------------------------------------------- every chat starts afresh (F19 slice 3)
+
+
+def test_signing_in_and_signing_out_each_start_every_chat_afresh(tmp_path: Path) -> None:
+    fresh = FreshChats()
+    _, client = build(tmp_path, FakeSignIns(), Clock(), fresh=fresh)
+    sign_in(client)
+    assert fresh.times == 1  # after a restart, yesterday's conversations end at the first sign-in
+    client.post("/api/session/sign-out", json={}, headers=OURS)
+    assert fresh.times == 2
+
+
+def test_a_failed_sign_in_leaves_the_chats_alone(tmp_path: Path) -> None:
+    fresh = FreshChats()
+    _, client = build(tmp_path, FakeSignIns(), Clock(), fresh=fresh)
+    sign_in(client, {"id": "someone-else"})
+    assert fresh.times == 0
+
+
+def test_3_idle_hours_end_the_chats_with_the_sign_in(tmp_path: Path) -> None:
+    clock, fresh = Clock(), FreshChats()
+    _, client = build(tmp_path, FakeSignIns(), clock, fresh=fresh)
+    sign_in(client)
+    clock.now += IDLE_AFTER
+    assert client.get("/api/registry", headers={ACTIVE_HEADER: "1"}).status_code == 401
+    assert fresh.times == 2
+
+
+def test_a_fourth_browser_ends_the_chats_once(tmp_path: Path) -> None:
+    fresh = FreshChats()
+    app, first = build(tmp_path, FakeSignIns(), Clock(), fresh=fresh)
+    sign_in(first)
+    for other in [TestClient(app, base_url="http://localhost:8765") for _ in range(3)]:
+        sign_in(other)
+    assert fresh.times == 4  # one per sign-in; the 4th replaces the oldest and ends them once, not twice
+
+
+def test_sign_in_and_out_still_work_when_the_chats_cannot_be_ended(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fresh = FreshChats()
+    fresh.broken = True
+    _, client = build(tmp_path, FakeSignIns(), Clock(), fresh=fresh)
+    assert sign_in(client).status_code == 200
+    assert client.get("/api/registry").status_code == 200
+    assert client.post("/api/session/sign-out", json={}, headers=OURS).status_code == 200
+    assert client.get("/api/registry").status_code == 401
+    assert capsys.readouterr().err.count('"event": "chats_end_failed"') == 2
