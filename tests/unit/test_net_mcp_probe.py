@@ -13,6 +13,7 @@ from collections.abc import Sequence
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from agentzaaheen.core.net import McpListing, NetError, NetErrorCode, check_mcp_url, list_tools
 from agentzaaheen.core.net.mcp_probe import DEADLINE_S, Resolver
@@ -296,3 +297,26 @@ def test_check_mcp_url_cleans_a_good_address_and_explains_a_bad_one() -> None:
     with pytest.raises(NetError) as caught:
         check_mcp_url("http://mcp.example.com/")
     assert caught.value.plain == "only https addresses are allowed"
+
+
+def test_a_saved_key_goes_as_a_bearer_header_on_every_message_to_that_address_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = FakeServer()
+    key = SecretStr("mcp-key-" + "q" * 32)
+    asyncio.run(list_tools(URL, key, resolver=public, transport=httpx.MockTransport(server.handle)))
+    assert len(server.seen) == 3
+    assert all(r.headers["authorization"] == f"Bearer {key.get_secret_value()}" for r in server.seen)
+    assert all(str(r.url) == URL for r in server.seen)
+    assert key.get_secret_value() not in capsys.readouterr().err  # never in a log line
+
+
+def test_a_redirect_never_carries_the_key_onwards() -> None:
+    server = FakeServer(status=307)
+    with pytest.raises(NetError):
+        asyncio.run(
+            list_tools(
+                URL, SecretStr("k" * 20), resolver=public, transport=httpx.MockTransport(server.handle)
+            )
+        )
+    assert [str(r.url) for r in server.seen] == [URL]  # the Location was not followed

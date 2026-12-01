@@ -20,9 +20,10 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from uuid import UUID
 
 from agentzaaheen.core.broker import SealedSlot
-from agentzaaheen.core.policy import claude_key, model_key, server_token
+from agentzaaheen.core.policy import claude_key, custom_mcp, model_key, server_token
 from agentzaaheen.core.store import Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError, load_master_key
 from tools.laptop_db import LAPTOP_TENANT, LAPTOP_WORKSPACES
@@ -70,6 +71,19 @@ def server_token_slot(db: Database, keyring: Keyring | None) -> SealedSlot:
         environment="production",
     )
     # It makes our server's model work for the laptop, so it is not a read-only key either.
+    return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
+
+
+def mcp_key_slot(db: Database, keyring: Keyring | None, server_id: UUID) -> SealedSlot:
+    """One custom MCP server's key slot in Agent Zaaheen's workspace, named after its row id (ADR-041)."""
+    slot = CredentialSlot(
+        tenant_id=LAPTOP_TENANT,
+        project_id=CLAUDE_WORKSPACE,
+        connector=custom_mcp.key_connector(server_id),
+        name=custom_mcp.KEY_NAME,
+        environment="production",
+    )
+    # Someone else's service: we cannot know what its key allows, so it is not called read-only.
     return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
 
 

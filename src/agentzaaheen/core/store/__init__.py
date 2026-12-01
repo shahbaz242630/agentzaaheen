@@ -47,7 +47,14 @@ from agentzaaheen.core.store.agents import (
 from agentzaaheen.core.store.audit import AuditRow, AuditRows
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, Bookmarks
 from agentzaaheen.core.store.chats import MAX_TURNS, ChatRows, ChatThread, KeptTurn, SealedTurn, Sealer
-from agentzaaheen.core.store.custom_mcp import MAX_SERVERS, CustomMcpRow, CustomMcpRows, McpTest, McpToolRow
+from agentzaaheen.core.store.custom_mcp import (
+    MAX_SERVERS,
+    CustomMcpRow,
+    CustomMcpRows,
+    McpApproval,
+    McpTest,
+    McpToolRow,
+)
 from agentzaaheen.core.store.db import Database, DatabaseSettings, Scoped
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 from agentzaaheen.core.store.knowledge import PRODUCTS, KnowledgeRows, Passage
@@ -131,6 +138,7 @@ __all__ = [
     "KeptTurn",
     "KillSwitchRows",
     "KnowledgeRows",
+    "McpApproval",
     "McpTest",
     "McpToolRow",
     "Migration",

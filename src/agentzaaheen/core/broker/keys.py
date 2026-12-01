@@ -112,6 +112,10 @@ class SealedSlot:
             self._scope, self._keyring, self._slot, secret, expires_at=None, access=self._access
         )
 
+    async def forget(self) -> bool:
+        """Delete the sealed secret in this slot (needs no master key); False if the slot was empty."""
+        return await SealedSecrets(self._scope).delete(_key(self._slot))
+
     async def open(self) -> SecretStr:
         """The secret for one use.
 

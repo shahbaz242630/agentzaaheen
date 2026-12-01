@@ -265,7 +265,9 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
         setBusy(false);
       },
       (failure: unknown) => {
-        setError(mcpProblem(failure));
+        // A refusal of ours reads as MCP words; Windows Hello's own failures read as for the keys.
+        const ours = failure instanceof ApiError && failure.code?.startsWith("mcp.") === true;
+        setError(ours ? mcpProblem(failure) : explain(failure));
         setBusy(false);
       },
     );
@@ -392,6 +394,28 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
             }}
             onRemove={(name) => {
               changeMcp(api.removeMcp(name));
+            }}
+            canSign={canSign}
+            onSaveKey={(name, key) => {
+              changeMcp(
+                withPasskeyIfNeeded(
+                  () => api.saveMcpKey(name, key),
+                  () => api.mcpKeyOptions(name, key),
+                  (credential) => api.saveMcpKey(name, key, credential),
+                ),
+              );
+            }}
+            onApprove={(name, fingerprint, readOnly) => {
+              changeMcp(
+                withPasskeyIfNeeded(
+                  () => api.approveMcp(name, fingerprint, readOnly),
+                  () => api.approveMcpOptions(name, fingerprint, readOnly),
+                  (credential) => api.approveMcp(name, fingerprint, readOnly, credential),
+                ),
+              );
+            }}
+            onSwitchOff={(name) => {
+              changeMcp(api.switchOffMcp(name));
             }}
           />
         ) : (

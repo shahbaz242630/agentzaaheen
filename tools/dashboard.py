@@ -127,6 +127,7 @@ from tools.dashboard_chats import ChatSweep
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
 from tools.dashboard_knowledge import KnowledgeSync, LaptopKnowledge, knowledge_settings
+from tools.dashboard_mcp import McpDriftCheck
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
 from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reread import HourlyReads, Reread
@@ -607,6 +608,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )
     # Every chat kept 12 months (F19): old ones removed at start, then daily.
     sweep = ChatSweep(switches.forget_old_chats, directory) if switches is not None else None
+    # Approved custom MCP servers re-checked at start, then hourly: changed tools switch one off (ADR-041).
+    drift = McpDriftCheck(switches.check_mcp_drift) if switches is not None else None
     # Each project's listed product documents, read at start and every 6 hours, for its chat (F12).
     docs = (
         KnowledgeSync(
@@ -641,8 +644,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs)
         if switches is not None and listed_docs
         else None,
-        on_start=_starter(summaries, monitoring, sweep, docs),
-        on_close=_closer(switches, scout, summaries, monitoring, sweep, docs=docs),
+        on_start=_starter(summaries, monitoring, sweep, docs, drift),
+        on_close=_closer(switches, scout, summaries, monitoring, sweep, docs=docs, drift=drift),
     )
     what = f"real numbers from {' and '.join(live)}, sample data elsewhere" if live else "sample data"
     if chat is not None:
@@ -709,9 +712,10 @@ def _starter(
     monitoring: LaptopMonitoring | None,
     sweep: ChatSweep | None = None,
     docs: KnowledgeSync | None = None,
+    drift: McpDriftCheck | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
-    """What to start once the server is up: the morning job, Monitoring, the chat clean-up, the documents."""
-    jobs = [job for job in (summaries, monitoring, sweep, docs) if job is not None]
+    """What to start once the server is up: the morning job, Monitoring, clean-up, documents, MCP check."""
+    jobs = [job for job in (summaries, monitoring, sweep, docs, drift) if job is not None]
     if not jobs:
         return None
 
@@ -730,12 +734,15 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     sweep: ChatSweep | None = None,
     *,
     docs: KnowledgeSync | None = None,
+    drift: McpDriftCheck | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
+        if drift is not None:
+            await drift.close()
         if docs is not None:
             await docs.close()
         if sweep is not None:
