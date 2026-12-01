@@ -93,6 +93,10 @@ class DoorChecks:
         self._args = dict(args or {})
         self._owners = dict(owners or {})
 
+    def with_owner(self, kind: str, owner: TargetOwner) -> DoorChecks:
+        """The same checks, with ``owner`` deciding targets of ``kind`` (for one run's own tools)."""
+        return DoorChecks(self._args, {**self._owners, kind: owner})
+
     def validate_args(self, spec: ToolSpec, args: Mapping[str, object]) -> str | None:
         """Plain data under the size cap, then the tool's own check if it has one."""
         try:

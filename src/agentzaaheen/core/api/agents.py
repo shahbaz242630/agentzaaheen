@@ -6,6 +6,13 @@ at once. A riskier one (switch on, resume, a first or higher cap) answers
 ``agents.needs_passkey``; the page then asks for options to sign *that exact
 change* with Windows Hello (its values are in the challenge's purpose) and
 sends the change again with the signed answer. A signature fits nothing else.
+
+Custom MCP tools (F20 slice 3b-1b): ``GET .../agent-tools`` lists the tools of
+approved servers that could be given; giving one to an agent is signed with
+Windows Hello for that agent, that tool and that approved list
+(``.../agents/{id}/tools/options`` then ``.../agents/{id}/tools``); taking one
+away (``.../tools/remove``) is done at once. Tool names and descriptions are
+the server's own words: the page shows them as plain text.
 """
 
 from __future__ import annotations
@@ -20,11 +27,23 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy import AgentControl, AgentVerdict, Channel, PasskeyApprovals, Role, RunsReport
+from agentzaaheen.core.policy import (
+    AgentControl,
+    AgentMcpTools,
+    AgentVerdict,
+    Channel,
+    GiveVerdict,
+    Giving,
+    PasskeyApprovals,
+    Role,
+    RunsReport,
+)
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
 _SLUG = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+_TOOL = r"^[A-Za-z0-9_./-]{1,128}$"
+_FINGERPRINT = r"^[0-9a-f]{64}$"
 MAX_CAP_MINOR = 100_000_000  # USD 1,000,000 a month: anything above is a typo
 
 
@@ -41,6 +60,47 @@ class RoleChoice(_View):
     permission: Literal["read", "draft", "act"]
 
 
+class GivenToolOut(_View):
+    """A custom MCP tool given to an agent. ``live``: its server is still approved as when it was given."""
+
+    server_id: UUID
+    server: str | None  # None when the server was removed
+    tool: str
+    level: Literal["read", "act"]
+    live: bool
+
+
+class ToolChoiceOut(_View):
+    """A tool of an approved server that could be given (its words are the server's own, unchecked)."""
+
+    server_id: UUID
+    server: str
+    tool: str
+    description: str
+    level: Literal["read", "act"]
+    fingerprint: str = Field(pattern=_FINGERPRINT)
+    gate_name: str | None
+
+
+class ToolIn(_View):
+    """Which tool of which server."""
+
+    server_id: UUID
+    tool: str = Field(pattern=_TOOL)
+
+
+class GiveToolIn(ToolIn):
+    """A tool to give, from the approved list the Chairman was shown (its fingerprint)."""
+
+    fingerprint: str = Field(pattern=_FINGERPRINT)
+
+
+class SignedGiveToolIn(GiveToolIn):
+    """The same, with Windows Hello's signed answer."""
+
+    credential: dict[str, Any] | None = None
+
+
 class AgentOut(_View):
     """One agent of a workspace."""
 
@@ -52,6 +112,7 @@ class AgentOut(_View):
     cap_minor: int | None
     spent_minor: int = Field(ge=0)
     newer_version: bool
+    tools: tuple[GivenToolOut, ...] = ()  # custom MCP tools given to it
 
 
 class WorkspaceAgentsOut(_View):
@@ -126,14 +187,43 @@ class AgentSwitches(Protocol):
         """Options for Windows Hello to sign the change named by ``step``."""
         ...
 
+    async def tool_choices(self) -> tuple[ToolChoiceOut, ...]:
+        """The tools of approved custom MCP servers that could be given."""
+        ...
+
+    async def tool_options(self, agent_id: UUID, giving: GiveToolIn) -> dict[str, Any]:
+        """Options for Windows Hello to sign giving exactly this tool to this agent."""
+        ...
+
+    async def give_tool(
+        self, workspace: WorkspaceRow, agent_id: UUID, giving: GiveToolIn, credential: dict[str, Any] | None
+    ) -> GiveVerdict:
+        """Give an agent one custom tool, once signed."""
+        ...
+
+    async def take_tool(self, workspace: WorkspaceRow, agent_id: UUID, tool: ToolIn) -> GiveVerdict:
+        """Take a custom tool away from an agent."""
+        ...
+
+
+def _giving(agent_id: UUID, giving: GiveToolIn) -> Giving:
+    return Giving(agent_id, giving.server_id, giving.tool, giving.fingerprint)
+
 
 class DashboardAgents:
     """The Agents tab on this laptop: the dashboard acts as the Chairman (no login yet)."""
 
-    def __init__(self, control: AgentControl, passkeys: PasskeyApprovals, library: RoleLibrary) -> None:
+    def __init__(
+        self,
+        control: AgentControl,
+        passkeys: PasskeyApprovals,
+        library: RoleLibrary,
+        tools: AgentMcpTools | None = None,
+    ) -> None:
         self._control = control
         self._passkeys = passkeys
         self._library = library
+        self._tools = tools
 
     def roles(self) -> tuple[RoleChoice, ...]:
         """The role library, in name order."""
@@ -154,6 +244,7 @@ class DashboardAgents:
     async def view(self, workspace: WorkspaceRow) -> WorkspaceAgentsOut:
         """The workspace's agents, switch, cap and spend this month."""
         seen = await self._control.view(workspace.workspace_id)
+        given = [] if self._tools is None else await self._tools.given(workspace.workspace_id)
         agents = tuple(
             AgentOut(
                 id=v.agent.agent_id,
@@ -164,6 +255,17 @@ class DashboardAgents:
                 cap_minor=v.agent.cap_minor,
                 spent_minor=v.spent_minor,
                 newer_version=v.newer_version,
+                tools=tuple(
+                    GivenToolOut(
+                        server_id=g.server_id,
+                        server=g.server,
+                        tool=g.tool,
+                        level="read" if g.level == "read" else "act",
+                        live=g.live,
+                    )
+                    for g in given
+                    if g.agent_id == v.agent.agent_id
+                ),
             )
             for v in seen.agents
         )
@@ -224,6 +326,44 @@ class DashboardAgents:
         """Options for Windows Hello to sign the change named by ``step``."""
         return await self._passkeys.step_up_options(step)
 
+    async def tool_choices(self) -> tuple[ToolChoiceOut, ...]:
+        """The tools of approved custom MCP servers that could be given (none without the tool rules)."""
+        if self._tools is None:
+            return ()
+        return tuple(
+            ToolChoiceOut(
+                server_id=c.server_id,
+                server=c.server,
+                tool=c.tool,
+                description=c.description,
+                level="read" if c.level == "read" else "act",
+                fingerprint=c.fingerprint,
+                gate_name=c.gate_name,
+            )
+            for c in await self._tools.choices()
+        )
+
+    async def tool_options(self, agent_id: UUID, giving: GiveToolIn) -> dict[str, Any]:
+        """Options for Windows Hello to sign giving exactly this tool to this agent (none without rules)."""
+        if self._tools is None:
+            return {}
+        return await self._tools.give_options(_giving(agent_id, giving))
+
+    async def give_tool(
+        self, workspace: WorkspaceRow, agent_id: UUID, giving: GiveToolIn, credential: dict[str, Any] | None
+    ) -> GiveVerdict:
+        """Give an agent one custom tool, once Windows Hello signed exactly this."""
+        if self._tools is None:
+            return GiveVerdict.NOT_ALLOWED
+        return await self._tools.give(workspace.workspace_id, _giving(agent_id, giving), credential)
+
+    async def take_tool(self, workspace: WorkspaceRow, agent_id: UUID, tool: ToolIn) -> GiveVerdict:
+        """Take a custom tool away from an agent at once."""
+        if self._tools is None:
+            return GiveVerdict.NOT_ALLOWED
+        taken = Giving(agent_id, tool.server_id, tool.tool, "")
+        return await self._tools.take(workspace.workspace_id, taken)
+
 
 def agent_routes(app: FastAPI, agents: AgentSwitches | None, refuse_foreign: Callable[..., Any]) -> None:
     """The Agents tab's routes, every one behind the workspace door."""
@@ -241,9 +381,11 @@ def agent_routes(app: FastAPI, agents: AgentSwitches | None, refuse_foreign: Cal
         except PasskeyError as exc:
             raise HTTPException(status_code=409, detail=exc.code) from None
 
-    async def changed(workspace: WorkspaceRow, call: Awaitable[AgentVerdict]) -> WorkspaceAgentsOut:
+    async def changed(
+        workspace: WorkspaceRow, call: Awaitable[AgentVerdict | GiveVerdict]
+    ) -> WorkspaceAgentsOut:
         verdict = await stored(call)
-        if verdict is not AgentVerdict.DONE:
+        if verdict not in {AgentVerdict.DONE, GiveVerdict.DONE}:
             raise HTTPException(status_code=409, detail=verdict.value)
         return await stored(ready().view(workspace))
 
@@ -275,6 +417,29 @@ def agent_routes(app: FastAPI, agents: AgentSwitches | None, refuse_foreign: Cal
     async def set_workspace(workspace: InWorkspace, change: SignedSwitchIn) -> WorkspaceAgentsOut:
         wanted = SwitchIn(enabled=change.enabled, cap_minor=change.cap_minor)
         return await changed(workspace, ready().set_workspace(workspace, wanted, change.credential))
+
+    @app.get("/api/workspaces/{slug}/agent-tools")
+    async def tool_choices(workspace: InWorkspace) -> tuple[ToolChoiceOut, ...]:
+        del workspace  # the door has checked the address; approved servers are the tenant's
+        return () if agents is None else await stored(agents.tool_choices())
+
+    @app.post(
+        "/api/workspaces/{slug}/agents/{agent_id}/tools/options", dependencies=[Depends(refuse_foreign)]
+    )
+    async def tool_options(workspace: InWorkspace, agent_id: UUID, giving: GiveToolIn) -> StepUpOptions:
+        del workspace  # the door has checked the address; the purpose names the agent
+        return StepUpOptions(options=await stored(ready().tool_options(agent_id, giving)))
+
+    @app.post("/api/workspaces/{slug}/agents/{agent_id}/tools", dependencies=[Depends(refuse_foreign)])
+    async def give_tool(
+        workspace: InWorkspace, agent_id: UUID, giving: SignedGiveToolIn
+    ) -> WorkspaceAgentsOut:
+        wanted = GiveToolIn(server_id=giving.server_id, tool=giving.tool, fingerprint=giving.fingerprint)
+        return await changed(workspace, ready().give_tool(workspace, agent_id, wanted, giving.credential))
+
+    @app.post("/api/workspaces/{slug}/agents/{agent_id}/tools/remove", dependencies=[Depends(refuse_foreign)])
+    async def take_tool(workspace: InWorkspace, agent_id: UUID, tool: ToolIn) -> WorkspaceAgentsOut:
+        return await changed(workspace, ready().take_tool(workspace, agent_id, tool))
 
     @app.post("/api/workspaces/{slug}/settings/options", dependencies=[Depends(refuse_foreign)])
     async def workspace_options(workspace: InWorkspace, change: SwitchIn) -> StepUpOptions:

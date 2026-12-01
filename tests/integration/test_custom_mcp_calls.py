@@ -217,7 +217,7 @@ def test_a_read_tool_of_an_approved_server_is_called_with_its_key(test_db: Scrat
         return await r.call({"q": "weather", "limit": 3}), r.server
 
     result, server = rig(test_db, use)
-    assert result == McpCallResult(McpCallVerdict.DONE, "Sunny, 21 degrees.", False)
+    assert result == McpCallResult(McpCallVerdict.DONE, "Sunny, 21 degrees.", False, went_out=True)
     assert server.called == [(URL, "search", {"q": "weather", "limit": 3}, KEY.get_secret_value())]
     assert server.listed == [KEY.get_secret_value()]  # the list was checked first, with the key
     ((outcome, reason, details),) = calls_audited(test_db)

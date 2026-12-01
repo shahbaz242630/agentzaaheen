@@ -242,6 +242,33 @@ def test_second_hop_reading_then_searching_is_blocked() -> None:
     assert run(call("web.search", q="x"), the_state=after).reason is DenyReason.SPLIT_RUN_REQUIRED
 
 
+def _custom(server: str) -> ToolSpec:
+    return ToolSpec(
+        name=f"mcp.{server}.search",
+        level=ToolLevel.READ,
+        output_data_class=DataClass.PUBLIC,
+        outbound=True,
+        description="A custom server's tool.",
+    )
+
+
+def test_a_custom_servers_answer_may_go_back_to_it_but_never_on_to_another() -> None:
+    # Its answer counts as public, but it is someone else's: one server must not pass it to another.
+    one, two = _custom("one"), _custom("two")
+    tools = agent(tools=frozenset({one.name, two.name, "web.search", "metrics.mrr"}))
+    after = state().after_result(one, tokens=10)
+    assert after.read_from == frozenset({"one"})
+    assert run(call(one.name, q="more"), the_agent=tools, the_state=after, spec=one).allowed
+    for spec in (two, TOOLS["web.search"]):
+        refused = run(call(spec.name, q="x"), the_agent=tools, the_state=after, spec=spec)
+        assert refused.reason is DenyReason.OTHER_SERVER
+    assert run(call("metrics.mrr"), the_agent=tools, the_state=after).allowed  # not outbound
+    # Our own outbound tools mark nothing: after a web search, a custom server may still be asked.
+    searched = state().after_result(TOOLS["web.search"], tokens=10)
+    assert searched.read_from == frozenset()
+    assert run(call(one.name, q="x"), the_agent=tools, the_state=searched, spec=one).allowed
+
+
 def test_trusted_internal_numbers_do_not_taint_the_run() -> None:
     after = state().after_result(TOOLS["metrics.mrr"], tokens=10)
     assert after.trust is Trust.TRUSTED

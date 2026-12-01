@@ -78,6 +78,7 @@ function agent(role_id: string, title: string): AgentOut {
     cap_minor: null,
     spent_minor: 0,
     newer_version: false,
+    tools: [],
   };
 }
 const EMPTY: WorkspaceAgents = { enabled: false, cap_minor: null, spent_minor: 0, agents: [], switches: true };

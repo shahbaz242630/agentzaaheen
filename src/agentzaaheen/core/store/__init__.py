@@ -34,6 +34,13 @@ Must never:
     module reads tables directly); query a tenant table outside ``Database.scoped``.
 """
 
+from agentzaaheen.core.store.agent_mcp_tools import (
+    AgentMcpToolRows,
+    FailureCount,
+    GivenMcpTool,
+    McpCallRecord,
+    McpCallRows,
+)
 from agentzaaheen.core.store.agents import (
     AgentChange,
     AgentRow,
@@ -112,6 +119,7 @@ __all__ = [
     "RUN_INTERRUPTED",
     "Access",
     "AgentChange",
+    "AgentMcpToolRows",
     "AgentRow",
     "AgentRows",
     "AllNamePrints",
@@ -134,11 +142,15 @@ __all__ = [
     "Database",
     "DatabaseSettings",
     "EngagedSwitch",
+    "FailureCount",
+    "GivenMcpTool",
     "ItemKind",
     "KeptTurn",
     "KillSwitchRows",
     "KnowledgeRows",
     "McpApproval",
+    "McpCallRecord",
+    "McpCallRows",
     "McpTest",
     "McpToolRow",
     "Migration",

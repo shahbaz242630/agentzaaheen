@@ -39,6 +39,9 @@ DOORS = {
     "tools/name_prints.py",
     # The runner: the workspace comes from the job's own saved record (with may_run), never from the run.
     "src/agentzaaheen/core/runner/run.py",
+    # Custom MCP tools given to agents: the workspace comes from the API door's address or the runner's
+    # own (from the job's saved record).
+    "src/agentzaaheen/core/policy/agent_mcp_tools.py",
     # The Claude key's slot: always the fixed Agent Zaaheen workspace (Chairman, 25 Oct 2026), never chosen.
     "tools/vault_key.py",
     # Chat records: the workspace comes from the API door's address, or is Agent Zaaheen's for the Board's

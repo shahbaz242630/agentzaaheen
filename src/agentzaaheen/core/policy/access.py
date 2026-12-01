@@ -79,6 +79,9 @@ class Operation(StrEnum):
     APPROVE_CUSTOM_MCP = "approve_custom_mcp"
     SAVE_CUSTOM_MCP_KEY = "save_custom_mcp_key"
     SWITCH_OFF_CUSTOM_MCP = "switch_off_custom_mcp"
+    # Slice 3b-1b: giving an agent a custom tool widens its reach (a passkey); taking one away does not.
+    GIVE_MCP_TOOL = "give_mcp_tool"
+    TAKE_MCP_TOOL = "take_mcp_tool"
 
 
 REDUCES_RISK = frozenset(
@@ -107,6 +110,7 @@ REDUCES_RISK = frozenset(
         Operation.TEST_CUSTOM_MCP,
         Operation.REMOVE_CUSTOM_MCP,
         Operation.SWITCH_OFF_CUSTOM_MCP,
+        Operation.TAKE_MCP_TOOL,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
