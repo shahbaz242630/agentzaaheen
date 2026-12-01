@@ -5,6 +5,7 @@ import type { Deps } from "./probe";
 import {
   decide,
   EVERY_MS,
+  interval,
   pingsFor,
   quiet,
   QUIET_EVERY_MS,
@@ -57,8 +58,12 @@ describe("readReminders", () => {
     [env({}), "1 to 5 projects"],
     [env(Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`p${i}`, { name: "P", watch: ["a"], reminder: `r${i}` }]))), "1 to 5 projects"],
     [env({ Zaaheen: one.zaaheen }), "lowercase words"],
-    [env({ zaaheen: { ...one.zaaheen, extra: 1 } }), "only a name, watch and reminder"],
-    [env({ zaaheen: "x" }), "only a name, watch and reminder"],
+    [env({ zaaheen: { ...one.zaaheen, extra: 1 } }), "only a name, watch, reminder and every_hours"],
+    [env({ zaaheen: "x" }), "only a name, watch, reminder and every_hours"],
+    [env({ zaaheen: { ...one.zaaheen, every_hours: 0 } }), "every_hours must be"],
+    [env({ zaaheen: { ...one.zaaheen, every_hours: 25 } }), "every_hours must be"],
+    [env({ zaaheen: { ...one.zaaheen, every_hours: 1.5 } }), "every_hours must be"],
+    [env({ zaaheen: { ...one.zaaheen, every_hours: "3" } }), "every_hours must be"],
     [env({ zaaheen: { ...one.zaaheen, name: "Zaa<b>" } }), "name is not usable"],
     [env({ zaaheen: { ...one.zaaheen, watch: [] } }), "1 to 5 check slugs"],
     [env({ zaaheen: { ...one.zaaheen, watch: ["a", "b", "c", "d", "e", "f"] } }), "1 to 5 check slugs"],
@@ -69,6 +74,13 @@ describe("readReminders", () => {
     [env({ zaaheen: one.zaaheen, eva: { name: "Eva", watch: ["eva"], reminder: "zaaheen-reminder" } }), "share a reminder"],
   ])("refuses an odd setting %#", (raw, message) => {
     expect(() => readReminders(raw)).toThrow(message);
+  });
+
+  it("reads a project's own interval in hours (the morning briefing: every 3 hours)", () => {
+    const briefing = { briefing: { name: "Morning briefing", watch: ["yaqzan-morning-briefing"], reminder: "briefing-reminder", every_hours: 3 } };
+    expect(readReminders(env(briefing))?.reminders[0]?.everyMs).toBe(3 * 60 * MIN);
+    expect(readReminders(env({ b: { ...briefing.briefing, every_hours: 1 } }))?.reminders[0]?.everyMs).toBe(60 * MIN);
+    expect(readReminders(env({ b: { ...briefing.briefing, every_hours: 24 } }))?.reminders[0]?.everyMs).toBe(24 * 60 * MIN);
   });
 
   it("allows five projects and five watched checks", () => {
@@ -178,6 +190,32 @@ describe("decide", () => {
     const quietDay = decide(Z, ok, { ...FRESH, lastRefresh: NOON - REFRESH_MS + MIN }, NOON);
     expect(quietDay).toEqual({ action: "none", next: { downSince: null, lastSent: null, lastRefresh: NOON - REFRESH_MS + MIN }, why: "Zaaheen is healthy." });
     expect(decide(Z, ok, FRESH, NOON).why).toBe("Zaaheen is healthy; its reminder check is kept fresh so it never alerts by itself.");
+  });
+});
+
+describe("a project's own interval (the morning briefing, incident 2026-11-13)", () => {
+  const B: Reminder = { project: "briefing", name: "Morning briefing", watch: ["yaqzan-morning-briefing"], reminder: "briefing-reminder", everyMs: 3 * 60 * MIN };
+  const down = statuses({ "yaqzan-morning-briefing": "down", "briefing-reminder": "up" });
+  const since = (ago: number): Remembered => ({ downSince: NOON - ago, lastSent: NOON - ago, lastRefresh: null });
+
+  it("waits its own interval, not 30 minutes", () => {
+    expect(decide(B, down, since(30 * MIN), NOON).action).toBe("none");
+    expect(decide(B, down, since(3 * 60 * MIN - MIN), NOON).action).toBe("none");
+    const due = decide(B, down, since(3 * 60 * MIN), NOON);
+    expect(due.action).toBe("remind");
+    expect(due.why).toContain("every 3 h)");
+  });
+
+  it("its own interval holds day and night; the products keep 30 min (hourly at night)", () => {
+    expect(interval(B, NIGHT)).toBe(3 * 60 * MIN);
+    expect(interval(B, NOON)).toBe(3 * 60 * MIN);
+    expect(interval(Z, NOON)).toBe(EVERY_MS);
+    expect(interval(Z, NIGHT)).toBe(QUIET_EVERY_MS);
+  });
+
+  it("acknowledging still stops it, and a sent briefing resets it", () => {
+    expect(decide(B, statuses({ "yaqzan-morning-briefing": "down", "briefing-reminder": "paused" }), since(5 * 60 * MIN), NOON).action).toBe("none");
+    expect(decide(B, statuses({ "yaqzan-morning-briefing": "up", "briefing-reminder": "paused" }), since(5 * 60 * MIN), NOON).action).toBe("reset");
   });
 });
 
