@@ -12,6 +12,9 @@
 // Healthchecks, so these pings never ring. No web address of our own is needed.
 //
 // What Healthchecks answers is only matched against our own slugs; every log line is our own words.
+//
+// The morning briefing is watched the same way (incident 2026-11-13: it stopped for 18 days and its
+// one alert was missed), but its reminder repeats every few hours ("every_hours"), not every 30 min.
 
 import { SettingsError } from "./errors";
 import type { Deps } from "./probe";
@@ -25,6 +28,8 @@ export interface Reminder {
   readonly watch: readonly string[];
   // The reminder check's slug.
   readonly reminder: string;
+  // How often to remind, if not every 30 minutes (hourly in quiet hours).
+  readonly everyMs?: number;
 }
 
 export interface ReminderSettings {
@@ -49,6 +54,7 @@ const MAX_REMINDERS = 5;
 // The 5-minute run's worst case: one read of every check, then up and down pings per reminder.
 export const MAX_REMINDER_CALLS = 1 + 2 * MAX_REMINDERS;
 const MAX_WATCH = 5;
+const MAX_EVERY_HOURS = 24;
 const API = "https://healthchecks.io/api/v3/checks/";
 const TIMEOUT_MS = 8_000;
 const MAX_ANSWER_BYTES = 256 * 1024;
@@ -60,6 +66,7 @@ export interface RawReminderEnv {
 }
 
 // REMINDERS: {"zaaheen": {"name": "Zaaheen", "watch": ["zaaheen", "zaaheen-workers"], "reminder": "zaaheen-reminder"}}
+// Optional per project: "every_hours": 1 to 24 (whole hours), e.g. 3 for the morning briefing.
 // Not set means no reminders. When it is set, the read key and ping key must be usable.
 export function readReminders(env: RawReminderEnv): ReminderSettings | null {
   const raw = (env.REMINDERS ?? "").trim();
@@ -84,10 +91,10 @@ export function readReminders(env: RawReminderEnv): ReminderSettings | null {
 
 function readOne(project: string, entry: unknown): Reminder {
   if (!SLUG_RE.test(project)) throw new SettingsError("a reminder's project id is not lowercase words joined by hyphens");
-  if (!isRecord(entry) || !Object.keys(entry).every((k) => ["name", "watch", "reminder"].includes(k))) {
-    throw new SettingsError(`${project}: give only a name, watch and reminder`);
+  if (!isRecord(entry) || !Object.keys(entry).every((k) => ["name", "watch", "reminder", "every_hours"].includes(k))) {
+    throw new SettingsError(`${project}: give only a name, watch, reminder and every_hours`);
   }
-  const { name, watch, reminder } = entry;
+  const { name, watch, reminder, every_hours: everyHours } = entry;
   if (typeof name !== "string" || !NAME_RE.test(name)) throw new SettingsError(`${project}: the name is not usable`);
   if (!Array.isArray(watch) || watch.length === 0 || watch.length > MAX_WATCH || !watch.every((w) => typeof w === "string" && SLUG_RE.test(w))) {
     throw new SettingsError(`${project}: watch must be 1 to ${MAX_WATCH} check slugs`);
@@ -95,7 +102,11 @@ function readOne(project: string, entry: unknown): Reminder {
   if (typeof reminder !== "string" || !SLUG_RE.test(reminder) || (watch as string[]).includes(reminder)) {
     throw new SettingsError(`${project}: the reminder must be its own check slug`);
   }
-  return { project, name, watch: watch as string[], reminder };
+  if (everyHours === undefined) return { project, name, watch: watch as string[], reminder };
+  if (typeof everyHours !== "number" || !Number.isInteger(everyHours) || everyHours < 1 || everyHours > MAX_EVERY_HOURS) {
+    throw new SettingsError(`${project}: every_hours must be a whole number of hours from 1 to ${MAX_EVERY_HOURS}`);
+  }
+  return { project, name, watch: watch as string[], reminder, everyMs: everyHours * 60 * 60_000 };
 }
 
 export type CheckStatus = "up" | "down" | "paused" | "other";
@@ -169,7 +180,7 @@ export function decide(reminder: Reminder, statuses: ReadonlyMap<string, CheckSt
   if (own === "paused") {
     return { action: "none", next: remembered, why: `${reminder.name} has been down for ${forHow}; the Chairman acknowledged it, so no reminder is sent.` };
   }
-  const every = quiet(nowMs) ? QUIET_EVERY_MS : EVERY_MS;
+  const every = interval(reminder, nowMs);
   if (nowMs - lastSent >= every) {
     return {
       action: "remind",
@@ -178,6 +189,11 @@ export function decide(reminder: Reminder, statuses: ReadonlyMap<string, CheckSt
     };
   }
   return { action: "none", next: remembered, why: `${reminder.name} has been down for ${forHow}; the next reminder is due within ${minutes(every - (nowMs - lastSent))}.` };
+}
+
+// A project's own interval (whole hours, so never more often than hourly in quiet hours either).
+export function interval(reminder: Reminder, nowMs: number): number {
+  return reminder.everyMs ?? (quiet(nowMs) ? QUIET_EVERY_MS : EVERY_MS);
 }
 
 export function quiet(nowMs: number): boolean {
