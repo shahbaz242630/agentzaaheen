@@ -21,6 +21,7 @@ from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.policy import AgentControl, AgentVerdict, Budget, Target
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, RunTicket
+from agentzaaheen.core.runner import door as door_module
 from agentzaaheen.core.runner.door import DoorChecks, ToolAnswer, wrapped
 from agentzaaheen.core.sdk import DataClass, ToolLevel, ToolSpec, Trust
 from agentzaaheen.core.store import AuditRows, Database, KillSwitchRows, SwitchScope
@@ -479,3 +480,49 @@ def test_pausing_this_agent_mid_run_stops_its_next_call(test_db: ScratchDb, libr
 
     run(body())
     assert [a.reason for a in answers] == [None, "gate.agent_paused"]
+
+
+def test_a_malformed_call_is_refused_not_a_crash(test_db: ScratchDb, library: RoleLibrary) -> None:
+    answers: list[ToolAnswer] = []
+
+    async def during(ticket: RunTicket) -> None:
+        assert ticket.door is not None
+        answers.append(await ticket.door.use("uptime.read", {}, target="not a target"))  # type: ignore[arg-type]
+
+    go(test_db, library, FakeAgent(during=during), Ran())
+    assert answers[0].reason == "door.bad_call"
+
+
+def test_switches_that_cannot_be_read_mean_no_call(
+    test_db: ScratchDb, library: RoleLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers: list[ToolAnswer] = []
+
+    async def broken(*_args: object) -> object:
+        raise ConnectionError("down")
+
+    async def during(ticket: RunTicket) -> None:
+        assert ticket.door is not None
+        monkeypatch.setattr(door_module, "load_kill_switches", broken)
+        answers.append(await ticket.door.use("uptime.read", {}))
+
+    ran = Ran()
+    go(test_db, library, FakeAgent(during=during), ran)
+    assert answers[0].reason == "door.switches_unreadable"
+    assert ran.asked == []
+
+
+def test_at_most_twenty_proposals_per_run(test_db: ScratchDb, library: RoleLibrary) -> None:
+    target = Target(kind="email", ref="eva-support")
+    steps = [("email.draft", {"text": f"Note {n}"}, target) for n in range(21)]
+    answers, during = calls(*steps)
+    checks = DoorChecks(owners={"email": lambda _project, _t: True})
+    agent = FakeAgent(
+        role_id="sales",
+        tools=frozenset({"email.draft"}),
+        budget=Budget(steps=50, tokens=10_000, seconds=30),
+        during=during,
+    )
+    go(test_db, library, agent, Ran(), role="sales", checks=checks)
+    assert [a.reason for a in answers[-2:]] == [None, "door.too_many_proposals"]
+    assert len(run(_actions(test_db))) == 20
