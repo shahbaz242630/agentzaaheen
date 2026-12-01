@@ -36,7 +36,7 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api import ChatBackend
-from agentzaaheen.core.llm_gateway import ChatModel, ChatReply, FactChat, Inspect, Tool, catalogue
+from agentzaaheen.core.llm_gateway import ChatModel, ChatReply, Exchange, FactChat, Inspect, Tool, catalogue
 from agentzaaheen.core.net import (
     AccessSource,
     DownloadPolicy,
@@ -95,7 +95,13 @@ class SwitchedChat:
         self._inspect = inspect
         self._log = get_logger("agentzaaheen.chat", model=LOCAL_MODEL_ID)
 
-    async def ask(self, question: str, facts: str, workspace: str | None = None) -> ChatReply:
+    async def ask(
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+    ) -> ChatReply:
         """Answer with the tools of the items that are on; with none if the switches can't be read."""
         try:
             tools, skills = self._switched.build(await self._switched.standing())
@@ -103,7 +109,7 @@ class SwitchedChat:
             say(self._log, "chat_switches_unreadable", code=exc.code.value, effect="no_tools")
             tools, skills = [], ""
         chat = FactChat(self._model, self.model_id, tools=tools, skills=skills, inspect=self._inspect)
-        return await chat.ask(question, facts, workspace)
+        return await chat.ask(question, facts, workspace, history)
 
 
 def model_chat(  # noqa: PLR0913  # the server, then each optional part of the chat

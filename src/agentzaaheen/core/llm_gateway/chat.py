@@ -1,6 +1,10 @@
 """The dashboard chat: one question, answered from the facts on screen, with read-only tools (F05, F06).
 
-The model gets a fixed system prompt, the facts as data, and the question.
+The model gets a fixed system prompt, the conversation so far (at most the
+last :data:`REMEMBERED` exchanges and :data:`REMEMBERED_CHARS` characters,
+oldest dropped first; F19 slice 4), then the facts as data and the question.
+The facts go with the newest question only: they are today's, and win over
+anything said earlier.
 Optionally it also gets a closed list of read-only tools and a short
 catalogue of skills (``tools``): it may ask for up to ``max_steps`` tool
 results, one at a time, before it must answer. A tool or argument that is
@@ -35,9 +39,15 @@ If a card is marked SAMPLE, say those numbers are made-up sample data.
 If the facts include product documents, answer from them and name the document in square brackets.
 You cannot take actions. If asked to do something, say that actions come later,
 as proposals the owner approves.
+Earlier questions and answers in this conversation come before the facts, so you can follow on;
+if they differ from the facts, the facts are newer and win.
 Write short plain text (no markdown tables), at most a few sentences or a short list."""
 
 MAX_ANSWER_CHARS = 4000
+REMEMBERED = (
+    6  # exchanges sent with each question (Chairman, 27 Oct 2026: a CPU model is slow on long prompts)
+)
+REMEMBERED_CHARS = 8000  # and at most this many characters of them, oldest dropped first
 # Records a Board inspection before it happens: (workspace slug, tool name, choice). Raises if it could not.
 Inspect = Callable[[str, str, str], Awaitable[None]]
 LAST_STEP = "You have used all your tool calls. Write the final answer now, with no tool block."
@@ -54,6 +64,14 @@ class ChatModel(Protocol):
 
 
 @dataclass(frozen=True)
+class Exchange:
+    """One earlier question in this conversation and the answer it got (oldest first in a history)."""
+
+    question: str
+    answer: str
+
+
+@dataclass(frozen=True)
 class ChatReply:
     """The answer, and what was used to reach it (e.g. ``"Skill: triage-failing-build"``)."""
 
@@ -61,13 +79,42 @@ class ChatReply:
     used: tuple[str, ...] = ()
 
 
+def remembered(history: Sequence[Exchange]) -> tuple[Exchange, ...]:
+    """What of ``history`` the model gets: the last :data:`REMEMBERED`, within :data:`REMEMBERED_CHARS`."""
+    kept: list[Exchange] = []
+    size = 0
+    for exchange in reversed(history[-REMEMBERED:]):
+        size += len(exchange.question) + len(exchange.answer)
+        if size > REMEMBERED_CHARS:
+            break
+        kept.append(exchange)
+    return tuple(reversed(kept))
+
+
 def build_messages(
-    question: str, facts: str, tools: Sequence[Tool] = (), skills: str = ""
+    question: str,
+    facts: str,
+    tools: Sequence[Tool] = (),
+    skills: str = "",
+    history: Sequence[Exchange] = (),
 ) -> list[dict[str, str]]:
-    """The exact first messages sent: the fixed rules (plus tools), then the facts and the question."""
+    """The exact first messages: the rules (plus tools), earlier exchanges, then the facts and question.
+
+    ``history`` is sent as given (``FactChat`` trims it with :func:`remembered`).
+    """
     system = SYSTEM_PROMPT if not tools else f"{SYSTEM_PROMPT}\n\n{tools_prompt(tools, skills)}"
-    user = f"<facts>\n{facts.replace('</facts>', '')}\n</facts>\n\nQuestion: {question}"
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    messages = [{"role": "system", "content": system}]
+    for exchange in history:  # no earlier words may open or close a facts block
+        messages += [
+            {"role": "user", "content": f"Question: {_unfenced(exchange.question)}"},
+            {"role": "assistant", "content": _unfenced(exchange.answer)},
+        ]
+    user = f"<facts>\n{_unfenced(facts)}\n</facts>\n\nQuestion: {question}"
+    return [*messages, {"role": "user", "content": user}]
+
+
+def _unfenced(text: str) -> str:
+    return text.replace("<facts>", "").replace("</facts>", "")
 
 
 class FactChat:
@@ -95,11 +142,19 @@ class FactChat:
         self._temperature = temperature
         self._log = get_logger("agentzaaheen.chat", model=model_id)
 
-    async def ask(self, question: str, facts: str, workspace: str | None = None) -> ChatReply:
+    async def ask(
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+    ) -> ChatReply:
         """The trimmed answer and what it used, or ``SourceError(BAD_RESPONSE)`` if the model said nothing.
 
         ``workspace`` (a slug) is the one workspace this question is asked in, set by
         the door; ``None`` is the Board. Tools are narrowed to it before the model sees them.
+        ``history`` is this conversation's earlier exchanges, oldest first, read from the
+        records by the door (never from the page); only :func:`remembered` of it is sent.
         """
         inspecting = workspace is None and self._inspect is not None
         tools = {
@@ -107,7 +162,10 @@ class FactChat:
             for name, tool in self._tools.items()
             if (narrowed := tool.for_workspace(workspace, inspecting=inspecting)) is not None
         }
-        messages = build_messages(question, facts, tuple(tools.values()), self._skills)
+        earlier = remembered(history)
+        if history:
+            say(self._log, "chat_remembered", entries=len(earlier), count=len(history))
+        messages = build_messages(question, facts, tuple(tools.values()), self._skills, earlier)
         used: list[str] = []
         for step in range(self._max_steps + 1):
             last = step == self._max_steps or not tools
