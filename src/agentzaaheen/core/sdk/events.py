@@ -404,6 +404,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A custom MCP server's test did not list its tools (http {status}) after {duration_ms} ms.",
         explains="code",
     ),
+    "mcp_call_answered": LogEvent(
+        "info",
+        what="A custom MCP server answered a tool call ({outcome}): {chars} characters back for {entries} "
+        "characters sent, in {duration_ms} ms.",
+        why="An approved read tool was called (ADR-SEC-011); the words sent and received are never logged.",
+    ),
+    "mcp_call_failed": LogEvent(
+        "warning",
+        what="A custom MCP server did not answer a tool call (http {status}) after {duration_ms} ms.",
+        explains="code",
+    ),
+    "custom_mcp_call_decided": LogEvent(
+        "info",
+        what="A call to the custom MCP server {server} ({tool}) ended as {verdict}.",
+        why="Every call to a server we did not write is checked first and written down (ADR-SEC-011); "
+        "a refusal names the rule, never the words.",
+    ),
     "passkey_decided": LogEvent(
         "info",
         what="A passkey step ({action}) ended as {verdict}.",

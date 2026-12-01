@@ -61,7 +61,14 @@ from agentzaaheen.core.net.client import (
 )
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.net.heartbeat import HEALTHCHECKS_PING_HOST, HeartbeatClient, check_ping_url
-from agentzaaheen.core.net.mcp_probe import McpListing, McpTool, check_mcp_url, list_tools
+from agentzaaheen.core.net.mcp_probe import (
+    McpListing,
+    McpReply,
+    McpTool,
+    call_tool,
+    check_mcp_url,
+    list_tools,
+)
 from agentzaaheen.core.net.model import (
     SERVER_MODEL_HOST,
     AccessSource,
@@ -89,6 +96,7 @@ __all__ = [
     "JsonClient",
     "KeySource",
     "McpListing",
+    "McpReply",
     "McpTool",
     "ModelClient",
     "NetError",
@@ -97,6 +105,7 @@ __all__ = [
     "OtlpSender",
     "PushClient",
     "StatusProbe",
+    "call_tool",
     "check_base_url",
     "check_mcp_url",
     "check_model_url",

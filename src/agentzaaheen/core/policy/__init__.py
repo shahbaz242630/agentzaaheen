@@ -62,6 +62,7 @@ from agentzaaheen.core.policy.claude_key import (
     key_problem,
 )
 from agentzaaheen.core.policy.custom_mcp import RESERVED_NAMES, CustomMcpControl, McpVerdict
+from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallResult, McpCallVerdict
 from agentzaaheen.core.policy.gate import (
     MAX_TOOLS_PER_AGENT,
     AgentPolicy,
@@ -140,6 +141,9 @@ __all__ = [
     "KillSwitches",
     "Ledger",
     "LifecycleVerdict",
+    "McpCallResult",
+    "McpCallVerdict",
+    "McpCaller",
     "McpVerdict",
     "ModelKeyControl",
     "ModelKeyStatus",
