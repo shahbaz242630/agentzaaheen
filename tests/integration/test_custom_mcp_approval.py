@@ -641,3 +641,19 @@ def test_a_key_that_cannot_be_deleted_never_stops_a_removal(
     assert run(body()) == McpVerdict.DONE
     (line,) = lines(capsys, "custom_mcp_key_not_deleted")
     assert (line["server"], line["code"], line["level"]) == ("example", "store.unavailable", "warning")
+
+
+def test_each_server_keeps_its_own_key(test_db: ScratchDb) -> None:
+    async def use(b: Bench) -> tuple[list[tuple[str, str | None]], set[UUID], set[UUID]]:
+        one = await b.added("one")
+        two = await b.added("two")
+        await b.save_key("one", KEY)
+        await b.save_key("two", OTHER)
+        await b.test("one")
+        await b.test("two")
+        return b.tester.asked, set(await b.control.keys_saved()), {one.id, two.id}
+
+    asked, saved, both = bench(test_db, use)
+    assert asked == [(URL, KEY.get_secret_value()), (URL, OTHER.get_secret_value())]
+    assert saved == both
+    assert len(stored(test_db)) == 2
