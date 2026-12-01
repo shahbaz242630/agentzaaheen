@@ -8,6 +8,7 @@ not read at the next start.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -41,6 +42,7 @@ from agentzaaheen.core.store import (
 from tests.fixtures.name_prints import PRINTER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import Server, connect_as, run
+from tests.unit.test_log_door_lines import lines
 from tools import chat_tools, dashboard, dashboard_switches, laptop_db, vault_key
 
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -385,6 +387,50 @@ def test_each_chat_reads_back_its_conversation_until_new_chat_or_sign_out(
         return [r["ended_why"] for r in rows]
 
     assert run(ended()) == ["new_chat", "signed_out"]
+
+
+def test_the_model_remembers_the_conversation_from_the_sealed_records(
+    ui: Path, laptop_url: SecretStr, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F19 slice 4, end to end: a follow-up reaches the model with the exchange before; New chat forgets."""
+    key_file = tmp_path / "vault.key"
+    vault_key.main(["make-key"], key_file=key_file)
+    sent: list[list[dict[str, str]]] = []
+
+    def model(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": f"Answer {len(sent)}."}}]})
+
+    device = SoftAuthenticator()
+    argv = ["--enrol-passkey", "--vault-key", str(key_file), "--model-url", "http://127.0.0.1:8766"]
+    app = start(ui, laptop_url, argv, sign_in=True, transport=httpx.MockTransport(model))
+    code = capsys.readouterr().out.split("The code to type on the Customize page is ")[1].split()[0]
+
+    def asked(client: TestClient, words: str) -> None:
+        body = {"model_id": chat_tools.LOCAL_MODEL_ID, "question": words}
+        assert client.post("/api/chat", json=body, headers=HERE).status_code == 200
+
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        options = client.post("/api/passkey/enrol/options", json={"code": code}, headers=HERE).json()[
+            "options"
+        ]
+        client.post(
+            "/api/passkey/enrol", json={"code": code, "credential": device.register(options)}, headers=HERE
+        )
+        asked(client, "How is revenue?")
+        asked(client, "And last week?")
+        client.post("/api/chat/new", json={}, headers=HERE)
+        asked(client, "Start again")
+
+    first, follow_up, fresh = (m[1:] for m in sent)  # after the rules
+    assert len(first) == 1
+    assert follow_up[:2] == [
+        {"role": "user", "content": "Question: How is revenue?"},
+        {"role": "assistant", "content": "Answer 1."},
+    ]
+    assert follow_up[2]["content"].endswith("Question: And last week?")
+    assert len(fresh) == 1  # New chat: nothing remembered
+    assert lines(capsys, "chat_remembered")[0]["entries"] == 1
 
 
 def ask_after_switching_off(client: TestClient) -> str:

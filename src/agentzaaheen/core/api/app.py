@@ -75,7 +75,7 @@ from agentzaaheen.core.api.views import (
 )
 from agentzaaheen.core.api.workspaces import SCOPE_KEY, InWorkspace, WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.llm_gateway import ChatReply
+from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.policy import Verdict
 from agentzaaheen.core.registry import Kind
 from agentzaaheen.core.sdk import SourceError, elapsed_ms, failed, get_logger, say, span, traceparent
@@ -148,8 +148,14 @@ class ChatBackend(Protocol):
         """Which entry of the model menu this is."""
         ...
 
-    async def ask(self, question: str, facts: str, workspace: str | None = None) -> ChatReply:
-        """The answer to ``question``, from ``facts`` and read-only tools, and what it used.
+    async def ask(
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+    ) -> ChatReply:
+        """The answer to ``question``, from ``facts``, read-only tools and the conversation so far.
 
         ``workspace`` is the one workspace asked in (its slug), or ``None`` for the Board.
         """
@@ -385,6 +391,10 @@ def _no_data(workspace: WorkspaceRow) -> ProjectSummary:
     )
 
 
+def _where(workspace: WorkspaceRow | None) -> str:
+    return "board" if workspace is None else workspace.slug
+
+
 def _route_template(request: Request) -> str:
     """The matched route's template (``/api/projects/{project_id}``), never the filled-in path."""
     template = getattr(request.scope.get("route"), "path", None)
@@ -519,6 +529,32 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     custom_mcp_routes(app, custom_mcp, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
 
+    async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:
+        """The conversation going on in this chat, read from the records (never from the page)."""
+        if chats is None:
+            return ()
+        try:
+            going = await chats.going_on(workspace)
+        except StoreError as exc:  # answered without memory rather than not at all
+            say(log, "chat_history_unavailable", workspace=_where(workspace), code=exc.code.value)
+            return ()
+        except SourceError as exc:  # a turn that will not open: altered, moved, or no master key
+            code = str(exc.detail_code or exc.code)
+            say(log, "chat_history_unavailable", workspace=_where(workspace), code=code)
+            return ()
+        return () if going is None else tuple(Exchange(t.question, t.answer) for t in going.turns)
+
+    async def kept(workspace: WorkspaceRow | None, question: str, answered: ChatAnswer, sample: bool) -> None:
+        """Keep the turn; the answer is shown even if keeping it fails (the line says it was not kept)."""
+        if chats is None:
+            return
+        try:
+            await chats.keep(
+                workspace, question, answered.answer, model_id=answered.model_id, from_sample=sample
+            )
+        except StoreError as exc:
+            say(log, "chat_record_failed", workspace=_where(workspace), code=exc.code.value)
+
     async def answer(  # the question, what it is answered from, and where it was asked
         question: ChatQuestion,
         facts: str,
@@ -539,33 +575,24 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
             await busy.acquire()
         finally:
             queue.waiting -= 1
+        # Inside the turn: the conversation is read after the question before it was kept, and this
+        # answer is kept before the next question reads it, so a waiting follow-up sees what it follows.
         try:
+            history = await earlier(workspace)
             try:
                 reply = await chat.ask(
-                    question.question, facts, None if workspace is None else workspace.slug
+                    question.question, facts, None if workspace is None else workspace.slug, history
                 )
             except SourceError as exc:
                 say(log, "chat_failed", code=exc.reason_code, status=exc.status)
                 raise HTTPException(status_code=502, detail=exc.reason_code) from None
+            used = [*reply.used, *(d for d in documents if d not in reply.used)]
+            answered = ChatAnswer(
+                model_id=chat.model_id, answer=reply.answer, from_sample=sample, used=tuple(used[:8])
+            )
+            await kept(workspace, question.question, answered, sample)
         finally:
             busy.release()
-        used = [*reply.used, *(d for d in documents if d not in reply.used)]
-        answered = ChatAnswer(
-            model_id=chat.model_id, answer=reply.answer, from_sample=sample, used=tuple(used[:8])
-        )
-        if chats is not None:
-            # The answer is shown even if keeping it fails: the line says it was not kept.
-            try:
-                await chats.keep(
-                    workspace,
-                    question.question,
-                    answered.answer,
-                    model_id=answered.model_id,
-                    from_sample=sample,
-                )
-            except StoreError as exc:
-                where = "board" if workspace is None else workspace.slug
-                say(log, "chat_record_failed", workspace=where, code=exc.code.value)
         return answered
 
     @app.post("/api/chat", dependencies=[Depends(_refuse_foreign)])

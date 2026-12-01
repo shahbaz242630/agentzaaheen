@@ -8,6 +8,7 @@ A fake backend stands in for the model; no server and no network.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import httpx
@@ -16,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
-from agentzaaheen.core.llm_gateway import ChatReply
+from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
@@ -33,8 +34,12 @@ class FakeChat:
         self.error = error
         self.asked: list[tuple[str, str]] = []
         self.workspaces: list[str | None] = []
+        self.histories: list[tuple[Exchange, ...]] = []
 
-    async def ask(self, question: str, facts: str, workspace: str | None = None) -> ChatReply:
+    async def ask(
+        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+    ) -> ChatReply:
+        self.histories.append(tuple(history))
         self.asked.append((question, facts))
         self.workspaces.append(workspace)
         if self.error is not None:

@@ -11,6 +11,7 @@ long queue is still refused.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -20,7 +21,7 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import MAX_WAITING
-from agentzaaheen.core.llm_gateway import ChatReply
+from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.policy import ChatTurn, Conversation
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import StoreError, StoreErrorCode
@@ -154,7 +155,10 @@ class SlowChat(FakeChat):
         self.most = 0
         self.started = 0
 
-    async def ask(self, question: str, facts: str, workspace: str | None = None) -> ChatReply:
+    async def ask(
+        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+    ) -> ChatReply:
+        self.histories.append(tuple(history))
         self.started += 1
         self.running += 1
         self.most = max(self.most, self.running)

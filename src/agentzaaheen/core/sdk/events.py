@@ -621,6 +621,18 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A chat question waits its turn: {entries} ahead of it.",
         why="The model answers one question at a time, so the next waits instead of being refused.",
     ),
+    "chat_remembered": LogEvent(
+        "info",
+        what="The model got {entries} earlier exchanges of the conversation ({count} kept) with it.",
+        why="It remembers the last 6 exchanges (Chairman, 27 Oct 2026) so a follow-up question makes sense.",
+    ),
+    "chat_history_unavailable": LogEvent(
+        "warning",
+        what="The model answered the {workspace} chat without the earlier conversation: {said}",
+        explains="code",
+        next="The question was still answered, only without memory. If this repeats, check the laptop "
+        "database is running and the vault key has not changed.",
+    ),
     "chats_forgotten": LogEvent(
         "info",
         what="Removed {entries} chat conversations not used for 12 months.",
