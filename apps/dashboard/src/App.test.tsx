@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { failureReply, notConnectedReply, SAMPLE_NOTE } from "./components/ChatPanel";
+import { DOCUMENT_SAMPLE_NOTE, failureReply, notConnectedReply, SAMPLE_NOTE } from "./components/ChatPanel";
 import sample from "./contract/sample.json";
 
 const NO_AGENTS = { enabled: false, cap_minor: null, spent_minor: 0, agents: [], switches: false };
@@ -324,6 +324,28 @@ describe("the chat with the local model connected", () => {
     );
     await ask("What is escalated to me?");
     expect(await screen.findByText(/There are 2 escalations\./)).toHaveTextContent(SAMPLE_NOTE);
+  });
+
+  it("says the documents are real when an answer quoted them on a sample project", async () => {
+    const used = ["Document: site/src/pages/pricing.astro"];
+    serveChat(() =>
+      Promise.resolve(reply({ model_id: "local-gemma", answer: "Pro is on the pricing page.", from_sample: true, used })),
+    );
+    await ask("How much is Pro?");
+    const shown = await screen.findByText(/Pro is on the pricing page\./);
+    expect(shown).toHaveTextContent(DOCUMENT_SAMPLE_NOTE);
+    expect(shown).not.toHaveTextContent(SAMPLE_NOTE);
+  });
+
+  it("keeps the plain sample note when no document was used", async () => {
+    const used = ["Skill: triage-failing-build"];
+    serveChat(() =>
+      Promise.resolve(reply({ model_id: "local-gemma", answer: "Two escalations.", from_sample: true, used })),
+    );
+    await ask("What is escalated to me?");
+    const shown = await screen.findByText(/Two escalations\./);
+    expect(shown).toHaveTextContent(SAMPLE_NOTE);
+    expect(shown).not.toHaveTextContent(DOCUMENT_SAMPLE_NOTE);
   });
 
   it("says which skill and reads an answer used", async () => {

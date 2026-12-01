@@ -2,9 +2,9 @@ import { Bot, Mic, SendHorizontal, SquarePen } from "lucide-react";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { ApiError, api, type ChatAnswer, type ModelChoice } from "../api";
-import { type ChatThreads, SAMPLE_NOTE } from "../chatThreads";
+import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, SAMPLE_NOTE } from "../chatThreads";
 
-export { SAMPLE_NOTE };
+export { DOCUMENT_SAMPLE_NOTE, SAMPLE_NOTE };
 
 export const SUGGESTIONS = [
   "Summarise yesterday's actions",
@@ -24,8 +24,11 @@ export function notConnectedReply(model: ModelChoice | undefined, projectName: s
 }
 
 // The answer as shown: the model's words, then the sample note and what it used (skills, reads).
+// When product documents were used, the note says those are real and only the cards are samples.
 export function answerText(answer: ChatAnswer): string {
-  const notes = [answer.from_sample ? SAMPLE_NOTE : null, answer.used.length > 0 ? `Used: ${answer.used.join(" · ")}` : null];
+  const documents = answer.used.some((label) => label.startsWith("Document: "));
+  const sample = documents ? DOCUMENT_SAMPLE_NOTE : SAMPLE_NOTE;
+  const notes = [answer.from_sample ? sample : null, answer.used.length > 0 ? `Used: ${answer.used.join(" · ")}` : null];
   return [answer.answer, ...notes.filter((note) => note !== null)].join("\n\n");
 }
 
