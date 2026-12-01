@@ -15,10 +15,19 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from agentzaaheen.core.net import McpListing, NetError, NetErrorCode, check_mcp_url, list_tools
+from agentzaaheen.core.net import (
+    McpListing,
+    McpReply,
+    NetError,
+    NetErrorCode,
+    call_tool,
+    check_mcp_url,
+    list_tools,
+)
 from agentzaaheen.core.net.mcp_probe import DEADLINE_S, Resolver
 
 URL = "https://mcp.example.com/mcp"
+PINNED = "https://93.184.216.34/mcp"  # the checked number of mcp.example.com: no second lookup
 TOOLS = [
     {"name": "search", "description": "Search the web.", "inputSchema": {"type": "object"}},
     {"name": "fetch", "description": "Fetch a page.\x07\x1b[31m", "inputSchema": {"type": "object"}},
@@ -107,7 +116,7 @@ def test_it_lists_tools_and_only_ever_says_hello_and_asks_for_the_list(stream: b
     assert listing.server_name == "Example server"
     methods = [b.get("method") for b in server.bodies()]
     assert methods == ["initialize", "notifications/initialized", "tools/list"]
-    assert all(r.method == "POST" and str(r.url) == URL for r in server.seen)
+    assert all(r.method == "POST" and str(r.url) == PINNED for r in server.seen)
 
 
 def test_it_sends_nothing_of_ours_only_our_client_name() -> None:
@@ -307,7 +316,7 @@ def test_a_saved_key_goes_as_a_bearer_header_on_every_message_to_that_address_on
     asyncio.run(list_tools(URL, key, resolver=public, transport=httpx.MockTransport(server.handle)))
     assert len(server.seen) == 3
     assert all(r.headers["authorization"] == f"Bearer {key.get_secret_value()}" for r in server.seen)
-    assert all(str(r.url) == URL for r in server.seen)
+    assert all(str(r.url) == PINNED for r in server.seen)
     assert key.get_secret_value() not in capsys.readouterr().err  # never in a log line
 
 
@@ -319,4 +328,118 @@ def test_a_redirect_never_carries_the_key_onwards() -> None:
                 URL, SecretStr("k" * 20), resolver=public, transport=httpx.MockTransport(server.handle)
             )
         )
-    assert [str(r.url) for r in server.seen] == [URL]  # the Location was not followed
+    assert [str(r.url) for r in server.seen] == [PINNED]  # the Location was not followed
+
+
+# ---- the pinned address and calling a tool (ADR-SEC-011, F20 slice 3a)
+
+
+def test_the_connection_goes_to_the_checked_number_with_the_name_for_tls_and_host() -> None:
+    server = FakeServer()
+    probe(server)
+    for request in server.seen:
+        assert request.url.host == "93.184.216.34"
+        assert request.headers["host"] == "mcp.example.com"
+        assert request.extensions["sni_hostname"] == "mcp.example.com"  # the certificate is checked by name
+
+
+def test_the_name_is_looked_up_once_so_a_changed_answer_is_never_used() -> None:
+    answers = [["93.184.216.34"], ["10.0.0.5"]]  # a rebinding server: public first, private next
+
+    async def rebinding(_host: str) -> Sequence[str]:
+        return answers.pop(0)
+
+    server = FakeServer()
+    probe(server, resolver=rebinding)
+    assert answers == [["10.0.0.5"]]  # never asked a second time
+    assert all(r.url.host == "93.184.216.34" for r in server.seen)
+
+
+def test_an_ipv6_number_is_written_in_brackets() -> None:
+    async def six(_host: str) -> Sequence[str]:
+        return ["2606:2800:220:1:248:1893:25c8:1946"]
+
+    server = FakeServer()
+    probe(server, resolver=six)
+    assert all(r.url.host == "2606:2800:220:1:248:1893:25c8:1946" for r in server.seen)
+
+
+class ToolServer(FakeServer):
+    """Also answers ``tools/call`` with ``content`` (and ``isError``)."""
+
+    def __init__(self, content: list[object], *, is_error: bool = False, structured: object = None) -> None:
+        super().__init__()
+        self.content = content
+        self.is_error = is_error
+        self.structured = structured
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body.get("method") == "tools/call":
+            self.seen.append(request)
+            result: dict[str, object] = {"content": self.content, "isError": self.is_error}
+            if self.structured is not None:
+                result["structuredContent"] = self.structured
+            return self.answer(body["id"], result, {})
+        return super().handle(request)
+
+
+def call(server: FakeServer, tool: str = "search", arguments: dict[str, object] | None = None) -> McpReply:
+    return asyncio.run(
+        call_tool(
+            URL, tool, {"q": "weather"} if arguments is None else arguments,
+            SecretStr("k" * 20), resolver=public, transport=httpx.MockTransport(server.handle),
+        )
+    )  # fmt: skip
+
+
+def test_a_call_says_hello_then_calls_once_with_the_key_and_joins_the_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = ToolServer(
+        [
+            {"type": "text", "text": "Sunny."},
+            {"type": "image", "data": "AAAA"},
+            {"type": "text", "text": "\x07Warm."},
+        ]
+    )
+    reply = call(server)
+    assert reply == McpReply(text="Sunny.\n[image left out]\nWarm.", is_error=False)
+    methods = [b.get("method") for b in server.bodies()]
+    assert methods == ["initialize", "notifications/initialized", "tools/call"]
+    assert server.bodies()[2]["params"] == {"name": "search", "arguments": {"q": "weather"}}
+    assert all(r.headers["authorization"] == "Bearer " + "k" * 20 for r in server.seen)
+    err = capsys.readouterr().err
+    for words in ("weather", "Sunny", "k" * 20):  # sizes only, never words
+        assert words not in err
+
+
+def test_a_reply_that_says_it_failed_is_marked() -> None:
+    assert call(ToolServer([{"type": "text", "text": "No such city."}], is_error=True)).is_error
+
+
+def test_structured_content_is_used_when_there_is_no_text() -> None:
+    assert call(ToolServer([], structured={"temp": 21})).text == '{"temp": 21}'
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("search", {"q": "x" * (9 * 1024)}),  # over 8 KB
+        ("bad name!", {}),
+        ("search", {"when": object()}),  # not plain data
+    ],
+)
+def test_nothing_is_sent_for_odd_tools_or_too_much(tool: str, arguments: dict[str, object]) -> None:
+    server = ToolServer([])
+    with pytest.raises(NetError) as caught:
+        call(server, tool, arguments)
+    assert caught.value.net_code is NetErrorCode.BLOCKED
+    assert server.seen == []
+
+
+def test_a_call_refused_by_the_server_is_a_code_without_its_words() -> None:
+    server = FakeServer(status=401)
+    with pytest.raises(NetError) as caught:
+        call(server)
+    assert caught.value.net_code is NetErrorCode.AUTH
