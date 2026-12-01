@@ -23,14 +23,20 @@ import pytest
 
 from agentzaaheen.core.policy import Ledger
 from agentzaaheen.core.store import (
+    AgentMcpToolRows,
     AgentRows,
     AllSealedSecrets,
     Briefings,
     ChatRows,
     CustomMcpRows,
     DailySummaries,
+    GivenMcpTool,
     KillSwitchRows,
     KnowledgeRows,
+    McpCallRecord,
+    McpCallRows,
+    McpTest,
+    McpToolRow,
     MissRow,
     ModelCallMisses,
     ModelCalls,
@@ -132,7 +138,8 @@ async def _fill_every_table(url: str) -> None:
             RoleVersion("monitoring", "f" * 64, {"ROLE.md": "# Monitoring"}, "read", NOW)
         )
         agents = AgentRows(here)
-        await agents.add(NewAgent(uuid4(), "monitoring", "f" * 64, "local-gemma", by=CHAIRMAN, at=NOW))
+        agent_id = uuid4()
+        await agents.add(NewAgent(agent_id, "monitoring", "f" * 64, "local-gemma", by=CHAIRMAN, at=NOW))
         await agents.put_settings(WorkspaceSettings(False, None, CHAIRMAN, NOW, None))
         await WorkspaceSources(here).connect_github("owner/walled", by=CHAIRMAN, at=NOW)
         await ScoutRuns(here).start(
@@ -157,8 +164,21 @@ async def _fill_every_table(url: str) -> None:
             at=NOW,
             idle_after=timedelta(hours=3),
         )
-        await CustomMcpRows(db.scoped(TENANT)).add(  # a custom MCP server (ADR-041)
-            uuid4(), "walled", "https://mcp.example.com/", added_by=CHAIRMAN, added_at=NOW
+        servers, server_id = CustomMcpRows(db.scoped(TENANT)), uuid4()
+        await servers.add(  # a custom MCP server (ADR-041), approved, one tool given, one call kept (F20)
+            server_id, "walled", "https://mcp.example.com/", added_by=CHAIRMAN, added_at=NOW
+        )
+        await servers.record_test(
+            server_id,
+            McpTest(NOW, "mcp.listed", "Walled", (McpToolRow("search", "Search."),), 0, "a" * 64),
+        )
+        await servers.approve(server_id, fingerprint="a" * 64, read_only=("search",), by=CHAIRMAN, at=NOW)
+        given = GivenMcpTool(agent_id, server_id, "search", "read", "a" * 64, CHAIRMAN, NOW, NOW)
+        await AgentMcpToolRows(here).give(given)
+        await McpCallRows(db.scoped(TENANT)).add(
+            McpCallRecord(
+                uuid4(), server_id, uuid4(), "search", NOW, "mcp_call.done", None, True, False, 2, None, 5
+            )
         )
         await KnowledgeRows(here).replace("README.md", "a" * 40, [("Walled", "A passage.")], at=NOW)  # F12
 

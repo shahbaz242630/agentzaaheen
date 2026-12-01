@@ -52,6 +52,7 @@ class DenyReason(StrEnum):
     ABOVE_AGENT_CEILING = "gate.above_agent_ceiling"
     ABOVE_PROJECT_CEILING = "gate.above_project_ceiling"
     SPLIT_RUN_REQUIRED = "gate.split_run_required"
+    OTHER_SERVER = "gate.other_server"  # a run that read a custom server's answer may send only to it
     STEP_BUDGET = "gate.step_budget_exceeded"
     TOKEN_BUDGET = "gate.token_budget_exceeded"  # noqa: S105  # nosec B105  # a reason code, not a secret
     TIME_BUDGET = "gate.time_budget_exceeded"
@@ -125,11 +126,14 @@ class RunState(_Frozen):
     tokens_used: int = Field(default=0, ge=0)
     trust: Trust = Trust.TRUSTED
     data_class: DataClass = DataClass.PUBLIC
+    read_from: frozenset[str] = frozenset()  # the custom MCP servers whose answers entered the run
 
     def after_result(self, spec: ToolSpec, tokens: int) -> RunState:
         """Return the state after a tool result (and its tokens) entered the run."""
+        server = custom_server(spec.name)
         return self.model_copy(
             update={
+                "read_from": self.read_from | ({server} if server is not None else set()),
                 "steps_used": self.steps_used + 1,
                 "tokens_used": self.tokens_used + max(tokens, 0),
                 "trust": combine_trust(self.trust, spec.result_trust),
@@ -228,12 +232,23 @@ def _check_levels(ctx: _Context) -> _Denial | None:
     return None
 
 
+def custom_server(tool: str) -> str | None:
+    """The custom MCP server a gate tool belongs to (``mcp.<server>.<tool>``), or ``None`` for ours."""
+    parts = tool.split(".")
+    return parts[1] if len(parts) >= 3 and parts[0] == "mcp" else None  # mcp, server, tool
+
+
 def _check_split_run(ctx: _Context) -> _Denial | None:
     # The lethal trifecta: untrusted content + private data + a free-form way out.
+    spec = _spec(ctx)
     tainted = ctx.state.trust is Trust.UNTRUSTED
     private = ctx.state.data_class is not DataClass.PUBLIC
-    if _spec(ctx).outbound and tainted and private:
+    if spec.outbound and tainted and private:
         return DenyReason.SPLIT_RUN_REQUIRED, None
+    # A custom server's answer counts as public, but it is someone else's: it may go back to that
+    # server, never on to another one (so one server cannot pass what it read to another, F20 3b-1b).
+    if spec.outbound and any(server != custom_server(spec.name) for server in ctx.state.read_from):
+        return DenyReason.OTHER_SERVER, None
     return None
 
 

@@ -437,6 +437,37 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Every call to a server we did not write is checked first and written down (ADR-SEC-011); "
         "a refusal names the rule, never the words.",
     ),
+    "custom_mcp_paused": LogEvent(
+        "warning",
+        what="A custom MCP server failed 5 times in a row, so it is paused for an hour.",
+        why="A server that keeps failing is given a rest instead of more calls (ADR-SEC-011).",
+        next="Nothing to do if it comes back; if it keeps failing, test it on the MCP tab.",
+    ),
+    "custom_mcp_call_not_kept": LogEvent(
+        "warning",
+        what="A call to a custom MCP server could not be written down ({code}).",
+        why="The database did not take the call's record, so the limits may count one call too few.",
+        next="Check that the database is running; the next calls are refused if it cannot be read.",
+    ),
+    "agent_tools_decided": LogEvent(
+        "info",
+        what="Giving or taking a custom tool ({action}, {tool}) ended as {verdict}.",
+        why="The Chairman gives an agent a custom MCP tool with Windows Hello, tool by tool (ADR-SEC-011); "
+        "the audit log keeps the same decision.",
+    ),
+    "agent_tools_left_out": LogEvent(
+        "info",
+        what="Agent {agent_id} could not use every custom tool given to it in this run.",
+        why="A tool counts only while its server is approved as when it was given, at or under the "
+        "agent's permission, and an agent has at most 6 tools in all.",
+        next='On the Agents tab, give again any tool marked "No longer counts", or take one away.',
+    ),
+    "agent_tools_unreadable": LogEvent(
+        "warning",
+        what="Agent {agent_id}'s custom tools could not be read ({code}); it runs with its own tools only.",
+        why="Without the record of what was given, nothing extra is handed to the run.",
+        next="Check that the database is running.",
+    ),
     "passkey_decided": LogEvent(
         "info",
         what="A passkey step ({action}) ended as {verdict}.",

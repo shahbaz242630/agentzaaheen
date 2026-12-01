@@ -23,7 +23,7 @@ from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import MAX_WAITING
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.policy import ChatTurn, Conversation
-from agentzaaheen.core.sdk import SourceError, SourceErrorCode
+from agentzaaheen.core.sdk import SourceError, SourceErrorCode, install_log_sink
 from agentzaaheen.core.store import StoreError, StoreErrorCode
 from tests.unit.test_api_chat import NOW, OURS, QUESTION, FakeChat
 from tests.unit.test_api_chat_records import FakeRecords
@@ -181,9 +181,13 @@ async def until(check: object) -> None:
     raise AssertionError("never happened")
 
 
-def test_a_second_question_waits_its_turn_and_is_answered(capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_second_question_waits_its_turn_and_is_answered() -> None:
     chat = SlowChat()
     app = create_app(SamplePortfolio(NOW), chat=chat)
+    said: list[dict[str, object]] = []
+
+    def waiting() -> list[dict[str, object]]:
+        return [line for line in said if line.get("event") == "chat_waiting"]
 
     async def scenario() -> list[httpx.Response]:
         async with httpx.AsyncClient(
@@ -192,17 +196,22 @@ def test_a_second_question_waits_its_turn_and_is_answered(capsys: pytest.Capture
             first = ask(c, "/api/workspaces/zaaheen/chat", "one")
             await until(lambda: chat.started == 1)
             second = ask(c, "/api/workspaces/sandoq-kin/chat", "two")
-            await asyncio.sleep(0.05)
+            await until(lambda: bool(waiting()))  # it reached the queue (no guessing how long that takes)
+            await asyncio.sleep(0.02)
             assert chat.started == 1  # the second waits: never two answers at once
             chat.release.set()
             return [await first, await second]
 
-    first, second = asyncio.run(scenario())
+    install_log_sink(lambda line: said.append(dict(line)))
+    try:
+        first, second = asyncio.run(scenario())
+    finally:
+        install_log_sink(None)
     assert (first.status_code, second.status_code) == (200, 200)
     assert (first.json()["answer"], second.json()["answer"]) == ("answer to one", "answer to two")
     assert chat.workspaces == ["zaaheen", "sandoq-kin"]  # answered in the order asked
     assert chat.most == 1
-    (line,) = lines(capsys, "chat_waiting")
+    (line,) = waiting()
     assert line["entries"] == 1
 
 

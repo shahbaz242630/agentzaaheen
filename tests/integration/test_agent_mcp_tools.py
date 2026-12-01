@@ -51,6 +51,7 @@ from agentzaaheen.core.store import (
     AuditRows,
     Database,
     FailureCount,
+    GivenMcpTool,
     McpCallRows,
     StoreError,
     StoreErrorCode,
@@ -569,6 +570,32 @@ def test_in_a_run_a_given_read_tool_goes_through_the_gate_to_the_server(
     assert gate == ["gate.allowed", "gate.allowed"]
 
 
+def test_in_a_run_what_one_server_answered_never_goes_on_to_another(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> list[list[str | None]]:
+        first, second = await r.approve("example"), await r.approve("second")
+        agent = await r.agent(switched_on=True)
+        await r.give(agent, first)
+        await r.give(agent, second)
+        seen: list[list[str | None]] = []
+
+        def asking(*tools: str) -> object:
+            async def during(ticket: RunTicket) -> None:
+                assert ticket.door is not None
+                seen.append([(await ticket.door.use(t, {"q": "x"})).reason for t in tools])
+
+            return during
+
+        steps = ("mcp.example.search", "mcp.example.search", "mcp.second.search")
+        await runner(r).run(EVA, agent, FakeAgent(tools=frozenset(), during=asking(*steps)))
+        await runner(r).run(EVA, agent, FakeAgent(tools=frozenset(), during=asking("mcp.second.search")))
+        return seen
+
+    assert rig(test_db, library, use) == [[None, None, "gate.other_server"], [None]]
+    assert ("deny", "gate.other_server") in [(o, code) for o, code, _ in audited(test_db, "tool.call")]
+
+
 def test_in_a_run_a_given_acting_tool_is_only_a_proposal(test_db: ScratchDb, library: RoleLibrary) -> None:
     answers: list[ToolAnswer] = []
 
@@ -808,3 +835,33 @@ def test_the_agents_tab_gives_lists_and_takes_a_tool(test_db: ScratchDb, library
         GiveVerdict.NOT_ALLOWED,
         (),
     ]
+
+
+def test_two_given_tools_that_come_out_with_one_gate_name_are_both_left_out(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    # Giving refuses a clash; here the rows are written straight to the store ("my-docs" and "my_docs").
+    async def use(r: Rig) -> list[str]:
+        dashed, underscored = await r.approve("my-docs"), await r.approve("my_docs")
+        agent = await r.agent()
+        rows = AgentMcpToolRows(r.db.scoped(TENANT, EVA))
+        for server in (dashed, underscored):
+            await rows.give(GivenMcpTool(agent, server, "search", "read", PRINT, "user:chairman", NOW, NOW))
+        return sorted((await r.tools.for_run(EVA, agent, uuid4(), ceiling=ToolLevel.READ, room=6)).specs)
+
+    assert rig(test_db, library, use) == []
+
+
+def test_the_agents_tab_shows_each_agent_only_its_own_tools(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> list[tuple[str, ...]]:
+        server = await r.approve()
+        reader, actor = await r.agent("monitoring"), await r.agent("ops")
+        await r.give(reader, server, "search")
+        await r.give(actor, server, "send")
+        passkeys = PasskeyApprovals(
+            r.db, TENANT, RegistryControl(r.db, TENANT, registry()), SITE, enrol_code=CODE, clock=r.clock
+        )
+        tab = DashboardAgents(AgentControl(r.db, TENANT, r.library, r.clock), passkeys, r.library, r.tools)
+        return [tuple(t.tool for t in a.tools) for a in (await tab.view(WORKSPACE)).agents]
+
+    assert rig(test_db, library, use) == [("search",), ("send",)]
