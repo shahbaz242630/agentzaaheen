@@ -22,7 +22,8 @@ run that **did not run** (``denied``): it gets a run row, so the morning
 briefing names it.
 
 **During:** the agent gets a :class:`~agentzaaheen.core.runner.agent.RunTicket`
-and must finish inside its time budget.
+and must finish inside its time budget. Every tool it calls goes through the
+ticket's :class:`~agentzaaheen.core.runner.door.ToolDoor` and the gate (checkpoint 2).
 
 **After** (checkpoint 5): the run's end and its findings are saved together;
 its cost is added up from the Claude calls made for it (rounded up to the
@@ -65,10 +66,13 @@ from agentzaaheen.core.policy import (
     AuditOutcome,
     KillSwitches,
     Ledger,
+    ProjectPolicy,
     RunRefusal,
+    RunState,
     load_kill_switches,
 )
 from agentzaaheen.core.runner.agent import AgentResult, AgentWork, RunTicket, SystemWork, _mint
+from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings
 from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, NeedsALookError
 from agentzaaheen.core.sdk import (
@@ -160,6 +164,8 @@ class Runner:
         *,
         model: ChatModel | None = None,
         names: NameSource | None = None,
+        tool_runs: Mapping[str, ToolRun] | None = None,
+        door_checks: DoorChecks | None = None,
     ) -> None:
         self._db = db
         self._model = model  # agents never get it: only a CheckedModel that answers in their shape
@@ -167,6 +173,8 @@ class Runner:
         self._tenant = tenant_id
         self._agents = agents
         self._tools = dict(tools)
+        self._tool_runs = dict(tool_runs or {})  # how each read tool runs, when asked through a door
+        self._door_checks = door_checks or DoorChecks()
         self._clock = clock
         self._ledger = Ledger(db, tenant_id)
         self._log = get_logger("agentzaaheen.runner")
@@ -196,7 +204,9 @@ class Runner:
         refused = self._check_tools(work, agent.role_id, pack.permission)
         if refused is not None:
             return await self._denied(scope, who, refused, now)
-        return await self._start_and_work(scope, who, work, pack=pack.files, now=now, run_id=uuid4())
+        return await self._start_and_work(
+            scope, who, work, pack=pack.files, now=now, run_id=uuid4(), ceiling=ToolLevel(pack.permission)
+        )
 
     async def run_system(
         self, workspace_id: UUID, work: SystemWork, *, run_id: UUID | None = None
@@ -218,7 +228,9 @@ class Runner:
         refused = self._check_tools(work, work.role_id, "read")  # built-in jobs only ever read
         if refused is not None:
             return await self._denied(scope, who, refused, now)
-        return await self._start_and_work(scope, who, work, pack={}, now=now, run_id=run_id or uuid4())
+        return await self._start_and_work(
+            scope, who, work, pack={}, now=now, run_id=run_id or uuid4(), ceiling=ToolLevel.READ
+        )
 
     async def _start_and_work(  # noqa: PLR0913  # where, who, its instructions, the code, when, which run
         self,
@@ -229,6 +241,7 @@ class Runner:
         pack: Mapping[str, str],
         now: datetime,
         run_id: UUID,
+        ceiling: ToolLevel,
     ) -> RunReport:
         workspace_id = scope.require_workspace()
         try:
@@ -280,6 +293,7 @@ class Runner:
             if self._model is not None
             else None
         )
+        door = await self._door(who, work, workspace_id=workspace_id, run_id=run_id, now=now, ceiling=ceiling)
         ticket = _mint(
             run_id=run_id,
             workspace_id=workspace_id,
@@ -292,10 +306,36 @@ class Runner:
             started_at=now,
             model=checked,
             bookmarks=bookmarks,
+            door=door,
         )
         worked = await _work(work, ticket)
         steps = checked.attempts if checked is not None else 0
-        return await self._end(scope, start, worked, steps)
+        return await self._end(scope, start, worked, steps, door)
+
+    async def _door(  # noqa: PLR0913  # who, what, where, which run, when, how high
+        self,
+        who: _Who,
+        work: AgentWork,
+        *,
+        workspace_id: UUID,
+        run_id: UUID,
+        now: datetime,
+        ceiling: ToolLevel,
+    ) -> ToolDoor:
+        """The run's one door to its tools, as the gate sees it: this agent, its tools, its permission."""
+        agent = str(who.agent_id)  # the id a pause switch names
+        return ToolDoor(
+            self._db,
+            self._tenant,
+            state=RunState(run_id=run_id, agent=agent, project_id=workspace_id, started_at=now),
+            agent=AgentPolicy(agent=agent, tools=work.tools, ceiling=ceiling, budget=work.budget),
+            project=ProjectPolicy(project_id=workspace_id, ceiling=ceiling),
+            specs=self._tools,
+            runs=self._tool_runs,
+            checks=self._door_checks,
+            names=await self._known_names(),
+            clock=self._clock,
+        )
 
     def _check_tools(self, work: AgentWork, role_id: str, permission: str) -> RunCode | None:
         if work.role_id != role_id:
@@ -313,7 +353,9 @@ class Runner:
                 return RunCode.TOOL_ABOVE_PERMISSION
         return None
 
-    async def _end(self, scope: Scoped, start: RunStart, worked: _Worked, steps: int) -> RunReport:
+    async def _end(  # where, which run, how it went, its steps, its door
+        self, scope: Scoped, start: RunStart, worked: _Worked, steps: int, door: ToolDoor
+    ) -> RunReport:
         outcome, code, result = worked.outcome, worked.code, worked.result
         workspace = scope.require_workspace()
         checked = check_findings(result.findings if result is not None else (), await self._known_names())
@@ -331,7 +373,8 @@ class Runner:
         # Bookmarks move only past what was saved: nothing held back. (Only a run that ended well has a
         # result; one that failed, timed out or needs a look has none, so its bookmarks stay too.)
         moves = dict(result.bookmarks) if result is not None and not checked.held_back else {}
-        trust, data_class = Trust.TRUSTED, DataClass.PUBLIC
+        # What its tools brought in counts too: a run that read untrusted or private data says so.
+        trust, data_class = door.state.trust, door.state.data_class
         for finding in findings:
             trust = combine_trust(trust, finding.trust)
             data_class = max_data_class(data_class, finding.data_class)
@@ -355,7 +398,7 @@ class Runner:
                 outcome=outcome,
                 error_code=code,
             )
-            await Records(scope).end_run(record, findings, moves, moved_at=now)
+            await Records(scope).end_run(record, findings, moves, moved_at=now, proposals=door.proposals)
         except StoreError as exc:
             # The start stays without an end: it is closed as interrupted after its deadline.
             say(
