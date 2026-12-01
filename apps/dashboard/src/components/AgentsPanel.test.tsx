@@ -16,6 +16,7 @@ const monitoring: AgentOut = {
   cap_minor: null,
   spent_minor: 0,
   newer_version: false,
+  tools: [],
 };
 const sales: AgentOut = { ...monitoring, id: "22222222-2222-4333-8444-555555555555", role_id: "sales", title: "Sales" };
 const empty: WorkspaceAgents = { enabled: false, cap_minor: null, spent_minor: 0, agents: [], switches: true };
@@ -25,6 +26,28 @@ const ROLES = [
   { id: "sales", title: "Sales", mission: "Sell.", permission: "draft" },
 ];
 const SIGNED = { id: "cred", response: { signature: "sig" } };
+const SERVER_ID = "33333333-2222-4333-8444-555555555555";
+const PRINT = "c".repeat(64);
+const CHOICES = [
+  {
+    server_id: SERVER_ID,
+    server: "example",
+    tool: "search",
+    description: "Search the web.",
+    level: "read",
+    fingerprint: PRINT,
+    gate_name: "mcp.example.search",
+  },
+  {
+    server_id: SERVER_ID,
+    server: "example",
+    tool: "send",
+    description: "Send an email.",
+    level: "act",
+    fingerprint: PRINT,
+    gate_name: "mcp.example.send",
+  },
+];
 // The scout has its own tests (ScoutPanel.test.tsx); here it is never connected.
 const NO_SCOUT = {
   connected: false,
@@ -44,7 +67,14 @@ type Route = [status: number, body: unknown];
 function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}) {
   const fetch = vi.fn((path: string, init?: RequestInit) => {
     if (init?.method !== "POST") {
-      const body = path === "/api/roles" ? ROLES : path.endsWith("/scout") ? NO_SCOUT : start;
+      const body =
+        path === "/api/roles"
+          ? ROLES
+          : path.endsWith("/scout")
+            ? NO_SCOUT
+            : path.endsWith("/agent-tools")
+              ? CHOICES
+              : start;
       return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
     }
     const [status, body] = replies[path]?.shift() ?? [404, { detail: "nope" }];
@@ -175,6 +205,77 @@ describe("the Agents tab", () => {
     await userEvent.click(save as HTMLElement);
     expect(await screen.findByText(/Monthly cap \$25\.50/)).toBeInTheDocument();
     expect(posts(fetch)[0]).toEqual({ path: "/api/workspaces/eva/settings", body: { enabled: false, cap_minor: 2550 } });
+  });
+});
+
+describe("custom MCP tools on an agent", () => {
+  const SEARCH = { server_id: SERVER_ID, server: "example", tool: "search", level: "read" as const, live: true };
+
+  it("gives a tool with Windows Hello, signing exactly that tool of that approved list", async () => {
+    const credentials = windowsHello();
+    const given = { ...one, agents: [{ ...monitoring, tools: [SEARCH] }] };
+    const fetch = serve(one, {
+      [`${AGENT_PATH}/tools`]: [
+        [409, { detail: "agent_tools.needs_passkey" }],
+        [200, given],
+      ],
+      [`${AGENT_PATH}/tools/options`]: [[200, { options: { challenge: "t" } }]],
+    });
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    const picker = await screen.findByLabelText("Give Monitoring a tool from an approved MCP server");
+    await userEvent.selectOptions(picker, `${SERVER_ID}\nsearch`);
+    expect(screen.getByText("The server says (not checked): Search the web.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Give with Windows Hello" }));
+    expect(await screen.findByText("example · search")).toBeInTheDocument();
+    expect(screen.getByText("Custom tools (1 of 6)")).toBeInTheDocument();
+    expect(credentials.get).toHaveBeenCalledTimes(1);
+    const giving = { server_id: SERVER_ID, tool: "search", fingerprint: PRINT };
+    expect(posts(fetch)).toEqual([
+      { path: `${AGENT_PATH}/tools`, body: giving },
+      { path: `${AGENT_PATH}/tools/options`, body: giving },
+      { path: `${AGENT_PATH}/tools`, body: { ...giving, credential: SIGNED } },
+    ]);
+  });
+
+  it("offers only tools the agent does not have, and says when one acts", async () => {
+    serve({ ...one, agents: [{ ...monitoring, tools: [SEARCH] }] });
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    const picker = await screen.findByLabelText("Give Monitoring a tool from an approved MCP server");
+    expect(within(picker).queryByRole("option", { name: /search/ })).not.toBeInTheDocument();
+    expect(within(picker).getByRole("option", { name: "example: send (acts)" })).toBeInTheDocument();
+    expect(screen.getByText("only reads")).toBeInTheDocument();
+  });
+
+  it("takes a tool away at once, without Windows Hello", async () => {
+    const credentials = windowsHello();
+    const fetch = serve(
+      { ...one, agents: [{ ...monitoring, tools: [SEARCH] }] },
+      { [`${AGENT_PATH}/tools/remove`]: [[200, one]] },
+    );
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Take search away from Monitoring" }));
+    expect(await screen.findByText("Custom tools (0 of 6)")).toBeInTheDocument();
+    expect(credentials.get).not.toHaveBeenCalled();
+    expect(posts(fetch)).toEqual([
+      { path: `${AGENT_PATH}/tools/remove`, body: { server_id: SERVER_ID, tool: "search" } },
+    ]);
+  });
+
+  it("says plainly when a tool no longer counts, or a giving is refused", async () => {
+    windowsHello();
+    serve(
+      { ...one, agents: [{ ...monitoring, tools: [{ ...SEARCH, live: false, server: null }] }] },
+      { [`${AGENT_PATH}/tools`]: [[409, { detail: "agent_tools.above_permission" }]] },
+    );
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/No longer counts/)).toBeInTheDocument();
+    expect(screen.getByText("a removed server · search")).toBeInTheDocument();
+    await userEvent.selectOptions(
+      screen.getByLabelText("Give Monitoring a tool from an approved MCP server"),
+      `${SERVER_ID}\nsend`,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Give with Windows Hello" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This tool acts, and this agent's role may only read");
   });
 });
 

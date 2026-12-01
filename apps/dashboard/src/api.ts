@@ -193,6 +193,33 @@ export const RoleChoice = z.strictObject({
 });
 export type RoleChoice = z.infer<typeof RoleChoice>;
 
+// A custom MCP tool given to an agent (F20 slice 3b-1b). `live`: its server is still approved as when it was
+// given; otherwise it no longer counts and must be given again. Tool names are the server's own words.
+export const GivenTool = z.strictObject({
+  server_id: z.uuid(),
+  server: z.string().nullable(),
+  tool: z.string(),
+  level: z.enum(["read", "act"]),
+  live: z.boolean(),
+});
+export type GivenTool = z.infer<typeof GivenTool>;
+
+export const ToolChoice = z.strictObject({
+  server_id: z.uuid(),
+  server: z.string(),
+  tool: z.string(),
+  description: z.string(),
+  level: z.enum(["read", "act"]),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  gate_name: z.string().nullable(),
+});
+export type ToolChoice = z.infer<typeof ToolChoice>;
+export interface Giving {
+  server_id: string;
+  tool: string;
+  fingerprint: string;
+}
+
 export const AgentOut = z.strictObject({
   id: z.uuid(),
   role_id: item,
@@ -202,6 +229,7 @@ export const AgentOut = z.strictObject({
   cap_minor: z.int().nonnegative().nullable(),
   spent_minor: z.int().nonnegative(),
   newer_version: z.boolean(),
+  tools: z.array(GivenTool),
 });
 export type AgentOut = z.infer<typeof AgentOut>;
 
@@ -606,6 +634,14 @@ export const api = {
     postJson(`${workspacePath(slug)}/settings`, { ...change, credential }, WorkspaceAgents),
   workspaceOptions: async (slug: string, change: SwitchChange) =>
     (await postJson(`${workspacePath(slug)}/settings/options`, change, PasskeyOptions)).options,
+  // Custom MCP tools: giving one answers `agent_tools.needs_passkey` until Windows Hello signs exactly it.
+  agentTools: (slug: string) => getJson(`${workspacePath(slug)}/agent-tools`, z.array(ToolChoice)),
+  giveTool: (slug: string, agentId: string, giving: Giving, credential?: unknown) =>
+    postJson(`${agentPath(slug, agentId)}/tools`, { ...giving, credential }, WorkspaceAgents),
+  toolOptions: async (slug: string, agentId: string, giving: Giving) =>
+    (await postJson(`${agentPath(slug, agentId)}/tools/options`, giving, PasskeyOptions)).options,
+  takeTool: (slug: string, agentId: string, tool: { server_id: string; tool: string }) =>
+    postJson(`${agentPath(slug, agentId)}/tools/remove`, tool, WorkspaceAgents),
   // Removing a project: each answers `workspaces.needs_passkey` until Windows Hello signs that exact change.
   archive: (slug: string, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/archive`, { credential }, ArchiveResult),

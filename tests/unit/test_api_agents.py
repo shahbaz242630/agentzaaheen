@@ -10,15 +10,25 @@ import httpx
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
-from agentzaaheen.core.api.agents import RoleChoice, SwitchIn, WorkspaceAgentsOut, purpose
+from agentzaaheen.core.api.agents import (
+    GiveToolIn,
+    RoleChoice,
+    SwitchIn,
+    ToolChoiceOut,
+    ToolIn,
+    WorkspaceAgentsOut,
+    purpose,
+)
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy import AgentVerdict
+from agentzaaheen.core.policy import AgentVerdict, GiveVerdict
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
 AGENT = UUID("11111111-2222-4333-8444-555555555555")
+SERVER = UUID("22222222-3333-4444-8555-666666666666")
+PRINT = "a" * 64
 
 
 class FakeAgents:
@@ -53,6 +63,34 @@ class FakeAgents:
     async def options(self, step: str) -> dict[str, Any]:
         self.calls.append(("options", step))
         return {"challenge": "c"}
+
+    async def tool_choices(self) -> tuple[ToolChoiceOut, ...]:
+        self.calls.append(("tool_choices", None))
+        return (
+            ToolChoiceOut(
+                server_id=SERVER,
+                server="example",
+                tool="search",
+                description="Search the web.",
+                level="read",
+                fingerprint=PRINT,
+                gate_name="mcp.example.search",
+            ),
+        )
+
+    async def tool_options(self, agent_id: UUID, giving: GiveToolIn) -> dict[str, Any]:
+        self.calls.append(("tool_options", (agent_id, giving)))
+        return {"challenge": "t"}
+
+    async def give_tool(
+        self, workspace: WorkspaceRow, agent_id: UUID, giving: GiveToolIn, credential: dict[str, Any] | None
+    ) -> GiveVerdict:
+        self.calls.append(("give_tool", (workspace.slug, agent_id, giving, credential)))
+        return GiveVerdict.NEEDS_PASSKEY if credential is None else GiveVerdict.DONE
+
+    async def take_tool(self, workspace: WorkspaceRow, agent_id: UUID, tool: ToolIn) -> GiveVerdict:
+        self.calls.append(("take_tool", (workspace.slug, agent_id, tool)))
+        return GiveVerdict.DONE
 
 
 def client(agents: FakeAgents | None) -> TestClient:
@@ -180,3 +218,53 @@ def test_a_database_that_does_not_answer_or_a_passkey_problem_is_said_plainly() 
 def test_without_a_database_nothing_can_be_changed() -> None:
     refused = post(client(None), "/api/workspaces/eva/agents", {"role_id": "monitoring"})
     assert (refused.status_code, refused.json()) == (503, {"detail": "agents.read_only"})
+
+
+# ---- custom MCP tools (F20 slice 3b-1b)
+
+
+def test_the_tools_that_could_be_given_are_listed() -> None:
+    fake = FakeAgents()
+    (choice,) = client(fake).get("/api/workspaces/eva/agent-tools").json()
+    assert (choice["server"], choice["tool"], choice["level"], choice["gate_name"]) == (
+        "example",
+        "search",
+        "read",
+        "mcp.example.search",
+    )
+    assert client(None).get("/api/workspaces/eva/agent-tools").json() == []
+
+
+def test_giving_a_tool_needs_a_signature_for_exactly_it() -> None:
+    fake = FakeAgents()
+    c = client(fake)
+    wanted = {"server_id": str(SERVER), "tool": "search", "fingerprint": PRINT}
+    options = post(c, f"/api/workspaces/eva/agents/{AGENT}/tools/options", wanted)
+    unsigned = post(c, f"/api/workspaces/eva/agents/{AGENT}/tools", wanted)
+    signed = post(c, f"/api/workspaces/eva/agents/{AGENT}/tools", {**wanted, "credential": {"id": "x"}})
+    assert options.json() == {"options": {"challenge": "t"}}
+    assert (unsigned.status_code, unsigned.json()) == (409, {"detail": "agent_tools.needs_passkey"})
+    assert signed.status_code == 200
+    giving = GiveToolIn(server_id=SERVER, tool="search", fingerprint=PRINT)
+    assert ("tool_options", (AGENT, giving)) in fake.calls
+    assert ("give_tool", ("eva", AGENT, giving, {"id": "x"})) in fake.calls
+
+
+def test_taking_a_tool_away_is_done_at_once() -> None:
+    fake = FakeAgents()
+    body = {"server_id": str(SERVER), "tool": "search"}
+    assert post(client(fake), f"/api/workspaces/eva/agents/{AGENT}/tools/remove", body).status_code == 200
+    assert ("take_tool", ("eva", AGENT, ToolIn(server_id=SERVER, tool="search"))) in fake.calls
+
+
+def test_a_tool_name_or_fingerprint_that_is_not_one_is_refused_unasked() -> None:
+    fake = FakeAgents()
+    c = client(fake)
+    for body in (
+        {"server_id": str(SERVER), "tool": "a b", "fingerprint": PRINT},
+        {"server_id": str(SERVER), "tool": "x" * 129, "fingerprint": PRINT},
+        {"server_id": str(SERVER), "tool": "search", "fingerprint": "nope"},
+        {"server_id": "not-an-id", "tool": "search", "fingerprint": PRINT},
+    ):
+        assert post(c, f"/api/workspaces/eva/agents/{AGENT}/tools", body).status_code == 422
+    assert fake.calls == []

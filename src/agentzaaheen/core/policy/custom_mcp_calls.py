@@ -1,16 +1,18 @@
 """Calling a tool on an approved custom MCP server: every rule checked first (ADR-SEC-011, F20 slice 3a).
 
-:class:`McpCaller` is the only way a custom server's tool is called. Nothing
-in this slice hands it to an agent yet (slice 3b puts it behind the policy
-gate, with the run's data class and the split-run rule). Each call is checked
-in this order, and the first failure wins (a plain code, written down):
+:class:`McpCaller` is the only way a custom server's tool is called. An agent
+reaches it only through its run's tool door and the gate, and only for a tool
+the Chairman gave it (:mod:`~agentzaaheen.core.policy.agent_mcp_tools`, slice
+3b-1b). Each call is checked in this order, and the first failure wins (a plain
+code, written down):
 
 1. The server is **approved** (not requested, changed or removed), and the
    tool is one it lists that the Chairman ticked **"only reads"**. Acting tools
    are never called here: they become proposals (slice 3b).
 2. **Limits:** at most :data:`MAX_CALLS_PER_RUN` calls per run and
-   :data:`MAX_CALLS_PER_DAY` per server per day; a server that failed
+   :data:`MAX_CALLS_PER_DAY` per server per day (UTC); a server that failed
    :data:`PAUSE_AFTER_FAILURES` times in a row waits :data:`PAUSE_FOR`.
+   Counts that cannot be read refuse the call.
 3. **What goes out:** plain data of at most 8 KB, with no secret, and nothing
    the customer-data check finds (our customers' names, emails, phones, card
    numbers, payment IDs). Without a name list nothing goes (fails closed).
@@ -29,8 +31,10 @@ it, and the caller must still wrap it as untrusted. The arguments, the key
 and the reply are never logged or audited: only sizes, a hash of what was
 sent, the outcome and the time.
 
-The counts live in memory for this slice (a restart starts them again); slice
-3b keeps each call as a record, and the counts are then read from it.
+Every call is kept as a record (migration 0022) and the limits are read from
+those records, so a restart forgets nothing. Two runs calling at the very same
+moment could each pass a limit by one: the limits are a brake, not a vault.
+Only the run's first-call check (the fresh tool shapes) is kept in memory.
 """
 
 from __future__ import annotations
@@ -40,19 +44,28 @@ import json
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID, uuid4
 
 from pydantic import SecretStr
 
-from agentzaaheen.core.llm_gateway import KnownNames, customer_details_in
+from agentzaaheen.core.llm_gateway import KnownNames, NameSource, customer_details_in
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import LISTED, KeySlots
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.sdk import SourceError, contains_secret, get_logger, say
-from agentzaaheen.core.store import CustomMcpRow, CustomMcpRows, Database, McpTest, McpToolRow
+from agentzaaheen.core.store import (
+    CustomMcpRow,
+    CustomMcpRows,
+    Database,
+    McpCallRecord,
+    McpCallRows,
+    McpTest,
+    McpToolRow,
+    StoreError,
+)
 
 MAX_CALLS_PER_RUN = 10
 MAX_CALLS_PER_DAY = 200
@@ -62,7 +75,7 @@ MAX_OUT_BYTES = 8 * 1024
 MODEL_CHARS = 8000
 CALLER = "system:mcp-caller"
 _MISSING_KEY = "credential.missing"
-_KEPT_RUNS = 500  # runs whose first-call check and counts are remembered
+_KEPT_RUNS = 500  # runs whose first-call check is remembered
 
 
 class McpCallVerdict(StrEnum):
@@ -84,6 +97,7 @@ class McpCallVerdict(StrEnum):
     CHANGED = "mcp_call.changed"  # its tools changed: switched off
     BAD_ARGUMENTS = "mcp_call.bad_arguments"
     KEY_UNOPENED = "mcp_call.key_unopened"
+    NO_RECORDS = "mcp_call.no_records"  # the call records could not be read: the limits are unknown
     FAILED = "mcp_call.failed"  # the server did not answer: ``outcome`` says why
 
 
@@ -95,6 +109,8 @@ class McpCallResult:
     text: str = ""
     is_error: bool = False
     outcome: str | None = None  # the network's reason code when the server did not answer
+    went_out: bool = False  # the call itself was sent (it counts toward the run and day limits)
+    paused: bool = False  # this failure paused the server
 
 
 class ToolSeen(Protocol):
@@ -237,7 +253,6 @@ def _shape(data: object, depth: int = 0) -> object:
 
 @dataclass
 class _Run:
-    calls: int = 0
     shapes: dict[UUID, dict[str, str]] | None = None  # per server: the fresh, approved tool shapes
 
 
@@ -250,22 +265,20 @@ class McpCaller:
         tenant_id: UUID,
         *,
         keys: KeySlots,
-        names: KnownNames | None,
+        names: KnownNames | NameSource | None,
         lister: Lister,
         calling: Calling,
         clock: Callable[[], datetime],
     ) -> None:
         self._rows = CustomMcpRows(db.scoped(tenant_id))
+        self._calls = McpCallRows(db.scoped(tenant_id))
         self._ledger = Ledger(db, tenant_id)
         self._keys = keys
-        self._names = names
+        self._names = names  # read fresh for each call when it is a source (the store)
         self._lister = lister
         self._calling = calling
         self._clock = clock
         self._runs: OrderedDict[UUID, _Run] = OrderedDict()
-        self._days: dict[tuple[UUID, date], int] = {}
-        self._failures: dict[UUID, int] = {}
-        self._paused: dict[UUID, datetime] = {}
         self._log = get_logger("agentzaaheen.custom_mcp")
 
     async def call(
@@ -275,8 +288,11 @@ class McpCaller:
         now = self._clock()
         sent = _plain(arguments)
         server = await self._rows.get(server_name)
-        result = await self._checked(server, tool, arguments, sent=sent, run_id=run_id, now=now)
-        await self._record(server_name, tool, result, sent=sent, run_id=run_id, now=now)
+        try:
+            result = await self._checked(server, tool, arguments, sent=sent, run_id=run_id, now=now)
+        except StoreError:
+            result = McpCallResult(McpCallVerdict.NO_RECORDS)
+        await self._record(server_name, server, tool, result, sent=sent, run_id=run_id, now=now)
         return result
 
     def forget_run(self, run_id: UUID) -> None:
@@ -302,14 +318,11 @@ class McpCaller:
             return McpCallResult(McpCallVerdict.UNKNOWN_TOOL)
         if tool not in server.approval.read_only:
             return McpCallResult(McpCallVerdict.ACTS)
+        limited = await self._limited(server, run_id, now)
+        if limited is not None:
+            return McpCallResult(limited)
         run = self._run(run_id)
-        if run.calls >= MAX_CALLS_PER_RUN:
-            return McpCallResult(McpCallVerdict.RUN_LIMIT)
-        if self._days.get((server.id, now.date()), 0) >= MAX_CALLS_PER_DAY:
-            return McpCallResult(McpCallVerdict.DAY_LIMIT)
-        if self._paused.get(server.id, now) > now:
-            return McpCallResult(McpCallVerdict.PAUSED)
-        refused = self._out_problem(sent)
+        refused = await self._out_problem(sent)
         if refused is not None:
             return McpCallResult(refused)
         key, unopened = await self._key(server)
@@ -320,18 +333,33 @@ class McpCaller:
             return shapes
         if arguments_problem(arguments, shapes.get(tool, "{}")) is not None:
             return McpCallResult(McpCallVerdict.BAD_ARGUMENTS)
-        return await self._send(server, tool, dict(arguments), key=key, run=run, now=now)
+        return await self._send(server, tool, dict(arguments), key=key)
 
-    def _out_problem(self, sent: str | None) -> McpCallVerdict | None:
+    async def _limited(self, server: CustomMcpRow, run_id: UUID, now: datetime) -> McpCallVerdict | None:
+        """Which limit stops this call, read from the call records (a store error leaves as such)."""
+        if await self._calls.sent_by_run(run_id) >= MAX_CALLS_PER_RUN:
+            return McpCallVerdict.RUN_LIMIT
+        start = datetime.combine(now.astimezone(UTC).date(), time.min, tzinfo=UTC)
+        if await self._calls.sent_to(server.id, start, start + timedelta(days=1)) >= MAX_CALLS_PER_DAY:
+            return McpCallVerdict.DAY_LIMIT
+        paused_at = (await self._calls.failures(server.id)).paused_at
+        if paused_at is not None and paused_at + PAUSE_FOR > now:
+            return McpCallVerdict.PAUSED
+        return None
+
+    async def _out_problem(self, sent: str | None) -> McpCallVerdict | None:
         if sent is None:
             return McpCallVerdict.NOT_DATA
         if len(sent.encode("utf-8")) > MAX_OUT_BYTES:
             return McpCallVerdict.TOO_BIG
         if contains_secret(sent):
             return McpCallVerdict.SECRET
-        if self._names is None:
+        names = self._names
+        if names is not None and not isinstance(names, KnownNames):
+            names = await names.known_names()  # a store error refuses the call (no records)
+        if names is None:
             return McpCallVerdict.NO_NAME_LIST
-        if self._names.found_in(sent) or customer_details_in(sent) is not None:
+        if names.found_in(sent) or customer_details_in(sent) is not None:
             return McpCallVerdict.CUSTOMER_DATA
         return None
 
@@ -359,7 +387,7 @@ class McpCaller:
         try:
             listing = await self._lister(server.url, key)
         except SourceError as exc:
-            return self._failed(server, exc.reason_code)
+            return await self._failed(server, exc.reason_code)
         if listing.fingerprint != approved:
             found = McpTest(
                 at=now,
@@ -375,35 +403,25 @@ class McpCaller:
         run.shapes[server.id] = {t.name: t.shape for t in listing.tools}
         return run.shapes[server.id]
 
-    async def _send(  # noqa: PLR0913  # the server, the call, the key, the run, the time
-        self,
-        server: CustomMcpRow,
-        tool: str,
-        arguments: dict[str, object],
-        *,
-        key: SecretStr | None,
-        run: _Run,
-        now: datetime,
+    async def _send(
+        self, server: CustomMcpRow, tool: str, arguments: dict[str, object], *, key: SecretStr | None
     ) -> McpCallResult:
-        run.calls += 1
-        day = (server.id, now.date())
-        for old in [d for d in self._days if d[1] < now.date()]:
-            del self._days[old]  # only today's counts matter
-        self._days[day] = self._days.get(day, 0) + 1
         try:
             reply = await self._calling(server.url, tool, arguments, key)
         except SourceError as exc:
-            return self._failed(server, exc.reason_code)
-        self._failures.pop(server.id, None)
-        return McpCallResult(McpCallVerdict.DONE, for_the_model(reply.text), reply.is_error)
+            return await self._failed(server, exc.reason_code, went_out=True)
+        return McpCallResult(McpCallVerdict.DONE, for_the_model(reply.text), reply.is_error, went_out=True)
 
-    def _failed(self, server: CustomMcpRow, outcome: str) -> McpCallResult:
-        failures = self._failures.get(server.id, 0) + 1
-        self._failures[server.id] = failures
-        if failures >= PAUSE_AFTER_FAILURES:
-            self._paused[server.id] = self._clock() + PAUSE_FOR
-            self._failures.pop(server.id, None)
-        return McpCallResult(McpCallVerdict.FAILED, outcome=outcome)
+    async def _failed(self, server: CustomMcpRow, outcome: str, *, went_out: bool = False) -> McpCallResult:
+        """A failed call; the one that makes :data:`PAUSE_AFTER_FAILURES` in a row pauses the server."""
+        try:
+            in_a_row = (await self._calls.failures(server.id)).in_a_row + 1
+        except StoreError:
+            in_a_row = PAUSE_AFTER_FAILURES  # cannot count: pause, the safe side
+        paused = in_a_row >= PAUSE_AFTER_FAILURES
+        if paused:
+            say(self._log, "custom_mcp_paused", server=server.name, failures=in_a_row)
+        return McpCallResult(McpCallVerdict.FAILED, outcome=outcome, went_out=went_out, paused=paused)
 
     def _run(self, run_id: UUID) -> _Run:
         run = self._runs.get(run_id)
@@ -416,6 +434,7 @@ class McpCaller:
     async def _record(  # noqa: PLR0913  # what was called, how it ended, what was sent, for whom, when
         self,
         server_name: str,
+        server: CustomMcpRow | None,
         tool: str,
         result: McpCallResult,
         *,
@@ -443,6 +462,25 @@ class McpCaller:
         }
         if result.outcome is not None:
             details["outcome"] = result.outcome
+        if server is not None:
+            record = McpCallRecord(
+                id=uuid4(),
+                server_id=server.id,
+                run_id=run_id,
+                tool=shown_tool,
+                at=now,
+                verdict=result.verdict.value,
+                outcome=None if result.outcome is None else result.outcome[:64],
+                went_out=result.went_out,
+                paused=result.paused,
+                sent_bytes=None if sent is None else len(sent.encode("utf-8")),
+                sent_sha256=None if sent is None else hashlib.sha256(sent.encode("utf-8")).hexdigest(),
+                reply_chars=len(result.text),
+            )
+            try:
+                await self._calls.add(record)
+            except StoreError as exc:
+                say(self._log, "custom_mcp_call_not_kept", server=server_name, code=exc.code.value)
         await self._ledger.record(
             AuditDraft(
                 at=now,

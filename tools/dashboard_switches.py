@@ -23,7 +23,15 @@ from uuid import UUID, uuid4
 
 from pydantic import SecretStr
 
-from agentzaaheen.core.api.agents import DashboardAgents, RoleChoice, SwitchIn, WorkspaceAgentsOut
+from agentzaaheen.core.api.agents import (
+    DashboardAgents,
+    GiveToolIn,
+    RoleChoice,
+    SwitchIn,
+    ToolChoiceOut,
+    ToolIn,
+    WorkspaceAgentsOut,
+)
 from agentzaaheen.core.api.custom_mcp import DashboardCustomMcp
 from agentzaaheen.core.api.registry import DashboardSwitches, PasskeyStatus, RegistryPage, Use
 from agentzaaheen.core.api.removal import DashboardRemoval
@@ -39,10 +47,11 @@ from agentzaaheen.core.llm_gateway import (
     StoreNames,
     claude_lines,
 )
-from agentzaaheen.core.net import check_mcp_url, list_tools
+from agentzaaheen.core.net import call_tool, check_mcp_url, list_tools
 from agentzaaheen.core.policy import (
     Added,
     AgentControl,
+    AgentMcpTools,
     AgentVerdict,
     AuditDraft,
     AuditOutcome,
@@ -53,8 +62,10 @@ from agentzaaheen.core.policy import (
     ClaudeKeyVerdict,
     Conversation,
     CustomMcpControl,
+    GiveVerdict,
     Ledger,
     LifecycleVerdict,
+    McpCaller,
     McpVerdict,
     ModelKeyControl,
     ModelKeyStatus,
@@ -176,6 +187,7 @@ class LaptopSwitches:
         self._model_key: ModelKeyControl | None = None
         self._custom_mcp: DashboardCustomMcp | None = None
         self._mcp_control: CustomMcpControl | None = None
+        self._mcp_tools: AgentMcpTools | None = None
         self._keyring = keyring
         self._site = site
         self._enrol_code = enrol_code
@@ -201,7 +213,6 @@ class LaptopSwitches:
                 )
                 self._switches = DashboardSwitches(control, passkeys, self._registry, self._uses, self._clock)
                 agents = self._agent_control = AgentControl(db, LAPTOP_TENANT, self._library, self._clock)
-                self._agents = DashboardAgents(agents, passkeys, self._library)
                 self._workspaces = WorkspaceControl(db, LAPTOP_TENANT, self._clock)
                 self._removal = DashboardRemoval(self._workspaces, passkeys)
                 self._scout = ScoutControl(db, LAPTOP_TENANT, self._clock)
@@ -251,6 +262,23 @@ class LaptopSwitches:
                     passkeys=passkeys,
                 )
                 self._custom_mcp = DashboardCustomMcp(mcp, self._clock)
+                # The custom MCP tools the Chairman gives agents, called only through a run's door.
+                printer = self._names
+                caller = McpCaller(
+                    db,
+                    LAPTOP_TENANT,
+                    keys=lambda server_id: mcp_key_slot(db, keyring, server_id),
+                    names=None
+                    if printer is None
+                    else StoreNames(AllNamePrints(db.scoped(LAPTOP_TENANT)), printer),
+                    lister=list_tools,
+                    calling=call_tool,
+                    clock=self._clock,
+                )
+                self._mcp_tools = AgentMcpTools(
+                    db, LAPTOP_TENANT, passkeys=passkeys, caller=caller, clock=self._clock
+                )
+                self._agents = DashboardAgents(agents, passkeys, self._library, self._mcp_tools)
         return self._switches
 
     async def _agents_now(self) -> DashboardAgents:
@@ -281,7 +309,14 @@ class LaptopSwitches:
         prints = AllNamePrints(self._db.scoped(LAPTOP_TENANT))
         names = StoreNames(prints, self._names) if self._names is not None else None
         return Runner(
-            self._db, LAPTOP_TENANT, self._agent_control, self._tools, self._clock, model=model, names=names
+            self._db,
+            LAPTOP_TENANT,
+            self._agent_control,
+            self._tools,
+            self._clock,
+            model=model,
+            names=names,
+            mcp_tools=self._mcp_tools,
         )
 
     async def agents_doing(self, workspace: WorkspaceRow, role_id: str) -> list[AgentRow]:
@@ -317,6 +352,24 @@ class LaptopSwitches:
     async def options(self, step: str) -> dict[str, Any]:
         """Options to sign one exact change."""
         return await (await self._agents_now()).options(step)
+
+    async def tool_choices(self) -> tuple[ToolChoiceOut, ...]:
+        """The tools of approved custom MCP servers that could be given."""
+        return await (await self._agents_now()).tool_choices()
+
+    async def tool_options(self, agent_id: UUID, giving: GiveToolIn) -> dict[str, Any]:
+        """Options to sign giving one tool to one agent."""
+        return await (await self._agents_now()).tool_options(agent_id, giving)
+
+    async def give_tool(
+        self, workspace: WorkspaceRow, agent_id: UUID, giving: GiveToolIn, credential: dict[str, Any] | None
+    ) -> GiveVerdict:
+        """Give an agent one custom tool, once signed."""
+        return await (await self._agents_now()).give_tool(workspace, agent_id, giving, credential)
+
+    async def take_tool(self, workspace: WorkspaceRow, agent_id: UUID, tool: ToolIn) -> GiveVerdict:
+        """Take a custom tool away from an agent."""
+        return await (await self._agents_now()).take_tool(workspace, agent_id, tool)
 
     # ---- removing a project (ADR-039, F17 slice 4): the same passkey
 

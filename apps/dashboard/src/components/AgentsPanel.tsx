@@ -1,7 +1,16 @@
-import { Fingerprint, Plus, Power } from "lucide-react";
+import { Fingerprint, Plus, Power, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
-import { ApiError, api, type AgentOut, type RoleChoice, type SwitchChange, type WorkspaceAgents } from "../api";
+import {
+  ApiError,
+  api,
+  type AgentOut,
+  type Giving,
+  type RoleChoice,
+  type SwitchChange,
+  type ToolChoice,
+  type WorkspaceAgents,
+} from "../api";
 import { capWords, centsFrom, money } from "../format";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { ScoutPanel } from "./ScoutPanel";
@@ -20,6 +29,17 @@ const REASON: Record<string, string> = {
   "agents.passkey_failed": "Windows Hello did not confirm it, so nothing changed. Please try again.",
   "agents.bad_cap": "A cap must be zero or more.",
   "registry.no_passkey": "Set up your passkey first (start the dashboard with --enrol-passkey).",
+  "agent_tools.passkey_failed": "Windows Hello did not confirm it, so the tool was not given. Please try again.",
+  "agent_tools.not_allowed": "Giving tools needs the laptop database and your passkey.",
+  "agent_tools.unknown_agent": "That agent is not in this workspace.",
+  "agent_tools.unknown_server": "That MCP server is not there any more.",
+  "agent_tools.not_approved": "That server is not approved with this tool list any more. Look at the MCP tab.",
+  "agent_tools.unknown_tool": "That server does not list this tool.",
+  "agent_tools.above_permission": "This tool acts, and this agent's role may only read or draft.",
+  "agent_tools.full": "An agent can have at most 6 tools. Take one away first.",
+  "agent_tools.name_clash": "This agent already has a tool with the same name.",
+  "agent_tools.already_given": "This agent already has that tool.",
+  "agent_tools.not_given": "This agent did not have that tool.",
 };
 const PROBLEM: Record<PasskeyProblem["reason"], string> = {
   unsupported: "This browser can't use Windows Hello here. Use Edge or Chrome.",
@@ -50,6 +70,7 @@ interface Props {
 export function AgentsPanel({ slug, name, askScout = false }: Props) {
   const [loaded, setLoaded] = useState<Load<WorkspaceAgents>>({ state: "loading" });
   const [roles, setRoles] = useState<RoleChoice[]>([]);
+  const [choices, setChoices] = useState<ToolChoice[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -69,6 +90,14 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
       },
       () => {
         if (live) setRoles([]);
+      },
+    );
+    api.agentTools(slug).then(
+      (data) => {
+        if (live) setChoices(data);
+      },
+      () => {
+        if (live) setChoices([]);
       },
     );
     return () => {
@@ -102,6 +131,15 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
         () => api.setAgent(slug, agent.id, change),
         () => api.agentOptions(slug, agent.id, change),
         (credential) => api.setAgent(slug, agent.id, change, credential),
+      ),
+    );
+
+  const giveTool = (agent: AgentOut, giving: Giving) =>
+    act(() =>
+      withPasskeyIfNeeded(
+        () => api.giveTool(slug, agent.id, giving),
+        () => api.toolOptions(slug, agent.id, giving),
+        (credential) => api.giveTool(slug, agent.id, giving, credential),
       ),
     );
 
@@ -250,6 +288,13 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
                   disabled={busy}
                   onSave={(cap) => void setAgent(agent, { enabled: agent.enabled, cap_minor: cap })}
                 />
+                <AgentTools
+                  agent={agent}
+                  choices={choices}
+                  disabled={busy}
+                  onGive={(giving) => void giveTool(agent, giving)}
+                  onTake={(tool) => void act(() => api.takeTool(slug, agent.id, tool))}
+                />
               </li>
             ))}
           </ul>
@@ -297,6 +342,104 @@ function CapField({ label, cap, disabled, onSave }: CapProps) {
         Save cap
       </button>
     </form>
+  );
+}
+
+const MAX_TOOLS = 6;
+
+interface ToolsProps {
+  agent: AgentOut;
+  choices: ToolChoice[];
+  disabled: boolean;
+  onGive: (giving: Giving) => void;
+  onTake: (tool: { server_id: string; tool: string }) => void;
+}
+
+const key = (serverId: string, tool: string) => `${serverId}\n${tool}`;
+
+// Custom MCP tools (F20 slice 3b-1b): the ones given to this agent, and giving one more with Windows Hello.
+// Names and descriptions are the server's own words, shown as plain text.
+function AgentTools({ agent, choices, disabled, onGive, onTake }: ToolsProps) {
+  const id = useId();
+  const [chosen, setChosen] = useState("");
+  const live = new Set(agent.tools.filter((t) => t.live).map((t) => key(t.server_id, t.tool)));
+  const open = choices.filter((c) => !live.has(key(c.server_id, c.tool)));
+  const picked = open.find((c) => key(c.server_id, c.tool) === chosen);
+  if (agent.tools.length === 0 && choices.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-sm font-medium text-ink">
+        Custom tools ({String(agent.tools.length)} of {String(MAX_TOOLS)})
+      </p>
+      {agent.tools.length > 0 && (
+        <ul className="flex flex-col gap-1.5">
+          {agent.tools.map((tool) => (
+            <li key={key(tool.server_id, tool.tool)} className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="text-ink">
+                {tool.server ?? "a removed server"} · {tool.tool}
+              </span>
+              <span className="text-muted">
+                {tool.level === "read" ? "only reads" : "acts: only ever a proposal for you"}
+              </span>
+              {!tool.live && (
+                <span className="text-alert">No longer counts: its server changed. Give it again to use it.</span>
+              )}
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={disabled}
+                aria-label={`Take ${tool.tool} away from ${agent.title}`}
+                onClick={() => {
+                  onTake({ server_id: tool.server_id, tool: tool.tool });
+                }}
+              >
+                <X className="size-4" aria-hidden="true" />
+                Take away
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {open.length > 0 && (
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (picked !== undefined) {
+              onGive({ server_id: picked.server_id, tool: picked.tool, fingerprint: picked.fingerprint });
+            }
+          }}
+        >
+          <label htmlFor={id} className="flex flex-col gap-1 text-sm text-muted">
+            Give {agent.title} a tool from an approved MCP server
+            <select
+              id={id}
+              value={chosen}
+              onChange={(event) => {
+                setChosen(event.target.value);
+              }}
+              className="min-h-11 rounded-lg border border-line bg-panel px-3 text-ink"
+            >
+              <option value="">Choose a tool…</option>
+              {open.map((choice) => (
+                <option key={key(choice.server_id, choice.tool)} value={key(choice.server_id, choice.tool)}>
+                  {choice.server}: {choice.tool} ({choice.level === "read" ? "only reads" : "acts"})
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className={BUTTON} disabled={disabled || picked === undefined}>
+            <Fingerprint className="size-4" aria-hidden="true" />
+            Give with Windows Hello
+          </button>
+          {picked !== undefined && (
+            <p className="basis-full text-sm text-muted">
+              The server says (not checked): {picked.description || "nothing"}
+            </p>
+          )}
+        </form>
+      )}
+    </div>
   );
 }
 

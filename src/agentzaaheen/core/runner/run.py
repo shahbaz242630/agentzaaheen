@@ -59,8 +59,10 @@ from pydantic import ValidationError
 
 from agentzaaheen.core.llm_gateway import ChatModel, KnownNames, NameSource
 from agentzaaheen.core.policy import (
+    MAX_TOOLS_PER_AGENT,
     SKIPPED_REASONS,
     AgentControl,
+    AgentMcpTools,
     AgentPolicy,
     AuditDraft,
     AuditOutcome,
@@ -69,8 +71,10 @@ from agentzaaheen.core.policy import (
     ProjectPolicy,
     RunRefusal,
     RunState,
+    RunTools,
     load_kill_switches,
 )
+from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND as MCP_TARGET_KIND
 from agentzaaheen.core.runner.agent import AgentResult, AgentWork, RunTicket, SystemWork, _mint
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings
@@ -166,6 +170,7 @@ class Runner:
         names: NameSource | None = None,
         tool_runs: Mapping[str, ToolRun] | None = None,
         door_checks: DoorChecks | None = None,
+        mcp_tools: AgentMcpTools | None = None,
     ) -> None:
         self._db = db
         self._model = model  # agents never get it: only a CheckedModel that answers in their shape
@@ -175,6 +180,7 @@ class Runner:
         self._tools = dict(tools)
         self._tool_runs = dict(tool_runs or {})  # how each read tool runs, when asked through a door
         self._door_checks = door_checks or DoorChecks()
+        self._mcp_tools = mcp_tools  # the custom MCP tools the Chairman gave each agent (F20 3b-1b)
         self._clock = clock
         self._ledger = Ledger(db, tenant_id)
         self._log = get_logger("agentzaaheen.runner")
@@ -322,20 +328,48 @@ class Runner:
         now: datetime,
         ceiling: ToolLevel,
     ) -> ToolDoor:
-        """The run's one door to its tools, as the gate sees it: this agent, its tools, its permission."""
+        """The run's one door to its tools, as the gate sees it: this agent, its tools, its permission.
+
+        Its tools are its own (the code's) and the custom MCP tools the Chairman gave it, as many as fit.
+        """
         agent = str(who.agent_id)  # the id a pause switch names
+        given = await self._given(who, work, workspace_id=workspace_id, run_id=run_id, ceiling=ceiling)
         return ToolDoor(
             self._db,
             self._tenant,
             state=RunState(run_id=run_id, agent=agent, project_id=workspace_id, started_at=now),
-            agent=AgentPolicy(agent=agent, tools=work.tools, ceiling=ceiling, budget=work.budget),
+            agent=AgentPolicy(
+                agent=agent, tools=work.tools | frozenset(given.specs), ceiling=ceiling, budget=work.budget
+            ),
             project=ProjectPolicy(project_id=workspace_id, ceiling=ceiling),
-            specs=self._tools,
-            runs=self._tool_runs,
-            checks=self._door_checks,
+            specs={**given.specs, **self._tools},
+            runs={**given.runs, **self._tool_runs},
+            checks=self._door_checks.with_owner(MCP_TARGET_KIND, given.owns),
             names=await self._known_names(),
             clock=self._clock,
         )
+
+    async def _given(
+        self, who: _Who, work: AgentWork, *, workspace_id: UUID, run_id: UUID, ceiling: ToolLevel
+    ) -> RunTools:
+        """The custom tools given to this agent that this run may use; none if they cannot be read."""
+        if self._mcp_tools is None:
+            return RunTools()
+        try:
+            given = await self._mcp_tools.for_run(
+                workspace_id,
+                who.agent_id,
+                run_id,
+                ceiling=ceiling,
+                room=MAX_TOOLS_PER_AGENT - len(work.tools),
+            )
+        except StoreError as exc:
+            say(self._log, "agent_tools_unreadable", agent_id=str(who.agent_id), code=exc.code.value)
+            return RunTools()
+        # A given tool never takes the name of one of our own.
+        specs = {name: spec for name, spec in given.specs.items() if name not in self._tools}
+        runs = {name: run for name, run in given.runs.items() if name in specs}
+        return RunTools(specs, runs, frozenset(n for n in given.targets if n in specs))
 
     def _check_tools(self, work: AgentWork, role_id: str, permission: str) -> RunCode | None:
         if work.role_id != role_id:
