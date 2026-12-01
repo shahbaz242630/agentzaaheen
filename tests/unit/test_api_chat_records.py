@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
+from agentzaaheen.core.policy import Conversation
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
 from tests.unit.test_api_chat import BOARD, NOW, QUESTION, ZAAHEEN, FakeChat, post
@@ -21,6 +22,19 @@ class FakeRecords:
     def __init__(self, error: StoreError | None = None) -> None:
         self.error = error
         self.kept: list[tuple[str | None, str, str, str, bool]] = []
+        self.thread: Conversation | None = None
+        self.ended: list[tuple[str | None, str]] = []
+
+    async def going_on(self, workspace: WorkspaceRow | None) -> Conversation | None:
+        if self.error is not None:
+            raise self.error
+        return self.thread
+
+    async def end(self, workspace: WorkspaceRow | None, why: str) -> int:
+        if self.error is not None:
+            raise self.error
+        self.ended.append((None if workspace is None else workspace.slug, why))
+        return 0 if self.thread is None else 1
 
     async def keep(
         self, workspace: WorkspaceRow | None, question: str, answer: str, *, model_id: str, from_sample: bool

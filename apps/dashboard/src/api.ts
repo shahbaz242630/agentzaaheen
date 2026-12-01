@@ -92,6 +92,19 @@ export const ChatAnswer = z.strictObject({
 });
 export type ChatAnswer = z.infer<typeof ChatAnswer>;
 
+// The conversation a chat shows when opened (F19 slice 3). Mirrors ChatThreadOut in api/views.py.
+export const ChatTurn = z.strictObject({
+  question: z.string().min(1).max(2000),
+  answer: z.string().min(1).max(4000),
+  model_id: z.string().min(1).max(64),
+  from_sample: z.boolean(),
+  at: time,
+});
+export type ChatTurn = z.infer<typeof ChatTurn>;
+export const ChatThread = z.strictObject({ kept: z.boolean(), turns: z.array(ChatTurn).max(50) });
+export type ChatThread = z.infer<typeof ChatThread>;
+const ChatEnded = z.strictObject({ ended: z.boolean() });
+
 // The Customize page (F06). Mirrors src/agentzaaheen/core/api/registry.py.
 const item = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
 const fingerprint = z.string().regex(/^[0-9a-f]{64}$/);
@@ -528,10 +541,13 @@ async function postJson<T>(path: string, body: unknown, schema: z.ZodType<T>): P
   return parsed.data;
 }
 
+// The chat's own address: the workspace's, or the Board's when none is open.
+const chatPath = (workspace: string | null) =>
+  workspace === null ? "/api/chat" : `/api/workspaces/${encodeURIComponent(workspace)}/chat`;
+
 // A question for the chat. The address chooses the workspace (ADR-039); with none, it is the Board's chat.
 function askChat(workspace: string | null, modelId: string, question: string): Promise<ChatAnswer> {
-  const path = workspace === null ? "/api/chat" : `/api/workspaces/${encodeURIComponent(workspace)}/chat`;
-  return postJson(path, { model_id: modelId, question }, ChatAnswer);
+  return postJson(chatPath(workspace), { model_id: modelId, question }, ChatAnswer);
 }
 
 async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
@@ -632,6 +648,9 @@ export const api = {
     (await postJson("/api/passkey/enrol/options", { code }, PasskeyOptions)).options,
   enrol: (code: string, credential: unknown) => postJson("/api/passkey/enrol", { code, credential }, PasskeyStatus),
   ask: askChat,
+  // A conversation per project (F19 slice 3): read back the one going on; New chat ends it.
+  conversation: (workspace: string | null) => getJson(`${chatPath(workspace)}/conversation`, ChatThread),
+  newChat: async (workspace: string | null) => (await postJson(`${chatPath(workspace)}/new`, {}, ChatEnded)).ended,
   // Signing in with Windows Hello, and out again (ADR-SEC-010).
   session: () => getJson("/api/session", SessionStatus),
   signInOptions: async () => (await postJson("/api/session/options", {}, PasskeyOptions)).options,

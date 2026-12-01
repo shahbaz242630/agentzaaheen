@@ -8,7 +8,6 @@ A fake backend stands in for the model; no server and no network.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 
 import httpx
@@ -204,29 +203,7 @@ def test_a_model_failure_returns_its_code_only() -> None:
     assert response.json() == {"detail": "net.timeout"}
 
 
-def test_one_question_at_a_time() -> None:
-    release = asyncio.Event()
-    started = asyncio.Event()
-
-    class SlowChat(FakeChat):
-        async def ask(self, question: str, facts: str, workspace: str | None = None) -> ChatReply:
-            started.set()
-            await release.wait()
-            return ChatReply("done")
-
-    app = create_app(SamplePortfolio(NOW), chat=SlowChat())
-
-    async def scenario() -> tuple[int, int]:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as c:
-            first = asyncio.create_task(c.post("/api/chat", json=QUESTION, headers=OURS))
-            await started.wait()
-            second = await c.post("/api/chat", json=QUESTION, headers=OURS)
-            release.set()
-            return (await first).status_code, second.status_code
-
-    first_status, second_status = asyncio.run(scenario())
-    assert (first_status, second_status) == (200, 429)
+# One answer at a time, the next waiting its turn: tests/unit/test_api_chat_threads.py (F19 slice 3).
 
 
 def test_the_other_routes_stay_read_only() -> None:

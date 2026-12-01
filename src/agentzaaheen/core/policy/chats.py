@@ -138,6 +138,29 @@ class ChatControl:
             turns.append(ChatTurn(kept.turn, kept.at, question, answer, kept.model_id, kept.from_sample))
         return Conversation(conversation, thread.last_at, tuple(turns))
 
+    async def end(self, workspace: WorkspaceRow | None, why: str) -> int:
+        """End the conversation going on in one chat (the New chat button); how many ended (0 or 1)."""
+        ended = await self._rows(workspace).end(why, self._clock())
+        name = "board" if workspace is None else workspace.slug
+        say(self._log, "chat_ended", workspace=name, entries=ended, reason=why)
+        return ended
+
+    async def end_all(self, workspaces: Iterable[WorkspaceRow], why: str) -> int:
+        """End every conversation going on, in each workspace and the Board's (signing out); how many ended.
+
+        One workspace that cannot be reached is logged and the rest still end; its conversation then
+        ends by itself after :data:`IDLE_AFTER`.
+        """
+        at, ended = self._clock(), 0
+        places = [(self._board, True), *((w.workspace_id, False) for w in workspaces)]
+        for workspace_id, board in places:
+            try:
+                ended += await ChatRows(self._db.scoped(self._tenant, workspace_id), board=board).end(why, at)
+            except StoreError as exc:
+                say(self._log, "chats_end_failed", code=exc.code.value)
+        say(self._log, "chats_ended", entries=ended, reason=why)
+        return ended
+
     async def forget_old(self, workspaces: Iterable[WorkspaceRow]) -> int:
         """Remove chats not used for :data:`KEEP_FOR` in each workspace (and the Board's); how many went.
 

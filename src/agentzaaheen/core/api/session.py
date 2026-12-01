@@ -16,7 +16,7 @@ Without a gate (our server's copy, tests) nothing is asked and
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -82,8 +82,16 @@ class SignInAnswer(BaseModel):
 class SessionGate:
     """Who is signed in, and the check every closed route runs first."""
 
-    def __init__(self, sign_ins: SignIns, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        sign_ins: SignIns,
+        clock: Callable[[], datetime],
+        *,
+        fresh_chats: Callable[[], Awaitable[object]] | None = None,
+    ) -> None:
+        """``fresh_chats`` ends every chat conversation; it runs whenever a sign-in starts or ends (F19)."""
         self._sign_ins = sign_ins
+        self._fresh_chats = fresh_chats
         self._sessions = Sessions(clock)
         self._wait = SignInWait(clock)
 
@@ -139,6 +147,8 @@ class SessionGate:
         say(get_logger("agentzaaheen.session"), "session_started")
         if started.ended_oldest:
             await self._ended(REPLACED)
+        else:
+            await self._end_chats()  # a new sign-in starts every chat afresh (after a restart, too)
         response.set_cookie(
             COOKIE,
             started.token,
@@ -166,6 +176,16 @@ class SessionGate:
             await self._sign_ins.signed_out(reason)
         except StoreError as exc:  # the line above already says it ended; the audit row is what failed
             say(log, "session_audit_failed", code=exc.code.value)
+        await self._end_chats()
+
+    async def _end_chats(self) -> None:
+        # Signing in or out never fails because a chat could not be ended: it ends itself after 3 h idle.
+        if self._fresh_chats is None:
+            return
+        try:
+            await self._fresh_chats()
+        except StoreError as exc:
+            say(get_logger("agentzaaheen.session"), "chats_end_failed", code=exc.code.value)
 
 
 def session_routes(app: FastAPI, gate: SessionGate | None, refuse_foreign: Callable[..., Any]) -> None:

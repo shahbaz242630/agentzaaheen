@@ -54,7 +54,12 @@ SELECT turn, at, question_sealed, answer_sealed, model_id, from_sample FROM agen
 WHERE tenant_id = $1 AND project_id = $2 AND conversation_id = $3
 ORDER BY turn DESC LIMIT 50
 """
+_END = """
+UPDATE agentzaaheen.chat_conversations SET ended_at = GREATEST(last_at, $4), ended_why = $5
+WHERE tenant_id = $1 AND project_id = $2 AND for_board = $3 AND ended_at IS NULL
+"""
 _FORGET = "SELECT agentzaaheen.forget_old_chats($1)"
+ENDED_WHY = frozenset({"new_chat", "signed_out"})  # migration 0018's check
 
 # Seals a turn's question and answer for (conversation, turn): the two sealed values, in that order.
 Sealer = Callable[[UUID, int], tuple[bytes, bytes]]
@@ -133,6 +138,19 @@ class ChatRows:
             rows = await conn.fetch(_TURNS, *self._key, newest["conversation_id"])
         turns = tuple(SealedTurn(**dict(row)) for row in reversed(rows))
         return ChatThread(newest["conversation_id"], newest["last_at"], turns)
+
+    async def end(self, why: str, at: datetime) -> int:
+        """End every conversation still open here (``new_chat`` or ``signed_out``); how many ended.
+
+        The records stay; the next question starts a new conversation.
+        """
+        if why not in ENDED_WHY:
+            raise ValueError(f"unknown reason to end a chat: {why!r}")
+        async with self._scope.write("a chat ended") as conn:
+            status: str = await conn.execute(_END, *self._key, self._board, at, why)
+            ended = int(status.rsplit(maxsplit=1)[-1])
+            written(ended or None)  # none open: the line says nothing needed writing
+        return ended
 
     async def forget_before(self, before: datetime) -> int:
         """Remove conversations last used before ``before`` (owner function); how many went."""

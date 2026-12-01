@@ -637,7 +637,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         model_key=LaptopModelKeys(switches) if switches is not None else None,
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
-        session=SessionGate(switches, clock) if switches is not None and not ns.no_sign_in else None,
+        session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs)
         if switches is not None and listed_docs
         else None,
@@ -695,6 +695,13 @@ def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more
         profiles=profiles,
         transport=transport,
     )
+
+
+def _gate(switches: LaptopSwitches | None, directory: WorkspaceDirectory, clock: Clock) -> SessionGate | None:
+    """The Windows Hello sign-in (with a database); a sign-in starting or ending starts every chat afresh."""
+    if switches is None:
+        return None
+    return SessionGate(switches, clock, fresh_chats=lambda: switches.end_all_chats(directory.all()))
 
 
 def _starter(

@@ -1,0 +1,139 @@
+import { api, type ChatTurn } from "./api";
+
+// A conversation per project (F19 slice 3; Chairman, 27 Oct 2026). Each chat (every workspace's, and
+// the Board's) keeps its own messages here while the Chairman is signed in, so switching Zaaheen ↔
+// Sandoq Kin and back keeps both, and an answer that arrives while another project is open is there
+// on return. The first time a chat is opened its conversation is read back from the records. A new
+// sign-in makes a new store (the server has ended every conversation by then), so it starts empty.
+
+export interface Message {
+  id: number;
+  from: "you" | "agentzaaheen";
+  text: string;
+  pending?: boolean;
+}
+
+export interface Thread {
+  messages: readonly Message[];
+  waiting: boolean; // a question of this chat is being answered (or waits its turn)
+  loading: boolean; // the conversation is being read back
+  note: string | null; // a line about the conversation itself, never an answer
+  lastAt: number | null; // when the last answer came (ms), for the 3 idle hours
+  round: number; // bumped by New chat, so a late read-back never brings old turns back
+}
+
+export const SAMPLE_NOTE = "(Some of the numbers behind this answer are sample data.)";
+export const IDLE_MS = 3 * 60 * 60 * 1000; // as the server: 3 h without a question starts a new one
+export const LOAD_FAILED = "The earlier conversation could not be loaded. New questions still work.";
+export const IDLE_ENDED = "The earlier conversation ended after 3 hours with no questions. It is kept as a record.";
+export const NEW_FAILED = "A new chat could not be started (the records could not be reached). Try again.";
+
+const EMPTY: Thread = { messages: [], waiting: false, loading: false, note: null, lastAt: null, round: 0 };
+
+export class ChatThreads {
+  private readonly threads = new Map<string | null, Thread>();
+  private readonly listeners = new Set<() => void>();
+  private nextId = 1;
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  // The chat of one workspace (null: the Board's). The same object until it changes.
+  get = (workspace: string | null): Thread => this.threads.get(workspace) ?? EMPTY;
+
+  private change(workspace: string | null, update: (thread: Thread) => Thread): void {
+    this.threads.set(workspace, update(this.get(workspace)));
+    for (const listener of this.listeners) listener();
+  }
+
+  private turnMessages(turn: ChatTurn): Message[] {
+    const answer = turn.from_sample ? `${turn.answer}\n\n${SAMPLE_NOTE}` : turn.answer;
+    return [
+      { id: this.nextId++, from: "you", text: turn.question },
+      { id: this.nextId++, from: "agentzaaheen", text: answer },
+    ];
+  }
+
+  // Read back the conversation going on, the first time this chat is opened.
+  open(workspace: string | null): void {
+    if (this.threads.has(workspace)) return;
+    this.change(workspace, (thread) => ({ ...thread, loading: true }));
+    const round = this.get(workspace).round;
+    api.conversation(workspace).then(
+      (kept) => {
+        if (this.get(workspace).round !== round) return; // New chat came first
+        const earlier = kept.turns.flatMap((turn) => this.turnMessages(turn));
+        const last = kept.turns.at(-1);
+        this.change(workspace, (thread) => ({
+          ...thread,
+          loading: false,
+          // Anything asked while it loaded comes after the earlier turns.
+          messages: [...earlier, ...thread.messages],
+          lastAt: thread.lastAt ?? (last === undefined ? null : Date.parse(last.at)),
+        }));
+      },
+      () => {
+        this.change(workspace, (thread) => ({ ...thread, loading: false, note: LOAD_FAILED }));
+      },
+    );
+  }
+
+  // A reply the page gives by itself (no model connected): shown, never sent or kept.
+  say(workspace: string | null, question: string, reply: string): void {
+    this.change(workspace, (thread) => ({
+      ...thread,
+      messages: [
+        ...thread.messages,
+        { id: this.nextId++, from: "you", text: question },
+        { id: this.nextId++, from: "agentzaaheen", text: reply },
+      ],
+    }));
+  }
+
+  // Ask the model. `answer` gives the reply in words, a failure too; it must not throw.
+  send(workspace: string | null, question: string, answer: () => Promise<string>): void {
+    const before = this.get(workspace);
+    if (before.waiting) return;
+    const idle = before.lastAt !== null && this.now() - before.lastAt >= IDLE_MS;
+    const id = this.nextId++;
+    const asked: Message = { id: this.nextId++, from: "you", text: question };
+    this.change(workspace, (thread) => ({
+      ...thread,
+      waiting: true,
+      note: idle ? IDLE_ENDED : thread.note,
+      messages: [
+        ...(idle ? [] : thread.messages),
+        asked,
+        { id, from: "agentzaaheen", text: "Thinking…", pending: true },
+      ],
+    }));
+    const settle = (text: string) => {
+      this.change(workspace, (thread) => ({
+        ...thread,
+        waiting: false,
+        lastAt: this.now(),
+        messages: thread.messages.map((m) => (m.id === id ? { id, from: "agentzaaheen", text } : m)),
+      }));
+    };
+    answer().then(settle, () => {
+      settle("Something went wrong asking the model. Nothing was changed.");
+    });
+  }
+
+  // New chat: the server ends the conversation (its record stays), then this chat clears.
+  async newChat(workspace: string | null): Promise<void> {
+    try {
+      await api.newChat(workspace);
+    } catch {
+      this.change(workspace, (thread) => ({ ...thread, note: NEW_FAILED }));
+      return;
+    }
+    this.change(workspace, (thread) => ({ ...EMPTY, round: thread.round + 1 }));
+  }
+}

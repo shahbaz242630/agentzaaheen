@@ -357,3 +357,99 @@ def test_chats_unused_for_twelve_months_are_removed_and_only_those(test_db: Scra
         assert turns == 2
 
     run(body())
+
+
+# ---------------------------------------------------------------- ending conversations (F19 slice 3)
+
+ZAAHEEN_ROW = WorkspaceRow(workspace_id=ZAAHEEN, slug="zaaheen", name="Zaaheen")
+
+
+async def _ended(admin_url: str) -> list[tuple[UUID, bool, str | None]]:
+    conn = await asyncpg.connect(admin_url)
+    try:
+        rows = await conn.fetch(
+            "SELECT project_id, for_board, ended_why FROM agentzaaheen.chat_conversations ORDER BY started_at"
+        )
+    finally:
+        await conn.close()
+    return [(r["project_id"], r["for_board"], r["ended_why"]) for r in rows]
+
+
+def test_new_chat_ends_only_that_chats_conversation_and_keeps_its_record(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        clock = Clock(NOW)
+        async with open_db(test_db.app_url) as db:
+            chats = control(db, clock)
+            first, _, _ = await _ask(chats, EVA_ROW, 1)
+            await _ask(chats, ZAAHEEN_ROW, 2)
+            await _ask(chats, None, 3)
+            clock.at = NOW + timedelta(minutes=5)
+            assert await chats.end(EVA_ROW, "new_chat") == 1
+            assert await chats.going_on(EVA_ROW) is None
+            assert await chats.going_on(ZAAHEEN_ROW) is not None  # other chats go on
+            assert await chats.going_on(None) is not None
+            assert await chats.end(EVA_ROW, "new_chat") == 0  # nothing going on: nothing to end
+            later, turn, started = await _ask(chats, EVA_ROW, 4)
+            assert (later != first, turn, started) == (True, 1, True)
+        assert (EVA, False, "new_chat") in await _ended(test_db.admin_url)
+
+    run(body())
+
+
+def test_the_boards_new_chat_leaves_agent_zaaheens_own_project_chat_going(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            chats = control(db, Clock(NOW))
+            await _ask(chats, None, 1)  # the Board's, in Agent Zaaheen's workspace
+            await _ask(chats, BOARD_ROW, 2)  # Agent Zaaheen's own project chat, same workspace
+            assert await chats.end(None, "new_chat") == 1
+            assert await chats.going_on(None) is None
+            assert await chats.going_on(BOARD_ROW) is not None
+            assert await chats.end(BOARD_ROW, "new_chat") == 1
+
+    run(body())
+
+
+def test_signing_out_ends_every_chat_the_boards_too(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        clock = Clock(NOW)
+        async with open_db(test_db.app_url) as db:
+            chats = control(db, clock)
+            await _ask(chats, EVA_ROW, 1)
+            await _ask(chats, BOARD_ROW, 2)  # Agent Zaaheen's own project chat
+            await _ask(chats, None, 3)  # the Board's, in the same workspace
+            ended = await chats.end_all([EVA_ROW, ZAAHEEN_ROW, BOARD_ROW], "signed_out")
+            assert ended == 3
+            for row in (EVA_ROW, BOARD_ROW, None):
+                assert await chats.going_on(row) is None
+            assert await chats.end_all([EVA_ROW, ZAAHEEN_ROW, BOARD_ROW], "signed_out") == 0
+        assert {why for _, _, why in await _ended(test_db.admin_url)} == {"signed_out"}
+
+    run(body())
+
+
+def test_an_unknown_reason_is_refused_before_the_database(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            with pytest.raises(ValueError, match="unknown reason"):
+                await control(db, Clock(NOW)).end(EVA_ROW, "because")
+
+    run(body())
+
+
+def test_the_app_may_end_a_conversation_but_still_never_rewrite_it(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            conversation, _, _ = await _ask(control(db, Clock(NOW)), EVA_ROW, 1)
+        conn = await connect_as(test_db.app_url, TENANT, EVA)
+        try:
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await conn.execute(
+                    "UPDATE agentzaaheen.chat_conversations SET started_at = now() "
+                    "WHERE conversation_id = $1",
+                    conversation,
+                )
+        finally:
+            await conn.close()
+
+    run(body())

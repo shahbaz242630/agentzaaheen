@@ -2,6 +2,7 @@ import { LayoutGrid, LogOut, ScrollText, SlidersHorizontal } from "lucide-react"
 import { useEffect, useState } from "react";
 
 import { api, onSignedOut, type ModelChoice, type ProjectDetail, type ProjectSummary, type RegistryPage } from "./api";
+import { ChatThreads } from "./chatThreads";
 import { BoardView } from "./components/BoardView";
 import { ChatPanel } from "./components/ChatPanel";
 import { CustomizeView } from "./components/CustomizeView";
@@ -90,6 +91,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
   const [detail, setDetail] = useState<Load<ProjectDetail>>({ state: "loading" });
   const [registry, setRegistry] = useState<Load<RegistryPage>>({ state: "loading" });
   const [notice, setNotice] = useState<string | null>(null);
+  const [threads] = useState(() => new ChatThreads()); // a new sign-in is a new Dashboard: chats start afresh
 
   const slug = view.kind === "workspace" ? view.slug : null;
 
@@ -330,9 +332,11 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
         </main>
 
         <aside className="min-h-[28rem] border-t border-line bg-panel lg:min-h-0 lg:border-t-0 lg:border-l">
-          {/* A fresh chat per workspace (and one for the Board): one workspace's conversation never shows in another. */}
+          {/* A chat per workspace (and one for the Board): one workspace's conversation never shows in another,
+              and each is kept while signed in (F19 slice 3). */}
           <ChatPanel
             key={slug ?? "board"}
+            threads={threads}
             models={models}
             projectId={slug}
             projectName={slug === null ? null : nameOf(slug)}

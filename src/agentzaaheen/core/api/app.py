@@ -43,6 +43,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agentzaaheen.core.api.adding import WorkspaceAdding, adding_routes
 from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
+from agentzaaheen.core.api.chat_threads import ChatThreads, chat_thread_routes
 from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
@@ -135,6 +136,10 @@ class ChatRecords(Protocol):
         ...
 
 
+class ChatConversations(ChatRecords, ChatThreads, Protocol):
+    """Keeping every turn, reading back the conversation going on, and New chat (F19 slices 1 and 3)."""
+
+
 class ChatBackend(Protocol):
     """The one model the chat is connected to (``llm_gateway.FactChat`` in real use)."""
 
@@ -196,6 +201,15 @@ class RegistrySwitches(Protocol):
 
 
 REQUEST_HEADER = "X-AgentZaaheen-Request"
+MAX_WAITING = 3  # questions that may wait behind the one being answered; a 4th is told the chat is busy
+
+
+class _Queue:
+    """How many questions wait behind the one being answered."""
+
+    waiting = 0
+
+
 _SERVER_ERROR = 500
 
 
@@ -396,7 +410,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     claude_key: ClaudeKeys | None = None,
     server_token: ServerTokens | None = None,
     model_key: ModelKeys | None = None,
-    chats: ChatRecords | None = None,
+    chats: ChatConversations | None = None,
     custom_mcp: CustomMcp | None = None,
     session: SessionGate | None = None,
     knowledge: KnowledgeSearch | None = None,
@@ -420,8 +434,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     without it the Customize page says it cannot be saved here. ``server_token`` does the same for the
     Cloudflare service token that lets the laptop reach our server's model through the tunnel, and
     ``model_key`` for that model's own key (the server answers only calls that carry it).
-    ``chats`` keeps every question and answer as a record (with a database, F19); without it nothing
-    is kept.
+    ``chats`` keeps every question and answer as a record and reads back each chat's conversation
+    going on (with a database, F19); without it nothing is kept and every chat opens empty.
     ``custom_mcp`` is the Customize page's MCP tab (with a database, ADR-041): servers added as requests
     and tested by listing their tools; without it the tab says servers can't be added here.
     ``session`` asks for a Windows Hello sign-in before any ``/api`` route answers (ADR-SEC-010);
@@ -439,6 +453,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     page = registry or RegistryPage()
     log = get_logger("agentzaaheen.api")
     busy = asyncio.Lock()
+    queue = _Queue()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -502,6 +517,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     server_token_routes(app, server_token, _refuse_foreign)
     model_key_routes(app, model_key, _refuse_foreign)
     custom_mcp_routes(app, custom_mcp, _refuse_foreign)
+    chat_thread_routes(app, chats, _refuse_foreign)
 
     async def answer(  # the question, what it is answered from, and where it was asked
         question: ChatQuestion,
@@ -512,9 +528,18 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ) -> ChatAnswer:
         if chat is None or question.model_id != chat.model_id:
             raise HTTPException(status_code=503, detail="chat.not_connected")
-        if busy.locked():  # one question at a time: a laptop CPU runs one model answer at once
+        # One answer at a time (a laptop CPU runs one model answer at once). A question asked meanwhile,
+        # from this chat or another project's, waits its turn; only a long queue is refused.
+        if queue.waiting >= MAX_WAITING:
             raise HTTPException(status_code=429, detail="chat.busy")
-        async with busy:
+        if busy.locked():
+            say(log, "chat_waiting", entries=queue.waiting + 1)
+        queue.waiting += 1
+        try:
+            await busy.acquire()
+        finally:
+            queue.waiting -= 1
+        try:
             try:
                 reply = await chat.ask(
                     question.question, facts, None if workspace is None else workspace.slug
@@ -522,6 +547,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
             except SourceError as exc:
                 say(log, "chat_failed", code=exc.reason_code, status=exc.status)
                 raise HTTPException(status_code=502, detail=exc.reason_code) from None
+        finally:
+            busy.release()
         used = [*reply.used, *(d for d in documents if d not in reply.used)]
         answered = ChatAnswer(
             model_id=chat.model_id, answer=reply.answer, from_sample=sample, used=tuple(used[:8])
