@@ -23,6 +23,9 @@ export interface Thread {
 }
 
 export const SAMPLE_NOTE = "(Some of the numbers behind this answer are sample data.)";
+// An answer that quoted the product documents: those are real; only the project's cards are sample data.
+export const DOCUMENT_SAMPLE_NOTE =
+  "(What is quoted from the documents is real. This project's dashboard cards are sample data.)";
 export const IDLE_MS = 3 * 60 * 60 * 1000; // as the server: 3 h without a question starts a new one
 export const LOAD_FAILED = "The earlier conversation could not be loaded. New questions still work.";
 export const IDLE_ENDED = "The earlier conversation ended after 3 hours with no questions. It is kept as a record.";
