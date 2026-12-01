@@ -248,17 +248,15 @@ class CustomMcpControl:
         """When each server's key was saved, by server id (never the key)."""
         if self._key_workspace is None:
             return {}
-        saved: dict[UUID, datetime] = {}
-        for cred in await self._secrets.dates():
-            slot = cred.slot
-            if slot.project_id != self._key_workspace or slot.name != KEY_NAME:
-                continue
-            if slot.connector.startswith("mcp-"):
-                try:
-                    saved[UUID(hex=slot.connector.removeprefix("mcp-"))] = cred.updated_at
-                except ValueError:
-                    continue
-        return saved
+        # Each live server's own slot, by its exact name: nothing else can be read as one of them.
+        slots = {key_connector(server.id): server.id for server in await self._rows.live()}
+        return {
+            slots[cred.slot.connector]: cred.updated_at
+            for cred in await self._secrets.dates()
+            if cred.slot.project_id == self._key_workspace
+            and cred.slot.name == KEY_NAME
+            and cred.slot.connector in slots
+        }
 
     async def add(  # the server, then who asked from where
         self, name: str, url: str, *, role: Role, channel: Channel, now: datetime

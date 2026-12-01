@@ -32,12 +32,14 @@ from agentzaaheen.core.policy import (
     Role,
 )
 from agentzaaheen.core.policy.custom_mcp import KEY_NAME, key_connector
-from agentzaaheen.core.store import CustomMcpRow, Database
+from agentzaaheen.core.store import CustomMcpRow, Database, StoreError, StoreErrorCode
 from agentzaaheen.core.vault import CredentialSlot, Keyring
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_claude_key import HOME, RING, TENANT, audit, stored
 from tests.integration.test_passkey_approvals import CODE, SITE, Clock, enrol, registry
+from tests.integration.test_passkey_approvals import NOW as NOW_
+from tests.unit.test_log_door_lines import lines
 
 KEY = SecretStr("mcp-key-" + "q" * 32)  # built here, never a real key
 OTHER = SecretStr("mcp-key-" + "w" * 32)
@@ -565,3 +567,77 @@ def test_the_database_refuses_a_server_added_already_approved(test_db: ScratchDb
             status,
             PRINT,
         )
+
+
+# ---- without a vault or a passkey (our server's copy, or no master key file)
+
+
+def test_without_a_vault_or_passkey_keys_and_approval_are_refused_plainly(test_db: ScratchDb) -> None:
+    tester = FakeTester()
+
+    async def body() -> list[object]:
+        async with open_db(test_db.app_url) as db:
+            control = CustomMcpControl(
+                db, TENANT, taken=(), check_address=check_mcp_url, tester=tester
+            )  # no keys, no passkey
+            me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW_}
+            await control.add("example", URL, **me)  # type: ignore[arg-type]
+            await control.test("example", **me)  # type: ignore[arg-type]
+            codes: list[object] = [await control.keys_saved()]
+            with pytest.raises(PasskeyError) as no_key:
+                await control.key_options("example", KEY)
+            with pytest.raises(PasskeyError) as no_approval:
+                await control.approve_options("example", PRINT, ())
+            codes += [no_key.value.code, no_approval.value.code]
+            codes.append(await control.save_key("example", KEY, {"any": "thing"}, now=NOW_))
+            codes.append(await control.approve("example", PRINT, (), {"any": "thing"}, now=NOW_))
+            codes.append(await control.remove("example", **me))  # type: ignore[arg-type]
+            return codes
+
+    assert run(body()) == [
+        {},
+        "mcp.no_vault",
+        "mcp.not_allowed",
+        McpVerdict.NO_VAULT,
+        McpVerdict.NOT_ALLOWED,
+        McpVerdict.DONE,  # removing needs no vault
+    ]
+    assert tester.asked == [(URL, None)]
+
+
+class UndeletableSlot:
+    """A vault slot whose key cannot be deleted (the database went away)."""
+
+    ready = True
+
+    async def save(self, secret: SecretStr) -> None:
+        return None
+
+    async def open(self) -> SecretStr:
+        raise AssertionError("never opened here")
+
+    async def forget(self) -> bool:
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+
+
+def test_a_key_that_cannot_be_deleted_never_stops_a_removal(
+    test_db: ScratchDb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def body() -> McpVerdict:
+        async with open_db(test_db.app_url) as db:
+            control = CustomMcpControl(
+                db,
+                TENANT,
+                taken=(),
+                check_address=check_mcp_url,
+                tester=FakeTester(),
+                keys=lambda _server: UndeletableSlot(),
+                key_workspace=HOME,
+            )
+            me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW_}
+            await control.add("example", URL, **me)  # type: ignore[arg-type]
+            return await control.remove("example", **me)  # type: ignore[arg-type]
+
+    assert run(body()) == McpVerdict.DONE
+    (line,) = lines(capsys, "custom_mcp_key_not_deleted")
+    assert (line["server"], line["code"], line["level"]) == ("example", "store.unavailable", "warning")
