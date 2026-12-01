@@ -365,11 +365,38 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Someone used the MCP tab; nothing there can be used by an agent until approved (ADR-041). "
         "The same decision is kept in the audit log.",
     ),
+    "custom_mcp_changed": LogEvent(
+        "warning",
+        what="The custom MCP server {server} now lists different tools from the ones approved, so it was "
+        "switched off.",
+        why="Its tool list or descriptions changed since the Chairman approved it (ADR-041 drift check); "
+        "a changed tool could do something he never agreed to.",
+        next="Open Customize, MCP tab, look at its tools again, and approve it again only if they are fine.",
+    ),
+    "custom_mcp_drift_checked": LogEvent(
+        "info",
+        what="Checked every approved custom MCP server's tools: {entries} changed and were switched off.",
+        why="Approved servers are re-checked at start and every hour (ADR-041).",
+    ),
+    "custom_mcp_drift_failed": LogEvent(
+        "warning",
+        what="The hourly check of approved custom MCP servers did not finish ({kind}).",
+        why="The database or the vault could not be reached; it is tried again next hour.",
+        next="If this repeats, check the laptop database is running.",
+    ),
+    "custom_mcp_key_not_deleted": LogEvent(
+        "warning",
+        what="The removed custom MCP server {server}'s key could not be deleted from the vault: {said}",
+        explains="code",
+        next="Nothing to do now: the key can never be used again (it belongs to the removed server). "
+        "It is safe to delete by hand later.",
+    ),
     "mcp_tools_listed": LogEvent(
         "info",
         what="A custom MCP server listed {tools} tools ({skipped} left out for unusable names) "
         "in {duration_ms} ms.",
-        why="The Chairman pressed Test: we asked only for its tool list, sent none of our keys or text, "
+        why="The Chairman pressed Test (or the hourly check ran): we asked only for its tool list and sent "
+        "nothing of ours but that server's own key, if one is saved, "
         "and called no tool.",
     ),
     "mcp_test_failed": LogEvent(

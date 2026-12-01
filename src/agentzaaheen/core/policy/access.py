@@ -74,6 +74,11 @@ class Operation(StrEnum):
     ADD_CUSTOM_MCP = "add_custom_mcp"
     TEST_CUSTOM_MCP = "test_custom_mcp"
     REMOVE_CUSTOM_MCP = "remove_custom_mcp"
+    # Slice 2: approving widens what could be used, and a key is a secret, so both need a fresh passkey;
+    # switching one off only takes power away.
+    APPROVE_CUSTOM_MCP = "approve_custom_mcp"
+    SAVE_CUSTOM_MCP_KEY = "save_custom_mcp_key"
+    SWITCH_OFF_CUSTOM_MCP = "switch_off_custom_mcp"
 
 
 REDUCES_RISK = frozenset(
@@ -101,6 +106,7 @@ REDUCES_RISK = frozenset(
         Operation.ADD_CUSTOM_MCP,
         Operation.TEST_CUSTOM_MCP,
         Operation.REMOVE_CUSTOM_MCP,
+        Operation.SWITCH_OFF_CUSTOM_MCP,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)

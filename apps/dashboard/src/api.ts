@@ -462,13 +462,25 @@ export const McpTest = z.strictObject({
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 });
 export type McpTest = z.infer<typeof McpTest>;
-export const McpServer = z.strictObject({
-  name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
-  url: z.string(),
-  status: z.literal("requested"),
-  added_at: time,
-  test: McpTest.nullable(),
+// The Chairman's approval (ADR-041 slice 2): when, the list approved, and the tools ticked "only reads".
+export const McpApproval = z.strictObject({
+  at: time,
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  read_only: z.array(z.string()),
 });
+export type McpApproval = z.infer<typeof McpApproval>;
+export const McpServer = z
+  .strictObject({
+    name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+    url: z.string(),
+    status: z.enum(["requested", "approved", "changed"]),
+    added_at: time,
+    test: McpTest.nullable(),
+    approval: McpApproval.nullable(),
+    key_saved_at: time.nullable(),
+  })
+  // Approved and changed servers carry their approval; a request never does.
+  .refine((s) => (s.status === "requested") === (s.approval === null), { error: "approval does not match status" });
 export type McpServer = z.infer<typeof McpServer>;
 export const McpPage = z.strictObject({ available: z.boolean(), servers: z.array(McpServer) });
 export type McpPage = z.infer<typeof McpPage>;
@@ -639,11 +651,22 @@ export const api = {
     postJson("/api/model-key", { key, credential }, ModelKeyStatus),
   modelKeyOptions: async (key: string) =>
     (await postJson("/api/model-key/options", { key }, PasskeyOptions)).options,
-  // Custom MCP servers: adding is a request and a test only lists tools, so neither needs Windows Hello.
+  // Custom MCP servers: adding is a request and a test only lists tools, so neither needs Windows Hello;
+  // saving a key and approving answer `mcp.needs_passkey` until Windows Hello signs that exact change.
   mcp: () => getJson("/api/mcp", McpPage),
   addMcp: (name: string, url: string) => postJson("/api/mcp", { name, url }, McpPage),
   testMcp: (name: string) => postJson(`/api/mcp/${encodeURIComponent(name)}/test`, {}, McpPage),
   removeMcp: (name: string) => postJson(`/api/mcp/${encodeURIComponent(name)}/remove`, {}, McpPage),
+  saveMcpKey: (name: string, key: string, credential?: unknown) =>
+    postJson(`/api/mcp/${encodeURIComponent(name)}/key`, { key, credential }, McpPage),
+  mcpKeyOptions: async (name: string, key: string) =>
+    (await postJson(`/api/mcp/${encodeURIComponent(name)}/key/options`, { key }, PasskeyOptions)).options,
+  approveMcp: (name: string, fingerprint: string, read_only: string[], credential?: unknown) =>
+    postJson(`/api/mcp/${encodeURIComponent(name)}/approve`, { fingerprint, read_only, credential }, McpPage),
+  approveMcpOptions: async (name: string, fingerprint: string, read_only: string[]) =>
+    (await postJson(`/api/mcp/${encodeURIComponent(name)}/approve/options`, { fingerprint, read_only }, PasskeyOptions))
+      .options,
+  switchOffMcp: (name: string) => postJson(`/api/mcp/${encodeURIComponent(name)}/off`, {}, McpPage),
   enrolOptions: async (code: string) =>
     (await postJson("/api/passkey/enrol/options", { code }, PasskeyOptions)).options,
   enrol: (code: string, credential: unknown) => postJson("/api/passkey/enrol", { code, credential }, PasskeyStatus),

@@ -17,6 +17,8 @@ const server: McpServer = {
   status: "requested",
   added_at: AT,
   test: null,
+  approval: null,
+  key_saved_at: null,
 };
 const added: McpPage = { available: true, servers: [server] };
 const found: McpTest = {
@@ -47,6 +49,81 @@ function serve(answers: Record<string, () => Promise<Response>>) {
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
+
+function panel(page: McpPage, canSign = true) {
+  return (
+    <McpPanel
+      page={page}
+      busy={false}
+      canSign={canSign}
+      onAdd={vi.fn()}
+      onTest={vi.fn()}
+      onRemove={vi.fn()}
+      onSaveKey={vi.fn()}
+      onApprove={vi.fn()}
+      onSwitchOff={vi.fn()}
+    />
+  );
+}
+
+const SIGNED = { id: "cred", response: { signature: "sig" } };
+
+// A pretend Windows Hello at localhost that signs with a fixed answer.
+function windowsHello() {
+  class FakeCredential {
+    toJSON() {
+      return SIGNED;
+    }
+  }
+  const credentials = { get: vi.fn(() => Promise.resolve(new FakeCredential())) };
+  vi.stubGlobal(
+    "PublicKeyCredential",
+    Object.assign(FakeCredential, {
+      parseCreationOptionsFromJSON: (o: unknown) => ({ parsed: o }),
+      parseRequestOptionsFromJSON: (o: unknown) => ({ parsed: o }),
+    }),
+  );
+  vi.stubGlobal("navigator", { credentials });
+  vi.stubGlobal("location", { hostname: "localhost", port: "8765" });
+  return credentials;
+}
+
+function posts(fetchMock: ReturnType<typeof serve>) {
+  return (fetchMock.mock.calls as unknown as [string, RequestInit | undefined][])
+    .filter(([, init]) => init?.method === "POST")
+    .map(([path, init]) => ({ path, body: JSON.parse(init?.body as string) as Record<string, unknown> }));
+}
+
+// Answers one route several times in turn (the first, then the next ...).
+function inTurn(...answers: [number, unknown][]): () => Promise<Response> {
+  let next = 0;
+  return () => {
+    const [status, body] = answers[Math.min(next, answers.length - 1)] ?? [500, {}];
+    next += 1;
+    return json(body, status);
+  };
+}
+
+const TWO: McpTest = {
+  ...found,
+  skipped: 0,
+  tools: [
+    { name: "search", description: "Search the web." },
+    { name: "send", description: "Send an email." },
+  ],
+};
+const twoListed: McpPage = { available: true, servers: [{ ...server, test: TWO }] };
+const approved: McpPage = {
+  available: true,
+  servers: [
+    {
+      ...server,
+      test: TWO,
+      status: "approved",
+      approval: { at: AT, fingerprint: "c".repeat(64), read_only: ["search"] },
+    },
+  ],
+};
 
 function view() {
   return <CustomizeView page={registry} projectName={(id) => id} onChange={vi.fn()} />;
@@ -132,7 +209,7 @@ describe("the MCP tab", () => {
       available: true,
       servers: [{ ...server, test: { ...found, outcome: "mcp.needs_key", tools: null } }],
     };
-    render(<McpPanel page={failed} busy={false} onAdd={vi.fn()} onTest={vi.fn()} onRemove={vi.fn()} />);
+    render(panel(failed));
     expect(screen.getByRole("article", { name: "web" })).toHaveTextContent(/It wants a key/);
   });
 
@@ -145,5 +222,136 @@ describe("the MCP tab", () => {
     await openTab();
     await userEvent.click(await screen.findByRole("button", { name: "Remove web" }));
     expect(await screen.findByText("No custom MCP servers added.")).toBeInTheDocument();
+  });
+});
+
+describe("the MCP tab, slice 2: keys, approval, switching off", () => {
+  it("saves a key with Windows Hello, never keeps it on the page, and only says when it was saved", async () => {
+    const credentials = windowsHello();
+    const KEY_TEXT = "mcp-key-" + "q".repeat(32);
+    const fetchMock = serve({
+      "GET /api/mcp": () => json(added),
+      "POST /api/mcp/web/key": inTurn([409, { detail: "mcp.needs_passkey" }], [200, {
+        available: true,
+        servers: [{ ...server, key_saved_at: AT }],
+      }]),
+      "POST /api/mcp/web/key/options": () => json({ options: { challenge: "c" } }),
+    });
+    render(view());
+    await openTab();
+    const card = await screen.findByRole("article", { name: "web" });
+    expect(card).toHaveTextContent("No key saved");
+    const input = within(card).getByLabelText("Key for web");
+    await userEvent.type(input, KEY_TEXT);
+    await userEvent.click(within(card).getByRole("button", { name: "Save key" }));
+    expect(await within(card).findByText(/Key saved .*locked in the vault/)).toBeInTheDocument();
+    expect(input).toHaveValue("");
+    expect(credentials.get).toHaveBeenCalledTimes(1);
+    expect(posts(fetchMock)).toEqual([
+      { path: "/api/mcp/web/key", body: { key: KEY_TEXT } },
+      { path: "/api/mcp/web/key/options", body: { key: KEY_TEXT } },
+      { path: "/api/mcp/web/key", body: { key: KEY_TEXT, credential: SIGNED } },
+    ]);
+    expect(document.body.textContent).not.toContain(KEY_TEXT);
+  });
+
+  it("won't send something that is not a key", () => {
+    render(panel(added));
+    const card = screen.getByRole("article", { name: "web" });
+    expect(within(card).getByRole("button", { name: "Save key" })).toBeDisabled();
+  });
+
+  it("every tool starts as acting; the ticked ones go as only reading with the list that was shown", async () => {
+    windowsHello();
+    const fetchMock = serve({
+      "GET /api/mcp": () => json(twoListed),
+      "POST /api/mcp/web/approve": inTurn([409, { detail: "mcp.needs_passkey" }], [200, approved]),
+      "POST /api/mcp/web/approve/options": () => json({ options: { challenge: "c" } }),
+    });
+    render(view());
+    await openTab();
+    const card = await screen.findByRole("article", { name: "web" });
+    await userEvent.click(within(card).getByRole("button", { name: "Review and approve…" }));
+    const boxes = within(card).getAllByRole("checkbox");
+    expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([false, false]);
+    expect(within(card).getAllByText("acts")).toHaveLength(2);
+    await userEvent.click(boxes[0] as HTMLElement); // "search" only reads
+    await userEvent.click(within(card).getByRole("button", { name: "Approve with Windows Hello" }));
+    expect(await within(card).findByText("Approved · given to no agent yet")).toBeInTheDocument();
+    expect(card).toHaveTextContent("1 tool only read, the rest act.");
+    const body = { fingerprint: "c".repeat(64), read_only: ["search"] };
+    expect(posts(fetchMock)).toEqual([
+      { path: "/api/mcp/web/approve", body },
+      { path: "/api/mcp/web/approve/options", body },
+      { path: "/api/mcp/web/approve", body: { ...body, credential: SIGNED } },
+    ]);
+  });
+
+  it("cancel closes the review without sending anything", async () => {
+    const fetchMock = serve({ "GET /api/mcp": () => json(twoListed) });
+    render(view());
+    await openTab();
+    const card = await screen.findByRole("article", { name: "web" });
+    await userEvent.click(within(card).getByRole("button", { name: "Review and approve…" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(within(card).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(posts(fetchMock)).toEqual([]);
+  });
+
+  it("a list that changed meanwhile is explained, not approved", async () => {
+    windowsHello();
+    serve({
+      "GET /api/mcp": () => json(twoListed),
+      "POST /api/mcp/web/approve": () => json({ detail: "mcp.list_changed" }, 409),
+    });
+    render(view());
+    await openTab();
+    const card = await screen.findByRole("article", { name: "web" });
+    await userEvent.click(within(card).getByRole("button", { name: "Review and approve…" }));
+    await userEvent.click(within(card).getByRole("button", { name: "Approve with Windows Hello" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Its tools changed since this page showed them/);
+  });
+
+  it("an approved server shows which tools only read, and switches off with no Windows Hello", async () => {
+    const credentials = windowsHello();
+    serve({
+      "GET /api/mcp": () => json(approved),
+      "POST /api/mcp/web/off": () => json(twoListed),
+    });
+    render(view());
+    await openTab();
+    const card = await screen.findByRole("article", { name: "web" });
+    expect(within(card).queryByRole("button", { name: "Review and approve…" })).not.toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "Switch off web" }));
+    expect(await within(card).findByText("Requested · not usable")).toBeInTheDocument();
+    expect(credentials.get).not.toHaveBeenCalled();
+  });
+
+  it("a server whose tools changed says so and can be looked at again", () => {
+    const changed: McpPage = {
+      available: true,
+      servers: [{ ...(approved.servers[0] as McpServer), status: "changed", test: { ...TWO, fingerprint: "d".repeat(64) } }],
+    };
+    render(panel(changed));
+    const card = screen.getByRole("article", { name: "web" });
+    expect(card).toHaveTextContent("Changed since approved · off");
+    expect(card).toHaveTextContent(/Its tools changed since you approved them, so it was switched off/);
+    expect(within(card).getByRole("button", { name: "Review and approve…" })).toBeInTheDocument();
+  });
+
+  it("without a passkey, keys and approval point to setting one up", () => {
+    render(panel(twoListed, false));
+    const card = screen.getByRole("article", { name: "web" });
+    expect(within(card).queryByRole("button", { name: "Save key" })).not.toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Review and approve…" })).not.toBeInTheDocument();
+    expect(within(card).getAllByText(/Set up your passkey first/)).toHaveLength(2);
+  });
+
+  it("refuses an approval that does not match its status", async () => {
+    const { McpServer: schema } = await import("../api");
+    expect(schema.safeParse({ ...server, status: "approved", approval: null }).success).toBe(false);
+    expect(
+      schema.safeParse({ ...server, approval: { at: AT, fingerprint: "c".repeat(64), read_only: [] } }).success,
+    ).toBe(false);
   });
 });

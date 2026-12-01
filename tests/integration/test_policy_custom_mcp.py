@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
+from pydantic import SecretStr
 
 from agentzaaheen.core.net import NetError, NetErrorCode, check_mcp_url
 from agentzaaheen.core.policy import Channel, CustomMcpControl, Ledger, McpVerdict, Role
@@ -49,7 +50,7 @@ class FakeTester:
         self.answer = answer or Found()
         self.asked: list[str] = []
 
-    async def __call__(self, url: str) -> Found:
+    async def __call__(self, url: str, key: SecretStr | None = None) -> Found:
         self.asked.append(url)
         if isinstance(self.answer, NetError):
             raise self.answer

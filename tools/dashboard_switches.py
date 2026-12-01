@@ -96,7 +96,7 @@ from agentzaaheen.core.store import (
 )
 from agentzaaheen.core.vault import Keyring
 from tools import laptop_db
-from tools.vault_key import CLAUDE_WORKSPACE, claude_slot, model_key_slot, server_token_slot
+from tools.vault_key import CLAUDE_WORKSPACE, claude_slot, mcp_key_slot, model_key_slot, server_token_slot
 
 LAPTOP_TENANT = laptop_db.LAPTOP_TENANT
 START_LAPTOP_DB = "uv run python -m tools.laptop_db up"
@@ -175,6 +175,7 @@ class LaptopSwitches:
         self._server_token: ServerTokenControl | None = None
         self._model_key: ModelKeyControl | None = None
         self._custom_mcp: DashboardCustomMcp | None = None
+        self._mcp_control: CustomMcpControl | None = None
         self._keyring = keyring
         self._site = site
         self._enrol_code = enrol_code
@@ -238,8 +239,16 @@ class LaptopSwitches:
                     item.id for group in (self._registry.connectors, self._registry.skills) for item in group
                 ]
                 taken += [plugin.id for plugin in self._registry.plugins]
-                mcp = CustomMcpControl(
-                    db, LAPTOP_TENANT, taken=taken, check_address=check_mcp_url, tester=list_tools
+                keyring = self._keyring
+                mcp = self._mcp_control = CustomMcpControl(
+                    db,
+                    LAPTOP_TENANT,
+                    taken=taken,
+                    check_address=check_mcp_url,
+                    tester=list_tools,
+                    keys=lambda server_id: mcp_key_slot(db, keyring, server_id),
+                    key_workspace=CLAUDE_WORKSPACE,
+                    passkeys=passkeys,
                 )
                 self._custom_mcp = DashboardCustomMcp(mcp, self._clock)
         return self._switches
@@ -406,7 +415,7 @@ class LaptopSwitches:
         """The key for one call to our server's model; raises ``SourceError`` when it cannot be opened."""
         return await (await self.model_key_control()).key_source()()
 
-    # ---- custom MCP servers (ADR-041 slice 1): added as requests, tested by listing tools, never used
+    # ---- custom MCP servers (ADR-041): added as requests, tested, keyed and approved; given to no agent yet
 
     async def custom_mcp(self) -> DashboardCustomMcp:
         """The MCP tab's actions (opens the database on first use)."""
@@ -414,6 +423,13 @@ class LaptopSwitches:
         if self._custom_mcp is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._custom_mcp
+
+    async def check_mcp_drift(self) -> int:
+        """Re-test every approved custom MCP server; how many changed and were switched off."""
+        await self._open()
+        if self._mcp_control is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await self._mcp_control.check_drift(self._clock())
 
     async def claude_lines(self, now: datetime) -> tuple[str, ...]:
         """The briefing's Claude lines: runs that did not run in the day before ``now``, caps at 80%."""
@@ -646,5 +662,33 @@ class LaptopCustomMcp:
         return await (await self._switches.custom_mcp()).test(name)
 
     async def remove(self, name: str) -> McpVerdict:
-        """Remove one server."""
+        """Remove one server and delete its key."""
         return await (await self._switches.custom_mcp()).remove(name)
+
+    async def keys_saved(self) -> dict[UUID, datetime]:
+        """When each server's key was saved, by server id."""
+        return await (await self._switches.custom_mcp()).keys_saved()
+
+    async def key_options(self, name: str, key: SecretStr) -> dict[str, Any]:
+        """Options for Windows Hello to sign saving exactly ``key``."""
+        return await (await self._switches.custom_mcp()).key_options(name, key)
+
+    async def save_key(self, name: str, key: SecretStr, credential: dict[str, Any] | None) -> McpVerdict:
+        """Seal the key once this exact save is signed."""
+        return await (await self._switches.custom_mcp()).save_key(name, key, credential)
+
+    async def approve_options(
+        self, name: str, fingerprint: str, read_only: tuple[str, ...]
+    ) -> dict[str, Any]:
+        """Options for Windows Hello to sign approving exactly this list with these ticks."""
+        return await (await self._switches.custom_mcp()).approve_options(name, fingerprint, read_only)
+
+    async def approve(
+        self, name: str, fingerprint: str, read_only: tuple[str, ...], credential: dict[str, Any] | None
+    ) -> McpVerdict:
+        """Approve once this exact approval is signed."""
+        return await (await self._switches.custom_mcp()).approve(name, fingerprint, read_only, credential)
+
+    async def switch_off(self, name: str) -> McpVerdict:
+        """Switch a server off at once."""
+        return await (await self._switches.custom_mcp()).switch_off(name)

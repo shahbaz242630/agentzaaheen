@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import SecretStr
 
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.sdk import elapsed_ms, get_logger, say, span
@@ -134,12 +135,17 @@ async def _check_public(host: str, resolver: Resolver) -> None:
 
 async def list_tools(
     url: str,
+    key: SecretStr | None = None,
     *,
     resolver: Resolver = resolve,
     transport: httpx.AsyncBaseTransport | None = None,
     deadline_s: float = DEADLINE_S,
 ) -> McpListing:
-    """Connect to the MCP server at ``url``, list its tools, and stop. Never calls a tool."""
+    """Connect to the MCP server at ``url``, list its tools, and stop. Never calls a tool.
+
+    ``key``, when given, is sent as ``Authorization: Bearer`` to that address only (redirects are
+    refused, so it can never follow one to another host). It is never logged.
+    """
     address = check_mcp_url(url)
     host = urlsplit(address).hostname or ""
     log = get_logger("agentzaaheen.net.mcp_probe", host=host)
@@ -148,7 +154,7 @@ async def list_tools(
         with span(f"POST {host}", kind="client", attributes={"server.address": host}):
             async with asyncio.timeout(deadline_s):
                 await _check_public(host, resolver)
-                listing = await _talk(address, transport)
+                listing = await _talk(address, transport, key)
     except TimeoutError:
         error = NetError(NetErrorCode.TIMEOUT, "the server did not finish answering in time")
         say(log, "mcp_test_failed", code=error.net_code.value, status=None, duration_ms=elapsed_ms(started))
@@ -172,8 +178,12 @@ async def list_tools(
     return listing
 
 
-async def _talk(address: str, transport: httpx.AsyncBaseTransport | None) -> McpListing:
+async def _talk(
+    address: str, transport: httpx.AsyncBaseTransport | None, key: SecretStr | None = None
+) -> McpListing:
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if key is not None:
+        headers["Authorization"] = f"Bearer {key.get_secret_value()}"
     async with httpx.AsyncClient(
         headers=headers,
         timeout=httpx.Timeout(DEADLINE_S, connect=5.0),
