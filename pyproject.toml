@@ -9,8 +9,8 @@ dependencies = [
     "cryptography==50.0.2",
     "fastapi==0.143.0",
     "httpx==0.28.1",
-    "opentelemetry-api==1.45.1",
-    "opentelemetry-sdk==1.45.1",
+    "opentelemetry-api==1.45.2",
+    "opentelemetry-sdk==1.45.2",
     "pydantic==2.14.1",
     "pyyaml==6.0.3",
     "structlog==26.1.0",
@@ -49,7 +49,11 @@ exclude-newer = "2026-10-14T00:00:00Z"
 #   (GHSA-6q48-6c7w-9gw2, critical, 20 Oct 2026).
 # - filelock 4.2.1 (17 Oct) fixes six advisories in 4.1.1 (CVE-2026-112906 and five more,
 #   24 Oct 2026). Dev-only: pulled in by pip-audit's cache.
-exclude-newer-package = { certifi = "2026-10-20T12:00:00Z", filelock = "2026-10-17T17:00:00Z" }
+# - pyasn1 0.6.5 (27 Oct) fixes four high advisories (quadratic-time decoding) in 0.6.4
+#   (1 Dec 2026).
+# - opentelemetry-api/-sdk 1.45.2 and semantic-conventions 0.66b2 (29 Oct) fix a
+#   quadratic-time denial of service in 1.45.1 (1 Dec 2026).
+exclude-newer-package = { certifi = "2026-10-20T12:00:00Z", filelock = "2026-10-17T17:00:00Z", pyasn1 = "2026-10-28T00:00:00Z", opentelemetry-api = "2026-10-30T00:00:00Z", opentelemetry-sdk = "2026-10-30T00:00:00Z", opentelemetry-semantic-conventions = "2026-10-30T00:00:00Z" }
 
 # ---------------------------------------------------------------- ruff
 [tool.ruff]

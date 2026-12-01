@@ -81,7 +81,7 @@ export const ModelList = z.strictObject({ models: z.array(ModelChoice) }).refine
     const defaults = models.filter((m) => m.default);
     return defaults.length === 1 && defaults[0]?.where === "local";
   },
-  { message: "there must be exactly one default model, and it must be local" },
+  { error: "there must be exactly one default model, and it must be local" },
 );
 
 export const ChatAnswer = z.strictObject({
@@ -268,7 +268,7 @@ export const Profile = z
   })
   .refine(
     ({ languages }) => languages.length === 0 || languages.reduce((sum, l) => sum + l.share_bp, 0) === 10_000,
-    { message: "language shares must add up to 100%" },
+    { error: "language shares must add up to 100%" },
   );
 export type Profile = z.infer<typeof Profile>;
 
@@ -308,7 +308,7 @@ export const ScoutView = z
   })
   // Advice is shown only from a finished run; a run that is not done never carries any.
   .refine(({ state, report }) => (state === "done") === (report !== null), {
-    message: "only a finished run carries advice",
+    error: "only a finished run carries advice",
   });
 export type ScoutView = z.infer<typeof ScoutView>;
 
