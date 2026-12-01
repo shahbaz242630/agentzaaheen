@@ -53,9 +53,11 @@ from agentzaaheen.core.llm_gateway.chat import (
     SYSTEM_PROMPT,
     ChatModel,
     ChatReply,
+    Exchange,
     FactChat,
     Inspect,
     build_messages,
+    remembered,
 )
 from agentzaaheen.core.llm_gateway.cloud_check import (
     Found,
@@ -102,6 +104,7 @@ __all__ = [
     "ClaudeDoor",
     "Clearance",
     "CloudAsk",
+    "Exchange",
     "FactChat",
     "FixedNames",
     "Found",
@@ -134,5 +137,6 @@ __all__ = [
     "month_bounds",
     "part_from",
     "prints_of",
+    "remembered",
     "thinking_estimate",
 ]
