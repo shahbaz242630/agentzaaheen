@@ -72,6 +72,7 @@ from agentzaaheen.core.policy.claude_key import (
 )
 from agentzaaheen.core.policy.custom_mcp import RESERVED_NAMES, CustomMcpControl, McpVerdict
 from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallResult, McpCallVerdict
+from agentzaaheen.core.policy.custom_plugins import CustomPluginControl, PluginVerdict, Refusal
 from agentzaaheen.core.policy.gate import (
     MAX_TOOLS_PER_AGENT,
     AgentPolicy,
@@ -153,6 +154,7 @@ __all__ = [
     "ClaudeKeyVerdict",
     "Conversation",
     "CustomMcpControl",
+    "CustomPluginControl",
     "DecideVerdict",
     "Decided",
     "Decision",
@@ -176,9 +178,11 @@ __all__ = [
     "Operation",
     "PasskeyApprovals",
     "Pending",
+    "PluginVerdict",
     "ProjectPolicy",
     "ProposalView",
     "Proposals",
+    "Refusal",
     "RegistryControl",
     "Removal",
     "Role",

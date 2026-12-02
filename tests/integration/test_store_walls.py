@@ -29,6 +29,7 @@ from agentzaaheen.core.store import (
     Briefings,
     ChatRows,
     CustomMcpRows,
+    CustomPluginRows,
     DailySummaries,
     GivenMcpTool,
     KillSwitchRows,
@@ -42,6 +43,7 @@ from agentzaaheen.core.store import (
     ModelCalls,
     NamePrints,
     NewAgent,
+    NewPlugin,
     PasskeyRow,
     PasskeyRows,
     Records,
@@ -181,6 +183,10 @@ async def _fill_every_table(url: str) -> None:
             )
         )
         await KnowledgeRows(here).replace("README.md", "a" * 40, [("Walled", "A passage.")], at=NOW)  # F12
+        review = {"name": "walled-tools", "fingerprint": "b" * 64, "layout": "claude", "files": []}
+        await CustomPluginRows(db.scoped(TENANT)).add(  # an uploaded plugin, for review only (ADR-041 4a)
+            NewPlugin(uuid4(), "walled-tools", "claude", "b" * 64, 0, review), added_by=CHAIRMAN, added_at=NOW
+        )
 
 
 async def _count(url: str, table: str, tenant: UUID, workspace: UUID | None) -> int:

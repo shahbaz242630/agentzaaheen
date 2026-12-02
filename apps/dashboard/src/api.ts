@@ -561,6 +561,74 @@ export type McpServer = z.infer<typeof McpServer>;
 export const McpPage = z.strictObject({ available: z.boolean(), servers: z.array(McpServer) });
 export type McpPage = z.infer<typeof McpPage>;
 
+// Custom plugins (ADR-041 slice 4a): uploaded as a zip, kept for review only. Nothing in one runs or is
+// used. Every text is the plugin's own words: shown as plain text, never as markup.
+const Layout = z.enum(["claude", "codex", "cursor"]);
+export const PluginSummary = z.strictObject({
+  name: z.string(),
+  description: z.string(),
+  version: z.string().nullable(),
+  layout: Layout,
+  fingerprint: z.string(),
+  size: z.number().int().nonnegative(),
+  status: z.string(),
+  added_at: z.string(),
+  files: z.number().int().nonnegative(),
+  skills: z.number().int().nonnegative(),
+  mcp_web: z.number().int().nonnegative(),
+  mcp_command: z.number().int().nonnegative(),
+  hooks: z.boolean(),
+  scripts: z.number().int().nonnegative(),
+});
+export type PluginSummary = z.infer<typeof PluginSummary>;
+export const CustomPluginsPage = z.strictObject({
+  available: z.boolean(),
+  max_bytes: z.number().int().positive(),
+  plugins: z.array(PluginSummary),
+});
+export type CustomPluginsPage = z.infer<typeof CustomPluginsPage>;
+export const FileKind = z.enum(["manifest", "skill", "command", "agent", "hook", "mcp", "script", "text", "binary"]);
+export type FileKind = z.infer<typeof FileKind>;
+export const UploadedFile = z.strictObject({
+  path: z.string(),
+  size: z.number().int().nonnegative(),
+  sha256: z.string(),
+  kind: FileKind,
+  text: z.string().nullable(),
+});
+export type UploadedFile = z.infer<typeof UploadedFile>;
+export const SkillFound = z.strictObject({
+  folder: z.string(),
+  id: z.string().nullable(),
+  description: z.string().nullable(),
+  invocation: z.enum(["auto", "manual"]).nullable(),
+  requires: z.array(z.string()),
+  fingerprint: z.string().nullable(),
+  problem: z.string().nullable(),
+});
+export type SkillFound = z.infer<typeof SkillFound>;
+export const McpFound = z.strictObject({
+  name: z.string(),
+  kind: z.enum(["web", "command", "unknown"]),
+  url: z.string().nullable(),
+  command: z.string().nullable(),
+});
+export type McpFound = z.infer<typeof McpFound>;
+export const PluginReview = z.strictObject({
+  name: z.string(),
+  description: z.string(),
+  version: z.string().nullable(),
+  layout: Layout,
+  fingerprint: z.string(),
+  size: z.number().int().nonnegative(),
+  files: z.array(UploadedFile),
+  skills: z.array(SkillFound),
+  mcp_servers: z.array(McpFound),
+  hooks: z.boolean(),
+  scripts: z.number().int().nonnegative(),
+});
+export type PluginReview = z.infer<typeof PluginReview>;
+
 // Signing in (ADR-SEC-010): whether this dashboard asks for it, and whether this browser is signed in.
 export const SessionStatus = z.strictObject({ required: z.boolean(), signed_in: z.boolean() });
 export type SessionStatus = z.infer<typeof SessionStatus>;
@@ -764,6 +832,12 @@ export const api = {
     (await postJson(`/api/mcp/${encodeURIComponent(name)}/approve/options`, { fingerprint, read_only }, PasskeyOptions))
       .options,
   switchOffMcp: (name: string) => postJson(`/api/mcp/${encodeURIComponent(name)}/off`, {}, McpPage),
+  // Custom plugins (ADR-041 slice 4a): uploaded for review only; the zip goes as base64 inside JSON.
+  customPlugins: () => getJson("/api/plugins/custom", CustomPluginsPage),
+  pluginReview: (name: string) => getJson(`/api/plugins/custom/${encodeURIComponent(name)}`, PluginReview),
+  uploadPlugin: (zipBase64: string) => postJson("/api/plugins/custom", { zip_base64: zipBase64 }, CustomPluginsPage),
+  removePlugin: (name: string) =>
+    postJson(`/api/plugins/custom/${encodeURIComponent(name)}/remove`, {}, CustomPluginsPage),
   enrolOptions: async (code: string) =>
     (await postJson("/api/passkey/enrol/options", { code }, PasskeyOptions)).options,
   enrol: (code: string, credential: unknown) => postJson("/api/passkey/enrol", { code, credential }, PasskeyStatus),

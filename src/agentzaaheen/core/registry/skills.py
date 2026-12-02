@@ -50,7 +50,16 @@ def read_skill(folder: Path) -> Skill:
     path = folder / SKILL_FILE
     if not path.is_file():
         raise ItemError("registry.no_manifest", f"the folder has no {SKILL_FILE}")
-    header, body = split_frontmatter(read_text(path), SKILL_FILE)
+    return parse_skill(read_text(path), folder.name, fingerprint(folder))
+
+
+def parse_skill(text: str, folder: str, files_print: str) -> Skill:
+    """The skill whose ``SKILL.md`` is ``text``, in a folder called ``folder``.
+
+    ``files_print`` is the fingerprint of all the skill's files. Used for a
+    skill on disk and for one inside an uploaded plugin (never written to disk).
+    """
+    header, body = split_frontmatter(text, SKILL_FILE)
     fields = lenient_mapping(header, SKILL_FILE)
     refuse_secrets(fields, SKILL_FILE)
     unknown = sorted(set(fields) - ALLOWED_FIELDS)
@@ -60,7 +69,7 @@ def read_skill(folder: Path) -> Skill:
             f"{SKILL_FILE} has fields the skill format does not allow: {', '.join(unknown)} "
             "(Agent Zaaheen's own fields go under 'metadata')",
         )
-    name = _name(fields.get("name"), folder.name)
+    name = _name(fields.get("name"), folder)
     metadata = _metadata(fields.get("metadata"))
     lines = body.strip().split("\n")
     if not body.strip():
@@ -74,7 +83,7 @@ def read_skill(folder: Path) -> Skill:
         description=_description(fields.get("description")),
         invocation=_invocation(metadata.get("invocation"), fields.get("disable-model-invocation")),
         requires=_requires(metadata.get("requires")),
-        fingerprint=fingerprint(folder),
+        fingerprint=files_print,
     )
 
 

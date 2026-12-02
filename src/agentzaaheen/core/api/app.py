@@ -47,6 +47,7 @@ from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.chat_threads import ChatThreads, chat_thread_routes
 from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
+from agentzaaheen.core.api.custom_plugins import CustomPlugins, custom_plugin_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
 from agentzaaheen.core.api.knowledge import KnowledgeSearch, document_labels, with_documents
 from agentzaaheen.core.api.logs import LogReader, log_routes
@@ -424,6 +425,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     model_key: ModelKeys | None = None,
     chats: ChatConversations | None = None,
     custom_mcp: CustomMcp | None = None,
+    custom_plugins: CustomPlugins | None = None,
     proposals: WorkspaceProposals | None = None,
     asking: AgentAsk | None = None,
     session: SessionGate | None = None,
@@ -531,6 +533,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     server_token_routes(app, server_token, _refuse_foreign)
     model_key_routes(app, model_key, _refuse_foreign)
     custom_mcp_routes(app, custom_mcp, _refuse_foreign)
+    custom_plugin_routes(app, custom_plugins, _refuse_foreign)
     proposal_routes(app, proposals, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)

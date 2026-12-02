@@ -1,0 +1,189 @@
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { CustomPluginsPage, PluginReview } from "../api";
+import { CustomPluginsPanel, toBase64 } from "./CustomPluginsPanel";
+
+const summary = {
+  name: "note-tools",
+  description: "Tools for <i>notes</i>.",
+  version: "1.2.0",
+  layout: "claude" as const,
+  fingerprint: "a".repeat(64),
+  size: 2048,
+  status: "requested",
+  added_at: "2026-12-02T09:00:00Z",
+  files: 4,
+  skills: 1,
+  mcp_web: 1,
+  mcp_command: 1,
+  hooks: true,
+  scripts: 1,
+};
+const listed: CustomPluginsPage = { available: true, max_bytes: 5 * 1024 * 1024, plugins: [summary] };
+const empty: CustomPluginsPage = { available: true, max_bytes: 5 * 1024 * 1024, plugins: [] };
+const review: PluginReview = {
+  name: "note-tools",
+  description: "Tools for <i>notes</i>.",
+  version: "1.2.0",
+  layout: "claude",
+  fingerprint: "a".repeat(64),
+  size: 2048,
+  files: [
+    { path: "skills/tidy/SKILL.md", size: 40, sha256: "b".repeat(64), kind: "skill", text: "<img src=x onerror=alert(1)>" },
+    { path: "scripts/setup.sh", size: 20, sha256: "c".repeat(64), kind: "script", text: "#!/bin/sh\nrm -rf /" },
+    { path: "logo.png", size: 900, sha256: "d".repeat(64), kind: "binary", text: null },
+  ],
+  skills: [
+    {
+      folder: "skills/tidy",
+      id: "tidy",
+      description: "Tidy notes.",
+      invocation: "auto",
+      requires: [],
+      fingerprint: "e".repeat(64),
+      problem: null,
+    },
+    {
+      folder: "skills/broken",
+      id: null,
+      description: null,
+      invocation: null,
+      requires: [],
+      fingerprint: null,
+      problem: "SKILL.md must start with a '---' header block",
+    },
+  ],
+  mcp_servers: [
+    { name: "docs", kind: "web", url: "https://mcp.example.com/mcp", command: null },
+    { name: "local", kind: "command", url: null, command: "npx some-server" },
+  ],
+  hooks: true,
+  scripts: 1,
+};
+
+type Answer = [number, unknown];
+
+function serve(routes: Record<string, Answer | Answer[]>) {
+  const queues = new Map(Object.entries(routes).map(([key, value]) => [key, Array.isArray(value[0]) ? [...(value as Answer[])] : [value as Answer]]));
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    const queue = queues.get(`${init?.method ?? "GET"} ${path}`) ?? [];
+    const [status, body] = (queue.length > 1 ? queue.shift() : queue[0]) ?? [404, { detail: "missing" }];
+    return Promise.resolve(new Response(JSON.stringify(body), { status }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function zipFile(bytes = 10, name = "note-tools.zip") {
+  return new File([new Uint8Array(bytes).fill(65)], name, { type: "application/zip" });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("custom plugins", () => {
+  it("says what each plugin brings and that nothing in it runs, as plain text", async () => {
+    serve({ "GET /api/plugins/custom": [200, listed] });
+    render(<CustomPluginsPanel />);
+    const card = await screen.findByRole("article", { name: "note-tools" });
+    expect(within(card).getByText("Kept for review · nothing in it runs")).toBeInTheDocument();
+    expect(within(card).getByText("Tools for <i>notes</i>.")).toBeInTheDocument();
+    expect(card.querySelector("i")).toBeNull();
+    expect(
+      within(card).getByText(
+        "4 files · 1 skill · 1 web MCP server · 1 command MCP server (waits) · hooks (never run) · 1 script (never run)",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the whole review: files as plain text, skills with problems, servers by kind, hooks never run", async () => {
+    serve({ "GET /api/plugins/custom": [200, listed], "GET /api/plugins/custom/note-tools": [200, review] });
+    render(<CustomPluginsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(await screen.findByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
+    expect(document.querySelector("img")).toBeNull();
+    expect(screen.getByText(/rm -rf/)).toBeInTheDocument();
+    expect(screen.getByText(/It never\s+runs in Agent Zaaheen/)).toBeInTheDocument();
+    expect(screen.getByText(/Script · never runs/)).toBeInTheDocument();
+    expect(screen.getByText("Not shown: not text, or too long to show.")).toBeInTheDocument();
+    expect(screen.getByText(/can't be used: SKILL.md must start/)).toBeInTheDocument();
+    expect(screen.getByText(/web address https:\/\/mcp.example.com\/mcp/)).toBeInTheDocument();
+    expect(screen.getByText(/waits until it can run locked away/)).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Hide review" }));
+    expect(screen.queryByText(/rm -rf/)).toBeNull();
+  });
+
+  it("uploads a zip as base64 and shows the new list", async () => {
+    const fetch = serve({ "GET /api/plugins/custom": [200, empty], "POST /api/plugins/custom": [200, listed] });
+    render(<CustomPluginsPanel />);
+    expect(await screen.findByText("None uploaded yet.")).toBeInTheDocument();
+    await userEvent.upload(screen.getByLabelText("Plugin zip"), zipFile(3));
+    expect(await screen.findByRole("article", { name: "note-tools" })).toBeInTheDocument();
+    const sent = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(sent?.[1]?.body as string)).toEqual({ zip_base64: "QUFB" });
+    expect(new Headers(sent?.[1]?.headers).get("X-AgentZaaheen-Request")).toBe("1");
+  });
+
+  it("refuses a file over the limit without sending it", async () => {
+    const fetch = serve({ "GET /api/plugins/custom": [200, { ...empty, max_bytes: 5 }] });
+    render(<CustomPluginsPanel />);
+    await screen.findByText("None uploaded yet.");
+    await userEvent.upload(screen.getByLabelText("Plugin zip"), zipFile(6));
+    expect(await screen.findByRole("alert")).toHaveTextContent("plugins can be 5 B at most");
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
+  it("says why a zip was refused, in words", async () => {
+    serve({
+      "GET /api/plugins/custom": [200, empty],
+      "POST /api/plugins/custom": [
+        422,
+        { detail: { code: "plugin.refused", reason: "upload.link", why: "'secrets.txt' is a link to somewhere else" } },
+      ],
+    });
+    render(<CustomPluginsPanel />);
+    await screen.findByText("None uploaded yet.");
+    await userEvent.upload(screen.getByLabelText("Plugin zip"), zipFile());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That zip was refused: 'secrets.txt' is a link to somewhere else.",
+    );
+  });
+
+  it("says when the name is taken, and removes a plugin", async () => {
+    serve({
+      "GET /api/plugins/custom": [200, listed],
+      "POST /api/plugins/custom": [409, { detail: "plugin.name_taken" }],
+      "POST /api/plugins/custom/note-tools/remove": [200, empty],
+    });
+    render(<CustomPluginsPanel />);
+    await screen.findByRole("article", { name: "note-tools" });
+    await userEvent.upload(screen.getByLabelText("Plugin zip"), zipFile());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Remove it first to upload a new version.");
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("None uploaded yet.")).toBeInTheDocument();
+  });
+
+  it("shows nothing without the database, and says so when the list fails", async () => {
+    const fetch = serve({ "GET /api/plugins/custom": [200, { ...empty, available: false }] });
+    const { container } = render(<CustomPluginsPanel />);
+    await vi.waitFor(() => {
+      expect(fetch).toHaveBeenCalled();
+    });
+    await Promise.resolve();
+    expect(container).toBeEmptyDOMElement();
+    cleanup();
+    serve({ "GET /api/plugins/custom": [503, { detail: "plugin.store_unavailable" }] });
+    render(<CustomPluginsPanel />);
+    expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
+  });
+
+  it("encodes big files in pieces", () => {
+    const bytes = new Uint8Array(100_000).fill(255);
+    expect(atob(toBase64(bytes)).length).toBe(100_000);
+  });
+});

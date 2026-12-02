@@ -69,6 +69,11 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A Customize page request could not be completed (the page answered 503).",
         explains="code",
     ),
+    "custom_plugin_store_failed": LogEvent(
+        "warning",
+        what="A request on the Customize page's Plugins tab could not be completed (the page answered 503).",
+        explains="code",
+    ),
     "custom_mcp_store_failed": LogEvent(
         "warning",
         what="A request on the Customize page's MCP tab could not be completed (the page answered 503).",
@@ -364,6 +369,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "(test result: {outcome}).",
         why="Someone used the MCP tab; nothing there can be used by an agent until approved (ADR-041). "
         "The same decision is kept in the audit log.",
+    ),
+    "custom_plugin_decided": LogEvent(
+        "info",
+        what="A custom plugin step ({action}) on {plugin} by {actor} ended as {verdict}.",
+        why="Someone used the Plugins tab; an uploaded plugin is kept for review only and nothing in it runs "
+        "or can be used (ADR-041). The same decision is kept in the audit log.",
     ),
     "custom_mcp_changed": LogEvent(
         "warning",

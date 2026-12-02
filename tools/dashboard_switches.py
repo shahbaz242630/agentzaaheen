@@ -33,6 +33,7 @@ from agentzaaheen.core.api.agents import (
     WorkspaceAgentsOut,
 )
 from agentzaaheen.core.api.custom_mcp import DashboardCustomMcp
+from agentzaaheen.core.api.custom_plugins import DashboardCustomPlugins
 from agentzaaheen.core.api.registry import DashboardSwitches, PasskeyStatus, RegistryPage, Use
 from agentzaaheen.core.api.removal import DashboardRemoval
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
@@ -62,6 +63,7 @@ from agentzaaheen.core.policy import (
     ClaudeKeyVerdict,
     Conversation,
     CustomMcpControl,
+    CustomPluginControl,
     Decided,
     DecideVerdict,
     GiveVerdict,
@@ -73,8 +75,10 @@ from agentzaaheen.core.policy import (
     ModelKeyStatus,
     ModelKeyVerdict,
     PasskeyApprovals,
+    PluginVerdict,
     Proposals,
     ProposalView,
+    Refusal,
     RegistryControl,
     Removal,
     Role,
@@ -89,7 +93,7 @@ from agentzaaheen.core.policy import (
     Verdict,
     WorkspaceControl,
 )
-from agentzaaheen.core.registry import Kind, Registry
+from agentzaaheen.core.registry import Kind, PluginUpload, Registry
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner
 from agentzaaheen.core.sdk import ToolSpec
@@ -98,6 +102,7 @@ from agentzaaheen.core.store import (
     AgentRun,
     AllNamePrints,
     CustomMcpRow,
+    CustomPluginRow,
     Database,
     DatabaseSettings,
     EngagedSwitch,
@@ -193,6 +198,7 @@ class LaptopSwitches:
         self._model_key: ModelKeyControl | None = None
         self._custom_mcp: DashboardCustomMcp | None = None
         self._mcp_control: CustomMcpControl | None = None
+        self._custom_plugins: DashboardCustomPlugins | None = None
         self._mcp_tools: AgentMcpTools | None = None
         self._proposals: Proposals | None = None
         self._keyring = keyring
@@ -269,6 +275,11 @@ class LaptopSwitches:
                     passkeys=passkeys,
                 )
                 self._custom_mcp = DashboardCustomMcp(mcp, self._clock)
+                # An uploaded plugin is kept for review only; it may not take a plugin's name we have.
+                self._custom_plugins = DashboardCustomPlugins(
+                    CustomPluginControl(db, LAPTOP_TENANT, taken=[p.id for p in self._registry.plugins]),
+                    self._clock,
+                )
                 # The custom MCP tools the Chairman gives agents, called only through a run's door.
                 printer = self._names
                 caller = McpCaller(
@@ -506,6 +517,13 @@ class LaptopSwitches:
         if self._custom_mcp is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._custom_mcp
+
+    async def custom_plugins(self) -> DashboardCustomPlugins:
+        """The Plugins tab's uploads (opens the database on first use)."""
+        await self._open()
+        if self._custom_plugins is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return self._custom_plugins
 
     async def proposals(self) -> Proposals:
         """Proposals and their decisions (opens the database on first use)."""
@@ -815,3 +833,26 @@ class LaptopCustomMcp:
     async def switch_off(self, name: str) -> McpVerdict:
         """Switch a server off at once."""
         return await (await self._switches.custom_mcp()).switch_off(name)
+
+
+class LaptopCustomPlugins:
+    """The Plugins tab's uploads in the laptop database (ADR-041 slice 4a)."""
+
+    def __init__(self, switches: LaptopSwitches) -> None:
+        self._switches = switches
+
+    async def plugins(self) -> list[CustomPluginRow]:
+        """Every plugin uploaded and not removed."""
+        return await (await self._switches.custom_plugins()).plugins()
+
+    async def review(self, name: str) -> PluginUpload | None:
+        """One plugin's whole review."""
+        return await (await self._switches.custom_plugins()).review(name)
+
+    async def upload(self, data: bytes) -> tuple[PluginVerdict, Refusal | None]:
+        """Keep an uploaded zip for review (nothing in it runs)."""
+        return await (await self._switches.custom_plugins()).upload(data)
+
+    async def remove(self, name: str) -> PluginVerdict:
+        """Remove one plugin."""
+        return await (await self._switches.custom_plugins()).remove(name)

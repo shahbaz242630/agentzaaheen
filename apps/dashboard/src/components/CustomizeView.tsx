@@ -22,6 +22,7 @@ import {
   withPasskeyIfNeeded,
 } from "../passkey";
 import { ClaudeKeyPanel } from "./ClaudeKeyPanel";
+import { CustomPluginsPanel } from "./CustomPluginsPanel";
 import { McpPanel, mcpProblem } from "./McpPanel";
 import { ServerTokenPanel } from "./ServerTokenPanel";
 import { ModelKeyPanel } from "./ModelKeyPanel";
@@ -438,6 +439,7 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
         </div>
       ) : (
         <>
+          {tab === "plugin" && shelf === "yours" && page.switches && <CustomPluginsPanel />}
           {shelf === "discover" && (
             <p className="flex items-center gap-2 text-sm text-muted">
               <Compass className="size-4 text-faint" aria-hidden="true" />
