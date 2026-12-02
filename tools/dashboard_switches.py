@@ -62,6 +62,8 @@ from agentzaaheen.core.policy import (
     ClaudeKeyVerdict,
     Conversation,
     CustomMcpControl,
+    Decided,
+    DecideVerdict,
     GiveVerdict,
     Ledger,
     LifecycleVerdict,
@@ -71,6 +73,8 @@ from agentzaaheen.core.policy import (
     ModelKeyStatus,
     ModelKeyVerdict,
     PasskeyApprovals,
+    Proposals,
+    ProposalView,
     RegistryControl,
     Removal,
     Role,
@@ -188,6 +192,7 @@ class LaptopSwitches:
         self._custom_mcp: DashboardCustomMcp | None = None
         self._mcp_control: CustomMcpControl | None = None
         self._mcp_tools: AgentMcpTools | None = None
+        self._proposals: Proposals | None = None
         self._keyring = keyring
         self._site = site
         self._enrol_code = enrol_code
@@ -279,6 +284,15 @@ class LaptopSwitches:
                     db, LAPTOP_TENANT, passkeys=passkeys, caller=caller, clock=self._clock
                 )
                 self._agents = DashboardAgents(agents, passkeys, self._library, self._mcp_tools)
+                # The Chairman's decision on what agents proposed; an approved one is sent once (F20 3b-2a).
+                self._proposals = Proposals(
+                    db,
+                    LAPTOP_TENANT,
+                    passkeys=passkeys,
+                    tools=self._mcp_tools,
+                    caller=caller,
+                    clock=self._clock,
+                )
         return self._switches
 
     async def _agents_now(self) -> DashboardAgents:
@@ -476,6 +490,13 @@ class LaptopSwitches:
         if self._custom_mcp is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._custom_mcp
+
+    async def proposals(self) -> Proposals:
+        """Proposals and their decisions (opens the database on first use)."""
+        await self._open()
+        if self._proposals is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return self._proposals
 
     async def check_mcp_drift(self) -> int:
         """Re-test every approved custom MCP server; how many changed and were switched off."""
@@ -694,6 +715,35 @@ class LaptopModelKeys:
     async def save(self, key: SecretStr, credential: dict[str, Any] | None) -> ModelKeyVerdict:
         """Seal the key once this exact save is signed."""
         return await (await self._switches.model_key_control()).save(key, credential)
+
+
+class LaptopProposals:
+    """The proposals page's view of the laptop database (opens it on first use)."""
+
+    def __init__(self, switches: LaptopSwitches) -> None:
+        self._switches = switches
+
+    async def listed(self, workspace_id: UUID, *, limit: int = 50) -> list[ProposalView]:
+        """The workspace's proposals, newest first."""
+        return await (await self._switches.proposals()).listed(workspace_id, limit=limit)
+
+    async def approvable(self, workspace_id: UUID, action_id: UUID) -> DecideVerdict | None:
+        """Why it cannot be approved now, or None."""
+        return await (await self._switches.proposals()).approvable(workspace_id, action_id)
+
+    async def options(self, action_id: UUID) -> dict[str, object]:
+        """Windows Hello options for exactly this proposal."""
+        return await (await self._switches.proposals()).options(action_id)
+
+    async def approve(
+        self, workspace_id: UUID, action_id: UUID, credential: dict[str, object] | None
+    ) -> Decided:
+        """Approve once signed, then send once."""
+        return await (await self._switches.proposals()).approve(workspace_id, action_id, credential)
+
+    async def reject(self, workspace_id: UUID, action_id: UUID) -> Decided:
+        """Reject at once."""
+        return await (await self._switches.proposals()).reject(workspace_id, action_id)
 
 
 class LaptopCustomMcp:

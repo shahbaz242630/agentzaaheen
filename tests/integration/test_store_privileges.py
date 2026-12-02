@@ -30,7 +30,10 @@ async def _app_executes(url: str, statement: str) -> None:
         "TRUNCATE agentzaaheen.audit_log",
         "UPDATE agentzaaheen.events SET trust = 'trusted'",
         "DELETE FROM agentzaaheen.runs",
-        "UPDATE agentzaaheen.actions SET status = 'approved'",
+        "UPDATE agentzaaheen.actions SET payload = '{}'",  # a proposal's words never change (0023)
+        "UPDATE agentzaaheen.actions SET leak_check_passed = true",
+        "UPDATE agentzaaheen.actions SET tainted = false",
+        "DELETE FROM agentzaaheen.actions",
         "DELETE FROM agentzaaheen.kill_switches",
         "DELETE FROM agentzaaheen.revenue_subscriptions",
         "DELETE FROM agentzaaheen.revenue_payments",

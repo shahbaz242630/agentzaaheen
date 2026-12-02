@@ -96,6 +96,14 @@ from agentzaaheen.core.policy.model_key import (
     model_key_problem,
 )
 from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals
+from agentzaaheen.core.policy.proposals import (
+    CHAIRMAN_ID,
+    Decided,
+    DecideVerdict,
+    Proposals,
+    ProposalView,
+    action_purpose,
+)
 from agentzaaheen.core.policy.registry_control import (
     OUTSIDE_KINDS,
     Pending,
@@ -115,6 +123,7 @@ from agentzaaheen.core.policy.summaries import SummaryControl
 from agentzaaheen.core.policy.workspaces import Added, LifecycleVerdict, Removal, WorkspaceControl, slug_of
 
 __all__ = [
+    "CHAIRMAN_ID",
     "GENESIS_HASH",
     "INCREASES_RISK",
     "MAX_TOOLS_PER_AGENT",
@@ -144,6 +153,8 @@ __all__ = [
     "ClaudeKeyVerdict",
     "Conversation",
     "CustomMcpControl",
+    "DecideVerdict",
+    "Decided",
     "Decision",
     "DenyReason",
     "Effect",
@@ -166,6 +177,8 @@ __all__ = [
     "PasskeyApprovals",
     "Pending",
     "ProjectPolicy",
+    "ProposalView",
+    "Proposals",
     "RegistryControl",
     "Removal",
     "Role",
@@ -188,6 +201,7 @@ __all__ = [
     "Verdict",
     "WorkspaceAgents",
     "WorkspaceControl",
+    "action_purpose",
     "append",
     "audit_draft",
     "authorize",

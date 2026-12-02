@@ -213,9 +213,14 @@ def test_approved_action_round_trip_keeps_the_approver(test_db: ScratchDb) -> No
             records = Records(db.scoped(TENANT, PROJECT))
             parent = run_record()
             await records.add_run(parent)
-            approved = action(parent.id, status=ActionStatus.APPROVED, approved_by=uuid4(), approved_at=NOW)
-            await records.add_action(approved)
-            return await records.get_action(approved.id) == approved
+            proposed = action(parent.id)
+            await records.add_action(proposed)  # a proposal is always written as proposed (migration 0023)
+            by = uuid4()
+            approved = await records.approve_action(proposed.id, by=by, at=NOW)
+            expected = proposed.model_copy(
+                update={"status": ActionStatus.APPROVED, "approved_by": by, "approved_at": NOW}
+            )
+            return approved == expected == await records.get_action(proposed.id)
 
     assert run(body()) is True
 

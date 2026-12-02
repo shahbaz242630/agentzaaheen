@@ -147,6 +147,7 @@ from tools.dashboard_switches import (
     LaptopClaudeKeys,
     LaptopCustomMcp,
     LaptopModelKeys,
+    LaptopProposals,
     LaptopServerTokens,
     LaptopSwitches,
     Prepare,
@@ -640,6 +641,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         model_key=LaptopModelKeys(switches) if switches is not None else None,
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
+        proposals=LaptopProposals(switches) if switches is not None else None,
         session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs)
         if switches is not None and listed_docs
