@@ -20,6 +20,8 @@ const summary = {
   mcp_command: 1,
   hooks: true,
   scripts: 1,
+  approved_skills: [] as string[],
+  approved_at: null as string | null,
 };
 const listed: CustomPluginsPage = { available: true, max_bytes: 5 * 1024 * 1024, plugins: [summary] };
 const empty: CustomPluginsPage = { available: true, max_bytes: 5 * 1024 * 1024, plugins: [] };
@@ -54,10 +56,20 @@ const review: PluginReview = {
       fingerprint: null,
       problem: "SKILL.md must start with a '---' header block",
     },
+    {
+      folder: "more/twin",
+      id: "twin",
+      description: "Twin.",
+      invocation: "auto",
+      requires: [],
+      fingerprint: "9".repeat(64),
+      problem: "another skill in this plugin is also called 'twin'",
+    },
   ],
   mcp_servers: [
     { name: "docs", kind: "web", url: "https://mcp.example.com/mcp", command: null },
     { name: "local", kind: "command", url: null, command: "npx some-server" },
+    { name: "Bad Name", kind: "web", url: "https://other.example.com/mcp", command: null },
   ],
   hooks: true,
   scripts: 1,
@@ -185,5 +197,70 @@ describe("custom plugins", () => {
   it("encodes big files in pieces", () => {
     const bytes = new Uint8Array(100_000).fill(255);
     expect(atob(toBase64(bytes)).length).toBe(100_000);
+  });
+
+  it("approves only the ticked skills, signed for this upload", async () => {
+    const approved: CustomPluginsPage = {
+      ...listed,
+      plugins: [{ ...summary, status: "approved", approved_skills: ["tidy"], approved_at: "2026-12-02T10:00:00Z" }],
+    };
+    const fetch = serve({
+      "GET /api/plugins/custom": [200, listed],
+      "GET /api/plugins/custom/note-tools": [200, review],
+      "POST /api/plugins/custom/note-tools/approve": [200, approved],
+    });
+    render(<CustomPluginsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const approve = await screen.findByRole("button", { name: /Approve 0 skills with Windows Hello/ });
+    expect(approve).toBeDisabled();
+    expect(screen.queryByRole("checkbox", { name: /Approve (broken|twin)/ })).toBeNull(); // skills with a problem
+    await userEvent.click(screen.getByRole("checkbox", { name: "Approve tidy" }));
+    await userEvent.click(screen.getByRole("button", { name: /Approve 1 skill with Windows Hello/ }));
+    expect(await screen.findByText("Approved · 1 skill used by the chat")).toBeInTheDocument();
+    const sent = fetch.mock.calls.find(([path]) => path === "/api/plugins/custom/note-tools/approve");
+    expect(JSON.parse(sent?.[1]?.body as string)).toEqual({ fingerprint: "a".repeat(64), skills: ["tidy"] });
+  });
+
+  it("says why when Windows Hello can't be used, and approves nothing", async () => {
+    serve({
+      "GET /api/plugins/custom": [200, listed],
+      "GET /api/plugins/custom/note-tools": [200, review],
+      "POST /api/plugins/custom/note-tools/approve": [409, { detail: "plugin.needs_passkey" }],
+    });
+    render(<CustomPluginsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Approve tidy" }));
+    await userEvent.click(screen.getByRole("button", { name: /Approve 1 skill/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/passkeys|localhost/i);
+    expect(screen.getByText("Kept for review · nothing in it runs")).toBeInTheDocument();
+  });
+
+  it("switches an approved plugin off without Windows Hello", async () => {
+    const approved: CustomPluginsPage = {
+      ...listed,
+      plugins: [{ ...summary, status: "approved", approved_skills: ["tidy"], approved_at: "2026-12-02T10:00:00Z" }],
+    };
+    serve({ "GET /api/plugins/custom": [200, approved], "POST /api/plugins/custom/note-tools/off": [200, listed] });
+    render(<CustomPluginsPanel />);
+    expect(await screen.findByText("Approved · 1 skill used by the chat")).toBeInTheDocument();
+    expect(screen.getByText("tidy")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Switch off" }));
+    expect(await screen.findByText("Kept for review · nothing in it runs")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Switch off" })).toBeNull();
+  });
+
+  it("adds a web MCP server to the MCP tab as a request", async () => {
+    const fetch = serve({
+      "GET /api/plugins/custom": [200, listed],
+      "GET /api/plugins/custom/note-tools": [200, review],
+      "POST /api/mcp": [200, { available: true, servers: [] }],
+    });
+    render(<CustomPluginsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review" }));
+    expect(await screen.findByText("Its name can't be used for a custom MCP server.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add to the MCP tab" }));
+    expect(await screen.findByText(/Added to the MCP tab as a request/)).toBeInTheDocument();
+    const sent = fetch.mock.calls.find(([path]) => path === "/api/mcp");
+    expect(JSON.parse(sent?.[1]?.body as string)).toEqual({ name: "docs", url: "https://mcp.example.com/mcp" });
   });
 });

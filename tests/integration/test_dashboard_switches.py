@@ -712,3 +712,41 @@ def test_an_uploaded_plugin_reaches_the_laptop_database(ui: Path, laptop_url: Se
         removed = client.post("/api/plugins/custom/laptop-tools/remove", json={}, headers=OURS)
         assert removed.json()["plugins"] == []
         assert client.get("/api/plugins/custom/laptop-tools").status_code == 404
+
+
+def test_a_plugin_skill_approved_with_windows_hello_reaches_the_chat(
+    ui: Path, laptop_url: SecretStr, capsys: pytest.CaptureFixture[str]
+) -> None:
+    device = SoftAuthenticator()
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(".claude-plugin/plugin.json", json.dumps({"name": "laptop-tools"}))
+        tidy = "---\nname: tidy\ndescription: Tidy notes.\n---\nSort by date.\n"
+        archive.writestr("skills/tidy/SKILL.md", tidy)
+    upload = {"zip_base64": base64.b64encode(buffer.getvalue()).decode()}
+    app = start(ui, laptop_url, ["--enrol-passkey"], sign_in=True)
+    code = capsys.readouterr().out.split("The code to type on the Customize page is ")[1].split()[0]
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        made = client.post("/api/passkey/enrol/options", json={"code": code}, headers=HERE).json()["options"]
+        enrol = {"code": code, "credential": device.register(made)}
+        client.post("/api/passkey/enrol", json=enrol, headers=HERE)
+        (listed,) = client.post("/api/plugins/custom", json=upload, headers=HERE).json()["plugins"]
+        body = {"fingerprint": listed["fingerprint"], "skills": ["tidy"]}
+        path = "/api/plugins/custom/laptop-tools/approve"
+        assert client.post(path, json=body, headers=HERE).json()["detail"] == "plugin.needs_passkey"
+        sign = client.post(f"{path}/options", json=body, headers=HERE).json()["options"]
+        done = client.post(path, json={**body, "credential": device.sign(sign)}, headers=HERE)
+        assert done.json()["plugins"][0]["approved_skills"] == ["tidy"]
+
+    async def chat_gets() -> list[tuple[str, str]]:
+        switches = _switches(laptop_url)
+        try:
+            return [(s.choice, s.instructions) for s in await switches.plugin_skills()]
+        finally:
+            await switches.close()
+
+    assert run(chat_gets()) == [("laptop-tools/tidy", "Sort by date.")]
+    with TestClient(start(ui, laptop_url), base_url="http://127.0.0.1") as client:
+        off = client.post("/api/plugins/custom/laptop-tools/off", json={}, headers=OURS)
+        assert off.json()["plugins"][0]["status"] == "requested"
+    assert run(chat_gets()) == []

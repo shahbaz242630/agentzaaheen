@@ -69,6 +69,11 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A Customize page request could not be completed (the page answered 503).",
         explains="code",
     ),
+    "chat_plugin_skills_unreadable": LogEvent(
+        "warning",
+        what="The chat answered without the skills approved from uploaded plugins.",
+        explains="code",
+    ),
     "custom_plugin_store_failed": LogEvent(
         "warning",
         what="A request on the Customize page's Plugins tab could not be completed (the page answered 503).",

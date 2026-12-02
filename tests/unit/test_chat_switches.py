@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
-from agentzaaheen.core.policy import Standing
-from agentzaaheen.core.registry import Kind, State, load_registry
+from agentzaaheen.core.policy import PluginSkill, Standing
+from agentzaaheen.core.registry import Invocation, Kind, State, load_registry
 from agentzaaheen.core.store import StoreError, StoreErrorCode
 from tests.unit.test_llm_tools import Script
 from tools import chat_tools, dashboard
@@ -145,3 +145,66 @@ def test_the_dashboard_says_how_to_start_the_laptop_database(
     code = dashboard.main(["--switches"], static_dir=tmp_path, serve=lambda *_: None, prepare=not_running)
     assert code == 1
     assert "uv run python -m tools.laptop_db up" in capsys.readouterr().out
+
+
+# ---- skills approved from uploaded plugins (F20 slice 4b)
+
+TIDY = PluginSkill("note-tools", "tidy", "Tidy the notes.", Invocation.AUTO, "# Tidy\n\nSort them by date.")
+MANUAL = PluginSkill("note-tools", "sum-up", "Sum up.", Invocation.MANUAL, "Three lines.")
+
+
+def plugin_chat(model: Script, approved: object) -> chat_tools.SwitchedChat:
+    async def plugin_skills() -> list[PluginSkill]:
+        if isinstance(approved, StoreError):
+            raise approved
+        assert isinstance(approved, list)
+        return approved
+
+    def build(found: Standing) -> chat_tools.ToolSet:
+        return chat_tools.tools_for(load_registry(PLUGINS), PLUGINS, None, {}, clock, standing=found)
+
+    switched = chat_tools.Switched(
+        build=build, standing=Switches(standing()).standing, plugin_skills=plugin_skills
+    )
+    return chat_tools.SwitchedChat(model, switched)
+
+
+def test_approved_plugin_skills_are_offered_by_their_plugin_name_and_opened_as_read() -> None:
+    model = Script("```tool\nname: load_plugin_skill\narg: note-tools/tidy\n```", "done")
+    reply = asyncio.run(plugin_chat(model, [TIDY, MANUAL]).ask("tidy my notes", "facts"))
+    assert reply.answer == "done"
+    prompt = model.sent[0][0]["content"]
+    assert "load_skill" in prompt  # our own skills stay
+    assert "Skills from uploaded plugins (open with load_plugin_skill):" in prompt
+    assert "- note-tools/tidy: (uploaded plugin, approved) Tidy the notes." in prompt
+    assert "note-tools/sum-up" not in prompt  # manual skills are never picked by the model
+    opened = model.sent[1][-1]["content"]
+    assert "Sort them by date." in opened
+
+
+def test_no_approved_plugin_skills_change_nothing() -> None:
+    model = Script("answer")
+    asyncio.run(plugin_chat(model, [MANUAL]).ask("q", "facts"))
+    assert "load_plugin_skill" not in model.sent[0][0]["content"]
+
+
+def test_unreadable_plugin_skills_leave_the_chat_its_own_tools() -> None:
+    model = Script("answer")
+    reply = asyncio.run(plugin_chat(model, StoreError(StoreErrorCode.UNAVAILABLE, "down")).ask("q", "facts"))
+    assert reply.answer == "answer"
+    prompt = model.sent[0][0]["content"]
+    assert "load_skill" in prompt
+    assert "load_plugin_skill" not in prompt
+
+
+def test_plugin_skills_alone_make_the_catalogue() -> None:
+    tool, listed = chat_tools.plugin_skill_tool([TIDY])
+    assert tool is not None
+    assert (tool.name, tool.choices, tool.trusted) == ("load_plugin_skill", ("note-tools/tidy",), True)
+    assert listed.startswith("Skills from uploaded plugins")
+
+    async def opened() -> str:
+        return await tool.run("note-tools/tidy")
+
+    assert asyncio.run(opened()) == TIDY.instructions
+    assert chat_tools.plugin_skill_tool([]) == (None, "")

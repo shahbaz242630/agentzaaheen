@@ -579,6 +579,8 @@ export const PluginSummary = z.strictObject({
   mcp_command: z.number().int().nonnegative(),
   hooks: z.boolean(),
   scripts: z.number().int().nonnegative(),
+  approved_skills: z.array(z.string()),
+  approved_at: z.string().nullable(),
 });
 export type PluginSummary = z.infer<typeof PluginSummary>;
 export const CustomPluginsPage = z.strictObject({
@@ -838,6 +840,23 @@ export const api = {
   uploadPlugin: (zipBase64: string) => postJson("/api/plugins/custom", { zip_base64: zipBase64 }, CustomPluginsPage),
   removePlugin: (name: string) =>
     postJson(`/api/plugins/custom/${encodeURIComponent(name)}/remove`, {}, CustomPluginsPage),
+  // Slice 4b: approve the ticked skills (Windows Hello signs that upload with exactly them); switch off.
+  approvePlugin: (name: string, fingerprint: string, skills: string[], credential?: unknown) =>
+    postJson(
+      `/api/plugins/custom/${encodeURIComponent(name)}/approve`,
+      { fingerprint, skills, credential },
+      CustomPluginsPage,
+    ),
+  approvePluginOptions: async (name: string, fingerprint: string, skills: string[]) =>
+    (
+      await postJson(
+        `/api/plugins/custom/${encodeURIComponent(name)}/approve/options`,
+        { fingerprint, skills },
+        PasskeyOptions,
+      )
+    ).options,
+  switchOffPlugin: (name: string) =>
+    postJson(`/api/plugins/custom/${encodeURIComponent(name)}/off`, {}, CustomPluginsPage),
   enrolOptions: async (code: string) =>
     (await postJson("/api/passkey/enrol/options", { code }, PasskeyOptions)).options,
   enrol: (code: string, credential: unknown) => postJson("/api/passkey/enrol", { code, credential }, PasskeyStatus),

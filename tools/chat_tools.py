@@ -16,6 +16,11 @@ each with a closed list of arguments:
   project stands against its SLOs, computed by code (``tools.slo_tool``); the
   checker's counts are read only while the ``availability`` connector is on.
 
+- ``load_plugin_skill`` (with switches, F20 slice 4b): the instructions of a
+  skill from an uploaded plugin that the Chairman approved with Windows Hello
+  after reading it (``<plugin>/<skill>``). Its text is exactly what he read
+  and can never change; like every chat tool it only reads.
+
 The skill catalogue in the prompt lists the same skills, one line each.
 
 With registry switches (ADR-030), :class:`SwitchedChat` asks the database
@@ -46,7 +51,7 @@ from agentzaaheen.core.net import (
     NetError,
     NetPolicy,
 )
-from agentzaaheen.core.policy import Standing
+from agentzaaheen.core.policy import PluginSkill, Standing
 from agentzaaheen.core.registry import (
     Invocation,
     ItemError,
@@ -68,6 +73,7 @@ Clock = Callable[[], datetime]
 LOCAL_MODEL_ID = "local-gemma"
 # The registry id of the connector that ``failed_build_log`` reads through (its plugin.yaml).
 GITHUB_CONNECTOR = "github"
+PLUGIN_CATALOGUE_CHARS = 1_000  # the approved plugin skills' lines in the prompt
 CHANGED_SKILL = (
     "This skill was not opened: its files changed (or went missing) since Agent Zaaheen started, "
     "so it has not been reviewed in this form. Answer without it and say so."
@@ -79,10 +85,14 @@ type ToolSet = tuple[list[Tool], str]
 
 @dataclass(frozen=True)
 class Switched:
-    """How to build the chat's tools for what is on (``None``: switches unreadable), and how to ask."""
+    """How to build the chat's tools for what is on (``None``: switches unreadable), and how to ask.
+
+    ``plugin_skills``, when given, reads the skills approved from uploaded plugins before every question.
+    """
 
     build: Callable[[Standing], ToolSet]
     standing: Callable[[], Awaitable[Standing]]
+    plugin_skills: Callable[[], Awaitable[Sequence[PluginSkill]]] | None = None
 
 
 class SwitchedChat:
@@ -108,8 +118,24 @@ class SwitchedChat:
         except StoreError as exc:
             say(self._log, "chat_switches_unreadable", code=exc.code.value, effect="no_tools")
             tools, skills = [], ""
+        else:
+            tools, skills = await self._with_plugin_skills(tools, skills)
         chat = FactChat(self._model, self.model_id, tools=tools, skills=skills, inspect=self._inspect)
         return await chat.ask(question, facts, workspace, history)
+
+    async def _with_plugin_skills(self, tools: list[Tool], skills: str) -> ToolSet:
+        """Add the approved plugin skills; if they can't be read, the chat goes on without them."""
+        if self._switched.plugin_skills is None:
+            return tools, skills
+        try:
+            approved = await self._switched.plugin_skills()
+        except StoreError as exc:
+            say(self._log, "chat_plugin_skills_unreadable", code=exc.code.value)
+            return tools, skills
+        tool, listed = plugin_skill_tool(approved)
+        if tool is None:
+            return tools, skills
+        return [*tools, tool], f"{skills}\n{listed}" if skills else listed
 
 
 def model_chat(  # noqa: PLR0913  # the server, then each optional part of the chat
@@ -176,6 +202,30 @@ def skill_tool(
         label="Skill",
     )
     return tool, catalogue([(skill.id, skill.description) for skill in skills])
+
+
+def plugin_skill_tool(approved: Sequence[PluginSkill]) -> tuple[Tool | None, str]:
+    """The ``load_plugin_skill`` tool and its catalogue lines, for the approved skills the model may pick."""
+    picked = {skill.choice: skill for skill in approved if skill.invocation is Invocation.AUTO}
+    if not picked:
+        return None, ""
+
+    async def run(choice: str) -> str:
+        return picked[choice].instructions
+
+    tool = Tool(
+        name="load_plugin_skill",
+        description="Open the instructions of a skill from an uploaded plugin the Chairman approved.",
+        choices=tuple(picked),
+        run=run,
+        trusted=True,  # exactly the text he read and signed for; it never changes, and every tool only reads
+        label="Plugin skill",
+    )
+    lines = catalogue(
+        [(choice, f"(uploaded plugin, approved) {skill.description}") for choice, skill in picked.items()],
+        budget=PLUGIN_CATALOGUE_CHARS,
+    )
+    return tool, f"Skills from uploaded plugins (open with load_plugin_skill):\n{lines}"
 
 
 def build_log_tool(

@@ -75,6 +75,7 @@ from agentzaaheen.core.policy import (
     ModelKeyStatus,
     ModelKeyVerdict,
     PasskeyApprovals,
+    PluginSkill,
     PluginVerdict,
     Proposals,
     ProposalView,
@@ -199,6 +200,7 @@ class LaptopSwitches:
         self._custom_mcp: DashboardCustomMcp | None = None
         self._mcp_control: CustomMcpControl | None = None
         self._custom_plugins: DashboardCustomPlugins | None = None
+        self._plugin_control: CustomPluginControl | None = None
         self._mcp_tools: AgentMcpTools | None = None
         self._proposals: Proposals | None = None
         self._keyring = keyring
@@ -276,10 +278,10 @@ class LaptopSwitches:
                 )
                 self._custom_mcp = DashboardCustomMcp(mcp, self._clock)
                 # An uploaded plugin is kept for review only; it may not take a plugin's name we have.
-                self._custom_plugins = DashboardCustomPlugins(
-                    CustomPluginControl(db, LAPTOP_TENANT, taken=[p.id for p in self._registry.plugins]),
-                    self._clock,
+                plugins = self._plugin_control = CustomPluginControl(
+                    db, LAPTOP_TENANT, taken=[p.id for p in self._registry.plugins], passkeys=passkeys
                 )
+                self._custom_plugins = DashboardCustomPlugins(plugins, self._clock)
                 # The custom MCP tools the Chairman gives agents, called only through a run's door.
                 printer = self._names
                 caller = McpCaller(
@@ -517,6 +519,13 @@ class LaptopSwitches:
         if self._custom_mcp is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._custom_mcp
+
+    async def plugin_skills(self) -> list[PluginSkill]:
+        """The skills approved from uploaded plugins, for the chat (opens the database on first use)."""
+        await self._open()
+        if self._plugin_control is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await self._plugin_control.skills_on()
 
     async def custom_plugins(self) -> DashboardCustomPlugins:
         """The Plugins tab's uploads (opens the database on first use)."""
@@ -856,3 +865,17 @@ class LaptopCustomPlugins:
     async def remove(self, name: str) -> PluginVerdict:
         """Remove one plugin."""
         return await (await self._switches.custom_plugins()).remove(name)
+
+    async def approve_options(self, name: str, fingerprint: str, skills: tuple[str, ...]) -> dict[str, Any]:
+        """Options for Windows Hello to sign approving exactly these skills."""
+        return await (await self._switches.custom_plugins()).approve_options(name, fingerprint, skills)
+
+    async def approve(
+        self, name: str, fingerprint: str, skills: tuple[str, ...], credential: dict[str, Any] | None
+    ) -> PluginVerdict:
+        """Approve once this exact approval is signed."""
+        return await (await self._switches.custom_plugins()).approve(name, fingerprint, skills, credential)
+
+    async def switch_off(self, name: str) -> PluginVerdict:
+        """Switch a plugin off at once."""
+        return await (await self._switches.custom_plugins()).switch_off(name)

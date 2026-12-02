@@ -6,7 +6,9 @@ import base64
 import io
 import json
 import zipfile
+from dataclasses import replace
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -15,9 +17,10 @@ from fastapi.testclient import TestClient
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.custom_plugins import MAX_REQUEST_BYTES
+from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import PluginVerdict, Refusal
 from agentzaaheen.core.registry import ItemError, PluginUpload, read_upload
-from agentzaaheen.core.store import CustomPluginRow, StoreError, StoreErrorCode
+from agentzaaheen.core.store import CustomPluginRow, PluginApproval, StoreError, StoreErrorCode
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -78,7 +81,7 @@ class FakePlugins:
         return PluginVerdict.DONE if self.rows.pop(name, None) else PluginVerdict.UNKNOWN_PLUGIN
 
 
-def client(plugins: FakePlugins | None) -> TestClient:
+def client(plugins: SigningPlugins | None) -> TestClient:
     return TestClient(create_app(SamplePortfolio(NOW), custom_plugins=plugins), base_url="http://127.0.0.1")
 
 
@@ -101,7 +104,7 @@ def test_without_a_database_the_tab_says_plugins_cannot_be_uploaded_here() -> No
 
 
 def test_upload_list_review_remove() -> None:
-    plugins = FakePlugins()
+    plugins = SigningPlugins()
     c = client(plugins)
     answer = send(c, plugin_zip())
     assert answer.status_code == 200
@@ -126,7 +129,7 @@ def test_upload_list_review_remove() -> None:
 
 
 def test_refusals_say_why_in_our_own_words() -> None:
-    c = client(FakePlugins())
+    c = client(SigningPlugins())
     refused = send(c, b"not a zip")
     assert refused.status_code == 422
     detail = refused.json()["detail"]
@@ -140,7 +143,7 @@ def test_refusals_say_why_in_our_own_words() -> None:
 
 
 def test_bad_base64_and_odd_names_are_refused_before_anything_runs() -> None:
-    plugins = FakePlugins()
+    plugins = SigningPlugins()
     c = client(plugins)
     bad = c.post("/api/plugins/custom", json={"zip_base64": "!!not base64!!"}, headers=OURS)
     assert (bad.status_code, bad.json()["detail"]) == (422, "plugin.not_base64")
@@ -155,7 +158,7 @@ def test_bad_base64_and_odd_names_are_refused_before_anything_runs() -> None:
 
 
 def test_a_request_that_says_it_is_too_big_is_refused_before_it_is_read() -> None:
-    plugins = FakePlugins()
+    plugins = SigningPlugins()
     c = client(plugins)
     big = c.post(
         "/api/plugins/custom",
@@ -169,7 +172,7 @@ def test_a_request_that_says_it_is_too_big_is_refused_before_it_is_read() -> Non
 
 
 def test_only_our_own_page_may_upload_or_remove() -> None:
-    plugins = FakePlugins()
+    plugins = SigningPlugins()
     c = client(plugins)
     body = {"zip_base64": base64.b64encode(plugin_zip()).decode()}
     assert c.post("/api/plugins/custom", json=body).status_code == 403
@@ -188,7 +191,95 @@ def test_only_our_own_page_may_upload_or_remove() -> None:
 
 
 def test_a_database_failure_is_a_503_not_a_crash() -> None:
-    plugins = FakePlugins()
+    plugins = SigningPlugins()
     plugins.broken = True
     answer = client(plugins).get("/api/plugins/custom")
     assert (answer.status_code, answer.json()["detail"]) == (503, "plugin.store_unavailable")
+
+
+class SigningPlugins(FakePlugins):
+    """Adds approving (with a pretend Windows Hello) and switching off."""
+
+    async def approve_options(self, name: str, fingerprint: str, skills: tuple[str, ...]) -> dict[str, Any]:
+        if name not in self.rows:
+            raise PasskeyError("plugin.unknown_plugin")
+        return {"challenge": f"{name}:{','.join(sorted(skills))}"}
+
+    async def approve(
+        self, name: str, fingerprint: str, skills: tuple[str, ...], credential: dict[str, Any] | None
+    ) -> PluginVerdict:
+        row = self.rows.get(name)
+        if row is None:
+            return PluginVerdict.UNKNOWN_PLUGIN
+        if row.fingerprint != fingerprint:
+            return PluginVerdict.CHANGED
+        if credential is None:
+            return PluginVerdict.NEEDS_PASSKEY
+        if credential.get("signed") != f"{name}:{','.join(sorted(skills))}":
+            return PluginVerdict.PASSKEY_FAILED
+        approval = PluginApproval("user:chairman", NOW, tuple((s, "f" * 64) for s in sorted(skills)))
+        self.rows[name] = replace(row, status="approved", approval=approval)
+        return PluginVerdict.DONE
+
+    async def switch_off(self, name: str) -> PluginVerdict:
+        row = self.rows.get(name)
+        if row is None or row.status != "approved":
+            return PluginVerdict.NOT_ON
+        self.rows[name] = replace(row, status="requested", approval=None)
+        return PluginVerdict.DONE
+
+
+def test_approving_needs_the_signature_then_lists_the_approved_skills() -> None:
+    plugins = SigningPlugins()
+    c = client(plugins)
+    send(c, plugin_zip())
+    print_ = plugins.rows["note-tools"].fingerprint
+    body = {"fingerprint": print_, "skills": ["tidy"]}
+    path = "/api/plugins/custom/note-tools/approve"
+    first = c.post(path, json=body, headers=OURS)
+    assert (first.status_code, first.json()["detail"]) == (409, "plugin.needs_passkey")
+    options = c.post(f"{path}/options", json=body, headers=OURS).json()["options"]
+    done = c.post(path, json={**body, "credential": {"signed": options["challenge"]}}, headers=OURS)
+    (listed,) = done.json()["plugins"]
+    assert (listed["status"], listed["approved_skills"]) == ("approved", ["tidy"])
+    assert listed["approved_at"] is not None
+    off = c.post("/api/plugins/custom/note-tools/off", json={}, headers=OURS).json()["plugins"]
+    assert (off[0]["status"], off[0]["approved_skills"]) == ("requested", [])
+    again = c.post("/api/plugins/custom/note-tools/off", json={}, headers=OURS)
+    assert (again.status_code, again.json()["detail"]) == (409, "plugin.not_on")
+
+
+def test_a_wrong_signature_or_a_changed_upload_approves_nothing() -> None:
+    plugins = SigningPlugins()
+    c = client(plugins)
+    send(c, plugin_zip())
+    print_ = plugins.rows["note-tools"].fingerprint
+    path = "/api/plugins/custom/note-tools/approve"
+    wrong = c.post(
+        path, json={"fingerprint": print_, "skills": ["tidy"], "credential": {"signed": "x"}}, headers=OURS
+    )
+    assert (wrong.status_code, wrong.json()["detail"]) == (409, "plugin.passkey_failed")
+    stale = c.post(path, json={"fingerprint": "0" * 64, "skills": ["tidy"]}, headers=OURS)
+    assert (stale.status_code, stale.json()["detail"]) == (409, "plugin.changed")
+    unknown = c.post(
+        "/api/plugins/custom/nothing-here/approve/options", json={"fingerprint": print_}, headers=OURS
+    )
+    assert (unknown.status_code, unknown.json()["detail"]) == (409, "plugin.unknown_plugin")
+    assert plugins.rows["note-tools"].status == "requested"
+
+
+def test_badly_shaped_approvals_are_refused_before_anything_runs() -> None:
+    plugins = SigningPlugins()
+    c = client(plugins)
+    send(c, plugin_zip())
+    path = "/api/plugins/custom/note-tools/approve"
+    for body in (
+        {"fingerprint": "short", "skills": ["tidy"]},
+        {"fingerprint": "a" * 64, "skills": ["Bad Skill"]},
+        {"fingerprint": "a" * 64, "skills": ["tidy"] * 101},
+        {"fingerprint": "a" * 64, "skills": ["tidy"], "extra": 1},
+    ):
+        assert c.post(path, json=body, headers=OURS).status_code == 422
+    assert c.post(path, json={"fingerprint": "a" * 64}).status_code == 403  # not from our page
+    assert c.post("/api/plugins/custom/note-tools/off", json={}).status_code == 403
+    assert plugins.rows["note-tools"].status == "requested"
