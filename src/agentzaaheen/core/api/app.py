@@ -42,6 +42,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agentzaaheen.core.api.adding import WorkspaceAdding, adding_routes
+from agentzaaheen.core.api.agent_ask import AgentAsk, ask_routes
 from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.chat_threads import ChatThreads, chat_thread_routes
 from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes
@@ -424,6 +425,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     chats: ChatConversations | None = None,
     custom_mcp: CustomMcp | None = None,
     proposals: WorkspaceProposals | None = None,
+    asking: AgentAsk | None = None,
     session: SessionGate | None = None,
     knowledge: KnowledgeSearch | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
@@ -530,6 +532,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     model_key_routes(app, model_key, _refuse_foreign)
     custom_mcp_routes(app, custom_mcp, _refuse_foreign)
     proposal_routes(app, proposals, _refuse_foreign)
+    ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:

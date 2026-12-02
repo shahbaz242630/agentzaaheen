@@ -333,6 +333,13 @@ class LaptopSwitches:
             mcp_tools=self._mcp_tools,
         )
 
+    async def agent_control(self) -> AgentControl:
+        """The agents' rules (opens the database on first use): asking an agent checks may_run first."""
+        await self._open()
+        if self._agent_control is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return self._agent_control
+
     async def agents_doing(self, workspace: WorkspaceRow, role_id: str) -> list[AgentRow]:
         """A workspace's agents of ``role_id`` that are switched on (the ones a schedule wakes)."""
         await self._open()

@@ -123,6 +123,7 @@ from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
 from tools import laptop_db, name_prints, vault_key
 from tools.chat_tools import LOCAL_MODEL_ID, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
+from tools.dashboard_ask import LaptopAsk
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
@@ -169,6 +170,7 @@ ROLES_ROOT = UI_ROOT.parent.parent / "docs" / "hr" / "roles"
 CONTRACT_TIME = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 HOST = "127.0.0.1"
 SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server's CPU
+ASK_TIMEOUT_S = 300.0  # one step of an asked agent: a short answer or one tool call
 DEFAULT_PORT = 8765
 # Which card each connector feeds, on which projects (handoffs/CONNECTORS-CHECKLIST).
 # Uptime is added per run, for the projects on the local list.
@@ -555,6 +557,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         clock=clock,
         transport=transport,
     )
+    asking = _asking(ns.model_url, switches, library=library, transport=transport)
     # The workspaces the door knows (ADR-039): the laptop database's, or the fixed five without it.
     known = connected.workspaces if connected else laptop_db.LAPTOP_WORKSPACES
     # Read again whenever a workspace is archived or brought back.
@@ -634,6 +637,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         adding=adding,
         profiles=profiles,
         scout=scout,
+        asking=asking,
         summaries=summaries,
         logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
         claude_key=LaptopClaudeKeys(switches) if switches is not None else None,
@@ -661,6 +665,33 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     print(f"dashboard: open http://localhost:{ns.port} ({what}; press Ctrl+C to stop)")
     (serve or _serve)(app, HOST, ns.port)
     return 0
+
+
+def _asking(
+    model_url: str | None,
+    switches: LaptopSwitches | None,
+    *,
+    library: RoleLibrary,
+    transport: httpx.AsyncBaseTransport | None,
+) -> LaptopAsk | None:
+    """Asking an agent (F20 3b-2b), if there is a database; without a model it answers "ask.no_model"."""
+    if switches is None:
+        return None
+    model = None
+    if model_url:
+        try:
+            hosts, access, key = model_reach(model_url, switches)
+            model = ModelClient(
+                model_url,
+                allowed_hosts=hosts,
+                access=access,
+                model_key=key,
+                timeout_s=ASK_TIMEOUT_S,
+                transport=transport,
+            )
+        except NetError:
+            model = None  # the chat says why the address was refused
+    return LaptopAsk(switches, model, library)
 
 
 def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more facts, the outside world
