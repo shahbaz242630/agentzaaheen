@@ -1,0 +1,157 @@
+"""Asking an agent on the laptop: one background run of the model agent, through the runner (F20 3b-2b).
+
+Real database, runner, door and gate; the model is scripted. The ask checks
+first what the run's own door would say (switched on, caps), that the role may
+use a model, and that the agent is not already busy; then the run happens in
+the background and its answer is a finding.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+
+from agentzaaheen.core.llm_gateway import ChatModel, FixedNames
+from agentzaaheen.core.policy import AgentControl
+from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
+from agentzaaheen.core.runner import Runner
+from agentzaaheen.core.store import WorkspaceRow
+from tests.integration.conftest import ScratchDb, add_workspaces, run
+from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
+from tests.integration.test_custom_mcp_calls import Answer
+from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
+from tests.integration.test_tool_loop import PAGE, SEARCH, ScriptedModel, answer, findings
+from tests.unit.test_registry_roles import pack
+from tools.dashboard_ask import AskVerdict, LaptopAsk
+
+WORKSPACE = WorkspaceRow(EVA, "eva", "Eva")
+CARD = """# Research
+
+| | |
+|---|---|
+| **Held by** | AI agent |
+| **Model** | {model} |
+| **Highest permission** | {permission} |
+
+## Mission
+Find real problems with real evidence.
+"""
+
+
+@pytest.fixture(autouse=True)
+def _workspaces(test_db: ScratchDb) -> None:
+    run(add_workspaces(test_db.app_url, TENANT, EVA, ZAAHEEN))
+
+
+def card(root: Path, name: str, model: str, permission: str = "Read") -> None:
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "ROLE.md").write_text(CARD.format(model=model, permission=permission), encoding="utf-8")
+    (folder / "instructions.md").write_text("Cite what you read.\n", encoding="utf-8")
+    (folder / "authority.md").write_text("# Authority\n\nRead only.\n", encoding="utf-8")
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> RoleLibrary:
+    pack(tmp_path, "monitoring")  # plain code: no model
+    card(tmp_path, "research", "Local open-source model")
+    card(tmp_path, "ops", "Local open-source model", permission="Act")
+    return load_roles(tmp_path)
+
+
+class Switches:
+    """The laptop switches as asking sees them, over the rig's database."""
+
+    def __init__(self, r: Rig) -> None:
+        self._r = r
+        self.control = AgentControl(r.db, TENANT, r.library, r.clock)
+
+    async def agent_control(self) -> AgentControl:
+        return self.control
+
+    async def runner(self, model: ChatModel | None) -> Runner:
+        r = self._r
+        return Runner(
+            r.db, TENANT, self.control, {}, r.clock, model=model, names=FixedNames(NAMES), mcp_tools=r.tools
+        )
+
+
+async def research_agent(r: Rig) -> UUID:
+    server = await r.approve()
+    agent = await r.agent("research", switched_on=True)
+    await r.give(agent, server, "search")
+    return agent
+
+
+def test_an_asked_agent_works_in_the_background_and_leaves_a_finding(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([SEARCH, answer()])
+
+    async def use(r: Rig) -> tuple[str, str, list[object]]:
+        agent = await research_agent(r)
+        r.server.answer = Answer(f"See {PAGE}.")
+        asking = LaptopAsk(Switches(r), model, r.library)
+        started = await asking.ask(WORKSPACE, agent, "  Find open-source status pages.  ")
+        busy = await asking.ask(WORKSPACE, agent, "And another.")  # one task at a time
+        await asking.wait()
+        return started, busy, [f["title"] for f in await findings(r)]
+
+    assert rig(test_db, library, use) == ("ask.started", "ask.busy", ["Status pages"])
+    assert model.seen[0][1]["content"] == "Find open-source status pages."  # trimmed
+    assert "Cite what you read." in model.seen[0][0]["content"]  # its own frozen pack
+
+
+def test_the_runs_own_door_answers_first(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> list[str]:
+        off = await r.agent("ops")  # given, never switched on
+        asking = LaptopAsk(Switches(r), ScriptedModel([]), r.library)
+        return [await asking.ask(WORKSPACE, off, "Look."), await asking.ask(WORKSPACE, UUID(int=1), "Look.")]
+
+    assert rig(test_db, library, use) == ["run.workspace_off", "run.no_agent"]
+
+
+def test_a_role_without_a_model_or_no_model_at_all_is_refused(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> list[str]:
+        code_only = await r.agent("monitoring", switched_on=True)
+        research = await r.agent("research", switched_on=True)
+        with_model = LaptopAsk(Switches(r), ScriptedModel([]), r.library)
+        without = LaptopAsk(Switches(r), None, r.library)
+        return [
+            await with_model.ask(WORKSPACE, code_only, "Look."),
+            await without.ask(WORKSPACE, research, "Look."),
+            await with_model.ask(WORKSPACE, research, "   "),
+        ]
+
+    assert rig(test_db, library, use) == [AskVerdict.NO_MODEL, AskVerdict.NO_MODEL, AskVerdict.EMPTY]
+
+
+def test_a_role_no_longer_in_the_library_is_refused(
+    test_db: ScratchDb, library: RoleLibrary, tmp_path: Path
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    smaller = load_roles(empty)
+
+    async def use(r: Rig) -> str:
+        agent = await research_agent(r)
+        return await LaptopAsk(Switches(r), ScriptedModel([]), smaller).ask(WORKSPACE, agent, "Look.")
+
+    assert rig(test_db, library, use) == AskVerdict.UNKNOWN_ROLE
+
+
+def test_the_run_ending_badly_still_frees_the_agent(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> tuple[str, str]:
+        agent = await research_agent(r)
+        asking = LaptopAsk(Switches(r), ScriptedModel(["no block"] * 3), r.library)
+        first = await asking.ask(WORKSPACE, agent, "Look.")
+        await asking.wait()
+        await asyncio.sleep(0)
+        return first, await asking.ask(WORKSPACE, agent, "Again.")
+
+    assert rig(test_db, library, use) == ("ask.started", "ask.started")

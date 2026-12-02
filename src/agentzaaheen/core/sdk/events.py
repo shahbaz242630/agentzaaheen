@@ -455,6 +455,22 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The Chairman gives an agent a custom MCP tool with Windows Hello, tool by tool (ADR-SEC-011); "
         "the audit log keeps the same decision.",
     ),
+    "agent_asked": LogEvent(
+        "info",
+        what="The {role} agent of {workspace} was asked to work a task ({chars} characters).",
+        why="The Chairman asked on the dashboard; the run goes through the runner, the door and the gate.",
+    ),
+    "agent_ask_ended": LogEvent(
+        "info",
+        what="The {role} agent of {workspace} finished its task: {outcome} ({findings} finding(s)).",
+        why="One run of a model agent with only the tools it was given (F20 slice 3b-2b).",
+    ),
+    "agent_ask_failed": LogEvent(
+        "warning",
+        what="The {role} agent of {workspace} could not start its task.",
+        why="The database could not be reached for the run's own checks.",
+        explains="code",
+    ),
     "proposal_decided": LogEvent(
         "info",
         what="A decision on a proposal ({action}) ended as {verdict}.",
