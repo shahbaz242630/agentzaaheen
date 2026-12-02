@@ -92,34 +92,41 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
 RETURNING id
 """
-_ACTION_FIELDS = """id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
+_SELECT_ACTION = """
+SELECT id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
     data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
-    outcome"""
-_SELECT_ACTION = f"""
-SELECT {_ACTION_FIELDS}
+    outcome
 FROM agentzaaheen.actions WHERE tenant_id = $1 AND project_id = $2 AND id = $3
-"""  # noqa: S608  # fixed column names, no input
-_SELECT_ACTIONS = f"""
-SELECT {_ACTION_FIELDS}
+"""
+_SELECT_ACTIONS = """
+SELECT id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
+    data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
+    outcome
 FROM agentzaaheen.actions WHERE tenant_id = $1 AND project_id = $2 AND status = ANY($3::text[])
 ORDER BY created_at DESC, id LIMIT $4
-"""  # noqa: S608  # fixed column names, no input
+"""
 # A decision moves one proposal only from the state it must be in: a second decision finds nothing to move.
-_APPROVE_ACTION = f"""
+_APPROVE_ACTION = """
 UPDATE agentzaaheen.actions SET status = 'approved', approved_by = $4, approved_at = $5
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'proposed' AND leak_check_passed
-RETURNING {_ACTION_FIELDS}
-"""  # noqa: S608  # fixed column names, no input
-_REJECT_ACTION = f"""
+RETURNING id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
+    data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
+    outcome
+"""
+_REJECT_ACTION = """
 UPDATE agentzaaheen.actions SET status = 'rejected', finished_at = $4
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'proposed'
-RETURNING {_ACTION_FIELDS}
-"""  # noqa: S608  # fixed column names, no input
-_FINISH_ACTION = f"""
+RETURNING id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
+    data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
+    outcome
+"""
+_FINISH_ACTION = """
 UPDATE agentzaaheen.actions SET status = $4, finished_at = $5, outcome = $6
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'approved'
-RETURNING {_ACTION_FIELDS}
-"""  # noqa: S608  # fixed column names, no input
+RETURNING id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
+    data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
+    outcome
+"""
 
 
 def _plain(value: Any) -> Any:  # noqa: ANN401  # any field value
