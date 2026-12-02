@@ -8,6 +8,12 @@ client only checks their size and that they are single, printable lines
 (an alert), or several printable lines under :data:`MAX_LINES_BYTES` (the
 morning briefing, :meth:`PushClient.send_lines`; ntfy's own limit is 4096).
 No redirects, no retries: a failed send is reported, never repeated.
+
+Sends go over IPv4 only. ntfy.sh counts its free daily allowance (250
+messages) per IPv4 address but per IPv6 /64 block, and a hosting provider
+(OVH) puts many customers' servers in one /64: on 2 Dec 2026 the server's
+IPv6 block had used 250 of 250 while it had sent 5. Over IPv4 the
+allowance is ours alone.
 """
 
 from __future__ import annotations
@@ -31,6 +37,17 @@ MAX_TITLE = 120
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _PRIORITY = frozenset({"default", "high"})
 _OK = range(200, 300)
+_RATE_LIMITED = 429
+IPV4_ANY = "0.0.0.0"  # noqa: S104  # nosec B104  # the source address of an outgoing call: picks IPv4
+
+
+def _refusal_code(status: int) -> NetErrorCode:
+    """Why the push service said no: "slow down" and "broken on its side" are not our bug."""
+    if status == _RATE_LIMITED:
+        return NetErrorCode.RATE_LIMITED
+    if status >= 500:
+        return NetErrorCode.SERVER_ERROR
+    return NetErrorCode.CLIENT_ERROR
 
 
 def _plain_line(text: str, limit: int) -> str:
@@ -55,6 +72,8 @@ class PushClient:
             raise NetError(NetErrorCode.BLOCKED, "the ntfy topic must be 16-64 letters, digits, - or _")
         self._host = check_host(host, NetPolicy(allowed_hosts=allowed_hosts))
         self._topic = topic
+        if transport is None:  # IPv4 only: binding to 0.0.0.0 makes every connection IPv4 (see above)
+            transport = httpx.AsyncHTTPTransport(local_address=IPV4_ANY)
         self._http = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_s), follow_redirects=False, trust_env=False, transport=transport
         )
@@ -105,6 +124,7 @@ class PushClient:
             status = response.status_code
             current.set_attribute("http.response.status_code", status)
             if status not in _OK:
-                say(self._log, "push_failed", http_status=status, code=NetErrorCode.CLIENT_ERROR.value)
-                raise NetError(NetErrorCode.CLIENT_ERROR, "the push service refused it", status=status)
+                code = _refusal_code(status)
+                say(self._log, "push_failed", http_status=status, code=code.value)
+                raise NetError(code, "the push service refused it", status=status)
         say(self._log, "push_sent", bytes=len(body), priority=priority)
