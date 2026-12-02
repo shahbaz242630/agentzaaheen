@@ -7,7 +7,9 @@ Windows Hello for that one proposal: the page asks ``.../proposals/{id}/options`
 ``.../proposals/{id}/approve`` with the signed answer; an approved proposal
 is sent once at that moment, and the answer says whether it went
 (``proposal.sent``) or not (``proposal.send_failed`` with the reason).
-Rejecting (``.../reject``) is done at once. The arguments were written by an
+Rejecting (``.../reject``) is done at once. A failed proposal can be proposed
+again, once (``.../again``): a new proposal with the same arguments, still to
+be approved. The arguments were written by an
 agent: the page shows them as plain text, never as markup.
 """
 
@@ -46,6 +48,8 @@ class ProposalOut(_View):
     approved_at: datetime | None
     finished_at: datetime | None
     outcome: str | None
+    created_at: datetime | None
+    reached: str | None
 
 
 class ProposalsOut(_View):
@@ -99,6 +103,10 @@ class WorkspaceProposals(Protocol):
         """Reject at once."""
         ...
 
+    async def again(self, workspace_id: UUID, action_id: UUID) -> Decided:
+        """Propose a failed one again, once."""
+        ...
+
 
 def _out(view: ProposalView) -> ProposalOut:
     return ProposalOut(
@@ -114,11 +122,15 @@ def _out(view: ProposalView) -> ProposalOut:
         approved_at=view.approved_at,
         finished_at=view.finished_at,
         outcome=view.outcome,
+        created_at=view.created_at,
+        reached=view.reached,
     )
 
 
 # A decision that happened, whatever its result: the page shows it with the list.
-_DECIDED = frozenset({DecideVerdict.SENT, DecideVerdict.SEND_FAILED, DecideVerdict.REJECTED})
+_DECIDED = frozenset(
+    {DecideVerdict.SENT, DecideVerdict.SEND_FAILED, DecideVerdict.REJECTED, DecideVerdict.PROPOSED_AGAIN}
+)
 
 
 def proposal_routes(
@@ -170,3 +182,7 @@ def proposal_routes(
     @app.post("/api/workspaces/{slug}/proposals/{action_id}/reject", dependencies=[Depends(refuse_foreign)])
     async def reject_proposal(workspace: InWorkspace, action_id: UUID) -> DecidedOut:
         return await decided(workspace, ready().reject(workspace.workspace_id, action_id))
+
+    @app.post("/api/workspaces/{slug}/proposals/{action_id}/again", dependencies=[Depends(refuse_foreign)])
+    async def propose_again(workspace: InWorkspace, action_id: UUID) -> DecidedOut:
+        return await decided(workspace, ready().again(workspace.workspace_id, action_id))

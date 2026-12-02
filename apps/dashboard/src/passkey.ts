@@ -1,7 +1,7 @@
 // Windows Hello through the browser's own WebAuthn (ADR-SEC-007, ADR-SEC-010). The server
 // makes the options and checks the answers; this file only hands them over.
 // It uses the browser's JSON helpers (Chrome and Edge 129+), so no library.
-import { ApiError, api, type RegistryPage } from "./api";
+import { ApiError, api, type Decided, type RegistryPage } from "./api";
 
 export class PasskeyProblem extends Error {
   constructor(readonly reason: "unsupported" | "wrong_address" | "cancelled") {
@@ -102,4 +102,16 @@ export async function withPasskeyIfNeeded<T>(
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
   return signed(asJson(credential));
+}
+
+// Approve one proposal (F20 3b-2a): Windows Hello signs a challenge made for that proposal only; the server
+// then sends its exact arguments once and says how it went.
+export async function approveProposalWithPasskey(slug: string, id: string): Promise<Decided> {
+  ready();
+  const options = await api.proposalOptions(slug, id);
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(
+    options as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
+  return api.approveProposal(slug, id, asJson(credential));
 }

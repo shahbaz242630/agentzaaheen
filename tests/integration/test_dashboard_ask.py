@@ -18,7 +18,7 @@ from agentzaaheen.core.llm_gateway import ChatModel, FixedNames
 from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner
-from agentzaaheen.core.store import WorkspaceRow
+from agentzaaheen.core.store import AgentRun, Records, WorkspaceRow
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
 from tests.integration.test_custom_mcp_calls import Answer
@@ -71,6 +71,9 @@ class Switches:
 
     async def agent_control(self) -> AgentControl:
         return self.control
+
+    async def agent_runs(self, workspace_id: UUID, agent_id: UUID) -> list[AgentRun]:
+        return await Records(self._r.db.scoped(TENANT, workspace_id)).agent_runs(str(agent_id))
 
     async def runner(self, model: ChatModel | None) -> Runner:
         r = self._r
@@ -155,3 +158,49 @@ def test_the_run_ending_badly_still_frees_the_agent(test_db: ScratchDb, library:
         return first, await asking.ask(WORKSPACE, agent, "Again.")
 
     assert rig(test_db, library, use) == ("ask.started", "ask.started")
+
+
+def test_the_agents_answers_are_its_own_runs_newest_first(test_db: ScratchDb, library: RoleLibrary) -> None:
+    model = ScriptedModel([SEARCH, answer(), "no block", "no block", "no block"])
+
+    async def use(r: Rig) -> tuple[bool, list[tuple[str, str | None, list[str], list[str]]], bool, int]:
+        agent = await research_agent(r)
+        r.server.answer = Answer(f"See {PAGE}.")
+        asking = LaptopAsk(Switches(r), model, r.library)
+        await asking.ask(WORKSPACE, agent, "Find status pages.")
+        await asking.wait()
+        await asking.ask(WORKSPACE, agent, "Again.")
+        working_now = (await asking.answers(WORKSPACE, agent))[0]
+        await asking.wait()
+        working, runs = await asking.answers(WORKSPACE, agent)
+        other = await r.agent("ops")
+        shown = [
+            (
+                run.outcome,
+                run.error_code,
+                [f.title for f in run.findings],
+                [str(e.url) for f in run.findings for e in f.evidence if e.url],
+            )
+            for run in runs
+        ]
+        return working_now, shown, working, len((await asking.answers(WORKSPACE, other))[1])
+
+    working_now, shown, working, others = rig(test_db, library, use)
+    assert working_now is True  # while the second task runs
+    assert working is False
+    assert shown == [
+        ("could_not_run", "run.needs_a_look", [], []),  # the newest first: the second ask failed
+        ("ok", None, ["Status pages"], [PAGE]),
+    ]
+    assert others == 0  # another agent's runs are not this one's
+
+
+def test_listing_an_agents_runs_has_bounds(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        from tests.integration.conftest import open_db  # noqa: PLC0415  # only here
+
+        async with open_db(test_db.app_url) as db:
+            await Records(db.scoped(TENANT, EVA)).agent_runs("x", limit=21)
+
+    with pytest.raises(ValueError, match="list 1 to"):
+        run(body())

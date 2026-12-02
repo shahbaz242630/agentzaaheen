@@ -170,6 +170,13 @@ def test_recent_events_are_newest_first_and_bounded(test_db: ScratchDb) -> None:
     assert run(body()) == ([4, 3, 2], 1, 5)
 
 
+def _without_time(kept: Action | None) -> Action | None:
+    """A kept proposal without the time the database set (it must have set one)."""
+    assert kept is not None
+    assert kept.created_at is not None
+    return kept.model_copy(update={"created_at": None})
+
+
 def test_run_finding_and_action_round_trip(test_db: ScratchDb) -> None:
     async def body() -> tuple[bool, bool, bool]:
         async with open_db(test_db.app_url) as db:
@@ -183,7 +190,7 @@ def test_run_finding_and_action_round_trip(test_db: ScratchDb) -> None:
             return (
                 await records.get_run(stored_run.id) == stored_run,
                 await records.get_finding(stored_finding.id) == stored_finding,
-                await records.get_action(stored_action.id) == stored_action,
+                _without_time(await records.get_action(stored_action.id)) == stored_action,
             )
 
     assert run(body()) == (True, True, True)
@@ -220,7 +227,7 @@ def test_approved_action_round_trip_keeps_the_approver(test_db: ScratchDb) -> No
             expected = proposed.model_copy(
                 update={"status": ActionStatus.APPROVED, "approved_by": by, "approved_at": NOW}
             )
-            return approved == expected == await records.get_action(proposed.id)
+            return _without_time(approved) == expected == _without_time(await records.get_action(proposed.id))
 
     assert run(body()) is True
 

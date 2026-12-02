@@ -21,7 +21,7 @@ from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
 from agentzaaheen.core.sdk import ModelLevel, get_logger, say
-from agentzaaheen.core.store import StoreError, WorkspaceRow
+from agentzaaheen.core.store import AgentRun, StoreError, WorkspaceRow
 
 
 class AskVerdict(StrEnum):
@@ -39,6 +39,10 @@ class AgentSwitchboard(Protocol):
 
     async def agent_control(self) -> AgentControl:
         """The agents' rules (opens the database on first use)."""
+        ...
+
+    async def agent_runs(self, workspace_id: UUID, agent_id: UUID) -> list[AgentRun]:
+        """The agent's newest runs with their findings."""
         ...
 
     async def runner(self, model: ChatModel | None) -> Runner:
@@ -110,6 +114,11 @@ class LaptopAsk:
             )
         finally:
             self._running.pop(agent_id, None)
+
+    async def answers(self, workspace: WorkspaceRow, agent_id: UUID) -> tuple[bool, list[AgentRun]]:
+        """(working on a task now, its newest runs with their findings)."""
+        runs = await self._switches.agent_runs(workspace.workspace_id, agent_id)
+        return agent_id in self._running, runs
 
     async def wait(self) -> None:
         """Wait for every run started so far (tests, and a calm shutdown)."""

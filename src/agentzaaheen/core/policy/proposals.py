@@ -27,6 +27,16 @@ never sent again by itself (at most once, never twice).
 
 **Rejecting** needs no passkey: it only takes a possibility away.
 
+**Proposing again** (F20 3c): a *failed* proposal can be copied, once, into a
+new proposal with exactly the same tool, arguments and target. It is only a
+proposal: the Chairman approves it with Windows Hello like any other, and
+every rule runs again when it is sent. A failed send is never retried by
+itself; this is the Chairman's own, deliberate retry.
+
+What the page says about a failed send: whether it **reached** the server
+(``yes``: it answered, even with an error; ``maybe``: it went out and then
+failed, e.g. a timeout, so it may have acted; ``no``: refused before it left).
+
 Tainted proposals (from a run that read outside text) are approved the same
 way, by the Chairman's own signature only; the page says they are tainted.
 No rule ever approves anything by itself.
@@ -75,6 +85,8 @@ class DecideVerdict(StrEnum):
     HELD = "proposal.held"  # it failed the leak check when it was made: never approved
     CANNOT_SEND = "proposal.cannot_send"  # no way to send this kind yet
     NOT_GIVEN = "proposal.not_given"  # the tool is no longer given, or no longer counts, for that agent
+    PROPOSED_AGAIN = "proposal.proposed_again"
+    NOT_FAILED = "proposal.not_failed"  # only a failed proposal can be proposed again
 
 
 @dataclass(frozen=True)
@@ -101,6 +113,21 @@ class ProposalView:
     approved_at: datetime | None
     finished_at: datetime | None
     outcome: str | None
+    created_at: datetime | None
+    reached: str | None  # sent or failed: "yes", "maybe" or "no" (see the module text)
+
+
+MAYBE_SENT = "mcp_call.maybe_sent"  # it went out, then failed: it may have acted
+ERROR_ANSWER = "mcp_call.error_answer"  # the server answered that it failed
+
+
+def reached(action: Action) -> str | None:
+    """Whether a finished send reached the server: "yes", "maybe" or "no"; None if it was never sent."""
+    if action.status is ActionStatus.SENT or action.outcome == ERROR_ANSWER:
+        return "yes"
+    if action.status is not ActionStatus.FAILED:
+        return None
+    return "maybe" if action.outcome == MAYBE_SENT else "no"
 
 
 def action_purpose(action_id: UUID) -> str:
@@ -154,6 +181,8 @@ class Proposals:
                     approved_at=a.approved_at,
                     finished_at=a.finished_at,
                     outcome=a.outcome,
+                    created_at=a.created_at,
+                    reached=reached(a),
                 )
             )
         return views
@@ -202,6 +231,33 @@ class Proposals:
         else:
             decided = Decided(DecideVerdict.REJECTED)
         await self._audit("proposal.reject", decided, workspace_id, action_id, action, now=now)
+        return decided
+
+    async def again(self, workspace_id: UUID, action_id: UUID) -> Decided:
+        """Copy a failed proposal, once, into a new one with the same arguments (still to be approved)."""
+        now = self._clock()
+        records = self._records(workspace_id)
+        action = await records.get_action(action_id)
+        if action is None:
+            decided = Decided(DecideVerdict.UNKNOWN)
+        elif action.status is not ActionStatus.FAILED:
+            decided = Decided(DecideVerdict.NOT_FAILED)
+        else:
+            copy = action.model_copy(  # the same tool, arguments, target, leak check and taint
+                update={
+                    "id": uuid4(),
+                    "idempotency_key": f"again:{action.id}",
+                    "status": ActionStatus.PROPOSED,
+                    "approved_by": None,
+                    "approved_at": None,
+                    "finished_at": None,
+                    "outcome": None,
+                    "created_at": None,
+                }
+            )
+            kept = await records.add_action(Action.model_validate(copy.model_dump()))
+            decided = Decided(DecideVerdict.PROPOSED_AGAIN if kept else DecideVerdict.ALREADY_DECIDED)
+        await self._audit("proposal.again", decided, workspace_id, action_id, action, now=now)
         return decided
 
     async def _checked(
@@ -273,7 +329,11 @@ class Proposals:
         server, tool = found
         result = await self._caller.send_approved(server, tool, action.payload, action_id=action.id)
         sent = result.verdict is McpCallVerdict.DONE and not result.is_error
-        outcome = result.verdict.value if not result.is_error else "mcp_call.error_answer"
+        outcome = result.verdict.value
+        if result.is_error:
+            outcome = ERROR_ANSWER
+        elif result.verdict is McpCallVerdict.FAILED and result.went_out:
+            outcome = MAYBE_SENT
         await records.finish_action(action.id, sent=sent, outcome=outcome, at=self._clock())
         if sent:
             say(self._log, "proposal_sent", tool=action.tool)
@@ -293,7 +353,7 @@ class Proposals:
     ) -> None:
         verdict = decided.verdict.value
         say(self._log, "proposal_decided", action=what, verdict=verdict, outcome=decided.outcome)
-        good = decided.verdict in {DecideVerdict.SENT, DecideVerdict.REJECTED}
+        good = decided.verdict in {DecideVerdict.SENT, DecideVerdict.REJECTED, DecideVerdict.PROPOSED_AGAIN}
         await self._ledger.record(
             AuditDraft(
                 at=now,

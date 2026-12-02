@@ -206,6 +206,7 @@ class Action(_Record):
     tainted: bool = False
     finished_at: AwareDatetime | None = None  # rejected, sent or failed
     outcome: str | None = Field(default=None, pattern=r"^[a-z_]{1,32}\.[a-z_]{1,32}$")  # sent or failed
+    created_at: AwareDatetime | None = None  # set by the database when kept; read back, never written
 
     @model_validator(mode="after")
     def _approval_is_consistent(self) -> Action:

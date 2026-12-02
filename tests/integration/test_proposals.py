@@ -284,7 +284,10 @@ def test_a_failed_send_ends_failed_and_is_never_tried_again(test_db: ScratchDb, 
 
     verdicts, found, sent = rig(test_db, library, use)
     assert verdicts == [DecideVerdict.SEND_FAILED, DecideVerdict.ALREADY_DECIDED]
-    assert (found["status"], found["outcome"]) == ("failed", "mcp_call.failed")
+    assert (found["status"], found["outcome"]) == (
+        "failed",
+        "mcp_call.maybe_sent",
+    )  # it went out, then failed
     assert sent == 1
 
 
@@ -610,3 +613,90 @@ def test_a_built_in_jobs_proposal_is_never_sendable(test_db: ScratchDb, library:
         return await proposals(r).approvable(EVA, from_job.id)
 
     assert rig(test_db, library, use) is DecideVerdict.NOT_GIVEN
+
+
+# ---- the page's words, and proposing again (F20 3c)
+
+
+def test_the_list_says_when_and_whether_a_send_reached_the_server(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> list[tuple[str, str | None, bool]]:
+        agent, sent = await proposed(r)
+        await approve(r, sent)  # answered: reached
+        timed_out = await propose_in_a_run(r, agent, {"to": "a"})
+        r.server.answer = NetError(NetErrorCode.TIMEOUT, "slow")
+        await approve(r, timed_out)  # went out, then failed: maybe
+        r.server.answer = Answer("ok")
+        refused = await propose_in_a_run(r, agent, {"to": "b"})
+        waiting = await propose_in_a_run(r, agent, {"to": "c"})
+        r.server.listing = FreshListing(fingerprint="f" * 64)
+        await approve(r, refused)  # never left (the tools changed: switched off)
+        views = {v.id: v for v in await proposals(r).listed(EVA)}
+        return [
+            (views[a].status, views[a].reached, views[a].created_at is not None)
+            for a in (sent, timed_out, refused, waiting)
+        ]
+
+    assert rig(test_db, library, use) == [
+        ("sent", "yes", True),
+        ("failed", "maybe", True),
+        ("failed", "no", True),
+        ("proposed", None, True),
+    ]
+
+
+def test_a_failed_proposal_can_be_proposed_again_once(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> tuple[list[DecideVerdict], list[tuple[str, object]], DecideVerdict, int]:
+        _agent, action = await proposed(r)
+        r.server.answer = NetError(NetErrorCode.TIMEOUT, "slow")
+        await approve(r, action)
+        r.server.answer = Answer("ok")
+        p = proposals(r)
+        verdicts = [(await p.again(EVA, action)).verdict, (await p.again(EVA, action)).verdict]
+        views = await p.listed(EVA)
+        fresh = next(v for v in views if v.id != action)
+        sent = await approve(r, fresh.id)  # still needs his signature; sent once
+        return verdicts, [(v.status, v.arguments) for v in views], sent, len(sends(r))
+
+    verdicts, views, sent, calls = rig(test_db, library, use)
+    assert verdicts == [DecideVerdict.PROPOSED_AGAIN, DecideVerdict.ALREADY_DECIDED]
+    assert sorted(views, key=lambda v: v[0]) == [("failed", ARGS), ("proposed", ARGS)]
+    assert sent is DecideVerdict.SENT
+    assert calls == 2  # the timed-out try, then the approved copy
+    assert [code for _, code, _ in audited(test_db, "proposal.again")] == [
+        "proposal.proposed_again",
+        "proposal.already_decided",
+    ]
+
+
+def test_only_a_failed_proposal_is_proposed_again(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> list[DecideVerdict]:
+        agent, sent = await proposed(r)
+        waiting = await propose_in_a_run(r, agent, {"to": "x"})
+        rejected = await propose_in_a_run(r, agent, {"to": "y"})
+        await proposals(r).reject(EVA, rejected)
+        await approve(r, sent)
+        p = proposals(r)
+        return [(await p.again(EVA, a)).verdict for a in (sent, waiting, rejected, uuid4())]
+
+    assert rig(test_db, library, use) == [
+        DecideVerdict.NOT_FAILED,
+        DecideVerdict.NOT_FAILED,
+        DecideVerdict.NOT_FAILED,
+        DecideVerdict.UNKNOWN,
+    ]
+
+
+def test_a_copy_keeps_the_taint_and_a_held_one_is_never_copied_as_passed(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> tuple[bool, bool]:
+        _agent, action = await proposed(r, read_first=True)
+        r.server.answer = NetError(NetErrorCode.TIMEOUT, "slow")
+        await approve(r, action)
+        await proposals(r).again(EVA, action)
+        fresh = next(v for v in await proposals(r).listed(EVA) if v.id != action)
+        return fresh.tainted, fresh.held
+
+    assert rig(test_db, library, use) == (True, False)
