@@ -179,7 +179,7 @@ def test_a_refused_phone_alert_is_logged_without_the_topic(capsys: pytest.Captur
     with pytest.raises(NetError):
         asyncio.run(send())
     [line] = lines(capsys, "push_failed")
-    assert (line["http_status"], line["code"]) == (429, "net.client_error")
+    assert (line["http_status"], line["code"]) == (429, "net.rate_limited")
     assert topic.get_secret_value() not in json.dumps(line)
 
 

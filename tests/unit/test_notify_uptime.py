@@ -188,7 +188,9 @@ def test_only_the_ntfy_host_is_allowed() -> None:
 @pytest.mark.parametrize(
     ("answer", "code"),
     [
-        (httpx.Response(429), NetErrorCode.CLIENT_ERROR),
+        (httpx.Response(429), NetErrorCode.RATE_LIMITED),  # "slow down", not our bug (2 Dec 2026)
+        (httpx.Response(503), NetErrorCode.SERVER_ERROR),
+        (httpx.Response(400), NetErrorCode.CLIENT_ERROR),
         (httpx.Response(302, headers={"Location": "https://elsewhere.example"}), NetErrorCode.CLIENT_ERROR),
         (httpx.ConnectError("down"), NetErrorCode.UNAVAILABLE),
         (httpx.ReadTimeout("slow"), NetErrorCode.TIMEOUT),
@@ -204,6 +206,17 @@ def test_a_failed_send_says_why_and_never_names_the_topic(answer: object, code: 
         asyncio.run(push(serve).send("t", "x"))
     assert caught.value.net_code is code
     assert TOPIC.get_secret_value() not in str(caught.value)
+
+
+def test_a_real_push_client_connects_over_ipv4_only() -> None:
+    # ntfy counts IPv6 per /64 block, shared with other customers of the host (2 Dec 2026)
+    client = PushClient(TOPIC)
+    try:
+        transport = client._http._transport
+        assert isinstance(transport, httpx.AsyncHTTPTransport)
+        assert transport._pool._local_address == "0.0.0.0"  # noqa: S104
+    finally:
+        asyncio.run(client.aclose())
 
 
 class Pusher:
