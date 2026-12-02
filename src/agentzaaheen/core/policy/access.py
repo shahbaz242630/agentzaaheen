@@ -86,6 +86,9 @@ class Operation(StrEnum):
     # used); removing takes away. Approving its skills (slice 4b) will need a passkey.
     UPLOAD_CUSTOM_PLUGIN = "upload_custom_plugin"
     REMOVE_CUSTOM_PLUGIN = "remove_custom_plugin"
+    # Slice 4b: approving a plugin's skills widens what the chat reads (a passkey); switching off does not.
+    APPROVE_CUSTOM_PLUGIN = "approve_custom_plugin"
+    SWITCH_OFF_CUSTOM_PLUGIN = "switch_off_custom_plugin"
 
 
 REDUCES_RISK = frozenset(
@@ -117,6 +120,7 @@ REDUCES_RISK = frozenset(
         Operation.TAKE_MCP_TOOL,
         Operation.UPLOAD_CUSTOM_PLUGIN,
         Operation.REMOVE_CUSTOM_PLUGIN,
+        Operation.SWITCH_OFF_CUSTOM_PLUGIN,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)

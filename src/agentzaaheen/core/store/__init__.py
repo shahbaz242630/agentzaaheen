@@ -62,7 +62,12 @@ from agentzaaheen.core.store.custom_mcp import (
     McpTest,
     McpToolRow,
 )
-from agentzaaheen.core.store.custom_plugins import CustomPluginRow, CustomPluginRows, NewPlugin
+from agentzaaheen.core.store.custom_plugins import (
+    CustomPluginRow,
+    CustomPluginRows,
+    NewPlugin,
+    PluginApproval,
+)
 from agentzaaheen.core.store.db import Database, DatabaseSettings, Scoped
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 from agentzaaheen.core.store.knowledge import PRODUCTS, KnowledgeRows, Passage
@@ -169,6 +174,7 @@ __all__ = [
     "PasskeyRow",
     "PasskeyRows",
     "Permission",
+    "PluginApproval",
     "Records",
     "RegistrySwitchRows",
     "RequestRow",

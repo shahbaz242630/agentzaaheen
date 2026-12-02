@@ -972,7 +972,7 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
     return model_chat(
         model_url,
         transport,
-        switched=Switched(build=build, standing=switches.standing),
+        switched=Switched(build=build, standing=switches.standing, plugin_skills=switches.plugin_skills),
         inspect=switches.recorder(workspaces),
         allowed_hosts=hosts,
         access=access,

@@ -6,12 +6,14 @@ review: every file with its text, its skills, MCP servers, hooks and scripts.
 ``POST /api/plugins/custom`` uploads one: the page sends the zip as base64
 inside JSON (so the same "our page only" guard as every other write
 applies), at most 5 MB; it is read in memory and kept for review only.
-``POST /api/plugins/custom/{name}/remove`` removes it. All as the signed-in
-Chairman.
+``POST /api/plugins/custom/{name}/remove`` removes it. Slice 4b:
+``/approve/options`` then ``/approve`` approve the skills the Chairman ticked
+(the upload's fingerprint and the skill ids), signed with Windows Hello;
+``/off`` switches it off at once. All as the signed-in Chairman.
 
-Nothing uploaded runs or can be used: not its skills, MCP servers, hooks or
-scripts. The page shows every text as plain text (never markup), marked as
-the plugin's own words.
+Only approved skills are ever used, by the chat, as untrusted text; hooks,
+scripts, commands and agents never run. The page shows every text as plain
+text (never markup), marked as the plugin's own words.
 """
 
 from __future__ import annotations
@@ -20,11 +22,13 @@ import base64
 import binascii
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Channel, CustomPluginControl, PluginVerdict, Refusal, Role
 from agentzaaheen.core.registry import Layout, McpKind, PluginUpload
 from agentzaaheen.core.registry.upload import MAX_ZIP_BYTES
@@ -41,7 +45,17 @@ _REFUSED_STATUS = {
     PluginVerdict.RESERVED_NAME: 422,
     PluginVerdict.NAME_TAKEN: 409,
     PluginVerdict.UNKNOWN_PLUGIN: 404,
+    PluginVerdict.NEEDS_PASSKEY: 409,
+    PluginVerdict.PASSKEY_FAILED: 409,
+    PluginVerdict.CHANGED: 409,
+    PluginVerdict.NO_SKILLS: 422,
+    PluginVerdict.UNKNOWN_SKILL: 422,
+    PluginVerdict.ALREADY_APPROVED: 409,
+    PluginVerdict.NOT_ON: 409,
 }
+_FINGERPRINT = r"^[0-9a-f]{64}$"
+_SKILL = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+type SkillId = Annotated[str, Field(pattern=_SKILL, max_length=64)]
 
 
 class _View(BaseModel):
@@ -49,7 +63,7 @@ class _View(BaseModel):
 
 
 class PluginSummary(_View):
-    """One uploaded plugin on the list: what it would bring (``status`` is ``requested``: not usable)."""
+    """One uploaded plugin: what it brings; ``approved``: only its approved skills are usable."""
 
     name: str
     description: str
@@ -65,6 +79,8 @@ class PluginSummary(_View):
     mcp_command: int
     hooks: bool
     scripts: int
+    approved_skills: tuple[str, ...] = ()
+    approved_at: AwareDatetime | None = None
 
 
 class CustomPluginsPage(_View):
@@ -73,6 +89,19 @@ class CustomPluginsPage(_View):
     available: bool
     max_bytes: int = MAX_ZIP_BYTES
     plugins: tuple[PluginSummary, ...] = ()
+
+
+class PluginApproveIn(_View):
+    """What the Chairman approves: the upload he saw (its fingerprint) and the skills he ticked."""
+
+    fingerprint: str = Field(pattern=_FINGERPRINT)
+    skills: tuple[SkillId, ...] = Field(default=(), max_length=100)
+
+
+class PluginSignedApproveIn(PluginApproveIn):
+    """The approval and Windows Hello's signed answer."""
+
+    credential: dict[str, Any] | None = None
 
 
 class PluginUploadIn(_View):
@@ -100,6 +129,8 @@ def summary(row: CustomPluginRow) -> PluginSummary:
         mcp_command=sum(server.get("kind") == McpKind.COMMAND.value for server in servers),
         hooks=bool(review.get("hooks")),
         scripts=int(review.get("scripts", 0)),
+        approved_skills=() if row.approval is None else tuple(skill for skill, _ in row.approval.skills),
+        approved_at=None if row.approval is None else row.approval.at,
     )
 
 
@@ -120,6 +151,20 @@ class CustomPlugins(Protocol):
 
     async def remove(self, name: str) -> PluginVerdict:
         """Remove one plugin."""
+        ...
+
+    async def approve_options(self, name: str, fingerprint: str, skills: tuple[str, ...]) -> dict[str, Any]:
+        """Options for Windows Hello to sign approving exactly these skills."""
+        ...
+
+    async def approve(
+        self, name: str, fingerprint: str, skills: tuple[str, ...], credential: dict[str, Any] | None
+    ) -> PluginVerdict:
+        """Approve once this exact approval is signed."""
+        ...
+
+    async def switch_off(self, name: str) -> PluginVerdict:
+        """Switch a plugin off at once."""
         ...
 
 
@@ -150,6 +195,22 @@ class DashboardCustomPlugins:
             name, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
         )
 
+    async def approve_options(self, name: str, fingerprint: str, skills: tuple[str, ...]) -> dict[str, Any]:
+        """Options for Windows Hello to sign approving exactly these skills."""
+        return dict(await self._control.approve_options(name, fingerprint, skills))
+
+    async def approve(
+        self, name: str, fingerprint: str, skills: tuple[str, ...], credential: dict[str, Any] | None
+    ) -> PluginVerdict:
+        """Approve once this exact approval is signed."""
+        return await self._control.approve(name, fingerprint, skills, credential, now=self._clock())
+
+    async def switch_off(self, name: str) -> PluginVerdict:
+        """Switch a plugin off at once."""
+        return await self._control.switch_off(
+            name, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+        )
+
 
 def _not_too_big(request: Request) -> None:
     """Refuse an upload whose request says it is too big, before reading it."""
@@ -174,6 +235,12 @@ def custom_plugin_routes(
         except StoreError as exc:
             say(get_logger("agentzaaheen.api"), "custom_plugin_store_failed", code=exc.code.value)
             raise HTTPException(status_code=503, detail="plugin.store_unavailable") from None
+        except PasskeyError as exc:  # a code only (``plugin.*`` or ``passkey.*``)
+            raise HTTPException(status_code=409, detail=exc.code) from None
+
+    def refuse(verdict: PluginVerdict) -> None:
+        if verdict is not PluginVerdict.DONE:
+            raise HTTPException(status_code=_REFUSED_STATUS[verdict], detail=verdict.value)
 
     async def page() -> CustomPluginsPage:
         if plugins is None:
@@ -210,7 +277,24 @@ def custom_plugin_routes(
 
     @app.post("/api/plugins/custom/{name}/remove", dependencies=[Depends(refuse_foreign)])
     async def remove(name: str = Path(pattern=_NAME, max_length=64)) -> CustomPluginsPage:
-        verdict = await guarded(lambda: ready().remove(name))
-        if verdict is not PluginVerdict.DONE:
-            raise HTTPException(status_code=_REFUSED_STATUS[verdict], detail=verdict.value)
+        refuse(await guarded(lambda: ready().remove(name)))
+        return await page()
+
+    @app.post("/api/plugins/custom/{name}/approve/options", dependencies=[Depends(refuse_foreign)])
+    async def approve_options(
+        body: PluginApproveIn, name: str = Path(pattern=_NAME, max_length=64)
+    ) -> StepUpOptions:
+        options = await guarded(lambda: ready().approve_options(name, body.fingerprint, body.skills))
+        return StepUpOptions(options=options)
+
+    @app.post("/api/plugins/custom/{name}/approve", dependencies=[Depends(refuse_foreign)])
+    async def approve(
+        body: PluginSignedApproveIn, name: str = Path(pattern=_NAME, max_length=64)
+    ) -> CustomPluginsPage:
+        refuse(await guarded(lambda: ready().approve(name, body.fingerprint, body.skills, body.credential)))
+        return await page()
+
+    @app.post("/api/plugins/custom/{name}/off", dependencies=[Depends(refuse_foreign)])
+    async def switch_off(name: str = Path(pattern=_NAME, max_length=64)) -> CustomPluginsPage:
+        refuse(await guarded(lambda: ready().switch_off(name)))
         return await page()

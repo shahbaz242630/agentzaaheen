@@ -1,15 +1,23 @@
-// The Plugins tab's "Add custom plugin" (ADR-041 slice 4a). The Chairman picks a
-// plugin zip (Claude, Codex or Cursor layout); it is read in memory on the
-// laptop and kept for review only: nothing in it runs, and nothing in it can
-// be used yet. Each card says what the plugin would bring; Review shows every
-// file with its text, its skills, its MCP servers, and any hooks or scripts
-// (which never run). Every text is the plugin's own words: plain text, never
-// markup, marked as not checked. Remove takes it off the list at once.
-import { FileArchive, FileWarning, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
+// The Plugins tab's "Add custom plugin" (ADR-041 slices 4a and 4b). The Chairman
+// picks a plugin zip (Claude, Codex or Cursor layout); it is read in memory on
+// the laptop and kept for review: nothing in it runs. Each card says what the
+// plugin would bring; Review shows every file with its text, its skills, its MCP
+// servers, and any hooks or scripts (which never run). Every text is the
+// plugin's own words: plain text, never markup, marked as not checked.
+// Slice 4b: in the review he ticks the skills he read and approves them with
+// Windows Hello; only those skills are then used, by the chat. Switch off takes
+// them away at once. A web MCP server inside can be added to the MCP tab as a
+// request (tested and approved there like any other). Remove takes it off the
+// list at once.
+import { FileArchive, FileWarning, Fingerprint, Plug, Power, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type CustomPluginsPage, type FileKind, type PluginReview, type PluginSummary } from "../api";
 import { ago } from "../format";
+import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { mcpProblem } from "./McpPanel";
+
+const MCP_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
 const REFUSED: Record<string, string> = {
   "plugin.reserved_name": "That plugin's name belongs to something Agent Zaaheen already has, so it was not kept.",
@@ -20,6 +28,13 @@ const REFUSED: Record<string, string> = {
   "plugin.unknown_plugin": "That plugin is no longer on the list.",
   "plugin.not_available": "Uploading plugins needs the laptop database: start the dashboard with --switches.",
   "plugin.store_unavailable": "The laptop database did not answer. Try again in a moment.",
+  "plugin.passkey_failed": "Windows Hello did not confirm it, so nothing changed.",
+  "plugin.changed": "This plugin changed since the page showed it. Reload and review it again.",
+  "plugin.no_skills": "Tick at least one skill to approve.",
+  "plugin.unknown_skill": "A ticked skill can't be used (it has a problem, or was too long to show). Untick it.",
+  "plugin.already_approved": "It is already approved.",
+  "plugin.not_on": "It is not switched on.",
+  "passkey.not_enrolled": "Set up your passkey first (Customize, Keys).",
 };
 
 const KIND: Record<FileKind, string> = {
@@ -35,6 +50,7 @@ const KIND: Record<FileKind, string> = {
 };
 
 export function pluginProblem(failure: unknown): string {
+  if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   if (failure instanceof ApiError && failure.code !== null) {
     if (failure.code === "plugin.refused") {
       return failure.why === null ? "That zip was refused." : `That zip was refused: ${failure.why}.`;
@@ -76,7 +92,30 @@ function Brings({ plugin }: { plugin: PluginSummary }) {
   return <p className="text-sm text-muted">{parts.join(" · ")}</p>;
 }
 
-function Review({ review }: { review: PluginReview }) {
+type ReviewProps = {
+  review: PluginReview;
+  plugin: PluginSummary;
+  busy: boolean;
+  onApprove: (skills: string[]) => void;
+};
+
+function Review({ review, plugin, busy, onApprove }: ReviewProps) {
+  const usable = review.skills.filter((skill) => skill.problem === null && skill.id !== null);
+  const [ticked, setTicked] = useState<string[]>([]);
+  const [mcpSaid, setMcpSaid] = useState<Record<string, string>>({});
+  const waiting = plugin.status === "requested";
+
+  function addMcp(name: string, url: string) {
+    api.addMcp(name, url).then(
+      () => {
+        setMcpSaid((said) => ({ ...said, [name]: "Added to the MCP tab as a request. Test and approve it there." }));
+      },
+      (failure: unknown) => {
+        setMcpSaid((said) => ({ ...said, [name]: mcpProblem(failure) }));
+      },
+    );
+  }
+
   return (
     <div className="mt-3 flex flex-col gap-4 border-t border-line pt-3 text-sm">
       <p className="text-xs text-faint">
@@ -93,12 +132,30 @@ function Review({ review }: { review: PluginReview }) {
       )}
       <section>
         <h4 className="font-medium text-ink">Skills ({review.skills.length})</h4>
+        {waiting && usable.length > 0 && (
+          <p className="text-muted">
+            Tick the skills you have read and want the chat to use, then approve them with Windows Hello.
+          </p>
+        )}
         {review.skills.length === 0 ? (
           <p className="text-muted">None.</p>
         ) : (
           <ul className="mt-1 flex flex-col gap-1">
             {review.skills.map((skill) => (
               <li key={skill.folder}>
+                {waiting && skill.problem === null && skill.id !== null && (
+                  <input
+                    type="checkbox"
+                    className="mr-2 align-middle"
+                    aria-label={`Approve ${skill.id}`}
+                    checked={ticked.includes(skill.id)}
+                    onChange={(event) => {
+                      const id = skill.id ?? "";
+                      const on = event.currentTarget.checked;
+                      setTicked((now) => (on ? [...now, id] : now.filter((t) => t !== id)));
+                    }}
+                  />
+                )}
                 <span className="font-mono text-xs text-ink">{skill.id ?? skill.folder}</span>
                 {skill.problem !== null ? (
                   <span className="text-alert"> · can't be used: {skill.problem}</span>
@@ -106,12 +163,26 @@ function Review({ review }: { review: PluginReview }) {
                   <span className="text-muted">
                     {" "}
                     · {skill.description}
-                    {skill.invocation === "manual" ? " (only when asked by name)" : ""}
+                    {skill.invocation === "manual" ? " (only when asked by name: the chat won't pick it)" : ""}
+                    {skill.id !== null && plugin.approved_skills.includes(skill.id) ? " · approved" : ""}
                   </span>
                 )}
               </li>
             ))}
           </ul>
+        )}
+        {waiting && usable.length > 0 && (
+          <button
+            type="button"
+            className={`${button} mt-2`}
+            disabled={busy || ticked.length === 0}
+            onClick={() => {
+              onApprove(ticked);
+            }}
+          >
+            <Fingerprint className="size-4" aria-hidden="true" />
+            Approve {ticked.length === 1 ? "1 skill" : `${ticked.length} skills`} with Windows Hello
+          </button>
         )}
       </section>
       <section>
@@ -130,6 +201,27 @@ function Review({ review }: { review: PluginReview }) {
                       ? ` · a program on this machine (${server.command ?? ""}): waits until it can run locked away`
                       : " · not a kind Agent Zaaheen knows"}
                 </span>
+                {server.kind === "web" && server.url !== null && (
+                  <span className="ml-2 inline-flex items-center gap-2">
+                    {MCP_NAME.test(server.name) ? (
+                      <button
+                        type="button"
+                        className={button}
+                        onClick={() => {
+                          addMcp(server.name, server.url ?? "");
+                        }}
+                      >
+                        <Plug className="size-4" aria-hidden="true" />
+                        Add to the MCP tab
+                      </button>
+                    ) : (
+                      <span className="text-xs text-faint">Its name can't be used for a custom MCP server.</span>
+                    )}
+                    {mcpSaid[server.name] !== undefined && (
+                      <span className="text-xs text-muted">{mcpSaid[server.name]}</span>
+                    )}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -164,15 +256,15 @@ function Review({ review }: { review: PluginReview }) {
   );
 }
 
-function PluginCard({
-  plugin,
-  busy,
-  onRemove,
-}: {
+type CardProps = {
   plugin: PluginSummary;
   busy: boolean;
   onRemove: (name: string) => void;
-}) {
+  onApprove: (plugin: PluginSummary, skills: string[]) => void;
+  onSwitchOff: (name: string) => void;
+};
+
+function PluginCard({ plugin, busy, onRemove, onApprove, onSwitchOff }: CardProps) {
   const [review, setReview] = useState<PluginReview | null>(null);
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -200,12 +292,23 @@ function PluginCard({
           </h3>
           {plugin.description !== "" && <p className="mt-1 text-sm text-muted">{plugin.description}</p>}
         </div>
-        <span className="inline-flex shrink-0 items-center rounded-md bg-warn-soft px-2 py-0.5 text-xs font-medium text-ink">
-          Kept for review · nothing in it runs
-        </span>
+        {plugin.status === "approved" ? (
+          <span className="inline-flex shrink-0 items-center rounded-md bg-ok-soft px-2 py-0.5 text-xs font-medium text-ink">
+            Approved · {plural(plugin.approved_skills.length, "skill")} used by the chat
+          </span>
+        ) : (
+          <span className="inline-flex shrink-0 items-center rounded-md bg-warn-soft px-2 py-0.5 text-xs font-medium text-ink">
+            Kept for review · nothing in it runs
+          </span>
+        )}
       </div>
       <div className="mt-2">
         <Brings plugin={plugin} />
+        {plugin.status === "approved" && (
+          <p className="text-sm text-muted">
+            The chat may use: <span className="font-mono text-xs text-ink">{plugin.approved_skills.join(", ")}</span>
+          </p>
+        )}
         <p className="text-xs text-faint">
           Uploaded {ago(plugin.added_at)} · {size(plugin.size)} · {plugin.layout} layout
         </p>
@@ -215,6 +318,19 @@ function PluginCard({
           <Search className="size-4" aria-hidden="true" />
           {open ? "Hide review" : "Review"}
         </button>
+        {plugin.status === "approved" && (
+          <button
+            type="button"
+            className={button}
+            disabled={busy}
+            onClick={() => {
+              onSwitchOff(plugin.name);
+            }}
+          >
+            <Power className="size-4" aria-hidden="true" />
+            Switch off
+          </button>
+        )}
         <button
           type="button"
           className={button}
@@ -229,7 +345,16 @@ function PluginCard({
       </div>
       {open && problem !== null && <p className="mt-2 text-sm text-alert">{problem}</p>}
       {open && review === null && problem === null && <p className="mt-2 text-sm text-muted">Loading…</p>}
-      {open && review !== null && <Review review={review} />}
+      {open && review !== null && (
+        <Review
+          review={review}
+          plugin={plugin}
+          busy={busy}
+          onApprove={(skills) => {
+            onApprove(plugin, skills);
+          }}
+        />
+      )}
     </article>
   );
 }
@@ -300,8 +425,8 @@ export function CustomPluginsPanel() {
         <div>
           <h2 className="font-medium text-ink">Your uploaded plugins</h2>
           <p className="text-sm text-muted">
-            Upload a plugin as a .zip to look at everything in it. It is kept for review only: nothing in it runs, and
-            nothing in it can be used yet.
+            Upload a plugin as a .zip to look at everything in it. Nothing in it runs; only the skills you approve
+            after reading them are used, by the chat.
           </p>
         </div>
         <label className={`${button} cursor-pointer ${busy ? "pointer-events-none opacity-50" : ""}`}>
@@ -339,6 +464,18 @@ export function CustomPluginsPanel() {
               busy={busy}
               onRemove={(name) => {
                 change(api.removePlugin(name));
+              }}
+              onApprove={(chosen, skills) => {
+                change(
+                  withPasskeyIfNeeded(
+                    () => api.approvePlugin(chosen.name, chosen.fingerprint, skills),
+                    () => api.approvePluginOptions(chosen.name, chosen.fingerprint, skills),
+                    (credential) => api.approvePlugin(chosen.name, chosen.fingerprint, skills, credential),
+                  ),
+                );
+              }}
+              onSwitchOff={(name) => {
+                change(api.switchOffPlugin(name));
               }}
             />
           ))}
