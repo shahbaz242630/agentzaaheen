@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
-from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
+from agentzaaheen.core.sdk import DataClass, Evidence, Finding, FindingKind, Severity, Trust
+from agentzaaheen.core.store import AgentRun, StoreError, StoreErrorCode, WorkspaceRow
 
 NOW = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -21,6 +22,27 @@ class FakeAsk:
         self.verdict = verdict
         self.asked: list[tuple[str, UUID, str]] = []
         self.fail = False
+
+    async def answers(self, workspace: WorkspaceRow, agent_id: UUID) -> tuple[bool, list[AgentRun]]:
+        if self.fail:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        run_id = UUID(int=7)
+        finding = Finding(
+            tenant_id=UUID(int=1),
+            project_id=UUID(int=2),
+            run_id=run_id,
+            kind=FindingKind.INFO,
+            severity=Severity.P3,
+            title="Status pages",
+            body="<b>plain</b> text",
+            evidence=(Evidence(url="https://a.example/page"), Evidence(metric_id=f"agent_run:{run_id}")),
+            trust=Trust.UNTRUSTED,
+            data_class=DataClass.INTERNAL,
+        )
+        return True, [
+            AgentRun(run_id, NOW, "ok", None, (finding,)),
+            AgentRun(UUID(int=8), NOW, "could_not_run", "run.needs_a_look", ()),
+        ]
 
     async def ask(self, workspace: WorkspaceRow, agent_id: UUID, task: str) -> str:
         if self.fail:
@@ -68,3 +90,29 @@ def test_only_our_page_may_ask_and_a_task_has_bounds() -> None:
         == 404
     )
     assert fake.asked == []
+
+
+def test_an_agents_answers_come_with_their_sources_and_say_when_it_is_working() -> None:
+    shown = client(FakeAsk()).get(f"/api/workspaces/eva/agents/{AGENT}/answers").json()
+    assert shown["working"] is True
+    first, second = shown["runs"]
+    assert first["answers"] == [
+        {
+            "title": "Status pages",
+            "body": "<b>plain</b> text",
+            "sources": ["https://a.example/page"],
+            "untrusted": True,
+        }
+    ]
+    assert (second["outcome"], second["code"], second["answers"]) == ("could_not_run", "run.needs_a_look", [])
+
+
+def test_answers_without_the_parts_or_the_store() -> None:
+    assert client(None).get(f"/api/workspaces/eva/agents/{AGENT}/answers").json() == {
+        "working": False,
+        "runs": [],
+    }
+    fake = FakeAsk()
+    fake.fail = True
+    down = client(fake).get(f"/api/workspaces/eva/agents/{AGENT}/answers")
+    assert (down.status_code, down.json()["detail"]) == (503, "ask.store_unavailable")

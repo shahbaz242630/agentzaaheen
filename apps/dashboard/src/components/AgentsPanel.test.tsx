@@ -74,7 +74,11 @@ function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}) {
             ? NO_SCOUT
             : path.endsWith("/agent-tools")
               ? CHOICES
-              : start;
+              : path.endsWith("/proposals") // the proposals panel and each agent's answers have their own tests
+                ? { proposals: [] }
+                : path.endsWith("/answers")
+                  ? { working: false, runs: [] }
+                  : start;
       return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
     }
     const [status, body] = replies[path]?.shift() ?? [404, { detail: "nope" }];

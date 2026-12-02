@@ -242,6 +242,54 @@ export const WorkspaceAgents = z.strictObject({
 });
 export type WorkspaceAgents = z.infer<typeof WorkspaceAgents>;
 
+// Asking an agent (F20 3b-2b/3c): its newest runs, each with its answers. Every answer was written by a
+// model from outside text: shown as plain text, its sources as plain links, marked untrusted.
+export const AgentAnswer = z.strictObject({
+  title: z.string(),
+  body: z.string(),
+  sources: z.array(z.string()),
+  untrusted: z.boolean(),
+});
+export type AgentAnswer = z.infer<typeof AgentAnswer>;
+export const AgentRun = z.strictObject({
+  run_id: z.uuid(),
+  started_at: time,
+  outcome: z.string(),
+  code: z.string().nullable(),
+  answers: z.array(AgentAnswer),
+});
+export type AgentRun = z.infer<typeof AgentRun>;
+export const AgentAnswers = z.strictObject({ working: z.boolean(), runs: z.array(AgentRun) });
+export type AgentAnswers = z.infer<typeof AgentAnswers>;
+const Asked = z.strictObject({ verdict: z.literal("ask.started") });
+
+// What agents proposed (F20 3b-2a/3c). `arguments` were written by an agent: shown as plain text only.
+// `reached` (sent or failed): "yes" it reached the server, "maybe" it went out then failed, "no" it never left.
+export const Proposal = z.strictObject({
+  id: z.uuid(),
+  run_id: z.uuid(),
+  tool: z.string(),
+  server: z.string().nullable(),
+  server_tool: z.string().nullable(),
+  arguments: z.record(z.string(), z.unknown()),
+  status: z.enum(["proposed", "approved", "sent", "failed", "rejected", "expired"]),
+  held: z.boolean(),
+  tainted: z.boolean(),
+  approved_at: time.nullable(),
+  finished_at: time.nullable(),
+  outcome: z.string().nullable(),
+  created_at: time.nullable(),
+  reached: z.enum(["yes", "maybe", "no"]).nullable(),
+});
+export type Proposal = z.infer<typeof Proposal>;
+export const Proposals = z.strictObject({ proposals: z.array(Proposal) });
+export const Decided = z.strictObject({
+  verdict: z.string(),
+  outcome: z.string().nullable(),
+  proposals: z.array(Proposal),
+});
+export type Decided = z.infer<typeof Decided>;
+
 // What a switch should become. No cap (null) means nothing may be spent.
 export interface SwitchChange {
   enabled: boolean;
@@ -600,6 +648,7 @@ async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
 }
 
 const workspacePath = (slug: string) => `/api/workspaces/${encodeURIComponent(slug)}`;
+const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/proposals/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
 const archivedPath = (slug: string) => `/api/archived/${encodeURIComponent(slug)}`;
 
@@ -642,6 +691,18 @@ export const api = {
     (await postJson(`${agentPath(slug, agentId)}/tools/options`, giving, PasskeyOptions)).options,
   takeTool: (slug: string, agentId: string, tool: { server_id: string; tool: string }) =>
     postJson(`${agentPath(slug, agentId)}/tools/remove`, tool, WorkspaceAgents),
+  // Asking an agent to work a task (one at a time); its newest runs and answers.
+  askAgent: async (slug: string, agentId: string, task: string) =>
+    (await postJson(`${agentPath(slug, agentId)}/ask`, { task }, Asked)).verdict,
+  agentAnswers: (slug: string, agentId: string) => getJson(`${agentPath(slug, agentId)}/answers`, AgentAnswers),
+  // Proposals: approving needs Windows Hello for that one proposal; rejecting and proposing again do not.
+  proposals: async (slug: string) => (await getJson(`${workspacePath(slug)}/proposals`, Proposals)).proposals,
+  proposalOptions: async (slug: string, id: string) =>
+    (await postJson(`${proposalPath(slug, id)}/options`, {}, PasskeyOptions)).options,
+  approveProposal: (slug: string, id: string, credential: unknown) =>
+    postJson(`${proposalPath(slug, id)}/approve`, { credential }, Decided),
+  rejectProposal: (slug: string, id: string) => postJson(`${proposalPath(slug, id)}/reject`, {}, Decided),
+  proposeAgain: (slug: string, id: string) => postJson(`${proposalPath(slug, id)}/again`, {}, Decided),
   // Removing a project: each answers `workspaces.needs_passkey` until Windows Hello signs that exact change.
   archive: (slug: string, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/archive`, { credential }, ArchiveResult),

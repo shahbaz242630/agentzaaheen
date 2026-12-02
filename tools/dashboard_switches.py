@@ -95,6 +95,7 @@ from agentzaaheen.core.runner import Runner
 from agentzaaheen.core.sdk import ToolSpec
 from agentzaaheen.core.store import (
     AgentRow,
+    AgentRun,
     AllNamePrints,
     CustomMcpRow,
     Database,
@@ -105,6 +106,7 @@ from agentzaaheen.core.store import (
     KnowledgeRows,
     ModelCallMisses,
     ModelCalls,
+    Records,
     StoreError,
     WorkspaceRow,
     WorkspaceRows,
@@ -339,6 +341,13 @@ class LaptopSwitches:
         if self._agent_control is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._agent_control
+
+    async def agent_runs(self, workspace_id: UUID, agent_id: UUID) -> list[AgentRun]:
+        """An agent's newest runs with their findings, behind its workspace's wall (the Agents tab)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await Records(self._db.scoped(LAPTOP_TENANT, workspace_id)).agent_runs(str(agent_id))
 
     async def agents_doing(self, workspace: WorkspaceRow, role_id: str) -> list[AgentRow]:
         """A workspace's agents of ``role_id`` that are switched on (the ones a schedule wakes)."""
@@ -751,6 +760,10 @@ class LaptopProposals:
     async def reject(self, workspace_id: UUID, action_id: UUID) -> Decided:
         """Reject at once."""
         return await (await self._switches.proposals()).reject(workspace_id, action_id)
+
+    async def again(self, workspace_id: UUID, action_id: UUID) -> Decided:
+        """Propose a failed one again, once."""
+        return await (await self._switches.proposals()).again(workspace_id, action_id)
 
 
 class LaptopCustomMcp:

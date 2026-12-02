@@ -9,6 +9,7 @@ tenant is simply not found.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -23,6 +24,7 @@ from agentzaaheen.core.store.db import Scoped, require_aware, written
 
 MAX_PAGE = 500
 MAX_ACTIONS_LISTED = 200
+MAX_AGENT_RUNS = 20
 
 _EVENT_COLUMNS = (
     "id", "tenant_id", "project_id", "type", "source", "vendor_event_id", "idempotency_key",
@@ -73,6 +75,17 @@ SELECT id, tenant_id, project_id, agent, agent_version, trigger_event_ids, promp
     trust, steps, tokens_in, tokens_out, cost_minor_units, started_at, duration_ms, outcome, error_code
 FROM agentzaaheen.runs WHERE tenant_id = $1 AND project_id = $2 AND id = $3
 """
+_AGENT_RUNS = """
+SELECT id, started_at, outcome, error_code
+FROM agentzaaheen.runs WHERE tenant_id = $1 AND project_id = $2 AND agent = $3
+ORDER BY started_at DESC, id LIMIT $4
+"""
+_RUN_FINDINGS = """
+SELECT id, tenant_id, project_id, run_id, kind, severity, title, body, evidence, metric_refs, trust,
+    data_class, status
+FROM agentzaaheen.findings WHERE tenant_id = $1 AND project_id = $2 AND run_id = ANY($3::uuid[])
+ORDER BY created_at, id
+"""
 _INSERT_FINDING = """
 INSERT INTO agentzaaheen.findings (id, tenant_id, project_id, run_id, kind, severity, title, body, evidence,
     metric_refs, trust, data_class, status)
@@ -95,13 +108,13 @@ RETURNING id
 _SELECT_ACTION = """
 SELECT id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
     data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
-    outcome
+    outcome, created_at
 FROM agentzaaheen.actions WHERE tenant_id = $1 AND project_id = $2 AND id = $3
 """
 _SELECT_ACTIONS = """
 SELECT id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
     data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
-    outcome
+    outcome, created_at
 FROM agentzaaheen.actions WHERE tenant_id = $1 AND project_id = $2 AND status = ANY($3::text[])
 ORDER BY created_at DESC, id LIMIT $4
 """
@@ -111,21 +124,21 @@ UPDATE agentzaaheen.actions SET status = 'approved', approved_by = $4, approved_
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'proposed' AND leak_check_passed
 RETURNING id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
     data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
-    outcome
+    outcome, created_at
 """
 _REJECT_ACTION = """
 UPDATE agentzaaheen.actions SET status = 'rejected', finished_at = $4
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'proposed'
 RETURNING id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
     data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
-    outcome
+    outcome, created_at
 """
 _FINISH_ACTION = """
 UPDATE agentzaaheen.actions SET status = $4, finished_at = $5, outcome = $6
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'approved'
 RETURNING id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
     data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
-    outcome
+    outcome, created_at
 """
 
 
@@ -154,6 +167,17 @@ def _agent_id(agent: str) -> UUID:
 
 def _load[M: BaseModel](model: type[M], row: asyncpg.Record | None) -> M | None:
     return None if row is None else model.model_validate(dict(row))
+
+
+@dataclass(frozen=True)
+class AgentRun:
+    """One run of an agent and what it found (the Agents tab's answers, F20 3c)."""
+
+    run_id: UUID
+    started_at: datetime
+    outcome: str
+    error_code: str | None
+    findings: tuple[Finding, ...]
 
 
 class Records:
@@ -236,6 +260,23 @@ class Records:
         """One run record, or None."""
         async with self._scope.connection() as conn:
             return _load(RunRecord, await conn.fetchrow(_SELECT_RUN, *self._key, run_id))
+
+    async def agent_runs(self, agent: str, *, limit: int = 5) -> list[AgentRun]:
+        """An agent's newest runs (``agent`` as the run names it: its id), each with its findings."""
+        if not 1 <= limit <= MAX_AGENT_RUNS:
+            raise ValueError(f"list 1 to {MAX_AGENT_RUNS} runs")
+        async with self._scope.connection() as conn:
+            runs = await conn.fetch(_AGENT_RUNS, *self._key, agent, limit)
+            rows = await conn.fetch(_RUN_FINDINGS, *self._key, [r["id"] for r in runs]) if runs else []
+        found: dict[UUID, list[Finding]] = {}
+        for row in rows:
+            finding = _load(Finding, row)
+            if finding is not None and finding.run_id is not None:
+                found.setdefault(finding.run_id, []).append(finding)
+        return [
+            AgentRun(r["id"], r["started_at"], r["outcome"], r["error_code"], tuple(found.get(r["id"], ())))
+            for r in runs
+        ]
 
     async def add_finding(self, finding: Finding) -> None:
         """Store one finding."""

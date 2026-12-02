@@ -70,7 +70,7 @@ from agentzaaheen.core.store.model_call_misses import MissRow, ModelCallMisses
 from agentzaaheen.core.store.model_calls import CallRow, CallTokens, ModelCalls
 from agentzaaheen.core.store.name_prints import AllNamePrints, NamePrints
 from agentzaaheen.core.store.passkeys import PasskeyRow, PasskeyRows
-from agentzaaheen.core.store.records import MAX_PAGE, Records
+from agentzaaheen.core.store.records import MAX_PAGE, AgentRun, Records
 from agentzaaheen.core.store.registry_switches import (
     ItemKind,
     RegistrySwitchRows,
@@ -122,6 +122,7 @@ __all__ = [
     "AgentMcpToolRows",
     "AgentRow",
     "AgentRows",
+    "AgentRun",
     "AllNamePrints",
     "AllSealedSecrets",
     "Archived",

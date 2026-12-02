@@ -36,6 +36,8 @@ def view(status: str = "proposed") -> ProposalView:
         approved_at=None,
         finished_at=None,
         outcome=None,
+        created_at=NOW,
+        reached=None,
     )
 
 
@@ -74,6 +76,10 @@ class FakeProposals:
     async def reject(self, workspace_id: UUID, action_id: UUID) -> Decided:
         self.calls.append(("reject", action_id))
         return Decided(DecideVerdict.REJECTED if action_id == ACTION else DecideVerdict.UNKNOWN)
+
+    async def again(self, workspace_id: UUID, action_id: UUID) -> Decided:
+        self.calls.append(("again", action_id))
+        return Decided(DecideVerdict.PROPOSED_AGAIN if action_id == ACTION else DecideVerdict.NOT_FAILED)
 
 
 def client(proposals: FakeProposals | None) -> TestClient:
@@ -152,3 +158,14 @@ def test_decisions_come_only_from_our_own_page() -> None:
     unknown = post(c, f"/api/workspaces/nowhere/proposals/{ACTION}/reject")
     assert unknown.status_code == 404
     assert fake.calls == []
+
+
+def test_a_failed_proposal_is_proposed_again_from_our_page_only() -> None:
+    fake = FakeProposals()
+    c = client(fake)
+    again = post(c, f"/api/workspaces/eva/proposals/{ACTION}/again")
+    assert (again.status_code, again.json()["verdict"]) == (200, "proposal.proposed_again")
+    assert again.json()["proposals"][0]["created_at"].startswith("2026-12-02")
+    refused = post(c, f"/api/workspaces/eva/proposals/{OTHER}/again")
+    assert (refused.status_code, refused.json()["detail"]) == (409, "proposal.not_failed")
+    assert c.post(f"/api/workspaces/eva/proposals/{ACTION}/again", json={}).status_code == 403

@@ -13,6 +13,8 @@ import {
 } from "../api";
 import { capWords, centsFrom, money } from "../format";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { AgentAsk } from "./AgentAsk";
+import { ProposalsPanel } from "./ProposalsPanel";
 import { ScoutPanel } from "./ScoutPanel";
 
 export { capWords, centsFrom, money };
@@ -295,12 +297,15 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
                   onGive={(giving) => void giveTool(agent, giving)}
                   onTake={(tool) => void act(() => api.takeTool(slug, agent.id, tool))}
                 />
+                <AgentAsk slug={slug} agent={agent} />
               </li>
             ))}
           </ul>
         )}
         <AddAgent roles={free} disabled={busy} onAdd={(id) => void act(() => api.giveAgent(slug, id))} />
       </section>
+
+      <ProposalsPanel key={`proposals-${slug}`} slug={slug} name={name} />
     </div>
   );
 }
