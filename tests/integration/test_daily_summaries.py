@@ -245,7 +245,7 @@ def test_a_failed_send_is_saved_with_why_and_tried_again_later(test_db: ScratchD
             summaries = job(db, clock, phone)
             await summaries.tick()
             (row,) = await summaries.briefings()
-            assert (row.state, row.reason) == ("not_sent", "net.client_error")
+            assert (row.state, row.reason) == ("not_sent", "net.server_error")
             phone.status = 200
             clock.at += timedelta(minutes=5)
             await summaries.tick()  # too soon to try again
