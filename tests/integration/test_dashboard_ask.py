@@ -9,6 +9,7 @@ the background and its answer is a finding.
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -169,6 +170,7 @@ def test_the_agents_answers_are_its_own_runs_newest_first(test_db: ScratchDb, li
         asking = LaptopAsk(Switches(r), model, r.library)
         await asking.ask(WORKSPACE, agent, "Find status pages.")
         await asking.wait()
+        r.clock.now += timedelta(minutes=1)  # a later run: "newest first" must not depend on chance
         await asking.ask(WORKSPACE, agent, "Again.")
         working_now = (await asking.answers(WORKSPACE, agent))[0]
         await asking.wait()
