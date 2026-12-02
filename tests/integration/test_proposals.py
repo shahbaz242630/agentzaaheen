@@ -580,3 +580,33 @@ def test_the_store_never_approves_a_held_proposal_and_lists_by_state(
     assert approved is None
     assert proposed_now == [held]
     assert rejected_now == [fine]
+
+
+def test_without_a_passkey_set_up_nothing_is_approved(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> tuple[dict[str, object], DecideVerdict, str]:
+        _agent, action = await proposed(r)
+        p = Proposals(r.db, TENANT, passkeys=None, tools=r.tools, caller=r.caller, clock=r.clock)
+        return (
+            await p.options(action),
+            (await p.approve(EVA, action, {"id": "x"})).verdict,
+            (await row(r, action))["status"],
+        )
+
+    assert rig(test_db, library, use) == ({}, DecideVerdict.NOT_ALLOWED, "proposed")
+
+
+def test_a_built_in_jobs_proposal_is_never_sendable(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> DecideVerdict | None:
+        _agent, action = await proposed(r)
+        records = Records(r.db.scoped(TENANT, EVA))
+        mcp = await records.get_action(action)
+        assert mcp is not None
+        run_of = await records.get_run(mcp.run_id)
+        assert run_of is not None
+        job_run = run_of.model_copy(update={"id": uuid4(), "agent": "scout"})  # a built-in job, not an agent
+        await records.add_run(job_run)
+        from_job = mcp.model_copy(update={"id": uuid4(), "run_id": job_run.id, "idempotency_key": "job"})
+        assert await records.add_action(from_job)
+        return await proposals(r).approvable(EVA, from_job.id)
+
+    assert rig(test_db, library, use) is DecideVerdict.NOT_GIVEN

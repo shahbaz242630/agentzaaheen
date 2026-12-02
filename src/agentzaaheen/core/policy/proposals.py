@@ -240,7 +240,7 @@ class Proposals:
     ) -> tuple[str, str] | None:
         """The server and tool of the agent whose run proposed this, if that tool still counts for it."""
         run = await self._records(workspace_id).get_run(action.run_id)
-        if run is None:
+        if run is None:  # pragma: no cover  # an action's run must exist (foreign key)
             return None
         try:
             agent_id = UUID(run.agent)
