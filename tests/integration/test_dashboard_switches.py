@@ -8,8 +8,11 @@ not read at the next start.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import time
+import zipfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -692,3 +695,20 @@ def test_the_dashboards_runner_checks_findings_for_our_customers_names(laptop_ur
             await db.close()
 
     assert run(body()) == "customer-pii"  # a stored customer's name: moved up to customer data
+
+
+def test_an_uploaded_plugin_reaches_the_laptop_database(ui: Path, laptop_url: SecretStr) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(".claude-plugin/plugin.json", json.dumps({"name": "laptop-tools"}))
+        archive.writestr("scripts/run.sh", "#!/bin/sh\necho hi\n")
+    body = {"zip_base64": base64.b64encode(buffer.getvalue()).decode()}
+    with TestClient(start(ui, laptop_url), base_url="http://127.0.0.1") as client:
+        assert client.get("/api/plugins/custom").json()["available"] is True
+        (listed,) = client.post("/api/plugins/custom", json=body, headers=OURS).json()["plugins"]
+        assert (listed["name"], listed["status"], listed["scripts"]) == ("laptop-tools", "requested", 1)
+        review = client.get("/api/plugins/custom/laptop-tools").json()
+        assert [f["path"] for f in review["files"]] == [".claude-plugin/plugin.json", "scripts/run.sh"]
+        removed = client.post("/api/plugins/custom/laptop-tools/remove", json={}, headers=OURS)
+        assert removed.json()["plugins"] == []
+        assert client.get("/api/plugins/custom/laptop-tools").status_code == 404

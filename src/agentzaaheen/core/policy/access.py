@@ -82,6 +82,10 @@ class Operation(StrEnum):
     # Slice 3b-1b: giving an agent a custom tool widens its reach (a passkey); taking one away does not.
     GIVE_MCP_TOOL = "give_mcp_tool"
     TAKE_MCP_TOOL = "take_mcp_tool"
+    # Custom plugins (ADR-041 slice 4a): an upload is kept for review only (nothing in it runs or can be
+    # used); removing takes away. Approving its skills (slice 4b) will need a passkey.
+    UPLOAD_CUSTOM_PLUGIN = "upload_custom_plugin"
+    REMOVE_CUSTOM_PLUGIN = "remove_custom_plugin"
 
 
 REDUCES_RISK = frozenset(
@@ -111,6 +115,8 @@ REDUCES_RISK = frozenset(
         Operation.REMOVE_CUSTOM_MCP,
         Operation.SWITCH_OFF_CUSTOM_MCP,
         Operation.TAKE_MCP_TOOL,
+        Operation.UPLOAD_CUSTOM_PLUGIN,
+        Operation.REMOVE_CUSTOM_PLUGIN,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)

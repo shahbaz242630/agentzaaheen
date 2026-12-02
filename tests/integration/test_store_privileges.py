@@ -140,6 +140,7 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # Custom MCP tools given to agents: given and taken away, never changed (F20 3b-1b).
         "agent_mcp_tools": {"SELECT", "INSERT", "DELETE"},
         "custom_mcp_calls": read_add,  # one record per call, never changed
+        "custom_plugins": read_add,  # plus UPDATE on removal only: what was uploaded never changes (ADR-041)
     }
 
 

@@ -18,7 +18,7 @@ from agentzaaheen.core.registry.models import Layout, Plugin
 MANIFEST = "plugin.json"
 MCP_FILE = ".mcp.json"
 PARTS: dict[str, str] = {"skills": "*/SKILL.md", "commands": "*.md", "agents": "*.md"}
-_NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
+PLUGIN_NAME = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 MAX_NAME = 64
 
 
@@ -38,7 +38,7 @@ def read_bundle(folder: Path) -> Plugin:
     fields = load_mapping(read_text(folder / f".{layout.value}-plugin" / MANIFEST), MANIFEST)
     refuse_secrets(fields, MANIFEST)
     name = fields.get("name")
-    if not isinstance(name, str) or len(name) > MAX_NAME or not _NAME.match(name):
+    if not isinstance(name, str) or len(name) > MAX_NAME or not PLUGIN_NAME.match(name):
         raise ItemError(
             "registry.bad_name", "the plugin's name must be lowercase words joined by single hyphens"
         )

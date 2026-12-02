@@ -115,6 +115,8 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "tools",
         "skipped",
         "removed",
+        # ADR-041 slice 4a: an uploaded plugin's name (checked: lowercase words joined by single hyphens)
+        "plugin",
     }
 )
 

@@ -10,7 +10,8 @@ What it does:
     still load. Design evidence: research/06 and research/07.
 
 Public interface:
-    ``load_registry``, ``skill_instructions`` (a skill's body, refused if its
+    ``load_registry``, ``read_upload`` (an uploaded plugin zip read in memory
+    for review, ADR-041 slice 4a), ``skill_instructions`` (a skill's body, refused if its
     files changed since loading), ``state_of`` and friends (whether an item
     counts as on, from its stored switch, ADR-030), ``ItemError`` and the shapes
     ``Registry``, ``Connector``, ``Skill``, ``Plugin``, ``Problem``, ``Kind``, ``Invocation``, ``Layout``.
@@ -49,24 +50,40 @@ from agentzaaheen.core.registry.switches import (
     may_switch_off,
     state_of,
 )
+from agentzaaheen.core.registry.upload import (
+    FileKind,
+    McpFound,
+    McpKind,
+    PluginUpload,
+    SkillFound,
+    UploadedFile,
+    read_upload,
+)
 
 __all__ = [
     "Connector",
+    "FileKind",
     "Invocation",
     "ItemError",
     "Kind",
     "Layout",
+    "McpFound",
+    "McpKind",
     "Plugin",
+    "PluginUpload",
     "Problem",
     "Registry",
     "Skill",
+    "SkillFound",
     "State",
     "StoredSwitch",
     "SwitchKey",
+    "UploadedFile",
     "by_item",
     "load_registry",
     "may_request",
     "may_switch_off",
+    "read_upload",
     "skill_instructions",
     "state_of",
 ]
