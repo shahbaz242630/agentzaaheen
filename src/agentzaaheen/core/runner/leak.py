@@ -128,6 +128,7 @@ def checked_action(  # noqa: PLR0913  # each is a separate field of the proposal
     data_classes: Sequence[DataClass],
     idempotency_key: str,
     names: KnownNames | None,
+    tainted: bool = False,
 ) -> tuple[Action, LeakCheck]:
     """A proposal with its leak check done here: the only way ``leak_check_passed`` is ever set."""
     shown = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)  # exactly what would leave
@@ -150,5 +151,6 @@ def checked_action(  # noqa: PLR0913  # each is a separate field of the proposal
         data_classes=tuple(sorted(classes, key=lambda c: c.rank)),
         leak_check_passed=passed,
         idempotency_key=idempotency_key,
+        tainted=tainted,
     )
     return action, found

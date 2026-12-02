@@ -17,11 +17,12 @@ from uuid import UUID
 import asyncpg
 from pydantic import BaseModel
 
-from agentzaaheen.core.sdk import Action, Event, Finding, RunRecord
+from agentzaaheen.core.sdk import Action, ActionStatus, Event, Finding, RunRecord
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, MOVE_BOOKMARK
 from agentzaaheen.core.store.db import Scoped, require_aware, written
 
 MAX_PAGE = 500
+MAX_ACTIONS_LISTED = 200
 
 _EVENT_COLUMNS = (
     "id", "tenant_id", "project_id", "type", "source", "vendor_event_id", "idempotency_key",
@@ -38,7 +39,8 @@ _FINDING_COLUMNS = (
 )  # fmt: skip
 _ACTION_COLUMNS = (
     "id", "tenant_id", "project_id", "run_id", "tool", "level", "payload", "target_kind", "target_ref",
-    "data_classes", "leak_check_passed", "idempotency_key", "status", "approved_by", "approved_at",
+    "data_classes", "leak_check_passed", "idempotency_key", "status", "approved_by", "approved_at", "tainted",
+    "finished_at", "outcome",
 )  # fmt: skip
 
 _INSERT_EVENT = """
@@ -84,16 +86,40 @@ FROM agentzaaheen.findings WHERE tenant_id = $1 AND project_id = $2 AND id = $3
 _INSERT_ACTION = """
 INSERT INTO agentzaaheen.actions (id, tenant_id, project_id, run_id, tool, level, payload, target_kind,
     target_ref,
-    data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+    data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
+    outcome)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
 RETURNING id
 """
-_SELECT_ACTION = """
-SELECT id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref, data_classes,
-    leak_check_passed, idempotency_key, status, approved_by, approved_at
+_ACTION_FIELDS = """id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
+    data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
+    outcome"""
+_SELECT_ACTION = f"""
+SELECT {_ACTION_FIELDS}
 FROM agentzaaheen.actions WHERE tenant_id = $1 AND project_id = $2 AND id = $3
-"""
+"""  # noqa: S608  # fixed column names, no input
+_SELECT_ACTIONS = f"""
+SELECT {_ACTION_FIELDS}
+FROM agentzaaheen.actions WHERE tenant_id = $1 AND project_id = $2 AND status = ANY($3::text[])
+ORDER BY created_at DESC, id LIMIT $4
+"""  # noqa: S608  # fixed column names, no input
+# A decision moves one proposal only from the state it must be in: a second decision finds nothing to move.
+_APPROVE_ACTION = f"""
+UPDATE agentzaaheen.actions SET status = 'approved', approved_by = $4, approved_at = $5
+WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'proposed' AND leak_check_passed
+RETURNING {_ACTION_FIELDS}
+"""  # noqa: S608  # fixed column names, no input
+_REJECT_ACTION = f"""
+UPDATE agentzaaheen.actions SET status = 'rejected', finished_at = $4
+WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'proposed'
+RETURNING {_ACTION_FIELDS}
+"""  # noqa: S608  # fixed column names, no input
+_FINISH_ACTION = f"""
+UPDATE agentzaaheen.actions SET status = $4, finished_at = $5, outcome = $6
+WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = 'approved'
+RETURNING {_ACTION_FIELDS}
+"""  # noqa: S608  # fixed column names, no input
 
 
 def _plain(value: Any) -> Any:  # noqa: ANN401  # any field value
@@ -225,3 +251,34 @@ class Records:
         """One action, or None."""
         async with self._scope.connection() as conn:
             return _load(Action, await conn.fetchrow(_SELECT_ACTION, *self._key, action_id))
+
+    async def actions(self, statuses: Sequence[ActionStatus], *, limit: int = 50) -> list[Action]:
+        """This workspace's actions in these states, newest first."""
+        if not 1 <= limit <= MAX_ACTIONS_LISTED:
+            raise ValueError(f"list 1 to {MAX_ACTIONS_LISTED} actions")
+        wanted = [s.value for s in statuses]
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_SELECT_ACTIONS, *self._key, wanted, limit)
+        return [a for a in (_load(Action, r) for r in rows) if a is not None]
+
+    async def approve_action(self, action_id: UUID, *, by: UUID, at: datetime) -> Action | None:
+        """Proposed -> approved, only if it is still proposed and passed the leak check; else None."""
+        require_aware(at)
+        async with self._scope.write("a proposal approved") as conn:
+            return _load(Action, await conn.fetchrow(_APPROVE_ACTION, *self._key, action_id, by, at))
+
+    async def reject_action(self, action_id: UUID, *, at: datetime) -> Action | None:
+        """Proposed -> rejected, only if it is still proposed; else None."""
+        require_aware(at)
+        async with self._scope.write("a proposal rejected") as conn:
+            return _load(Action, await conn.fetchrow(_REJECT_ACTION, *self._key, action_id, at))
+
+    async def finish_action(
+        self, action_id: UUID, *, sent: bool, outcome: str, at: datetime
+    ) -> Action | None:
+        """Approved -> sent (or failed), only from approved: an action finishes once. Else None."""
+        require_aware(at)
+        status = ActionStatus.SENT if sent else ActionStatus.FAILED
+        async with self._scope.write("an approved proposal's outcome") as conn:
+            row = await conn.fetchrow(_FINISH_ACTION, *self._key, action_id, status.value, at, outcome)
+            return _load(Action, row)

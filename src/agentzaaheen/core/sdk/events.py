@@ -455,6 +455,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The Chairman gives an agent a custom MCP tool with Windows Hello, tool by tool (ADR-SEC-011); "
         "the audit log keeps the same decision.",
     ),
+    "proposal_decided": LogEvent(
+        "info",
+        what="A decision on a proposal ({action}) ended as {verdict}.",
+        why="Nothing an agent proposes goes out until the Chairman approves it with Windows Hello "
+        "(ADR-SEC-011); the audit log keeps the same decision.",
+    ),
+    "proposal_sent": LogEvent(
+        "info",
+        what="An approved proposal ({tool}) was sent once, exactly as approved.",
+        why="The Chairman approved it with Windows Hello; it is never sent again.",
+    ),
+    "proposal_send_failed": LogEvent(
+        "warning",
+        what="An approved proposal ({tool}) was not sent: {outcome}.",
+        why="Every outbound rule runs again at the moment of sending, and a send is never retried by itself.",
+        next="Look at the reason; if it should still go, make a new proposal and approve it.",
+    ),
     "agent_tools_left_out": LogEvent(
         "info",
         what="Agent {agent_id} could not use every custom tool given to it in this run.",

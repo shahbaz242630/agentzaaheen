@@ -1,0 +1,314 @@
+"""The Chairman decides a proposal; an approved one is sent once, as proposed (ADR-SEC-011, F20 3b-2a).
+
+An agent never acts by itself: an acting tool only ever becomes a proposal
+(the golden rule). This is where the Chairman decides one.
+
+**Approving** is signed with Windows Hello for that one proposal
+(``step:action:<id>``). A proposal's tool, arguments and target can never
+change (migration 0023), so the signature covers exactly what will be sent.
+The rules, in order (the first that fails is the answer, written down):
+
+- the proposal is in this workspace and still proposed;
+- it passed the leak check when it was made (a held one can never be approved);
+- we know how to send it: today only an acting custom MCP tool
+  (``custom_mcp``), whose target is the tool itself;
+- that tool is **still given, and still counts**, for the agent whose run
+  proposed it (its server approved with the same list and the same tick);
+- Windows Hello signed exactly this proposal, just now.
+
+Then, in this order: the proposal moves proposed → approved in one statement
+(a second approval finds nothing to move); its exact arguments are sent once
+through :meth:`McpCaller.send_approved`, which runs every outbound rule again
+(customer data, secrets, size, a fresh tool list against the approval, the
+input shape); and it moves approved → sent, or → failed with the reason. It
+is never retried: a failed send needs a new proposal. If the app stopped
+between "approved" and the send's end, the proposal stays "approved" and is
+never sent again by itself (at most once, never twice).
+
+**Rejecting** needs no passkey: it only takes a possibility away.
+
+Tainted proposals (from a run that read outside text) are approved the same
+way, by the Chairman's own signature only; the page says they are tainted.
+No rule ever approves anything by itself.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+
+from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND, AgentMcpTools, gate_name
+from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
+from agentzaaheen.core.policy.custom_mcp import StepUp
+from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallVerdict
+from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.sdk import Action, ActionLevel, ActionStatus, get_logger, say
+from agentzaaheen.core.store import Database, Records
+
+# The one approver (``user:chairman``) as the id the actions table keeps.
+CHAIRMAN_ID = uuid5(NAMESPACE_URL, "agentzaaheen:user:chairman")
+_CHAIRMAN = "user:chairman"
+SHOWN_STATUSES = (
+    ActionStatus.PROPOSED,
+    ActionStatus.APPROVED,
+    ActionStatus.SENT,
+    ActionStatus.FAILED,
+    ActionStatus.REJECTED,
+)
+
+
+class DecideVerdict(StrEnum):
+    """How a decision ended. Safe to log, audit and show."""
+
+    SENT = "proposal.sent"
+    SEND_FAILED = "proposal.send_failed"  # approved, but the send was refused or failed: ``outcome`` says why
+    REJECTED = "proposal.rejected"
+    NOT_ALLOWED = "proposal.not_allowed"
+    NEEDS_PASSKEY = "proposal.needs_passkey"
+    PASSKEY_FAILED = "proposal.passkey_failed"
+    UNKNOWN = "proposal.unknown"
+    ALREADY_DECIDED = "proposal.already_decided"
+    HELD = "proposal.held"  # it failed the leak check when it was made: never approved
+    CANNOT_SEND = "proposal.cannot_send"  # no way to send this kind yet
+    NOT_GIVEN = "proposal.not_given"  # the tool is no longer given, or no longer counts, for that agent
+
+
+@dataclass(frozen=True)
+class Decided:
+    """A decision's end, and for a send, the call's own verdict (``mcp_call.*``)."""
+
+    verdict: DecideVerdict
+    outcome: str | None = None
+
+
+@dataclass(frozen=True)
+class ProposalView:
+    """One proposal as the page shows it. ``arguments`` were written by an agent: show as plain text."""
+
+    id: UUID
+    run_id: UUID
+    tool: str
+    server: str | None  # the custom server and its own tool name, when it still resolves
+    server_tool: str | None
+    arguments: dict[str, object]
+    status: str
+    held: bool  # it failed the leak check when it was made: never approved
+    tainted: bool
+    approved_at: datetime | None
+    finished_at: datetime | None
+    outcome: str | None
+
+
+def action_purpose(action_id: UUID) -> str:
+    """The challenge's purpose: its signature fits only this one proposal."""
+    return f"step:action:{action_id}"
+
+
+class Proposals:
+    """One tenant's proposals: list them, approve one (Windows Hello) and send it once, or reject it."""
+
+    def __init__(  # noqa: PLR0913  # the store, whose, the passkey, the given tools, the sender, the time
+        self,
+        db: Database,
+        tenant_id: UUID,
+        *,
+        passkeys: StepUp | None,
+        tools: AgentMcpTools,
+        caller: McpCaller | None,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self._db = db
+        self._tenant = tenant_id
+        self._passkeys = passkeys
+        self._tools = tools
+        self._caller = caller
+        self._clock = clock
+        self._ledger = Ledger(db, tenant_id)
+        self._log = get_logger("agentzaaheen.proposals")
+
+    def _records(self, workspace_id: UUID) -> Records:
+        return Records(self._db.scoped(self._tenant, workspace_id))
+
+    async def listed(self, workspace_id: UUID, *, limit: int = 50) -> list[ProposalView]:
+        """The workspace's proposals, newest first, each with the server tool it would call."""
+        actions = await self._records(workspace_id).actions(SHOWN_STATUSES, limit=limit)
+        tools = await self._sendable_tools(workspace_id)
+        views = []
+        for a in actions:
+            found = await self._resolved(workspace_id, a, tools)
+            views.append(
+                ProposalView(
+                    id=a.id,
+                    run_id=a.run_id,
+                    tool=a.tool,
+                    server=None if found is None else found[0],
+                    server_tool=None if found is None else found[1],
+                    arguments=dict(a.payload),
+                    status=a.status.value,
+                    held=not a.leak_check_passed,
+                    tainted=a.tainted,
+                    approved_at=a.approved_at,
+                    finished_at=a.finished_at,
+                    outcome=a.outcome,
+                )
+            )
+        return views
+
+    async def approvable(self, workspace_id: UUID, action_id: UUID) -> DecideVerdict | None:
+        """Why this proposal cannot be approved now, or ``None`` if it can (before any signature)."""
+        action = await self._records(workspace_id).get_action(action_id)
+        problem, _found = await self._checked(workspace_id, action)
+        return problem
+
+    async def options(self, action_id: UUID) -> dict[str, object]:
+        """Options for Windows Hello to sign exactly this proposal."""
+        if self._passkeys is None:
+            return {}
+        return await self._passkeys.step_up_options(action_purpose(action_id))
+
+    async def approve(
+        self, workspace_id: UUID, action_id: UUID, credential: dict[str, object] | None
+    ) -> Decided:
+        """Approve the proposal once Windows Hello signed exactly it, then send it once."""
+        now = self._clock()
+        records = self._records(workspace_id)
+        action = await records.get_action(action_id)
+        problem, found = await self._checked(workspace_id, action)
+        decided = Decided(problem) if problem is not None else None
+        if decided is None and action is not None and found is not None:
+            decided = await self._signed_and_sent(records, action, found, credential)
+        decided = decided or Decided(DecideVerdict.NOT_ALLOWED)
+        await self._audit("proposal.approve", decided, workspace_id, action_id, action, now=now)
+        return decided
+
+    async def reject(self, workspace_id: UUID, action_id: UUID) -> Decided:
+        """Reject a proposal at once (no passkey: it only takes a possibility away)."""
+        now = self._clock()
+        allowed = authorize(
+            Role.CHAIRMAN, Operation.REJECT_ACTION, Channel.DASHBOARD, step_up_at=None, now=now
+        ).allowed
+        records = self._records(workspace_id)
+        action = await records.get_action(action_id)
+        if not allowed:  # pragma: no cover  # rejecting always reduces risk
+            decided = Decided(DecideVerdict.NOT_ALLOWED)
+        elif action is None:
+            decided = Decided(DecideVerdict.UNKNOWN)
+        elif await records.reject_action(action_id, at=now) is None:
+            decided = Decided(DecideVerdict.ALREADY_DECIDED)
+        else:
+            decided = Decided(DecideVerdict.REJECTED)
+        await self._audit("proposal.reject", decided, workspace_id, action_id, action, now=now)
+        return decided
+
+    async def _checked(
+        self, workspace_id: UUID, action: Action | None
+    ) -> tuple[DecideVerdict | None, tuple[str, str] | None]:
+        """(why not, or None; the server and tool it would call)."""
+        if action is None:
+            return DecideVerdict.UNKNOWN, None
+        if action.status is not ActionStatus.PROPOSED:
+            return DecideVerdict.ALREADY_DECIDED, None
+        if not action.leak_check_passed:
+            return DecideVerdict.HELD, None
+        if (
+            action.target_kind != TARGET_KIND
+            or action.level is not ActionLevel.ACT
+            or action.target_ref != action.tool
+            or self._caller is None
+        ):
+            return DecideVerdict.CANNOT_SEND, None
+        found = await self._resolved(workspace_id, action, await self._sendable_tools(workspace_id))
+        if found is None:
+            return DecideVerdict.NOT_GIVEN, None
+        return None, found
+
+    async def _sendable_tools(self, workspace_id: UUID) -> Mapping[tuple[UUID, str], tuple[str, str]]:
+        """(agent, gate name) -> (server, tool) for every acting tool that still counts in the workspace."""
+        found: dict[tuple[UUID, str], tuple[str, str]] = {}
+        for g in await self._tools.given(workspace_id):
+            name = None if g.server is None else gate_name(g.server, g.tool)
+            if g.live and g.level == "act" and g.server is not None and name is not None:
+                found[(g.agent_id, name)] = (g.server, g.tool)
+        return found
+
+    async def _resolved(
+        self, workspace_id: UUID, action: Action, tools: Mapping[tuple[UUID, str], tuple[str, str]]
+    ) -> tuple[str, str] | None:
+        """The server and tool of the agent whose run proposed this, if that tool still counts for it."""
+        run = await self._records(workspace_id).get_run(action.run_id)
+        if run is None:
+            return None
+        try:
+            agent_id = UUID(run.agent)
+        except ValueError:  # a built-in job's run: it is given no custom tools
+            return None
+        return tools.get((agent_id, action.tool))
+
+    async def _signed_and_sent(
+        self,
+        records: Records,
+        action: Action,
+        found: tuple[str, str],
+        credential: dict[str, object] | None,
+    ) -> Decided:
+        if self._passkeys is None or self._caller is None:
+            return Decided(DecideVerdict.NOT_ALLOWED)
+        if credential is None:
+            return Decided(DecideVerdict.NEEDS_PASSKEY)
+        signed = await self._passkeys.step_up(action_purpose(action.id), credential)
+        if signed is None:
+            return Decided(DecideVerdict.PASSKEY_FAILED)
+        # Judged at the moment the signature was checked.
+        allowed = authorize(
+            Role.CHAIRMAN, Operation.APPROVE_ACTION, Channel.DASHBOARD, step_up_at=signed, now=signed
+        ).allowed
+        if not allowed:  # pragma: no cover  # a fresh signature on the dashboard is enough
+            return Decided(DecideVerdict.NOT_ALLOWED)
+        if await records.approve_action(action.id, by=CHAIRMAN_ID, at=signed) is None:
+            return Decided(DecideVerdict.ALREADY_DECIDED)  # decided by someone else in the meantime
+        server, tool = found
+        result = await self._caller.send_approved(server, tool, action.payload, action_id=action.id)
+        sent = result.verdict is McpCallVerdict.DONE and not result.is_error
+        outcome = result.verdict.value if not result.is_error else "mcp_call.error_answer"
+        await records.finish_action(action.id, sent=sent, outcome=outcome, at=self._clock())
+        if sent:
+            say(self._log, "proposal_sent", tool=action.tool)
+        else:
+            say(self._log, "proposal_send_failed", tool=action.tool, outcome=outcome)
+        return Decided(DecideVerdict.SENT if sent else DecideVerdict.SEND_FAILED, outcome)
+
+    async def _audit(  # noqa: PLR0913  # each is a separate audit field
+        self,
+        what: str,
+        decided: Decided,
+        workspace_id: UUID,
+        action_id: UUID,
+        action: Action | None,
+        *,
+        now: datetime,
+    ) -> None:
+        verdict = decided.verdict.value
+        say(self._log, "proposal_decided", action=what, verdict=verdict, outcome=decided.outcome)
+        good = decided.verdict in {DecideVerdict.SENT, DecideVerdict.REJECTED}
+        await self._ledger.record(
+            AuditDraft(
+                at=now,
+                actor=_CHAIRMAN,
+                action=what,
+                outcome=AuditOutcome.ALLOW if good else AuditOutcome.DENY,
+                reason_code=decided.verdict.value,
+                correlation_id=uuid4(),
+                project_id=workspace_id,
+                target_ref=f"action:{action_id}",
+                details={
+                    "verdict": decided.verdict.value,
+                    "outcome": decided.outcome,
+                    "tool": None if action is None else action.tool,
+                    "tainted": None if action is None else action.tainted,
+                },
+            )
+        )

@@ -230,6 +230,7 @@ class ToolDoor:
             data_classes=[self._state.data_class],
             idempotency_key=key,
             names=self._names,
+            tainted=tainted,
         )
         same = next((p for p in self._proposals if p.idempotency_key == action.idempotency_key), None)
         if same is None:

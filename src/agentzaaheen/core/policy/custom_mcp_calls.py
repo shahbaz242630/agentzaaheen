@@ -7,8 +7,10 @@ the Chairman gave it (:mod:`~agentzaaheen.core.policy.agent_mcp_tools`, slice
 code, written down):
 
 1. The server is **approved** (not requested, changed or removed), and the
-   tool is one it lists that the Chairman ticked **"only reads"**. Acting tools
-   are never called here: they become proposals (slice 3b).
+   tool is one it lists that the Chairman ticked **"only reads"**. An acting
+   tool is never called by a run: it becomes a proposal, and only
+   :meth:`McpCaller.send_approved` sends one, after the Chairman approved
+   that exact proposal with Windows Hello (slice 3b-2a), every rule below again.
 2. **Limits:** at most :data:`MAX_CALLS_PER_RUN` calls per run and
    :data:`MAX_CALLS_PER_DAY` per server per day (UTC); a server that failed
    :data:`PAUSE_AFTER_FAILURES` times in a row waits :data:`PAUSE_FOR`.
@@ -86,6 +88,7 @@ class McpCallVerdict(StrEnum):
     NOT_APPROVED = "mcp_call.not_approved"
     UNKNOWN_TOOL = "mcp_call.unknown_tool"
     ACTS = "mcp_call.acts"  # not ticked "only reads": only ever a proposal
+    READS = "mcp_call.reads"  # an approved send is only for an acting tool
     RUN_LIMIT = "mcp_call.run_limit"
     DAY_LIMIT = "mcp_call.day_limit"
     PAUSED = "mcp_call.paused"
@@ -284,12 +287,33 @@ class McpCaller:
     async def call(
         self, server_name: str, tool: str, arguments: Mapping[str, object], *, run_id: UUID
     ) -> McpCallResult:
-        """Call ``tool`` on ``server_name`` for the run ``run_id``, if every rule allows it."""
+        """Call the read tool ``tool`` on ``server_name`` for the run ``run_id``, if every rule allows it."""
+        return await self._call(server_name, tool, arguments, run_id=run_id, acting=False)
+
+    async def send_approved(
+        self, server_name: str, tool: str, arguments: Mapping[str, object], *, action_id: UUID
+    ) -> McpCallResult:
+        """Send an acting tool's exact arguments, which the Chairman approved (F20 slice 3b-2a).
+
+        Every rule runs again, as for a read: limits, the customer-data and
+        secret checks on what goes out, a fresh tool list compared with the
+        approval, the input shape. Only "only reads" is turned round: this is
+        for an acting tool, never a read one. The call is recorded under the
+        action's own id, so its tool list is always fetched fresh first. The
+        caller makes sure it happens once (the action's status, migration 0023).
+        """
+        return await self._call(server_name, tool, arguments, run_id=action_id, acting=True)
+
+    async def _call(
+        self, server_name: str, tool: str, arguments: Mapping[str, object], *, run_id: UUID, acting: bool
+    ) -> McpCallResult:
         now = self._clock()
         sent = _plain(arguments)
         server = await self._rows.get(server_name)
         try:
-            result = await self._checked(server, tool, arguments, sent=sent, run_id=run_id, now=now)
+            result = await self._checked(
+                server, tool, arguments, sent=sent, run_id=run_id, now=now, acting=acting
+            )
         except StoreError:
             result = McpCallResult(McpCallVerdict.NO_RECORDS)
         await self._record(server_name, server, tool, result, sent=sent, run_id=run_id, now=now)
@@ -308,6 +332,7 @@ class McpCaller:
         sent: str | None,
         run_id: UUID,
         now: datetime,
+        acting: bool,
     ) -> McpCallResult:
         if server is None:
             return McpCallResult(McpCallVerdict.UNKNOWN_SERVER)
@@ -316,8 +341,11 @@ class McpCaller:
         listed = {t.name for t in server.test.tools} if server.test and server.test.tools else set()
         if tool not in listed:
             return McpCallResult(McpCallVerdict.UNKNOWN_TOOL)
-        if tool not in server.approval.read_only:
+        reads = tool in server.approval.read_only
+        if not acting and not reads:
             return McpCallResult(McpCallVerdict.ACTS)
+        if acting and reads:
+            return McpCallResult(McpCallVerdict.READS)
         limited = await self._limited(server, run_id, now)
         if limited is not None:
             return McpCallResult(limited)

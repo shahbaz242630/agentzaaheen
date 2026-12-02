@@ -225,8 +225,30 @@ def test_approved_action_needs_an_approver() -> None:
 
 
 def test_sent_action_with_approval_is_valid() -> None:
-    sent = action(status=ActionStatus.SENT, approved_by=uuid4(), approved_at=NOW)
+    sent = action(
+        status=ActionStatus.SENT,
+        approved_by=uuid4(),
+        approved_at=NOW,
+        finished_at=NOW,
+        outcome="mcp_call.done",
+    )
     assert sent.status is ActionStatus.SENT
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"status": ActionStatus.SENT, "approved_at": NOW, "outcome": "mcp_call.done"},  # no finished_at
+        {"status": ActionStatus.SENT, "approved_at": NOW, "finished_at": NOW},  # no outcome
+        {"status": ActionStatus.REJECTED, "approved_at": None},  # no finished_at
+        {"status": ActionStatus.PROPOSED, "approved_at": None, "finished_at": NOW},  # not finished yet
+        {"status": ActionStatus.APPROVED, "approved_at": NOW, "outcome": "mcp_call.done"},  # not sent yet
+    ],
+)
+def test_finished_at_and_outcome_belong_only_to_their_states(fields: dict[str, object]) -> None:
+    approver = {"approved_by": uuid4()} if fields.get("approved_at") else {}
+    with pytest.raises(ValidationError):
+        action(**fields, **approver)
 
 
 def test_action_failing_leak_check_can_never_be_approved() -> None:

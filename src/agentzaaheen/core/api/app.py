@@ -51,6 +51,7 @@ from agentzaaheen.core.api.knowledge import KnowledgeSearch, document_labels, wi
 from agentzaaheen.core.api.logs import LogReader, log_routes
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
 from agentzaaheen.core.api.profile import WorkspaceProfiles, profile_routes
+from agentzaaheen.core.api.proposals import WorkspaceProposals, proposal_routes
 from agentzaaheen.core.api.registry import (
     EnrolAnswer,
     EnrolCode,
@@ -422,6 +423,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     model_key: ModelKeys | None = None,
     chats: ChatConversations | None = None,
     custom_mcp: CustomMcp | None = None,
+    proposals: WorkspaceProposals | None = None,
     session: SessionGate | None = None,
     knowledge: KnowledgeSearch | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
@@ -527,6 +529,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     server_token_routes(app, server_token, _refuse_foreign)
     model_key_routes(app, model_key, _refuse_foreign)
     custom_mcp_routes(app, custom_mcp, _refuse_foreign)
+    proposal_routes(app, proposals, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:

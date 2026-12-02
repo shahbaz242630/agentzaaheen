@@ -202,6 +202,10 @@ class Action(_Record):
     status: ActionStatus = ActionStatus.PROPOSED
     approved_by: UUID | None = None
     approved_at: AwareDatetime | None = None
+    # Made by a run that had read outside text: shown on the page; never approved by a rule (ADR-SEC-011).
+    tainted: bool = False
+    finished_at: AwareDatetime | None = None  # rejected, sent or failed
+    outcome: str | None = Field(default=None, pattern=r"^[a-z_]{1,32}\.[a-z_]{1,32}$")  # sent or failed
 
     @model_validator(mode="after")
     def _approval_is_consistent(self) -> Action:
@@ -213,6 +217,11 @@ class Action(_Record):
             raise ValueError("an action that failed the leak check can never be approved")
         if self.status in {ActionStatus.PROPOSED, ActionStatus.REJECTED} and has_approval:
             raise ValueError(f"status {self.status} cannot carry an approval")
+        final = self.status in {ActionStatus.REJECTED, ActionStatus.SENT, ActionStatus.FAILED}
+        if final != (self.finished_at is not None):
+            raise ValueError("finished_at is set exactly when an action is rejected, sent or failed")
+        if (self.status in {ActionStatus.SENT, ActionStatus.FAILED}) != (self.outcome is not None):
+            raise ValueError("an outcome is set exactly when an action was sent or failed")
         return self
 
 
