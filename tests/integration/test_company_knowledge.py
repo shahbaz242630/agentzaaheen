@@ -60,7 +60,7 @@ def events(err: str) -> list[dict[str, Any]]:
 
 
 def test_the_boards_passages_are_kept_searched_replaced_whole_and_dropped(laptop_url: SecretStr) -> None:
-    async def body() -> list[object]:
+    async def body() -> list[Any]:
         db = await opened(laptop_url)
         try:
             rows = board(db)
@@ -299,7 +299,7 @@ def test_the_job_reads_changed_files_drops_unlisted_ones_and_never_keeps_a_secre
     )
     listed = ["docs/01-BRD.md", "docs/handoffs/MASTER-HANDOFF.md", "docs/handoffs/phases/"]
 
-    async def body() -> list[object]:
+    async def body() -> list[Any]:
         switches = _switches(laptop_url)
         try:
             job = CompanySync(listed, switches.company_knowledge, clock=lambda: NOW, root=tmp_path)
