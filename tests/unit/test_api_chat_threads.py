@@ -244,3 +244,80 @@ def test_a_failed_answer_lets_the_next_question_through() -> None:
     assert c.post("/api/chat", json=QUESTION, headers=OURS).status_code == 502
     chat.error = None
     assert c.post("/api/chat", json=QUESTION, headers=OURS).status_code == 200
+
+
+# ---------------------------------------------------------------- Stop (Chairman, 3 Dec 2026)
+
+
+class StoppableChat(SlowChat):
+    """A slow answer that notes when it was cancelled (the model call closing)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancelled = 0
+
+    async def ask(
+        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+    ) -> ChatReply:
+        try:
+            return await super().ask(question, facts, workspace, history)
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+
+
+def test_stop_drops_the_question_being_answered_keeps_nothing_and_frees_the_turn() -> None:
+    chat = StoppableChat()
+    records = FakeRecords()
+    app = create_app(SamplePortfolio(NOW), chat=chat, chats=records)
+
+    async def scenario() -> list[httpx.Response]:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
+            first = ask(c, "/api/workspaces/zaaheen/chat", "long one")
+            await until(lambda: chat.started == 1)
+            stopped = await c.post("/api/workspaces/zaaheen/chat/stop", json={}, headers=OURS)
+            dropped = await asyncio.wait_for(first, timeout=2)  # a broken Stop fails, never hangs
+            chat.release.set()
+            nxt = await c.post(
+                "/api/workspaces/zaaheen/chat", json={**QUESTION, "question": "next"}, headers=OURS
+            )
+            return [stopped, dropped, nxt]
+
+    stopped, dropped, nxt = asyncio.run(scenario())
+    assert stopped.json() == {"stopped": 1}
+    assert (dropped.status_code, dropped.json()) == (409, {"detail": "chat.stopped"})
+    assert chat.cancelled == 1  # the model call itself was ended
+    assert nxt.status_code == 200
+    assert [turn[1] for turn in records.kept] == ["next"]  # the stopped question was never kept
+
+
+def test_stop_also_drops_a_question_waiting_its_turn_and_only_in_that_chat() -> None:
+    chat = StoppableChat()
+    app = create_app(SamplePortfolio(NOW), chat=chat)
+
+    async def scenario() -> list[httpx.Response]:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as c:
+            board = ask(c, "/api/chat", "the Board's")
+            await until(lambda: chat.started == 1)
+            waiting = ask(c, "/api/workspaces/eva/chat", "Eva's, waiting")
+            await asyncio.sleep(0.02)
+            stopped = await c.post("/api/workspaces/eva/chat/stop", json={}, headers=OURS)
+            dropped = await asyncio.wait_for(waiting, timeout=2)
+            chat.release.set()
+            return [stopped, dropped, await board]
+
+    stopped, dropped, board = asyncio.run(scenario())
+    assert stopped.json() == {"stopped": 1}
+    assert dropped.status_code == 409
+    assert board.status_code == 200  # the Board's question was never touched
+    assert chat.cancelled == 0  # Eva's never reached the model
+    assert chat.started == 1
+
+
+def test_stop_with_nothing_being_asked_says_none_and_is_ours_only() -> None:
+    c = client(FakeRecords())
+    assert c.post("/api/chat/stop", json={}, headers=OURS).json() == {"stopped": 0}
+    assert c.post("/api/workspaces/zaaheen/chat/stop", json={}, headers=OURS).json() == {"stopped": 0}
+    assert c.post("/api/chat/stop", json={}).status_code == 403  # without our header
+    assert c.get("/api/chat/stop").status_code == 405
+    assert c.post("/api/workspaces/nowhere/chat/stop", json={}, headers=OURS).status_code == 404

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { ChatThreads, IDLE_ENDED, IDLE_MS, LOAD_FAILED, NEW_FAILED, SAMPLE_NOTE } from "./chatThreads";
+import { ChatThreads, IDLE_ENDED, IDLE_MS, LOAD_FAILED, NEW_FAILED, SAMPLE_NOTE, STOP_FAILED } from "./chatThreads";
 import sample from "./contract/sample.json";
 
 // A conversation per project (F19 slice 3): read back on opening, kept while switching, New chat.
@@ -160,6 +160,71 @@ describe("a conversation per project", () => {
     expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
     await ask("Anyone there?");
     expect(await screen.findByText("Still here.")).toBeInTheDocument();
+  });
+
+  it("stops an answer: the server drops the question and the chat says it was stopped", async () => {
+    let finish: (response: Response) => void = () => undefined;
+    const { posts } = serve((path) => {
+      if (path === "/api/workspaces/zaaheen/chat")
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+      if (path === "/api/workspaces/zaaheen/chat/stop") {
+        finish(json({ detail: "chat.stopped" }, 409)); // the server's answer to the dropped question
+        return Promise.resolve(json({ stopped: 1 }));
+      }
+      return undefined;
+    });
+    render(<App />);
+    await open("Zaaheen");
+    await ask("A long question");
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await screen.findByText("Stopped. Nothing from this question was kept.")).toBeInTheDocument();
+    expect(posts).toContain("/api/workspaces/zaaheen/chat/stop");
+    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument(); // ready for the next question
+  });
+
+  it("keeps New chat on while the model is thinking: it stops the question, then starts afresh", async () => {
+    let finish: (response: Response) => void = () => undefined;
+    const { posts } = serve((path) => {
+      if (path === "/api/workspaces/zaaheen/chat")
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+      if (path.endsWith("/chat/stop")) return Promise.resolve(json({ stopped: 1 }));
+      if (path.endsWith("/chat/new")) return Promise.resolve(json({ ended: true }));
+      return undefined;
+    });
+    render(<App />);
+    await open("Zaaheen");
+    await ask("A long question");
+    const fresh = screen.getByRole("button", { name: "New chat" });
+    expect(fresh).toBeEnabled();
+    await userEvent.click(fresh);
+    await waitFor(() => {
+      expect(screen.queryByText("A long question")).not.toBeInTheDocument();
+    });
+    expect(posts.filter((p) => p.startsWith("/api/workspaces/zaaheen/chat/"))).toEqual([
+      "/api/workspaces/zaaheen/chat/stop",
+      "/api/workspaces/zaaheen/chat/new",
+    ]);
+    finish(json({ model_id: "local-gemma", answer: "A late answer.", from_sample: false, used: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText("A late answer.")).not.toBeInTheDocument(); // never shown in the new chat
+  });
+
+  it("says so when a question could not be stopped, and keeps waiting for it", async () => {
+    serve((path) => {
+      if (path === "/api/workspaces/zaaheen/chat") return new Promise<Response>(() => undefined);
+      if (path.endsWith("/chat/stop")) return Promise.resolve(json({ detail: "x" }, 500));
+      return undefined;
+    });
+    render(<App />);
+    await open("Zaaheen");
+    await ask("A long question");
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(await screen.findByText(STOP_FAILED)).toBeInTheDocument();
   });
 
   it("keeps New chat off while the chat is empty", async () => {

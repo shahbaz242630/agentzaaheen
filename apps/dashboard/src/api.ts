@@ -104,6 +104,7 @@ export type ChatTurn = z.infer<typeof ChatTurn>;
 export const ChatThread = z.strictObject({ kept: z.boolean(), turns: z.array(ChatTurn).max(50) });
 export type ChatThread = z.infer<typeof ChatThread>;
 const ChatEnded = z.strictObject({ ended: z.boolean() });
+const ChatStopped = z.strictObject({ stopped: z.int().nonnegative() });
 
 // The Customize page (F06). Mirrors src/agentzaaheen/core/api/registry.py.
 const item = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
@@ -435,6 +436,13 @@ export const DailySummary = z.strictObject({
       workspace_on: z.boolean(),
       spent_minor: z.int().nonnegative(),
       cap_minor: z.int().nonnegative().nullable(),
+      // Runs that did not run, and runs skipped as not meant to run (F11; older summaries have none).
+      missed: z.array(z.strictObject({ role: item, reason: code })).default([]),
+      missed_count: z.int().nonnegative().default(0),
+      skipped: z
+        .array(z.strictObject({ role: item.nullable(), reason: code, count: z.int().positive() }))
+        .default([]),
+      skipped_count: z.int().nonnegative().default(0),
     })
     .nullable(),
   scout: z
@@ -864,6 +872,9 @@ export const api = {
   // A conversation per project (F19 slice 3): read back the one going on; New chat ends it.
   conversation: (workspace: string | null) => getJson(`${chatPath(workspace)}/conversation`, ChatThread),
   newChat: async (workspace: string | null) => (await postJson(`${chatPath(workspace)}/new`, {}, ChatEnded)).ended,
+  // Stop: the question being answered (or waiting) in this chat is dropped on the server too; nothing is kept.
+  stopChat: async (workspace: string | null) =>
+    (await postJson(`${chatPath(workspace)}/stop`, {}, ChatStopped)).stopped,
   // Signing in with Windows Hello, and out again (ADR-SEC-010).
   session: () => getJson("/api/session", SessionStatus),
   signInOptions: async () => (await postJson("/api/session/options", {}, PasskeyOptions)).options,

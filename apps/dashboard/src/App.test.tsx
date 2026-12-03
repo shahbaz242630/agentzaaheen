@@ -369,8 +369,10 @@ describe("the chat with the local model connected", () => {
     );
     await ask("How is revenue?");
     expect(screen.getByText("Thinking…")).toHaveAttribute("aria-busy", "true");
-    await userEvent.type(screen.getByLabelText("Message"), "again");
-    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Message"), "again{Enter}"); // Enter sends nothing while thinking
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument(); // Stop takes its place
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+    expect(screen.getByLabelText("Message")).toHaveValue("again"); // kept in the box, not sent
     finish(reply({ model_id: "local-gemma", answer: "Done.", from_sample: false, used: [] }));
     expect(await screen.findByText("Done.")).toBeInTheDocument();
     expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();

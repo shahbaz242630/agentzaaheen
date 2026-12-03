@@ -334,3 +334,31 @@ def test_without_a_recorder_a_board_look_is_refused_even_if_the_tool_slipped_thr
     assert events == []
     assert label is None
     assert "could not be recorded" in result
+
+
+# ---------------------------------------------------------------- a reply with nothing usable (3 Dec 2026)
+
+
+def test_a_reply_with_no_usable_answer_is_asked_once_more_for_a_plain_one() -> None:
+    skill = tool("load_skill", ("fix-build",), Ran("Steps."), trusted=True)
+    # No answer text at all: the model spent its whole length limit thinking (seen live, 3 Dec 2026).
+    script = Script(block("load_skill", "fix-build"), "  \n", "Eva's build broke on a test.")
+    reply = ask(script, skill)
+    assert reply.answer == "Eva's build broke on a test."
+    assert script.sent[-1][-1] == {"role": "user", "content": LAST_STEP}
+    assert len(script.sent) == 3
+
+
+def test_a_reply_still_empty_after_asking_again_is_a_bad_response() -> None:
+    skill = tool("load_skill", ("fix-build",), Ran("Steps."), trusted=True)
+    script = Script("", " ")
+    with pytest.raises(SourceError) as caught:
+        ask(script, skill)
+    assert caught.value.code is SourceErrorCode.BAD_RESPONSE
+    assert len(script.sent) == 2  # asked again only once
+
+
+def test_a_plain_answer_is_never_asked_again() -> None:
+    script = Script("It failed.")
+    assert ask(script, tool("load_skill", ("fix-build",), Ran(), trusted=True)).answer == "It failed."
+    assert len(script.sent) == 1

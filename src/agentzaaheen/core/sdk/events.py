@@ -301,6 +301,16 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The local model did not answer (http {status}).",
         explains="code",
     ),
+    "chat_stopped": LogEvent(
+        "info",
+        what="The Chairman pressed Stop in the {workspace} chat: {count} question(s) dropped, nothing kept.",
+        why="Stop (or New chat while an answer was coming) ends the question; the model stops working on it.",
+    ),
+    "chat_answer_asked_again": LogEvent(
+        "info",
+        what="The model's reply held no usable answer, so it was asked once more for a plain answer.",
+        why="Its reply was only a tool request we could not read, or it was cut off at the length limit.",
+    ),
     "model_embedded": LogEvent(
         "info",
         what="The meaning model read {count} texts in {duration_ms} ms.",

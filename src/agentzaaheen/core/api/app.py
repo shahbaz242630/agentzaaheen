@@ -77,6 +77,7 @@ from agentzaaheen.core.api.summaries import WorkspaceSummaries, summary_routes
 from agentzaaheen.core.api.views import (
     ChatAnswer,
     ChatQuestion,
+    ChatStopped,
     Health,
     ModelList,
     ProjectDetail,
@@ -478,6 +479,9 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     log = get_logger("agentzaaheen.api")
     busy = asyncio.Lock()
     queue = _Queue()
+    # Each chat's questions being answered or waiting, so Stop can drop them (Chairman, 3 Dec 2026).
+    in_chat: dict[str, set[asyncio.Task[ChatAnswer]]] = {}
+    stopped: set[asyncio.Task[ChatAnswer]] = set()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -581,6 +585,32 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ) -> ChatAnswer:
         if chat is None or question.model_id != chat.model_id:
             raise HTTPException(status_code=503, detail="chat.not_connected")
+        # The question runs as its own task, so Stop can drop it: cancelling it closes the call to the
+        # model (which then stops working on it), frees the turn for the next question, and keeps nothing.
+        task = asyncio.create_task(
+            answered_by(chat, question, facts=facts, sample=sample, workspace=workspace, documents=documents)
+        )
+        where = _where(workspace)
+        in_chat.setdefault(where, set()).add(task)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if task in stopped:
+                raise HTTPException(status_code=409, detail="chat.stopped") from None
+            raise
+        finally:
+            in_chat[where].discard(task)
+            stopped.discard(task)
+
+    async def answered_by(  # noqa: PLR0913  # the model, then what answer() was given
+        chat: ChatBackend,
+        question: ChatQuestion,
+        *,
+        facts: str,
+        sample: bool,
+        workspace: WorkspaceRow | None,
+        documents: Sequence[str],
+    ) -> ChatAnswer:
         # One answer at a time (a laptop CPU runs one model answer at once). A question asked meanwhile,
         # from this chat or another project's, waits its turn; only a long queue is refused.
         if queue.waiting >= MAX_WAITING:
@@ -611,6 +641,22 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         finally:
             busy.release()
         return answered
+
+    def stop(where: str) -> ChatStopped:
+        found = [task for task in in_chat.get(where, ()) if not task.done()]
+        for task in found:
+            stopped.add(task)
+            task.cancel()
+        say(log, "chat_stopped", workspace=where, count=len(found))
+        return ChatStopped(stopped=len(found))
+
+    @app.post("/api/chat/stop", dependencies=[Depends(_refuse_foreign)])
+    async def stop_the_boards_question() -> ChatStopped:
+        return stop(_where(None))
+
+    @app.post("/api/workspaces/{slug}/chat/stop", dependencies=[Depends(_refuse_foreign)])
+    async def stop_a_workspaces_question(workspace: InWorkspace) -> ChatStopped:
+        return stop(_where(workspace))
 
     @app.post("/api/chat", dependencies=[Depends(_refuse_foreign)])
     async def ask_the_board(question: ChatQuestion) -> ChatAnswer:
