@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
+from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.api.board import PostIn
 from agentzaaheen.core.llm_gateway import KnownNames
 from agentzaaheen.core.runner import AgentResult
 from agentzaaheen.core.runner.agent import MAX_MESSAGES, MessageDraft
@@ -202,9 +204,18 @@ def test_a_message_time_carries_its_zone() -> None:
 
 
 class FakeBoard:
-    def __init__(self, found: list[BoardMessage] | StoreError) -> None:
+    def __init__(self, found: list[BoardMessage] | StoreError, verdict: str = "board.posted") -> None:
         self.found = found
+        self.verdict = verdict
         self.asked: list[tuple[UUID, int]] = []
+        self.posted: list[PostIn] = []
+
+    async def post(self, workspace_id: UUID, posted: PostIn) -> tuple[str, BoardMessage | None]:
+        if isinstance(self.found, StoreError):
+            raise self.found
+        self.posted.append(posted)
+        kept = message(posted.body, author=CHAIRMAN).model_copy(update={"channel": posted.channel})
+        return self.verdict, kept if self.verdict == "board.posted" else None
 
     async def newest(self, workspace_id: UUID, *, limit: int = 50) -> list[BoardMessage]:
         self.asked.append((workspace_id, limit))
@@ -268,5 +279,52 @@ def test_an_unknown_project_has_no_board() -> None:
     assert client(FakeBoard([])).get("/api/workspaces/nowhere/board").status_code == 404
 
 
-def test_the_page_cannot_write_to_the_board() -> None:
-    assert client(FakeBoard([])).post("/api/workspaces/eva/board", json={"body": "hi"}).status_code == 405
+OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
+POST = "/api/workspaces/eva/board"
+
+
+def test_the_chairman_posts_from_our_own_page_only() -> None:
+    board = FakeBoard([])
+    sent = {"channel": "help", "kind": "request", "body": "Who can check sign-in?"}
+    got = client(board).post(POST, json=sent, headers=OURS)
+    assert got.status_code == 201
+    kept = got.json()["message"]
+    assert (kept["author"], kept["channel"], kept["body"]) == ("chairman", "help", "Who can check sign-in?")
+    assert board.posted[0] == PostIn(channel=BoardChannel.HELP, kind=BoardKind.REQUEST, body=sent["body"])
+    assert client(board).post(POST, json=sent).status_code == 403  # another site's page
+    assert len(board.posted) == 1
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"body": ""},
+        {"body": "   "},
+        {"body": "x" * (MAX_MESSAGE_CHARS + 1)},
+        {"body": "hi", "channel": "everyone"},
+        {"body": "hi", "kind": "order"},
+        {"body": "hi", "reply_to": "not-an-id"},
+        {"body": "hi", "author": "agent"},
+    ],
+)
+def test_a_message_that_is_not_one_is_refused(sent: dict[str, str]) -> None:
+    board = FakeBoard([])
+    assert client(board).post(POST, json=sent, headers=OURS).status_code == 422
+    assert board.posted == []
+
+
+@pytest.mark.parametrize(
+    ("verdict", "status"), [("board.held_back", 422), ("board.no_such_message", 404), ("board.odd", 409)]
+)
+def test_a_message_not_kept_says_why(verdict: str, status: int) -> None:
+    got = client(FakeBoard([], verdict)).post(POST, json={"body": "hi"}, headers=OURS)
+    assert (got.status_code, got.json()["detail"]) == (status, verdict)
+
+
+def test_posting_without_a_store_or_with_it_down_says_so() -> None:
+    assert (
+        client(None).post(POST, json={"body": "hi"}, headers=OURS).json()["detail"] == "board.not_connected"
+    )
+    down = FakeBoard(StoreError(StoreErrorCode.UNAVAILABLE, "down"))
+    got = client(down).post(POST, json={"body": "hi"}, headers=OURS)
+    assert (got.status_code, got.json()["detail"]) == (503, "board.store_unavailable")

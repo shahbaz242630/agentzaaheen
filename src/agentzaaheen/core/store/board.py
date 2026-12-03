@@ -112,6 +112,7 @@ SELECT id, tenant_id, project_id, author, role, run_id, kind, body, posted_at, c
 FROM agentzaaheen.board_messages
 """
 _NEWEST = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 ORDER BY seq DESC LIMIT $4"
+_ONE = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 AND id = $4"
 _READABLE = (
     _COLUMNS
     + "WHERE tenant_id = $1 AND project_id = $2 AND channel = ANY($5::text[]) AND (NOT customer_side OR $6)"
@@ -153,6 +154,22 @@ class Board:
         async with self._scope.connection() as conn:
             rows = await conn.fetch(_NEWEST, *self._key, now, limit)
         return [BoardMessage.model_validate(dict(row)) for row in rows]
+
+    async def get(self, message_id: UUID, *, now: datetime) -> BoardMessage | None:
+        """One message of this workspace (and whether its thread is closed at ``now``), or ``None``."""
+        require_aware(now)
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_ONE, *self._key, now, message_id)
+        return None if row is None else BoardMessage.model_validate(dict(row))
+
+    async def add(self, message: BoardMessage) -> None:
+        """Keep the Chairman's own message (F14 slice 2b); agents' messages come with their run's end."""
+        if message.author != CHAIRMAN or message.run_id is not None:
+            raise ValueError("only the Chairman's own messages are kept here")
+        if (message.tenant_id, message.project_id) != self._key:
+            raise ValueError("a message belongs to the handle's own workspace")
+        async with self._scope.write("a message on the board") as conn:
+            await conn.execute(INSERT_MESSAGE, *message_values(message))
 
     async def readable(
         self,
