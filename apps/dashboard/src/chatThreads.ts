@@ -30,6 +30,8 @@ export const IDLE_MS = 3 * 60 * 60 * 1000; // as the server: 3 h without a quest
 export const LOAD_FAILED = "The earlier conversation could not be loaded. New questions still work.";
 export const IDLE_ENDED = "The earlier conversation ended after 3 hours with no questions. It is kept as a record.";
 export const NEW_FAILED = "A new chat could not be started (the records could not be reached). Try again.";
+export const STOPPING = "Stopping…";
+export const STOP_FAILED = "The question could not be stopped (the dashboard did not answer). It may still finish.";
 
 const EMPTY: Thread = { messages: [], waiting: false, loading: false, note: null, lastAt: null, round: 0 };
 
@@ -116,7 +118,9 @@ export class ChatThreads {
         { id, from: "agentzaaheen", text: "Thinking…", pending: true },
       ],
     }));
+    const round = before.round;
     const settle = (text: string) => {
+      if (this.get(workspace).round !== round) return; // New chat came first: this answer is not shown
       this.change(workspace, (thread) => ({
         ...thread,
         waiting: false,
@@ -129,14 +133,34 @@ export class ChatThreads {
     });
   }
 
-  // New chat: the server ends the conversation (its record stays), then this chat clears.
+  // Stop: the server drops this chat's question (the model stops working on it); the answer that was
+  // coming then says it was stopped. Nothing of a stopped question is kept.
+  async stop(workspace: string | null): Promise<boolean> {
+    if (!this.get(workspace).waiting) return true;
+    this.change(workspace, (thread) => ({
+      ...thread,
+      messages: thread.messages.map((m) => (m.pending === true ? { ...m, text: STOPPING } : m)),
+    }));
+    try {
+      await api.stopChat(workspace);
+      return true;
+    } catch {
+      this.change(workspace, (thread) => ({ ...thread, note: STOP_FAILED }));
+      return false;
+    }
+  }
+
+  // New chat: a question still being answered is stopped first; then the server ends the conversation
+  // (its record stays), and this chat clears.
   async newChat(workspace: string | null): Promise<void> {
+    if (!(await this.stop(workspace))) return;
     try {
       await api.newChat(workspace);
     } catch {
       this.change(workspace, (thread) => ({ ...thread, note: NEW_FAILED }));
       return;
     }
+    // A stopped answer that still comes back belongs to the old chat, never this one.
     this.change(workspace, (thread) => ({ ...EMPTY, round: thread.round + 1 }));
   }
 }

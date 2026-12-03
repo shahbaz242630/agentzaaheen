@@ -202,6 +202,12 @@ class ChatThreadOut(_View):
     turns: tuple[ChatTurnOut, ...] = Field(default=(), max_length=50)
 
 
+class ChatStopped(_View):
+    """What Stop did: how many of this chat's questions (being answered, or waiting) were dropped."""
+
+    stopped: int = Field(ge=0)
+
+
 class ChatEnded(_View):
     """What New chat did: whether a conversation was going on and is now ended (its record stays)."""
 

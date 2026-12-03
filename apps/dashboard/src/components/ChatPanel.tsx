@@ -1,4 +1,4 @@
-import { Bot, Mic, SendHorizontal, SquarePen } from "lucide-react";
+import { Bot, Mic, SendHorizontal, Square, SquarePen } from "lucide-react";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { ApiError, api, type ChatAnswer, type ModelChoice } from "../api";
@@ -38,6 +38,8 @@ export function failureReply(error: unknown, model: ModelChoice | undefined, pro
   switch (reason) {
     case "chat.not_connected":
       return notConnectedReply(model, projectName);
+    case "chat.stopped":
+      return "Stopped. Nothing from this question was kept.";
     case "chat.busy":
       return "Several questions are already waiting for the model. Ask again in a moment.";
     case "net.timeout":
@@ -104,7 +106,7 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
           <h2 className="font-semibold text-ink">Ask Agent Zaaheen</h2>
           <button
             type="button"
-            disabled={waiting || loading || messages.length === 0}
+            disabled={loading || (messages.length === 0 && !waiting)}
             title="End this conversation and start a new one (it stays on record)"
             onClick={() => {
               void threads.newChat(projectId);
@@ -223,14 +225,28 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
         >
           <Mic className="size-5" aria-hidden="true" />
         </button>
-        <button
-          type="submit"
-          aria-label="Send"
-          disabled={draft.trim() === "" || waiting}
-          className="grid size-11 place-items-center rounded-xl bg-brand text-on-brand transition-opacity disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-        >
-          <SendHorizontal className="size-5" aria-hidden="true" />
-        </button>
+        {waiting ? (
+          <button
+            type="button"
+            aria-label="Stop"
+            title="Stop this answer (the model stops working on it; nothing is kept)"
+            onClick={() => {
+              void threads.stop(projectId);
+            }}
+            className="grid size-11 place-items-center rounded-xl border border-line bg-panel text-ink transition-colors hover:border-brand hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+          >
+            <Square className="size-4 fill-current" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            aria-label="Send"
+            disabled={draft.trim() === ""}
+            className="grid size-11 place-items-center rounded-xl bg-brand text-on-brand transition-opacity disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+          >
+            <SendHorizontal className="size-5" aria-hidden="true" />
+          </button>
+        )}
       </form>
     </section>
   );
