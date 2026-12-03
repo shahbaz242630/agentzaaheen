@@ -154,7 +154,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "board_message_posted": LogEvent(
         "info",
-        what="The {role} agent's run {run_id} left a message ({kind}) on its project's message board.",
+        what="The {role} agent's run {run_id} left a message ({kind}) in the {channel} channel of its "
+        "project's message board.",
         why="Agents leave each other and the Board notes: requests and discussion, never orders (ADR-038); "
         "the message passed the leak check before it was kept.",
     ),
@@ -165,6 +166,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "may later be read by a cloud model (ADR-038, checkpoint 4).",
         next="If it keeps happening, tell Claude which agent: its instructions may make it copy "
         "private data.",
+    ),
+    "board_message_refused": LogEvent(
+        "warning",
+        what="The {role} agent's run {run_id}: a message for the message board was not kept ({reason}).",
+        why="An agent posts only in channels its role may use, answers only messages it was shown, and "
+        "never into a closed thread (10 messages or 24 hours) (ADR-038, F14 slice 2a).",
+        next="Nothing to do: the agent's work was kept; only the note was not.",
     ),
     "board_unreadable": LogEvent(
         "warning",

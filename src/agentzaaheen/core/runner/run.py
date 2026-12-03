@@ -75,7 +75,8 @@ from agentzaaheen.core.policy import (
     load_kill_switches,
 )
 from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND as MCP_TARGET_KIND
-from agentzaaheen.core.runner.agent import AgentResult, AgentWork, RunTicket, SystemWork, _mint
+from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat, seat_for
+from agentzaaheen.core.runner.agent import AgentResult, AgentWork, MessageDraft, RunTicket, SystemWork, _mint
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings, check_messages
 from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, NeedsALookError
@@ -95,6 +96,7 @@ from agentzaaheen.core.sdk import (
 from agentzaaheen.core.store import (
     AgentRows,
     Board,
+    BoardChannel,
     BoardMessage,
     Bookmarks,
     Database,
@@ -109,7 +111,7 @@ from agentzaaheen.core.store import (
 _FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
 _CODE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 _SYSTEM = UUID("6f1c7c9e-2b1d-5e57-9a54-7a7a3b0e5c11")  # the namespace of built-in jobs' fixed ids
-BOARD_READ = 10  # the channel's newest messages a run reads (F14 slice 1)
+BOARD_READ = 10  # the newest messages of its channels a run reads (F14)
 CLOSE_GRACE = timedelta(seconds=60)  # after the time budget: time to save the end before "interrupted"
 _ACTOR = "system:runner"
 
@@ -132,6 +134,7 @@ class RunCode(StrEnum):
     END_NOT_WRITTEN = "run.end_not_written"
     LEAK_HELD_BACK = "run.leak_held_back"  # a finding held a secret: not saved (checkpoint 4)
     MESSAGE_HELD_BACK = "run.message_held_back"  # a board post held something private: not kept (F14)
+    MESSAGE_REFUSED = "run.message_refused"  # a board post outside the role's seat or a closed thread (F14)
     BOOKMARKS_UNREADABLE = "run.bookmarks_unreadable"  # where the agent got to could not be read
 
 
@@ -154,6 +157,7 @@ class RunReport:
     bookmarks: int = 0  # bookmarks moved with the run's end
     messages: int = 0  # message-board posts kept (F14)
     messages_held_back: int = 0  # posts not kept: the leak check found something (checkpoint 4)
+    messages_refused: int = 0  # posts not kept: not its channel, not shown to it, or a closed thread
 
     @property
     def started(self) -> bool:
@@ -217,7 +221,14 @@ class Runner:
         if refused is not None:
             return await self._denied(scope, who, refused, now)
         return await self._start_and_work(
-            scope, who, work, pack=pack.files, now=now, run_id=uuid4(), ceiling=ToolLevel(pack.permission)
+            scope,
+            who,
+            work,
+            pack=pack.files,
+            now=now,
+            run_id=uuid4(),
+            ceiling=ToolLevel(pack.permission),
+            seat=seat_for(agent.role_id, pack.files),
         )
 
     async def run_system(
@@ -241,7 +252,14 @@ class Runner:
         if refused is not None:
             return await self._denied(scope, who, refused, now)
         return await self._start_and_work(
-            scope, who, work, pack={}, now=now, run_id=run_id or uuid4(), ceiling=ToolLevel.READ
+            scope,
+            who,
+            work,
+            pack={},
+            now=now,
+            run_id=run_id or uuid4(),
+            ceiling=ToolLevel.READ,
+            seat=SYSTEM_SEAT,
         )
 
     async def _start_and_work(  # noqa: PLR0913  # where, who, its instructions, the code, when, which run
@@ -254,13 +272,14 @@ class Runner:
         now: datetime,
         run_id: UUID,
         ceiling: ToolLevel,
+        seat: BoardSeat,
     ) -> RunReport:
         workspace_id = scope.require_workspace()
         try:
             bookmarks = await Bookmarks(scope).of(who.agent_id)
         except StoreError:
             return await self._denied(scope, who, RunCode.BOOKMARKS_UNREADABLE, now)
-        board = await self._board(scope, who)
+        board = await self._board(scope, who, seat, now)
         deadline = now + timedelta(seconds=work.budget.seconds) + CLOSE_GRACE
         start = RunStart(run_id, who.agent_id, who.role_id, who.version, now, deadline)
         try:
@@ -321,10 +340,11 @@ class Runner:
             bookmarks=bookmarks,
             door=door,
             board=board,
+            seat=seat,
         )
         worked = await _work(work, ticket)
         steps = checked.attempts if checked is not None else 0
-        return await self._end(scope, start, worked, steps, door)
+        return await self._end(scope, start, worked, steps, door, seen=_Seen(seat, board))
 
     async def _door(  # noqa: PLR0913  # who, what, where, which run, when, how high
         self,
@@ -395,8 +415,8 @@ class Runner:
                 return RunCode.TOOL_ABOVE_PERMISSION
         return None
 
-    async def _end(  # where, which run, how it went, its steps, its door
-        self, scope: Scoped, start: RunStart, worked: _Worked, steps: int, door: ToolDoor
+    async def _end(  # noqa: PLR0913  # where, which run, how it went, its steps, its door, its board
+        self, scope: Scoped, start: RunStart, worked: _Worked, steps: int, door: ToolDoor, *, seen: _Seen
     ) -> RunReport:
         outcome, code, result = worked.outcome, worked.code, worked.result
         workspace = scope.require_workspace()
@@ -414,20 +434,31 @@ class Runner:
             Finding(tenant_id=self._tenant, project_id=workspace, run_id=start.run_id, **d.model_dump())
             for d in checked.kept
         ]
-        messages = [
-            BoardMessage(
-                id=uuid4(),
-                tenant_id=self._tenant,
-                project_id=workspace,
-                author=f"agent:{start.agent_id}",
-                role=start.role_id,
-                run_id=start.run_id,
-                kind=post.kind,
-                body=post.body,
-                posted_at=now,
+        messages: list[BoardMessage] = []
+        refused: list[str] = []
+        for post in posts:
+            placed = _place(post, seen)
+            if isinstance(placed, str):
+                refused.append(placed)
+                continue
+            channel, thread, customer_side = placed
+            message_id = uuid4()
+            messages.append(
+                BoardMessage(
+                    id=message_id,
+                    tenant_id=self._tenant,
+                    project_id=workspace,
+                    author=f"agent:{start.agent_id}",
+                    role=start.role_id,
+                    run_id=start.run_id,
+                    kind=post.kind,
+                    body=post.body,
+                    posted_at=now,
+                    channel=channel,
+                    thread_id=thread or message_id,
+                    customer_side=customer_side,
+                )
             )
-            for post in posts
-        ]
         # Bookmarks move only past what was saved: nothing held back. (Only a run that ended well has a
         # result; one that failed, timed out or needs a look has none, so its bookmarks stay too.)
         moves = dict(result.bookmarks) if result is not None and not checked.held_back else {}
@@ -456,7 +487,7 @@ class Runner:
                 outcome=outcome,
                 error_code=code,
             )
-            await Records(scope).end_run(
+            closed = await Records(scope).end_run(
                 record, findings, moves, moved_at=now, proposals=door.proposals, messages=messages
             )
         except StoreError as exc:
@@ -506,7 +537,10 @@ class Runner:
             run_id=start.run_id,
             extra={"outcome": outcome.value},
         )
-        await self._said_posts(start, workspace, messages, posts_held)
+        kept = [m for m in messages if m.id not in closed]
+        refused += [_THREAD_CLOSED] * (len(messages) - len(kept))
+        await self._said_posts(start, workspace, kept, posts_held)
+        await self._said_refused(start, workspace, refused)
         return RunReport(
             outcome,
             code,
@@ -515,14 +549,21 @@ class Runner:
             worked.detail,
             checked.held_back,
             len(moves),
-            len(messages),
+            len(kept),
             posts_held,
+            len(refused),
         )
 
-    async def _board(self, scope: Scoped, who: _Who) -> tuple[BoardMessage, ...]:
-        """The channel's newest messages for the run to read; none (and a line) if they can't be read."""
+    async def _board(
+        self, scope: Scoped, who: _Who, seat: BoardSeat, now: datetime
+    ) -> tuple[BoardMessage, ...]:
+        """Its channels' newest messages for the run to read; none (and a line) if they can't be read."""
         try:
-            return tuple(await Board(scope).newest(BOARD_READ))
+            return tuple(
+                await Board(scope).readable(
+                    seat.channels, customer_side=seat.reads_customer_side, now=now, limit=BOARD_READ
+                )
+            )
         except StoreError as exc:  # the board is context, not a must: the run goes on without it
             say(self._log, "board_unreadable", role=who.role_id, code=exc.code.value)
             return ()
@@ -538,6 +579,7 @@ class Runner:
                 role=start.role_id,
                 run_id=str(start.run_id),
                 kind=message.kind.value,
+                channel=message.channel.value,
             )
             await self._audit(
                 "board.message_posted",
@@ -547,7 +589,12 @@ class Runner:
                 agent_id=start.agent_id,
                 now=message.posted_at,
                 run_id=start.run_id,
-                extra={"message_id": str(message.id), "kind": message.kind.value},
+                extra={
+                    "message_id": str(message.id),
+                    "kind": message.kind.value,
+                    "channel": message.channel.value,
+                    "thread_id": str(message.thread),
+                },
             )
         if held_back:
             say(
@@ -566,6 +613,27 @@ class Runner:
                 now=self._clock(),
                 run_id=start.run_id,
                 extra={"held_back": str(held_back)},
+            )
+
+    async def _said_refused(self, start: RunStart, workspace: UUID, refused: Sequence[str]) -> None:
+        """A line and an audit entry per message not kept for where it was going (never the text)."""
+        for reason in refused:
+            say(
+                self._log,
+                "board_message_refused",
+                role=start.role_id,
+                run_id=str(start.run_id),
+                reason=reason,
+            )
+            await self._audit(
+                "board.message_refused",
+                AuditOutcome.DENY,
+                RunCode.MESSAGE_REFUSED,
+                workspace_id=workspace,
+                agent_id=start.agent_id,
+                now=self._clock(),
+                run_id=start.run_id,
+                extra={"why": reason},
             )
 
     async def _known_names(self) -> KnownNames | None:
@@ -718,6 +786,44 @@ class _Worked:
     code: str | None
     result: AgentResult | None = None
     detail: str | None = None
+
+
+@dataclass(frozen=True)
+class _Seen:
+    """Where the run may post on the board, and the messages it was shown."""
+
+    seat: BoardSeat
+    board: tuple[BoardMessage, ...]
+
+
+_NOT_YOUR_CHANNEL = "board.not_your_channel"
+_NOT_SHOWN = "board.not_shown"
+_THREAD_CLOSED = "board.thread_closed"
+_CUSTOMER_SIDE_IN_BOARD = "board.customer_side_in_board"
+
+
+def _place(post: MessageDraft, seen: _Seen) -> tuple[BoardChannel, UUID | None, bool] | str:
+    """Where a post goes (channel, thread to answer, customer side), or why it is not kept.
+
+    An answer must answer a message the run was shown, in a thread still open when it was read; the
+    database checks the turn limit again as it keeps it. A new thread goes only to the seat's channels.
+    A run that was shown any customer-side message may have its words in what it writes: everything
+    it posts is customer side then, and never goes to ``board`` (whose readers run on Claude).
+    """
+    tainted = seen.seat.posts_customer_side or any(m.customer_side for m in seen.board)
+    channel, thread = post.channel, None
+    if post.reply_to is not None:
+        shown = next((m for m in seen.board if m.id == post.reply_to), None)
+        if shown is None:
+            return _NOT_SHOWN
+        if shown.thread_closed:
+            return _THREAD_CLOSED
+        channel, thread = shown.channel, shown.thread
+    if not seen.seat.may_post(channel):
+        return _NOT_YOUR_CHANNEL
+    if tainted and channel is BoardChannel.BOARD:
+        return _CUSTOMER_SIDE_IN_BOARD
+    return channel, thread, tainted
 
 
 def system_agent_id(role_id: str) -> UUID:

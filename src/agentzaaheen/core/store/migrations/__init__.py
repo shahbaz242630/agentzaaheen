@@ -48,6 +48,7 @@ from agentzaaheen.core.store.migrations import (
     m0026_company_knowledge,
     m0027_knowledge_meaning,
     m0028_board_messages,
+    m0029_board_channels,
 )
 
 
@@ -94,6 +95,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(26, m0026_company_knowledge.NAME, m0026_company_knowledge.SQL),
     Migration(27, m0027_knowledge_meaning.NAME, m0027_knowledge_meaning.SQL),
     Migration(28, m0028_board_messages.NAME, m0028_board_messages.SQL),
+    Migration(29, m0029_board_channels.NAME, m0029_board_channels.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

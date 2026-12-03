@@ -913,7 +913,7 @@ def test_a_board_that_cannot_be_read_does_not_stop_the_run(
     async def broken(*_args: object, **_kwargs: object) -> NoReturn:
         raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
 
-    monkeypatch.setattr(Board, "newest", broken)
+    monkeypatch.setattr(Board, "readable", broken)
     agent_code = FakeAgent(findings=(found(),))
 
     async def body() -> RunReport:

@@ -19,7 +19,7 @@ import asyncpg
 from pydantic import BaseModel
 
 from agentzaaheen.core.sdk import Action, ActionStatus, Event, Finding, RunRecord
-from agentzaaheen.core.store.board import INSERT_MESSAGE, BoardMessage, message_values
+from agentzaaheen.core.store.board import INSERT_MESSAGE, THREAD_CLOSED, BoardMessage, message_values
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, MOVE_BOOKMARK
 from agentzaaheen.core.store.db import Scoped, require_aware, written
 
@@ -181,6 +181,11 @@ class AgentRun:
     findings: tuple[Finding, ...]
 
 
+_SAVEPOINT = "SAVEPOINT board_message"
+_BACK_TO_SAVEPOINT = "ROLLBACK TO SAVEPOINT board_message"
+_RELEASE_SAVEPOINT = "RELEASE SAVEPOINT board_message"
+
+
 class Records:
     """Repository for the four SDK record types, in the one workspace of its handle.
 
@@ -226,11 +231,13 @@ class Records:
         moved_at: datetime | None = None,
         proposals: Sequence[Action] = (),
         messages: Sequence[BoardMessage] = (),
-    ) -> None:
+    ) -> frozenset[UUID]:
         """Store a run's end, its findings, its proposals, then its moved bookmarks: all of it, or none (F11).
 
         ``messages`` are the run's message-board posts (F14), already through the leak check:
-        saved after the run, so each names a run that exists.
+        saved after the run, so each names a run that exists. An answer whose thread closed while
+        the run worked (10 messages or 24 hours, F14 slice 2a) is not kept, and the rest still is:
+        the ids not kept are returned.
 
         Proposals (draft and act calls the gate turned into actions, F20 3b-1a) are saved here, with
         the run they came from, because an action must name a run that exists.
@@ -262,10 +269,21 @@ class Records:
                 await conn.execute(_INSERT_FINDING, *row)
             for action in actions:
                 await conn.fetchval(_INSERT_ACTION, *action)
+            closed: set[UUID] = set()
             for message in messages:
-                await conn.execute(INSERT_MESSAGE, *message_values(message))
+                await conn.execute(_SAVEPOINT)  # a closed thread drops only this message, not the run's end
+                try:
+                    await conn.execute(INSERT_MESSAGE, *message_values(message))
+                except asyncpg.CheckViolationError as exc:
+                    if exc.constraint_name != THREAD_CLOSED:
+                        raise
+                    await conn.execute(_BACK_TO_SAVEPOINT)
+                    closed.add(message.id)
+                else:
+                    await conn.execute(_RELEASE_SAVEPOINT)
             for name, value in sorted(moves.items()):
                 await conn.execute(MOVE_BOOKMARK, *self._key, agent_id, name, value, run.id, moved_at)
+        return frozenset(closed)
 
     async def get_run(self, run_id: UUID) -> RunRecord | None:
         """One run record, or None."""

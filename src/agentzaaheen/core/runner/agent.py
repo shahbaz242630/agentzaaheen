@@ -32,9 +32,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from agentzaaheen.core.policy import Budget
+from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.runner.shape import CheckedModel
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
-from agentzaaheen.core.store import MAX_BOOKMARKS, MAX_MESSAGE_CHARS, BoardKind, BoardMessage
+from agentzaaheen.core.store import MAX_BOOKMARKS, MAX_MESSAGE_CHARS, BoardChannel, BoardKind, BoardMessage
 
 if TYPE_CHECKING:
     from agentzaaheen.core.runner.door import ToolDoor
@@ -73,7 +74,8 @@ class RunTicket:
     model: CheckedModel | None
     bookmarks: Mapping[str, str]
     door: ToolDoor | None
-    board: tuple[BoardMessage, ...]  # the channel's newest messages, newest first: untrusted to the reader
+    board: tuple[BoardMessage, ...]  # its channels' newest messages, newest first: untrusted to the reader
+    seat: BoardSeat  # where it may read and post on the message board (F14 slice 2a)
     seal: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -96,6 +98,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
     bookmarks: Mapping[str, str],
     door: ToolDoor | None = None,
     board: tuple[BoardMessage, ...] = (),
+    seat: BoardSeat = SYSTEM_SEAT,
 ) -> RunTicket:
     """A ticket with the runner's seal (for ``core.runner.run`` only)."""
     return RunTicket(
@@ -112,6 +115,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
         dict(bookmarks),
         door,
         board,
+        seat,
         _RUNNER,
     )
 
@@ -138,12 +142,16 @@ class MessageDraft(BaseModel):
     """A message-board post as an agent writes it (F14): the runner adds where, who, which run and when.
 
     A request or discussion, never an order (ADR-038). It is kept only if the leak check finds nothing.
+    ``reply_to`` answers a message the run was shown (its thread and channel); otherwise it starts a
+    thread in ``channel``. The runner keeps it only where the role's seat allows (slice 2a).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: BoardKind = BoardKind.DISCUSSION
     body: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    channel: BoardChannel = BoardChannel.PROJECT
+    reply_to: UUID | None = None
 
 
 class AgentResult(BaseModel):

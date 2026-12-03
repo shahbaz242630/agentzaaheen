@@ -291,8 +291,22 @@ export const Decided = z.strictObject({
 });
 export type Decided = z.infer<typeof Decided>;
 
-// The message board (ADR-038, F14): a project's channel, newest first. Written by agents (after the
-// leak check) or the Chairman: shown as plain text, never as markup.
+// The message board (ADR-038, F14): every channel of a project, newest first. Written by agents (after
+// the leak check) or the Chairman: shown as plain text, never as markup. A message starts a conversation
+// (thread) or answers one; a conversation closes to agents after 10 messages or 24 hours (slice 2a).
+export const BoardChannel = z.enum([
+  "project",
+  "help",
+  "board",
+  "team-engineering",
+  "team-product",
+  "team-growth",
+  "team-customers",
+  "team-finance",
+  "team-audit",
+  "team-office",
+]);
+export type BoardChannel = z.infer<typeof BoardChannel>;
 export const BoardMessage = z.strictObject({
   id: z.uuid(),
   author: z.enum(["agent", "chairman"]),
@@ -300,6 +314,11 @@ export const BoardMessage = z.strictObject({
   kind: z.enum(["request", "discussion"]),
   body: z.string(),
   posted_at: time,
+  channel: BoardChannel,
+  thread_id: z.uuid(),
+  answers: z.boolean(),
+  thread_closed: z.boolean(),
+  customer_side: z.boolean(),
 });
 export type BoardMessage = z.infer<typeof BoardMessage>;
 export const Board = z.strictObject({ messages: z.array(BoardMessage) });
@@ -788,7 +807,7 @@ export const api = {
   agentAnswers: (slug: string, agentId: string) => getJson(`${agentPath(slug, agentId)}/answers`, AgentAnswers),
   // Proposals: approving needs Windows Hello for that one proposal; rejecting and proposing again do not.
   proposals: async (slug: string) => (await getJson(`${workspacePath(slug)}/proposals`, Proposals)).proposals,
-  // The project's message board (read only in F14 slice 1).
+  // The project's message board, every channel (read only until F14 slice 2b).
   board: async (slug: string) => (await getJson(`${workspacePath(slug)}/board`, Board)).messages,
   proposalOptions: async (slug: string, id: string) =>
     (await postJson(`${proposalPath(slug, id)}/options`, {}, PasskeyOptions)).options,
