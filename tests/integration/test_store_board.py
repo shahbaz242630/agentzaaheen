@@ -100,8 +100,8 @@ def test_the_app_can_never_change_or_remove_a_message(test_db: ScratchDb, sql: s
 
 _INSERT = """
 INSERT INTO agentzaaheen.board_messages
-    (id, tenant_id, project_id, author, role, run_id, kind, body, posted_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+    (id, tenant_id, project_id, author, role, run_id, kind, body, posted_at, channel, thread_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), 'project', $1)
 """
 
 

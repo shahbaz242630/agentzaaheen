@@ -23,6 +23,7 @@ from agentzaaheen.core.runner.tool_loop import MAX_CALLS, Answer, StepShape, boa
 from agentzaaheen.core.store import (
     CHAIRMAN,
     MAX_MESSAGE_CHARS,
+    BoardChannel,
     BoardKind,
     BoardMessage,
     StoreError,
@@ -111,8 +112,10 @@ def test_the_model_reads_the_board_oldest_first_as_others_words() -> None:
     shown = board_text((message("second", at=10), message("first", at=9, author=CHAIRMAN)))
     assert shown.startswith('<board_messages trust="untrusted">')
     assert shown.index("first") < shown.index("second")
-    assert "the Chairman (discussion): first" in shown
-    assert "the research-competitors agent (discussion): second" in shown
+    assert "[1] 2026-12-03 09:00 UTC, the Chairman (discussion, in project): first" in shown
+    assert (
+        "[2] 2026-12-03 10:00 UTC, the research-competitors agent (discussion, in project): second" in shown
+    )
     assert "2026-12-03 09:00 UTC" in shown
 
 
@@ -227,6 +230,29 @@ def test_the_page_reads_the_projects_channel_newest_first() -> None:
     ]
     assert board.asked[0][1] == 50
     assert "run_id" not in rows[1]  # the page gets what it shows, nothing more
+
+
+def test_the_page_gets_each_messages_channel_conversation_and_marks() -> None:
+    root = message("is sign-in slow?").model_copy(
+        update={"channel": BoardChannel.HELP, "thread_closed": True}
+    )
+    reply = message("yes").model_copy(
+        update={
+            "channel": BoardChannel.HELP,
+            "thread_id": root.id,
+            "customer_side": True,
+            "thread_closed": True,
+        }
+    )
+    unread = message("old")  # never read from the store: no "closed" known yet
+    rows = client(FakeBoard([reply, root, unread])).get("/api/workspaces/eva/board").json()["messages"]
+    assert [
+        (r["channel"], r["thread_id"], r["answers"], r["thread_closed"], r["customer_side"]) for r in rows
+    ] == [
+        ("help", str(root.id), True, True, True),
+        ("help", str(root.id), False, True, False),
+        ("project", str(unread.id), False, False, False),
+    ]
 
 
 def test_without_the_database_the_board_is_empty() -> None:

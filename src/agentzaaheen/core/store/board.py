@@ -1,27 +1,34 @@
-"""The message board's store: one channel per workspace (migration 0028, ADR-038, F14 slice 1).
+"""The message board's store: channels and threads per workspace (migrations 0028-0029, ADR-038, F14).
 
 Agents leave each other and the Board short notes: requests and discussion,
-never orders. The runner is the only writer: it saves a run's messages through
+never orders. The runner is the only agent writer: it saves a run's messages through
 :meth:`~agentzaaheen.core.store.records.Records.end_run`, in the same transaction
 as the run's end, after the leak check (checkpoint 4). Runs read the newest
-messages of their own workspace when they start. The app may only add and read:
-a message is never changed or removed (deleting a workspace for good removes
-its messages with everything else).
+messages of the channels their role may read when they start (slice 2a). The app may
+only add and read: a message is never changed or removed (deleting a workspace for good
+removes its messages with everything else).
+
+A message starts a thread or answers one in the same channel. The database closes a
+thread to agents after 10 messages or 24 hours; the Chairman's message reopens it.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import datetime
 from enum import StrEnum
+from typing import Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agentzaaheen.core.store.db import Scoped, require_aware
 
 MAX_MESSAGE_CHARS = 1000
 MAX_READ = 50  # newest messages one read returns at most
+THREAD_TURNS = 10  # messages a thread holds before it closes to agents (the database's own number)
 CHAIRMAN = "user:chairman"
+THREAD_CLOSED = "board_thread_open"  # the database's name for "this thread is closed"
 
 
 class BoardKind(StrEnum):
@@ -31,8 +38,26 @@ class BoardKind(StrEnum):
     DISCUSSION = "discussion"
 
 
+class BoardChannel(StrEnum):
+    """Where a message sits in its workspace (ADR-038; the database lists the same names)."""
+
+    PROJECT = "project"  # every agent of the project
+    HELP = "help"  # any agent asks; the right one answers
+    BOARD = "board"  # heads and the Board: never customer-side
+    TEAM_ENGINEERING = "team-engineering"
+    TEAM_PRODUCT = "team-product"
+    TEAM_GROWTH = "team-growth"
+    TEAM_CUSTOMERS = "team-customers"
+    TEAM_FINANCE = "team-finance"
+    TEAM_AUDIT = "team-audit"
+    TEAM_OFFICE = "team-office"
+
+
 class BoardMessage(BaseModel):
-    """One message on a workspace's channel."""
+    """One message on a workspace's board.
+
+    ``thread_closed`` is only known when read from the store (``None`` before a message is kept).
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -45,6 +70,10 @@ class BoardMessage(BaseModel):
     kind: BoardKind
     body: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     posted_at: datetime
+    channel: BoardChannel = BoardChannel.PROJECT
+    thread_id: UUID | None = None  # the thread's first message; ``None`` (or its own id): it starts one
+    customer_side: bool = False
+    thread_closed: bool | None = None
 
     @field_validator("posted_at")
     @classmethod
@@ -52,17 +81,42 @@ class BoardMessage(BaseModel):
         require_aware(value)
         return value
 
+    @model_validator(mode="after")
+    def _board_not_customer_side(self) -> Self:
+        if self.channel is BoardChannel.BOARD and self.customer_side:
+            raise ValueError("the board channel never holds customer-side words")
+        return self
+
+    @property
+    def thread(self) -> UUID:
+        """The thread this message belongs to (its own id when it starts one)."""
+        return self.thread_id or self.id
+
+    @property
+    def is_answer(self) -> bool:
+        """Whether it answers a thread rather than starting one."""
+        return self.thread != self.id
+
 
 INSERT_MESSAGE = """
 INSERT INTO agentzaaheen.board_messages
-    (id, tenant_id, project_id, author, role, run_id, kind, body, posted_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    (id, tenant_id, project_id, author, role, run_id, kind, body, posted_at, channel, thread_id,
+    customer_side)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 """
-_NEWEST = """
-SELECT id, tenant_id, project_id, author, role, run_id, kind, body, posted_at
-FROM agentzaaheen.board_messages WHERE tenant_id = $1 AND project_id = $2
-ORDER BY seq DESC LIMIT $3
+_COLUMNS = """
+SELECT id, tenant_id, project_id, author, role, run_id, kind, body, posted_at, channel, thread_id,
+    customer_side,
+    agentzaaheen.board_thread_closed(tenant_id, project_id, thread_id, COALESCE($3::timestamptz, now()))
+        AS thread_closed
+FROM agentzaaheen.board_messages
 """
+_NEWEST = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 ORDER BY seq DESC LIMIT $4"
+_READABLE = (
+    _COLUMNS
+    + "WHERE tenant_id = $1 AND project_id = $2 AND channel = ANY($5::text[]) AND (NOT customer_side OR $6)"
+    + " ORDER BY seq DESC LIMIT $4"
+)
 
 
 def message_values(message: BoardMessage) -> tuple[object, ...]:
@@ -77,6 +131,9 @@ def message_values(message: BoardMessage) -> tuple[object, ...]:
         message.kind.value,
         message.body,
         message.posted_at,
+        message.channel.value,
+        message.thread,
+        message.customer_side,
     )
 
 
@@ -87,10 +144,35 @@ class Board:
         self._scope = scope
         self._key = (scope.tenant_id, scope.require_workspace())
 
-    async def newest(self, limit: int = 10) -> list[BoardMessage]:
-        """The channel's newest messages, newest first (at most :data:`MAX_READ`)."""
-        if not 1 <= limit <= MAX_READ:
-            raise ValueError(f"read 1 to {MAX_READ} messages")
+    async def newest(self, limit: int = 10, *, now: datetime | None = None) -> list[BoardMessage]:
+        """Every channel's newest messages, newest first (at most :data:`MAX_READ`): the Board's view.
+
+        ``now`` decides which threads are closed (default: the database's clock).
+        """
+        _check_limit(limit)
         async with self._scope.connection() as conn:
-            rows = await conn.fetch(_NEWEST, *self._key, limit)
+            rows = await conn.fetch(_NEWEST, *self._key, now, limit)
         return [BoardMessage.model_validate(dict(row)) for row in rows]
+
+    async def readable(
+        self,
+        channels: Collection[BoardChannel],
+        *,
+        customer_side: bool,
+        now: datetime,
+        limit: int = 10,
+    ) -> list[BoardMessage]:
+        """The newest messages of ``channels``, newest first; customer-side ones only if ``customer_side``."""
+        _check_limit(limit)
+        require_aware(now)
+        names = sorted(c.value for c in channels)
+        if not names:
+            return []
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_READABLE, *self._key, now, limit, names, customer_side)
+        return [BoardMessage.model_validate(dict(row)) for row in rows]
+
+
+def _check_limit(limit: int) -> None:
+    if not 1 <= limit <= MAX_READ:
+        raise ValueError(f"read 1 to {MAX_READ} messages")

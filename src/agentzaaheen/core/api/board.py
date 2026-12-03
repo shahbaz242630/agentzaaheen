@@ -1,7 +1,9 @@
-"""The message board on the page: a project's channel, read only (ADR-038, F14 slice 1).
+"""The message board on the page: a project's channels, read only (ADR-038, F14 slices 1 and 2a).
 
-``GET /api/workspaces/{slug}/board`` lists the channel's newest messages,
-newest first. Agents write them through the runner (after the leak check);
+``GET /api/workspaces/{slug}/board`` lists the newest messages of every
+channel, newest first: the Board sees every channel (ADR-038). Each says its
+channel, its thread, whether that thread is closed to agents, and whether it
+may come from customer work. Agents write them through the runner (after the leak check);
 nothing on the page writes. Every message was written by an agent or the
 Chairman: the page shows it as plain text, never as markup.
 """
@@ -34,10 +36,15 @@ class BoardMessageOut(_View):
     kind: str
     body: str
     posted_at: datetime
+    channel: str
+    thread_id: UUID
+    answers: bool  # it answers a thread rather than starting one
+    thread_closed: bool
+    customer_side: bool
 
 
 class BoardOut(_View):
-    """A project's channel, newest first."""
+    """A project's channels, newest first."""
 
     messages: tuple[BoardMessageOut, ...]
 
@@ -58,6 +65,11 @@ def _out(message: BoardMessage) -> BoardMessageOut:
         kind=message.kind.value,
         body=message.body,
         posted_at=message.posted_at,
+        channel=message.channel.value,
+        thread_id=message.thread,
+        answers=message.is_answer,
+        thread_closed=bool(message.thread_closed),
+        customer_side=message.customer_side,
     )
 
 

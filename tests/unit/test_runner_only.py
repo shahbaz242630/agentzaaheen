@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 
 from agentzaaheen.core.policy import Budget
+from agentzaaheen.core.policy.board import SYSTEM_SEAT
 from agentzaaheen.core.runner import RunnerOnlyError, RunTicket
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +38,7 @@ def _ticket(seal: object) -> RunTicket:
         bookmarks={},
         door=None,
         board=(),
+        seat=SYSTEM_SEAT,
         seal=seal,
     )
 
