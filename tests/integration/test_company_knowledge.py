@@ -11,6 +11,7 @@ folder.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 from datetime import UTC, datetime
@@ -187,7 +188,7 @@ def test_the_database_refuses_odd_rows(laptop_url: SecretStr) -> None:
     assert run(body()) == 5
 
 
-@pytest.mark.parametrize("name", ["known", "drop", "add", "search", "overview", "openings"])
+@pytest.mark.parametrize("name", [f.name for f in dataclasses.fields(store_knowledge._Queries)])
 def test_each_board_query_is_its_workspace_twin_apart_from_the_table_and_key(name: str) -> None:
     ours = getattr(store_knowledge._BOARD, name)
     theirs = getattr(store_knowledge._WORKSPACE, name)

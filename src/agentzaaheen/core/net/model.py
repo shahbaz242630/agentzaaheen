@@ -1,4 +1,4 @@
-"""The model client: one chat request to an OpenAI-compatible model server, nothing else.
+"""The model client: one chat request, or one meaning request, to an OpenAI-compatible model server.
 
 The only POST in the core (ADR-024). It may reach:
 
@@ -29,6 +29,13 @@ Redirects are refused, the answer is size-capped, a stream must end with
 has one deadline, and a failure carries a code, never the prompt, the answer or
 a key. A model call is not retried: on a CPU it can take a minute, and the
 person asking can simply ask again.
+
+:meth:`ModelClient.embed` asks the same server for the meaning of some texts
+(``/v1/embeddings``, F12 slice 3): one list of numbers per text, used to find
+passages that mean what a question means even in other words. On our server
+the tunnel sends that path to the meaning model; the same token and key go
+with it, under the same rules. The answer is not streamed (it is quick), and it
+must hold exactly one finite list of the same length per text, in order.
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from types import TracebackType
@@ -59,6 +67,10 @@ LOOPBACK = "127.0.0.1"
 SERVER_MODEL_HOST = "llm.agentzaaheen.com"  # our server's model, through the Cloudflare tunnel
 CHAT_PATH = "/v1/chat/completions"
 _OPERATION = f"POST {CHAT_PATH}"
+EMBED_PATH = "/v1/embeddings"
+_EMBED_OPERATION = f"POST {EMBED_PATH}"
+MAX_EMBED_TEXTS = 32  # texts in one meaning request
+MAX_EMBED_BYTES = 4 * 1024 * 1024  # a meaning answer: 32 texts of 768 numbers is about 0.5 MB
 ACCESS_ID_HEADER = "CF-Access-Client-Id"
 ACCESS_SECRET_HEADER = "CF-Access-Client-Secret"  # noqa: S105  # nosec B105  # a header name, not a secret
 STREAM_TYPE = "text/event-stream"
@@ -185,6 +197,43 @@ class ModelClient:
             say(self._log, "model_call_failed", code=exc.net_code.value, status=exc.status)
             raise exc.at(_OPERATION, 1, 1) from None
 
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """The meaning of each of ``texts`` (1 to ``MAX_EMBED_TEXTS``), in order, as lists of one length.
+
+        Failures carry ``POST /v1/embeddings``; never the texts, the numbers or a key.
+        """
+        if not 1 <= len(texts) <= MAX_EMBED_TEXTS:
+            raise NetError(NetErrorCode.BLOCKED, "a meaning request holds 1 to 32 texts").at(
+                _EMBED_OPERATION, 1, 1
+            )
+        body: dict[str, object] = {"model": "local", "input": list(texts)}
+        host = urlsplit(self._base).hostname or ""
+        started = time.monotonic()
+        try:
+            with span(f"POST {host}", kind="client", attributes={"server.address": host}):
+                raw = await self._post(EMBED_PATH, body, MAX_EMBED_BYTES)
+                meanings = _meanings(decode_object(raw), len(texts))
+                say(self._log, "model_embedded", count=len(texts), duration_ms=elapsed_ms(started))
+                return meanings
+        except NetError as exc:
+            say(self._log, "model_embed_failed", code=exc.net_code.value, status=exc.status)
+            raise exc.at(_EMBED_OPERATION, 1, 1) from None
+
+    async def _post(self, path: str, body: dict[str, object], limit: int) -> bytes:
+        """One plain (not streamed) POST to ``path``; the capped body of a 200 answer."""
+        headers = await self._access_headers() | await self._key_header()
+        try:
+            async with (
+                asyncio.timeout(self._deadline_s),
+                self._http.stream("POST", self._base + path, json=body, headers=headers) as response,
+            ):
+                refuse_status(response.status_code)
+                return await read_capped(response, limit)
+        except (httpx.TimeoutException, TimeoutError):
+            raise NetError(NetErrorCode.TIMEOUT, "the model took too long") from None
+        except httpx.TransportError:
+            raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the model server") from None
+
     async def _ask(self, body: dict[str, object]) -> str:
         headers = await self._access_headers() | await self._key_header()
         try:
@@ -279,3 +328,36 @@ def _first_answer(payload: dict[str, object]) -> str:
         if isinstance(message, dict) and isinstance(message.get("content"), str):
             return str(message["content"])
     raise NetError(NetErrorCode.BAD_RESPONSE, "the answer has no message text", status=200)
+
+
+def _meanings(payload: dict[str, object], count: int) -> list[list[float]]:
+    """``count`` lists of finite numbers, all one length, in the order asked; else ``BAD_RESPONSE``."""
+    data = payload.get("data")
+    if not isinstance(data, list) or len(data) != count:
+        raise NetError(
+            NetErrorCode.BAD_RESPONSE, "the meaning answer has the wrong number of items", status=200
+        )
+    by_index: dict[int, list[float]] = {}
+    for item in data:
+        index = item.get("index") if isinstance(item, dict) else None
+        numbers = item.get("embedding") if isinstance(item, dict) else None
+        if (
+            not isinstance(index, int)
+            or isinstance(index, bool)
+            or not 0 <= index < count
+            or index in by_index
+        ):
+            raise NetError(
+                NetErrorCode.BAD_RESPONSE, "the meaning answer's items are out of order", status=200
+            )
+        if not isinstance(numbers, list) or not numbers or not all(_finite(n) for n in numbers):
+            raise NetError(NetErrorCode.BAD_RESPONSE, "a meaning is not a list of numbers", status=200)
+        by_index[index] = [float(n) for n in numbers]
+    meanings = [by_index[i] for i in range(count)]
+    if len({len(m) for m in meanings}) != 1:
+        raise NetError(NetErrorCode.BAD_RESPONSE, "the meanings are not all one length", status=200)
+    return meanings
+
+
+def _finite(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)

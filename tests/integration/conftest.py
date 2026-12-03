@@ -31,6 +31,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.store import Database, DatabaseSettings, WorkspaceRow, WorkspaceRows, migrate
 from tools import dev_db
+from tools.laptop_db import add_vectors
 
 OWNER = "agentzaaheen_owner_test"
 APP = "agentzaaheen_app_test"
@@ -132,6 +133,14 @@ async def _build_template(server: Server) -> None:
         await conn.execute(f"DROP DATABASE IF EXISTS {TEMPLATE} WITH (FORCE)")
         await conn.execute(f"DROP ROLE IF EXISTS {APP}, agentzaaheen_app")
         await _ensure_role(conn, OWNER, "LOGIN CREATEROLE NOSUPERUSER", server.owner_password)
+    finally:
+        await conn.close()
+    # pgvector in template1, so every database made here has it (meaning search, migration 0027):
+    # only an admin may add an extension, as tools.laptop_db does for the laptop and the server.
+    admin = urlsplit(server.admin_url)
+    await add_vectors(server.url(admin.username or "", admin.password or "", "template1"))
+    conn = await asyncpg.connect(server.admin_url)
+    try:
         await conn.execute(f"CREATE DATABASE {TEMPLATE} OWNER {OWNER}")
     finally:
         await conn.close()

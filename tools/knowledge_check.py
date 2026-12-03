@@ -15,6 +15,14 @@ Run it after changing the documents, the list, the cutting or the search:
 
 A question marked ``known_gap`` is shown but not scored: an answer we know the
 documents cannot give yet (prices filled in when the site is built).
+
+``--board`` scores the Board's chat instead (F12 slice 3): our own documents,
+with questions in ``projects/company-questions.yaml`` (no ``project``).
+``--meaning`` searches as the chat does with meaning search on, asking our
+server's meaning model for each question's meaning (the laptop database's saved
+server token and model key, as the dashboard uses them):
+
+    uv run python -m tools.knowledge_check --board --meaning --min 19
 """
 
 from __future__ import annotations
@@ -22,19 +30,36 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
 from pydantic import SecretStr
 
-from agentzaaheen.core.store import Database, DatabaseSettings, KnowledgeRows, Passage, WorkspaceRow
-from tools import laptop_db
-from tools.dashboard_knowledge import LaptopKnowledge, knowledge_list
+from agentzaaheen.core.auth import Site
+from agentzaaheen.core.llm_gateway.meaning import Meaning
+from agentzaaheen.core.net import SERVER_MODEL_HOST, ModelClient
+from agentzaaheen.core.store import (
+    CompanyRows,
+    Database,
+    DatabaseSettings,
+    KnowledgeRows,
+    Passage,
+    WorkspaceRow,
+)
+from tools import laptop_db, vault_key
+from tools.dashboard import load_plugins
+from tools.dashboard_knowledge import LaptopCompanyKnowledge, LaptopKnowledge, knowledge_list
+from tools.dashboard_switches import LaptopSwitches
 
 QUESTIONS = Path("projects/knowledge-questions.yaml")
+BOARD_QUESTIONS = Path("projects/company-questions.yaml")
 LISTED = Path("projects/knowledge.yaml")
+BOARD = "board"  # the project name a Board question is shown with
+MeaningFor = Callable[[SecretStr], AbstractAsyncContextManager[Meaning | None]]
 
 
 @dataclass(frozen=True)
@@ -47,20 +72,19 @@ class Question:
     known_gap: bool = False
 
 
-def load_questions(path: Path) -> list[Question]:
-    """The test questions in ``path``; a broken file raises ``ValueError`` saying why."""
+def load_questions(path: Path, *, board: bool = False) -> list[Question]:
+    """The test questions in ``path`` (``board``: the Board's, with no project); a broken file raises."""
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(loaded, list) or not loaded:
         raise ValueError(f"{path} must be a list of questions")
+    needed = ("q", "expect") if board else ("project", "q", "expect")
     questions: list[Question] = []
     for entry in loaded:
-        if not isinstance(entry, dict) or not all(
-            isinstance(entry.get(k), str) for k in ("project", "q", "expect")
-        ):
-            raise ValueError(f"{path}: each question needs project, q and expect")
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(k), str) for k in needed):
+            raise ValueError(f"{path}: each question needs {', '.join(needed)}")
         questions.append(
             Question(
-                project=entry["project"],
+                project=BOARD if board else entry["project"],
                 question=entry["q"],
                 expect=tuple(p.strip() for p in entry["expect"].split("|") if p.strip()),
                 known_gap=entry.get("known_gap") is True,
@@ -75,7 +99,12 @@ def passes(question: Question, found: Sequence[Passage]) -> bool:
     return any(phrase.lower() in text for phrase in question.expect)
 
 
-async def score(url: SecretStr, questions: Sequence[Question], listed: dict[str, tuple[str, ...]]) -> int:
+async def score(
+    url: SecretStr,
+    questions: Sequence[Question],
+    listed: dict[str, tuple[str, ...]],
+    meaning: Meaning | None = None,
+) -> int:
     """Search every question as the chat would; print each result; the number that passed."""
     db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=2))
     by_slug = {w.slug: w for w in laptop_db.LAPTOP_WORKSPACES}
@@ -83,12 +112,19 @@ async def score(url: SecretStr, questions: Sequence[Question], listed: dict[str,
     async def rows(workspace: WorkspaceRow) -> KnowledgeRows:
         return KnowledgeRows(db.scoped(laptop_db.LAPTOP_TENANT, workspace.workspace_id))
 
-    search = LaptopKnowledge(rows, listed)
+    async def board() -> CompanyRows:
+        return CompanyRows(db.scoped(laptop_db.LAPTOP_TENANT))
+
+    search = LaptopKnowledge(rows, listed, meaning=meaning)
+    ours = LaptopCompanyKnowledge(board, meaning=meaning)
     passed = 0
     try:
         for question in questions:
             workspace = by_slug.get(question.project)
-            found = [] if workspace is None else await search.search(workspace, question.question)
+            if question.project == BOARD:
+                found = await ours.search(question.question)
+            else:
+                found = [] if workspace is None else await search.search(workspace, question.question)
             ok = passes(question, found)
             mark = "GAP " if question.known_gap else ("PASS" if ok else "MISS")
             passed += ok and not question.known_gap
@@ -100,15 +136,44 @@ async def score(url: SecretStr, questions: Sequence[Question], listed: dict[str,
     return passed
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+@asynccontextmanager
+async def server_meaning(url: SecretStr) -> AsyncIterator[Meaning | None]:
+    """Our server's meaning model, reached as the dashboard reaches it (the saved token and model key)."""
+    switches = LaptopSwitches(
+        url,
+        load_plugins([]),
+        {},
+        lambda: datetime.now(UTC),
+        site=Site(origin="http://localhost:8765"),
+        keyring=vault_key.load_keyring(),
+    )
+    model = ModelClient(
+        f"https://{SERVER_MODEL_HOST}",
+        allowed_hosts=frozenset({SERVER_MODEL_HOST}),
+        access=switches.server_token,
+        model_key=switches.model_key,
+        timeout_s=30.0,
+    )
+    try:
+        yield Meaning(model)
+    finally:
+        await model.aclose()
+        await switches.close()
+
+
+def main(argv: Sequence[str] | None = None, *, meaning_for: MeaningFor = server_meaning) -> int:
     """Run the test set against the laptop database; 0 if the score is at least ``--min``."""
     parser = argparse.ArgumentParser(prog="knowledge_check", description=__doc__.splitlines()[0])
-    parser.add_argument("--questions", type=Path, default=QUESTIONS)
+    parser.add_argument("--questions", type=Path, help="the test set (default: the projects' or the Board's)")
     parser.add_argument("--knowledge", type=Path, default=LISTED)
+    parser.add_argument("--board", action="store_true", help="the Board's questions over our own documents")
+    parser.add_argument("--meaning", action="store_true", help="search by meaning too, as the chat does")
     parser.add_argument("--min", type=int, required=True, help="the lowest score that passes")
     ns = parser.parse_args(argv)
     try:
-        questions = load_questions(ns.questions)
+        questions = load_questions(
+            ns.questions or (BOARD_QUESTIONS if ns.board else QUESTIONS), board=ns.board
+        )
         listed = knowledge_list(ns.knowledge)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"knowledge_check: {exc}")
@@ -118,8 +183,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("knowledge_check: the laptop database is not running (uv run python -m tools.laptop_db up).")
         return 1
     scored = [q for q in questions if not q.known_gap]
-    passed = asyncio.run(score(url, questions, listed))
-    print(f"score {passed}/{len(scored)} (pass mark {ns.min})")
+
+    async def scoring() -> int:
+        if not ns.meaning:
+            return await score(url, questions, listed)
+        async with meaning_for(url) as meaning:
+            return await score(url, questions, listed, meaning)
+
+    passed = asyncio.run(scoring())
+    how = "words and meaning" if ns.meaning else "words"
+    print(f"score {passed}/{len(scored)} by {how} (pass mark {ns.min})")
     return 0 if passed >= ns.min else 1
 
 

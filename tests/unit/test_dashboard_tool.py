@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -269,6 +270,43 @@ def test_only_our_server_is_reached_over_https_and_only_it_needs_the_token_and_k
         None,
         None,
     )
+
+
+def test_meaning_search_uses_the_model_address_and_says_so(
+    ui: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    served: list[FastAPI] = []
+    code = dashboard.main(
+        ["--model-url", "http://127.0.0.1:8766", "--meaning"],
+        static_dir=ui,
+        serve=lambda app, _h, _p: served.append(app),
+    )
+    assert code == 0
+    assert "documents searched by meaning and words" in capsys.readouterr().out
+
+
+def test_meaning_search_without_a_model_address_says_it_searches_by_words(
+    ui: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    served: list[FastAPI] = []
+    assert dashboard.main(["--meaning"], static_dir=ui, serve=lambda app, _h, _p: served.append(app)) == 0
+    out = capsys.readouterr().out
+    assert "--meaning needs --model-url" in out
+    assert "searched by meaning" not in out
+
+
+def test_the_meaning_model_is_reached_like_the_chat_model() -> None:
+    seen: list[httpx.Request] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0] * 768}]})
+
+    meaning = dashboard._meaning("http://127.0.0.1:8766", None, httpx.MockTransport(server))
+    assert meaning is not None
+    assert asyncio.run(meaning.of_question("hi")) is not None
+    assert str(seen[0].url) == "http://127.0.0.1:8766/v1/embeddings"
+    assert dashboard._meaning("https://models.example.com", None, None) is None  # refused like the chat's
 
 
 # ---------------------------------------------------------------- the Customize page (F06)

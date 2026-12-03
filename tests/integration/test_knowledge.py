@@ -419,7 +419,7 @@ def test_the_test_set_scores_real_searches_and_fails_below_the_pass_mark(
     assert "PASS [zaaheen] what is it for?" in out
     assert "MISS [zaaheen] what does it cost?" in out
     assert "GAP  [zaaheen] prices?" in out
-    assert "score 1/3 (pass mark 1)" in out
+    assert "score 1/3 by words (pass mark 1)" in out
     assert knowledge_check.main([*argv, "--min", "2"]) == 1
 
 

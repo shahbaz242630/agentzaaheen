@@ -508,3 +508,122 @@ def test_a_refused_model_key_is_an_auth_error_that_never_carries_the_key() -> No
     )
     assert caught.net_code is NetErrorCode.AUTH
     assert MODEL_KEY not in str(caught)
+
+
+# ---------------------------------------------------------------- meanings (F12 slice 3)
+
+
+def meanings(*vectors: object, order: list[int] | None = None) -> Handler:
+    """An embeddings answer holding ``vectors`` (in ``order`` of their index, if given)."""
+    items = [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)]
+    if order is not None:
+        items = [items[i] for i in order]
+    return lambda request: httpx.Response(200, json={"object": "list", "data": items})
+
+
+def embed(handler: Handler, texts: list[str], base: str = LOCAL, **kw: object) -> list[list[float]]:
+    async def body() -> list[list[float]]:
+        async with ModelClient(base, transport=httpx.MockTransport(handler), **kw) as c:  # type: ignore[arg-type]  # test helper passes known kwargs
+            return await c.embed(texts)
+
+    return asyncio.run(body())
+
+
+def embed_failure(handler: Handler, texts: list[str] | None = None) -> NetError:
+    with pytest.raises(NetError) as caught:
+        embed(handler, texts if texts is not None else ["a", "b"])
+    return caught.value
+
+
+def test_meanings_are_asked_in_one_plain_post_and_come_back_in_the_order_asked() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return meanings([1, 0], [0.5, 0.25], order=[1, 0])(request)
+
+    assert embed(handler, ["first", "second"]) == [[1.0, 0.0], [0.5, 0.25]]
+    assert len(seen) == 1
+    assert str(seen[0].url) == "http://127.0.0.1:8766/v1/embeddings"
+    assert json.loads(seen[0].content) == {"model": "local", "input": ["first", "second"]}
+    assert "stream" not in json.loads(seen[0].content)
+
+
+def test_meanings_carry_the_server_token_and_the_model_key_like_a_chat() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return meanings([1.0])(request)
+
+    token, _ = tokens(TOKEN_SECRET)
+    key, opened = model_keys(MODEL_KEY)
+    embed(handler, ["q"], f"https://{SERVER}", allowed_hosts=frozenset({SERVER}), access=token, model_key=key)
+    assert seen[0].headers["Authorization"] == f"Bearer {MODEL_KEY}"
+    assert seen[0].headers["CF-Access-Client-Secret"] == TOKEN_SECRET
+    assert str(seen[0].url) == f"https://{SERVER}/v1/embeddings"
+    assert len(opened) == 1
+
+
+@pytest.mark.parametrize("count", [0, 33])
+def test_a_meaning_request_holds_one_to_32_texts_and_otherwise_sends_nothing(count: int) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return meanings([1.0])(request)
+
+    caught = embed_failure(handler, ["x"] * count)
+    assert caught.net_code is NetErrorCode.BLOCKED
+    assert caught.operation == "POST /v1/embeddings"
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"data": [{"index": 0, "embedding": [1.0]}]},  # one meaning for two texts
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": 0, "embedding": [1.0]}]},  # one place twice
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": 2, "embedding": [1.0]}]},  # a place unasked
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": True, "embedding": [1.0]}]},  # true is no place
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": [1.0, 2.0]}]},  # two lengths
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": ["1"]}]},  # text, not numbers
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": [True]}]},
+        {"data": [{"index": 0, "embedding": [1.0]}, {"index": 1, "embedding": []}]},
+        {"data": [{"index": 0, "embedding": []}, {"index": 1, "embedding": []}]},  # empty, both
+        {"data": [{"index": 0, "embedding": [1.0]}, "not an item"]},
+        {"data": "not a list"},
+        {"no": "data"},
+    ],
+)
+def test_an_unusable_meaning_answer_is_a_bad_response(payload: object) -> None:
+    caught = embed_failure(lambda request: httpx.Response(200, json=payload))
+    assert caught.net_code is NetErrorCode.BAD_RESPONSE
+    assert caught.operation == "POST /v1/embeddings"
+
+
+def test_a_meaning_that_is_not_a_finite_number_is_refused() -> None:
+    body = b'{"data": [{"index": 0, "embedding": [NaN]}, {"index": 1, "embedding": [1.0]}]}'
+    caught = embed_failure(lambda request: httpx.Response(200, content=body))
+    assert caught.net_code is NetErrorCode.BAD_RESPONSE
+
+
+def test_meaning_failures_say_why_and_never_carry_the_texts() -> None:
+    refused = embed_failure(lambda request: httpx.Response(401, text="secret passage"), ["secret passage"])
+    assert refused.net_code is NetErrorCode.AUTH
+    assert "secret passage" not in str(refused)
+    redirected = embed_failure(lambda request: httpx.Response(302, headers={"Location": "https://x"}))
+    assert redirected.net_code is NetErrorCode.BLOCKED
+    big = embed_failure(lambda request: httpx.Response(200, content=b" " * (5 * 1024 * 1024)))
+    assert big.net_code is NetErrorCode.TOO_LARGE
+
+
+def test_a_meaning_server_that_is_not_running_or_too_slow_says_so() -> None:
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    assert embed_failure(down).net_code is NetErrorCode.UNAVAILABLE
+    assert embed_failure(slow).net_code is NetErrorCode.TIMEOUT

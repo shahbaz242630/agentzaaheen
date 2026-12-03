@@ -102,6 +102,7 @@ from agentzaaheen.core.api.uptime import CARD_ID as UPTIME_CARD
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.auth import Site
 from agentzaaheen.core.llm_gateway import Tool
+from agentzaaheen.core.llm_gateway.meaning import Meaning
 from agentzaaheen.core.net import (
     HEALTHCHECKS_PING_HOST,
     SERVER_MODEL_HOST,
@@ -179,6 +180,7 @@ CONTRACT_TIME = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 HOST = "127.0.0.1"
 SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server's CPU
 ASK_TIMEOUT_S = 300.0  # one step of an asked agent: a short answer or one tool call
+MEANING_TIMEOUT_S = 30.0  # 16 passages take about 4 s on the server; a question well under 1 s
 DEFAULT_PORT = 8765
 # Which card each connector feeds, on which projects (handoffs/CONNECTORS-CHECKLIST).
 # Uptime is added per run, for the projects on the local list.
@@ -451,6 +453,11 @@ def _parser() -> argparse.ArgumentParser:
         help="our own documents (files and folders here) for the Board's chat only (needs --switches)",
     )
     parser.add_argument(
+        "--meaning",
+        action="store_true",
+        help="search documents by meaning as well as words, with the meaning model at --model-url (F12)",
+    )
+    parser.add_argument(
         "--keys",
         type=Path,
         help="the key list (names, end dates, how to renew; no secrets): the briefing warns 14 days before",
@@ -572,6 +579,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         transport=transport,
     )
     asking = _asking(ns.model_url, switches, library=library, transport=transport)
+    meaning = _meaning(ns.model_url, switches, transport) if ns.meaning else None
     # The workspaces the door knows (ADR-039): the laptop database's, or the fixed five without it.
     known = connected.workspaces if connected else laptop_db.LAPTOP_WORKSPACES
     # Read again whenever a workspace is archived or brought back.
@@ -632,14 +640,14 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     docs = (
         KnowledgeSync(
             listed_docs, directory.all, switches.repos_in_use, switches.knowledge, token=usable, clock=clock,
-            transport=transport,
+            transport=transport, meaning=meaning,
         )
         if switches is not None and usable is not None and listed_docs
         else None
     )  # fmt: skip
     # Our own listed documents, read at start and every 15 minutes, for the Board's chat only (F12 slice 2).
     company = (
-        CompanySync(our_docs, switches.company_knowledge, clock=clock)
+        CompanySync(our_docs, switches.company_knowledge, clock=clock, meaning=meaning)
         if switches is not None and our_docs
         else None
     )
@@ -668,10 +676,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         custom_plugins=LaptopCustomPlugins(switches) if switches is not None else None,
         proposals=LaptopProposals(switches) if switches is not None else None,
         session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
-        knowledge=LaptopKnowledge(switches.knowledge, listed_docs)
+        knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
         if switches is not None and listed_docs
         else None,
-        company=LaptopCompanyKnowledge(switches.company_knowledge)
+        company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
         if switches is not None and our_docs
         else None,
         on_start=_starter(summaries, monitoring, sweep, docs, drift, company=company),
@@ -683,6 +691,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     if chat is not None:
         server = urlsplit(ns.model_url).scheme == "https"
         what += "; chat connected to our server's model" if server else "; chat connected to the local model"
+    if meaning is not None:
+        what += "; documents searched by meaning and words"
     if switches is not None:
         what += "; switches remembered in the laptop database"
         what += "; sign-in is off" if ns.no_sign_in else "; sign in with Windows Hello"
@@ -718,6 +728,31 @@ def _asking(
         except NetError:
             model = None  # the chat says why the address was refused
     return LaptopAsk(switches, model, library)
+
+
+def _meaning(
+    model_url: str | None, switches: LaptopSwitches | None, transport: httpx.AsyncBaseTransport | None
+) -> Meaning | None:
+    """Meaning search's model (F12 slice 3): the meaning model behind ``--model-url``, if it can be reached.
+
+    On our server the tunnel sends ``/v1/embeddings`` to it, with the same token and key as the chat.
+    """
+    if not model_url:
+        print("dashboard: --meaning needs --model-url; documents are searched by words only.")
+        return None
+    try:
+        hosts, access, key = model_reach(model_url, switches)
+        model = ModelClient(
+            model_url,
+            allowed_hosts=hosts,
+            access=access,
+            model_key=key,
+            timeout_s=MEANING_TIMEOUT_S,
+            transport=transport,
+        )
+    except NetError:
+        return None  # the chat says why the address was refused
+    return Meaning(model)
 
 
 def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more facts, the outside world

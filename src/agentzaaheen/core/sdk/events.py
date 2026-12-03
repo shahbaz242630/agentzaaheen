@@ -301,6 +301,16 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The local model did not answer (http {status}).",
         explains="code",
     ),
+    "model_embedded": LogEvent(
+        "info",
+        what="The meaning model read {count} texts in {duration_ms} ms.",
+        why="Meaning search (F12) needs the meaning of each document passage and of each question asked.",
+    ),
+    "model_embed_failed": LogEvent(
+        "warning",
+        what="The meaning model did not answer (http {status}).",
+        explains="code",
+    ),
     "claude_answered": LogEvent(
         "info",
         what="Claude ({model}) answered in {duration_ms} ms.",
@@ -914,7 +924,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "knowledge_synced": LogEvent(
         "info",
         what="Read {workspace}'s product documents: {entries} listed files found, {changes} read again "
-        "({count} passages kept), {removed} no longer listed removed.",
+        "({count} passages kept, {meant} with their meaning), {removed} no longer listed removed.",
         why="The knowledge bank re-reads each project's listed documents at start and every 6 hours; "
         "a file is read again only when it changed.",
     ),
@@ -945,7 +955,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "company_docs_synced": LogEvent(
         "info",
         what="Read our own documents for the Board's chat: {entries} files kept, {changes} read again "
-        "({count} passages kept), {removed} no longer listed removed.",
+        "({count} passages kept, {meant} with their meaning), {removed} no longer listed removed.",
         why="The knowledge bank re-reads the files in projects/company-knowledge.yaml at start and every "
         "15 minutes; a file is read again only when it changed.",
     ),
@@ -979,6 +989,27 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The Board's chat could not search our own documents ({code}).",
         why="The laptop database did not answer; the chat answered from the dashboard's numbers only.",
         next="Check the laptop database is running.",
+    ),
+    # ---- meaning search (F12 slice 3): counts and codes, never a document's words or its numbers
+    "meaning_read": LogEvent(
+        "info",
+        what="Worked out the meaning of {count} document passages in {duration_ms} ms.",
+        why="A document was new or changed, or not yet read for meaning; meaning search finds passages "
+        "that mean what a question means, even in other words.",
+    ),
+    "meaning_unavailable": LogEvent(
+        "warning",
+        what="Could not work out the meaning of the {kind} ({code}), so search used words only.",
+        next="Check agentzaaheen-embed on the server (systemctl status agentzaaheen-embed) and the tunnel; "
+        "documents read without meaning are read again on the next round.",
+        explains="code",
+    ),
+    "meaning_wrong_shape": LogEvent(
+        "warning",
+        what="The meaning model's answer for the {kind} was not usable ({count} meanings), so search "
+        "used words only.",
+        why="It gave the wrong number or size of meanings: a different model may be answering on the server.",
+        next="Check agentzaaheen-embed runs embeddinggemma-300M (768 numbers per text).",
     ),
     "monitoring_round_failed": LogEvent(
         "warning",
