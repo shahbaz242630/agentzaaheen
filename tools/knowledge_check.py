@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import sys
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -161,6 +162,12 @@ async def server_meaning(url: SecretStr) -> AsyncIterator[Meaning | None]:
         await switches.close()
 
 
+def utf8_out(stream: object) -> None:
+    """Write ``stream`` as UTF-8 (a title may hold Arabic; Windows' console default cannot write it)."""
+    if isinstance(stream, io.TextIOWrapper):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: Sequence[str] | None = None, *, meaning_for: MeaningFor = server_meaning) -> int:
     """Run the test set against the laptop database; 0 if the score is at least ``--min``."""
     parser = argparse.ArgumentParser(prog="knowledge_check", description=__doc__.splitlines()[0])
@@ -170,6 +177,7 @@ def main(argv: Sequence[str] | None = None, *, meaning_for: MeaningFor = server_
     parser.add_argument("--meaning", action="store_true", help="search by meaning too, as the chat does")
     parser.add_argument("--min", type=int, required=True, help="the lowest score that passes")
     ns = parser.parse_args(argv)
+    utf8_out(sys.stdout)
     try:
         questions = load_questions(
             ns.questions or (BOARD_QUESTIONS if ns.board else QUESTIONS), board=ns.board

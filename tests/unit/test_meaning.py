@@ -8,6 +8,7 @@ never an exception. The blend lets meaning lead and a passage both lists find ri
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import math
 from collections.abc import Sequence
@@ -28,6 +29,7 @@ from agentzaaheen.core.net.model import MAX_EMBED_TEXTS
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store.knowledge import MEANING_WEIGHT, WORD_WEIGHT, blend, vector_text
 from tools.dashboard_knowledge import RoundMeanings, _question_meaning
+from tools.knowledge_check import utf8_out
 
 
 class Model:
@@ -205,3 +207,13 @@ def test_a_chat_question_waits_only_a_few_seconds_for_its_meaning(capsys: pytest
 
 def test_one_batch_of_passages_fits_in_one_request_the_client_allows() -> None:
     assert 1 <= BATCH <= MAX_EMBED_TEXTS
+
+
+def test_the_test_sets_output_can_write_any_title() -> None:
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252")
+    utf8_out(stream)
+    stream.write("MASTER HANDOFF: Agent Zaaheen (يقظان)\n")
+    stream.flush()
+    assert "يقظان" in raw.getvalue().decode("utf-8")
+    utf8_out(object())  # anything else is left alone
