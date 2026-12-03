@@ -1,4 +1,4 @@
-"""A project's documents in its chat (ADR-037, F12 slice 1): found by code, shown with their sources."""
+"""Documents in the chat (ADR-037, F12): a project's own in its chat, ours in the Board's, with sources."""
 
 from __future__ import annotations
 
@@ -12,11 +12,17 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
-from agentzaaheen.core.api.knowledge import document_labels, with_documents
+from agentzaaheen.core.api.knowledge import COMPANY_DOCUMENTS, document_labels, with_documents
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.store import Passage, WorkspaceRow
 from tools import dashboard
-from tools.dashboard_knowledge import KnowledgeListError, knowledge_list, knowledge_settings
+from tools.dashboard_knowledge import (
+    KnowledgeListError,
+    company_list,
+    company_settings,
+    knowledge_list,
+    knowledge_settings,
+)
 
 NOW = datetime(2026, 10, 29, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -71,8 +77,17 @@ class FakeKnowledge:
         return [passage("README.md"), passage("site/products.astro", "Products", "Pricing.")]
 
 
-def client(chat: FakeChat, knowledge: FakeKnowledge | None) -> TestClient:
-    app = create_app(SamplePortfolio(NOW), chat=chat, knowledge=knowledge)
+class FakeCompany:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def search(self, question: str) -> list[Passage]:
+        self.asked.append(question)
+        return [passage("docs/05-DECISIONS.md", "Decisions > ADR-037", "Knowledge bank.")]
+
+
+def client(chat: FakeChat, knowledge: FakeKnowledge | None, company: FakeCompany | None = None) -> TestClient:
+    app = create_app(SamplePortfolio(NOW), chat=chat, knowledge=knowledge, company=company)
     return TestClient(app, base_url="http://127.0.0.1")
 
 
@@ -88,12 +103,35 @@ def test_a_project_chat_gets_that_projects_documents_with_the_question_and_names
     assert answer.json()["used"] == ["Skill: x", "Document: README.md", "Document: site/products.astro"]
 
 
-def test_the_boards_chat_gets_no_documents() -> None:
+def test_the_boards_chat_gets_no_product_documents() -> None:
     chat, knowledge = FakeChat(), FakeKnowledge()
     answer = client(chat, knowledge).post("/api/chat", json=QUESTION, headers=OURS)
     assert answer.status_code == 200
     assert knowledge.asked == []
-    assert "Product documents" not in chat.facts[0]
+    assert "documents" not in chat.facts[0]
+    assert answer.json()["used"] == ["Skill: x"]
+
+
+def test_the_boards_chat_gets_our_own_documents_and_names_them() -> None:
+    chat, knowledge, company = FakeChat(), FakeKnowledge(), FakeCompany()
+    answer = client(chat, knowledge, company).post("/api/chat", json=QUESTION, headers=OURS)
+    assert answer.status_code == 200
+    assert company.asked == ["What does Zaaheen do?"]
+    assert knowledge.asked == []
+    assert f"{COMPANY_DOCUMENTS} (written by people" in chat.facts[0]
+    assert "[docs/05-DECISIONS.md] Decisions > ADR-037" in chat.facts[0]
+    assert answer.json()["used"] == ["Skill: x", "Document: docs/05-DECISIONS.md"]
+
+
+def test_a_projects_chat_never_gets_our_own_documents() -> None:
+    chat, knowledge, company = FakeChat(), FakeKnowledge(), FakeCompany()
+    answer = client(chat, knowledge, company).post(
+        "/api/workspaces/zaaheen/chat", json=QUESTION, headers=OURS
+    )
+    assert answer.status_code == 200
+    assert company.asked == []
+    assert COMPANY_DOCUMENTS not in chat.facts[0]
+    assert "docs/05-DECISIONS.md" not in chat.facts[0]
 
 
 def test_without_a_knowledge_bank_the_chat_answers_from_the_numbers() -> None:
@@ -159,3 +197,52 @@ def test_the_list_is_loaded_and_said(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert knowledge_settings(listed) == {"zaaheen": ("README.md",)}
     assert knowledge_settings(None) == {}
     assert '"setting": "knowledge"' in capsys.readouterr().err
+
+
+# ---- our own list (the Board's documents)
+
+
+def test_our_own_list_names_files_and_folders(tmp_path: Path) -> None:
+    listed = tmp_path / "company-knowledge.yaml"
+    listed.write_text("- docs/05-DECISIONS.md\n- docs/handoffs/phases/\n", encoding="utf-8")
+    assert company_list(listed) == ("docs/05-DECISIONS.md", "docs/handoffs/phases/")
+    assert company_list(None) == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("docs: [a.md]", "must be a list of 1 to 40"),
+        ("[]", "must be a list of 1 to 40"),
+        ("[" + ", ".join(["a.md"] * 41) + "]", "must be a list of 1 to 40"),
+        ("- ../outside.md", "not a plain path"),
+        ("- /etc/passwd", "not a plain path"),
+        ("- 3", "not a plain path"),
+        ("- [", "could not be read"),
+    ],
+)
+def test_a_bad_list_of_our_own_is_refused_with_its_reason(tmp_path: Path, text: str, said: str) -> None:
+    listed = tmp_path / "company-knowledge.yaml"
+    listed.write_text(text, encoding="utf-8")
+    with pytest.raises(KnowledgeListError, match=said):
+        company_list(listed)
+
+
+def test_the_dashboard_refuses_to_start_with_a_broken_list_of_our_own(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    listed = tmp_path / "company-knowledge.yaml"
+    listed.write_text("- ../outside.md\n", encoding="utf-8")
+    assert (
+        dashboard.main(["--company-knowledge", str(listed)], static_dir=tmp_path, serve=lambda *_: None) == 1
+    )
+    assert "which is not a plain path" in capsys.readouterr().out
+
+
+def test_our_own_list_is_loaded_and_said(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    listed = tmp_path / "company-knowledge.yaml"
+    listed.write_text("- docs/01-BRD.md\n", encoding="utf-8")
+    assert company_settings(listed) == ("docs/01-BRD.md",)
+    assert company_settings(None) == ()
+    assert '"setting": "company knowledge"' in capsys.readouterr().err

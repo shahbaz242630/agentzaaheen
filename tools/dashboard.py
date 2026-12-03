@@ -127,7 +127,14 @@ from tools.dashboard_ask import LaptopAsk
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
-from tools.dashboard_knowledge import KnowledgeSync, LaptopKnowledge, knowledge_settings
+from tools.dashboard_knowledge import (
+    CompanySync,
+    KnowledgeSync,
+    LaptopCompanyKnowledge,
+    LaptopKnowledge,
+    company_settings,
+    knowledge_settings,
+)
 from tools.dashboard_mcp import McpDriftCheck
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
 from tools.dashboard_profile import LaptopProfiles, Repos
@@ -439,6 +446,11 @@ def _parser() -> argparse.ArgumentParser:
         help="each project's product documents to read from its repository, for its chat (needs --switches)",
     )
     parser.add_argument(
+        "--company-knowledge",
+        type=Path,
+        help="our own documents (files and folders here) for the Board's chat only (needs --switches)",
+    )
+    parser.add_argument(
         "--keys",
         type=Path,
         help="the key list (names, end dates, how to renew; no secrets): the briefing warns 14 days before",
@@ -506,6 +518,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         )
         key_dates = key_dates_list(ns.keys)
         listed_docs = knowledge_settings(ns.knowledge)
+        our_docs = company_settings(ns.company_knowledge)
         off = off_connectors(connected.standing, registry) if connected else frozenset[str]()
         alerts = AlertLog(clock)  # the phone alerts, counted for the daily summaries
         watchers: list[UptimeLive] = []
@@ -624,6 +637,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and usable is not None and listed_docs
         else None
     )  # fmt: skip
+    # Our own listed documents, read at start and every 15 minutes, for the Board's chat only (F12 slice 2).
+    company = (
+        CompanySync(our_docs, switches.company_knowledge, clock=clock)
+        if switches is not None and our_docs
+        else None
+    )
     page = registry_for(chosen, registry=registry, uptime=uptime, backends=backends)
     app = create_app(
         chosen,
@@ -652,8 +671,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs)
         if switches is not None and listed_docs
         else None,
-        on_start=_starter(summaries, monitoring, sweep, docs, drift),
-        on_close=_closer(switches, scout, summaries, monitoring, sweep, docs=docs, drift=drift),
+        company=LaptopCompanyKnowledge(switches.company_knowledge)
+        if switches is not None and our_docs
+        else None,
+        on_start=_starter(summaries, monitoring, sweep, docs, drift, company=company),
+        on_close=_closer(
+            switches, scout, summaries, monitoring, sweep, docs=docs, drift=drift, company=company
+        ),
     )
     what = f"real numbers from {' and '.join(live)}, sample data elsewhere" if live else "sample data"
     if chat is not None:
@@ -742,15 +766,17 @@ def _gate(switches: LaptopSwitches | None, directory: WorkspaceDirectory, clock:
     return SessionGate(switches, clock, fresh_chats=lambda: switches.end_all_chats(directory.all()))
 
 
-def _starter(
+def _starter(  # noqa: PLR0913  # each job the dashboard starts
     summaries: LaptopSummaries | None,
     monitoring: LaptopMonitoring | None,
     sweep: ChatSweep | None = None,
     docs: KnowledgeSync | None = None,
     drift: McpDriftCheck | None = None,
+    *,
+    company: CompanySync | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, MCP check."""
-    jobs = [job for job in (summaries, monitoring, sweep, docs, drift) if job is not None]
+    jobs = [job for job in (summaries, monitoring, sweep, docs, drift, company) if job is not None]
     if not jobs:
         return None
 
@@ -770,12 +796,15 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     *,
     docs: KnowledgeSync | None = None,
     drift: McpDriftCheck | None = None,
+    company: CompanySync | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
+        if company is not None:
+            await company.close()
         if drift is not None:
             await drift.close()
         if docs is not None:

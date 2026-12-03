@@ -102,6 +102,7 @@ from agentzaaheen.core.store import (
     AgentRow,
     AgentRun,
     AllNamePrints,
+    CompanyRows,
     CustomMcpRow,
     CustomPluginRow,
     Database,
@@ -578,6 +579,13 @@ class LaptopSwitches:
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return KnowledgeRows(self._db.scoped(LAPTOP_TENANT, workspace.workspace_id))
+
+    async def company_knowledge(self) -> CompanyRows:
+        """Our own documents, for the Board only: a tenant-level handle (F12 slice 2)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return CompanyRows(self._db.scoped(LAPTOP_TENANT))
 
     async def repos_in_use(self) -> dict[str, str]:
         """The repository each active or archived workspace reads, by its address."""

@@ -941,6 +941,45 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The laptop database did not answer; the chat answered from the dashboard's numbers only.",
         next="Check the laptop database is running.",
     ),
+    # ---- our own documents, for the Board's chat only (F12 slice 2): counts, never a document's words
+    "company_docs_synced": LogEvent(
+        "info",
+        what="Read our own documents for the Board's chat: {entries} files kept, {changes} read again "
+        "({count} passages kept), {removed} no longer listed removed.",
+        why="The knowledge bank re-reads the files in projects/company-knowledge.yaml at start and every "
+        "15 minutes; a file is read again only when it changed.",
+    ),
+    "company_docs_missing": LogEvent(
+        "warning",
+        what="Some of our own listed documents ({entries}) could not be used.",
+        why="They are missing, empty folders, links, too big, not a kind of document we read, outside "
+        "this repository's folder, or over the 200-file limit.",
+        next="Check projects/company-knowledge.yaml against the docs folder and correct the paths.",
+    ),
+    "company_docs_secret": LogEvent(
+        "warning",
+        what="Some of our own documents ({entries}) were not kept: they hold something that looks like a "
+        "key, token or password.",
+        why="Secrets never go into the knowledge bank; any earlier copy of those files was removed.",
+        next="Take the secret out of the document (keys belong in the vault); it is read on the next round.",
+    ),
+    "company_docs_failed": LogEvent(
+        "warning",
+        what="Could not read our own documents into the Board's knowledge ({code}).",
+        explains="code",
+    ),
+    "company_docs_crashed": LogEvent(
+        "error",
+        what="Reading our own documents stopped with an unexpected {kind} error.",
+        why="Something in our own code went wrong; the Board's chat still answers from the cards.",
+        next="Read the lines just before this one; the next round is in 15 minutes or at the next start.",
+    ),
+    "company_docs_search_failed": LogEvent(
+        "warning",
+        what="The Board's chat could not search our own documents ({code}).",
+        why="The laptop database did not answer; the chat answered from the dashboard's numbers only.",
+        next="Check the laptop database is running.",
+    ),
     "monitoring_round_failed": LogEvent(
         "warning",
         what="One round of the Monitoring agents could not run.",

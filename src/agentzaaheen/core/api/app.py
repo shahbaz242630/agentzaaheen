@@ -49,7 +49,13 @@ from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
 from agentzaaheen.core.api.custom_plugins import CustomPlugins, custom_plugin_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
-from agentzaaheen.core.api.knowledge import KnowledgeSearch, document_labels, with_documents
+from agentzaaheen.core.api.knowledge import (
+    COMPANY_DOCUMENTS,
+    CompanySearch,
+    KnowledgeSearch,
+    document_labels,
+    with_documents,
+)
 from agentzaaheen.core.api.logs import LogReader, log_routes
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
 from agentzaaheen.core.api.profile import WorkspaceProfiles, profile_routes
@@ -430,6 +436,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     asking: AgentAsk | None = None,
     session: SessionGate | None = None,
     knowledge: KnowledgeSearch | None = None,
+    company: CompanySearch | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
@@ -458,6 +465,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     without it (our server's copy, tests) nothing is asked.
     ``knowledge`` finds a workspace's product documents for its chat (F12); without it the chat has
     only the dashboard's numbers.
+    ``company`` finds our own documents for the Board's chat only (F12 slice 2).
     ``on_start`` runs once the server is up, inside its event loop (the morning job starts there);
     ``on_close`` runs when the server stops (the laptop database's pool is closed there).
 
@@ -607,7 +615,15 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     @app.post("/api/chat", dependencies=[Depends(_refuse_foreign)])
     async def ask_the_board(question: ChatQuestion) -> ChatAnswer:
         projects = tuple(listed for listed in portfolio.projects() if directory.find(listed.id) is not None)
-        return await answer(question, portfolio_facts(projects), any(p.sample for p in projects), None)
+        facts = portfolio_facts(projects)
+        found = [] if company is None else await company.search(question.question)
+        return await answer(
+            question,
+            with_documents(facts, found, COMPANY_DOCUMENTS),
+            any(p.sample for p in projects),
+            None,
+            document_labels(found),
+        )
 
     @app.post("/api/workspaces/{slug}/chat", dependencies=[Depends(_refuse_foreign)])
     async def ask_a_workspace(question: ChatQuestion, workspace: InWorkspace) -> ChatAnswer:

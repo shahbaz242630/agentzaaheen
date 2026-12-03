@@ -28,6 +28,7 @@ from agentzaaheen.core.store import (
     AllSealedSecrets,
     Briefings,
     ChatRows,
+    CompanyRows,
     CustomMcpRows,
     CustomPluginRows,
     DailySummaries,
@@ -183,6 +184,9 @@ async def _fill_every_table(url: str) -> None:
             )
         )
         await KnowledgeRows(here).replace("README.md", "a" * 40, [("Walled", "A passage.")], at=NOW)  # F12
+        await CompanyRows(db.scoped(TENANT)).replace(  # our own documents, the Board only (F12 slice 2)
+            "docs/a.md", "a" * 40, [("Walled", "A passage.")], at=NOW
+        )
         review = {"name": "walled-tools", "fingerprint": "b" * 64, "layout": "claude", "files": []}
         await CustomPluginRows(db.scoped(TENANT)).add(  # an uploaded plugin, for review only (ADR-041 4a)
             NewPlugin(uuid4(), "walled-tools", "claude", "b" * 64, 0, review), added_by=CHAIRMAN, added_at=NOW
