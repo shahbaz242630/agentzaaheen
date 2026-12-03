@@ -38,6 +38,7 @@ from tests.integration.test_dashboard_switches import _admin, _switches, laptop_
 from tests.integration.test_knowledge import SHA_A, PretendGitHub
 from tools import knowledge_check, laptop_db
 from tools.dashboard_knowledge import CompanySync, KnowledgeSync, LaptopCompanyKnowledge, LaptopKnowledge
+from tools.dashboard_switches import LaptopSwitches
 
 __all__ = ["laptop_url"]  # the pytest fixture shared with the switches tests
 
@@ -497,8 +498,10 @@ def test_a_board_question_needs_only_its_question_and_what_to_expect(
     assert capsys.readouterr().out.startswith("knowledge_check: ")
 
 
-def _project_job(url: SecretStr, github: PretendGitHub, model: PretendModel | None) -> KnowledgeSync:
-    switches = _switches(url)
+def _project_job(
+    switches: LaptopSwitches, github: PretendGitHub, model: PretendModel | None
+) -> KnowledgeSync:
+    """The project job over ``switches`` (the test closes them, so no database connection is left open)."""
     return KnowledgeSync(
         {"zaaheen": ("README.md", "site/pages/")},
         lambda: laptop_db.LAPTOP_WORKSPACES,
@@ -520,9 +523,9 @@ def test_the_project_job_reads_documents_again_for_their_meanings_and_not_while_
     async def body() -> list[Any]:
         switches = _switches(laptop_url)
         try:
-            await _project_job(laptop_url, github, None).sync()  # read before meaning search
+            await _project_job(switches, github, None).sync()  # read before meaning search
             reads = [len(github.reads)]
-            job = _project_job(laptop_url, github, model)
+            job = _project_job(switches, github, model)
             await job.sync()  # the model is down: one try, nothing written again
             reads.append(len(github.reads))
             model.down = False
