@@ -786,6 +786,18 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The model got {entries} earlier exchanges of the conversation ({count} kept) with it.",
         why="It remembers the last 6 exchanges (Chairman, 27 Oct 2026) so a follow-up question makes sense.",
     ),
+    "chat_prompt_arranged": LogEvent(
+        "info",
+        what=(
+            "The chat question went to the model with {facts_chars} characters of facts ({how}), "
+            "{updated_chars} of updated cards, {documents_chars} of documents "
+            "and {entries} earlier exchanges."
+        ),
+        why=(
+            "The facts a conversation opened with are sent first every time, so the model server reuses "
+            "what it already read and reads only what is new (chat speed, 3 Dec 2026)."
+        ),
+    ),
     "chat_history_unavailable": LogEvent(
         "warning",
         what="The model answered the {workspace} chat without the earlier conversation: {said}",

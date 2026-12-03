@@ -41,7 +41,16 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api import ChatBackend
-from agentzaaheen.core.llm_gateway import ChatModel, ChatReply, Exchange, FactChat, Inspect, Tool, catalogue
+from agentzaaheen.core.llm_gateway import (
+    ChatModel,
+    ChatReply,
+    Exchange,
+    FactChat,
+    Inspect,
+    SteadyFacts,
+    Tool,
+    catalogue,
+)
 from agentzaaheen.core.net import (
     AccessSource,
     DownloadPolicy,
@@ -103,6 +112,7 @@ class SwitchedChat:
         self._model = model
         self._switched = switched
         self._inspect = inspect
+        self._steady = SteadyFacts()  # one for all questions, so follow-ups open with the same facts
         self._log = get_logger("agentzaaheen.chat", model=LOCAL_MODEL_ID)
 
     async def ask(
@@ -111,6 +121,8 @@ class SwitchedChat:
         facts: str,
         workspace: str | None = None,
         history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         """Answer with the tools of the items that are on; with none if the switches can't be read."""
         try:
@@ -120,8 +132,10 @@ class SwitchedChat:
             tools, skills = [], ""
         else:
             tools, skills = await self._with_plugin_skills(tools, skills)
-        chat = FactChat(self._model, self.model_id, tools=tools, skills=skills, inspect=self._inspect)
-        return await chat.ask(question, facts, workspace, history)
+        chat = FactChat(
+            self._model, self.model_id, tools=tools, skills=skills, inspect=self._inspect, steady=self._steady
+        )
+        return await chat.ask(question, facts, workspace, history, documents=documents)
 
     async def _with_plugin_skills(self, tools: list[Tool], skills: str) -> ToolSet:
         """Add the approved plugin skills; if they can't be read, the chat goes on without them."""

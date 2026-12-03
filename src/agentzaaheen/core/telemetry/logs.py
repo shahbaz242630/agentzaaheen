@@ -119,6 +119,12 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "plugin",
         # F12 slice 3: how many passages were kept with their meaning (a count, never the numbers)
         "meant",
+        # Chat speed (3 Dec 2026): sizes of the chat prompt's parts and how its facts were arranged
+        # (first / same / updated / replaced); counts and our own words, never the text
+        "facts_chars",
+        "updated_chars",
+        "documents_chars",
+        "how",
     }
 )
 

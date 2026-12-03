@@ -156,7 +156,13 @@ class SlowChat(FakeChat):
         self.started = 0
 
     async def ask(
-        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         self.histories.append(tuple(history))
         self.started += 1
@@ -257,10 +263,16 @@ class StoppableChat(SlowChat):
         self.cancelled = 0
 
     async def ask(
-        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         try:
-            return await super().ask(question, facts, workspace, history)
+            return await super().ask(question, facts, workspace, history, documents=documents)
         except asyncio.CancelledError:
             self.cancelled += 1
             raise
