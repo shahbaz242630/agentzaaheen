@@ -181,6 +181,11 @@ class AgentRun:
     findings: tuple[Finding, ...]
 
 
+_SAVEPOINT = "SAVEPOINT board_message"
+_BACK_TO_SAVEPOINT = "ROLLBACK TO SAVEPOINT board_message"
+_RELEASE_SAVEPOINT = "RELEASE SAVEPOINT board_message"
+
+
 class Records:
     """Repository for the four SDK record types, in the one workspace of its handle.
 
@@ -266,13 +271,16 @@ class Records:
                 await conn.fetchval(_INSERT_ACTION, *action)
             closed: set[UUID] = set()
             for message in messages:
+                await conn.execute(_SAVEPOINT)  # a closed thread drops only this message, not the run's end
                 try:
-                    async with conn.transaction():  # a savepoint: a closed thread drops only this message
-                        await conn.execute(INSERT_MESSAGE, *message_values(message))
+                    await conn.execute(INSERT_MESSAGE, *message_values(message))
                 except asyncpg.CheckViolationError as exc:
                     if exc.constraint_name != THREAD_CLOSED:
                         raise
+                    await conn.execute(_BACK_TO_SAVEPOINT)
                     closed.add(message.id)
+                else:
+                    await conn.execute(_RELEASE_SAVEPOINT)
             for name, value in sorted(moves.items()):
                 await conn.execute(MOVE_BOOKMARK, *self._key, agent_id, name, value, run.id, moved_at)
         return frozenset(closed)

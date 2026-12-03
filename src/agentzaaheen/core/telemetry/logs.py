@@ -76,6 +76,8 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "checked",
         "failing",
         "changes",
+        # F14: the message board's channel (one of our own fixed names, never free text)
+        "channel",
         # F10: the model map (our own role ids, levels, use names and amounts)
         "role",
         "model_level",
