@@ -4,11 +4,17 @@ The model sees exactly what the person sees on screen and nothing more: the
 same numbers, the same "unknown"s with their reasons, the same sample tags.
 Money is written from integer minor units with the currency's own number of
 decimals, so the model never has to do that arithmetic itself.
+
+Times are written to the minute, and a fresh card does not repeat when it was
+last read ("data fresh" says it): the text then stays the same between
+questions unless a number changed, so the model server can reuse what it has
+already read (chat speed, 3 Dec 2026).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from agentzaaheen.core.api.views import (
@@ -21,6 +27,7 @@ from agentzaaheen.core.api.views import (
     ProjectDetail,
     ProjectSummary,
 )
+from agentzaaheen.core.metrics import Freshness
 
 # ISO 4217 currencies whose minor unit is not hundredths.
 _DECIMALS: dict[str, int] = {
@@ -50,17 +57,23 @@ def _value(metric: Metric) -> str:
     return f"{text}; {metric.detail}" if metric.detail else text
 
 
+def time_text(at: datetime) -> str:
+    """``2026-10-18 12:00 UTC``: to the minute, in UTC."""
+    return at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
 def _entry(entry: Entry) -> str:
-    when = f" [{entry.at.isoformat()}]" if entry.at is not None else ""
+    when = f" [{time_text(entry.at)}]" if entry.at is not None else ""
     return f"  * ({entry.tone.value}){when} {entry.text}"
 
 
 def _card(card: Card) -> list[str]:
-    seen = card.last_success_at.isoformat() if card.last_success_at is not None else "never"
     tag = "SAMPLE (made-up numbers)" if card.sample else "real"
-    lines = [
-        f"Card: {card.title} (source {card.source}; {tag}; data {card.freshness.value}; last read {seen})"
-    ]
+    head = f"Card: {card.title} (source {card.source}; {tag}; data {card.freshness.value}"
+    if card.freshness is not Freshness.FRESH:
+        seen = time_text(card.last_success_at) if card.last_success_at is not None else "never"
+        head += f"; last read {seen}"
+    lines = [f"{head})"]
     lines += [f"  - {m.label}: {_value(m)}" for m in card.metrics]
     lines += [_entry(e) for e in card.entries]
     return lines

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from agentzaaheen.core.api import SamplePortfolio
-from agentzaaheen.core.api.facts import money_text, portfolio_facts, project_facts, uses_sample
+from agentzaaheen.core.api.facts import (
+    money_text,
+    portfolio_facts,
+    project_facts,
+    time_text,
+    uses_sample,
+)
 from agentzaaheen.core.api.views import (
     Card,
     Count,
@@ -64,12 +70,12 @@ def test_a_card_is_written_out_line_by_line() -> None:
     )
     facts = project_facts(_detail(card))
     assert facts.splitlines()[1:] == [
-        "Card: Revenue (source Paddle; real; data fresh; last read 2026-10-18T12:00:00+00:00)",
+        "Card: Revenue (source Paddle; real; data fresh)",
         "  - MRR: USD 58.50",
         "  - Trials: 3; this month",
         "  - Uptime: 99.95%",
         "  - Refunds: unknown (mrr.price_not_exact)",
-        "  * (warn) [2026-10-18T12:00:00+00:00] A payment failed",
+        "  * (warn) [2026-10-18 12:00 UTC] A payment failed",
     ]
     assert not uses_sample(_detail(card))
 
@@ -97,6 +103,40 @@ def test_a_never_synced_card_says_so() -> None:
     facts = project_facts(_detail(card))
     assert "data never; last read never" in facts
     assert "MRR: unknown (source.not_connected)" in facts
+
+
+def test_a_stale_card_says_when_it_was_last_read_to_the_minute() -> None:
+    card = Card(
+        id="paddle",
+        title="Revenue",
+        source="Paddle",
+        freshness=Freshness.STALE,
+        last_success_at=NOW,
+        sample=False,
+        metrics=(Metric(label="MRR", value=NotKnown(reason="source.stale")),),
+    )
+    assert "data stale; last read 2026-10-18 12:00 UTC)" in project_facts(_detail(card))
+
+
+def test_the_facts_do_not_change_when_only_the_read_time_does() -> None:
+    def card(read_at: datetime) -> Card:
+        return Card(
+            id="paddle",
+            title="Revenue",
+            source="Paddle",
+            freshness=Freshness.FRESH,
+            last_success_at=read_at,
+            sample=False,
+            metrics=(Metric(label="MRR", value=Money(minor=5_850, currency="USD")),),
+        )
+
+    later = NOW + timedelta(minutes=7, seconds=13, microseconds=5)
+    assert project_facts(_detail(card(NOW))) == project_facts(_detail(card(later)))
+
+
+def test_times_are_written_in_utc_to_the_minute() -> None:
+    dubai = timezone(timedelta(hours=4))
+    assert time_text(datetime(2026, 12, 3, 15, 26, 35, 484808, tzinfo=dubai)) == "2026-12-03 11:26 UTC"
 
 
 def test_the_project_list() -> None:

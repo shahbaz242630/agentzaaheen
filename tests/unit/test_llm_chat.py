@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 import pytest
 
 from agentzaaheen.core.llm_gateway import SYSTEM_PROMPT, ChatReply, FactChat, build_messages
-from agentzaaheen.core.llm_gateway.chat import MAX_ANSWER_CHARS
+from agentzaaheen.core.llm_gateway.chat import FACTS_NOTED, MAX_ANSWER_CHARS
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 
 
@@ -31,8 +31,9 @@ def test_sends_the_rules_then_the_facts_and_question() -> None:
     messages, max_tokens, temperature = model.calls[0]
     assert (max_tokens, temperature) == (100, 0.1)
     assert messages[0] == {"role": "system", "content": SYSTEM_PROMPT}
-    assert messages[1]["role"] == "user"
-    assert messages[1]["content"] == "<facts>\nMRR: USD 58.50\n</facts>\n\nQuestion: How is revenue?"
+    assert messages[1] == {"role": "user", "content": "<facts>\nMRR: USD 58.50\n</facts>"}
+    assert messages[2] == {"role": "assistant", "content": FACTS_NOTED}
+    assert messages[3] == {"role": "user", "content": "Question: How is revenue?"}
     assert chat.model_id == "local-gemma"
 
 

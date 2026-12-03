@@ -60,11 +60,19 @@ class FakeChat:
 
     def __init__(self) -> None:
         self.facts: list[str] = []
+        self.documents: list[str] = []
 
     async def ask(
-        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         self.facts.append(facts)
+        self.documents.append(documents)
         return ChatReply(answer="An answer.", used=("Skill: x",))
 
 
@@ -99,7 +107,8 @@ def test_a_project_chat_gets_that_projects_documents_with_the_question_and_names
     answer = client(chat, knowledge).post("/api/workspaces/zaaheen/chat", json=QUESTION, headers=OURS)
     assert answer.status_code == 200
     assert knowledge.asked == [("zaaheen", "What does Zaaheen do?")]
-    assert "[README.md] Zaaheen > Features" in chat.facts[0]
+    assert "[README.md] Zaaheen > Features" in chat.documents[0]
+    assert "README.md" not in chat.facts[0]  # sent apart, with the question: the facts stay the same
     assert answer.json()["used"] == ["Skill: x", "Document: README.md", "Document: site/products.astro"]
 
 
@@ -109,6 +118,7 @@ def test_the_boards_chat_gets_no_product_documents() -> None:
     assert answer.status_code == 200
     assert knowledge.asked == []
     assert "documents" not in chat.facts[0]
+    assert chat.documents == [""]
     assert answer.json()["used"] == ["Skill: x"]
 
 
@@ -118,8 +128,9 @@ def test_the_boards_chat_gets_our_own_documents_and_names_them() -> None:
     assert answer.status_code == 200
     assert company.asked == ["What does Zaaheen do?"]
     assert knowledge.asked == []
-    assert f"{COMPANY_DOCUMENTS} (written by people" in chat.facts[0]
-    assert "[docs/05-DECISIONS.md] Decisions > ADR-037" in chat.facts[0]
+    assert chat.documents[0].startswith(f"{COMPANY_DOCUMENTS} (written by people")
+    assert "[docs/05-DECISIONS.md] Decisions > ADR-037" in chat.documents[0]
+    assert "docs/05-DECISIONS.md" not in chat.facts[0]
     assert answer.json()["used"] == ["Skill: x", "Document: docs/05-DECISIONS.md"]
 
 
@@ -130,15 +141,15 @@ def test_a_projects_chat_never_gets_our_own_documents() -> None:
     )
     assert answer.status_code == 200
     assert company.asked == []
-    assert COMPANY_DOCUMENTS not in chat.facts[0]
-    assert "docs/05-DECISIONS.md" not in chat.facts[0]
+    assert COMPANY_DOCUMENTS not in chat.documents[0]
+    assert "docs/05-DECISIONS.md" not in chat.documents[0]
 
 
 def test_without_a_knowledge_bank_the_chat_answers_from_the_numbers() -> None:
     chat = FakeChat()
     answer = client(chat, None).post("/api/workspaces/zaaheen/chat", json=QUESTION, headers=OURS)
     assert answer.json()["used"] == ["Skill: x"]
-    assert "Product documents" not in chat.facts[0]
+    assert chat.documents == [""]
 
 
 # ---- the local list
