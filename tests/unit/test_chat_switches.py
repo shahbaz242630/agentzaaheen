@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
+from agentzaaheen.core.llm_gateway import Exchange
 from agentzaaheen.core.policy import PluginSkill, Standing
 from agentzaaheen.core.registry import Invocation, Kind, State, load_registry
 from agentzaaheen.core.store import StoreError, StoreErrorCode
@@ -125,6 +126,23 @@ def test_unreadable_switches_mean_no_tools_at_all() -> None:
     assert reply.answer == "answer"
     assert "load_skill" not in system_prompt(model)
     assert "failed_build_log" not in system_prompt(model)
+
+
+def test_documents_go_to_the_model_with_the_question() -> None:
+    model = Script("answer")
+    asyncio.run(chat(Switches(standing()), model).ask("q", "facts", "eva", documents="DOCS"))
+    assert "DOCS" in model.sent[-1][-1]["content"]
+
+
+def test_a_follow_up_opens_with_the_facts_the_conversation_opened_with() -> None:
+    # One SwitchedChat answers every question: it keeps each conversation's opening facts (chat speed)
+    model = Script("first", "second")
+    talk = chat(Switches(standing()), model)
+    asyncio.run(talk.ask("q1", "Card: Uptime (x)\n  - Slowest: 1", "eva"))
+    asyncio.run(talk.ask("q2", "Card: Uptime (x)\n  - Slowest: 2", "eva", (Exchange("q1", "first"),)))
+    first, then = model.sent
+    assert then[:3] == first[:3]
+    assert "Slowest: 2" in then[-1]["content"]
 
 
 def test_model_chat_follows_the_switches_when_given_them() -> None:

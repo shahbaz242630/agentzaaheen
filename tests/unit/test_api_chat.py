@@ -37,7 +37,13 @@ class FakeChat:
         self.histories: list[tuple[Exchange, ...]] = []
 
     async def ask(
-        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         self.histories.append(tuple(history))
         self.asked.append((question, facts))

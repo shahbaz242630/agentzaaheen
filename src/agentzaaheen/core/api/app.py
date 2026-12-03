@@ -52,9 +52,8 @@ from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sam
 from agentzaaheen.core.api.knowledge import (
     COMPANY_DOCUMENTS,
     CompanySearch,
+    Documents,
     KnowledgeSearch,
-    document_labels,
-    with_documents,
 )
 from agentzaaheen.core.api.logs import LogReader, log_routes
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
@@ -150,6 +149,9 @@ class ChatConversations(ChatRecords, ChatThreads, Protocol):
     """Keeping every turn, reading back the conversation going on, and New chat (F19 slices 1 and 3)."""
 
 
+NO_DOCUMENTS = Documents()
+
+
 class ChatBackend(Protocol):
     """The one model the chat is connected to (``llm_gateway.FactChat`` in real use)."""
 
@@ -164,10 +166,13 @@ class ChatBackend(Protocol):
         facts: str,
         workspace: str | None = None,
         history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         """The answer to ``question``, from ``facts``, read-only tools and the conversation so far.
 
         ``workspace`` is the one workspace asked in (its slug), or ``None`` for the Board.
+        ``documents`` are the passages found for this question (``knowledge.documents_text``).
         """
         ...
 
@@ -581,7 +586,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         facts: str,
         sample: bool,
         workspace: WorkspaceRow | None,
-        documents: Sequence[str] = (),
+        documents: Documents = NO_DOCUMENTS,
     ) -> ChatAnswer:
         if chat is None or question.model_id != chat.model_id:
             raise HTTPException(status_code=503, detail="chat.not_connected")
@@ -609,7 +614,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         facts: str,
         sample: bool,
         workspace: WorkspaceRow | None,
-        documents: Sequence[str],
+        documents: Documents,
     ) -> ChatAnswer:
         # One answer at a time (a laptop CPU runs one model answer at once). A question asked meanwhile,
         # from this chat or another project's, waits its turn; only a long queue is refused.
@@ -628,12 +633,16 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
             history = await earlier(workspace)
             try:
                 reply = await chat.ask(
-                    question.question, facts, None if workspace is None else workspace.slug, history
+                    question.question,
+                    facts,
+                    None if workspace is None else workspace.slug,
+                    history,
+                    documents=documents.text,
                 )
             except SourceError as exc:
                 say(log, "chat_failed", code=exc.reason_code, status=exc.status)
                 raise HTTPException(status_code=502, detail=exc.reason_code) from None
-            used = [*reply.used, *(d for d in documents if d not in reply.used)]
+            used = [*reply.used, *(d for d in documents.labels if d not in reply.used)]
             answered = ChatAnswer(
                 model_id=chat.model_id, answer=reply.answer, from_sample=sample, used=tuple(used[:8])
             )
@@ -663,22 +672,15 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         projects = tuple(listed for listed in portfolio.projects() if directory.find(listed.id) is not None)
         facts = portfolio_facts(projects)
         found = [] if company is None else await company.search(question.question)
-        return await answer(
-            question,
-            with_documents(facts, found, COMPANY_DOCUMENTS),
-            any(p.sample for p in projects),
-            None,
-            document_labels(found),
-        )
+        documents = Documents.of(found, COMPANY_DOCUMENTS)
+        return await answer(question, facts, any(p.sample for p in projects), None, documents)
 
     @app.post("/api/workspaces/{slug}/chat", dependencies=[Depends(_refuse_foreign)])
     async def ask_a_workspace(question: ChatQuestion, workspace: InWorkspace) -> ChatAnswer:
         detail = detail_of(workspace)
         facts = project_facts(detail)
         found = [] if knowledge is None else await knowledge.search(workspace, question.question)
-        return await answer(
-            question, with_documents(facts, found), uses_sample(detail), workspace, document_labels(found)
-        )
+        return await answer(question, facts, uses_sample(detail), workspace, Documents.of(found))
 
     if static_dir is not None:
         if not (static_dir / "index.html").is_file():

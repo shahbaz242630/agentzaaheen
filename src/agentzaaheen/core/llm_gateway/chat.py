@@ -1,10 +1,16 @@
 """The dashboard chat: one question, answered from the facts on screen, with read-only tools (F05, F06).
 
-The model gets a fixed system prompt, the conversation so far (at most the
-last :data:`REMEMBERED` exchanges and :data:`REMEMBERED_CHARS` characters,
-oldest dropped first; F19 slice 4), then the facts as data and the question.
-The facts go with the newest question only: they are today's, and win over
-anything said earlier.
+The model gets a fixed system prompt, then the facts as data, then the
+conversation so far (at most the last :data:`REMEMBERED` exchanges and
+:data:`REMEMBERED_CHARS` characters, oldest dropped first; F19 slice 4), then
+the documents found for the newest question and the question itself.
+
+Order is chosen for speed (3 Dec 2026): the model server reuses the start of
+the last prompt it read, and a CPU reads only ~30 tokens a second. So the
+start must stay the same from question to question. The facts sent with a
+conversation's first question are kept (:class:`SteadyFacts`) and sent first
+again with every follow-up; any card that changed since goes with the newest
+question, marked newer, so the model still answers from today's numbers.
 Optionally it also gets a closed list of read-only tools and a short
 catalogue of skills (``tools``): it may ask for up to ``max_steps`` tool
 results, one at a time, before it must answer. A tool or argument that is
@@ -39,8 +45,9 @@ If a card is marked SAMPLE, say those numbers are made-up sample data.
 If the facts include documents, answer from them and name the document in square brackets.
 You cannot take actions. If asked to do something, say that actions come later,
 as proposals the owner approves.
-Earlier questions and answers in this conversation come before the facts, so you can follow on;
+The facts come first, then earlier questions and answers in this conversation, so you can follow on;
 if they differ from the facts, the facts are newer and win.
+Cards marked updated, and documents, come with the newest question; updated cards replace the earlier ones.
 Write short plain text (no markdown tables), at most a few sentences or a short list."""
 
 MAX_ANSWER_CHARS = 4000
@@ -50,6 +57,10 @@ REMEMBERED = (
 REMEMBERED_CHARS = 8000  # and at most this many characters of them, oldest dropped first
 # Records a Board inspection before it happens: (workspace slug, tool name, choice). Raises if it could not.
 Inspect = Callable[[str, str, str], Awaitable[None]]
+# The facts go in a message of their own, answered by this fixed line: the model server keeps a restart
+# point at the start of each user message, so a chat the Chairman comes back to resumes after its facts.
+FACTS_NOTED = "Noted. I will answer only from these facts."
+UPDATED = "Updated since the facts above (newer: these replace the cards with the same name):"
 LAST_STEP = "You have used all your tool calls. Write the final answer now, with no tool block."
 
 
@@ -79,6 +90,68 @@ class ChatReply:
     used: tuple[str, ...] = ()
 
 
+def fact_blocks(facts: str) -> dict[str, str] | None:
+    """The facts cut into blocks by name: a ``Project:`` or ``Card:`` line with the indented lines under it.
+
+    The name is the block's first line up to its first ``;`` (``Card: Revenue (source Paddle``).
+    ``None`` if two blocks share a name, so they cannot be told apart.
+    """
+    blocks: dict[str, str] = {}
+    name: str | None = None
+    for line in facts.splitlines():
+        if name is not None and line.startswith(" "):
+            blocks[name] += f"\n{line}"
+            continue
+        name = line.split(";", 1)[0]
+        if name in blocks:
+            return None
+        blocks[name] = line
+    return blocks
+
+
+def changed_cards(before: str, now: str) -> str | None:
+    """The blocks of ``now`` that differ from ``before``; ``None`` if blocks came, went or moved."""
+    old, new = fact_blocks(before), fact_blocks(now)
+    if old is None or new is None or list(old) != list(new):
+        return None
+    return "\n".join(text for name, text in new.items() if old[name] != text)
+
+
+class SteadyFacts:
+    """Per chat, the facts its conversation opened with, so each follow-up's prompt starts the same.
+
+    The model server then reads only what is new (chat speed, 3 Dec 2026). Kept in memory, one
+    conversation per chat; after a restart a conversation simply opens with the facts of now.
+    """
+
+    def __init__(self) -> None:
+        self._first: dict[str, str] = {}  # chat -> the facts sent with a question that had no history
+        self._kept: dict[str, tuple[Exchange, str]] = {}  # chat -> (its opening exchange, its facts)
+
+    def arrange(self, chat: str, earlier: Sequence[Exchange], facts: str) -> tuple[str, str, str]:
+        """``(opening facts, updated cards, how)`` for a question in ``chat`` after ``earlier``.
+
+        ``how`` is ``first`` (no history), ``same`` (nothing changed), ``updated`` (only changed cards
+        go with the question) or ``replaced`` (cards came or went: the facts of now open instead).
+        """
+        if not earlier:
+            self._first[chat] = facts
+            return facts, "", "first"
+        kept = self._kept.get(chat)
+        if kept is not None and kept[0] == earlier[0]:
+            opening = kept[1]
+        else:
+            opening = self._first.get(chat, facts)
+            self._kept[chat] = (earlier[0], opening)
+        if opening == facts:
+            return facts, "", "same"
+        updated = changed_cards(opening, facts)
+        if updated is None:
+            self._kept[chat] = (earlier[0], facts)
+            return facts, "", "replaced"
+        return opening, updated, "updated"
+
+
 def remembered(history: Sequence[Exchange]) -> tuple[Exchange, ...]:
     """What of ``history`` the model gets: the last :data:`REMEMBERED`, within :data:`REMEMBERED_CHARS`."""
     kept: list[Exchange] = []
@@ -91,26 +164,41 @@ def remembered(history: Sequence[Exchange]) -> tuple[Exchange, ...]:
     return tuple(reversed(kept))
 
 
-def build_messages(
+def build_messages(  # noqa: PLR0913  # the question, then each part of the prompt
     question: str,
     facts: str,
     tools: Sequence[Tool] = (),
     skills: str = "",
     history: Sequence[Exchange] = (),
+    *,
+    documents: str = "",
+    updated: str = "",
 ) -> list[dict[str, str]]:
-    """The exact first messages: the rules (plus tools), earlier exchanges, then the facts and question.
+    """The exact first messages: the rules (plus tools), the facts, earlier exchanges, then the question.
 
+    ``facts`` open the conversation in a message of their own (answered by :data:`FACTS_NOTED`);
+    ``updated`` (cards changed since) and ``documents`` (found for this question) go with the
+    newest question.
     ``history`` is sent as given (``FactChat`` trims it with :func:`remembered`).
     """
     system = SYSTEM_PROMPT if not tools else f"{SYSTEM_PROMPT}\n\n{tools_prompt(tools, skills)}"
-    messages = [{"role": "system", "content": system}]
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": _block(facts).rstrip()},
+        {"role": "assistant", "content": FACTS_NOTED},
+    ]
     for exchange in history:  # no earlier words may open or close a facts block
         messages += [
             {"role": "user", "content": f"Question: {_unfenced(exchange.question)}"},
             {"role": "assistant", "content": _unfenced(exchange.answer)},
         ]
-    user = f"<facts>\n{_unfenced(facts)}\n</facts>\n\nQuestion: {question}"
-    return [*messages, {"role": "user", "content": user}]
+    newer = _block(f"{UPDATED}\n{updated}") if updated else ""
+    found = _block(documents) if documents else ""
+    return [*messages, {"role": "user", "content": f"{newer}{found}Question: {question}"}]
+
+
+def _block(text: str) -> str:
+    return f"<facts>\n{_unfenced(text)}\n</facts>\n\n"
 
 
 def _unfenced(text: str) -> str:
@@ -131,8 +219,10 @@ class FactChat:
         max_tokens: int = 400,
         temperature: float = 0.2,
         inspect: Inspect | None = None,
+        steady: SteadyFacts | None = None,
     ) -> None:
         self.model_id = model_id
+        self._steady = steady if steady is not None else SteadyFacts()
         self._inspect = inspect
         self._model = model
         self._tools = {tool.name: tool for tool in tools}
@@ -148,6 +238,8 @@ class FactChat:
         facts: str,
         workspace: str | None = None,
         history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         """The trimmed answer and what it used, or ``SourceError(BAD_RESPONSE)`` if the model said nothing.
 
@@ -155,6 +247,7 @@ class FactChat:
         the door; ``None`` is the Board. Tools are narrowed to it before the model sees them.
         ``history`` is this conversation's earlier exchanges, oldest first, read from the
         records by the door (never from the page); only :func:`remembered` of it is sent.
+        ``documents`` are the passages found for this question, sent with it (never kept).
         """
         inspecting = workspace is None and self._inspect is not None
         tools = {
@@ -165,7 +258,26 @@ class FactChat:
         earlier = remembered(history)
         if history:
             say(self._log, "chat_remembered", entries=len(earlier), count=len(history))
-        messages = build_messages(question, facts, tuple(tools.values()), self._skills, earlier)
+        chat = "" if workspace is None else workspace  # slugs are never empty: "" is the Board
+        opening, updated, how = self._steady.arrange(chat, earlier, facts)
+        say(
+            self._log,
+            "chat_prompt_arranged",
+            how=how,
+            facts_chars=len(opening),
+            updated_chars=len(updated),
+            documents_chars=len(documents),
+            entries=len(earlier),
+        )
+        messages = build_messages(
+            question,
+            opening,
+            tuple(tools.values()),
+            self._skills,
+            earlier,
+            documents=documents,
+            updated=updated,
+        )
         used: list[str] = []
         for step in range(self._max_steps + 1):
             last = step == self._max_steps or not tools

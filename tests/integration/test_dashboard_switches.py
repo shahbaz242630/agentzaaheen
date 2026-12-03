@@ -30,6 +30,7 @@ from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError, Site
 from agentzaaheen.core.llm_gateway import prints_of
+from agentzaaheen.core.llm_gateway.chat import FACTS_NOTED
 from agentzaaheen.core.policy import AgentVerdict, Budget, LifecycleVerdict
 from agentzaaheen.core.runner import AgentResult, FindingDraft, RunTicket
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
@@ -425,7 +426,8 @@ def test_the_model_remembers_the_conversation_from_the_sealed_records(
         client.post("/api/chat/new", json={}, headers=HERE)
         asked(client, "Start again")
 
-    first, follow_up, fresh = (m[1:] for m in sent)  # after the rules
+    first, follow_up, fresh = (m[3:] for m in sent)  # after the rules, the facts and the model's "noted"
+    assert all(m[2] == {"role": "assistant", "content": FACTS_NOTED} for m in sent)
     assert len(first) == 1
     assert follow_up[:2] == [
         {"role": "user", "content": "Question: How is revenue?"},

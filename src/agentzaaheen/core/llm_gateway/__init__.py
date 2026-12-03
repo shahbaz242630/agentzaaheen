@@ -56,6 +56,7 @@ from agentzaaheen.core.llm_gateway.chat import (
     Exchange,
     FactChat,
     Inspect,
+    SteadyFacts,
     build_messages,
     remembered,
 )
@@ -123,6 +124,7 @@ __all__ = [
     "Refusal",
     "SpendBook",
     "SpendLedger",
+    "SteadyFacts",
     "StoreBook",
     "StoreMisses",
     "StoreNames",

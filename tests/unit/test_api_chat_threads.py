@@ -156,7 +156,13 @@ class SlowChat(FakeChat):
         self.started = 0
 
     async def ask(
-        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         self.histories.append(tuple(history))
         self.started += 1
@@ -257,10 +263,16 @@ class StoppableChat(SlowChat):
         self.cancelled = 0
 
     async def ask(
-        self, question: str, facts: str, workspace: str | None = None, history: Sequence[Exchange] = ()
+        self,
+        question: str,
+        facts: str,
+        workspace: str | None = None,
+        history: Sequence[Exchange] = (),
+        *,
+        documents: str = "",
     ) -> ChatReply:
         try:
-            return await super().ask(question, facts, workspace, history)
+            return await super().ask(question, facts, workspace, history, documents=documents)
         except asyncio.CancelledError:
             self.cancelled += 1
             raise
@@ -300,8 +312,14 @@ def test_stop_also_drops_a_question_waiting_its_turn_and_only_in_that_chat() -> 
             board = ask(c, "/api/chat", "the Board's")
             await until(lambda: chat.started == 1)
             waiting = ask(c, "/api/workspaces/eva/chat", "Eva's, waiting")
-            await asyncio.sleep(0.02)
-            stopped = await c.post("/api/workspaces/eva/chat/stop", json={}, headers=OURS)
+            # Press Stop until the waiting question is there to stop (a fixed short sleep raced on a
+            # busy laptop: Stop found nothing yet and the question then waited for ever). Stop with
+            # nothing being asked drops nothing, so pressing it early changes nothing.
+            for _ in range(200):
+                stopped = await c.post("/api/workspaces/eva/chat/stop", json={}, headers=OURS)
+                if stopped.json() != {"stopped": 0}:
+                    break
+                await asyncio.sleep(0.01)
             dropped = await asyncio.wait_for(waiting, timeout=2)
             chat.release.set()
             return [stopped, dropped, await board]

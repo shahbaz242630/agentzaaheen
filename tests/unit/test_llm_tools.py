@@ -149,9 +149,9 @@ def test_a_skill_then_a_log_then_an_answer() -> None:
     assert reply == ChatReply("A test broke: 3 != 4.", ("Skill: fix-build", "Build log: eva"))
     assert (skill.args, log.args) == (["fix-build"], ["eva"])
     final = script.sent[-1]
-    assert 'trust="trusted"' in final[3]["content"]
-    assert 'trust="untrusted"' in final[5]["content"]
-    assert "expected 3, received 4" in final[5]["content"]
+    assert 'trust="trusted"' in final[5]["content"]
+    assert 'trust="untrusted"' in final[7]["content"]
+    assert "expected 3, received 4" in final[7]["content"]
 
 
 def test_an_unknown_tool_is_refused_and_never_run() -> None:
