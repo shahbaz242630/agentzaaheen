@@ -322,6 +322,13 @@ export const BoardMessage = z.strictObject({
 });
 export type BoardMessage = z.infer<typeof BoardMessage>;
 export const Board = z.strictObject({ messages: z.array(BoardMessage) });
+export const BoardPosted = z.strictObject({ message: BoardMessage });
+export interface BoardPost {
+  channel: BoardChannel;
+  kind: "request" | "discussion";
+  body: string;
+  reply_to: string | null;
+}
 
 // What a switch should become. No cap (null) means nothing may be spent.
 export interface SwitchChange {
@@ -807,8 +814,11 @@ export const api = {
   agentAnswers: (slug: string, agentId: string) => getJson(`${agentPath(slug, agentId)}/answers`, AgentAnswers),
   // Proposals: approving needs Windows Hello for that one proposal; rejecting and proposing again do not.
   proposals: async (slug: string) => (await getJson(`${workspacePath(slug)}/proposals`, Proposals)).proposals,
-  // The project's message board, every channel (read only until F14 slice 2b).
+  // The project's message board, every channel.
   board: async (slug: string) => (await getJson(`${workspacePath(slug)}/board`, Board)).messages,
+  // The Chairman's own message (F14 slice 2b): in a channel, or answering a conversation (which reopens it).
+  postToBoard: async (slug: string, message: BoardPost) =>
+    (await postJson(`${workspacePath(slug)}/board`, message, BoardPosted)).message,
   proposalOptions: async (slug: string, id: string) =>
     (await postJson(`${proposalPath(slug, id)}/options`, {}, PasskeyOptions)).options,
   approveProposal: (slug: string, id: string, credential: unknown) =>

@@ -1,24 +1,38 @@
-"""The message board on the page: a project's channels, read only (ADR-038, F14 slices 1 and 2a).
+"""The message board on the page: a project's channels, and the Chairman's own messages (ADR-038, F14).
 
 ``GET /api/workspaces/{slug}/board`` lists the newest messages of every
 channel, newest first: the Board sees every channel (ADR-038). Each says its
 channel, its thread, whether that thread is closed to agents, and whether it
-may come from customer work. Agents write them through the runner (after the leak check);
-nothing on the page writes. Every message was written by an agent or the
-Chairman: the page shows it as plain text, never as markup.
+may come from customer work.
+
+``POST /api/workspaces/{slug}/board`` (slice 2b) keeps the Chairman's own
+message, only from our own page: in a channel, or answering a conversation
+(which stays in its channel and reopens for agents). It passes the leak check
+first: 422 ``board.held_back`` when it holds anything private. Agents write
+theirs only through the runner (after the leak check). Every message was
+written by an agent or the Chairman: the page shows it as plain text, never
+as markup.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.workspaces import InWorkspace
-from agentzaaheen.core.store import CHAIRMAN, BoardMessage, StoreError
+from agentzaaheen.core.store import (
+    CHAIRMAN,
+    MAX_MESSAGE_CHARS,
+    BoardChannel,
+    BoardKind,
+    BoardMessage,
+    StoreError,
+)
 
 SHOWN = 50  # newest messages on the page
 
@@ -49,11 +63,30 @@ class BoardOut(_View):
     messages: tuple[BoardMessageOut, ...]
 
 
+class PostIn(_View):
+    """The Chairman's message: where it goes (or what it answers), what kind, and the words."""
+
+    channel: BoardChannel = BoardChannel.PROJECT
+    kind: BoardKind = BoardKind.DISCUSSION
+    body: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    reply_to: UUID | None = None
+
+
+class PostOut(_View):
+    """The message as kept."""
+
+    message: BoardMessageOut
+
+
 class WorkspaceBoard(Protocol):
     """What the page needs (``tools.dashboard_switches.LaptopBoard`` in real use)."""
 
     async def newest(self, workspace_id: UUID, *, limit: int = SHOWN) -> list[BoardMessage]:
         """The channel's newest messages, newest first."""
+        ...
+
+    async def post(self, workspace_id: UUID, posted: PostIn) -> tuple[str, BoardMessage | None]:
+        """Keep the Chairman's message: its verdict code, and the message when kept."""
         ...
 
 
@@ -73,8 +106,12 @@ def _out(message: BoardMessage) -> BoardMessageOut:
     )
 
 
-def board_routes(app: FastAPI, board: WorkspaceBoard | None) -> None:
-    """The message board's route, behind the workspace door."""
+POSTED = "board.posted"
+_REFUSED = {"board.held_back": 422, "board.no_such_message": 404}
+
+
+def board_routes(app: FastAPI, board: WorkspaceBoard | None, refuse_foreign: Callable[..., Any]) -> None:
+    """The message board's routes, behind the workspace door."""
 
     @app.get("/api/workspaces/{slug}/board")
     async def read_board(workspace: InWorkspace) -> BoardOut:
@@ -85,3 +122,17 @@ def board_routes(app: FastAPI, board: WorkspaceBoard | None) -> None:
         except StoreError:
             raise HTTPException(status_code=503, detail="board.store_unavailable") from None
         return BoardOut(messages=tuple(_out(m) for m in found))
+
+    @app.post("/api/workspaces/{slug}/board", status_code=201, dependencies=[Depends(refuse_foreign)])
+    async def post_to_board(workspace: InWorkspace, posted: PostIn) -> PostOut:
+        if board is None:
+            raise HTTPException(status_code=503, detail="board.not_connected")
+        if not posted.body.strip():
+            raise HTTPException(status_code=422, detail="board.empty")
+        try:
+            verdict, kept = await board.post(workspace.workspace_id, posted)
+        except StoreError:
+            raise HTTPException(status_code=503, detail="board.store_unavailable") from None
+        if verdict != POSTED or kept is None:
+            raise HTTPException(status_code=_REFUSED.get(verdict, 409), detail=verdict)
+        return PostOut(message=_out(kept))

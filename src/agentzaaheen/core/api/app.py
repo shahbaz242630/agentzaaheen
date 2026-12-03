@@ -554,7 +554,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     custom_mcp_routes(app, custom_mcp, _refuse_foreign)
     custom_plugin_routes(app, custom_plugins, _refuse_foreign)
     proposal_routes(app, proposals, _refuse_foreign)
-    board_routes(app, board)
+    board_routes(app, board, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
 

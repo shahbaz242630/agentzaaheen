@@ -167,6 +167,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="If it keeps happening, tell Claude which agent: its instructions may make it copy "
         "private data.",
     ),
+    "board_message_by_chairman": LogEvent(
+        "info",
+        what="The Chairman left a message ({kind}) in the {channel} channel of a project's message board.",
+        why="The Chairman talks with the agents on the board (ADR-038); his message passed the leak check, "
+        "and an answer reopens its conversation for agents.",
+    ),
+    "board_message_by_chairman_held_back": LogEvent(
+        "warning",
+        what="The Chairman's message for the {channel} channel was not kept: it held a key, a password, "
+        "customer details or a customer's name.",
+        why="Nothing private is kept on the board, as a channel may be read by a cloud model (ADR-038).",
+        next="The page said so: write it again without the private part.",
+    ),
     "board_message_refused": LogEvent(
         "warning",
         what="The {role} agent's run {run_id}: a message for the message board was not kept ({reason}).",

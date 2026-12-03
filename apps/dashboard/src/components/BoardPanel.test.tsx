@@ -104,7 +104,7 @@ describe("BoardPanel", () => {
     render(<BoardPanel slug="eva" name="Eva" />);
     expect(await screen.findByText("Earlier messages are not shown.")).toBeInTheDocument();
     expect(screen.getByText(/Customer side/)).toBeInTheDocument();
-    expect(screen.getByText("Customers team")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Conversations" })).getByText("Customers team")).toBeInTheDocument();
   });
 
   it("shows one channel at a time when asked", async () => {
@@ -118,6 +118,90 @@ describe("BoardPanel", () => {
     expect(list).toHaveTextContent("Thanks, noted.");
     fireEvent.click(within(channels).getByRole("button", { name: "All channels" }));
     expect(screen.getByRole("list", { name: "Conversations" }).children).toHaveLength(2);
+  });
+
+  it("posts your message to the channel you pick, as a request when ticked, and shows it", async () => {
+    const kept = { ...note, id: "44444444-2222-4333-8444-555555555555", body: "Who can check sign-in?" };
+    const fetch = vi.fn((_path: string, init?: RequestInit) =>
+      Promise.resolve(
+        new Response(JSON.stringify(init?.method === "POST" ? { message: kept } : { messages: [request] }), {
+          status: init?.method === "POST" ? 201 : 200,
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    render(<BoardPanel slug="eva" name="Eva" />);
+    const form = await screen.findByRole("form", { name: "Write to the board" });
+    fireEvent.change(within(form).getByRole("combobox"), { target: { value: "help" } });
+    fireEvent.change(within(form).getByRole("textbox", { name: "Your message" }), {
+      target: { value: "  Who can check sign-in?  " },
+    });
+    fireEvent.click(within(form).getByRole("checkbox"));
+    fireEvent.click(within(form).getByRole("button", { name: "Post" }));
+    expect(await screen.findByText("Who can check sign-in?")).toBeInTheDocument();
+    const [path, init] = fetch.mock.calls[1] as [string, RequestInit];
+    expect(path).toBe("/api/workspaces/eva/board");
+    expect(JSON.parse(init.body as string)).toEqual({
+      channel: "help",
+      kind: "request",
+      body: "Who can check sign-in?",
+      reply_to: null,
+    });
+    expect(within(form).getByRole("textbox", { name: "Your message" })).toHaveValue("");
+  });
+
+  it("answers a conversation in its own channel and says a closed one reopens", async () => {
+    const fetch = vi.fn((_path: string, init?: RequestInit) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify(
+            init?.method === "POST"
+              ? { message: { ...note, id: "55555555-2222-4333-8444-555555555555", answers: true, channel: "project", thread_id: request.id } }
+              : { messages: [answer, request] },
+          ),
+          { status: init?.method === "POST" ? 201 : 200 },
+        ),
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    render(<BoardPanel slug="eva" name="Eva" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Answer" }));
+    const form = screen.getByRole("form", { name: "Write to the board" });
+    expect(within(form).queryByRole("combobox")).toBeNull();
+    expect(form).toHaveTextContent("Your answer reopens it for agents.");
+    fireEvent.change(within(form).getByRole("textbox", { name: "Your message" }), { target: { value: "Thanks." } });
+    fireEvent.click(within(form).getByRole("button", { name: "Post answer" }));
+    await screen.findByRole("button", { name: "Post" });
+    const sent: unknown = JSON.parse((fetch.mock.calls[1] as [string, RequestInit])[1].body as string);
+    expect(sent).toEqual({ channel: "project", kind: "discussion", body: "Thanks.", reply_to: request.id });
+  });
+
+  it("says plainly when your message held something private, and keeps your words to fix", async () => {
+    const fetch = vi.fn((_path: string, init?: RequestInit) =>
+      Promise.resolve(
+        init?.method === "POST"
+          ? new Response(JSON.stringify({ detail: "board.held_back" }), { status: 422 })
+          : new Response(JSON.stringify({ messages: [] }), { status: 200 }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    render(<BoardPanel slug="eva" name="Eva" />);
+    const form = await screen.findByRole("form", { name: "Write to the board" });
+    const box = within(form).getByRole("textbox", { name: "Your message" });
+    fireEvent.change(box, { target: { value: "write to fatima@example.com" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Post" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not kept: it held a key");
+    expect(box).toHaveValue("write to fatima@example.com");
+  });
+
+  it("never posts an empty message", async () => {
+    const fetch = serve(200, { messages: [] });
+    render(<BoardPanel slug="eva" name="Eva" />);
+    const form = await screen.findByRole("form", { name: "Write to the board" });
+    fireEvent.change(within(form).getByRole("textbox", { name: "Your message" }), { target: { value: "   " } });
+    expect(within(form).getByRole("button", { name: "Post" })).toBeDisabled();
+    fireEvent.submit(form);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a reply that is not a board", async () => {

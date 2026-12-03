@@ -1,13 +1,28 @@
-import { Lock, MessageSquare } from "lucide-react";
+import { Lock, MessageSquare, Reply } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ApiError, api, type BoardChannel, type BoardMessage } from "../api";
 
-// The project's message board (ADR-038, F14 slices 1 and 2a): notes agents leave each other and the Board.
+// The project's message board (ADR-038, F14 slices 1, 2a and 2b): notes agents leave each other and the Board.
 // Requests and discussion, never orders. Every message passed the leak check before it was kept.
 // The words were written by an agent or the Chairman: shown as plain text, never as markup.
 // You see every channel; each agent sees only its own channels and "help" (and Claude-based heads
 // never see customer-side conversations). A conversation closes to agents after 10 messages or 24 hours.
+// You can write too (slice 2b): start a conversation in any channel, or answer one, which reopens it.
+// Your words pass the same check as the agents' before they are kept.
+
+const MAX_CHARS = 1000;
+
+// Why your message was not kept, in plain words.
+function notKept(failure: unknown): string {
+  if (failure instanceof ApiError) {
+    if (failure.code === "board.held_back")
+      return "Not kept: it held a key, a password, customer details or a customer's name. Write it again without them.";
+    if (failure.code === "board.no_such_message") return "That conversation is no longer on this board.";
+    if (failure.status === 503) return "The laptop database did not answer. Is it running?";
+  }
+  return "Your message could not be kept. Please try again.";
+}
 
 // A read that fails says so quietly (it is background information, not something to act on now).
 function said(failure: unknown): string {
@@ -95,6 +110,35 @@ export function BoardPanel({ slug, name }: Props) {
   const [items, setItems] = useState<BoardMessage[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [shown, setShown] = useState<BoardChannel | "all">("all");
+  const [channel, setChannel] = useState<BoardChannel>("project");
+  const [asks, setAsks] = useState(false);
+  const [body, setBody] = useState("");
+  const [answering, setAnswering] = useState<Conversation | null>(null);
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  async function send() {
+    const words = body.trim();
+    if (words === "" || sending) return;
+    setSending(true);
+    setRefusal(null);
+    try {
+      const kept = await api.postToBoard(slug, {
+        channel: answering?.channel ?? channel,
+        kind: asks ? "request" : "discussion",
+        body: words,
+        reply_to: answering?.thread ?? null,
+      });
+      setItems((before) => [kept, ...(before ?? [])]);
+      setBody("");
+      setAsks(false);
+      setAnswering(null);
+    } catch (failure: unknown) {
+      setRefusal(notKept(failure));
+    } finally {
+      setSending(false);
+    }
+  }
 
   useEffect(() => {
     let live = true;
@@ -136,6 +180,73 @@ export function BoardPanel({ slug, name }: Props) {
           {problem}
         </p>
       )}
+      <form
+        aria-label="Write to the board"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void send();
+        }}
+        className="flex flex-col gap-2 rounded-lg border border-line bg-panel p-3"
+      >
+        {answering === null ? (
+          <label className="flex items-center gap-2 text-xs text-muted">
+            Channel
+            <select
+              value={channel}
+              onChange={(event) => { setChannel(event.target.value as BoardChannel); }}
+              className="rounded border border-line bg-panel px-2 py-1 text-xs text-ink"
+            >
+              {(Object.keys(CHANNEL_NAMES) as BoardChannel[]).map((value) => (
+                <option key={value} value={value}>
+                  {CHANNEL_NAMES[value]}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p className="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span>
+              Answering in {CHANNEL_NAMES[answering.channel]}:{" "}
+              <span className="text-ink">"{answering.messages[0]?.body.slice(0, 80)}"</span>
+            </span>
+            {answering.closed && <span>Your answer reopens it for agents.</span>}
+            <button
+              type="button"
+              onClick={() => { setAnswering(null); }}
+              className="font-medium text-brand-ink hover:underline"
+            >
+              Cancel
+            </button>
+          </p>
+        )}
+        <textarea
+          aria-label="Your message"
+          value={body}
+          maxLength={MAX_CHARS}
+          rows={2}
+          onChange={(event) => { setBody(event.target.value); }}
+          placeholder="A note for the agents: a request or discussion, never an order."
+          className="w-full rounded border border-line bg-panel px-2 py-1 text-sm text-ink"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-2 text-xs text-muted">
+            <input type="checkbox" checked={asks} onChange={(event) => { setAsks(event.target.checked); }} />
+            It asks for something
+          </label>
+          <button
+            type="submit"
+            disabled={sending || body.trim() === ""}
+            className="rounded-lg bg-brand px-3 py-1 text-xs font-medium text-on-brand disabled:opacity-50"
+          >
+            {sending ? "Posting…" : answering === null ? "Post" : "Post answer"}
+          </button>
+        </div>
+        {refusal && (
+          <p role="alert" className="text-xs text-alert">
+            {refusal}
+          </p>
+        )}
+      </form>
       {items.length === 0 && !problem && <p className="text-sm text-muted">No messages yet.</p>}
       {channels.length > 1 && (
         <div role="group" aria-label="Channels" className="flex flex-wrap gap-1 self-start rounded-xl bg-raised p-1">
@@ -176,6 +287,17 @@ export function BoardPanel({ slug, name }: Props) {
                   </li>
                 ))}
               </ol>
+              <button
+                type="button"
+                onClick={() => {
+                  setAnswering(talk);
+                  setRefusal(null);
+                }}
+                className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-brand-ink hover:underline"
+              >
+                <Reply aria-hidden="true" className="size-3" />
+                Answer
+              </button>
             </li>
           ))}
         </ul>

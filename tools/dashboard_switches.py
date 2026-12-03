@@ -32,6 +32,7 @@ from agentzaaheen.core.api.agents import (
     ToolIn,
     WorkspaceAgentsOut,
 )
+from agentzaaheen.core.api.board import PostIn
 from agentzaaheen.core.api.custom_mcp import DashboardCustomMcp
 from agentzaaheen.core.api.custom_plugins import DashboardCustomPlugins
 from agentzaaheen.core.api.registry import DashboardSwitches, PasskeyStatus, RegistryPage, Use
@@ -97,6 +98,7 @@ from agentzaaheen.core.policy import (
 from agentzaaheen.core.registry import Kind, PluginUpload, Registry
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner
+from agentzaaheen.core.runner.chairman_board import ChairmanBoard, ChairmanPost
 from agentzaaheen.core.sdk import ToolSpec
 from agentzaaheen.core.store import (
     AgentRow,
@@ -551,6 +553,18 @@ class LaptopSwitches:
             raise RuntimeError("the laptop database is not open")
         return await Board(self._db.scoped(LAPTOP_TENANT, workspace_id)).newest(limit)
 
+    async def post_to_board(self, workspace_id: UUID, posted: PostIn) -> ChairmanPost:
+        """Keep the Chairman's own message on a project's board, after the leak check (F14 slice 2b)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        prints = AllNamePrints(self._db.scoped(LAPTOP_TENANT))
+        names = StoreNames(prints, self._names) if self._names is not None else None
+        chairman = ChairmanBoard(self._db, LAPTOP_TENANT, self._clock, names=names)
+        return await chairman.post(
+            workspace_id, channel=posted.channel, kind=posted.kind, body=posted.body, reply_to=posted.reply_to
+        )
+
     async def check_mcp_drift(self) -> int:
         """Re-test every approved custom MCP server; how many changed and were switched off."""
         await self._open()
@@ -786,6 +800,11 @@ class LaptopBoard:
     async def newest(self, workspace_id: UUID, *, limit: int = 50) -> list[BoardMessage]:
         """The channel's newest messages, newest first."""
         return await self._switches.board(workspace_id, limit)
+
+    async def post(self, workspace_id: UUID, posted: PostIn) -> tuple[str, BoardMessage | None]:
+        """Keep the Chairman's message: its verdict, and the message when kept."""
+        done = await self._switches.post_to_board(workspace_id, posted)
+        return done.verdict.value, done.message
 
 
 class LaptopProposals:
