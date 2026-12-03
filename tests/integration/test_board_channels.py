@@ -93,6 +93,7 @@ def library(tmp_path: Path) -> RoleLibrary:
     )
     _write_pack(tmp_path, "head-of-engineering", "CEO only", "Claude Opus 5.5, medium effort")
     _write_pack(tmp_path, "sales", "CMO", "Local open-source model")
+    _write_pack(tmp_path, "project-lead", "CEO", "Local open-source model")  # a local board seat
     return load_roles(tmp_path)
 
 
@@ -215,6 +216,34 @@ def test_customer_work_is_marked_customer_side_and_so_is_every_answer_in_its_thr
     (reply, ask) = messages
     assert (ask.customer_side, ask.is_answer) == (True, False)
     assert (reply.customer_side, reply.thread, reply.channel) == (True, ask.id, BoardChannel.HELP)
+
+
+def test_what_a_run_writes_after_reading_customer_side_is_customer_side_too(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    run(_raw(test_db.app_url, body="A customer wrote in, upset about sign-in.", customer_side=True))
+
+    async def body() -> tuple[list[BoardMessage], RunReport, FakeAgent]:
+        async with open_db(test_db.app_url) as db:
+            ids = await _give(db, library, "monitoring", "head-of-engineering", "project-lead")
+            retold = _agent(
+                "monitoring", MessageDraft(channel=BoardChannel.HELP, body="Sign-in upsets people.")
+            )
+            await _runner(db, library).run(EVA, ids["monitoring"], retold)
+            to_board = _agent(
+                "project-lead", MessageDraft(channel=BoardChannel.BOARD, body="Heads: sign-in.")
+            )
+            refused = await _runner(db, library).run(EVA, ids["project-lead"], to_board)
+            head = FakeAgent(role_id="head-of-engineering", findings=(found(),))
+            await _runner(db, library).run(EVA, ids["head-of-engineering"], head)
+            return await _all(db), refused, head
+
+    messages, refused, head = run(body())
+    retold = next(m for m in messages if m.channel is BoardChannel.HELP)
+    assert retold.customer_side  # a new thread, yet its words may be the customer's
+    assert (refused.outcome, refused.messages, refused.messages_refused) == (RunOutcome.OK, 0, 1)
+    assert all(m.channel is not BoardChannel.BOARD for m in messages)
+    assert head.tickets[0].board == ()  # the Claude head sees neither
 
 
 # ---- where an agent may post

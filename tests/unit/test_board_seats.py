@@ -236,6 +236,17 @@ def test_a_head_may_post_in_board() -> None:
     assert (posted.channel, posted.kind) == (BoardChannel.BOARD, BoardKind.REQUEST)
 
 
+def test_a_head_shown_customer_side_words_cannot_post_in_board() -> None:
+    shown = message("a customer complaint").model_copy(update={"customer_side": True})
+    local_lead = shape("project-lead", shown, pack=card("CEO", LOCAL))
+    with pytest.raises(ShapeRefusal) as refused:
+        note("board: heads, look", local_lead)
+    assert refused.value.code == "loop.board_customer_side"
+    posted = note("help: who can look?", local_lead)
+    assert posted is not None
+    assert posted.channel is BoardChannel.HELP
+
+
 def test_reply_answers_the_numbered_message_in_its_own_channel() -> None:
     older = message("is the sign-in page slow for you?", at=8, channel=BoardChannel.HELP)
     newer = message("unrelated", at=9)
