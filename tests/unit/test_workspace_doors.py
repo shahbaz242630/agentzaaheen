@@ -56,6 +56,9 @@ DOORS = {
     # The knowledge test set: the laptop's own fixed workspaces, by the project each local test question
     # names; it only searches.
     "tools/knowledge_check.py",
+    # The Chairman's own board messages (F14 slice 2b): the workspace comes from the API door's address;
+    # an answer is looked up and kept only behind that workspace's wall.
+    "src/agentzaaheen/core/runner/chairman_board.py",
 }
 
 
