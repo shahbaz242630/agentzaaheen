@@ -133,6 +133,7 @@ class StepShape:
         self._calls_left = calls_left
         self._shown = tuple(reversed(board))  # numbered oldest first, as the model was shown them
         self._seat = seat
+        self._tainted = any(m.customer_side for m in board)  # its words may hold customer text
 
     def check(self, answer: str) -> Call | Answer:
         """The step, checked by code; a :class:`ShapeRefusal` says what was wrong."""
@@ -232,6 +233,12 @@ class StepShape:
         channel = self._seat.team if word == "team" else _CHANNEL_WORDS[word]
         if channel is None or not self._seat.may_post(channel):
             raise ShapeRefusal("loop.board_channel", f"you may post only with: {_channel_words(self._seat)}.")
+        if channel is BoardChannel.BOARD and self._tainted:
+            raise ShapeRefusal(
+                "loop.board_customer_side",
+                "you were shown customer conversations, so your note cannot go to the board channel: "
+                "use project or help.",
+            )
         return channel
 
     def _answering(self, number: int) -> BoardMessage:

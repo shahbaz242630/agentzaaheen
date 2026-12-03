@@ -799,6 +799,7 @@ class _Seen:
 _NOT_YOUR_CHANNEL = "board.not_your_channel"
 _NOT_SHOWN = "board.not_shown"
 _THREAD_CLOSED = "board.thread_closed"
+_CUSTOMER_SIDE_IN_BOARD = "board.customer_side_in_board"
 
 
 def _place(post: MessageDraft, seen: _Seen) -> tuple[BoardChannel, UUID | None, bool] | str:
@@ -806,19 +807,23 @@ def _place(post: MessageDraft, seen: _Seen) -> tuple[BoardChannel, UUID | None, 
 
     An answer must answer a message the run was shown, in a thread still open when it was read; the
     database checks the turn limit again as it keeps it. A new thread goes only to the seat's channels.
+    A run that was shown any customer-side message may have its words in what it writes: everything
+    it posts is customer side then, and never goes to ``board`` (whose readers run on Claude).
     """
+    tainted = seen.seat.posts_customer_side or any(m.customer_side for m in seen.board)
+    channel, thread = post.channel, None
     if post.reply_to is not None:
         shown = next((m for m in seen.board if m.id == post.reply_to), None)
         if shown is None:
             return _NOT_SHOWN
         if shown.thread_closed:
             return _THREAD_CLOSED
-        if not seen.seat.may_post(shown.channel):
-            return _NOT_YOUR_CHANNEL
-        return shown.channel, shown.thread, seen.seat.posts_customer_side or shown.customer_side
-    if not seen.seat.may_post(post.channel):
+        channel, thread = shown.channel, shown.thread
+    if not seen.seat.may_post(channel):
         return _NOT_YOUR_CHANNEL
-    return post.channel, None, seen.seat.posts_customer_side
+    if tainted and channel is BoardChannel.BOARD:
+        return _CUSTOMER_SIDE_IN_BOARD
+    return channel, thread, tainted
 
 
 def system_agent_id(role_id: str) -> UUID:
