@@ -162,8 +162,9 @@ def test_the_model_gets_the_opening_facts_first_and_the_changes_with_the_questio
         )
     )
     first, then = model.calls[0][0], model.calls[1][0]
-    assert first[1]["content"] == f"<facts>{NL}{facts()}{NL}</facts>{NL}{NL}Question: How is revenue?"
-    assert then[1]["content"] == first[1]["content"]  # the same start: the server reads it only once
+    assert first[1]["content"] == f"<facts>{NL}{facts()}{NL}</facts>"
+    assert first[3]["content"] == "Question: How is revenue?"
+    assert then[:3] == first[:3]  # the same start: the server reads it only once
     assert then[-1]["content"].startswith(f"<facts>{NL}{UPDATED}{NL}Card: Uptime")
     assert "Slowest answer (ms): 829" in then[-1]["content"]
     assert then[-1]["content"].endswith(f"<facts>{NL}DOCS{NL}</facts>{NL}{NL}Question: And uptime?")

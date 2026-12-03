@@ -57,6 +57,9 @@ REMEMBERED = (
 REMEMBERED_CHARS = 8000  # and at most this many characters of them, oldest dropped first
 # Records a Board inspection before it happens: (workspace slug, tool name, choice). Raises if it could not.
 Inspect = Callable[[str, str, str], Awaitable[None]]
+# The facts go in a message of their own, answered by this fixed line: the model server keeps a restart
+# point at the start of each user message, so a chat the Chairman comes back to resumes after its facts.
+FACTS_NOTED = "Noted. I will answer only from these facts."
 UPDATED = "Updated since the facts above (newer: these replace the cards with the same name):"
 LAST_STEP = "You have used all your tool calls. Write the final answer now, with no tool block."
 
@@ -173,23 +176,25 @@ def build_messages(  # noqa: PLR0913  # the question, then each part of the prom
 ) -> list[dict[str, str]]:
     """The exact first messages: the rules (plus tools), the facts, earlier exchanges, then the question.
 
-    ``facts`` open the conversation (with its first remembered question); ``updated`` (cards
-    changed since) and ``documents`` (found for this question) go with the newest question.
+    ``facts`` open the conversation in a message of their own (answered by :data:`FACTS_NOTED`);
+    ``updated`` (cards changed since) and ``documents`` (found for this question) go with the
+    newest question.
     ``history`` is sent as given (``FactChat`` trims it with :func:`remembered`).
     """
     system = SYSTEM_PROMPT if not tools else f"{SYSTEM_PROMPT}\n\n{tools_prompt(tools, skills)}"
-    messages = [{"role": "system", "content": system}]
-    opening = _block(facts)
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": _block(facts).rstrip()},
+        {"role": "assistant", "content": FACTS_NOTED},
+    ]
     for exchange in history:  # no earlier words may open or close a facts block
         messages += [
-            {"role": "user", "content": f"{opening}Question: {_unfenced(exchange.question)}"},
+            {"role": "user", "content": f"Question: {_unfenced(exchange.question)}"},
             {"role": "assistant", "content": _unfenced(exchange.answer)},
         ]
-        opening = ""
     newer = _block(f"{UPDATED}\n{updated}") if updated else ""
     found = _block(documents) if documents else ""
-    user = f"{opening}{newer}{found}Question: {question}"
-    return [*messages, {"role": "user", "content": user}]
+    return [*messages, {"role": "user", "content": f"{newer}{found}Question: {question}"}]
 
 
 def _block(text: str) -> str:

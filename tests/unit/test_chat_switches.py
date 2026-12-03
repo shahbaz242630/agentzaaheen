@@ -141,7 +141,7 @@ def test_a_follow_up_opens_with_the_facts_the_conversation_opened_with() -> None
     asyncio.run(talk.ask("q1", "Card: Uptime (x)\n  - Slowest: 1", "eva"))
     asyncio.run(talk.ask("q2", "Card: Uptime (x)\n  - Slowest: 2", "eva", (Exchange("q1", "first"),)))
     first, then = model.sent
-    assert then[1]["content"] == first[1]["content"]
+    assert then[:3] == first[:3]
     assert "Slowest: 2" in then[-1]["content"]
 
 
