@@ -107,6 +107,26 @@ def test_an_unreadable_name_list_still_checks_secrets(test_db: ScratchDb) -> Non
     assert fine.verdict is PostVerdict.POSTED  # type: ignore[attr-defined]
 
 
+def test_without_a_name_list_secrets_and_customer_details_are_still_checked(test_db: ScratchDb) -> None:
+    async def body() -> tuple[object, object]:
+        async with open_db(test_db.app_url) as db:
+            chairman = ChairmanBoard(db, TENANT, Clock())  # the laptop has no name key today
+            email = await chairman.post(
+                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body="mail fatima@example.com"
+            )
+            named = await chairman.post(
+                EVA,
+                channel=BoardChannel.PROJECT,
+                kind=BoardKind.DISCUSSION,
+                body="Fatima Al Mansoori called.",
+            )
+            return email, named
+
+    email, named = run(body())
+    assert email.verdict is PostVerdict.HELD_BACK  # type: ignore[attr-defined]
+    assert named.verdict is PostVerdict.POSTED  # type: ignore[attr-defined]  # no list: names are not known
+
+
 def test_the_chairmans_answer_stays_in_its_conversation_and_reopens_it(test_db: ScratchDb) -> None:
     root = _thread(test_db.app_url, 10)  # closed to agents: 10 messages
 

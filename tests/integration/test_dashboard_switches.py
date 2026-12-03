@@ -27,6 +27,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api.agents import SwitchIn
 from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.api.board import PostIn
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError, Site
 from agentzaaheen.core.llm_gateway import prints_of
@@ -37,6 +38,7 @@ from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Tr
 from agentzaaheen.core.store import (
     AuditRow,
     AuditRows,
+    BoardChannel,
     Database,
     DatabaseSettings,
     NamePrints,
@@ -752,3 +754,22 @@ def test_a_plugin_skill_approved_with_windows_hello_reaches_the_chat(
         off = client.post("/api/plugins/custom/laptop-tools/off", json={}, headers=OURS)
         assert off.json()["plugins"][0]["status"] == "requested"
     assert run(chat_gets()) == []
+
+
+def test_the_chairman_posts_on_a_projects_board_from_the_laptop(laptop_url: SecretStr) -> None:
+    eva = next(w for w in laptop_db.LAPTOP_WORKSPACES if w.slug == "eva")
+
+    async def body() -> tuple[str, list[str]]:
+        switches = _switches(laptop_url)
+        try:
+            board = dashboard_switches.LaptopBoard(switches)
+            verdict, _ = await board.post(
+                eva.workspace_id, PostIn(channel=BoardChannel.HELP, body="Who can help?")
+            )
+            return verdict, [m.body for m in await board.newest(eva.workspace_id)]
+        finally:
+            await switches.close()
+
+    verdict, bodies = run(body())
+    assert verdict == "board.posted"
+    assert "Who can help?" in bodies
