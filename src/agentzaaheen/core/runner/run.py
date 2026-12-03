@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -77,7 +77,7 @@ from agentzaaheen.core.policy import (
 from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND as MCP_TARGET_KIND
 from agentzaaheen.core.runner.agent import AgentResult, AgentWork, RunTicket, SystemWork, _mint
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
-from agentzaaheen.core.runner.leak import check_findings
+from agentzaaheen.core.runner.leak import check_findings, check_messages
 from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, NeedsALookError
 from agentzaaheen.core.sdk import (
     DataClass,
@@ -94,6 +94,8 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.store import (
     AgentRows,
+    Board,
+    BoardMessage,
     Bookmarks,
     Database,
     Records,
@@ -107,6 +109,7 @@ from agentzaaheen.core.store import (
 _FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
 _CODE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 _SYSTEM = UUID("6f1c7c9e-2b1d-5e57-9a54-7a7a3b0e5c11")  # the namespace of built-in jobs' fixed ids
+BOARD_READ = 10  # the channel's newest messages a run reads (F14 slice 1)
 CLOSE_GRACE = timedelta(seconds=60)  # after the time budget: time to save the end before "interrupted"
 _ACTOR = "system:runner"
 
@@ -128,6 +131,7 @@ class RunCode(StrEnum):
     BAD_RESULT = "run.bad_result"
     END_NOT_WRITTEN = "run.end_not_written"
     LEAK_HELD_BACK = "run.leak_held_back"  # a finding held a secret: not saved (checkpoint 4)
+    MESSAGE_HELD_BACK = "run.message_held_back"  # a board post held something private: not kept (F14)
     BOOKMARKS_UNREADABLE = "run.bookmarks_unreadable"  # where the agent got to could not be read
 
 
@@ -148,6 +152,8 @@ class RunReport:
     detail: str | None = None  # needs a look: the last refused answer's code
     held_back: int = 0  # findings not saved because they held a secret (checkpoint 4)
     bookmarks: int = 0  # bookmarks moved with the run's end
+    messages: int = 0  # message-board posts kept (F14)
+    messages_held_back: int = 0  # posts not kept: the leak check found something (checkpoint 4)
 
     @property
     def started(self) -> bool:
@@ -254,6 +260,7 @@ class Runner:
             bookmarks = await Bookmarks(scope).of(who.agent_id)
         except StoreError:
             return await self._denied(scope, who, RunCode.BOOKMARKS_UNREADABLE, now)
+        board = await self._board(scope, who)
         deadline = now + timedelta(seconds=work.budget.seconds) + CLOSE_GRACE
         start = RunStart(run_id, who.agent_id, who.role_id, who.version, now, deadline)
         try:
@@ -313,6 +320,7 @@ class Runner:
             model=checked,
             bookmarks=bookmarks,
             door=door,
+            board=board,
         )
         worked = await _work(work, ticket)
         steps = checked.attempts if checked is not None else 0
@@ -392,7 +400,9 @@ class Runner:
     ) -> RunReport:
         outcome, code, result = worked.outcome, worked.code, worked.result
         workspace = scope.require_workspace()
-        checked = check_findings(result.findings if result is not None else (), await self._known_names())
+        names = await self._known_names()
+        checked = check_findings(result.findings if result is not None else (), names)
+        posts, posts_held = check_messages(result.messages if result is not None else (), names)
         if checked.held_back or checked.retagged:
             await self._said_leaks(start, workspace, checked.held_back, checked.retagged)
         if checked.held_back:
@@ -403,6 +413,20 @@ class Runner:
         findings = [
             Finding(tenant_id=self._tenant, project_id=workspace, run_id=start.run_id, **d.model_dump())
             for d in checked.kept
+        ]
+        messages = [
+            BoardMessage(
+                id=uuid4(),
+                tenant_id=self._tenant,
+                project_id=workspace,
+                author=f"agent:{start.agent_id}",
+                role=start.role_id,
+                run_id=start.run_id,
+                kind=post.kind,
+                body=post.body,
+                posted_at=now,
+            )
+            for post in posts
         ]
         # Bookmarks move only past what was saved: nothing held back. (Only a run that ended well has a
         # result; one that failed, timed out or needs a look has none, so its bookmarks stay too.)
@@ -432,7 +456,9 @@ class Runner:
                 outcome=outcome,
                 error_code=code,
             )
-            await Records(scope).end_run(record, findings, moves, moved_at=now, proposals=door.proposals)
+            await Records(scope).end_run(
+                record, findings, moves, moved_at=now, proposals=door.proposals, messages=messages
+            )
         except StoreError as exc:
             # The start stays without an end: it is closed as interrupted after its deadline.
             say(
@@ -480,9 +506,67 @@ class Runner:
             run_id=start.run_id,
             extra={"outcome": outcome.value},
         )
+        await self._said_posts(start, workspace, messages, posts_held)
         return RunReport(
-            outcome, code, start.run_id, len(findings), worked.detail, checked.held_back, len(moves)
+            outcome,
+            code,
+            start.run_id,
+            len(findings),
+            worked.detail,
+            checked.held_back,
+            len(moves),
+            len(messages),
+            posts_held,
         )
+
+    async def _board(self, scope: Scoped, who: _Who) -> tuple[BoardMessage, ...]:
+        """The channel's newest messages for the run to read; none (and a line) if they can't be read."""
+        try:
+            return tuple(await Board(scope).newest(BOARD_READ))
+        except StoreError as exc:  # the board is context, not a must: the run goes on without it
+            say(self._log, "board_unreadable", role=who.role_id, code=exc.code.value)
+            return ()
+
+    async def _said_posts(
+        self, start: RunStart, workspace: UUID, kept: Sequence[BoardMessage], held_back: int
+    ) -> None:
+        """A line and an audit entry per message kept, and one for those held back (never the text)."""
+        for message in kept:
+            say(
+                self._log,
+                "board_message_posted",
+                role=start.role_id,
+                run_id=str(start.run_id),
+                kind=message.kind.value,
+            )
+            await self._audit(
+                "board.message_posted",
+                AuditOutcome.ALLOW,
+                None,
+                workspace_id=workspace,
+                agent_id=start.agent_id,
+                now=message.posted_at,
+                run_id=start.run_id,
+                extra={"message_id": str(message.id), "kind": message.kind.value},
+            )
+        if held_back:
+            say(
+                self._log,
+                "board_message_held_back",
+                role=start.role_id,
+                run_id=str(start.run_id),
+                held_back=held_back,
+            )
+            await self._audit(
+                "board.message_held_back",
+                AuditOutcome.DENY,
+                RunCode.MESSAGE_HELD_BACK,
+                workspace_id=workspace,
+                agent_id=start.agent_id,
+                now=self._clock(),
+                run_id=start.run_id,
+                extra={"held_back": str(held_back)},
+            )
 
     async def _known_names(self) -> KnownNames | None:
         """Our customers' names for the leak check, or ``None`` (no list, or it could not be read)."""

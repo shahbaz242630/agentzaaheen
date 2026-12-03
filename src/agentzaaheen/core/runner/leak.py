@@ -32,7 +32,7 @@ from uuid import UUID
 
 from agentzaaheen.core.llm_gateway import Found, KnownNames, customer_details_in
 from agentzaaheen.core.llm_gateway.cloud_check import MAX_CHECKED_CHARS
-from agentzaaheen.core.runner.agent import FindingDraft
+from agentzaaheen.core.runner.agent import FindingDraft, MessageDraft
 from agentzaaheen.core.sdk import Action, ActionLevel, DataClass, contains_secret, max_data_class
 
 SECRET = "secret"  # noqa: S105  # nosec B105  # the kind of thing found, not a password
@@ -104,6 +104,26 @@ def check_findings(drafts: Iterable[FindingDraft], names: KnownNames | None) -> 
             continue
         kept.append(draft)
     return CheckedFindings(tuple(kept), held_back, retagged)
+
+
+def check_messages(
+    drafts: Iterable[MessageDraft], names: KnownNames | None
+) -> tuple[tuple[MessageDraft, ...], int]:
+    """The messages with nothing to hide, and how many were held back (F14).
+
+    Stricter than findings: a channel may later be read by a Claude-based head (ADR-038), so a
+    message with a secret, customer details or one of our customers' names (when there is a list,
+    as for findings: messages stay inside, like findings), or one too long to check, is never kept;
+    findings with customer details are kept and re-tagged, messages are not.
+    """
+    kept: list[MessageDraft] = []
+    held_back = 0
+    for draft in drafts:
+        if leak_check([draft.body], names).hits:
+            held_back += 1
+            continue
+        kept.append(draft)
+    return tuple(kept), held_back
 
 
 def _texts_of(draft: FindingDraft) -> list[str]:

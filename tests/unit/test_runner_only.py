@@ -36,6 +36,7 @@ def _ticket(seal: object) -> RunTicket:
         model=None,
         bookmarks={},
         door=None,
+        board=(),
         seal=seal,
     )
 

@@ -38,6 +38,7 @@ from agentzaaheen.core.runner import (
     ShapeRefusal,
     system_agent_id,
 )
+from agentzaaheen.core.runner.agent import MessageDraft
 from agentzaaheen.core.sdk import (
     DataClass,
     Evidence,
@@ -52,6 +53,8 @@ from agentzaaheen.core.store import (
     RUN_INTERRUPTED,
     AgentRows,
     AuditRows,
+    Board,
+    BoardKind,
     Database,
     KillSwitchRows,
     ModelCalls,
@@ -848,3 +851,88 @@ def test_an_unreadable_name_list_still_runs_the_other_nets(test_db: ScratchDb, l
 
     classes = sorted(row["data_class"] for row in run(body()))
     assert classes == ["customer-pii", "public"]
+
+
+# ---- the message board through the runner (F14 slice 1)
+
+
+def test_a_runs_message_is_kept_with_its_end_and_the_next_run_reads_it(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    note = MessageDraft(kind=BoardKind.REQUEST, body="Could someone check the status page?")
+    first = FakeAgent(answer=AgentResult(findings=(found(),), messages=(note,)))
+    second = FakeAgent()
+
+    async def body() -> tuple[RunReport, list[tuple[str, str]]]:
+        async with open_db(test_db.app_url) as db:
+            agent = await _ready(db, library)
+            report = await checked_runner(db, library).run(EVA, agent, first)
+            await checked_runner(db, library).run(EVA, agent, second)
+            return report, await _audit(db)
+
+    report, audit = run(body())
+    assert (report.outcome, report.messages, report.messages_held_back) == (RunOutcome.OK, 1, 0)
+    (read,) = second.tickets[0].board  # the next run gets it, as data
+    assert (read.body, read.kind, read.role, read.run_id) == (
+        note.body,
+        BoardKind.REQUEST,
+        "monitoring",
+        report.run_id,
+    )
+    assert first.tickets[0].board == ()  # nothing on the board yet when the first one ran
+    assert ("board.message_posted", "run.ok") in audit
+
+
+@pytest.mark.parametrize(
+    "text", [f"the log printed {LEAKED}", "Reply to fatima@example.com", "Fatima Al Mansoori asked again."]
+)
+def test_a_message_holding_anything_private_is_never_kept(
+    test_db: ScratchDb, library: RoleLibrary, text: str
+) -> None:
+    agent_code = FakeAgent(answer=AgentResult(findings=(found(),), messages=(MessageDraft(body=text),)))
+
+    async def body() -> tuple[RunReport, int, list[tuple[str, str]]]:
+        async with open_db(test_db.app_url) as db:
+            report = await checked_runner(db, library).run(EVA, await _ready(db, library), agent_code)
+            return report, len(await Board(db.scoped(TENANT, EVA)).newest()), await _audit(db)
+
+    report, kept, audit = run(body())
+    assert (report.outcome, report.findings, report.messages, report.messages_held_back) == (
+        RunOutcome.OK,  # the finding was fine: the run delivered
+        1,
+        0,
+        1,
+    )
+    assert kept == 0
+    assert ("board.message_held_back", "run.message_held_back") in audit
+
+
+def test_a_board_that_cannot_be_read_does_not_stop_the_run(
+    test_db: ScratchDb, library: RoleLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_args: object, **_kwargs: object) -> NoReturn:
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+
+    monkeypatch.setattr(Board, "newest", broken)
+    agent_code = FakeAgent(findings=(found(),))
+
+    async def body() -> RunReport:
+        async with open_db(test_db.app_url) as db:
+            return await checked_runner(db, library).run(EVA, await _ready(db, library), agent_code)
+
+    report = run(body())
+    assert (report.outcome, report.findings) == (RunOutcome.OK, 1)
+    assert agent_code.tickets[0].board == ()
+
+
+def test_a_runs_message_stays_in_its_own_workspace(test_db: ScratchDb, library: RoleLibrary) -> None:
+    agent_code = FakeAgent(answer=AgentResult(messages=(MessageDraft(body="Only for Eva."),)))
+
+    async def body() -> tuple[int, int]:
+        async with open_db(test_db.app_url) as db:
+            await checked_runner(db, library).run(EVA, await _ready(db, library), agent_code)
+            eva = await Board(db.scoped(TENANT, EVA)).newest()
+            zaaheen = await Board(db.scoped(TENANT, ZAAHEEN)).newest()
+            return len(eva), len(zaaheen)
+
+    assert run(body()) == (1, 0)

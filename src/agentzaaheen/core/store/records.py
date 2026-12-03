@@ -19,6 +19,7 @@ import asyncpg
 from pydantic import BaseModel
 
 from agentzaaheen.core.sdk import Action, ActionStatus, Event, Finding, RunRecord
+from agentzaaheen.core.store.board import INSERT_MESSAGE, BoardMessage, message_values
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, MOVE_BOOKMARK
 from agentzaaheen.core.store.db import Scoped, require_aware, written
 
@@ -216,7 +217,7 @@ class Records:
         async with self._scope.write("an agent run") as conn:
             await conn.execute(_INSERT_RUN, *values)
 
-    async def end_run(
+    async def end_run(  # noqa: PLR0913  # the run, then each kind of thing it leaves
         self,
         run: RunRecord,
         findings: Sequence[Finding],
@@ -224,8 +225,12 @@ class Records:
         *,
         moved_at: datetime | None = None,
         proposals: Sequence[Action] = (),
+        messages: Sequence[BoardMessage] = (),
     ) -> None:
         """Store a run's end, its findings, its proposals, then its moved bookmarks: all of it, or none (F11).
+
+        ``messages`` are the run's message-board posts (F14), already through the leak check:
+        saved after the run, so each names a run that exists.
 
         Proposals (draft and act calls the gate turned into actions, F20 3b-1a) are saved here, with
         the run they came from, because an action must name a run that exists.
@@ -234,8 +239,12 @@ class Records:
         transaction, so it never moves past a finding that was not saved.
         """
         require_aware(run.started_at)
-        if any(f.run_id != run.id for f in findings) or any(a.run_id != run.id for a in proposals):
-            raise ValueError("every finding and proposal must name the run it came from")
+        if (
+            any(f.run_id != run.id for f in findings)
+            or any(a.run_id != run.id for a in proposals)
+            or any(m.run_id != run.id for m in messages)
+        ):
+            raise ValueError("every finding, proposal and message must name the run it came from")
         moves = dict(bookmarks or {})
         if len(moves) > MAX_BOOKMARKS:
             raise ValueError(f"at most {MAX_BOOKMARKS} bookmarks")
@@ -253,6 +262,8 @@ class Records:
                 await conn.execute(_INSERT_FINDING, *row)
             for action in actions:
                 await conn.fetchval(_INSERT_ACTION, *action)
+            for message in messages:
+                await conn.execute(INSERT_MESSAGE, *message_values(message))
             for name, value in sorted(moves.items()):
                 await conn.execute(MOVE_BOOKMARK, *self._key, agent_id, name, value, run.id, moved_at)
 

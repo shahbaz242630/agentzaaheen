@@ -52,6 +52,7 @@ from agentzaaheen.core.store.agents import (
     WorkspaceSettings,
 )
 from agentzaaheen.core.store.audit import AuditRow, AuditRows
+from agentzaaheen.core.store.board import CHAIRMAN, MAX_MESSAGE_CHARS, Board, BoardKind, BoardMessage
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, Bookmarks
 from agentzaaheen.core.store.chats import MAX_TURNS, ChatRows, ChatThread, KeptTurn, SealedTurn, Sealer
 from agentzaaheen.core.store.custom_mcp import (
@@ -113,10 +114,12 @@ from agentzaaheen.core.store.workspaces import (
 )
 
 __all__ = [
+    "CHAIRMAN",
     "COMPANY",
     "INTERRUPTED",
     "LATEST_VERSION",
     "MAX_BOOKMARKS",
+    "MAX_MESSAGE_CHARS",
     "MAX_PAGE",
     "MAX_ROWS",
     "MAX_SERVERS",
@@ -135,6 +138,9 @@ __all__ = [
     "Archived",
     "AuditRow",
     "AuditRows",
+    "Board",
+    "BoardKind",
+    "BoardMessage",
     "Bookmarks",
     "BriefingRow",
     "BriefingState",

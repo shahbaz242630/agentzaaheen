@@ -21,7 +21,7 @@ from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner
 from agentzaaheen.core.runner.tool_loop import MAX_CALLS, ToolLoopWork
-from agentzaaheen.core.store import McpCallRows
+from agentzaaheen.core.store import Board, BoardKind, McpCallRows
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, audited, rig
 from tests.integration.test_custom_mcp_calls import Answer
@@ -245,3 +245,23 @@ def test_a_refused_call_or_a_proposal_is_not_a_source(test_db: ScratchDb, librar
         return str(report.outcome), report.detail
 
     assert rig(test_db, library, use) == ("could_not_run", "loop.unseen_source")
+
+
+def test_the_answers_board_note_is_kept_on_the_projects_board(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    # F14 slice 1: the model agent leaves its note through the runner, after the leak check.
+    noted = answer("none", "board: request: could Monitoring watch the status page?\nTwo pages.")
+    model = ScriptedModel([noted])
+
+    async def use(r: Rig) -> tuple[str, list[tuple[str, BoardKind, str | None]], list[asyncpg.Record]]:
+        agent = await agent_with_tools(r)
+        await runner(r, model).run(EVA, agent, ToolLoopWork("ops", "Find status pages."))
+        board = await Board(r.db.scoped(TENANT, EVA)).newest()
+        return str(len(board)), [(m.body, m.kind, m.role) for m in board], await findings(r)
+
+    count, board, found = rig(test_db, library, use)
+    assert count == "1"
+    assert board == [("could Monitoring watch the status page?", BoardKind.REQUEST, "ops")]
+    (finding,) = found
+    assert "board:" not in finding["body"]  # the note is not part of the finding

@@ -14,6 +14,7 @@ import {
 import { capWords, centsFrom, money } from "../format";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { AgentAsk } from "./AgentAsk";
+import { BoardPanel } from "./BoardPanel";
 import { ProposalsPanel } from "./ProposalsPanel";
 import { ScoutPanel } from "./ScoutPanel";
 
@@ -306,6 +307,7 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
       </section>
 
       <ProposalsPanel key={`proposals-${slug}`} slug={slug} name={name} />
+      <BoardPanel key={`board-${slug}`} slug={slug} name={name} />
     </div>
   );
 }

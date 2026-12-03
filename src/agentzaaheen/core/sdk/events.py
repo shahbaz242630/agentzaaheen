@@ -152,6 +152,26 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "customer details never reach a cloud model.",
         next="A held-back finding means the agent copied a key or password: tell Claude which agent.",
     ),
+    "board_message_posted": LogEvent(
+        "info",
+        what="The {role} agent's run {run_id} left a message ({kind}) on its project's message board.",
+        why="Agents leave each other and the Board notes: requests and discussion, never orders (ADR-038); "
+        "the message passed the leak check before it was kept.",
+    ),
+    "board_message_held_back": LogEvent(
+        "warning",
+        what="The {role} agent's run {run_id}: {held_back} message(s) for the message board held back.",
+        why="A message is kept only if it holds no secret, customer details or customer name, as a channel "
+        "may later be read by a cloud model (ADR-038, checkpoint 4).",
+        next="If it keeps happening, tell Claude which agent: its instructions may make it copy "
+        "private data.",
+    ),
+    "board_unreadable": LogEvent(
+        "warning",
+        what="The {role} agent's run started without its project's message board: it could not be read.",
+        why="The board is context for the run, not a must, so the run goes on without it.",
+        explains="code",
+    ),
     "leak_names_unreadable": LogEvent(
         "warning",
         what="The leak check could not read our customers' names, so names were not checked this run.",
