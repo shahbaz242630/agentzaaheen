@@ -7,6 +7,7 @@ checks are in ``tests/integration/test_board_channels.py``.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -23,7 +24,8 @@ from agentzaaheen.core.policy.board import (
 from agentzaaheen.core.runner.agent import MessageDraft
 from agentzaaheen.core.runner.shape import ShapeRefusal
 from agentzaaheen.core.runner.tool_loop import MAX_CALLS, Answer, StepShape, board_text, messages_for
-from agentzaaheen.core.store import CHAIRMAN, BoardChannel, BoardKind, BoardMessage
+from agentzaaheen.core.store import CHAIRMAN, Board, BoardChannel, BoardKind, BoardMessage
+from agentzaaheen.core.store.board import MAX_READ
 
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
 TENANT = UUID("00000000-0000-4000-8000-0000000000e1")
@@ -323,3 +325,32 @@ def test_the_prompt_names_only_the_seats_channels() -> None:
     assert "board (the heads and the Chairman)" in head
     plain = messages_for({}, (), "task")[0]["content"]
     assert "project (the default), help;" in plain
+
+
+# ---- the store's own checks (no database needed)
+
+
+class _Scope:
+    tenant_id = TENANT
+
+    def require_workspace(self) -> UUID:
+        return EVA
+
+    def connection(self) -> object:
+        raise AssertionError("no database read expected")
+
+
+def test_a_message_in_board_can_never_be_customer_side() -> None:
+    fields = {**message("x", channel=BoardChannel.BOARD).model_dump(), "customer_side": True}
+    with pytest.raises(ValueError, match="never holds customer-side"):
+        BoardMessage.model_validate(fields)
+
+
+def test_reading_no_channels_reads_nothing_and_limits_are_checked() -> None:
+    board = Board(_Scope())  # type: ignore[arg-type]
+    assert asyncio.run(board.readable((), customer_side=False, now=NOW)) == []
+    for limit in (0, MAX_READ + 1):
+        with pytest.raises(ValueError, match="read 1 to"):
+            asyncio.run(board.readable((BoardChannel.HELP,), customer_side=False, now=NOW, limit=limit))
+        with pytest.raises(ValueError, match="read 1 to"):
+            asyncio.run(board.newest(limit))
