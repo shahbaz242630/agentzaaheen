@@ -36,7 +36,7 @@ const SUMMARY: DailySummary = {
   ],
   compared_with: "2026-10-24",
   alerts: { opened: 2, closed: 1, counted_since: "2026-10-24T20:00:00Z" },
-  agents: { agents: 3, on: 1, workspace_on: true, spent_minor: 40, cap_minor: 500 },
+  agents: { agents: 3, on: 1, workspace_on: true, spent_minor: 40, cap_minor: 500, missed: [], missed_count: 0, skipped: [], skipped_count: 0 },
   scout: { state: "done", at: NOW, recommended: ["monitoring", "security"], reason: null },
 };
 const DAY: SummaryDay = { day: "2026-10-25", made_at: NOW, line: "Could not read Revenue; Needs you now.", summary: SUMMARY };
@@ -112,11 +112,42 @@ describe("a workspace's daily summary", () => {
   });
 
   it("says none yet for a workspace with no agents, never 0 of 0", async () => {
-    const none = { ...SUMMARY, agents: { agents: 0, on: 0, workspace_on: false, spent_minor: 0, cap_minor: null } };
+    const none = {
+      ...SUMMARY,
+      agents: { agents: 0, on: 0, workspace_on: false, spent_minor: 0, cap_minor: null, missed: [], missed_count: 0, skipped: [], skipped_count: 0 },
+    };
     serve({ [SUMMARIES]: { connected: true, days: [{ ...DAY, summary: none }] } });
     render(<DailySummaryPanel slug="sage" />);
     expect(await screen.findByText("Agents: none yet")).toBeInTheDocument();
     expect(screen.queryByText(/0 of 0/)).not.toBeInTheDocument();
+  });
+
+  it("shows a summary as the server sends it, with runs that did not run or were skipped", async () => {
+    // The server has sent these since F11 (26 Oct 2026); the page refused them until 3 Dec 2026.
+    const agents = {
+      agents: 3,
+      on: 1,
+      workspace_on: true,
+      spent_minor: 40,
+      cap_minor: 500,
+      missed: [{ role: "monitoring", reason: "run.crashed" }],
+      missed_count: 2,
+      skipped: [{ role: "monitoring", reason: "agent.off", count: 4 }],
+      skipped_count: 4,
+    };
+    serve({ [SUMMARIES]: { connected: true, days: [{ ...DAY, summary: { ...SUMMARY, agents } }] } });
+    render(<DailySummaryPanel slug="sage" />);
+    expect(await screen.findByText("Runs that did not run: 2 (monitoring: run.crashed, …)")).toBeInTheDocument();
+    expect(screen.getByText("Runs skipped (off, paused or stopped): 4")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("still reads a summary saved before those fields existed", async () => {
+    const older = { ...SUMMARY, agents: { agents: 3, on: 1, workspace_on: true, spent_minor: 40, cap_minor: 500 } };
+    serve({ [SUMMARIES]: { connected: true, days: [{ ...DAY, summary: older }] } });
+    render(<DailySummaryPanel slug="sage" />);
+    expect(await screen.findByText("Agents: 1 of 3 on · spent $0.40 · cap $5.00")).toBeInTheDocument();
+    expect(screen.queryByText(/Runs that did not run/)).not.toBeInTheDocument();
   });
 
   it("never guesses from a saved summary that no longer reads", async () => {

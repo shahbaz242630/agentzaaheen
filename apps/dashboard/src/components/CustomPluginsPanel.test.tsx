@@ -117,6 +117,7 @@ describe("custom plugins", () => {
     render(<CustomPluginsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Review" }));
     expect(await screen.findByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
+    expect(screen.getByText(/Nothing in it runs or can be used yet/)).toBeInTheDocument();
     expect(document.querySelector("img")).toBeNull();
     expect(screen.getByText(/rm -rf/)).toBeInTheDocument();
     expect(screen.getByText(/It never\s+runs in Agent Zaaheen/)).toBeInTheDocument();
@@ -217,6 +218,8 @@ describe("custom plugins", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "Approve tidy" }));
     await userEvent.click(screen.getByRole("button", { name: /Approve 1 skill with Windows Hello/ }));
     expect(await screen.findByText("Approved · 1 skill used by the chat")).toBeInTheDocument();
+    expect(screen.getByText(/only the skills marked approved are used, by the chat/)).toBeInTheDocument();
+    expect(screen.queryByText(/can be used yet/)).toBeNull(); // never "nothing can be used" once approved
     const sent = fetch.mock.calls.find(([path]) => path === "/api/plugins/custom/note-tools/approve");
     expect(JSON.parse(sent?.[1]?.body as string)).toEqual({ fingerprint: "a".repeat(64), skills: ["tidy"] });
   });

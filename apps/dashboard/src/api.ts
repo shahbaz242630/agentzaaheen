@@ -435,6 +435,13 @@ export const DailySummary = z.strictObject({
       workspace_on: z.boolean(),
       spent_minor: z.int().nonnegative(),
       cap_minor: z.int().nonnegative().nullable(),
+      // Runs that did not run, and runs skipped as not meant to run (F11; older summaries have none).
+      missed: z.array(z.strictObject({ role: item, reason: code })).default([]),
+      missed_count: z.int().nonnegative().default(0),
+      skipped: z
+        .array(z.strictObject({ role: item.nullable(), reason: code, count: z.int().positive() }))
+        .default([]),
+      skipped_count: z.int().nonnegative().default(0),
     })
     .nullable(),
   scout: z

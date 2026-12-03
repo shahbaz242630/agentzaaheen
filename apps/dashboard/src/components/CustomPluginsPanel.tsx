@@ -119,7 +119,9 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
   return (
     <div className="mt-3 flex flex-col gap-4 border-t border-line pt-3 text-sm">
       <p className="text-xs text-faint">
-        Everything below is in the plugin's own words. Not checked. Nothing in it runs or can be used yet.
+        {plugin.approved_skills.length > 0
+          ? "Everything below is in the plugin's own words. Nothing in it runs; only the skills marked approved are used, by the chat."
+          : "Everything below is in the plugin's own words. Not checked. Nothing in it runs or can be used yet."}
       </p>
       {(review.hooks || review.scripts > 0) && (
         <p className="flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-ink">

@@ -188,6 +188,18 @@ function SummaryFacts({ summary, line }: { summary: DailySummary; line: string |
           {capWords(agents.cap_minor)}
         </p>
       )}
+      {agents !== null && agents.missed_count > 0 && (
+        <p className="text-muted">
+          Runs that did not run: {String(agents.missed_count)} (
+          {agents.missed.map((m) => `${m.role}: ${m.reason}`).join(", ")}
+          {agents.missed_count > agents.missed.length ? ", …" : ""})
+        </p>
+      )}
+      {agents !== null && agents.skipped_count > 0 && (
+        <p className="text-muted">
+          Runs skipped (off, paused or stopped): {String(agents.skipped_count)}
+        </p>
+      )}
       {scout !== null && <p className="text-muted">{scoutWords(scout)}</p>}
       {summary.sample_left_out.length > 0 && (
         <p className="text-faint">Left out (sample data, not real): {summary.sample_left_out.join(", ")}.</p>

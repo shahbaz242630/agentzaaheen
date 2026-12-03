@@ -175,6 +175,14 @@ class FactChat:
                 messages, max_tokens=self._max_tokens, temperature=self._temperature
             )
             call = None if last else parse_call(reply)
+            if call is None and not strip_calls(reply) and not (last and step > 0):
+                # Nothing usable (a tool block we can't read, or cut off at the length limit): ask once
+                # more for a plain answer rather than failing the question (seen live, 3 Dec 2026).
+                say(self._log, "chat_answer_asked_again")
+                messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": LAST_STEP}]
+                reply = await self._model.chat(
+                    messages, max_tokens=self._max_tokens, temperature=self._temperature
+                )
             if call is None:
                 return ChatReply(answer=_final(reply), used=tuple(used))
             result, label = await self._run(tools, call.name, call.arg, board=workspace is None)
