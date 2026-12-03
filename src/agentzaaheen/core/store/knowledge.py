@@ -16,14 +16,23 @@ Our own documents (``company``, F12 slice 2) are kept and searched the same way 
 ``company_pieces``, at tenant level: :class:`CompanyRows`. The database shows them only to
 work with no workspace set (the Board's), so no project's chat or agent can find them.
 
+Meaning search (F12 slice 3): a passage may also be kept with its meaning (numbers from
+the embedding model on our own server) and that model's name. Given the question's own
+meaning, the passages that mean the most alike are found too, and the two lists are
+blended: meaning leads (it counts twice), and a passage both find rises. Measured on the
+Board's 25 test questions: 19 found against 12 by words alone, and every project question
+still found (11/11). Without a meaning (the model unreachable) search is by words, as before.
+
 Log lines name only the kind of record and counts, never the text.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any, Protocol
 
 import asyncpg
 
@@ -35,20 +44,32 @@ COMPANY = "company"
 MAX_RESULTS = 8
 SMALL = 8  # with fewer passages than this, every word of a question counts
 SHOWN = 3  # passages a chat question gets: ~525 tokens, about 20 s on the server's CPU model
+POOL = MAX_RESULTS  # passages each search offers to the blend
+MEANING_WEIGHT = 2.0  # meaning leads the blend (measured 3 Dec 2026: see the module notes)
+WORD_WEIGHT = 1.0
+STEEP = 1  # how much more a list's first place counts than its next (rank fusion's k: small = steep)
 
 _KNOWN = """
 SELECT source, blob_sha FROM agentzaaheen.knowledge_pieces
 WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND position = 0
 """
+# Documents with a passage that has no meaning from model ``$4`` (read before meaning search, or while
+# the model could not be reached, or by another model).
+_UNMEANT = """
+SELECT DISTINCT source FROM agentzaaheen.knowledge_pieces
+WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND meaning_by IS DISTINCT FROM $4
+"""
 _DROP = """
 DELETE FROM agentzaaheen.knowledge_pieces
 WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND source = $4
 """
+# A passage's meaning comes as pgvector text (or null), with the model's name only beside a meaning.
 _ADD = """
 INSERT INTO agentzaaheen.knowledge_pieces
-    (tenant_id, project_id, section, source, blob_sha, position, title, body, read_at)
-SELECT $1, $2, $3, $4, $5, p.position - 1, p.title, p.body, $8
-FROM unnest($6::text[], $7::text[]) WITH ORDINALITY AS p(title, body, position)
+    (tenant_id, project_id, section, source, blob_sha, position, title, body, read_at, meaning, meaning_by)
+SELECT $1, $2, $3, $4, $5, p.position - 1, p.title, p.body, $8, p.meaning::public.vector,
+    CASE WHEN p.meaning IS NULL THEN NULL ELSE $10::text END
+FROM unnest($6::text[], $7::text[], $9::text[]) WITH ORDINALITY AS p(title, body, meaning, position)
 """
 # The question's own stemmed words, joined with "or"; ``simple`` so they are not stemmed twice. A word
 # found in more than a quarter of this project's passages ("user" in a brief about users) tells them
@@ -93,6 +114,13 @@ WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND position = 0
 ORDER BY source
 LIMIT $4
 """
+# The passages whose meaning (from model ``$5``) points most nearly the way of the question's (``$4``).
+_MEANING = """
+SELECT source, position, title, body, read_at, 0.0::real AS rank FROM agentzaaheen.knowledge_pieces
+WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND meaning_by = $5
+ORDER BY meaning OPERATOR(public.<=>) $4::public.vector, source, position
+LIMIT $6
+"""
 
 
 # The same queries over our own documents (``company_pieces``, tenant level). The key keeps three
@@ -102,15 +130,20 @@ _BOARD_KNOWN = """
 SELECT source, blob_sha FROM agentzaaheen.company_pieces
 WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND position = 0
 """
+_BOARD_UNMEANT = """
+SELECT DISTINCT source FROM agentzaaheen.company_pieces
+WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND meaning_by IS DISTINCT FROM $4
+"""
 _BOARD_DROP = """
 DELETE FROM agentzaaheen.company_pieces
 WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND source = $4
 """
 _BOARD_ADD = """
 INSERT INTO agentzaaheen.company_pieces
-    (tenant_id, section, source, blob_sha, position, title, body, read_at)
-SELECT $1, $3, $4, $5, p.position - 1, p.title, p.body, $8
-FROM unnest($6::text[], $7::text[]) WITH ORDINALITY AS p(title, body, position)
+    (tenant_id, section, source, blob_sha, position, title, body, read_at, meaning, meaning_by)
+SELECT $1, $3, $4, $5, p.position - 1, p.title, p.body, $8, p.meaning::public.vector,
+    CASE WHEN p.meaning IS NULL THEN NULL ELSE $10::text END
+FROM unnest($6::text[], $7::text[], $9::text[]) WITH ORDINALITY AS p(title, body, meaning, position)
 WHERE $2::uuid IS NULL
 """
 _BOARD_SEARCH = """
@@ -152,6 +185,12 @@ WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND position = 0
 ORDER BY source
 LIMIT $4
 """
+_BOARD_MEANING = """
+SELECT source, position, title, body, read_at, 0.0::real AS rank FROM agentzaaheen.company_pieces
+WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND meaning_by = $5
+ORDER BY meaning OPERATOR(public.<=>) $4::public.vector, source, position
+LIMIT $6
+"""
 
 
 @dataclass(frozen=True)
@@ -164,10 +203,21 @@ class _Queries:
     search: str
     overview: str
     openings: str
+    meaning: str
+    unmeant: str
 
 
-_WORKSPACE = _Queries(_KNOWN, _DROP, _ADD, _SEARCH, _OVERVIEW, _OPENINGS)
-_BOARD = _Queries(_BOARD_KNOWN, _BOARD_DROP, _BOARD_ADD, _BOARD_SEARCH, _BOARD_OVERVIEW, _BOARD_OPENINGS)
+_WORKSPACE = _Queries(_KNOWN, _DROP, _ADD, _SEARCH, _OVERVIEW, _OPENINGS, _MEANING, _UNMEANT)
+_BOARD = _Queries(
+    _BOARD_KNOWN,
+    _BOARD_DROP,
+    _BOARD_ADD,
+    _BOARD_SEARCH,
+    _BOARD_OVERVIEW,
+    _BOARD_OPENINGS,
+    _BOARD_MEANING,
+    _BOARD_UNMEANT,
+)
 
 
 @dataclass(frozen=True)
@@ -195,17 +245,39 @@ class _Rows:
             rows = await conn.fetch(self._sql.known, *self._key)
         return {row["source"]: row["blob_sha"] for row in rows}
 
-    async def replace(
-        self, source: str, blob_sha: str, pieces: Sequence[tuple[str, str]], *, at: datetime
+    async def unmeant(self, meant_by: str) -> set[str]:
+        """The kept documents with a passage that has no meaning from the model ``meant_by``."""
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(self._sql.unmeant, *self._key, meant_by)
+        return {row["source"] for row in rows}
+
+    async def replace(  # noqa: PLR0913  # the document, its passages, when, and their meanings
+        self,
+        source: str,
+        blob_sha: str,
+        pieces: Sequence[tuple[str, str]],
+        *,
+        at: datetime,
+        meanings: Sequence[Sequence[float]] | None = None,
+        meant_by: str | None = None,
     ) -> None:
-        """Keep ``pieces`` (title, body) as ``source``'s passages, in place of any before; none drops it."""
+        """Keep ``pieces`` (title, body) as ``source``'s passages, in place of any before; none drops it.
+
+        ``meanings`` (one per passage, made by the model ``meant_by``) are kept with them; without
+        them the passages have none and are found by their words only.
+        """
         require_aware(at)
+        if meanings is not None and (meant_by is None or len(meanings) != len(pieces)):
+            raise ValueError("one meaning per passage, with the name of the model that made them")
         titles = [title for title, _ in pieces]
         bodies = [body for _, body in pieces]
+        meant = [None] * len(pieces) if meanings is None else [vector_text(m) for m in meanings]
         async with self._scope.write("a document's passages") as conn:
             await conn.execute(self._sql.drop, *self._key, source)
             if pieces:
-                await conn.execute(self._sql.add, *self._key, source, blob_sha, titles, bodies, at)
+                await conn.execute(
+                    self._sql.add, *self._key, source, blob_sha, titles, bodies, at, meant, meant_by
+                )
 
     async def drop(self, sources: Sequence[str]) -> int:
         """Remove the passages of each document in ``sources``; how many documents had any."""
@@ -217,19 +289,35 @@ class _Rows:
             written(gone or None)
         return gone
 
-    async def search(
-        self, question: str, limit: int = SHOWN, *, overview: str | None = None
+    async def search(  # the question, how many, the overview, and its meaning
+        self,
+        question: str,
+        limit: int = SHOWN,
+        *,
+        overview: str | None = None,
+        meaning: Sequence[float] | None = None,
+        meant_by: str | None = None,
     ) -> list[Passage]:
-        """The ``overview`` document's first passage, then the best matches for ``question``; topped up."""
+        """The ``overview`` document's first passage, then the best matches for ``question``; topped up.
+
+        With the question's ``meaning`` (made by the model ``meant_by``), word and meaning matches are
+        blended (:func:`blend`); without it, word matches only.
+        """
         limit = max(1, min(limit, MAX_RESULTS))
         async with self._scope.connection() as conn:
             sql = self._sql
             first = None if overview is None else await conn.fetchrow(sql.overview, *self._key, overview)
             found = [] if first is None else [_passage(first)]
-            # One more than needed, in case the overview passage is among the hits.
-            for row in await conn.fetch(self._sql.search, *self._key, question[:2000], limit + 1, SMALL):
+            if meaning is None or meant_by is None:
+                # One more than needed, in case the overview passage is among the hits.
+                hits = await conn.fetch(sql.search, *self._key, question[:2000], limit + 1, SMALL)
+            else:
+                worded = await conn.fetch(sql.search, *self._key, question[:2000], POOL, SMALL)
+                near = await conn.fetch(sql.meaning, *self._key, vector_text(meaning), meant_by, POOL)
+                hits = blend(near, worded)
+            for row in hits:
                 _add(found, row, limit)
-            for row in await conn.fetch(self._sql.openings, *self._key, limit + 1):
+            for row in await conn.fetch(sql.openings, *self._key, limit + 1):
                 _add(found, row, limit)
         return found
 
@@ -251,6 +339,39 @@ class CompanyRows(_Rows):
         if scope.workspace_id is not None:
             raise StoreError(StoreErrorCode.DENIED, "our own documents are for the Board only")
         super().__init__(scope, (scope.tenant_id, None, COMPANY), _BOARD)
+
+
+class Row(Protocol):
+    """A found passage's row (an ``asyncpg.Record``, or a plain dict in tests)."""
+
+    def __getitem__(self, key: str, /) -> Any:  # noqa: ANN401  # a column's value
+        """The value of column ``key``."""
+        ...
+
+
+def blend[R: Row](near: Sequence[R], worded: Sequence[R]) -> list[R]:
+    """Meaning matches and word matches as one list: weighted reciprocal rank fusion.
+
+    Each passage scores ``weight / (STEEP + place)`` in each list it is in (place 1 is first);
+    meaning counts twice. So the closest meaning leads, a passage both lists find rises, and
+    a strong word match can still come before a weak meaning match. Ties keep meaning's order.
+    """
+    score: dict[tuple[str, int], float] = {}
+    rows: dict[tuple[str, int], R] = {}
+    for weight, ranked in ((MEANING_WEIGHT, near), (WORD_WEIGHT, worded)):
+        for place, row in enumerate(ranked, start=1):
+            key = (row["source"], row["position"])
+            score[key] = score.get(key, 0.0) + weight / (STEEP + place)
+            rows.setdefault(key, row)
+    # A stable sort: equal scores keep the order first seen (meaning's, then words').
+    return [rows[key] for key in sorted(rows, key=lambda key: -score[key])]
+
+
+def vector_text(meaning: Sequence[float]) -> str:
+    """A meaning in pgvector's text form (``[0.1,0.2,...]``); refuses one that is empty or not finite."""
+    if not meaning or not all(math.isfinite(n) for n in meaning):
+        raise ValueError("a meaning is a list of finite numbers")
+    return "[" + ",".join(repr(float(n)) for n in meaning) + "]"
 
 
 def _add(found: list[Passage], row: asyncpg.Record, limit: int) -> None:

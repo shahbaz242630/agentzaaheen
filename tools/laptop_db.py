@@ -37,7 +37,7 @@ import sys
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid5
 
 import asyncpg
@@ -146,6 +146,18 @@ def stop(run: dev_db.Runner = dev_db.run_docker) -> int:
     return EXIT_OK if code == 0 else EXIT_ERROR
 
 
+async def add_vectors(admin_in_database: str) -> None:
+    """Add pgvector to the database (meaning search, F12 slice 3): only its admin may add an extension.
+
+    In our image already; adding it again does nothing. Migration 0027 refuses to run without it.
+    """
+    conn = await asyncpg.connect(admin_in_database)
+    try:
+        await conn.execute("CREATE EXTENSION IF NOT EXISTS vector SCHEMA public")
+    finally:
+        await conn.close()
+
+
 def derived_password(admin_password: str, role: str) -> str:
     """A role's password, derived from the container's own (hex, so it is safe inside DDL)."""
     return hashlib.blake2b(role.encode(), key=admin_password.encode()[:64], digest_size=24).hexdigest()
@@ -206,6 +218,7 @@ async def set_up(admin: str, database: str = DATABASE) -> SecretStr:
             await conn.execute(f'CREATE DATABASE "{database}" OWNER {OWNER}')
     finally:
         await conn.close()
+    await add_vectors(urlunsplit(urlsplit(admin)._replace(path=f"/{database}")))
     owner = await Database.open(DatabaseSettings(dsn=SecretStr(_url(admin, OWNER, owner_password, database))))
     try:
         await migrate(owner)

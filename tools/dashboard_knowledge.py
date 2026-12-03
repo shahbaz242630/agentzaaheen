@@ -30,6 +30,14 @@ Example ``projects/company-knowledge.yaml``::
 
     - docs/05-DECISIONS.md
     - docs/handoffs/phases/
+
+Meaning search (F12 slice 3): given a :class:`~agentzaaheen.core.llm_gateway.meaning.Meaning`,
+both jobs also keep each passage's meaning from our server's embedding model, and both
+searches look by meaning as well as by words. A document read before (or while the model
+could not be reached) is read again until its passages have their meanings. In a round
+where the model stops answering, no more meanings are asked for: documents are still kept
+(found by words) and the next round tries again. A chat question waits at most
+``QUESTION_WAIT_S`` for its meaning; without it the search is by words, as before.
 """
 
 from __future__ import annotations
@@ -46,6 +54,7 @@ import httpx
 import yaml
 from pydantic import SecretStr
 
+from agentzaaheen.core.llm_gateway.meaning import Meaning
 from agentzaaheen.core.sdk import (
     SourceError,
     contains_secret,
@@ -68,6 +77,7 @@ MAX_COMPANY_LISTED = 40  # entries in our own list
 MAX_COMPANY_FILES = 200  # files read, all entries together
 MAX_COMPANY_BYTES = 300_000  # per file, as for a project's documents
 MAX_SOURCE = 200  # characters in a kept path (the database's own limit)
+QUESTION_WAIT_S = 5.0  # longest a chat question waits for its meaning (about 0.5 s when the model is free)
 ROOT = Path(__file__).resolve().parents[1]  # this repository's folder
 
 # The repository each workspace reads, by its address.
@@ -76,6 +86,27 @@ Repos = Callable[[], Awaitable[Mapping[str, str]]]
 Rows = Callable[[WorkspaceRow], Awaitable[KnowledgeRows]]
 # Our own documents, for the Board only (``LaptopSwitches.company_knowledge``).
 BoardRows = Callable[[], Awaitable[CompanyRows]]
+
+
+class RoundMeanings:
+    """The meanings asked for in one round: after the first failure, no more until the next round."""
+
+    def __init__(self, meaning: Meaning | None) -> None:
+        self._meaning = meaning
+        self.by = meaning.name if meaning is not None else None
+        self.down = meaning is None
+        self.meant = 0  # passages given a meaning this round
+
+    async def of(self, pieces: Sequence[tuple[str, str]]) -> list[list[float]] | None:
+        """Each passage's meaning, or ``None`` (none asked for once the model has failed this round)."""
+        if self.down or self._meaning is None:
+            return None
+        found = await self._meaning.of_passages(pieces)
+        if found is None:
+            self.down = True
+            return None
+        self.meant += len(found)
+        return found
 
 
 class KnowledgeListError(ValueError):
@@ -133,7 +164,9 @@ class KnowledgeSync:
         clock: Callable[[], datetime],
         transport: httpx.AsyncBaseTransport | None = None,
         every: timedelta = EVERY,
+        meaning: Meaning | None = None,
     ) -> None:
+        self._meaning = meaning
         self._listed = dict(listed)
         self._workspaces = workspaces
         self._repos = repos
@@ -152,32 +185,42 @@ class KnowledgeSync:
         except StoreError as exc:
             say(self._log, "knowledge_sync_failed", workspace="all", code=exc.code.value)
             return
+        meanings = RoundMeanings(self._meaning)
         for workspace in self._workspaces():
             wanted = self._listed.get(workspace.slug)
             repo = repos.get(workspace.slug)
             if wanted is None or repo is None:
                 continue
             try:
-                await self._one(workspace, repo, wanted)
+                await self._one(workspace, repo, wanted, meanings)
             except (SourceError, StoreError) as exc:
                 say(self._log, "knowledge_sync_failed", workspace=workspace.slug, code=exc.code.value)
             except Exception as exc:  # noqa: BLE001  # one project's failure must never stop the others
                 say(self._log, "knowledge_sync_crashed", workspace=workspace.slug, kind=type(exc).__name__)
 
-    async def _one(self, workspace: WorkspaceRow, repo: str, wanted: tuple[str, ...]) -> None:
+    async def _one(
+        self, workspace: WorkspaceRow, repo: str, wanted: tuple[str, ...], meanings: RoundMeanings
+    ) -> None:
         rows = await self._rows(workspace)
         kept = await rows.known()
+        redo = await rows.unmeant(meanings.by) if meanings.by is not None else set()
+        meant_before = meanings.meant
 
         async def read(http: object) -> tuple[int, int]:
             docs = GitHubDocs(http, repo)  # type: ignore[arg-type]  # a JsonClient
             found = await docs.listed(wanted)
             changed = pieces = 0
             for path, blob in found.found.items():
-                if kept.get(path) == blob:
+                same = kept.get(path) == blob
+                if same and (path not in redo or meanings.down):
                     continue
                 text = await docs.text(path, found.branch)
-                cut = doc_pieces(path, text or "")
-                await rows.replace(path, blob, [(p.title, p.body) for p in cut], at=self._clock())
+                cut = [(p.title, p.body) for p in doc_pieces(path, text or "")]
+                meant = await meanings.of(cut)
+                if same and meant is None:  # unchanged, and still no meaning to add
+                    continue
+                by = meanings.by if meant is not None else None
+                await rows.replace(path, blob, cut, at=self._clock(), meanings=meant, meant_by=by)
                 changed, pieces = changed + 1, pieces + len(cut)
             gone = await rows.drop([path for path in kept if path not in found.found])
             if found.missing:
@@ -189,6 +232,7 @@ class KnowledgeSync:
                 entries=len(found.found),
                 changes=changed,
                 count=pieces,
+                meant=meanings.meant - meant_before,
                 removed=gone,
             )
             return changed, gone
@@ -218,8 +262,15 @@ class LaptopKnowledge:
     Each project's first listed document is its overview: its first passage leads every answer.
     """
 
-    def __init__(self, rows: Rows, listed: Mapping[str, tuple[str, ...]] | None = None) -> None:
+    def __init__(
+        self,
+        rows: Rows,
+        listed: Mapping[str, tuple[str, ...]] | None = None,
+        *,
+        meaning: Meaning | None = None,
+    ) -> None:
         self._rows = rows
+        self._meaning = meaning
         self._overview = {
             slug: entries[0] for slug, entries in (listed or {}).items() if not entries[0].endswith("/")
         }
@@ -227,9 +278,12 @@ class LaptopKnowledge:
 
     async def search(self, workspace: WorkspaceRow, question: str) -> list[Passage]:
         """Up to 3 passages; none (logged) if the database can't be read, so the chat still answers."""
+        meaning, by = await _question_meaning(self._meaning, question)
         try:
             rows = await self._rows(workspace)
-            return await rows.search(question, overview=self._overview.get(workspace.slug))
+            return await rows.search(
+                question, overview=self._overview.get(workspace.slug), meaning=meaning, meant_by=by
+            )
         except StoreError as exc:
             say(self._log, "knowledge_search_failed", workspace=workspace.slug, code=exc.code.value)
             return []
@@ -316,7 +370,7 @@ def _usable(home: Path, path: Path) -> str | None:
 class CompanySync:
     """Keeps our own listed documents in the Board's knowledge: at start, then every ``COMPANY_EVERY``."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # the list, the rows, the time, where, how often, the meaning model
         self,
         listed: Sequence[str],
         rows: BoardRows,
@@ -324,7 +378,9 @@ class CompanySync:
         clock: Callable[[], datetime],
         root: Path = ROOT,
         every: timedelta = COMPANY_EVERY,
+        meaning: Meaning | None = None,
     ) -> None:
+        self._meaning = meaning
         self._listed = tuple(listed)
         self._rows = rows
         self._clock = clock
@@ -346,6 +402,8 @@ class CompanySync:
         files, unused = company_files(self._root, self._listed)
         rows = await self._rows()
         kept = await rows.known()
+        meanings = RoundMeanings(self._meaning)
+        redo = await rows.unmeant(meanings.by) if meanings.by is not None else set()
         keep: set[str] = set()
         changed = pieces = held_back = 0
         for source, path in files.items():
@@ -355,16 +413,21 @@ class CompanySync:
                 unused += 1
                 continue
             blob = blob_id(data)
-            if kept.get(source) == blob:
+            same = kept.get(source) == blob
+            if same and (source not in redo or meanings.down):
                 keep.add(source)
                 continue
             text = data.decode("utf-8", errors="replace")
             if contains_secret(text):  # never kept, and any earlier copy goes
                 held_back += 1
                 continue
-            cut = doc_pieces(source, text)
-            await rows.replace(source, blob, [(p.title, p.body) for p in cut], at=self._clock())
+            cut = [(p.title, p.body) for p in doc_pieces(source, text)]
+            meant = await meanings.of(cut)
             keep.add(source)
+            if same and meant is None:  # unchanged, and still no meaning to add
+                continue
+            by = meanings.by if meant is not None else None
+            await rows.replace(source, blob, cut, at=self._clock(), meanings=meant, meant_by=by)
             changed, pieces = changed + 1, pieces + len(cut)
         gone = await rows.drop([source for source in kept if source not in keep])
         if unused:
@@ -377,6 +440,7 @@ class CompanySync:
             entries=len(keep),
             changes=changed,
             count=pieces,
+            meant=meanings.meant,
             removed=gone,
         )
 
@@ -400,14 +464,34 @@ class CompanySync:
 class LaptopCompanyKnowledge:
     """The Board's search over our own documents (no project's chat is given this)."""
 
-    def __init__(self, rows: BoardRows) -> None:
+    def __init__(self, rows: BoardRows, *, meaning: Meaning | None = None) -> None:
         self._rows = rows
+        self._meaning = meaning
         self._log = get_logger("agentzaaheen.knowledge")
 
     async def search(self, question: str) -> list[Passage]:
         """Up to 3 passages; none (logged) if the database can't be read, so the chat still answers."""
+        meaning, by = await _question_meaning(self._meaning, question)
         try:
-            return await (await self._rows()).search(question)
+            return await (await self._rows()).search(question, meaning=meaning, meant_by=by)
         except StoreError as exc:
             say(self._log, "company_docs_search_failed", code=exc.code.value)
             return []
+
+
+async def _question_meaning(
+    meaning: Meaning | None, question: str, wait_s: float = QUESTION_WAIT_S
+) -> tuple[list[float] | None, str | None]:
+    """The question's meaning and its model's name; both ``None`` without one (search by words only).
+
+    A chat never waits more than ``wait_s`` for it: a busy or stuck model means words only, said.
+    """
+    if meaning is None:
+        return None, None
+    try:
+        async with asyncio.timeout(wait_s):
+            found = await meaning.of_question(question)
+    except TimeoutError:
+        say(get_logger("agentzaaheen.knowledge"), "meaning_unavailable", kind="question", code="net.timeout")
+        return None, None
+    return (found, meaning.name) if found is not None else (None, None)
