@@ -269,13 +269,16 @@ def test_a_workspace_never_finds_another_workspaces_passage_by_meaning(laptop_ur
     assert run(body()) == ["A family vault."]  # its own only, never Zaaheen's budget
 
 
+BEFORE_MEANING = tuple(m for m in MIGRATIONS if m.version < 27)  # 0027 needs pgvector
+
+
 def test_the_migration_refuses_to_run_without_pgvector(server: Server) -> None:
     name = f"e_{uuid4().hex}"
     run(_admin(server, f"CREATE DATABASE {name} TEMPLATE template0 OWNER {OWNER}"))  # no extensions
 
     async def body() -> list[Any]:
         async with open_db(server.url(OWNER, server.owner_password, name)) as db:
-            before = await migrate(db, MIGRATIONS[:-1])  # everything up to 0026 runs as before
+            before = await migrate(db, BEFORE_MEANING)  # everything up to 0026 runs as before
             try:
                 await migrate(db)
             except StoreError:
@@ -290,9 +293,9 @@ def test_the_migration_refuses_to_run_without_pgvector(server: Server) -> None:
         ran, refused, latest = run(body())
     finally:
         drop_database(server, name)
-    assert ran == len(MIGRATIONS) - 1
+    assert ran == len(BEFORE_MEANING)
     assert refused
-    assert latest == MIGRATIONS[-2].version  # nothing of 0027 was applied
+    assert latest == BEFORE_MEANING[-1].version  # nothing of 0027 (or later) was applied
 
 
 # ---- the jobs and the searches

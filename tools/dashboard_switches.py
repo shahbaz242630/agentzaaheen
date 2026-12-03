@@ -102,6 +102,8 @@ from agentzaaheen.core.store import (
     AgentRow,
     AgentRun,
     AllNamePrints,
+    Board,
+    BoardMessage,
     CompanyRows,
     CustomMcpRow,
     CustomPluginRow,
@@ -542,6 +544,13 @@ class LaptopSwitches:
             raise RuntimeError("the laptop database is not open")
         return self._proposals
 
+    async def board(self, workspace_id: UUID, limit: int) -> list[BoardMessage]:
+        """A project's message-board channel, newest first (opens the database on first use)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await Board(self._db.scoped(LAPTOP_TENANT, workspace_id)).newest(limit)
+
     async def check_mcp_drift(self) -> int:
         """Re-test every approved custom MCP server; how many changed and were switched off."""
         await self._open()
@@ -766,6 +775,17 @@ class LaptopModelKeys:
     async def save(self, key: SecretStr, credential: dict[str, Any] | None) -> ModelKeyVerdict:
         """Seal the key once this exact save is signed."""
         return await (await self._switches.model_key_control()).save(key, credential)
+
+
+class LaptopBoard:
+    """The message board page's view of the laptop database (opens it on first use)."""
+
+    def __init__(self, switches: LaptopSwitches) -> None:
+        self._switches = switches
+
+    async def newest(self, workspace_id: UUID, *, limit: int = 50) -> list[BoardMessage]:
+        """The channel's newest messages, newest first."""
+        return await self._switches.board(workspace_id, limit)
 
 
 class LaptopProposals:

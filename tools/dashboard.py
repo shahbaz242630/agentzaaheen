@@ -153,6 +153,7 @@ from tools.dashboard_sources import (
 from tools.dashboard_summaries import AlertLog, LaptopSummaries
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
+    LaptopBoard,
     LaptopClaudeKeys,
     LaptopCustomMcp,
     LaptopCustomPlugins,
@@ -675,6 +676,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
         custom_plugins=LaptopCustomPlugins(switches) if switches is not None else None,
         proposals=LaptopProposals(switches) if switches is not None else None,
+        board=LaptopBoard(switches) if switches is not None else None,
         session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
         if switches is not None and listed_docs

@@ -68,6 +68,7 @@ from agentzaaheen.core.store import (
 from agentzaaheen.core.store.db import _SET_SCOPE as SET_SCOPE  # the exact statement the store runs
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_policy_ledger import draft
+from tests.integration.test_store_board import board_post
 from tests.integration.test_store_records import NOW, PROJECT, TENANT, action, event, finding, run_record
 from tests.integration.test_store_registry_switches import CHAIRMAN, request
 from tests.integration.test_store_revenue import AT, full_batch
@@ -159,7 +160,9 @@ async def _fill_every_table(url: str) -> None:
             RunStart(uuid4(), uuid4(), "monitoring", "f" * 64, NOW, NOW + timedelta(minutes=1))
         )
         moved = run_record(agent=str(uuid4()))  # an agent run moves a bookmark (F11 slice 4)
-        await records.end_run(moved, [], {"uptime.state": "up"}, moved_at=NOW)
+        await records.end_run(  # with a message-board post (F14)
+            moved, [], {"uptime.state": "up"}, moved_at=NOW, messages=[board_post(moved.id)]
+        )
         await ChatRows(here).add(  # a chat turn and its conversation (F19)
             lambda _conversation, _turn: (b"sealed question", b"sealed answer"),
             model_id="gemma-local",
@@ -390,3 +393,41 @@ def test_workspaces_are_listed_in_the_order_they_were_added(test_db: ScratchDb) 
             return [w.workspace_id for w in await WorkspaceRows(db.scoped(TENANT)).workspaces()]
 
     assert run(body()) == [first, second, third]
+
+
+_ARCHIVE = """
+UPDATE agentzaaheen.workspaces SET state = 'archived', state_changed_by = 'user:chairman',
+    step_up_at = now() - interval '1 minute' WHERE workspace_id = $1
+"""
+
+
+def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: ScratchDb) -> None:
+    # Every table with a workspace column, read from the catalog: a new table that the erase function
+    # forgets fails here (agent_mcp_tools was forgotten from migration 0022 until 0028).
+    per_workspace = [r["relname"] for r in _tables(test_db) if r["per_workspace"]]
+    run(_fill_every_table(test_db.admin_url))
+
+    async def body() -> dict[str, int]:
+        conn = await connect_as(test_db.app_url, TENANT, PROJECT)
+        try:
+            async with conn.transaction():
+                await conn.execute(_ARCHIVE, PROJECT)
+                await conn.execute(
+                    "SELECT agentzaaheen.erase_workspace($1, 'user:chairman', now(), now())", PROJECT
+                )
+        finally:
+            await conn.close()
+        admin = await asyncpg.connect(test_db.admin_url)
+        try:
+            left: dict[str, int] = {}
+            for t in per_workspace:  # names come from the catalog, never from outside
+                sql = f"SELECT count(*) FROM agentzaaheen.{t} WHERE project_id = $1"  # noqa: S608
+                left[t] = int(await admin.fetchval(sql, PROJECT))
+            return left
+        finally:
+            await admin.close()
+
+    left = run(body())
+    assert "board_messages" in left
+    assert "agent_mcp_tools" in left
+    assert {t: n for t, n in left.items() if n} == {}

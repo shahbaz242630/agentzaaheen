@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from agentzaaheen.core.policy import Budget
 from agentzaaheen.core.runner.shape import CheckedModel
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
-from agentzaaheen.core.store import MAX_BOOKMARKS
+from agentzaaheen.core.store import MAX_BOOKMARKS, MAX_MESSAGE_CHARS, BoardKind, BoardMessage
 
 if TYPE_CHECKING:
     from agentzaaheen.core.runner.door import ToolDoor
@@ -73,6 +73,7 @@ class RunTicket:
     model: CheckedModel | None
     bookmarks: Mapping[str, str]
     door: ToolDoor | None
+    board: tuple[BoardMessage, ...]  # the channel's newest messages, newest first: untrusted to the reader
     seal: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -94,6 +95,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
     model: CheckedModel | None,
     bookmarks: Mapping[str, str],
     door: ToolDoor | None = None,
+    board: tuple[BoardMessage, ...] = (),
 ) -> RunTicket:
     """A ticket with the runner's seal (for ``core.runner.run`` only)."""
     return RunTicket(
@@ -109,6 +111,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
         model,
         dict(bookmarks),
         door,
+        board,
         _RUNNER,
     )
 
@@ -128,12 +131,28 @@ class FindingDraft(BaseModel):
     data_class: DataClass
 
 
+MAX_MESSAGES = 1  # message-board posts per run (F14 slice 1): a note, not a stream
+
+
+class MessageDraft(BaseModel):
+    """A message-board post as an agent writes it (F14): the runner adds where, who, which run and when.
+
+    A request or discussion, never an order (ADR-038). It is kept only if the leak check finds nothing.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: BoardKind = BoardKind.DISCUSSION
+    body: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+
+
 class AgentResult(BaseModel):
     """What one run found. No findings means "nothing found", never "did not run".
 
     ``delivered`` is for work saved somewhere other than findings (the scout's advice): the run is "ok".
     ``bookmarks`` is where the agent got to; the runner moves them only when the run ended well and
-    every finding was saved with them.
+    every finding was saved with them. ``messages`` are its message-board posts (F14), checked by the
+    runner before they are kept.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -141,6 +160,7 @@ class AgentResult(BaseModel):
     findings: tuple[FindingDraft, ...] = Field(default=(), max_length=MAX_FINDINGS)
     delivered: bool = False
     bookmarks: dict[BookmarkName, BookmarkValue] = Field(default_factory=dict, max_length=MAX_BOOKMARKS)
+    messages: tuple[MessageDraft, ...] = Field(default=(), max_length=MAX_MESSAGES)
 
 
 class AgentWork(Protocol):

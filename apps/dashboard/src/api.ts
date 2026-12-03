@@ -291,6 +291,19 @@ export const Decided = z.strictObject({
 });
 export type Decided = z.infer<typeof Decided>;
 
+// The message board (ADR-038, F14): a project's channel, newest first. Written by agents (after the
+// leak check) or the Chairman: shown as plain text, never as markup.
+export const BoardMessage = z.strictObject({
+  id: z.uuid(),
+  author: z.enum(["agent", "chairman"]),
+  role: z.string().nullable(),
+  kind: z.enum(["request", "discussion"]),
+  body: z.string(),
+  posted_at: time,
+});
+export type BoardMessage = z.infer<typeof BoardMessage>;
+export const Board = z.strictObject({ messages: z.array(BoardMessage) });
+
 // What a switch should become. No cap (null) means nothing may be spent.
 export interface SwitchChange {
   enabled: boolean;
@@ -775,6 +788,8 @@ export const api = {
   agentAnswers: (slug: string, agentId: string) => getJson(`${agentPath(slug, agentId)}/answers`, AgentAnswers),
   // Proposals: approving needs Windows Hello for that one proposal; rejecting and proposing again do not.
   proposals: async (slug: string) => (await getJson(`${workspacePath(slug)}/proposals`, Proposals)).proposals,
+  // The project's message board (read only in F14 slice 1).
+  board: async (slug: string) => (await getJson(`${workspacePath(slug)}/board`, Board)).messages,
   proposalOptions: async (slug: string, id: string) =>
     (await postJson(`${proposalPath(slug, id)}/options`, {}, PasskeyOptions)).options,
   approveProposal: (slug: string, id: string, credential: unknown) =>
