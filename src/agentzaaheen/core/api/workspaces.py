@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, Path, Request
 
@@ -43,6 +44,10 @@ class WorkspaceDirectory:
     def find(self, slug: str) -> WorkspaceRow | None:
         """One workspace by its address, or ``None``."""
         return self._by_slug.get(slug)
+
+    def by_id(self, workspace_id: UUID) -> WorkspaceRow | None:
+        """One active workspace by its id, or ``None`` (archived or unknown)."""
+        return next((w for w in self._by_slug.values() if w.workspace_id == workspace_id), None)
 
 
 def _by_slug(workspaces: Sequence[WorkspaceRow]) -> dict[str, WorkspaceRow]:

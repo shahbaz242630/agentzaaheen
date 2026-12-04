@@ -65,7 +65,16 @@ from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.shape import AgentFailedError, ShapeRefusal
-from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, ToolLevel, ToolSpec, Trust
+from agentzaaheen.core.sdk import (
+    DataClass,
+    Evidence,
+    FindingKind,
+    Severity,
+    ToolLevel,
+    ToolSpec,
+    Trust,
+    max_data_class,
+)
 from agentzaaheen.core.store import (
     CHAIRMAN,
     MAX_MESSAGE_CHARS,
@@ -428,5 +437,9 @@ class ToolLoopWork:
             body=body,
             evidence=tuple(evidence),
             trust=Trust.UNTRUSTED,  # a model wrote it, whatever it read
-            data_class=DataClass.INTERNAL,
+            # As private as anything it read: a folder's passages make it never-cloud (F18 slice 3b).
+            data_class=max_data_class(
+                DataClass.INTERNAL,
+                DataClass.INTERNAL if ticket.door is None else ticket.door.state.data_class,
+            ),
         )

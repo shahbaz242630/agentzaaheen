@@ -73,7 +73,7 @@ export const SETTING_WORDS: Record<"off" | "local_only" | "our_server", string> 
 };
 
 export const OUR_SERVER_MEANS =
-  "Our server: when you ask this project's chat a question, up to 3 short passages of matching files may go with it to our own server's model (never a cloud model). They are checked for secrets first, are not kept there, and each one is listed under What left this laptop.";
+  "Our server: when you ask this project's chat a question, or one of its agents a task, up to 3 short passages of matching files may go with it to our own server's model (never a cloud model). They are checked for secrets first, are not kept there, and each one is listed under What left this laptop. An agent that reads them can no longer use outside tools in that task.";
 
 // One line of the What left this laptop record, in plain words (never a file name).
 export function leftWords(r: LeftLaptop["records"][number]): string {
@@ -82,7 +82,8 @@ export function leftWords(r: LeftLaptop["records"][number]): string {
     return `${when}: a passage from folder ${r.folder_short_id} was stopped: it looked like it held a secret, so it never left.`;
   }
   if (r.kind === "passage") {
-    return `${when}: a passage from folder ${r.folder_short_id} went to our server's model with a chat question (you allowed it with Our server).`;
+    const with_ = r.why === "agent.run" ? "for an agent's task" : "with a chat question";
+    return `${when}: a passage from folder ${r.folder_short_id} went to our server's model ${with_} (you allowed it with Our server).`;
   }
   return `${when}: ${r.kind} of folder ${r.folder_short_id} to ${r.destination} (${r.why}), approved by ${r.approved_by}, scan ${r.scan}.`;
 }

@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -108,6 +108,8 @@ from agentzaaheen.core.store import (
     StoreError,
 )
 
+# Not the agent's own: a workspace's tools for one run, e.g. its Our server folders (F18 slice 3b).
+WorkspaceTools = Callable[[UUID], Awaitable[RunTools]]
 _FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
 _CODE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 _SYSTEM = UUID("6f1c7c9e-2b1d-5e57-9a54-7a7a3b0e5c11")  # the namespace of built-in jobs' fixed ids
@@ -181,6 +183,7 @@ class Runner:
         tool_runs: Mapping[str, ToolRun] | None = None,
         door_checks: DoorChecks | None = None,
         mcp_tools: AgentMcpTools | None = None,
+        workspace_tools: WorkspaceTools | None = None,
     ) -> None:
         self._db = db
         self._model = model  # agents never get it: only a CheckedModel that answers in their shape
@@ -191,6 +194,7 @@ class Runner:
         self._tool_runs = dict(tool_runs or {})  # how each read tool runs, when asked through a door
         self._door_checks = door_checks or DoorChecks()
         self._mcp_tools = mcp_tools  # the custom MCP tools the Chairman gave each agent (F20 3b-1b)
+        self._workspace_tools = workspace_tools  # a workspace's own tools, e.g. its folders (F18 3b)
         self._clock = clock
         self._ledger = Ledger(db, tenant_id)
         self._log = get_logger("agentzaaheen.runner")
@@ -344,7 +348,10 @@ class Runner:
         )
         worked = await _work(work, ticket)
         steps = checked.attempts if checked is not None else 0
-        return await self._end(scope, start, worked, steps, door, seen=_Seen(seat, board))
+        # A run that read data that must never reach a cloud model (a folder's passages) posts nothing to
+        # ``board`` (its readers run on Claude) and its other posts are customer side (F18 slice 3b).
+        private = door.state.data_class is DataClass.CUSTOMER_PII
+        return await self._end(scope, start, worked, steps, door, seen=_Seen(seat, board, private=private))
 
     async def _door(  # noqa: PLR0913  # who, what, where, which run, when, how high
         self,
@@ -358,10 +365,15 @@ class Runner:
     ) -> ToolDoor:
         """The run's one door to its tools, as the gate sees it: this agent, its tools, its permission.
 
-        Its tools are its own (the code's) and the custom MCP tools the Chairman gave it, as many as fit.
+        Its tools are its own (the code's), the workspace's (its Our server folders, F18 3b) and the
+        custom MCP tools the Chairman gave it, as many as fit.
         """
         agent = str(who.agent_id)  # the id a pause switch names
-        given = await self._given(who, work, workspace_id=workspace_id, run_id=run_id, ceiling=ceiling)
+        ours = await self._ours(workspace_id, room=MAX_TOOLS_PER_AGENT - len(work.tools))
+        given = await self._given(
+            who, work, workspace_id=workspace_id, run_id=run_id, ceiling=ceiling, taken=len(ours.specs)
+        )
+        given = RunTools({**ours.specs, **given.specs}, {**ours.runs, **given.runs}, given.targets)
         return ToolDoor(
             self._db,
             self._tenant,
@@ -377,8 +389,30 @@ class Runner:
             clock=self._clock,
         )
 
-    async def _given(
-        self, who: _Who, work: AgentWork, *, workspace_id: UUID, run_id: UUID, ceiling: ToolLevel
+    async def _ours(self, workspace_id: UUID, *, room: int) -> RunTools:
+        """The workspace's own read tools for this run (none if there are none, no room, or they fail)."""
+        if self._workspace_tools is None or room < 1:
+            return RunTools()
+        try:
+            found = await self._workspace_tools(workspace_id)
+        except Exception as exc:  # noqa: BLE001  # a workspace tool that fails is left out, never the run
+            say(self._log, "workspace_tools_unreadable", workspace=str(workspace_id),
+                code=f"runner.workspace_tools.{type(exc).__name__.lower()}"[:60])  # fmt: skip
+            return RunTools()
+        reads = sorted(n for n, spec in found.specs.items() if spec.level is ToolLevel.READ)
+        names = [n for n in reads if n not in self._tools][:room]  # never one of our own names
+        runs = {n: found.runs[n] for n in names if n in found.runs}
+        return RunTools({n: found.specs[n] for n in names}, runs)
+
+    async def _given(  # noqa: PLR0913  # who, what, where, which run, how high, what is taken
+        self,
+        who: _Who,
+        work: AgentWork,
+        *,
+        workspace_id: UUID,
+        run_id: UUID,
+        ceiling: ToolLevel,
+        taken: int = 0,
     ) -> RunTools:
         """The custom tools given to this agent that this run may use; none if they cannot be read."""
         if self._mcp_tools is None:
@@ -389,7 +423,7 @@ class Runner:
                 who.agent_id,
                 run_id,
                 ceiling=ceiling,
-                room=MAX_TOOLS_PER_AGENT - len(work.tools),
+                room=MAX_TOOLS_PER_AGENT - len(work.tools) - taken,
             )
         except StoreError as exc:
             say(self._log, "agent_tools_unreadable", agent_id=str(who.agent_id), code=exc.code.value)
@@ -794,6 +828,7 @@ class _Seen:
 
     seat: BoardSeat
     board: tuple[BoardMessage, ...]
+    private: bool = False  # it read data that must never reach a cloud model (a folder's passages)
 
 
 _NOT_YOUR_CHANNEL = "board.not_your_channel"
@@ -808,9 +843,10 @@ def _place(post: MessageDraft, seen: _Seen) -> tuple[BoardChannel, UUID | None, 
     An answer must answer a message the run was shown, in a thread still open when it was read; the
     database checks the turn limit again as it keeps it. A new thread goes only to the seat's channels.
     A run that was shown any customer-side message may have its words in what it writes: everything
-    it posts is customer side then, and never goes to ``board`` (whose readers run on Claude).
+    it posts is customer side then, and never goes to ``board`` (whose readers run on Claude). So is
+    everything a run posts after reading a laptop folder's passages (F18 slice 3b).
     """
-    tainted = seen.seat.posts_customer_side or any(m.customer_side for m in seen.board)
+    tainted = seen.private or seen.seat.posts_customer_side or any(m.customer_side for m in seen.board)
     channel, thread = post.channel, None
     if post.reply_to is not None:
         shown = next((m for m in seen.board if m.id == post.reply_to), None)

@@ -98,7 +98,7 @@ from agentzaaheen.core.policy import (
 from agentzaaheen.core.policy.folders import FolderControl
 from agentzaaheen.core.registry import Kind, PluginUpload, Registry
 from agentzaaheen.core.registry.roles import RoleLibrary
-from agentzaaheen.core.runner import Runner
+from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.chairman_board import ChairmanBoard, ChairmanPost
 from agentzaaheen.core.sdk import ToolSpec
 from agentzaaheen.core.store import (
@@ -337,8 +337,13 @@ class LaptopSwitches:
         """A workspace's agent runs since ``since`` that did not run or were skipped (its daily summary)."""
         return await (await self._agents_now()).runs_report(workspace, since)
 
-    async def runner(self, model: ChatModel | None) -> Runner:
-        """The runner every agent run and built-in job starts through (F11), with ``model``."""
+    async def runner(
+        self, model: ChatModel | None, *, workspace_tools: WorkspaceTools | None = None
+    ) -> Runner:
+        """The runner every agent run and built-in job starts through (F11), with ``model``.
+
+        ``workspace_tools`` adds a workspace's own tools to asked agents' runs (its folders, F18 slice 3b).
+        """
         await self._open()
         if self._db is None or self._agent_control is None:  # pragma: no cover  # _open always sets them
             raise RuntimeError("the laptop database is not open")
@@ -353,6 +358,7 @@ class LaptopSwitches:
             model=model,
             names=names,
             mcp_tools=self._mcp_tools,
+            workspace_tools=workspace_tools,
         )
 
     async def agent_control(self) -> AgentControl:
