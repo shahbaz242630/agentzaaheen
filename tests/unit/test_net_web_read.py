@@ -420,7 +420,9 @@ def test_a_name_the_resolver_cannot_encode_is_not_found() -> None:
 
 def test_a_corrupt_body_says_the_answer_could_not_be_read() -> None:
     corrupt = httpx.Response(
-        200, headers={"Content-Type": "text/html", "Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"x")
+        200,
+        headers={"Content-Type": "text/html", "Content-Encoding": "gzip"},
+        stream=httpx.ByteStream(b"not gzip at all"),
     )
     error = refused("https://example.com/z", sites({"example.com/z": corrupt}))
     assert error.plain == "the site's answer could not be read"
