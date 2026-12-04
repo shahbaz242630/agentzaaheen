@@ -28,6 +28,7 @@ from agentzaaheen.core.bridge.deny import DenyList
 from agentzaaheen.core.bridge.limits import (
     MAX_FILE_BYTES,
     MAX_FILES,
+    MAX_FOLDERS,
     MAX_LISTED,
     MAX_READ_BYTES,
     SNIFF_BYTES,
@@ -283,7 +284,7 @@ def list_dir(root: FolderRoot, relative: str, deny: DenyList) -> Listing | Refus
     return Listing(folder=name, entries=entries, cut=len(found) > MAX_LISTED)
 
 
-def walk_for_index(root: FolderRoot, deny: DenyList, tally: WalkTally) -> Iterator[TextFile]:
+def walk_for_index(root: FolderRoot, deny: DenyList, tally: WalkTally) -> Iterator[TextFile]:  # noqa: PLR0912  # one branch per kind of entry and limit
     """Every readable text file in ``root`` (up to 1 MB each), counting the rest in ``tally``.
 
     Stops after :data:`MAX_FILES` files (``tally.cut``); never goes deeper than
@@ -291,8 +292,13 @@ def walk_for_index(root: FolderRoot, deny: DenyList, tally: WalkTally) -> Iterat
     """
     stack: list[tuple[str, str, int]] = [(root.path, "", 0)]
     seen = 0
+    folders = 0
     while stack:
         folder, name, depth = stack.pop()
+        folders += 1
+        if folders > MAX_FOLDERS:
+            tally.cut = True
+            return
         found = _sorted_entries(folder)
         if isinstance(found, Refusal):
             tally.unreadable += 1

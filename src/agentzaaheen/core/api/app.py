@@ -50,6 +50,7 @@ from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
 from agentzaaheen.core.api.custom_plugins import CustomPlugins, custom_plugin_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
+from agentzaaheen.core.api.folders import LaptopFolders, folder_routes
 from agentzaaheen.core.api.knowledge import (
     COMPANY_DOCUMENTS,
     CompanySearch,
@@ -441,6 +442,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     custom_plugins: CustomPlugins | None = None,
     proposals: WorkspaceProposals | None = None,
     board: WorkspaceBoard | None = None,
+    folders: LaptopFolders | None = None,
     asking: AgentAsk | None = None,
     session: SessionGate | None = None,
     knowledge: KnowledgeSearch | None = None,
@@ -555,6 +557,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     custom_plugin_routes(app, custom_plugins, _refuse_foreign)
     proposal_routes(app, proposals, _refuse_foreign)
     board_routes(app, board, _refuse_foreign)
+    folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
 

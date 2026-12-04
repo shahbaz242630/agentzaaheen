@@ -864,6 +864,54 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="It is tried again tomorrow. If this repeats, check the laptop database is running.",
     ),
     # ---- daily summaries and the morning briefing (F17 slice 6): written by code, read-only
+    "folder_picked": LogEvent(
+        "info",
+        what="The Chairman connected a folder on this laptop ({folder}) to the {workspace} workspace, "
+        "set to {setting}.",
+        why="He signed this exact folder and setting with Windows Hello (ADR-040, ADR-SEC-012); only the "
+        "Folder Bridge reads it, and in Local only nothing about it leaves the laptop.",
+    ),
+    "folder_setting_changed": LogEvent(
+        "info",
+        what="The setting of folder {folder} in the {workspace} workspace is now {setting}.",
+        why="The Chairman changed it (more access needs Windows Hello; Off does not).",
+    ),
+    "folder_unblocked": LogEvent(
+        "info",
+        what="The Chairman unblocked one file in folder {folder} of the {workspace} workspace.",
+        why="Blocked files (keys, passwords, databases) are refused by default; one file at a time may be "
+        "unblocked with Windows Hello. Its content is still checked for secrets when read.",
+    ),
+    "folder_removed": LogEvent(
+        "info",
+        what="Folder {folder} was disconnected from the {workspace} workspace; its word index was deleted.",
+        why="The Chairman removed it; nothing in the folder itself was touched.",
+    ),
+    "folder_read": LogEvent(
+        "info",
+        what="A {action} in folder {folder} of the {workspace} workspace was done through the Folder Bridge "
+        "for the Chairman's page.",
+        why="Every read of a laptop folder is logged (ADR-SEC-012); the result stayed on this laptop.",
+    ),
+    "folder_refused": LogEvent(
+        "warning",
+        what="The Folder Bridge refused a {action} in folder {folder} of the {workspace} workspace ({code}).",
+        why="Only files inside a picked folder that are not blocked may be read (ADR-SEC-012).",
+        next="Nothing to do unless you meant that file: the page says why in plain words.",
+    ),
+    "folder_indexed": LogEvent(
+        "info",
+        what="Folder {folder} of the {workspace} workspace was read for its words: {entries} files indexed, "
+        "{skipped} not read.",
+        why="The laptop keeps each Local only folder's words in its own database so the Chairman can "
+        "search them; nothing of it leaves the laptop.",
+    ),
+    "folder_index_failed": LogEvent(
+        "warning",
+        what="Folder {folder} of the {workspace} workspace could not be read for its words ({code}).",
+        why="The folder may have moved, or the laptop's database could not be reached.",
+        next="It is tried again in 15 minutes; if the folder moved, remove it and pick it again.",
+    ),
     "board_minutes_written": LogEvent(
         "info",
         what="The Board Secretary wrote this week's meeting minutes in the board channel of the "

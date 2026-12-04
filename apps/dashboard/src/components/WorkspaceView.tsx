@@ -7,12 +7,19 @@ import { BuiltWith } from "./BuiltWith";
 import { CardView } from "./CardView";
 import { HealthPill } from "./health";
 import { RemoveButton } from "./RemoveProject";
+import { FoldersPanel } from "./FoldersPanel";
 import { DailySummaryPanel } from "./Summaries";
 
-export const TABS = ["overview", "agents", "alerts", "sources"] as const;
+export const TABS = ["overview", "agents", "alerts", "sources", "folders"] as const;
 export type Tab = (typeof TABS)[number];
 
-const TAB_LABEL: Record<Tab, string> = { overview: "Overview", agents: "Agents", alerts: "Alerts", sources: "Sources" };
+const TAB_LABEL: Record<Tab, string> = {
+  overview: "Overview",
+  agents: "Agents",
+  alerts: "Alerts",
+  sources: "Sources",
+  folders: "Folders",
+};
 const USE_WORDS: Record<Use, string> = { live: "connected", failed: "could not be read", needs_key: "needs a key" };
 const ALERT_TONES: readonly Tone[] = ["alert", "warn"];
 const TONE_DOT: Record<Tone, string> = { ok: "bg-ok", info: "bg-info", warn: "bg-warn", alert: "bg-alert" };
@@ -76,6 +83,7 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
         {tab === "agents" && <AgentsPanel slug={project.id} name={project.name} askScout={askScout} />}
         {tab === "alerts" && <Alerts cards={detail.cards} />}
         {tab === "sources" && <Sources slug={project.id} registry={registry} />}
+        {tab === "folders" && <FoldersPanel key={`folders-${project.id}`} slug={project.id} name={project.name} />}
       </div>
     </section>
   );

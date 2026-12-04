@@ -96,6 +96,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api import LOCAL_HOSTS, ChatBackend, Portfolio, SamplePortfolio, create_app
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
+from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.registry import RegistryPage, registry_page, uses_from_cards
 from agentzaaheen.core.api.session import SessionGate
 from agentzaaheen.core.api.uptime import CARD_ID as UPTIME_CARD
@@ -127,6 +128,7 @@ from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_ask import LaptopAsk
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
+from tools.dashboard_folders import FolderIndex
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
 from tools.dashboard_knowledge import (
     CompanySync,
@@ -454,6 +456,11 @@ def _parser() -> argparse.ArgumentParser:
         help="our own documents (files and folders here) for the Board's chat only (needs --switches)",
     )
     parser.add_argument(
+        "--folders",
+        action="store_true",
+        help="let the Chairman connect folders on this laptop to projects (F18; never on our server)",
+    )
+    parser.add_argument(
         "--meaning",
         action="store_true",
         help="search documents by meaning as well as words, with the meaning model at --model-url (F12)",
@@ -652,6 +659,17 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and our_docs
         else None
     )
+    # Folders on this laptop (F18): only with --folders, which our server never passes.
+    laptop_folders = (
+        LaptopFolders(switches.folder_control, home=Path.home(), env=env)
+        if switches is not None and ns.folders
+        else None
+    )
+    folder_index = (
+        FolderIndex(switches.folder_control, directory, home=Path.home(), env=env, clock=clock)
+        if switches is not None and ns.folders
+        else None
+    )
     page = registry_for(chosen, registry=registry, uptime=uptime, backends=backends)
     app = create_app(
         chosen,
@@ -677,6 +695,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         custom_plugins=LaptopCustomPlugins(switches) if switches is not None else None,
         proposals=LaptopProposals(switches) if switches is not None else None,
         board=LaptopBoard(switches) if switches is not None else None,
+        folders=laptop_folders,
         session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
         if switches is not None and listed_docs
@@ -684,9 +703,17 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
         if switches is not None and our_docs
         else None,
-        on_start=_starter(summaries, monitoring, sweep, docs, drift, company=company),
+        on_start=_starter(summaries, monitoring, sweep, docs, drift, company=company, folders=folder_index),
         on_close=_closer(
-            switches, scout, summaries, monitoring, sweep, docs=docs, drift=drift, company=company
+            switches,
+            scout,
+            summaries,
+            monitoring,
+            sweep,
+            docs=docs,
+            drift=drift,
+            company=company,
+            folders=folder_index,
         ),
     )
     what = f"real numbers from {' and '.join(live)}, sample data elsewhere" if live else "sample data"
@@ -811,9 +838,10 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     drift: McpDriftCheck | None = None,
     *,
     company: CompanySync | None = None,
+    folders: FolderIndex | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, MCP check."""
-    jobs = [job for job in (summaries, monitoring, sweep, docs, drift, company) if job is not None]
+    jobs = [job for job in (summaries, monitoring, sweep, docs, drift, company, folders) if job is not None]
     if not jobs:
         return None
 
@@ -834,12 +862,15 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     docs: KnowledgeSync | None = None,
     drift: McpDriftCheck | None = None,
     company: CompanySync | None = None,
+    folders: FolderIndex | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
+        if folders is not None:
+            await folders.close()
         if company is not None:
             await company.close()
         if drift is not None:

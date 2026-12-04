@@ -186,3 +186,10 @@ def test_main_starts_the_dashboard_with_the_server_database_and_a_page(
 def test_a_folder_among_the_credentials_is_not_read_as_one(creds: Path) -> None:
     (creds / "nested").mkdir()
     assert "nested" not in credentials(creds)
+
+
+@pytest.mark.parametrize("send", [False, True])
+def test_our_server_never_connects_laptop_folders(creds: Path, config: Path, send: bool) -> None:
+    """F18 (ADR-SEC-012): folders are the laptop's only; the server's dashboard never gets --folders."""
+    argv, _env = plan(credentials(creds), creds / "vault_key", config, send=send)
+    assert "--folders" not in argv

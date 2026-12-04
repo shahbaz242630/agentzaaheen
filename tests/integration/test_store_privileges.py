@@ -143,6 +143,12 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "agent_mcp_tools": {"SELECT", "INSERT", "DELETE"},
         "custom_mcp_calls": read_add,  # one record per call, never changed
         "custom_plugins": read_add,  # plus UPDATE on removal only: what was uploaded never changes (ADR-041)
+        # Laptop folders (F18 1b): picked and removed (plus UPDATE on setting and status columns only);
+        # their words replaced on each pass; unblocked files added and removed; what left: append-only.
+        "local_folders": {"SELECT", "INSERT", "DELETE"},
+        "folder_index": {"SELECT", "INSERT", "DELETE"},
+        "folder_unblocks": {"SELECT", "INSERT", "DELETE"},
+        "left_laptop": {"SELECT", "INSERT"},
     }
 
 

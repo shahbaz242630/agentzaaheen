@@ -40,6 +40,7 @@ class BridgeCode(StrEnum):
     FOLDER_REFUSED = "bridge.folder_refused"
     MODE_NOT_BUILT = "bridge.mode_not_built"
     BAD_QUERY = "bridge.bad_query"
+    FOLDER_MOVED = "bridge.folder_moved"
 
 
 @dataclass(frozen=True)
@@ -88,4 +89,8 @@ SENTENCES: Mapping[BridgeCode, str] = {
     ),
     BridgeCode.MODE_NOT_BUILT: "That setting is not built yet; only Off and Local only work today.",
     BridgeCode.BAD_QUERY: "The search needs one to ten plain words.",
+    BridgeCode.FOLDER_MOVED: (
+        "The folder's path now leads somewhere else than the folder you signed for (moved, renamed or "
+        "replaced by a shortcut), so it was not read. Disconnect it and connect it again."
+    ),
 }

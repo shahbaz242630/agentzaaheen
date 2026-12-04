@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentzaaheen.core.bridge.codes import BridgeCode, Refusal
+from agentzaaheen.core.bridge.deny import DenyList
 
 MAX_PATH_CHARS = 260
 MAX_DEPTH = 12
@@ -120,6 +121,14 @@ def system_places(env: Mapping[str, str], home: Path) -> tuple[Path, ...]:
     return tuple(places)
 
 
+def _sensitive(real: str) -> bool:
+    """Whether the folder itself, or one it sits in, is blocked (``.ssh``, ``.aws``, ``secrets`` ...)."""
+    _drive, rest = os.path.splitdrive(real)
+    parts = [p for p in rest.replace("\\", "/").split("/") if p]
+    # A made-up child: every real part is then judged as a folder above a file, as the deny-list does.
+    return bool(parts) and DenyList().blocked("/".join([*parts, "placeholder.txt"]))
+
+
 @dataclass(frozen=True)
 class FolderRoot:
     """A folder the Chairman picked, as its real path. Make one with :meth:`pick`."""
@@ -150,8 +159,12 @@ class FolderRoot:
         real = _realpath(raw)
         if isinstance(real, Refusal):
             return real
+        if len(real) > MAX_PATH_CHARS:  # a short path or a junction can lead to a longer real one
+            return Refusal(BridgeCode.TOO_LONG)
         if not os.path.isdir(real):
             return Refusal(BridgeCode.NOT_A_FOLDER)
+        if _sensitive(real):
+            return Refusal(BridgeCode.FOLDER_REFUSED)
         if cls._refused(real, home, refused):
             return Refusal(BridgeCode.FOLDER_REFUSED)
         return cls(real)
