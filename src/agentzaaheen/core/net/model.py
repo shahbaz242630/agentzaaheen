@@ -96,6 +96,23 @@ class SearchResult:
     snippet: str
 
 
+def _plain_https(url: str) -> bool:
+    """A plain public-looking https address: ASCII, no spaces or control characters, a host, no user part.
+
+    (``web.read`` checks and pins any address again before reading it; this keeps odd ones out of what the
+    agent is shown, so a result can never add lines of its own.)
+    """
+    if len(url) > 512 or not url.isascii() or any(ch.isspace() for ch in url) or _CONTROL.search(url):
+        return False
+    parts = urlsplit(url)
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.username is None
+        and "@" not in parts.netloc
+    )
+
+
 def search_results(payload: dict[str, object]) -> list[SearchResult]:
     """The first :data:`MAX_SEARCH_RESULTS` usable results of a SearXNG JSON answer (https links only)."""
     raw = payload.get("results")
@@ -106,7 +123,7 @@ def search_results(payload: dict[str, object]) -> list[SearchResult]:
         if not isinstance(item, dict):
             continue
         url, title, snippet = item.get("url"), item.get("title"), item.get("content")
-        if not isinstance(url, str) or not url.startswith("https://") or len(url) > 512:
+        if not isinstance(url, str) or not _plain_https(url):
             continue
         if any(r.url == url for r in found):
             continue
@@ -293,7 +310,12 @@ class ModelClient:
                     raise NetError(NetErrorCode.TIMEOUT, "the search took too long") from None
                 except httpx.TransportError:
                     raise NetError(NetErrorCode.UNAVAILABLE, "could not reach our search") from None
-                found = search_results(decode_object(raw))
+                except httpx.RequestError:  # e.g. a corrupt compressed body: a refusal, never a crash
+                    raise NetError(NetErrorCode.BAD_RESPONSE, "the search answer could not be read") from None
+                try:
+                    found = search_results(decode_object(raw))
+                except RecursionError:  # absurdly nested JSON
+                    raise NetError(NetErrorCode.BAD_RESPONSE, "the search answer could not be read") from None
                 say(self._log, "web_searched", count=len(found), duration_ms=elapsed_ms(started))
                 return found
         except NetError as exc:
