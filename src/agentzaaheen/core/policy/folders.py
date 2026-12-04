@@ -156,7 +156,7 @@ class FolderControl:
             return signed
         if not await self.rows(workspace).set_setting(
             folder_id, _setting(setting), at=self._clock(), signed_at=signed
-        ):
+        ):  # pragma: no cover  # removed between the read above and this write
             return FolderVerdict.NO_SUCH_FOLDER
         say(
             self._log,

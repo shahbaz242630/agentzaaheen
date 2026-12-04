@@ -30,7 +30,7 @@ from agentzaaheen.core.api.folders import (
 )
 from agentzaaheen.core.bridge import BridgeCode
 from agentzaaheen.core.policy.folders import FolderControl, FolderVerdict
-from agentzaaheen.core.store import AuditRows, Database, LocalFolders, WorkspaceRow
+from agentzaaheen.core.store import AuditRows, Database, LeftLaptop, LocalFolders, WorkspaceRow
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.integration.test_runner import EVA, NOW, TENANT, ZAAHEEN, Clock
 from tests.integration.test_runner import _workspaces as _workspaces  # noqa: PLC0414  # the same projects
@@ -586,3 +586,67 @@ def test_a_file_unblocked_by_name_is_indexed_after_its_signature(test_db: Scratc
             return before, await control.rows(EVA_ROW).search(folder, ["backup"])
 
     assert run(body()) == ([], ["old.bak"])
+
+
+# ---- what is not there, or not built
+
+
+def test_the_control_refuses_what_is_not_there_or_not_built(test_db: ScratchDb, tmp_path: Path) -> None:
+    root = _folder(tmp_path)
+    hello = Hello()
+    nowhere = uuid4()
+
+    async def body() -> list[str]:
+        async with open_db(test_db.app_url) as db:
+            laptop, control = _laptop(db, tmp_path, hello)
+            folder = await _signed_pick(laptop, hello, root)
+            return [
+                (await control.pick(EVA_ROW, str(root), "cloud", {"signs": "x"}))[0].value,
+                (await control.set_setting(EVA_ROW, folder, "our_server", None)).value,
+                (await control.set_setting(EVA_ROW, nowhere, "off", None)).value,
+                (await control.unblock(EVA_ROW, nowhere, ".env", None)).value,
+                (await control.remove(EVA_ROW, nowhere)).value,
+            ]
+
+    assert run(body()) == [
+        "bridge.mode_not_built",
+        "bridge.mode_not_built",
+        "folders.no_such_folder",
+        "folders.no_such_folder",
+        "folders.no_such_folder",
+    ]
+
+
+def test_what_left_the_laptop_is_shown_newest_first(test_db: ScratchDb, tmp_path: Path) -> None:
+    async def body() -> list[str]:
+        conn = await connect_as(test_db.app_url, TENANT, EVA)
+        try:
+            for n, at in enumerate((NOW, NOW.replace(hour=NOW.hour + 1))):
+                await conn.execute(
+                    "INSERT INTO agentzaaheen.left_laptop (id, tenant_id, project_id, folder_short_id, kind,"
+                    " destination, why, approved_by, scan, at) VALUES ($1, $2, $3, $4, 'folder_status',"
+                    " 'our_server', 'folder.status', 'user:chairman', 'clean', $5)",
+                    uuid4(), TENANT, EVA, f"abcdef1{n}", at,
+                )  # fmt: skip
+        finally:
+            await conn.close()
+        async with open_db(test_db.app_url) as db:
+            laptop, _ = _laptop(db, tmp_path, Hello())
+            return [r.folder_short_id for r in (await laptop.left(EVA_ROW)).records]
+
+    assert run(body()) == ["abcdef11", "abcdef10"]
+
+
+def test_the_store_checks_its_limits(test_db: ScratchDb) -> None:
+    async def body() -> list[str]:
+        async with open_db(test_db.app_url) as db:
+            rows = LocalFolders(db.scoped(TENANT, EVA))
+            said = [str(await rows.search(uuid4(), []))]
+            for call in (rows.search(uuid4(), ["a"], limit=0), LeftLaptop(db.scoped(TENANT, EVA)).newest(0)):
+                try:
+                    await call
+                except ValueError as exc:
+                    said.append(str(exc).split()[0])
+            return said
+
+    assert run(body()) == ["[]", "find", "read"]

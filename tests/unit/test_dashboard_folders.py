@@ -7,14 +7,19 @@ reads only through the bridge (a blocked or secret file is never indexed).
 
 from __future__ import annotations
 
+import asyncio
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
+from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.bridge import DenyList, FolderRoot
+from agentzaaheen.core.store import FolderRow, StoreError, StoreErrorCode, WorkspaceRow
 from tools import dashboard_folders
-from tools.dashboard_folders import walk, words_of
+from tools.dashboard_folders import FolderIndex, walk, words_of
 
 KEY = "ghp_" + "Q" * 36  # the shape of a GitHub token, never a real one
 
@@ -91,3 +96,55 @@ def test_a_short_path_leading_to_a_too_long_real_path_is_refused(
     found = FolderRoot.pick(str(short), home=tmp_path / "home", refused=())
     assert not isinstance(found, FolderRoot)
     assert found.code.value == "bridge.too_long"
+
+
+class _Rows:
+    """A folder's rows that fail to save."""
+
+    async def replace_index(self, *_args: object, **_kw: object) -> None:
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+
+
+class _Control:
+    def __init__(self, folders: list[FolderRow] | None) -> None:
+        self._folders = folders
+
+    async def folders(self, _workspace: WorkspaceRow) -> list[FolderRow]:
+        if self._folders is None:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        return self._folders
+
+    def rows(self, _workspace: WorkspaceRow) -> _Rows:
+        return _Rows()
+
+
+EVA = WorkspaceRow(uuid4(), "eva", "Eva")
+NOW = datetime(2026, 12, 4, 5, 0, tzinfo=UTC)
+OFF = FolderRow(uuid4(), "abcdef12", "C:/x", "off", NOW, NOW, NOW, None, None)
+
+
+def _index(control: object, tmp_path: Path, *, every_s: float = 900.0) -> FolderIndex:
+    async def opened() -> object:
+        if control is None:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        return control
+
+    return FolderIndex(opened, WorkspaceDirectory([EVA]), home=tmp_path, env={}, clock=lambda: NOW,  # type: ignore[arg-type]
+                       every_s=every_s)  # fmt: skip
+
+
+def test_an_unreachable_database_reads_no_folder_and_never_raises(tmp_path: Path) -> None:
+    assert asyncio.run(_index(None, tmp_path).index_all()) == 0  # cannot open
+    assert asyncio.run(_index(_Control(None), tmp_path).index_all()) == 0  # cannot list
+    assert asyncio.run(_index(_Control([OFF]), tmp_path).index_all()) == 0  # cannot save
+
+
+def test_the_passes_start_and_stop(tmp_path: Path) -> None:
+    async def body() -> None:
+        index = _index(_Control([]), tmp_path, every_s=0.01)
+        await index.start()
+        await asyncio.sleep(0.05)
+        await index.close()
+        await index.close()  # twice is fine
+
+    asyncio.run(body())
