@@ -915,7 +915,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "folder_passages_sent": LogEvent(
         "info",
-        what="{entries} passages from folder {folder} of the {workspace} workspace went with a chat question "
+        what="A chat question in the {workspace} workspace took {entries} passages from folder {folder} "
         "to our own server's model.",
         why="The folder is set to Our server (signed with Windows Hello), so the chat may send short "
         "passages of matching files with a question; each is recorded under What left this laptop and "
