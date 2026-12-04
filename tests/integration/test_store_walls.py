@@ -33,8 +33,10 @@ from agentzaaheen.core.store import (
     CustomPluginRows,
     DailySummaries,
     GivenMcpTool,
+    IndexedFile,
     KillSwitchRows,
     KnowledgeRows,
+    LocalFolders,
     McpCallRecord,
     McpCallRows,
     McpTest,
@@ -100,7 +102,7 @@ def _tables(test_db: ScratchDb) -> list[asyncpg.Record]:
     return run(body())
 
 
-async def _fill_every_table(url: str) -> None:
+async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in every table, one after another
     """At least one row in every table, all in tenant ``TENANT``, workspace ``PROJECT``."""
     await add_workspaces(url, TENANT, PROJECT, OTHER_WORKSPACE)
     async with open_db(url) as db:
@@ -194,6 +196,29 @@ async def _fill_every_table(url: str) -> None:
         await CustomPluginRows(db.scoped(TENANT)).add(  # an uploaded plugin, for review only (ADR-041 4a)
             NewPlugin(uuid4(), "walled-tools", "claude", "b" * 64, 0, review), added_by=CHAIRMAN, added_at=NOW
         )
+        folders, folder_id = (
+            LocalFolders(here),
+            uuid4(),
+        )  # a laptop folder, its words, one unblocked file (F18)
+        await folders.add(folder_id, short_id=folder_id.hex[:8], path=r"C:\Walled", setting="local_only",
+                          at=NOW, signed_at=NOW)  # fmt: skip
+        await folders.replace_index(
+            folder_id, [IndexedFile("a.md", "walled words", 12)], {"state": "ready"}, at=NOW
+        )
+        await folders.unblock(folder_id, ".env", signed_at=NOW)
+    conn = await connect_as(url, TENANT, PROJECT)  # what left the laptop: no app writer yet (slices 2-3)
+    try:
+        await conn.execute(
+            "INSERT INTO agentzaaheen.left_laptop (id, tenant_id, project_id, folder_short_id, kind,"
+            " destination, why, approved_by, scan, at) VALUES ($1, $2, $3, 'abcdef12', 'folder_status',"
+            " 'our_server', 'folder.status', 'user:chairman', 'clean', $4)",
+            uuid4(),
+            TENANT,
+            PROJECT,
+            NOW,
+        )
+    finally:
+        await conn.close()
 
 
 async def _count(url: str, table: str, tenant: UUID, workspace: UUID | None) -> int:

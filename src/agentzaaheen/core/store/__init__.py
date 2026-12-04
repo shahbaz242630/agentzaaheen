@@ -82,6 +82,7 @@ from agentzaaheen.core.store.custom_plugins import (
 )
 from agentzaaheen.core.store.db import Database, DatabaseSettings, Scoped
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
+from agentzaaheen.core.store.folders import FolderRow, IndexedFile, LeftLaptop, LeftRow, LocalFolders
 from agentzaaheen.core.store.knowledge import COMPANY, PRODUCTS, CompanyRows, KnowledgeRows, Passage
 from agentzaaheen.core.store.migrations import LATEST_VERSION, MIGRATIONS, Migration, check_schema, migrate
 from agentzaaheen.core.store.model_call_misses import MissRow, ModelCallMisses
@@ -176,11 +177,16 @@ __all__ = [
     "DatabaseSettings",
     "EngagedSwitch",
     "FailureCount",
+    "FolderRow",
     "GivenMcpTool",
+    "IndexedFile",
     "ItemKind",
     "KeptTurn",
     "KillSwitchRows",
     "KnowledgeRows",
+    "LeftLaptop",
+    "LeftRow",
+    "LocalFolders",
     "McpApproval",
     "McpCallRecord",
     "McpCallRows",

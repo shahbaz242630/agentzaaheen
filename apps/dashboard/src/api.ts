@@ -307,6 +307,67 @@ export const BoardChannel = z.enum([
   "team-office",
 ]);
 export type BoardChannel = z.infer<typeof BoardChannel>;
+// Folders on this laptop (F18 slice 1b, ADR-SEC-012). Mirrors src/agentzaaheen/core/api/folders.py.
+const FolderCounts = z.strictObject({
+  state: z.enum(["off", "ready", "not_ready", "waiting_for_laptop"]),
+  setting: z.enum(["off", "local_only", "our_server", "cloud"]),
+  indexed: z.int().nonnegative(),
+  blocked: z.int().nonnegative(),
+  too_big: z.int().nonnegative(),
+  binary: z.int().nonnegative(),
+  online_only: z.int().nonnegative(),
+  unreadable: z.int().nonnegative(),
+  links_not_followed: z.int().nonnegative(),
+  too_deep: z.int().nonnegative(),
+  cut: z.boolean(),
+});
+export type FolderCounts = z.infer<typeof FolderCounts>;
+export const Folder = z.strictObject({
+  id: z.uuid(),
+  short_id: z.string().regex(/^[0-9a-f]{8}$/),
+  path: z.string(),
+  setting: z.enum(["off", "local_only"]),
+  added_at: time,
+  status: FolderCounts.nullable(),
+  indexed_at: time.nullable(),
+});
+export type Folder = z.infer<typeof Folder>;
+export const Folders = z.strictObject({ here: z.boolean(), folders: z.array(Folder) });
+export type Folders = z.infer<typeof Folders>;
+export type FolderSetting = "off" | "local_only" | "our_server" | "cloud";
+export const FolderEntry = z.strictObject({
+  name: z.string(),
+  kind: z.enum(["file", "folder", "link_not_followed", "other"]),
+  size: z.int().nonnegative().nullable(),
+  refused: z.string().nullable(),
+  why: z.string().nullable(),
+});
+export type FolderEntry = z.infer<typeof FolderEntry>;
+export const FolderListing = z.strictObject({ folder: z.string(), entries: z.array(FolderEntry), cut: z.boolean() });
+export type FolderListing = z.infer<typeof FolderListing>;
+export const FolderText = z.strictObject({ name: z.string(), text: z.string(), cut: z.boolean() });
+export type FolderText = z.infer<typeof FolderText>;
+export const FolderSearch = z.strictObject({
+  hits: z.array(z.strictObject({ name: z.string(), line: z.int().positive(), text: z.string() })),
+  cut: z.boolean(),
+});
+export type FolderSearch = z.infer<typeof FolderSearch>;
+export const LeftLaptop = z.strictObject({
+  here: z.boolean(),
+  records: z.array(
+    z.strictObject({
+      folder_short_id: z.string(),
+      kind: z.string(),
+      destination: z.string(),
+      why: z.string(),
+      approved_by: z.string(),
+      scan: z.string(),
+      at: time,
+    }),
+  ),
+});
+export type LeftLaptop = z.infer<typeof LeftLaptop>;
+
 export const BoardMessage = z.strictObject({
   id: z.uuid(),
   author: z.enum(["agent", "chairman", "secretary"]),
@@ -762,6 +823,19 @@ async function postJson<T>(path: string, body: unknown, schema: z.ZodType<T>): P
   return parsed.data;
 }
 
+// A DELETE: the same custom header, so only our own page can ask for it.
+async function deleteJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+  const response = await fetch(path, {
+    method: "DELETE",
+    headers: { Accept: "application/json", "X-AgentZaaheen-Request": "1", ...ACTIVE },
+  });
+  checkSignedIn(response);
+  if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
+  const parsed = schema.safeParse(await response.json());
+  if (!parsed.success) throw new ApiError(path, null);
+  return parsed.data;
+}
+
 // The chat's own address: the workspace's, or the Board's when none is open.
 const chatPath = (workspace: string | null) =>
   workspace === null ? "/api/chat" : `/api/workspaces/${encodeURIComponent(workspace)}/chat`;
@@ -774,7 +848,7 @@ function askChat(workspace: string | null, modelId: string, question: string): P
 async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   const response = await fetch(path, { headers: { Accept: "application/json", ...ACTIVE } });
   checkSignedIn(response);
-  if (!response.ok) throw new ApiError(path, response.status);
+  if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
   const parsed = schema.safeParse(await response.json());
   if (!parsed.success) throw new ApiError(path, null);
   return parsed.data;
@@ -783,6 +857,8 @@ async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
 const workspacePath = (slug: string) => `/api/workspaces/${encodeURIComponent(slug)}`;
 const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/proposals/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
+const folderPath = (slug: string, id?: string) =>
+  `${workspacePath(slug)}/folders${id === undefined ? "" : `/${encodeURIComponent(id)}`}`;
 const archivedPath = (slug: string) => `/api/archived/${encodeURIComponent(slug)}`;
 
 export const api = {
@@ -854,6 +930,29 @@ export const api = {
   erase: (slug: string, credential?: unknown) => postJson(`${archivedPath(slug)}/erase`, { credential }, ArchivedList),
   eraseOptions: async (slug: string) =>
     (await postJson(`${archivedPath(slug)}/erase/options`, {}, PasskeyOptions)).options,
+  // Folders on this laptop (F18): picking, Local only and unblocking each answer `folders.needs_passkey`
+  // until Windows Hello signs that exact change; Off and disconnecting need no signature.
+  folders: (slug: string) => getJson(folderPath(slug), Folders),
+  pickFolder: (slug: string, path: string, setting: FolderSetting, credential?: unknown) =>
+    postJson(folderPath(slug), { path, setting, credential }, Folder),
+  pickFolderOptions: async (slug: string, path: string, setting: FolderSetting) =>
+    (await postJson(`${folderPath(slug)}/options`, { path, setting }, PasskeyOptions)).options,
+  folderSetting: (slug: string, id: string, setting: FolderSetting, credential?: unknown) =>
+    postJson(`${folderPath(slug, id)}/setting`, { setting, credential }, Folders),
+  folderSettingOptions: async (slug: string, id: string, setting: FolderSetting) =>
+    (await postJson(`${folderPath(slug, id)}/setting/options`, { setting }, PasskeyOptions)).options,
+  unblockFile: (slug: string, id: string, name: string, credential?: unknown) =>
+    postJson(`${folderPath(slug, id)}/unblock`, { name, credential }, Folders),
+  unblockFileOptions: async (slug: string, id: string, name: string) =>
+    (await postJson(`${folderPath(slug, id)}/unblock/options`, { name }, PasskeyOptions)).options,
+  removeFolder: (slug: string, id: string) => deleteJson(folderPath(slug, id), Folders),
+  browseFolder: (slug: string, id: string, path: string) =>
+    getJson(`${folderPath(slug, id)}/list?path=${encodeURIComponent(path)}`, FolderListing),
+  readFile: (slug: string, id: string, path: string) =>
+    getJson(`${folderPath(slug, id)}/read?path=${encodeURIComponent(path)}`, FolderText),
+  searchFolder: (slug: string, id: string, q: string) =>
+    getJson(`${folderPath(slug, id)}/search?q=${encodeURIComponent(q)}`, FolderSearch),
+  leftLaptop: (slug: string) => getJson(`${workspacePath(slug)}/left-laptop`, LeftLaptop),
   // Adding a project: no Windows Hello (nothing in a new project runs or spends).
   repos: () => getJson("/api/github/repos", RepoList),
   addProject: (name: string, repo: string | null) => postJson("/api/workspaces", { name, repo }, AddedProject),

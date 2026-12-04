@@ -95,6 +95,7 @@ from agentzaaheen.core.policy import (
     Verdict,
     WorkspaceControl,
 )
+from agentzaaheen.core.policy.folders import FolderControl
 from agentzaaheen.core.registry import Kind, PluginUpload, Registry
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner
@@ -219,6 +220,7 @@ class LaptopSwitches:
         self._ledger: Ledger | None = None
         self._opening: asyncio.Lock | None = None
         self._db: Database | None = None
+        self._folders: FolderControl | None = None
 
     async def _open(self) -> DashboardSwitches:
         if self._opening is None:
@@ -439,6 +441,17 @@ class LaptopSwitches:
         if self._scout is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._scout
+
+    # ---- folders on this laptop (ADR-040, ADR-SEC-012, F18 slice 1b)
+
+    async def folder_control(self) -> FolderControl:
+        """The workspaces' laptop folders (opens the database on first use)."""
+        await self._open()
+        if self._db is None or self._passkeys is None:  # pragma: no cover  # _open always sets them
+            raise RuntimeError("the laptop database is not open")
+        if self._folders is None:
+            self._folders = FolderControl(self._db, LAPTOP_TENANT, self._passkeys, self._clock)
+        return self._folders
 
     # ---- daily summaries and the Board's briefings (ADR-039, F17 slice 6)
 

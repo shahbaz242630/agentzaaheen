@@ -18,6 +18,7 @@ MAX_FILE_BYTES = 1024 * 1024
 MAX_READ_BYTES = 64 * 1024
 MAX_LISTED = 500
 MAX_FILES = 20_000
+MAX_FOLDERS = 20_000  # folders one walk looks into: a tree of empty folders cannot run forever
 SNIFF_BYTES = 8 * 1024
 # Windows attributes of a file kept online only (OneDrive "files on demand"): reading would download it.
 ONLINE_ONLY_ATTRIBUTES = 0x1000 | 0x40000 | 0x400000  # OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
