@@ -59,7 +59,15 @@ from agentzaaheen.core.net import HeartbeatClient, PushClient
 from agentzaaheen.core.notify import Alert
 from agentzaaheen.core.policy import RunsReport, SkippedRun, SummaryControl
 from agentzaaheen.core.policy.board import BOARD_SEATS
-from agentzaaheen.core.scheduler import Plan, is_meeting_day, local_day, plan, week_start, window_start
+from agentzaaheen.core.scheduler import (
+    Plan,
+    is_meeting_day,
+    local_day,
+    meeting_start,
+    plan,
+    week_start,
+    window_start,
+)
 from agentzaaheen.core.scheduler.briefing import Briefed
 from agentzaaheen.core.sdk import SourceError, get_logger, say
 from agentzaaheen.core.store import (
@@ -329,7 +337,9 @@ class LaptopSummaries:
         since = week_start(day, self._zone)
         try:
             fact = board_week_fact(await control.board_week(workspace, since, self._clock()), since)
-            await control.write_minutes(workspace, minutes_text(workspace.name, fact, day), since=since)
+            await control.write_minutes(
+                workspace, minutes_text(workspace.name, fact, day), since=meeting_start(day, self._zone)
+            )
         except StoreError as exc:  # never "a quiet week" when it could not be read
             say(self._log, "board_minutes_failed", workspace=workspace.slug, code=exc.code.value)
             not_read.append(Unread(title="Message board", reason=exc.code.value))

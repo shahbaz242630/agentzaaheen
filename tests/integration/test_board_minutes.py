@@ -7,6 +7,7 @@ else, as an answer, or customer side; and a Monday morning job puts the week int
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -129,7 +130,7 @@ def test_the_week_is_counted_from_the_board(test_db: ScratchDb) -> None:
 
     async def body() -> BoardWeek:
         async with open_db(url) as db:
-            await Board(db.scoped(TENANT, EVA)).add_minutes(_minutes(day))  # the Secretary is not counted
+            await Board(db.scoped(TENANT, EVA)).add_minutes(_minutes(day), since=day)  # not counted
             return await _week(db)
 
     week = run(body())
@@ -202,11 +203,42 @@ def test_the_minutes_are_written_once_a_week_and_audited(test_db: ScratchDb) -> 
     assert audit.count((SECRETARY, "board.minutes", "board.minutes_written")) == 2
 
 
+def test_last_mondays_minutes_never_stop_this_mondays(test_db: ScratchDb) -> None:
+    """Review finding: minutes written after 05:00 last Monday fall inside this week's count."""
+    last_monday = NOW - timedelta(days=7)
+    clock = Clock()
+
+    async def body() -> tuple[bool, bool]:
+        async with open_db(test_db.app_url) as db:
+            control = SummaryControl(db, TENANT, clock)
+            clock.now = last_monday + timedelta(hours=1)
+            first = await control.write_minutes(EVA_ROW, "Minutes.", since=last_monday)
+            clock.now = NOW + timedelta(hours=1)
+            second = await control.write_minutes(EVA_ROW, "Minutes.", since=NOW)
+            return first, second
+
+    assert run(body()) == (True, True)
+
+
+def test_two_writers_at_once_write_the_minutes_once(test_db: ScratchDb) -> None:
+    async def body() -> tuple[list[bool], int]:
+        async with open_db(test_db.app_url) as db:
+            control = SummaryControl(db, TENANT, Clock())
+            done = await asyncio.gather(
+                *(control.write_minutes(EVA_ROW, "Minutes.", since=SINCE) for _ in range(5))
+            )
+            kept = await Board(db.scoped(TENANT, EVA)).newest(50, now=NOW)
+            return list(done), sum(1 for m in kept if m.author == SECRETARY)
+
+    done, kept = run(body())
+    assert (sorted(done), kept) == ([False, False, False, False, True], 1)
+
+
 def test_only_the_secretary_writes_through_the_minutes_door(test_db: ScratchDb) -> None:
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
             message = _minutes().model_copy(update={"author": CHAIRMAN})
-            await Board(db.scoped(TENANT, EVA)).add_minutes(message)
+            await Board(db.scoped(TENANT, EVA)).add_minutes(message, since=NOW)
 
     with pytest.raises(ValueError, match="Secretary"):
         run(body())
@@ -215,7 +247,7 @@ def test_only_the_secretary_writes_through_the_minutes_door(test_db: ScratchDb) 
 def test_minutes_stay_in_their_own_workspace(test_db: ScratchDb) -> None:
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
-            await Board(db.scoped(TENANT, EVA)).add_minutes(_minutes(workspace=ZAAHEEN))
+            await Board(db.scoped(TENANT, EVA)).add_minutes(_minutes(workspace=ZAAHEEN), since=NOW)
 
     with pytest.raises(ValueError, match="own workspace"):
         run(body())
@@ -259,7 +291,7 @@ def test_heads_can_answer_the_minutes(test_db: ScratchDb) -> None:
     async def minutes() -> UUID:
         async with open_db(url) as db:
             message = _minutes()
-            await Board(db.scoped(TENANT, EVA)).add_minutes(message)
+            await Board(db.scoped(TENANT, EVA)).add_minutes(message, since=NOW)
             return message.id
 
     root = run(minutes())

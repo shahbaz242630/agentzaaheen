@@ -84,10 +84,8 @@ class SummaryControl:
         return await self._board(workspace).week(since, until)
 
     async def write_minutes(self, workspace: WorkspaceRow, body: str, *, since: datetime) -> bool:
-        """The Board Secretary's minutes into ``board``; ``False`` if this week already has them."""
+        """The Board Secretary's minutes into ``board``; ``False`` if some were written since ``since``."""
         board = self._board(workspace)
-        if await board.minutes_since(since):
-            return False
         now = self._clock()
         message = BoardMessage(
             id=uuid4(),
@@ -99,7 +97,8 @@ class SummaryControl:
             posted_at=now,
             channel=BoardChannel.BOARD,
         )
-        await board.add_minutes(message)
+        if not await board.add_minutes(message, since=since):
+            return False
         say(self._log, "board_minutes_written", workspace=workspace.slug)
         await self._ledger.record(
             AuditDraft(

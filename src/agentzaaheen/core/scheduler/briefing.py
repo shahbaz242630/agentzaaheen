@@ -62,6 +62,14 @@ def week_start(day: date, zone: ZoneInfo) -> datetime:
     return datetime.combine(day - timedelta(days=7), GATHER_AT, tzinfo=zone).astimezone(UTC)
 
 
+def meeting_start(day: date, zone: ZoneInfo) -> datetime:
+    """Midnight starting the meeting day, local, in UTC: minutes written since then are this week's.
+
+    Never :func:`week_start`: last Monday's minutes, written after 05:00, fall after it.
+    """
+    return datetime.combine(day, time(0, 0), tzinfo=zone).astimezone(UTC)
+
+
 def plan(now: datetime, zone: ZoneInfo, *, gathered: bool, briefed: Briefed) -> Plan:
     """What is due at ``now``: gathering today's summaries, sending today's briefing, or nothing."""
     _aware(now)

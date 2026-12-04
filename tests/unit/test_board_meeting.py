@@ -23,7 +23,7 @@ from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy import SummaryControl
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.runner.tool_loop import board_text, messages_for
-from agentzaaheen.core.scheduler import is_meeting_day, week_start
+from agentzaaheen.core.scheduler import is_meeting_day, meeting_start, week_start
 from agentzaaheen.core.store import (
     SECRETARY,
     BoardChannel,
@@ -158,6 +158,7 @@ class BoardStore(Store):
         self.fail_board = False
         self.minutes: list[tuple[str, str, datetime]] = []
         self.weeks: list[tuple[datetime, datetime]] = []
+        self.now = MONDAY
 
     async def board_week(self, workspace: WorkspaceRow, since: datetime, until: datetime) -> BoardWeek:
         if self.fail_board:
@@ -166,13 +167,15 @@ class BoardStore(Store):
         return WEEK
 
     async def write_minutes(self, workspace: WorkspaceRow, body: str, *, since: datetime) -> bool:
-        if any(slug == workspace.slug and at == since for slug, _, at in self.minutes):
+        if any(slug == workspace.slug and at >= since for slug, _, at in self.minutes):
             return False
-        self.minutes.append((workspace.slug, body, since))
+        self.minutes.append((workspace.slug, body, self.now))  # kept at the time it is written
         return True
 
 
 def _job(store: BoardStore, now: datetime, *, board: bool = True) -> LaptopSummaries:
+    store.now = now
+
     async def opened() -> SummaryControl:
         return store  # type: ignore[return-value]
 
@@ -205,6 +208,17 @@ def test_on_monday_the_summary_carries_the_week_and_the_minutes_are_written_once
     assert "board this week: 12 messages in 5 conversations, 2 requests waiting for an answer" in first_line(
         summary
     )
+
+
+def test_every_monday_gets_its_minutes() -> None:
+    store = BoardStore()
+    for week in range(3):
+        asyncio.run(_job(store, MONDAY + timedelta(days=7 * week, hours=1)).make_now())
+    assert len(store.minutes) == 3
+
+
+def test_this_weeks_minutes_count_from_the_meeting_days_midnight() -> None:
+    assert meeting_start(date(2026, 10, 26), DUBAI) == datetime(2026, 10, 25, 20, 0, tzinfo=UTC)
 
 
 def test_other_days_and_a_job_without_the_board_leave_it_out() -> None:

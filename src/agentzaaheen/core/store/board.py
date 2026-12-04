@@ -141,7 +141,8 @@ _READABLE = (
 class BoardWeek(BaseModel):
     """A workspace's board over a week, in counts only (the Secretary's own minutes not counted).
 
-    ``board_notes`` counts the agents' notes in ``board`` by role (the heads' reports).
+    ``board_notes`` counts the agents' notes in ``board`` by role (the heads' reports). Answers to
+    earlier minutes are the heads' reports, so they count like any message; only the minutes do not.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -180,6 +181,7 @@ SELECT
         SELECT role, count(*) AS n FROM week WHERE channel = 'board' AND author LIKE 'agent:%'
         GROUP BY role) notes) AS board_notes
 """
+_MINUTES_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':minutes', 30))"
 _MINUTES_SINCE = """
 SELECT EXISTS (SELECT 1 FROM agentzaaheen.board_messages
     WHERE tenant_id = $1 AND project_id = $2 AND author = 'system:board-secretary' AND posted_at >= $3)
@@ -237,20 +239,23 @@ class Board:
         async with self._scope.write("a message on the board") as conn:
             await conn.execute(INSERT_MESSAGE, *message_values(message))
 
-    async def add_minutes(self, message: BoardMessage) -> None:
-        """Keep the Board Secretary's weekly minutes (slice 3): a new conversation in ``board``."""
+    async def add_minutes(self, message: BoardMessage, *, since: datetime) -> bool:
+        """Keep the Board Secretary's minutes unless some were kept since ``since``; ``False`` if so.
+
+        The check and the write share one transaction under a per-workspace lock, so two writers
+        (the morning job and "make now" at once) can never both write the week's minutes.
+        """
         if message.author != SECRETARY:
             raise ValueError("only the Board Secretary's minutes are kept here")
         if (message.tenant_id, message.project_id) != self._key:
             raise ValueError("a message belongs to the handle's own workspace")
-        async with self._scope.write("the board's weekly minutes") as conn:
-            await conn.execute(INSERT_MESSAGE, *message_values(message))
-
-    async def minutes_since(self, since: datetime) -> bool:
-        """Whether the Secretary has written minutes since ``since`` (so a week gets one)."""
         require_aware(since)
-        async with self._scope.connection() as conn:
-            return bool(await conn.fetchval(_MINUTES_SINCE, *self._key, since))
+        async with self._scope.write("the board's weekly minutes") as conn:
+            await conn.execute(_MINUTES_LOCK, str(message.project_id))
+            if await conn.fetchval(_MINUTES_SINCE, *self._key, since):
+                return False
+            await conn.execute(INSERT_MESSAGE, *message_values(message))
+        return True
 
     async def week(self, since: datetime, until: datetime) -> BoardWeek:
         """The board from ``since`` to ``until``, in counts (the Secretary's own minutes left out)."""
