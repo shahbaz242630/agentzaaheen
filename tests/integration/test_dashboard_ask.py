@@ -18,7 +18,7 @@ import pytest
 from agentzaaheen.core.llm_gateway import ChatModel, FixedNames
 from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
-from agentzaaheen.core.runner import Runner
+from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.store import AgentRun, Records, WorkspaceRow
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
@@ -76,10 +76,20 @@ class Switches:
     async def agent_runs(self, workspace_id: UUID, agent_id: UUID) -> list[AgentRun]:
         return await Records(self._r.db.scoped(TENANT, workspace_id)).agent_runs(str(agent_id))
 
-    async def runner(self, model: ChatModel | None) -> Runner:
+    async def runner(
+        self, model: ChatModel | None, *, workspace_tools: WorkspaceTools | None = None
+    ) -> Runner:
         r = self._r
         return Runner(
-            r.db, TENANT, self.control, {}, r.clock, model=model, names=FixedNames(NAMES), mcp_tools=r.tools
+            r.db,
+            TENANT,
+            self.control,
+            {},
+            r.clock,
+            model=model,
+            names=FixedNames(NAMES),
+            mcp_tools=r.tools,
+            workspace_tools=workspace_tools,
         )
 
 

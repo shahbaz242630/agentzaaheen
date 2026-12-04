@@ -118,6 +118,7 @@ from agentzaaheen.core.net import (
 from agentzaaheen.core.policy import Standing
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
+from agentzaaheen.core.runner import WorkspaceTools
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, span
 from agentzaaheen.core.store import ScoutRun, WorkspaceRow
@@ -587,12 +588,27 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         clock=clock,
         transport=transport,
     )
-    asking = _asking(ns.model_url, switches, library=library, transport=transport)
     meaning = _meaning(ns.model_url, switches, transport) if ns.meaning else None
     # The workspaces the door knows (ADR-039): the laptop database's, or the fixed five without it.
     known = connected.workspaces if connected else laptop_db.LAPTOP_WORKSPACES
     # Read again whenever a workspace is archived or brought back.
     directory = WorkspaceDirectory(known)
+    # Our server folders' passages go with a project's chat question (F18 3a) and to agents asked there
+    # (3b), only when the model is our own server (model_reach allows no other https host): never cloud.
+    folder_passages = (
+        FolderPassages(
+            switches.folder_control, home=Path.home(), env=env, clock=clock, workspace_of=directory.by_id
+        )
+        if switches is not None and ns.folders and _our_server(ns.model_url)
+        else None
+    )
+    asking = _asking(
+        ns.model_url,
+        switches,
+        library=library,
+        transport=transport,
+        workspace_tools=None if folder_passages is None else folder_passages.tools_for,
+    )
     chat: ChatBackend | None = None
     if ns.model_url:
         token = env.get(ns.github_token_env or "", "")
@@ -671,13 +687,6 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and ns.folders
         else None
     )
-    # Our server folders' passages go with a project's chat question (F18 slice 3a) only when the chat's
-    # model is our own server (model_reach allows no other https host): never to a cloud model.
-    folder_passages = (
-        FolderPassages(switches.folder_control, home=Path.home(), env=env, clock=clock)
-        if switches is not None and ns.folders and chat is not None and _our_server(ns.model_url)
-        else None
-    )
     page = registry_for(chosen, registry=registry, uptime=uptime, backends=backends)
     app = create_app(
         chosen,
@@ -708,7 +717,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
         if switches is not None and listed_docs
         else None,
-        folder_passages=folder_passages,
+        folder_passages=folder_passages if chat is not None else None,
         company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
         if switches is not None and our_docs
         else None,
@@ -747,6 +756,7 @@ def _asking(
     *,
     library: RoleLibrary,
     transport: httpx.AsyncBaseTransport | None,
+    workspace_tools: WorkspaceTools | None = None,
 ) -> LaptopAsk | None:
     """Asking an agent (F20 3b-2b), if there is a database; without a model it answers "ask.no_model"."""
     if switches is None:
@@ -765,7 +775,7 @@ def _asking(
             )
         except NetError:
             model = None  # the chat says why the address was refused
-    return LaptopAsk(switches, model, library)
+    return LaptopAsk(switches, model, library, workspace_tools=workspace_tools)
 
 
 def _meaning(

@@ -18,7 +18,7 @@ from uuid import UUID
 from agentzaaheen.core.llm_gateway import ChatModel
 from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary
-from agentzaaheen.core.runner import Runner
+from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
 from agentzaaheen.core.sdk import ModelLevel, get_logger, say
 from agentzaaheen.core.store import AgentRun, StoreError, WorkspaceRow
@@ -45,15 +45,25 @@ class AgentSwitchboard(Protocol):
         """The agent's newest runs with their findings."""
         ...
 
-    async def runner(self, model: ChatModel | None) -> Runner:
-        """The runner, with ``model``."""
+    async def runner(
+        self, model: ChatModel | None, *, workspace_tools: WorkspaceTools | None = None
+    ) -> Runner:
+        """The runner, with ``model`` (and a workspace's own tools, e.g. its folders)."""
         ...
 
 
 class LaptopAsk:
     """Starts model-agent runs on the laptop and keeps them until they end."""
 
-    def __init__(self, switches: AgentSwitchboard, model: ChatModel | None, library: RoleLibrary) -> None:
+    def __init__(
+        self,
+        switches: AgentSwitchboard,
+        model: ChatModel | None,
+        library: RoleLibrary,
+        *,
+        workspace_tools: WorkspaceTools | None = None,
+    ) -> None:
+        self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
         self._switches = switches
         self._model = model
         self._library = library
@@ -93,7 +103,7 @@ class LaptopAsk:
 
     async def _work(self, workspace: WorkspaceRow, agent_id: UUID, work: ToolLoopWork) -> None:
         try:
-            runner = await self._switches.runner(self._model)
+            runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             report = await runner.run(workspace.workspace_id, agent_id, work)
             say(
                 self._log,

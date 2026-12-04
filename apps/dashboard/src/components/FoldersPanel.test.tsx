@@ -144,6 +144,7 @@ describe("FoldersPanel", () => {
     };
     expect(leftWords(sent)).toMatch(/went to our server's model with a chat question/);
     expect(leftWords({ ...sent, scan: "blocked" })).toMatch(/was stopped: .* never left/);
+    expect(leftWords({ ...sent, why: "agent.run" })).toMatch(/went to our server's model for an agent's task/);
     serve({
       [`GET ${BASE}/folders`]: { body: { here: true, folders: [FOLDER] } },
       [`GET ${BASE}/left-laptop`]: { body: { here: true, records: [sent, sent, { ...sent, scan: "blocked" }] } },

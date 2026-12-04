@@ -36,7 +36,14 @@ from agentzaaheen.core.runner.leak import (
     checked_action,
     leak_check,
 )
-from agentzaaheen.core.runner.run import CLOSE_GRACE, RunCode, Runner, RunReport, system_agent_id
+from agentzaaheen.core.runner.run import (
+    CLOSE_GRACE,
+    RunCode,
+    Runner,
+    RunReport,
+    WorkspaceTools,
+    system_agent_id,
+)
 from agentzaaheen.core.runner.shape import (
     MAX_RETRIES,
     NEEDS_A_LOOK,
@@ -68,6 +75,7 @@ __all__ = [
     "Shape",
     "ShapeRefusal",
     "SystemWork",
+    "WorkspaceTools",
     "check_findings",
     "checked_action",
     "leak_check",

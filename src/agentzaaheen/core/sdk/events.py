@@ -921,6 +921,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "passages of matching files with a question; each is recorded under What left this laptop and "
         "none is kept there.",
     ),
+    "workspace_tools_unreadable": LogEvent(
+        "warning",
+        what="An agent run in workspace {workspace} started without its workspace's own tools ({code}).",
+        why="Its workspace's tools (such as its Our server folders) could not be read, so the run works "
+        "without them rather than not at all.",
+        next="Usually the laptop database was busy; the next run tries again.",
+    ),
     "folder_passage_blocked": LogEvent(
         "warning",
         what="A passage from folder {folder} of the {workspace} workspace was stopped before it left "
