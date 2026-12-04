@@ -125,7 +125,7 @@ function SummaryBody({ load }: { load: Load<WorkspaceSummaries> }) {
 }
 
 function SummaryFacts({ summary, line }: { summary: DailySummary; line: string | null }) {
-  const { unread, sources, changes, alerts, agents, scout } = summary;
+  const { unread, sources, changes, alerts, agents, scout, board } = summary;
   return (
     <div className="flex flex-col gap-3 text-sm">
       {line !== null && <p className="text-base text-ink">{line}</p>}
@@ -201,11 +201,35 @@ function SummaryFacts({ summary, line }: { summary: DailySummary; line: string |
         </p>
       )}
       {scout !== null && <p className="text-muted">{scoutWords(scout)}</p>}
+      {board !== null && <p className="text-muted">{boardWords(board)}</p>}
       {summary.sample_left_out.length > 0 && (
         <p className="text-faint">Left out (sample data, not real): {summary.sample_left_out.join(", ")}.</p>
       )}
     </div>
   );
+}
+
+function count(n: number, one: string, many = `${one}s`): string {
+  return `${String(n)} ${n === 1 ? one : many}`;
+}
+
+// Mondays: the message board's week, in counts (F14 slice 3).
+function boardWords(board: NonNullable<DailySummary["board"]>): string {
+  const parts =
+    board.messages === 0
+      ? ["Message board this week: quiet, no messages"]
+      : [
+          `Message board this week: ${count(board.messages, "message")} in ${count(board.conversations, "conversation")}`,
+        ];
+  if (board.waiting > 0) parts.push(`${count(board.waiting, "request")} waiting for an answer`);
+  if (board.full > 0) parts.push(`${count(board.full, "conversation")} reached the 10-message limit`);
+  parts.push(
+    board.heads.length > 0
+      ? `reports from ${board.heads.map((h) => h.role).join(", ")}`
+      : "no head reported",
+  );
+  if (board.minutes) parts.push("minutes on the board");
+  return `${parts.join(" · ")}.`;
 }
 
 function scoutWords(scout: NonNullable<DailySummary["scout"]>): string {

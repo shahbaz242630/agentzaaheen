@@ -28,6 +28,7 @@ from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.store import (
     CHAIRMAN,
     MAX_MESSAGE_CHARS,
+    SECRETARY,
     BoardChannel,
     BoardKind,
     BoardMessage,
@@ -45,7 +46,7 @@ class BoardMessageOut(_View):
     """One message on the page."""
 
     id: UUID
-    author: Literal["agent", "chairman"]
+    author: Literal["agent", "chairman", "secretary"]
     role: str | None
     kind: str
     body: str
@@ -90,10 +91,16 @@ class WorkspaceBoard(Protocol):
         ...
 
 
+_AUTHORS: dict[str, Literal["agent", "chairman", "secretary"]] = {
+    CHAIRMAN: "chairman",
+    SECRETARY: "secretary",
+}
+
+
 def _out(message: BoardMessage) -> BoardMessageOut:
     return BoardMessageOut(
         id=message.id,
-        author="chairman" if message.author == CHAIRMAN else "agent",
+        author=_AUTHORS.get(message.author, "agent"),
         role=message.role,
         kind=message.kind.value,
         body=message.body,

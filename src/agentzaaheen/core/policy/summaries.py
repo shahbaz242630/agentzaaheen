@@ -10,6 +10,10 @@ request body, and each summary is saved behind that workspace's wall.
 The briefing is the Board's (tenant-level). Sending it is the one thing here
 that leaves the laptop, so whether it went is written to the audit log
 (``board.briefing``), with no words of the message.
+
+On Mondays the job also reads each workspace's message-board week (counts only) and
+the Board Secretary writes its minutes into the ``board`` channel, once a week,
+audited as ``board.minutes`` (F14 slice 3, ADR-038).
 """
 
 from __future__ import annotations
@@ -22,9 +26,23 @@ from uuid import UUID, uuid4
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.sdk import get_logger, say
-from agentzaaheen.core.store import BriefingRow, Briefings, DailySummaries, Database, SummaryRow, WorkspaceRow
+from agentzaaheen.core.store import (
+    SECRETARY,
+    Board,
+    BoardChannel,
+    BoardKind,
+    BoardMessage,
+    BoardWeek,
+    BriefingRow,
+    Briefings,
+    DailySummaries,
+    Database,
+    SummaryRow,
+    WorkspaceRow,
+)
 
 SENT = "briefing.sent"
+MINUTES = "board.minutes_written"
 _ACTOR = "system:board-briefing"
 
 
@@ -56,6 +74,45 @@ class SummaryControl:
         """The newest summary from before ``day`` (to say what changed), or ``None``."""
         found = await self._summaries(workspace).recent(until=day - timedelta(days=1), days=1)
         return found[0] if found else None
+
+    def _board(self, workspace: WorkspaceRow) -> Board:
+        # Same door as the summaries: the workspace comes from the server's own list.
+        return Board(self._db.scoped(self._tenant, workspace.workspace_id))
+
+    async def board_week(self, workspace: WorkspaceRow, since: datetime, until: datetime) -> BoardWeek:
+        """The workspace's message board from ``since`` to ``until``, in counts."""
+        return await self._board(workspace).week(since, until)
+
+    async def write_minutes(self, workspace: WorkspaceRow, body: str, *, since: datetime) -> bool:
+        """The Board Secretary's minutes into ``board``; ``False`` if some were written since ``since``."""
+        board = self._board(workspace)
+        now = self._clock()
+        message = BoardMessage(
+            id=uuid4(),
+            tenant_id=self._tenant,
+            project_id=workspace.workspace_id,
+            author=SECRETARY,
+            kind=BoardKind.DISCUSSION,
+            body=body,
+            posted_at=now,
+            channel=BoardChannel.BOARD,
+        )
+        if not await board.add_minutes(message, since=since):
+            return False
+        say(self._log, "board_minutes_written", workspace=workspace.slug)
+        await self._ledger.record(
+            AuditDraft(
+                at=now,
+                actor=SECRETARY,
+                action="board.minutes",
+                outcome=AuditOutcome.INFO,
+                reason_code=MINUTES,
+                correlation_id=uuid4(),
+                target_ref=f"board_message:{message.id}",
+                details={"workspace": workspace.slug},
+            )
+        )
+        return True
 
     async def open_briefing(self, day: date, *, title: str, message: str) -> bool:
         """Save the day's briefing as waiting; ``False`` if the day already has one."""
