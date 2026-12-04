@@ -24,7 +24,8 @@ from agentzaaheen.core.net import (
     check_mcp_url,
     list_tools,
 )
-from agentzaaheen.core.net.mcp_probe import DEADLINE_S, Resolver
+from agentzaaheen.core.net.mcp_probe import DEADLINE_S
+from agentzaaheen.core.net.public import Resolver
 
 URL = "https://mcp.example.com/mcp"
 PINNED = "https://93.184.216.34/mcp"  # the checked number of mcp.example.com: no second lookup

@@ -100,6 +100,7 @@ from agentzaaheen.core.registry import Kind, PluginUpload, Registry
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.chairman_board import ChairmanBoard, ChairmanPost
+from agentzaaheen.core.runner.door import ToolRun
 from agentzaaheen.core.sdk import ToolSpec
 from agentzaaheen.core.store import (
     AgentRow,
@@ -187,9 +188,11 @@ class LaptopSwitches:
         library: RoleLibrary | None = None,
         keyring: Keyring | None = None,
         tools: Mapping[str, ToolSpec] | None = None,
+        tool_runs: Mapping[str, ToolRun] | None = None,
         names: KeyedPrinter | None = None,
     ) -> None:
         self._tools = dict(tools or {})  # every tool an agent run may name (F11)
+        self._tool_runs = dict(tool_runs or {})  # how the read tools an asked agent may use run (F15)
         self._names = names  # our customers' names as fingerprints, for the leak check (none: not checked)
         self._settings = DatabaseSettings(dsn=url, min_size=1, max_size=4)
         self._library = library or RoleLibrary((), ())
@@ -357,6 +360,7 @@ class LaptopSwitches:
             self._clock,
             model=model,
             names=names,
+            tool_runs=self._tool_runs,
             mcp_tools=self._mcp_tools,
             workspace_tools=workspace_tools,
         )

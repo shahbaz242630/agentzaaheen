@@ -36,6 +36,7 @@ CARD = """# Research
 | **Held by** | AI agent |
 | **Model** | {model} |
 | **Highest permission** | {permission} |
+| **Tools** | web.read |
 
 ## Mission
 Find real problems with real evidence.

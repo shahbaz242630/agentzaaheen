@@ -171,6 +171,7 @@ from tools.dashboard_switches import (
 )
 from tools.dashboard_tracing import TracingNotStartedError, add_tracing_options, tracing_from
 from tools.dashboard_uptime import UptimeLive, ntfy_topic, start_watch, uptime_list, uptime_portfolio
+from tools.dashboard_web import WEB_TOOLS, web_runs
 from tools.fix_guides import Project, fixes_list
 from tools.key_dates import KeyDate, key_dates_list
 from tools.slo_tool import AVAILABILITY_CONNECTOR, SloBook, TargetStandings, slo_book, slo_portfolio
@@ -568,7 +569,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             enrol_code=code,
             library=library,
             keyring=vault_key.load_keyring(ns.vault_key),
-            tools=MONITORING_TOOLS,
+            tools={**MONITORING_TOOLS, **WEB_TOOLS},
+            tool_runs=web_runs(),
             names=_name_printer(ns.names_key),
         )
         if code is not None:
