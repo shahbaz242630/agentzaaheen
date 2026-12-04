@@ -112,9 +112,11 @@ from agentzaaheen.core.net import (
     KeySource,
     ModelClient,
     NetError,
+    NetErrorCode,
     NetPolicy,
     check_ping_url,
 )
+from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.policy import Standing
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
@@ -171,7 +173,7 @@ from tools.dashboard_switches import (
 )
 from tools.dashboard_tracing import TracingNotStartedError, add_tracing_options, tracing_from
 from tools.dashboard_uptime import UptimeLive, ntfy_topic, start_watch, uptime_list, uptime_portfolio
-from tools.dashboard_web import WEB_TOOLS, web_runs
+from tools.dashboard_web import web_runs, web_tools
 from tools.fix_guides import Project, fixes_list
 from tools.key_dates import KeyDate, key_dates_list
 from tools.slo_tool import AVAILABILITY_CONNECTOR, SloBook, TargetStandings, slo_book, slo_portfolio
@@ -558,6 +560,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     chosen = portfolio or SamplePortfolio(clock())
     switches = None
     library = _library(ns.roles)
+    # Our own web search (F15 slice 3) needs our server's address and the switches' Access token.
+    search = OurSearch(ns.model_url, transport) if _our_server(ns.model_url) else None
     if connected is not None:
         code = secrets.token_hex(4) if ns.enrol_passkey else None
         switches = LaptopSwitches(
@@ -569,10 +573,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             enrol_code=code,
             library=library,
             keyring=vault_key.load_keyring(ns.vault_key),
-            tools={**MONITORING_TOOLS, **WEB_TOOLS},
-            tool_runs=web_runs(),
+            tools={**MONITORING_TOOLS, **web_tools(search=search is not None)},
+            tool_runs=web_runs(searcher=None if search is None else search.search),
             names=_name_printer(ns.names_key),
         )
+        if search is not None:
+            search.connect(switches)
         if code is not None:
             print(f"dashboard: passkey set-up is open. The code to type on the Customize page is {code}")
     # Adding a project lists the repositories the GitHub token covers (unless GitHub is switched off),
@@ -1097,6 +1103,29 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
         access=access,
         model_key=key,
     )
+
+
+class OurSearch:
+    """``web.search`` through our server's own search, with the Access token the switches keep (F15 3)."""
+
+    def __init__(self, model_url: str, transport: httpx.AsyncBaseTransport | None) -> None:
+        self._url = model_url
+        self._transport = transport
+        self._switches: LaptopSwitches | None = None
+
+    def connect(self, switches: LaptopSwitches) -> None:
+        """Use these switches' sealed Access token (set once the database is connected)."""
+        self._switches = switches
+
+    async def search(self, words: str) -> list[SearchResult]:
+        """Up to 8 results for ``words``; refused until the switches are connected."""
+        if self._switches is None:
+            raise NetError(NetErrorCode.AUTH, "our search needs the laptop's server token")
+        hosts, access, _ = model_reach(self._url, self._switches)
+        async with ModelClient(
+            self._url, allowed_hosts=hosts, access=access, transport=self._transport
+        ) as client:
+            return await client.search(words)
 
 
 def _our_server(model_url: str | None) -> bool:

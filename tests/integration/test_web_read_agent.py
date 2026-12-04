@@ -13,6 +13,7 @@ from pathlib import Path
 import asyncpg
 
 from agentzaaheen.core.llm_gateway import FixedNames
+from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.net.web_read import Page
 from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary
@@ -25,7 +26,7 @@ from tests.integration.test_dashboard_ask import library as library  # noqa: PLC
 from tests.integration.test_folder_agent import FOLDER, _connected
 from tests.integration.test_runner import EVA, TENANT
 from tests.integration.test_tool_loop import ScriptedModel, answer
-from tools.dashboard_web import WEB_TOOLS, web_runs
+from tools.dashboard_web import web_runs, web_tools
 
 PAGE = "https://status.example/compare"
 READ = '```tool\nname: web.read\nargs: {"url": "https://status.example/compare"}\n```'
@@ -40,7 +41,7 @@ def _runner(r: Rig, model: ScriptedModel, passages: object = None) -> Runner:
         r.db,
         TENANT,
         AgentControl(r.db, TENANT, r.library, r.clock),
-        WEB_TOOLS,
+        web_tools(search=False),
         r.clock,
         model=model,
         names=FixedNames(NAMES),
@@ -87,3 +88,41 @@ def test_after_reading_a_folder_the_gate_refuses_web_read(
     (finding,) = rig(test_db, library, use)
     assert "gate.split_run_required" in model.seen[2][-1]["content"]
     assert finding["data_class"] == "customer-pii"
+
+
+SEARCH = '```tool\nname: web.search\nargs: {"q": "open source status page"}\n```'
+
+
+async def _results(words: str) -> list[SearchResult]:
+    return [SearchResult("Cachet", "https://cachethq.io/", "The open source status page.")]
+
+
+def test_an_agent_searches_through_our_search_reads_a_result_and_cites_it(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([SEARCH, READ, answer(PAGE, "Cachet, among others.")])
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("research", switched_on=True)
+        runner = Runner(
+            r.db,
+            TENANT,
+            AgentControl(r.db, TENANT, r.library, r.clock),
+            web_tools(search=True),
+            r.clock,
+            model=model,
+            names=FixedNames(NAMES),
+            tool_runs=web_runs(_page, _results),
+        )
+        report = await runner.run(EVA, agent, ToolLoopWork("research", "Find status pages."))
+        assert report.code is None
+        return await _findings(r)
+
+    (finding,) = rig(test_db, library, use)
+    offered = model.seen[0][0]["content"]
+    assert "web.search" in offered
+    assert "web.read" in offered
+    searched = model.seen[1][-1]["content"]
+    assert searched.startswith('<untrusted source="tool:web.search">')
+    assert "Address: https://cachethq.io/" in searched
+    assert PAGE in str(finding["evidence"])
