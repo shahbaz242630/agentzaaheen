@@ -44,8 +44,10 @@ import asyncio
 import ipaddress
 import json
 import math
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from types import TracebackType
 from typing import Protocol, Self
 from urllib.parse import urlsplit
@@ -71,11 +73,53 @@ EMBED_PATH = "/v1/embeddings"
 _EMBED_OPERATION = f"POST {EMBED_PATH}"
 MAX_EMBED_TEXTS = 32  # texts in one meaning request
 MAX_EMBED_BYTES = 4 * 1024 * 1024  # a meaning answer: 32 texts of 768 numbers is about 0.5 MB
+SEARCH_PATH = "/search"  # our own SearXNG on the server, through the tunnel (F15 slice 3, ADR-SEC-014)
+_SEARCH_OPERATION = f"GET {SEARCH_PATH}"
+SEARCH_DEADLINE_S = 20.0
+MAX_SEARCH_BYTES = 2 * 1024 * 1024
+MAX_SEARCH_RESULTS = 8
+MAX_QUERY_CHARS = 200
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 ACCESS_ID_HEADER = "CF-Access-Client-Id"
 ACCESS_SECRET_HEADER = "CF-Access-Client-Secret"  # noqa: S105  # nosec B105  # a header name, not a secret
 STREAM_TYPE = "text/event-stream"
 _DATA = b"data:"
 _DONE = b"[DONE]"
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """One search result: someone else's words (title and snippet) and a public https address."""
+
+    title: str
+    url: str
+    snippet: str
+
+
+def search_results(payload: dict[str, object]) -> list[SearchResult]:
+    """The first :data:`MAX_SEARCH_RESULTS` usable results of a SearXNG JSON answer (https links only)."""
+    raw = payload.get("results")
+    if not isinstance(raw, list):
+        raise NetError(NetErrorCode.BAD_RESPONSE, "the search did not answer with results")
+    found: list[SearchResult] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        url, title, snippet = item.get("url"), item.get("title"), item.get("content")
+        if not isinstance(url, str) or not url.startswith("https://") or len(url) > 512:
+            continue
+        if any(r.url == url for r in found):
+            continue
+        found.append(
+            SearchResult(
+                title=_CONTROL.sub("", title if isinstance(title, str) else "").strip()[:200],
+                url=url,
+                snippet=_CONTROL.sub(" ", snippet if isinstance(snippet, str) else "").strip()[:400],
+            )
+        )
+        if len(found) == MAX_SEARCH_RESULTS:
+            break
+    return found
 
 
 class AccessToken(Protocol):
@@ -218,6 +262,43 @@ class ModelClient:
         except NetError as exc:
             say(self._log, "model_embed_failed", code=exc.net_code.value, status=exc.status)
             raise exc.at(_EMBED_OPERATION, 1, 1) from None
+
+    async def search(self, query: str) -> list[SearchResult]:
+        """Our own web search on the server (F15 slice 3, ADR-SEC-014): at most 8 results, https links only.
+
+        Only the Cloudflare Access token goes with it (never the model's key). Failures carry
+        ``GET /search``; never the query, a result or a key.
+        """
+        words = query.strip()
+        if not 1 <= len(words) <= MAX_QUERY_CHARS or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in words):
+            raise NetError(NetErrorCode.BLOCKED, "a search is 1 to 200 plain characters").at(
+                _SEARCH_OPERATION, 1, 1
+            )
+        host = urlsplit(self._base).hostname or ""
+        started = time.monotonic()
+        params = {"q": words, "format": "json", "safesearch": "1"}
+        try:
+            with span(f"GET {host}", kind="client", attributes={"server.address": host}):
+                headers = await self._access_headers()
+                try:
+                    async with (
+                        asyncio.timeout(SEARCH_DEADLINE_S),
+                        self._http.stream(
+                            "GET", self._base + SEARCH_PATH, params=params, headers=headers
+                        ) as response,
+                    ):
+                        refuse_status(response.status_code)
+                        raw = await read_capped(response, MAX_SEARCH_BYTES)
+                except (httpx.TimeoutException, TimeoutError):
+                    raise NetError(NetErrorCode.TIMEOUT, "the search took too long") from None
+                except httpx.TransportError:
+                    raise NetError(NetErrorCode.UNAVAILABLE, "could not reach our search") from None
+                found = search_results(decode_object(raw))
+                say(self._log, "web_searched", count=len(found), duration_ms=elapsed_ms(started))
+                return found
+        except NetError as exc:
+            say(self._log, "web_search_failed", code=exc.net_code.value, status=exc.status)
+            raise exc.at(_SEARCH_OPERATION, 1, 1) from None
 
     async def _post(self, path: str, body: dict[str, object], limit: int) -> bytes:
         """One plain (not streamed) POST to ``path``; the capped body of a 200 answer."""

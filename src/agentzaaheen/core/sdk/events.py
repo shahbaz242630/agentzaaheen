@@ -476,6 +476,18 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "nothing of ours but that server's own key, if one is saved, "
         "and called no tool.",
     ),
+    "web_searched": LogEvent(
+        "info",
+        what="An agent searched the web through our own search on the server: {count} results in "
+        "{duration_ms} ms.",
+        why="Its role's job card names web.search (ADR-SEC-014); the search leaves from our server, never "
+        "this laptop, and the words searched are never logged.",
+    ),
+    "web_search_failed": LogEvent(
+        "warning",
+        what="An agent's web search did not get results (http {status}).",
+        explains="code",
+    ),
     "web_read_done": LogEvent(
         "info",
         what="An agent read a web page on {host}: {chars} characters of text in {duration_ms} ms.",

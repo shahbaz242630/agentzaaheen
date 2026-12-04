@@ -26,7 +26,7 @@ from agentzaaheen.core.net.web_read import (
 )
 from agentzaaheen.core.sdk import SourceError
 from tests.integration.conftest import run
-from tools.dashboard_web import WEB_READ, WEB_TOOLS, page_answer, web_runs
+from tools.dashboard_web import WEB_READ, page_answer, web_runs, web_tools
 
 PUBLIC = "93.184.216.34"
 HTML = (
@@ -280,7 +280,7 @@ def test_a_slow_site_times_out() -> None:
 
 
 def test_the_tool_is_a_read_that_is_outbound_and_untrusted() -> None:
-    spec = WEB_TOOLS[WEB_READ]
+    spec = web_tools(search=False)[WEB_READ]
     assert (spec.level.value, spec.outbound, spec.result_trust.value, spec.output_data_class.value) == (
         "read",
         True,
