@@ -6,6 +6,8 @@ the Chairman's time zone, and what has been done today, and says what is due.
 - Summaries are **gathered at 05:00** local time, covering the day since 05:00
   the day before (23 or 25 hours across a clock change, never a wrong day).
 - The briefing goes at **07:00** local time, after the summaries.
+- On **Mondays** (the weekly meeting, ADR-038) the summaries also cover the
+  message board's week, from 05:00 the Monday before (:func:`week_start`).
 - Catch-up, once: a dashboard started later the same day still gathers and
   sends, and the briefing says it is late. A day that has passed is not sent
   afterwards (the next morning's briefing covers it).
@@ -22,6 +24,7 @@ GATHER_AT = time(5, 0)
 BRIEF_AT = time(7, 0)
 LATE_AFTER = timedelta(minutes=30)  # sent later than 07:30 says it is late
 DEFAULT_ZONE = "Asia/Dubai"  # the Chairman is in the UAE
+MEETING_DAY = 0  # Monday: the board's weekly meeting (ADR-038, F14 slice 3)
 
 type Briefed = Literal["none", "waiting", "sent", "not_sent"]
 
@@ -47,6 +50,24 @@ def local_day(now: datetime, zone: ZoneInfo) -> date:
 def window_start(day: date, zone: ZoneInfo) -> datetime:
     """When the day summarised on ``day`` began: 05:00 local the day before, in UTC."""
     return datetime.combine(day - timedelta(days=1), GATHER_AT, tzinfo=zone).astimezone(UTC)
+
+
+def is_meeting_day(day: date) -> bool:
+    """Whether ``day`` is the weekly meeting's day (Monday)."""
+    return day.weekday() == MEETING_DAY
+
+
+def week_start(day: date, zone: ZoneInfo) -> datetime:
+    """When the week summarised on ``day`` began: 05:00 local seven days before, in UTC."""
+    return datetime.combine(day - timedelta(days=7), GATHER_AT, tzinfo=zone).astimezone(UTC)
+
+
+def meeting_start(day: date, zone: ZoneInfo) -> datetime:
+    """Midnight starting the meeting day, local, in UTC: minutes written since then are this week's.
+
+    Never :func:`week_start`: last Monday's minutes, written after 05:00, fall after it.
+    """
+    return datetime.combine(day, time(0, 0), tzinfo=zone).astimezone(UTC)
 
 
 def plan(now: datetime, zone: ZoneInfo, *, gathered: bool, briefed: Briefed) -> Plan:

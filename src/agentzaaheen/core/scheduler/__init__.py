@@ -23,7 +23,16 @@ Must never:
     show a stale number as if it were current.
 """
 
-from agentzaaheen.core.scheduler.briefing import DEFAULT_ZONE, Plan, local_day, plan, window_start
+from agentzaaheen.core.scheduler.briefing import (
+    DEFAULT_ZONE,
+    Plan,
+    is_meeting_day,
+    local_day,
+    meeting_start,
+    plan,
+    week_start,
+    window_start,
+)
 from agentzaaheen.core.scheduler.collect import (
     CURSOR_OVERLAP,
     RevenueSnapshot,
@@ -42,10 +51,13 @@ __all__ = [
     "RevenueSnapshot",
     "SyncOutcome",
     "check_keys",
+    "is_meeting_day",
     "local_day",
+    "meeting_start",
     "plan",
     "revenue_snapshot",
     "snapshot_from_rows",
     "sync_revenue",
+    "week_start",
     "window_start",
 ]

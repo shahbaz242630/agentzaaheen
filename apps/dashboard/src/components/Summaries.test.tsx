@@ -38,6 +38,7 @@ const SUMMARY: DailySummary = {
   alerts: { opened: 2, closed: 1, counted_since: "2026-10-24T20:00:00Z" },
   agents: { agents: 3, on: 1, workspace_on: true, spent_minor: 40, cap_minor: 500, missed: [], missed_count: 0, skipped: [], skipped_count: 0 },
   scout: { state: "done", at: NOW, recommended: ["monitoring", "security"], reason: null },
+  board: null,
 };
 const DAY: SummaryDay = { day: "2026-10-25", made_at: NOW, line: "Could not read Revenue; Needs you now.", summary: SUMMARY };
 const BRIEFING: Briefing = {
@@ -109,6 +110,36 @@ describe("a workspace's daily summary", () => {
     expect(within(panel).getByText("The scout recommends 2 roles: monitoring, security.")).toBeInTheDocument();
     expect(within(panel).getByText("Left out (sample data, not real): Support email.")).toBeInTheDocument();
     expect(within(panel).getByText("Sat 24 Oct:")).toBeInTheDocument();
+  });
+
+  it("shows the message board's week on Mondays, in counts, and a quiet week as quiet", async () => {
+    const week = {
+      since: "2026-10-19T01:00:00Z",
+      messages: 12,
+      conversations: 5,
+      started: 3,
+      waiting: 2,
+      full: 1,
+      customer_side: 0,
+      chairman: 1,
+      heads: [{ role: "cpo", notes: 2 }],
+      minutes: true,
+    };
+    serve({ [SUMMARIES]: { connected: true, days: [{ ...DAY, summary: { ...SUMMARY, board: week } }] } });
+    render(<DailySummaryPanel slug="sage" />);
+    expect(
+      await screen.findByText(
+        "Message board this week: 12 messages in 5 conversations · 2 requests waiting for an answer · " +
+          "1 conversation reached the 10-message limit · reports from cpo · minutes on the board.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    const quiet = { ...week, messages: 0, conversations: 0, started: 0, waiting: 0, full: 0, heads: [], minutes: false };
+    serve({ [SUMMARIES]: { connected: true, days: [{ ...DAY, summary: { ...SUMMARY, board: quiet } }] } });
+    render(<DailySummaryPanel slug="sage" />);
+    expect(
+      await screen.findByText("Message board this week: quiet, no messages · no head reported."),
+    ).toBeInTheDocument();
   });
 
   it("says none yet for a workspace with no agents, never 0 of 0", async () => {

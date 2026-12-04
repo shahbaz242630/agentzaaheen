@@ -66,7 +66,14 @@ from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.shape import AgentFailedError, ShapeRefusal
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, ToolLevel, ToolSpec, Trust
-from agentzaaheen.core.store import CHAIRMAN, MAX_MESSAGE_CHARS, BoardChannel, BoardKind, BoardMessage
+from agentzaaheen.core.store import (
+    CHAIRMAN,
+    MAX_MESSAGE_CHARS,
+    SECRETARY,
+    BoardChannel,
+    BoardKind,
+    BoardMessage,
+)
 
 if TYPE_CHECKING:
     from agentzaaheen.core.runner.agent import RunTicket
@@ -285,6 +292,25 @@ def catalogue(tools: Sequence[ToolSpec]) -> str:
     return "\n".join(lines)
 
 
+def _author(message: BoardMessage) -> str:
+    if message.author == CHAIRMAN:
+        return "the Chairman"
+    if message.author == SECRETARY:
+        return "the Board Secretary (weekly minutes, written by code)"
+    return f"the {message.role or 'unknown'} agent"
+
+
+def _meeting(seat: BoardSeat) -> str:
+    """Heads and the Project Lead: the weekly meeting (ADR-038, F14 slice 3)."""
+    if not seat.may_post(BoardChannel.BOARD):
+        return ""
+    return (
+        "Weekly meeting: on Mondays the Board Secretary posts the week's minutes in board. If they are "
+        "shown above and still open, answer them ('board: reply N: ...') with your progress, blockers "
+        "and asks, once a week.\n"
+    )
+
+
 def board_text(board: Sequence[BoardMessage]) -> str:
     """Its channels' messages, oldest first and numbered, marked as others' words (never orders), capped.
 
@@ -297,7 +323,7 @@ def board_text(board: Sequence[BoardMessage]) -> str:
     number = {m.id: n for n, m in enumerate(oldest_first, start=1)}
     lines = []
     for n, message in enumerate(oldest_first, start=1):
-        who = "the Chairman" if message.author == CHAIRMAN else f"the {message.role or 'unknown'} agent"
+        who = _author(message)
         when = message.posted_at.strftime("%Y-%m-%d %H:%M UTC")
         text = _BOARD_TAG.sub("[tag removed]", " ".join(message.body.split()))
         where = f"in {message.channel.value}"
@@ -343,6 +369,7 @@ def messages_for(
         "conversation (not a closed one); 'request:' if you ask for something. For example: "
         "'board: help: request: who can check the sign-in page?' or 'board: reply 2: done, it works.' "
         "Never put keys, passwords or customer details in it.\n"
+        f"{_meeting(seat)}"
         "Never invent a link. An acting tool does nothing by itself: it only proposes; the Chairman decides."
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": task[:MAX_TASK_CHARS]}]

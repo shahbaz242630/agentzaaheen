@@ -38,7 +38,9 @@ function roleName(role: string | null): string {
 }
 
 function who(message: BoardMessage): string {
-  return message.author === "chairman" ? "You" : `${roleName(message.role)} agent`;
+  if (message.author === "chairman") return "You";
+  if (message.author === "secretary") return "Board Secretary (weekly minutes)";
+  return `${roleName(message.role)} agent`;
 }
 
 const CHANNEL_NAMES: Record<BoardChannel, string> = {

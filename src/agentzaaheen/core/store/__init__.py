@@ -55,12 +55,14 @@ from agentzaaheen.core.store.audit import AuditRow, AuditRows
 from agentzaaheen.core.store.board import (
     CHAIRMAN,
     MAX_MESSAGE_CHARS,
+    SECRETARY,
     THREAD_CLOSED,
     THREAD_TURNS,
     Board,
     BoardChannel,
     BoardKind,
     BoardMessage,
+    BoardWeek,
 )
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, Bookmarks
 from agentzaaheen.core.store.chats import MAX_TURNS, ChatRows, ChatThread, KeptTurn, SealedTurn, Sealer
@@ -136,6 +138,7 @@ __all__ = [
     "MIGRATIONS",
     "PRODUCTS",
     "RUN_INTERRUPTED",
+    "SECRETARY",
     "THREAD_CLOSED",
     "THREAD_TURNS",
     "Access",
@@ -153,6 +156,7 @@ __all__ = [
     "BoardChannel",
     "BoardKind",
     "BoardMessage",
+    "BoardWeek",
     "Bookmarks",
     "BriefingRow",
     "BriefingState",

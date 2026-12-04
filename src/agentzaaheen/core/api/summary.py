@@ -38,6 +38,7 @@ MAX_ROLES = 40
 MAX_MISSED = 10  # runs that did not run, kept by name in a summary; more are only counted
 MISSED_SHOWN = 3  # of those, named in the one-line summary
 MAX_MESSAGE_BYTES = 3500  # under the push client's limit and the saved briefing's
+MINUTES_MAX_CHARS = 1000  # a board message's own limit
 _SLUG = r"^[a-z0-9][a-z0-9-]{0,63}$"
 _CODE = r"^[a-z0-9_]+(\.[a-z0-9_]+)*$"
 _FLAGGED = frozenset({Tone.WARN, Tone.ALERT})
@@ -142,6 +143,32 @@ class ScoutFact(_View):
     reason: str | None = Field(default=None, pattern=_CODE, max_length=80)
 
 
+class HeadNote(_View):
+    """A head's (or the Project Lead's) notes in ``board`` over the week: its report count."""
+
+    role: str = Field(pattern=_SLUG)
+    notes: int = Field(ge=1)
+
+
+class BoardWeekFact(_View):
+    """The message board's week, in counts (Mondays only: the weekly meeting, ADR-038, F14 slice 3).
+
+    No message's words: only counts and role names. ``minutes``: the Board Secretary's minutes
+    for the week are on the board.
+    """
+
+    since: AwareDatetime
+    messages: int = Field(ge=0)
+    conversations: int = Field(ge=0)
+    started: int = Field(ge=0)
+    waiting: int = Field(ge=0)
+    full: int = Field(ge=0)
+    customer_side: int = Field(ge=0)
+    chairman: int = Field(ge=0)
+    heads: tuple[HeadNote, ...] = Field(default=(), max_length=MAX_ROLES)
+    minutes: bool = False
+
+
 class DailySummary(_View):
     """One workspace's day, as saved (``daily_summaries.facts``) and shown."""
 
@@ -160,11 +187,18 @@ class DailySummary(_View):
     alerts: AlertsFact | None = None
     agents: AgentsFact | None = None
     scout: ScoutFact | None = None
+    board: BoardWeekFact | None = None  # Mondays only
 
     @property
     def nothing_to_report(self) -> bool:
         """True when nothing at all was read: then it says so, never "0"."""
-        return not self.sources and self.alerts is None and self.agents is None and self.scout is None
+        return (
+            not self.sources
+            and self.alerts is None
+            and self.agents is None
+            and self.scout is None
+            and self.board is None
+        )
 
 
 def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact, then the window
@@ -178,6 +212,7 @@ def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact
     alerts: AlertsFact | None = None,
     agents: AgentsFact | None = None,
     scout: ScoutFact | None = None,
+    board: BoardWeekFact | None = None,
     not_read: Sequence[Unread] = (),
     previous: DailySummary | None = None,
 ) -> DailySummary:
@@ -209,6 +244,7 @@ def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact
         alerts=alerts,
         agents=agents,
         scout=scout,
+        board=board,
     )
 
 
@@ -298,7 +334,51 @@ def first_line(summary: DailySummary) -> str:
         parts.append(_skipped(summary.agents))
     if summary.scout is not None and summary.scout.state == "done":
         parts.append(f"scout recommends {_count(len(summary.scout.recommended), 'role')}")
+    if summary.board is not None:
+        parts.append(_board_week(summary.board))
     return "; ".join(parts) + "."
+
+
+def _board_week(week: BoardWeekFact) -> str:
+    if not week.messages:
+        return "board quiet this week"
+    line = (
+        f"board this week: {_count(week.messages, 'message')} in {_count(week.conversations, 'conversation')}"
+    )
+    if week.waiting:
+        line += f", {_count(week.waiting, 'request')} waiting for an answer"
+    return line
+
+
+def minutes_text(name: str, week: BoardWeekFact, day: date) -> str:
+    """The Board Secretary's weekly minutes, from counts and role names only (never anyone's words)."""
+    when = f"{day.strftime('%a')} {day.day} {day.strftime('%b')}"
+    parts = [f"Weekly meeting minutes for {name}, week to {when} (the Board Secretary, written by code)."]
+    if not week.messages:
+        parts.append("A quiet week: no messages on the board.")
+    else:
+        parts.append(
+            f"{_count(week.messages, 'message')} in {_count(week.conversations, 'conversation')}, "
+            f"{week.started} new."
+        )
+        if week.waiting:
+            verb = "waits" if week.waiting == 1 else "wait"
+            parts.append(f"{_count(week.waiting, 'request')} still {verb} for an answer.")
+        if week.full:
+            parts.append(f"{_count(week.full, 'conversation')} reached the 10-message limit.")
+        if week.customer_side:
+            parts.append(
+                f"{_count(week.customer_side, 'conversation')} customer side (kept from Claude roles)."
+            )
+        if week.chairman:
+            parts.append(f"The Chairman wrote {_count(week.chairman, 'message')}.")
+    if week.heads:
+        reports = ", ".join(f"{h.role} {h.notes}" for h in week.heads)
+        parts.append(f"Reports in board: {reports}.")
+    else:
+        parts.append("No head posted a report in board this week.")
+    parts.append("Heads: answer these minutes with your progress, blockers and asks.")
+    return " ".join(parts)[:MINUTES_MAX_CHARS]
 
 
 def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kind of extra line

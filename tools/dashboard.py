@@ -956,6 +956,7 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
         topic=topic,
         ping=_briefing_ping(env, ns.briefing_ping_env, topic),
         transport=transport,
+        board=True,  # Mondays: the board's week and the Secretary's minutes (F14 slice 3)
     )
 
 
