@@ -99,6 +99,9 @@ exclude = ["tests/gate_proofs/fixtures/"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q --strict-markers --cov=agentzaaheen --cov=tools --cov-branch --cov-report=term-missing --cov-report=json"
+markers = [
+    "windows: needs a real Windows file system (junctions, 8.3 names, data streams); runs on the laptop",
+]
 norecursedirs = [".*", "*.egg", "build", "dist", "node_modules", ".venv", "tests/gate_proofs/fixtures"]
 filterwarnings = [
     "error",
@@ -155,6 +158,33 @@ modules = [
     "agentzaaheen.plugins.connectors", "agentzaaheen.plugins.agents",
     "agentzaaheen.plugins.skills", "agentzaaheen.plugins.detectors",
 ]
+
+[[tool.importlinter.contracts]]
+name = "The Folder Bridge only reads files: no network, model, database, vault or web (ADR-SEC-012)"
+type = "forbidden"
+source_modules = ["agentzaaheen.core.bridge"]
+forbidden_modules = [
+    "agentzaaheen.core.api", "agentzaaheen.core.store", "agentzaaheen.core.scheduler", "agentzaaheen.core.runner",
+    "agentzaaheen.core.policy", "agentzaaheen.core.llm_gateway", "agentzaaheen.core.vault", "agentzaaheen.core.detector",
+    "agentzaaheen.core.metrics", "agentzaaheen.core.notify", "agentzaaheen.core.voice", "agentzaaheen.core.net",
+    "agentzaaheen.core.broker", "agentzaaheen.core.registry", "agentzaaheen.core.auth", "agentzaaheen.core.telemetry",
+    "agentzaaheen.plugins",
+    "asyncpg", "httpx", "httpcore", "urllib3", "http", "socket", "ssl", "subprocess", "shutil", "fastapi",
+    "starlette", "cryptography",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only the API's folder routes (and the laptop's tools) use the Folder Bridge (ADR-SEC-012)"
+type = "forbidden"
+source_modules = [
+    "agentzaaheen.core.store", "agentzaaheen.core.scheduler", "agentzaaheen.core.runner", "agentzaaheen.core.policy",
+    "agentzaaheen.core.llm_gateway", "agentzaaheen.core.vault", "agentzaaheen.core.detector", "agentzaaheen.core.metrics",
+    "agentzaaheen.core.notify", "agentzaaheen.core.voice", "agentzaaheen.core.net", "agentzaaheen.core.broker",
+    "agentzaaheen.core.registry", "agentzaaheen.core.auth", "agentzaaheen.core.telemetry", "agentzaaheen.core.sdk",
+    "agentzaaheen.plugins",
+]
+forbidden_modules = ["agentzaaheen.core.bridge"]
 
 [[tool.importlinter.contracts]]
 name = "Only the vault may see secrets; nothing else imports it except the policy layer"
