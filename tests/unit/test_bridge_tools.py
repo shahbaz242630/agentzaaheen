@@ -277,7 +277,7 @@ def test_online_only_reads_the_windows_attributes() -> None:
 
 def _short_name(path: Path) -> str | None:
     buffer = ctypes.create_unicode_buffer(1024)
-    got = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)
+    got = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)  # type: ignore[attr-defined,unused-ignore]
     return buffer.value if got and buffer.value != str(path) else None
 
 
@@ -430,7 +430,7 @@ def test_a_junction_out_is_listed_as_not_followed(root: FolderRoot, work: Path, 
 
     outside = tmp_path / "Outside"
     outside.mkdir()
-    _winapi.CreateJunction(str(outside), str(work / "jout"))
+    _winapi.CreateJunction(str(outside), str(work / "jout"))  # type: ignore[attr-defined,unused-ignore]  # Windows only
     listing = list_dir(root, "", DENY)
     assert isinstance(listing, Listing)
     assert listing.entries[0].kind is EntryKind.LINK_NOT_FOLLOWED

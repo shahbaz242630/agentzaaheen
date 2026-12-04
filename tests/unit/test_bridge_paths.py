@@ -207,8 +207,8 @@ def test_a_junction_out_is_refused_and_one_inside_is_followed(tmp_path: Path) ->
     inner = tmp_path / "Work" / "inner"
     inner.mkdir()
     (inner / "y.txt").write_text("y")
-    _winapi.CreateJunction(str(outside), str(tmp_path / "Work" / "jout"))
-    _winapi.CreateJunction(str(inner), str(tmp_path / "Work" / "jin"))
+    _winapi.CreateJunction(str(outside), str(tmp_path / "Work" / "jout"))  # type: ignore[attr-defined,unused-ignore]  # Windows only
+    _winapi.CreateJunction(str(inner), str(tmp_path / "Work" / "jin"))  # type: ignore[attr-defined,unused-ignore]  # Windows only
     assert _code(root.resolve("jout/x.txt")) is BridgeCode.REPARSE_OUTSIDE
     followed = root.resolve("jin/y.txt")
     assert isinstance(followed, str)
@@ -217,7 +217,7 @@ def test_a_junction_out_is_refused_and_one_inside_is_followed(tmp_path: Path) ->
 
 def _short_name(path: Path) -> str | None:
     buffer = ctypes.create_unicode_buffer(1024)
-    got = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)
+    got = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)  # type: ignore[attr-defined,unused-ignore]
     return buffer.value if got and buffer.value != str(path) else None
 
 
