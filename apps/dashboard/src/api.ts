@@ -309,7 +309,7 @@ export const BoardChannel = z.enum([
 export type BoardChannel = z.infer<typeof BoardChannel>;
 export const BoardMessage = z.strictObject({
   id: z.uuid(),
-  author: z.enum(["agent", "chairman"]),
+  author: z.enum(["agent", "chairman", "secretary"]),
   role: z.string().nullable(),
   kind: z.enum(["request", "discussion"]),
   body: z.string(),
@@ -492,6 +492,22 @@ export const DailySummary = z.strictObject({
       reason: code.nullable(),
     })
     .nullable(),
+  // Mondays only: the message board's week in counts, and whether the minutes are written (F14 slice 3).
+  board: z
+    .strictObject({
+      since: time,
+      messages: z.int().nonnegative(),
+      conversations: z.int().nonnegative(),
+      started: z.int().nonnegative(),
+      waiting: z.int().nonnegative(),
+      full: z.int().nonnegative(),
+      customer_side: z.int().nonnegative(),
+      chairman: z.int().nonnegative(),
+      heads: z.array(z.strictObject({ role: item, notes: z.int().positive() })),
+      minutes: z.boolean(),
+    })
+    .nullable()
+    .default(null),
 });
 export type DailySummary = z.infer<typeof DailySummary>;
 export const SummaryLine = z.strictObject({ day, made_at: time, health: Health, line: z.string().nullable() });

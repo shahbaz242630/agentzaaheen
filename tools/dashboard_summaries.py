@@ -7,7 +7,10 @@ checks once a minute what is due in the Chairman's time zone
 1. **05:00, gather:** each active workspace's summary is written by code from
    what the dashboard holds (its cards, the phone alerts counted by
    :class:`AlertLog`, its agents and the scout's newest advice) and saved;
-   an archived workspace is left out.
+   an archived workspace is left out. On **Mondays** (``board=True``) each
+   summary also carries the message board's week in counts, and the Board
+   Secretary writes the week's minutes into the workspace's ``board`` channel
+   once (F14 slice 3, ADR-038).
 2. **07:00, brief:** one Board message is built from today's summaries, saved,
    then sent to the Chairman's phone through ntfy. If it cannot be sent, why
    is saved and it is tried again every 15 minutes that day. Once it is
@@ -36,13 +39,16 @@ from agentzaaheen.core.api.summary import (
     MAX_MISSED,
     AgentsFact,
     AlertsFact,
+    BoardWeekFact,
     DailySummary,
+    HeadNote,
     MissedFact,
     ScoutFact,
     SkippedFact,
     StopFact,
     Unread,
     briefing,
+    minutes_text,
     read_summary,
     stop_lines,
     summarise,
@@ -52,10 +58,12 @@ from agentzaaheen.core.llm_gateway.scout import ScoutReport
 from agentzaaheen.core.net import HeartbeatClient, PushClient
 from agentzaaheen.core.notify import Alert
 from agentzaaheen.core.policy import RunsReport, SkippedRun, SummaryControl
-from agentzaaheen.core.scheduler import Plan, local_day, plan, window_start
+from agentzaaheen.core.policy.board import BOARD_SEATS
+from agentzaaheen.core.scheduler import Plan, is_meeting_day, local_day, plan, week_start, window_start
 from agentzaaheen.core.scheduler.briefing import Briefed
 from agentzaaheen.core.sdk import SourceError, get_logger, say
 from agentzaaheen.core.store import (
+    BoardWeek,
     BriefingRow,
     EngagedSwitch,
     ScoutRun,
@@ -134,6 +142,7 @@ class LaptopSummaries:
         ping: SecretStr | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         check_every_s: float = CHECK_EVERY_S,
+        board: bool = False,
     ) -> None:
         self._control = control
         self._portfolio = portfolio
@@ -152,6 +161,7 @@ class LaptopSummaries:
         self._ping = ping
         self._transport = transport
         self._check_every_s = check_every_s
+        self._board = board
         self._gathered: date | None = None
         self._next_try: datetime | None = None
         self._task: asyncio.Task[None] | None = None
@@ -257,6 +267,7 @@ class LaptopSummaries:
         not_read: list[Unread] = []
         agents = await self._agents_fact(workspace, start, not_read)
         scout = await self._scout_fact(workspace, not_read)
+        board = await self._board_fact(workspace, day, not_read)
         alerts = (
             self._alerts.count(workspace.slug, start)
             if self._alerts is not None and workspace.slug in self._watched
@@ -272,6 +283,7 @@ class LaptopSummaries:
             alerts=alerts,
             agents=agents,
             scout=scout,
+            board=board,
             not_read=not_read,
             previous=read_summary(previous.facts) if previous is not None else None,
         )
@@ -306,6 +318,23 @@ class LaptopSummaries:
             skipped=skipped[:MAX_MISSED],
             skipped_count=len(report.skipped),
         )
+
+    async def _board_fact(
+        self, workspace: WorkspaceRow, day: date, not_read: list[Unread]
+    ) -> BoardWeekFact | None:
+        """Mondays: the board's week in counts, and the Board Secretary's minutes written once."""
+        if not self._board or not is_meeting_day(day):
+            return None
+        control = await self._control()
+        since = week_start(day, self._zone)
+        try:
+            fact = board_week_fact(await control.board_week(workspace, since, self._clock()), since)
+            await control.write_minutes(workspace, minutes_text(workspace.name, fact, day), since=since)
+        except StoreError as exc:  # never "a quiet week" when it could not be read
+            say(self._log, "board_minutes_failed", workspace=workspace.slug, code=exc.code.value)
+            not_read.append(Unread(title="Message board", reason=exc.code.value))
+            return None
+        return fact.model_copy(update={"minutes": True})
 
     async def _scout_fact(self, workspace: WorkspaceRow, not_read: list[Unread]) -> ScoutFact | None:
         if self._scout is None:
@@ -398,6 +427,26 @@ class LaptopSummaries:
                 await beat.ping("briefing")
         except SourceError:
             return  # the client said why; never retried: a missing ping makes Healthchecks alert the phone
+
+
+def board_week_fact(week: BoardWeek, since: datetime) -> BoardWeekFact:
+    """The board's week as a summary fact: heads' and the Project Lead's reports named, others counted."""
+    heads = tuple(
+        HeadNote(role=role, notes=n)
+        for role, n in sorted(week.board_notes.items())
+        if role in BOARD_SEATS and n
+    )
+    return BoardWeekFact(
+        since=since,
+        messages=week.messages,
+        conversations=week.conversations,
+        started=week.started,
+        waiting=week.waiting,
+        full=week.full,
+        customer_side=week.customer_side,
+        chairman=week.chairman,
+        heads=heads,
+    )
 
 
 def _grouped(skipped: Sequence[SkippedRun]) -> tuple[SkippedFact, ...]:

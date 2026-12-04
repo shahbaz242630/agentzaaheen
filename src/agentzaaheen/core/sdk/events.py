@@ -864,6 +864,21 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="It is tried again tomorrow. If this repeats, check the laptop database is running.",
     ),
     # ---- daily summaries and the morning briefing (F17 slice 6): written by code, read-only
+    "board_minutes_written": LogEvent(
+        "info",
+        what="The Board Secretary wrote this week's meeting minutes in the board channel of the "
+        "{workspace} workspace.",
+        why="On Mondays the board holds its weekly meeting (ADR-038): the minutes are counts written by "
+        "code, never anyone's words, and the heads answer them with their progress, blockers and asks.",
+    ),
+    "board_minutes_failed": LogEvent(
+        "warning",
+        what="The Board Secretary could not write this week's minutes for the {workspace} workspace "
+        "({code}).",
+        why="The board's counts or the message could not be read or kept; the summary is still saved "
+        "without the board's week.",
+        next="Nothing to do if it was a short outage: press 'Make today's summaries now' on Monday to retry.",
+    ),
     "summary_saved": LogEvent(
         "info",
         what="Saved today's summary for the {workspace} workspace.",

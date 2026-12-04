@@ -65,6 +65,21 @@ describe("BoardPanel", () => {
     expect(talks[1]).toHaveTextContent("Research competitors agent · Request");
   });
 
+  it("names the Board Secretary's weekly minutes", async () => {
+    const minutes: BoardMessage = {
+      ...note,
+      id: "44444444-2222-4333-8444-555555555555",
+      thread_id: "44444444-2222-4333-8444-555555555555",
+      author: "secretary",
+      channel: "board",
+      body: "Weekly meeting minutes for Eva.",
+    };
+    serve(200, { messages: [minutes] });
+    render(<BoardPanel slug="eva" name="Eva" />);
+    const talks = [...(await screen.findByRole("list", { name: "Conversations" })).children];
+    expect(talks[0]).toHaveTextContent("Board Secretary (weekly minutes) · Discussion");
+  });
+
   it("shows an agent's words as plain text, never as markup", async () => {
     serve(200, { messages: [request] });
     const { container } = render(<BoardPanel slug="eva" name="Eva" />);

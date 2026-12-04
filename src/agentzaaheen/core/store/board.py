@@ -1,4 +1,4 @@
-"""The message board's store: channels and threads per workspace (migrations 0028-0029, ADR-038, F14).
+"""The message board's store: channels and threads per workspace (migrations 0028-0030, ADR-038, F14).
 
 Agents leave each other and the Board short notes: requests and discussion,
 never orders. The runner is the only agent writer: it saves a run's messages through
@@ -10,10 +10,14 @@ removes its messages with everything else).
 
 A message starts a thread or answers one in the same channel. The database closes a
 thread to agents after 10 messages or 24 hours; the Chairman's message reopens it.
+
+On Mondays the Board Secretary (code) writes each project's weekly minutes into ``board``
+from :meth:`Board.week`'s counts (slice 3): never any message's words.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection
 from datetime import datetime
 from enum import StrEnum
@@ -28,6 +32,7 @@ MAX_MESSAGE_CHARS = 1000
 MAX_READ = 50  # newest messages one read returns at most
 THREAD_TURNS = 10  # messages a thread holds before it closes to agents (the database's own number)
 CHAIRMAN = "user:chairman"
+SECRETARY = "system:board-secretary"  # the weekly minutes (slice 3): code, never a model
 THREAD_CLOSED = "board_thread_open"  # the database's name for "this thread is closed"
 
 
@@ -64,7 +69,7 @@ class BoardMessage(BaseModel):
     id: UUID
     tenant_id: UUID
     project_id: UUID
-    author: str = Field(pattern=r"^(agent:[0-9a-f-]{36}|user:chairman)$")
+    author: str = Field(pattern=r"^(agent:[0-9a-f-]{36}|user:chairman|system:board-secretary)$")
     role: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     run_id: UUID | None = None
     kind: BoardKind
@@ -85,6 +90,19 @@ class BoardMessage(BaseModel):
     def _board_not_customer_side(self) -> Self:
         if self.channel is BoardChannel.BOARD and self.customer_side:
             raise ValueError("the board channel never holds customer-side words")
+        return self
+
+    @model_validator(mode="after")
+    def _secretary_writes_minutes(self) -> Self:
+        if self.author == SECRETARY and (
+            self.channel is not BoardChannel.BOARD
+            or self.is_answer
+            or self.customer_side
+            or self.kind is not BoardKind.DISCUSSION
+            or self.role is not None
+            or self.run_id is not None
+        ):
+            raise ValueError("the Board Secretary only starts the minutes' conversation in board")
         return self
 
     @property
@@ -118,6 +136,54 @@ _READABLE = (
     + "WHERE tenant_id = $1 AND project_id = $2 AND channel = ANY($5::text[]) AND (NOT customer_side OR $6)"
     + " ORDER BY seq DESC LIMIT $4"
 )
+
+
+class BoardWeek(BaseModel):
+    """A workspace's board over a week, in counts only (the Secretary's own minutes not counted).
+
+    ``board_notes`` counts the agents' notes in ``board`` by role (the heads' reports).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    messages: int = Field(ge=0)
+    conversations: int = Field(ge=0)  # with a message in the week
+    started: int = Field(ge=0)
+    waiting: int = Field(ge=0)  # requests started in the week that nobody has answered yet
+    full: int = Field(ge=0)  # conversations that reached the turn limit
+    customer_side: int = Field(ge=0)  # conversations kept from Claude roles
+    chairman: int = Field(ge=0)  # the Chairman's own messages
+    board_notes: dict[str, int] = Field(default_factory=dict)
+
+
+_WEEK = """
+WITH week AS (
+    SELECT id, thread_id, author, role, kind, channel, customer_side FROM agentzaaheen.board_messages
+    WHERE tenant_id = $1 AND project_id = $2 AND posted_at >= $3 AND posted_at < $4
+        AND author <> 'system:board-secretary'
+), threads AS (SELECT DISTINCT thread_id FROM week)
+SELECT
+    (SELECT count(*) FROM week) AS messages,
+    (SELECT count(*) FROM threads) AS conversations,
+    (SELECT count(*) FROM week WHERE id = thread_id) AS started,
+    (SELECT count(*) FROM week w WHERE w.id = w.thread_id AND w.kind = 'request' AND NOT EXISTS (
+        SELECT 1 FROM agentzaaheen.board_messages a
+        WHERE a.tenant_id = $1 AND a.project_id = $2 AND a.thread_id = w.id AND a.id <> w.id
+            AND a.posted_at < $4)) AS waiting,
+    (SELECT count(*) FROM threads t WHERE (
+        SELECT count(*) FROM agentzaaheen.board_messages m
+        WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.thread_id = t.thread_id AND m.posted_at < $4
+    ) >= $5) AS full,
+    (SELECT count(DISTINCT thread_id) FROM week WHERE customer_side) AS customer_side,
+    (SELECT count(*) FROM week WHERE author = 'user:chairman') AS chairman,
+    (SELECT COALESCE(jsonb_object_agg(role, n), '{}'::jsonb) FROM (
+        SELECT role, count(*) AS n FROM week WHERE channel = 'board' AND author LIKE 'agent:%'
+        GROUP BY role) notes) AS board_notes
+"""
+_MINUTES_SINCE = """
+SELECT EXISTS (SELECT 1 FROM agentzaaheen.board_messages
+    WHERE tenant_id = $1 AND project_id = $2 AND author = 'system:board-secretary' AND posted_at >= $3)
+"""
 
 
 def message_values(message: BoardMessage) -> tuple[object, ...]:
@@ -170,6 +236,34 @@ class Board:
             raise ValueError("a message belongs to the handle's own workspace")
         async with self._scope.write("a message on the board") as conn:
             await conn.execute(INSERT_MESSAGE, *message_values(message))
+
+    async def add_minutes(self, message: BoardMessage) -> None:
+        """Keep the Board Secretary's weekly minutes (slice 3): a new conversation in ``board``."""
+        if message.author != SECRETARY:
+            raise ValueError("only the Board Secretary's minutes are kept here")
+        if (message.tenant_id, message.project_id) != self._key:
+            raise ValueError("a message belongs to the handle's own workspace")
+        async with self._scope.write("the board's weekly minutes") as conn:
+            await conn.execute(INSERT_MESSAGE, *message_values(message))
+
+    async def minutes_since(self, since: datetime) -> bool:
+        """Whether the Secretary has written minutes since ``since`` (so a week gets one)."""
+        require_aware(since)
+        async with self._scope.connection() as conn:
+            return bool(await conn.fetchval(_MINUTES_SINCE, *self._key, since))
+
+    async def week(self, since: datetime, until: datetime) -> BoardWeek:
+        """The board from ``since`` to ``until``, in counts (the Secretary's own minutes left out)."""
+        require_aware(since)
+        require_aware(until)
+        if until <= since:
+            raise ValueError("a week ends after it starts")
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_WEEK, *self._key, since, until, THREAD_TURNS)
+        found = dict(row) if row is not None else {}
+        notes = found.get("board_notes") or "{}"
+        found["board_notes"] = json.loads(notes) if isinstance(notes, str) else notes
+        return BoardWeek.model_validate(found)
 
     async def readable(
         self,
