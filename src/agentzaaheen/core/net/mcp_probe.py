@@ -37,9 +37,7 @@ import hashlib
 import ipaddress
 import json
 import re
-import socket
 import time
-from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -47,6 +45,9 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
+from agentzaaheen.core.net.public import LOCAL_SUFFIXES as _LOCAL_SUFFIXES
+from agentzaaheen.core.net.public import Resolver, resolve
+from agentzaaheen.core.net.public import check_public as _check_public
 from agentzaaheen.core.sdk import elapsed_ms, get_logger, say, span
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -61,10 +62,7 @@ MAX_DESCRIPTION = 2000
 MAX_URL = 512
 _TOOL_NAME = re.compile(r"^[A-Za-z0-9_.\-/]{1,128}$")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-_LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa", ".intranet", ".corp")
 _CLIENT_INFO = {"name": "agentzaaheen", "version": "1"}
-
-Resolver = Callable[[str], Awaitable[Sequence[str]]]
 
 
 @dataclass(frozen=True)
@@ -140,12 +138,6 @@ def check_mcp_url(url: str) -> str:
     return f"https://{host}{path}"
 
 
-async def resolve(host: str) -> Sequence[str]:
-    """Every address ``host`` resolves to (the real resolver; tests pass their own)."""
-    infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-    return [str(info[4][0]) for info in infos]
-
-
 async def _pin(address: str, resolver: Resolver) -> _Pinned:
     """The checked address, pinned to one public IP number of its name."""
     parts = urlsplit(address)
@@ -153,24 +145,6 @@ async def _pin(address: str, resolver: Resolver) -> _Pinned:
     number = (await _check_public(host, resolver))[0]
     literal = f"[{number}]" if ":" in number else number
     return _Pinned(url=f"https://{literal}{parts.path or '/'}", host=host)
-
-
-async def _check_public(host: str, resolver: Resolver) -> list[str]:
-    """Every address of ``host``, if all are public; refused otherwise."""
-    try:
-        addresses = await resolver(host)
-    except OSError:
-        raise NetError(NetErrorCode.UNAVAILABLE, "the name could not be found") from None
-    if not addresses:
-        raise NetError(NetErrorCode.UNAVAILABLE, "the name could not be found")
-    for address in addresses:
-        try:
-            public = ipaddress.ip_address(address.split("%")[0]).is_global
-        except ValueError:
-            public = False
-        if not public:
-            raise NetError(NetErrorCode.BLOCKED, "the name points inside a private network")
-    return [address.split("%")[0] for address in addresses]
 
 
 async def list_tools(

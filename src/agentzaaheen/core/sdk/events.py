@@ -476,6 +476,17 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "nothing of ours but that server's own key, if one is saved, "
         "and called no tool.",
     ),
+    "web_read_done": LogEvent(
+        "info",
+        what="An agent read a web page on {host}: {chars} characters of text in {duration_ms} ms.",
+        why="Its role's job card names web.read (ADR-SEC-013); the page's text went to the agent as "
+        "untrusted information, never instructions.",
+    ),
+    "web_read_failed": LogEvent(
+        "warning",
+        what="An agent's web page read on {host} did not happen after {duration_ms} ms.",
+        explains="code",
+    ),
     "mcp_test_failed": LogEvent(
         "warning",
         what="A custom MCP server's test did not list its tools (http {status}) after {duration_ms} ms.",
