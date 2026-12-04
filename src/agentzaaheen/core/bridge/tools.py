@@ -186,13 +186,15 @@ def read_text(  # noqa: PLR0911  # one return per rule
     root: FolderRoot, relative: str, deny: DenyList, *, max_bytes: int = MAX_READ_BYTES
 ) -> TextFile | Refusal:
     """The text of the file ``relative`` inside ``root`` (at most ``max_bytes``), or why not."""
+    if deny.blocked(relative):  # judged on the asked name first: never even says whether it exists
+        return Refusal(BridgeCode.BLOCKED_NAME)
     real = root.resolve(relative)
     if isinstance(real, Refusal):
         return real
     name = root.relative_name(real)
     if root.depth(real) > MAX_DEPTH:
         return Refusal(BridgeCode.TOO_DEEP)
-    if deny.blocked(name) or deny.blocked(relative):
+    if deny.blocked(name):  # and on the long name it really is (a short name or a link inside)
         return Refusal(BridgeCode.BLOCKED_NAME)
     before = _stat(real)
     if isinstance(before, Refusal):

@@ -260,7 +260,7 @@ def test_picking_a_folder(tmp_path: Path) -> None:
     [
         ("relative/folder", BridgeCode.NOT_ABSOLUTE),
         ("\\\\?\\C:\\Work", BridgeCode.DEVICE_PATH),
-        ("\\\\server\\share", BridgeCode.DEVICE_PATH if WINDOWS else BridgeCode.NOT_ABSOLUTE),
+        ("\\\\server\\share", BridgeCode.DEVICE_PATH),  # a network path, on every system
         ("C:\\Work\x00", BridgeCode.BAD_NAME),
     ],
 )
