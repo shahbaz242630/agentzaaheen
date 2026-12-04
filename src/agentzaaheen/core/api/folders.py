@@ -78,7 +78,7 @@ class FolderOut(_View):
     id: UUID
     short_id: str
     path: str
-    setting: Literal["off", "local_only"]
+    setting: Literal["off", "local_only", "our_server"]
     added_at: AwareDatetime
     status: dict[str, Any] | None
     indexed_at: AwareDatetime | None

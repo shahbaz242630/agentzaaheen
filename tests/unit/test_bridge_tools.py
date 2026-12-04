@@ -632,10 +632,10 @@ def test_the_status_can_hold_no_words_at_all() -> None:
         FolderStatus(state=FolderState.READY, setting=FolderSetting.LOCAL_ONLY, indexed=-1)
 
 
-def test_only_off_and_local_only_are_built() -> None:
+def test_off_local_only_and_our_server_are_built_and_cloud_is_not() -> None:
     assert setting_refusal(FolderSetting.OFF) is None
     assert setting_refusal(FolderSetting.LOCAL_ONLY) is None
-    assert _code(setting_refusal(FolderSetting.OUR_SERVER)) is BridgeCode.MODE_NOT_BUILT
+    assert setting_refusal(FolderSetting.OUR_SERVER) is None
     assert _code(setting_refusal(FolderSetting.CLOUD)) is BridgeCode.MODE_NOT_BUILT
 
 

@@ -1,7 +1,7 @@
 """Laptop folders against the real database and a real folder (ADR-040, ADR-SEC-012, F18 slice 1b).
 
-The walls keep a folder in its workspace; the database refuses the settings not
-built yet and any change to the "what left" record; picking, Local only and
+The walls keep a folder in its workspace; the database refuses Cloud (not
+built yet) and any change to the "what left" record; picking, Local only and
 unblocking each need Windows Hello for exactly that change (a signature for another
 folder, setting or file does nothing); the audit never holds a path or a file name;
 the index job reads only through the bridge (a blocked or secret file is never
@@ -143,7 +143,7 @@ def test_a_folder_already_picked_is_said(test_db: ScratchDb, tmp_path: Path) -> 
     assert run(body()) == "folders.already_picked"
 
 
-@pytest.mark.parametrize("setting", ["our_server", "cloud"])
+@pytest.mark.parametrize("setting", ["cloud"])
 def test_settings_not_built_are_refused_in_code(test_db: ScratchDb, tmp_path: Path, setting: str) -> None:
     root = _folder(tmp_path)
 
@@ -193,7 +193,7 @@ async def _raw_folder(url: str, setting: str, workspace: UUID = EVA) -> UUID:
     return folder_id
 
 
-@pytest.mark.parametrize("setting", ["our_server", "cloud", "anything"])
+@pytest.mark.parametrize("setting", ["cloud", "anything"])
 def test_the_database_refuses_settings_not_built(test_db: ScratchDb, setting: str) -> None:
     with pytest.raises(asyncpg.CheckViolationError):
         run(_raw_folder(test_db.app_url, setting))
@@ -602,7 +602,7 @@ def test_the_control_refuses_what_is_not_there_or_not_built(test_db: ScratchDb, 
             folder = await _signed_pick(laptop, hello, root)
             return [
                 (await control.pick(EVA_ROW, str(root), "cloud", {"signs": "x"}))[0].value,
-                (await control.set_setting(EVA_ROW, folder, "our_server", None)).value,
+                (await control.set_setting(EVA_ROW, folder, "cloud", None)).value,
                 (await control.set_setting(EVA_ROW, nowhere, "off", None)).value,
                 (await control.unblock(EVA_ROW, nowhere, ".env", None)).value,
                 (await control.remove(EVA_ROW, nowhere)).value,

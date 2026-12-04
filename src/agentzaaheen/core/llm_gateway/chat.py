@@ -27,6 +27,7 @@ workspace it looked into.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -201,8 +202,20 @@ def _block(text: str) -> str:
     return f"<facts>\n{_unfenced(text)}\n</facts>\n\n"
 
 
+_FENCE = re.compile(r"<\s*/?\s*facts\s*>", re.IGNORECASE)
+
+
 def _unfenced(text: str) -> str:
-    return text.replace("<facts>", "").replace("</facts>", "")
+    """``text`` with no facts tag left, however it is spelled or nested (``</fa</facts>cts>`` too).
+
+    Removed until nothing changes, so a file or document can never close the facts block and
+    put its own words next to the question (review finding, F18 slice 3a).
+    """
+    while True:
+        cleaned = _FENCE.sub("", text)
+        if cleaned == text:
+            return cleaned
+        text = cleaned
 
 
 class FactChat:

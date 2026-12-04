@@ -96,6 +96,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api import LOCAL_HOSTS, ChatBackend, Portfolio, SamplePortfolio, create_app
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
+from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.registry import RegistryPage, registry_page, uses_from_cards
 from agentzaaheen.core.api.session import SessionGate
@@ -670,6 +671,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and ns.folders
         else None
     )
+    # Our server folders' passages go with a project's chat question (F18 slice 3a) only when the chat's
+    # model is our own server (model_reach allows no other https host): never to a cloud model.
+    folder_passages = (
+        FolderPassages(switches.folder_control, home=Path.home(), env=env, clock=clock)
+        if switches is not None and ns.folders and chat is not None and _our_server(ns.model_url)
+        else None
+    )
     page = registry_for(chosen, registry=registry, uptime=uptime, backends=backends)
     app = create_app(
         chosen,
@@ -700,6 +708,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
         if switches is not None and listed_docs
         else None,
+        folder_passages=folder_passages,
         company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
         if switches is not None and our_docs
         else None,
@@ -1076,6 +1085,14 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
         access=access,
         model_key=key,
     )
+
+
+def _our_server(model_url: str | None) -> bool:
+    """Whether the chat's model is our own server's, through the tunnel (https to its one host)."""
+    if not model_url:
+        return False
+    parts = urlsplit(model_url)
+    return parts.scheme == "https" and parts.hostname == SERVER_MODEL_HOST
 
 
 def model_reach(

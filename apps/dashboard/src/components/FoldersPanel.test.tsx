@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type Folder } from "../api";
-import { FoldersPanel, reasonFor, statusWords } from "./FoldersPanel";
+import { FoldersPanel, leftWords, reasonFor, statusWords } from "./FoldersPanel";
 
 const BASE = "/api/workspaces/eva";
 const FOLDER: Folder = {
@@ -98,15 +98,60 @@ describe("FoldersPanel", () => {
     expect(await screen.findByText(/has left this laptop/)).toBeInTheDocument();
   });
 
-  it("offers only Off and Local only; Our server and Cloud are greyed out", async () => {
-    serve({
+  it("offers Off, Local only and Our server (explained when picked); Cloud is greyed out", async () => {
+    const calls = serve({
       [`GET ${BASE}/folders`]: { body: { here: true, folders: [] } },
+      [`POST ${BASE}/folders`]: { status: 403, body: { detail: "folders.passkey_failed" } },
       ...NOTHING_LEFT,
     });
     render(<FoldersPanel slug="eva" name="Eva" />);
-    expect(await screen.findByLabelText("Our server (later)")).toBeDisabled();
-    expect(screen.getByLabelText("Cloud (later)")).toBeDisabled();
+    expect(await screen.findByLabelText("Cloud (later)")).toBeDisabled();
     expect(screen.getByLabelText("Local only")).toBeChecked();
+    expect(screen.queryByText(/up to 3 short passages/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Our server"));
+    expect(screen.getByText(/up to 3 short passages/)).toHaveTextContent(/never a cloud model/);
+    fireEvent.change(screen.getByLabelText("Folder path"), { target: { value: "C:\\Projects\\Eva" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect with Windows Hello" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/Windows Hello did not confirm/);
+    const posted = calls.find((c) => c.init?.method === "POST");
+    expect(JSON.parse(posted?.init?.body as string)).toMatchObject({ setting: "our_server" });
+  });
+
+  it("an Our server folder can be looked inside and set to the other two settings", async () => {
+    const ours: Folder = { ...FOLDER, setting: "our_server", status: { ...STATUS, setting: "our_server" } };
+    serve({
+      [`GET ${BASE}/folders`]: { body: { here: true, folders: [ours] } },
+      ...NOTHING_LEFT,
+    });
+    render(<FoldersPanel slug="eva" name="Eva" />);
+    const list = await screen.findByRole("list", { name: "Connected folders" });
+    expect(within(list).getByText("Our server", { selector: "span" })).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "Set to Off" })).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "Set to Local only (Windows Hello)" })).toBeInTheDocument();
+    expect(within(list).queryByRole("button", { name: /Set to Our server/ })).not.toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "Look inside" })).toBeInTheDocument();
+  });
+
+  it("says each passage that left, or was stopped, in plain words", async () => {
+    const sent = {
+      folder_short_id: "11111111",
+      kind: "passage",
+      destination: "our_server",
+      why: "chat.question",
+      approved_by: "user:chairman",
+      scan: "clean",
+      at: "2026-12-04T09:00:00Z",
+    };
+    expect(leftWords(sent)).toMatch(/went to our server's model with a chat question/);
+    expect(leftWords({ ...sent, scan: "blocked" })).toMatch(/was stopped: .* never left/);
+    serve({
+      [`GET ${BASE}/folders`]: { body: { here: true, folders: [FOLDER] } },
+      [`GET ${BASE}/left-laptop`]: { body: { here: true, records: [sent, sent, { ...sent, scan: "blocked" }] } },
+    });
+    render(<FoldersPanel slug="eva" name="Eva" />);
+    const left = await screen.findByRole("region", { name: "What left this laptop" });
+    expect(await within(left).findAllByText(/went to our server's model/)).toHaveLength(2);
+    expect(within(left).getByText(/was stopped/)).toBeInTheDocument();
   });
 
   it("asks for Windows Hello when the server says the pick needs it, and says why it failed otherwise", async () => {

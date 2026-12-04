@@ -326,7 +326,7 @@ export const Folder = z.strictObject({
   id: z.uuid(),
   short_id: z.string().regex(/^[0-9a-f]{8}$/),
   path: z.string(),
-  setting: z.enum(["off", "local_only"]),
+  setting: z.enum(["off", "local_only", "our_server"]),
   added_at: time,
   status: FolderCounts.nullable(),
   indexed_at: time.nullable(),

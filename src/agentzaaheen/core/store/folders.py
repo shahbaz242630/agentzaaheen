@@ -3,11 +3,12 @@
 ADR-040 and ADR-SEC-012, F18 slice 1b. Only the Folder Bridge reads files; this
 module only keeps what the laptop must remember, in **the laptop's database**:
 
-- :class:`LocalFolders`: a workspace's picked folders (``off`` or ``local_only``;
-  the database refuses the later settings), their newest status (counts only),
+- :class:`LocalFolders`: a workspace's picked folders (``off``, ``local_only`` or
+  ``our_server``; the database refuses Cloud), their newest status (counts only),
   the words of each readable file (a ``tsvector`` without positions), and the
   single files the Chairman unblocked.
-- :class:`LeftLaptop`: the append-only record of what about a folder left the laptop.
+- :class:`LeftLaptop`: the append-only record of what about a folder left the laptop
+  (slice 3a: each chat passage sent to our server, or stopped by the secret scan).
 
 Log lines name only the kind of record, never a path, a file name or a word.
 """
@@ -24,7 +25,7 @@ import asyncpg
 
 from agentzaaheen.core.store.db import Scoped, require_aware
 
-FolderSettingName = Literal["off", "local_only"]
+FolderSettingName = Literal["off", "local_only", "our_server"]
 MAX_INDEXED_CHARS = 200_000  # of one file's text, for its words (a tsvector holds at most 1 MB)
 MAX_FOUND = 20  # files one search names at most
 MAX_LEFT = 200  # what-left rows one read returns at most
@@ -108,6 +109,31 @@ LIMIT $5
 _INDEXED = """
 SELECT count(*) FROM agentzaaheen.folder_index WHERE tenant_id = $1 AND project_id = $2 AND folder_id = $3
 """
+# Any of the asked words (OR), best first; a word found in more than a quarter of a big folder's
+# files tells little, so it is dropped unless no word is left (as the knowledge bank does, F12).
+_SEARCH_ANY = """
+WITH mine AS (
+    SELECT name, words FROM agentzaaheen.folder_index
+    WHERE tenant_id = $1 AND project_id = $2 AND folder_id = $3
+),
+total AS (SELECT count(*) AS n FROM mine),
+spread AS (
+    SELECT a.word, (SELECT count(*) FROM mine WHERE mine.words @@ to_tsquery('simple', quote_literal(a.word)))
+        AS found_in
+    FROM unnest($4::text[]) AS a(word)
+),
+telling AS (SELECT word FROM spread, total WHERE found_in > 0 AND (total.n < 8 OR found_in * 4 <= total.n)),
+kept AS (
+    SELECT word FROM telling
+    UNION ALL
+    SELECT word FROM spread WHERE found_in > 0 AND NOT EXISTS (SELECT 1 FROM telling)
+),
+q AS (SELECT to_tsquery('simple', COALESCE(string_agg(quote_literal(word), ' | '), '')) AS q FROM kept)
+SELECT name FROM mine, q
+WHERE words @@ q.q
+ORDER BY ts_rank(words, q.q) DESC, name
+LIMIT $5
+"""
 _UNBLOCKED = """
 SELECT name FROM agentzaaheen.folder_unblocks WHERE tenant_id = $1 AND project_id = $2 AND folder_id = $3
 """
@@ -116,6 +142,12 @@ INSERT INTO agentzaaheen.folder_unblocks (tenant_id, project_id, folder_id, name
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT DO NOTHING
 RETURNING name
+"""
+_RECORD_LEFT = """
+INSERT INTO agentzaaheen.left_laptop
+    (id, tenant_id, project_id, folder_short_id, kind, destination, why, approved_by, scan, at)
+SELECT gen_random_uuid(), $1, $2, r.short_id, $4, $5, $6, $7, r.scan, $8
+FROM unnest($3::text[], $9::text[]) AS r(short_id, scan)
 """
 _LEFT = """
 SELECT folder_short_id, kind, destination, why, approved_by, scan, at FROM agentzaaheen.left_laptop
@@ -210,6 +242,16 @@ class LocalFolders:
             rows = await conn.fetch(_SEARCH, *self._key, folder_id, " ".join(words), limit)
         return [r["name"] for r in rows]
 
+    async def search_any(self, folder_id: UUID, words: Sequence[str], *, limit: int = MAX_FOUND) -> list[str]:
+        """The files holding the most telling of ``words`` (any of them), best first; names only."""
+        if not 1 <= limit <= MAX_FOUND:
+            raise ValueError(f"find 1 to {MAX_FOUND} files")
+        if not words:
+            return []
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_SEARCH_ANY, *self._key, folder_id, list(words), limit)
+        return [r["name"] for r in rows]
+
     async def unblocked(self, folder_id: UUID) -> frozenset[str]:
         """The single files the Chairman unblocked in this folder."""
         async with self._scope.connection() as conn:
@@ -228,6 +270,27 @@ class LeftLaptop:
     def __init__(self, scope: Scoped) -> None:
         self._scope = scope
         self._key = (scope.tenant_id, scope.require_workspace())
+
+    async def record(  # noqa: PLR0913  # each is a separate field of the record
+        self,
+        items: Sequence[tuple[str, Literal["clean", "blocked"]]],
+        *,
+        kind: Literal["passage"],
+        destination: Literal["our_server"],
+        why: str,
+        approved_by: str,
+        at: datetime,
+    ) -> None:
+        """Write one record per ``(folder short id, scan result)``, all in one go (or none of them)."""
+        require_aware(at)
+        if not items:
+            return
+        short_ids = [short for short, _ in items]
+        scans = [scan for _, scan in items]
+        async with self._scope.write("what left this laptop") as conn:
+            await conn.execute(
+                _RECORD_LEFT, *self._key, short_ids, kind, destination, why, approved_by, at, scans
+            )
 
     async def newest(self, limit: int = 50) -> list[LeftRow]:
         """The newest records first."""
