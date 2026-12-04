@@ -28,7 +28,8 @@ from agentzaaheen.core.store import Database, FolderRow, LeftLaptop, LeftRow, Lo
 from agentzaaheen.core.store.folders import FolderSettingName
 
 CHAIRMAN = "user:chairman"
-SETTINGS: frozenset[str] = frozenset({"off", "local_only"})  # the built ones (ADR-040): the database agrees
+# The built settings (ADR-040); the database agrees. Cloud comes with its own slice.
+SETTINGS: frozenset[str] = frozenset({"off", "local_only", "our_server"})
 
 
 class FolderVerdict(StrEnum):
@@ -39,7 +40,7 @@ class FolderVerdict(StrEnum):
     PASSKEY_FAILED = "folders.passkey_failed"
     NO_SUCH_FOLDER = "folders.no_such_folder"
     ALREADY_PICKED = "folders.already_picked"
-    MODE_NOT_BUILT = "bridge.mode_not_built"  # Our server and Cloud come with their own slices
+    MODE_NOT_BUILT = "bridge.mode_not_built"  # Cloud comes with its own slice
 
 
 class StepUps(Protocol):
@@ -97,9 +98,13 @@ class FolderControl:
         """One of the workspace's folders, or ``None``."""
         return await self.rows(workspace).get(folder_id)
 
+    def left_rows(self, workspace: WorkspaceRow) -> LeftLaptop:
+        """The workspace's What left this laptop record (append-only)."""
+        return LeftLaptop(self._db.scoped(self._tenant, workspace.workspace_id))
+
     async def left(self, workspace: WorkspaceRow) -> list[LeftRow]:
         """What about the workspace's folders left the laptop, newest first."""
-        return await LeftLaptop(self._db.scoped(self._tenant, workspace.workspace_id)).newest()
+        return await self.left_rows(workspace).newest()
 
     async def options(self, purpose: str) -> dict[str, object]:
         """Windows Hello options for exactly ``purpose``."""
@@ -225,4 +230,6 @@ class FolderControl:
 
 
 def _setting(setting: str) -> FolderSettingName:
+    if setting == "our_server":
+        return "our_server"
     return "local_only" if setting == "local_only" else "off"

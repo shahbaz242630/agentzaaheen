@@ -55,6 +55,7 @@ from agentzaaheen.core.api.knowledge import (
     COMPANY_DOCUMENTS,
     CompanySearch,
     Documents,
+    FolderSearch,
     KnowledgeSearch,
 )
 from agentzaaheen.core.api.logs import LogReader, log_routes
@@ -152,6 +153,9 @@ class ChatConversations(ChatRecords, ChatThreads, Protocol):
 
 
 NO_DOCUMENTS = Documents()
+# More documents found only once a question's turn has come (folder passages, F18 slice 3a): what they
+# record as leaving the laptop is then sure to leave.
+MoreDocuments = Callable[[], Awaitable[Documents]]
 
 
 class ChatBackend(Protocol):
@@ -446,6 +450,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     asking: AgentAsk | None = None,
     session: SessionGate | None = None,
     knowledge: KnowledgeSearch | None = None,
+    folder_passages: FolderSearch | None = None,
     company: CompanySearch | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
@@ -476,6 +481,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``knowledge`` finds a workspace's product documents for its chat (F12); without it the chat has
     only the dashboard's numbers.
     ``company`` finds our own documents for the Board's chat only (F12 slice 2).
+    ``folder_passages`` finds passages in a workspace's Our server folders for its chat (F18 slice 3a);
+    given only when the chat's model is our own server, so a passage can never reach a cloud model.
     ``on_start`` runs once the server is up, inside its event loop (the morning job starts there);
     ``on_close`` runs when the server stops (the laptop database's pool is closed there).
 
@@ -587,19 +594,29 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         except StoreError as exc:
             say(log, "chat_record_failed", workspace=_where(workspace), code=exc.code.value)
 
-    async def answer(  # the question, what it is answered from, and where it was asked
+    async def answer(  # noqa: PLR0913  # the question, what it is answered from, and where it was asked
         question: ChatQuestion,
         facts: str,
         sample: bool,
         workspace: WorkspaceRow | None,
         documents: Documents = NO_DOCUMENTS,
+        *,
+        more: MoreDocuments | None = None,
     ) -> ChatAnswer:
         if chat is None or question.model_id != chat.model_id:
             raise HTTPException(status_code=503, detail="chat.not_connected")
         # The question runs as its own task, so Stop can drop it: cancelling it closes the call to the
         # model (which then stops working on it), frees the turn for the next question, and keeps nothing.
         task = asyncio.create_task(
-            answered_by(chat, question, facts=facts, sample=sample, workspace=workspace, documents=documents)
+            answered_by(
+                chat,
+                question,
+                facts=facts,
+                sample=sample,
+                workspace=workspace,
+                documents=documents,
+                more=more,
+            )
         )
         where = _where(workspace)
         in_chat.setdefault(where, set()).add(task)
@@ -621,6 +638,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         sample: bool,
         workspace: WorkspaceRow | None,
         documents: Documents,
+        more: MoreDocuments | None,
     ) -> ChatAnswer:
         # One answer at a time (a laptop CPU runs one model answer at once). A question asked meanwhile,
         # from this chat or another project's, waits its turn; only a long queue is refused.
@@ -637,6 +655,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         # answer is kept before the next question reads it, so a waiting follow-up sees what it follows.
         try:
             history = await earlier(workspace)
+            if more is not None:  # found (and recorded as leaving) only now that this question is sent
+                documents = documents.joined(await more())
             try:
                 reply = await chat.ask(
                     question.question,
@@ -686,7 +706,14 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         detail = detail_of(workspace)
         facts = project_facts(detail)
         found = [] if knowledge is None else await knowledge.search(workspace, question.question)
-        return await answer(question, facts, uses_sample(detail), workspace, Documents.of(found))
+        more = None
+        if folder_passages is not None:
+            search = folder_passages.search
+
+            async def more() -> Documents:  # inside the question's turn: nothing recorded for a refused one
+                return await search(workspace, question.question)
+
+        return await answer(question, facts, uses_sample(detail), workspace, Documents.of(found), more=more)
 
     if static_dir is not None:
         if not (static_dir / "index.html").is_file():

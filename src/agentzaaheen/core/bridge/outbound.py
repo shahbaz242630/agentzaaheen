@@ -4,9 +4,10 @@
 name, folder name, path, text, search hit or error text can fit in it. The
 caller still runs it through the leak check before it leaves (slice 1b).
 
-The folder's setting is one of four (ADR-040); only **Off** and **Local only**
-are built. *Our server* and *Cloud* are refused here, in code, not just greyed
-out on the page.
+The folder's setting is one of four (ADR-040); **Off**, **Local only** and
+**Our server** (slice 3a) are built. *Cloud* is refused here, in code, not just
+greyed out on the page. With Our server, short passages of matching files may
+also leave, to our own server's model only (``core/api/folder_passages.py``).
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ class FolderSetting(StrEnum):
     CLOUD = "cloud"
 
 
-BUILT_SETTINGS = frozenset({FolderSetting.OFF, FolderSetting.LOCAL_ONLY})
+BUILT_SETTINGS = frozenset({FolderSetting.OFF, FolderSetting.LOCAL_ONLY, FolderSetting.OUR_SERVER})
 
 
 def setting_refusal(setting: FolderSetting) -> Refusal | None:

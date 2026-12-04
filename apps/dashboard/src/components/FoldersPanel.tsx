@@ -1,6 +1,7 @@
-// A project's folders on this laptop (F18 slice 1b, ADR-040, ADR-SEC-012).
+// A project's folders on this laptop (F18 slices 1b and 3a, ADR-040, ADR-SEC-012).
 // Only the Folder Bridge reads them. File names and text come from the Chairman's own files: shown as
-// plain text, never as markup. In Local only nothing about a folder leaves the laptop.
+// plain text, never as markup. In Local only nothing about a folder leaves the laptop; in Our server the
+// chat may send short passages to our own server's model, each listed under What left this laptop.
 import { useEffect, useId, useState } from "react";
 
 import {
@@ -23,10 +24,10 @@ const REASON: Record<string, string> = {
   "folders.passkey_failed": "Windows Hello did not confirm it, so nothing changed.",
   "folders.already_picked": "That folder is already connected to this project.",
   "folders.no_such_folder": "That folder is not connected any more.",
-  "folders.off": "This folder is set to Off: set it to Local only to look inside.",
+  "folders.off": "This folder is set to Off: set it to Local only or Our server to look inside.",
   "folders.store_unavailable": "The laptop database did not answer. Is it running?",
   "folders.not_here": "Folders can only be connected on your laptop's dashboard.",
-  "bridge.mode_not_built": "Our server and Cloud come in a later step. For now: Off or Local only.",
+  "bridge.mode_not_built": "Cloud comes in a later step. For now: Off, Local only or Our server.",
   "bridge.folder_refused":
     "That folder cannot be connected: a whole drive, your home folder, Windows, Program Files and AppData are never allowed.",
   "bridge.not_found": "There is no folder or file there.",
@@ -63,6 +64,27 @@ export function statusWords(folder: Folder): string {
   ];
   for (const [count, words] of skipped) if (count > 0) parts.push(`${String(count)} ${words}`);
   return `Ready: ${parts.join(", ")}${status.cut ? " (only the first 20,000 files)" : ""}.`;
+}
+
+export const SETTING_WORDS: Record<"off" | "local_only" | "our_server", string> = {
+  off: "Off",
+  local_only: "Local only",
+  our_server: "Our server",
+};
+
+export const OUR_SERVER_MEANS =
+  "Our server: when you ask this project's chat a question, up to 3 short passages of matching files may go with it to our own server's model (never a cloud model). They are checked for secrets first, are not kept there, and each one is listed under What left this laptop.";
+
+// One line of the What left this laptop record, in plain words (never a file name).
+export function leftWords(r: LeftLaptop["records"][number]): string {
+  const when = new Date(r.at).toLocaleString();
+  if (r.kind === "passage" && r.scan === "blocked") {
+    return `${when}: a passage from folder ${r.folder_short_id} was stopped: it looked like it held a secret, so it never left.`;
+  }
+  if (r.kind === "passage") {
+    return `${when}: a passage from folder ${r.folder_short_id} went to our server's model with a chat question (you allowed it with Our server).`;
+  }
+  return `${when}: ${r.kind} of folder ${r.folder_short_id} to ${r.destination} (${r.why}), approved by ${r.approved_by}, scan ${r.scan}.`;
 }
 
 const signed = {
@@ -122,7 +144,8 @@ export function FoldersPanel({ slug, name }: { slug: string; name: string }) {
         <h2 className="text-lg font-semibold text-ink">Folders on this laptop</h2>
         <p className="text-sm text-muted">
           Connect a folder to {name}. Only the Folder Bridge reads it: keys, passwords and databases are blocked, and
-          nothing outside the folder is ever read. In Local only, nothing about it leaves this laptop.
+          nothing outside the folder is ever read. In Local only, nothing about it leaves this laptop. In Our
+          server, the chat may send short passages to our own server&apos;s model.
         </p>
       </header>
       {folders.state === "loading" && <p className="text-muted">Loading…</p>}
@@ -183,7 +206,7 @@ function PickForm({ onPick }: { onPick: (path: string, setting: FolderSetting) =
       />
       <fieldset className="flex flex-wrap gap-4 text-sm">
         <legend className="mb-1 font-medium text-ink">Where the thinking happens</legend>
-        {(["off", "local_only"] as const).map((s) => (
+        {(["off", "local_only", "our_server"] as const).map((s) => (
           <label key={s} className="flex items-center gap-2">
             <input
               type="radio"
@@ -193,16 +216,14 @@ function PickForm({ onPick }: { onPick: (path: string, setting: FolderSetting) =
                 setSetting(s);
               }}
             />
-            {s === "off" ? "Off" : "Local only"}
+            {SETTING_WORDS[s]}
           </label>
         ))}
-        <label className="flex items-center gap-2 text-faint">
-          <input type="radio" disabled /> Our server (later)
-        </label>
         <label className="flex items-center gap-2 text-faint">
           <input type="radio" disabled /> Cloud (later)
         </label>
       </fieldset>
+      {setting === "our_server" && <p className="text-sm text-muted">{OUR_SERVER_MEANS}</p>}
       <button type="submit" className="min-h-11 self-start rounded-lg bg-brand px-4 text-sm font-medium text-white">
         Connect with Windows Hello
       </button>
@@ -214,28 +235,28 @@ type Act = (work: () => Promise<unknown>, done: string) => Promise<void>;
 
 function FolderItem({ slug, folder, act }: { slug: string; folder: Folder; act: Act }) {
   const [open, setOpen] = useState(false);
-  const local = folder.setting === "local_only";
+  const readable = folder.setting !== "off";
+  const others = (["off", "local_only", "our_server"] as const).filter((s) => s !== folder.setting);
   return (
     <li className="flex flex-col gap-2 rounded-xl border border-line px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium break-all text-ink">{folder.path}</span>
-        <span className="rounded-full bg-line px-2 text-xs text-ink">{local ? "Local only" : "Off"}</span>
+        <span className="rounded-full bg-line px-2 text-xs text-ink">{SETTING_WORDS[folder.setting]}</span>
       </div>
       <p className="text-sm text-muted">{statusWords(folder)}</p>
+      {folder.setting === "our_server" && <p className="text-xs text-muted">{OUR_SERVER_MEANS}</p>}
       <div className="flex flex-wrap gap-2 text-sm">
-        <button
-          type="button"
-          className="min-h-11 rounded-lg border border-line px-3"
-          onClick={() =>
-            void act(
-              () => signed.setting(slug, folder.id, local ? "off" : "local_only"),
-              local ? "Set to Off." : "Set to Local only.",
-            )
-          }
-        >
-          {local ? "Set to Off" : "Set to Local only (Windows Hello)"}
-        </button>
-        {local && (
+        {others.map((s) => (
+          <button
+            key={s}
+            type="button"
+            className="min-h-11 rounded-lg border border-line px-3"
+            onClick={() => void act(() => signed.setting(slug, folder.id, s), `Set to ${SETTING_WORDS[s]}.`)}
+          >
+            {s === "off" ? "Set to Off" : `Set to ${SETTING_WORDS[s]} (Windows Hello)`}
+          </button>
+        ))}
+        {readable && (
           <button
             type="button"
             className="min-h-11 rounded-lg border border-line px-3"
@@ -255,7 +276,7 @@ function FolderItem({ slug, folder, act }: { slug: string; folder: Folder; act: 
           Disconnect
         </button>
       </div>
-      {open && local && <Explorer slug={slug} folder={folder} act={act} />}
+      {open && readable && <Explorer slug={slug} folder={folder} act={act} />}
     </li>
   );
 }
@@ -430,11 +451,8 @@ function LeftLaptopPanel({ slug }: { slug: string }) {
       )}
       {left.state === "ready" && left.data.records.length > 0 && (
         <ul className="flex flex-col gap-1 text-sm text-ink">
-          {left.data.records.map((r) => (
-            <li key={`${r.at}-${r.folder_short_id}`}>
-              {r.at}: {r.kind} of folder {r.folder_short_id} to {r.destination} ({r.why}), approved by {r.approved_by},
-              scan {r.scan}
-            </li>
+          {left.data.records.map((r, i) => (
+            <li key={`${r.at}-${r.folder_short_id}-${String(i)}`}>{leftWords(r)}</li>
           ))}
         </ul>
       )}

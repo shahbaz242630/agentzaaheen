@@ -36,6 +36,14 @@ class KnowledgeSearch(Protocol):
         ...
 
 
+class FolderSearch(Protocol):
+    """Where a workspace's folder passages are found (``core.api.folder_passages.FolderPassages``, F18 3a)."""
+
+    async def search(self, workspace: WorkspaceRow, question: str) -> Documents:
+        """The passages of ``workspace``'s Our server folders for ``question``, already recorded as sent."""
+        ...
+
+
 class CompanySearch(Protocol):
     """Where the Board finds our own documents (``tools.dashboard_knowledge.LaptopCompanyKnowledge``)."""
 
@@ -70,6 +78,11 @@ class Documents:
 
     text: str = ""
     labels: tuple[str, ...] = ()
+
+    def joined(self, other: Documents) -> Documents:
+        """These documents, then ``other``'s (text and labels), each label once."""
+        text = "\n\n".join(part for part in (self.text, other.text) if part)
+        return Documents(text=text, labels=tuple(dict.fromkeys((*self.labels, *other.labels))))
 
     @classmethod
     def of(cls, passages: Sequence[Passage], kind: str = PRODUCT_DOCUMENTS) -> Documents:

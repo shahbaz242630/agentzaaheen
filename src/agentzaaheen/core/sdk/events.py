@@ -903,14 +903,38 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="Folder {folder} of the {workspace} workspace was read for its words: {entries} files indexed, "
         "{skipped} not read.",
-        why="The laptop keeps each Local only folder's words in its own database so the Chairman can "
-        "search them; nothing of it leaves the laptop.",
+        why="The laptop keeps each connected folder's words in its own database, so the Chairman can "
+        "search them and the chat can find passages for Our server folders; the words never leave "
+        "the laptop.",
     ),
     "folder_index_failed": LogEvent(
         "warning",
         what="Folder {folder} of the {workspace} workspace could not be read for its words ({code}).",
         why="The folder may have moved, or the laptop's database could not be reached.",
         next="It is tried again in 15 minutes; if the folder moved, remove it and pick it again.",
+    ),
+    "folder_passages_sent": LogEvent(
+        "info",
+        what="{entries} passages from folder {folder} of the {workspace} workspace went with a chat question "
+        "to our own server's model.",
+        why="The folder is set to Our server (signed with Windows Hello), so the chat may send short "
+        "passages of matching files with a question; each is recorded under What left this laptop and "
+        "none is kept there.",
+    ),
+    "folder_passage_blocked": LogEvent(
+        "warning",
+        what="A passage from folder {folder} of the {workspace} workspace was stopped before it left "
+        "({code}).",
+        why="Every passage is checked for secrets before it goes to our server; one that holds a secret "
+        "never leaves the laptop.",
+        next="Nothing to do: the chat answered without it. What left this laptop shows it as stopped.",
+    ),
+    "folder_passages_failed": LogEvent(
+        "warning",
+        what="No folder passages went with a chat question in the {workspace} workspace ({code}).",
+        why="A passage leaves only after it is recorded under What left this laptop; that could not be done, "
+        "so none was sent and the chat answered without them.",
+        next="Usually the laptop database was busy; the next question tries again.",
     ),
     "board_minutes_written": LogEvent(
         "info",
