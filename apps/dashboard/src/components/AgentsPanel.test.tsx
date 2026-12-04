@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentOut, WorkspaceAgents } from "../api";
-import { AgentsPanel, capWords, centsFrom, money } from "./AgentsPanel";
+import { AgentsPanel, RoleTools, capWords, centsFrom, money } from "./AgentsPanel";
 
 const AGENT_ID = "11111111-2222-4333-8444-555555555555";
 const AGENT_PATH = `/api/workspaces/eva/agents/${AGENT_ID}`;
@@ -22,8 +22,8 @@ const sales: AgentOut = { ...monitoring, id: "22222222-2222-4333-8444-5555555555
 const empty: WorkspaceAgents = { enabled: false, cap_minor: null, spent_minor: 0, agents: [], switches: true };
 const one: WorkspaceAgents = { ...empty, agents: [monitoring] };
 const ROLES = [
-  { id: "monitoring", title: "Monitoring", mission: "Watch.", permission: "read" },
-  { id: "sales", title: "Sales", mission: "Sell.", permission: "draft" },
+  { id: "monitoring", title: "Monitoring", mission: "Watch.", permission: "read", tools: [] },
+  { id: "sales", title: "Sales", mission: "Sell.", permission: "draft", tools: [] },
 ];
 const SIGNED = { id: "cred", response: { signature: "sig" } };
 const SERVER_ID = "33333333-2222-4333-8444-555555555555";
@@ -295,5 +295,17 @@ describe("caps and money in words", () => {
     expect(money(2550)).toBe("$25.50");
     expect(capWords(null)).toBe("not set");
     expect(capWords(500)).toBe("$5.00");
+  });
+});
+
+describe("RoleTools", () => {
+  it("names the tools a role's job card allows, or says it has none", () => {
+    render(
+      <RoleTools role={{ id: "research", title: "Research", mission: "Find.", permission: "read", tools: ["web.read"] }} />,
+    );
+    expect(screen.getByText(/Tools it may use: web\.read\. Only these/)).toBeInTheDocument();
+    cleanup();
+    render(<RoleTools role={{ id: "cfo", title: "CFO", mission: "Count.", permission: "read", tools: [] }} />);
+    expect(screen.getByText(/Tools: none/)).toBeInTheDocument();
   });
 });

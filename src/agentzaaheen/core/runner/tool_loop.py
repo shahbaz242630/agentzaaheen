@@ -58,7 +58,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from agentzaaheen.core.policy import Budget, Target
@@ -392,6 +392,10 @@ class ToolLoopWork:
     task: str
     tools: frozenset[str] = frozenset()  # its own tools; the given custom tools come through the door
     budget: Budget = LOOP_BUDGET
+
+    def with_tools(self, tools: frozenset[str]) -> ToolLoopWork:
+        """The same task with ``tools``: the runner gives those its role's frozen job card names (F15)."""
+        return replace(self, tools=tools)
 
     async def run(self, ticket: RunTicket) -> AgentResult:
         """Ask, call through the door, ask again; one finding from the checked answer."""

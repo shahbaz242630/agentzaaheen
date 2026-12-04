@@ -53,6 +53,7 @@ from tests.integration.test_runner import (
     _hello,
     found,
 )
+from tests.unit.test_registry_roles import TEST_TOOLS
 
 NL = chr(10)
 
@@ -70,6 +71,7 @@ def _write_pack(root: Path, role: str, reports_to: str, model: str) -> None:
             "| **Highest permission** | Read |",
             f"| **Reports to** | {reports_to} |",
             f"| **Model** | {model} |",
+            f"| **Tools** | {TEST_TOOLS} |",
             "",
             "## Mission",
             "Do one job.",

@@ -76,6 +76,7 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND as MCP_TARGET_KIND
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat, seat_for
+from agentzaaheen.core.registry.roles import tools_of
 from agentzaaheen.core.runner.agent import AgentResult, AgentWork, MessageDraft, RunTicket, SystemWork, _mint
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings, check_messages
@@ -128,6 +129,7 @@ class RunCode(StrEnum):
     WRONG_ROLE = "run.wrong_role"
     TOO_MANY_TOOLS = "run.too_many_tools"
     UNKNOWN_TOOL = "run.unknown_tool"
+    TOOL_NOT_IN_ROLE = "run.tool_not_in_role"  # its frozen job card does not name it (F15)
     TOOL_ABOVE_PERMISSION = "run.tool_above_permission"
     START_NOT_WRITTEN = "run.start_not_written"
     TIME_BUDGET = "run.time_budget"
@@ -221,7 +223,9 @@ class Runner:
         pack = await RoleVersionRows(self._db.scoped(self._tenant)).get(agent.role_id, agent.version)
         if pack is None:
             return await self._denied(scope, who, RunCode.NO_FROZEN_PACK, now)
-        refused = self._check_tools(work, agent.role_id, pack.permission)
+        named = tools_of(pack.files.get("ROLE.md", ""))
+        work = self._with_role_tools(work, named, pack.permission)
+        refused = self._check_tools(work, agent.role_id, pack.permission, named=named)
         if refused is not None:
             return await self._denied(scope, who, refused, now)
         return await self._start_and_work(
@@ -433,9 +437,34 @@ class Runner:
         runs = {name: run for name, run in given.runs.items() if name in specs}
         return RunTools(specs, runs, frozenset(n for n in given.targets if n in specs))
 
-    def _check_tools(self, work: AgentWork, role_id: str, permission: str) -> RunCode | None:
+    def _with_role_tools(self, work: AgentWork, named: frozenset[str], permission: str) -> AgentWork:
+        """A model agent's work with the tools its frozen card names that exist here and fit its permission.
+
+        Code agents name their own tools; a model agent (one that takes them, ``with_tools``) gets them
+        from its card, so it can never be handed more (F15).
+        """
+        takes = getattr(work, "with_tools", None)
+        if not callable(takes):
+            return work
+        ceiling = ToolLevel(permission)
+        usable = sorted(
+            name
+            for name in named
+            if (spec := self._tools.get(name)) is not None
+            and spec.level is not ToolLevel.FORBIDDEN
+            and spec.level.rank <= ceiling.rank
+        )
+        given: AgentWork = takes(frozenset(usable[:MAX_TOOLS_PER_AGENT]))
+        return given
+
+    def _check_tools(
+        self, work: AgentWork, role_id: str, permission: str, *, named: frozenset[str] | None = None
+    ) -> RunCode | None:
+        """Why the work's own tools may not run, or ``None``. ``named``: its frozen card's Tools row."""
         if work.role_id != role_id:
             return RunCode.WRONG_ROLE
+        if named is not None and not work.tools <= named:
+            return RunCode.TOOL_NOT_IN_ROLE
         ceiling = ToolLevel(permission)
         try:
             AgentPolicy(agent=role_id, tools=work.tools, ceiling=ceiling, budget=work.budget)
