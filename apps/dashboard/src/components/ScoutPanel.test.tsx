@@ -11,11 +11,11 @@ const AGENTS = "/api/workspaces/sage/agents";
 const SETTINGS = "/api/workspaces/sage/settings";
 
 const ROLES: RoleChoice[] = [
-  { id: "monitoring", title: "Monitoring", mission: "Watch.", permission: "read" },
-  { id: "analytics", title: "Analytics", mission: "Count.", permission: "read" },
-  { id: "marketing", title: "Marketing", mission: "Promote.", permission: "draft" },
-  { id: "finance", title: "Finance", mission: "Money.", permission: "draft" },
-  { id: "legal", title: "Legal", mission: "Contracts.", permission: "draft" },
+  { id: "monitoring", title: "Monitoring", mission: "Watch.", permission: "read", tools: [] },
+  { id: "analytics", title: "Analytics", mission: "Count.", permission: "read", tools: [] },
+  { id: "marketing", title: "Marketing", mission: "Promote.", permission: "draft", tools: [] },
+  { id: "finance", title: "Finance", mission: "Money.", permission: "draft", tools: [] },
+  { id: "legal", title: "Legal", mission: "Contracts.", permission: "draft", tools: [] },
 ];
 
 function advice(role_id: string, title: string, recommend: boolean, extra: Partial<RoleAdvice> = {}): RoleAdvice {

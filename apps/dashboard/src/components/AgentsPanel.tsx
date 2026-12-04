@@ -486,6 +486,7 @@ function AddAgent({ roles, disabled, onAdd }: AddProps) {
           ))}
         </select>
       </label>
+      {chosen !== "" && <RoleTools role={roles.find((r) => r.id === chosen)} />}
       <button
         type="submit"
         disabled={disabled || chosen === ""}
@@ -495,5 +496,17 @@ function AddAgent({ roles, disabled, onAdd }: AddProps) {
         Add agent
       </button>
     </form>
+  );
+}
+
+// The tools a role's job card names (F15): an agent given this role can use these and no others.
+export function RoleTools({ role }: { role: RoleChoice | undefined }) {
+  if (role === undefined) return null;
+  return (
+    <p className="text-sm text-muted">
+      {role.tools.length === 0
+        ? "Tools: none (its job card names no tools)."
+        : `Tools it may use: ${role.tools.join(", ")}. Only these, and only those built so far.`}
+    </p>
   );
 }

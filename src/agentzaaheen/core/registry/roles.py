@@ -6,8 +6,11 @@ Each pack is a folder of short Markdown files. A pack becomes an agent only if
 it is an AI job: its job card's "Highest permission" starts with Read, Draft
 or Act (the Board's own packs, Chairman and CEO, are people, not agents).
 Its card's "Model" row gives its model level (ADR-033): the gateway refuses
-any call above it. A row that names no known model gives level 0 (plain code,
-no model), so an unclear pack can never reach a stronger model than intended.
+any call above it. Its card's "Tools" row names the only tools the role may use
+(F15, ``hr/tools/INVENTORY.md``); the runner reads it from the **frozen** copy,
+so an agent can use only the tools the Chairman saw when he gave the role.
+A "Model" row that names no known model gives level 0 (plain code, no model),
+so an unclear pack can never reach a stronger model than intended.
 
 Every file is read with the registry's safe reader (size cap, no links, UTF-8).
 A pack's ``version`` is the SHA-256 of its files' names and text, so the copy
@@ -42,6 +45,9 @@ _PERMISSION = re.compile(r"^\|\s*\*\*Highest permission\*\*\s*\|\s*([A-Za-z]+)",
 _MODEL = re.compile(r"^\|\s*\*\*Model\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
 _TITLE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 _MISSION = re.compile(r"^## Mission\s*\n+(.+?)\s*$", re.MULTILINE)
+_TOOLS = re.compile(r"^\|\s*\*\*Tools\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
+TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")  # the gate's own tool-name shape
+MAX_ROLE_TOOLS = 20
 
 
 @dataclass(frozen=True)
@@ -55,6 +61,11 @@ class RolePack:
     files: dict[str, str]
     version: str
     level: ModelLevel = ModelLevel.CODE
+
+    @property
+    def tools(self) -> frozenset[str]:
+        """The tools its job card names (none if it names none)."""
+        return tools_of(self.files.get("ROLE.md", ""))
 
 
 @dataclass(frozen=True)
@@ -173,6 +184,20 @@ def level_of(card: str) -> ModelLevel:
     if words.startswith("local") or (words.startswith("code") and "local model" in words):
         return ModelLevel.LOCAL
     return ModelLevel.CODE
+
+
+def tools_of(card: str) -> frozenset[str]:
+    """The tool names a job card's "Tools" row lists (comma-separated, in backticks or not).
+
+    No row, "None" or a dash means no tools. A word that is not a tool name is left out, never
+    guessed at; at most :data:`MAX_ROLE_TOOLS`.
+    """
+    match = _TOOLS.search(card)
+    if match is None:
+        return frozenset()
+    words = (w.strip().strip("`").strip() for w in match.group(1).split(","))
+    named = sorted(w for w in words if TOOL_NAME.fullmatch(w) and len(w) <= 80)
+    return frozenset(named[:MAX_ROLE_TOOLS])
 
 
 def _first(pattern: re.Pattern[str], text: str, default: str) -> str:

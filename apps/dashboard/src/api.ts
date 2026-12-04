@@ -191,6 +191,7 @@ export const RoleChoice = z.strictObject({
   title: z.string(),
   mission: z.string(),
   permission: z.enum(["read", "draft", "act"]),
+  tools: z.array(z.string()).max(20), // what its job card names (F15); only these can ever be used
 });
 export type RoleChoice = z.infer<typeof RoleChoice>;
 

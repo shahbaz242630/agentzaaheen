@@ -15,16 +15,25 @@ CARD = """# Monitoring
 |---|---|
 | **Held by** | AI agent |
 | **Highest permission** | {permission} |
+| **Tools** | {tools} |
 
 ## Mission
 Know within 60 seconds when anything is down.
 """
 
 
-def pack(root: Path, name: str, permission: str = "Read", **extra: str) -> Path:
+# The tools the runner tests use (F15: a run may use only the tools its frozen job card names).
+TEST_TOOLS = (
+    "uptime.read, uptime.state, email.draft, notes.read, web.search, web.fetch, sums.read, nobody.knows, "
+    "healthchecks.read, certs.read, domains.read, targets.read, "
+    "read.t0, read.t1, read.t2, read.t3, read.t4, read.t5, read.t6"
+)
+
+
+def pack(root: Path, name: str, permission: str = "Read", *, tools: str = TEST_TOOLS, **extra: str) -> Path:
     folder = root / name
     folder.mkdir(parents=True)
-    (folder / "ROLE.md").write_text(CARD.format(permission=permission), encoding="utf-8")
+    (folder / "ROLE.md").write_text(CARD.format(permission=permission, tools=tools), encoding="utf-8")
     (folder / "authority.md").write_text("# Authority\n\nNever restart anything.\n", encoding="utf-8")
     for (
         file,
@@ -139,3 +148,35 @@ def test_a_pack_whose_card_names_no_model_gets_level_0(tmp_path: Path) -> None:
     pack(tmp_path, "monitoring")
     (role,) = load_roles(tmp_path).packs
     assert role.level is ModelLevel.CODE
+
+
+# ---- F15: the tools a job card names
+
+
+@pytest.mark.parametrize(
+    ("row", "named"),
+    [
+        ("uptime.read, healthchecks.read", {"uptime.read", "healthchecks.read"}),
+        ("`web.read`, `web.search`", {"web.read", "web.search"}),
+        ("None", set()),
+        ("—", set()),
+        ("Web search, web.read, ../etc, UPTIME.READ, a.b.c", {"web.read", "a.b.c"}),
+    ],
+)
+def test_a_cards_tools_row_names_only_tool_names(tmp_path: Path, row: str, named: set[str]) -> None:
+    pack(tmp_path, "research", tools=row)
+    assert load_roles(tmp_path).packs[0].tools == named
+
+
+def test_a_card_without_a_tools_row_names_no_tools(tmp_path: Path) -> None:
+    folder = pack(tmp_path, "research")
+    card = (folder / "ROLE.md").read_text(encoding="utf-8")
+    (folder / "ROLE.md").write_text(
+        "".join(line for line in card.splitlines(keepends=True) if "**Tools**" not in line), encoding="utf-8"
+    )
+    assert load_roles(tmp_path).packs[0].tools == frozenset()
+
+
+def test_at_most_twenty_tools_are_read_from_a_card(tmp_path: Path) -> None:
+    pack(tmp_path, "research", tools=", ".join(f"t.n{n:02d}" for n in range(30)))
+    assert len(load_roles(tmp_path).packs[0].tools) == 20

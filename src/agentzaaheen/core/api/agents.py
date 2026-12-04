@@ -58,6 +58,7 @@ class RoleChoice(_View):
     title: str = Field(max_length=200)
     mission: str = Field(max_length=200)
     permission: Literal["read", "draft", "act"]
+    tools: tuple[str, ...] = ()  # what its job card names (F15): an agent can use only these
 
 
 class GivenToolOut(_View):
@@ -233,7 +234,13 @@ class DashboardAgents:
     def roles_of(library: RoleLibrary) -> tuple[RoleChoice, ...]:
         """A library as the "+ Add an agent" list shows it."""
         return tuple(
-            RoleChoice(id=p.id, title=p.title, mission=p.mission, permission=p.permission)
+            RoleChoice(
+                id=p.id,
+                title=p.title,
+                mission=p.mission,
+                permission=p.permission,
+                tools=tuple(sorted(p.tools)),
+            )
             for p in library.packs
         )
 
