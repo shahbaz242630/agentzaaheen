@@ -89,6 +89,12 @@ class Operation(StrEnum):
     # Slice 4b: approving a plugin's skills widens what the chat reads (a passkey); switching off does not.
     APPROVE_CUSTOM_PLUGIN = "approve_custom_plugin"
     SWITCH_OFF_CUSTOM_PLUGIN = "switch_off_custom_plugin"
+    # Connecting a connector from the dashboard (F21): storing a key, or a new one, gives a workspace a
+    # live read, so it needs a fresh passkey; disconnecting or removing one only takes it away.
+    CONNECT_CONNECTOR = "connect_connector"
+    ROTATE_CONNECTOR_KEY = "rotate_connector_key"
+    DISCONNECT_CONNECTOR = "disconnect_connector"
+    REMOVE_CONNECTOR = "remove_connector"
 
 
 REDUCES_RISK = frozenset(
@@ -121,6 +127,8 @@ REDUCES_RISK = frozenset(
         Operation.UPLOAD_CUSTOM_PLUGIN,
         Operation.REMOVE_CUSTOM_PLUGIN,
         Operation.SWITCH_OFF_CUSTOM_PLUGIN,
+        Operation.DISCONNECT_CONNECTOR,
+        Operation.REMOVE_CONNECTOR,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)

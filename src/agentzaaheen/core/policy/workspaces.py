@@ -186,7 +186,11 @@ class WorkspaceControl:
             verdict = LifecycleVerdict.DONE if archived else LifecycleVerdict.NOT_ACTIVE
         details: dict[str, Any] = {"verdict": verdict.value}
         if archived is not None:
-            details |= {"agents_stopped": archived.agents_stopped, "keys_deleted": archived.keys_deleted}
+            details |= {
+                "agents_stopped": archived.agents_stopped,
+                "keys_deleted": archived.keys_deleted,
+                "connections_disconnected": archived.connections_disconnected,
+            }
         await self._audit("workspaces.archive", verdict, role, workspace_id, now, details=details)
         return Removal(verdict, archived)
 

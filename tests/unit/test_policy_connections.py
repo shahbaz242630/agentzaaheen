@@ -1,0 +1,762 @@
+"""Connecting a connector from the dashboard, without a database or a network (F21 slice 4).
+
+A stand-in pool records every statement and the connection it ran on, so these
+show what reaches the database: a sealed key, its connection and its audit
+entry on one connection (one transaction), and nothing stored when a key is
+refused. The connector, its probe client, the sealer and Windows Hello are
+stand-ins too. The database's own rules are held by
+``tests/integration/test_policy_connections.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import SecretStr
+
+from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy.access import Channel, Role
+from agentzaaheen.core.policy.connections import (
+    MAX_ATTEMPTS,
+    AttemptLimiter,
+    ConnectorControl,
+    ConnectOutcome,
+    ConnectPlan,
+    ConnectVerdict,
+    connect_purpose,
+    key_problem,
+    probe_codes,
+    settings_print,
+    settings_problem,
+)
+from agentzaaheen.core.registry.connectors import ConnectSpec
+from agentzaaheen.core.sdk import (
+    ProbeAnswer,
+    ProbeHttp,
+    ProbeResult,
+    SourceError,
+    SourceErrorCode,
+    WriteRefusal,
+    judge_read,
+    judge_write,
+)
+from agentzaaheen.core.sdk.connect import ConnectSettings, ProbeMethod
+from agentzaaheen.core.store import Access, Database, SealedRow, SlotKey
+
+TENANT = UUID("00000000-0000-4000-8000-0000000021c1")
+WORKSPACE = UUID("00000000-0000-4000-8000-0000000021d1")
+NOW = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+# Never a real key, and in no shape the log redactor knows: if it leaked anywhere, these tests would see it.
+KEY = SecretStr("zk_live_" + "Q7" * 12)
+WRONG_KEY = "sk" + "_live_" + "abcdefghijklmnop"  # another vendor's shape, made up, split so no scanner trips
+NEW_KEY = SecretStr("zk_live_" + "W3" * 12)
+SETTINGS: dict[str, Any] = {"account": "acme-shop"}
+SIGNED: dict[str, object] = {"id": "credential-1"}
+
+SPEC = ConnectSpec.model_validate(
+    {
+        "display_name": "Acme Billing",
+        "applies_to": "any",
+        "key_format": r"^zk_(live|test)_[A-Za-z0-9]{10,200}$",
+        "key_label": "Acme read key",
+        "settings": [
+            {"name": "account", "label": "Account name", "pattern": r"^[a-z0-9-]{1,40}$"},
+            {"name": "site", "label": "Site address", "kind": "url", "required": False},
+            {"name": "repos", "label": "Repositories", "kind": "list", "required": False},
+        ],
+        "guide": {"steps": ["Make a read key."], "deep_link": "https://acme.test/keys"},
+        "required_read_permissions": ["Items: read"],
+        "read_probe": "GET /v1/items",
+        "write_probe": "POST /v1/items",
+        "cards": ["revenue"],
+        "reread": "1h",
+        "expiry": "default:30d",
+    }
+)
+
+
+def run[T](coro: Coroutine[Any, Any, T]) -> T:
+    return asyncio.run(coro)
+
+
+# ---- a stand-in database ----------------------------------------------------------------------------
+
+
+class _Borrowed:
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    async def __aenter__(self) -> object:
+        return self._value
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+
+class _Conn:
+    def __init__(self, pool: _Pool, number: int) -> None:
+        self._pool, self._number = pool, number
+
+    def transaction(self) -> _Borrowed:
+        return _Borrowed(None)
+
+    async def _record(self, sql: str, args: tuple[object, ...]) -> object:
+        self._pool.calls.append((self._number, sql, args))
+        return self._pool.answer(sql, args)
+
+    async def execute(self, sql: str, *args: object) -> object:
+        return await self._record(sql, args)
+
+    async def fetchval(self, sql: str, *args: object) -> object:
+        return await self._record(sql, args)
+
+    async def fetchrow(self, sql: str, *args: object) -> object:
+        return await self._record(sql, args)
+
+    async def fetch(self, sql: str, *args: object) -> object:
+        return await self._record(sql, args)
+
+
+class _Pool:
+    """Answers like the database would for one workspace with (or without) one connection."""
+
+    def __init__(self, row: dict[str, object] | None = None) -> None:
+        self.calls: list[tuple[int, str, tuple[object, ...]]] = []
+        self.row = row
+        self._borrowed = 0
+
+    def acquire(self) -> _Borrowed:
+        self._borrowed += 1
+        return _Borrowed(_Conn(self, self._borrowed))
+
+    def answer(self, sql: str, _args: tuple[object, ...]) -> object:
+        if "FROM agentzaaheen.workspace_connectors WHERE" in sql and sql.lstrip().startswith("SELECT"):
+            return self.row
+        if "INSERT INTO agentzaaheen.workspace_connectors" in sql:
+            return self.row is not None and self.row["status"] != "disconnected"  # rotated?
+        if "UPDATE agentzaaheen.workspace_connectors SET status" in sql:
+            return None if self.row is None else uuid4()
+        if "DELETE FROM agentzaaheen.sealed_secrets" in sql:
+            return "api_key"
+        return None  # the audit chain's head: empty
+
+    def statements(self) -> list[tuple[int, str, tuple[object, ...]]]:
+        return [call for call in self.calls if "set_config" not in call[1]]
+
+    def touching(self, table: str) -> list[tuple[int, str, tuple[object, ...]]]:
+        return [call for call in self.statements() if f"agentzaaheen.{table}" in call[1]]
+
+    def audits(self) -> list[tuple[object, ...]]:
+        return [args for _, sql, args in self.touching("audit_log") if sql.lstrip().startswith("INSERT")]
+
+
+def _row(status: str = "live", settings: dict[str, object] | None = None) -> dict[str, object]:
+    return {
+        "id": uuid4(),
+        "tenant_id": TENANT,
+        "project_id": WORKSPACE,
+        "connector": "acme",
+        "status": status,
+        "settings": dict(SETTINGS) if settings is None else settings,
+        "connected_by": "user:chairman",
+        "connected_at": NOW - timedelta(days=3),
+        "rotated_at": None,
+        "status_by": "user:chairman",
+        "status_at": NOW - timedelta(days=3),
+        "last_probe_at": NOW - timedelta(days=3),
+        "last_probe_codes": ["probe.read.passed"],
+        "last_read_at": None,
+        "last_read_code": None,
+        "created_at": NOW - timedelta(days=3),
+        "updated_at": NOW - timedelta(days=3),
+    }
+
+
+# ---- stand-in connector, probe client, sealer and passkey ---------------------------------------
+
+
+class _Http:
+    """A probe client that answers each route with a scripted status, and remembers what was sent."""
+
+    def __init__(self, answers: Mapping[str, ProbeAnswer | Exception]) -> None:
+        self._answers = answers
+        self.sent: list[tuple[str, str]] = []
+
+    async def probe(
+        self, method: ProbeMethod, path: str, *, params: Mapping[str, str], body: Mapping[str, object] | None
+    ) -> ProbeAnswer:
+        self.sent.append((method, path))
+        answer = self._answers[method]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class _Acme:
+    """A connector's connect.py: one GET, one POST with its name left out, refused with 403."""
+
+    source = "acme"
+    refusal = WriteRefusal(statuses=frozenset({403}))
+
+    def __init__(self) -> None:
+        self.settings_seen: list[ConnectSettings] = []
+
+    async def read_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        self.settings_seen.append(settings)
+        answer = await http.probe("GET", "/v1/items", params={"limit": "1"}, body=None)
+        ends = answer.header("x-key-ends")
+        return judge_read(answer.status, key_expires_at=datetime.fromisoformat(ends) if ends else None)
+
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        answer = await http.probe("POST", "/v1/items", params={}, body={})
+        return judge_write(answer.status, None, self.refusal)
+
+    async def reader(self, *_: object) -> Any:  # not used here
+        raise NotImplementedError
+
+    def card(self, _: object) -> Any:  # not used here
+        raise NotImplementedError
+
+
+class _Sealer:
+    def __init__(self) -> None:
+        self.sealed: list[tuple[SlotKey, datetime | None, Access]] = []
+
+    def seal(
+        self, slot: SlotKey, secret: SecretStr, *, expires_at: datetime | None, access: Access
+    ) -> SealedRow:
+        self.sealed.append((slot, expires_at, access))
+        return SealedRow(slot, 1, "test-key", b"w" * 60, b"c" * 40, expires_at, access)
+
+
+class _Hello:
+    def __init__(self, *, good: bool = True) -> None:
+        self.good = good
+        self.purposes: list[str] = []
+
+    async def step_up_options(self, purpose: str) -> dict[str, object]:
+        self.purposes.append(purpose)
+        return {"challenge": "x"}
+
+    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+        self.purposes.append(purpose)
+        return NOW if self.good else None
+
+
+class _Setup:
+    def __init__(  # each stand-in, named
+        self,
+        *,
+        row: dict[str, object] | None = None,
+        read: ProbeAnswer | Exception | None = None,
+        write: ProbeAnswer | Exception | None = None,
+        hello: _Hello | None = None,
+        limiter: AttemptLimiter | None = None,
+        project: str = "shop",
+        vault: bool = True,
+    ) -> None:
+        self.pool = _Pool(row)
+        self.http = _Http(
+            {
+                "GET": read if read is not None else ProbeAnswer(200),
+                "POST": write if write is not None else ProbeAnswer(403),
+            }
+        )
+        self.connector = _Acme()
+        self.sealer = _Sealer()
+        self.hello = hello or _Hello()
+        self.opened: list[tuple[str, str]] = []
+        plan = ConnectPlan(
+            connector="acme",
+            spec=SPEC,
+            connectable=self.connector,
+            host="api.acme.test",
+            key_headers=lambda key: {"Authorization": SecretStr(f"Bearer {key.get_secret_value()}")},
+        )
+
+        @asynccontextmanager
+        async def opener(given: ConnectPlan, key: SecretStr) -> AsyncIterator[ProbeHttp]:
+            self.opened.append((given.host, _short(key)))
+            yield self.http
+
+        self.control = ConnectorControl(
+            Database(self.pool),  # type: ignore[arg-type]  # a stand-in pool: no database needed
+            TENANT,
+            WORKSPACE,
+            project=project,
+            plans=lambda name: plan if name == "acme" else None,
+            opener=opener,
+            limiter=limiter or AttemptLimiter(),
+            sealer=self.sealer if vault else None,
+            passkeys=self.hello,
+        )
+
+    def connect(
+        self, key: SecretStr = KEY, settings: Mapping[str, Any] | None = None, **kw: Any
+    ) -> ConnectOutcome:
+        values: dict[str, Any] = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+        values.update(kw)
+        credential = values.pop("credential", SIGNED)
+        given = SETTINGS if settings is None else settings
+        return run(self.control.connect("acme", given, key, credential, **values))
+
+    def rotate(self, key: SecretStr = NEW_KEY, **kw: Any) -> ConnectOutcome:
+        values: dict[str, Any] = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+        values.update(kw)
+        credential = values.pop("credential", SIGNED)
+        return run(self.control.rotate("acme", key, credential, **values))
+
+
+def _short(key: SecretStr) -> str:
+    return key.get_secret_value()[-4:]
+
+
+def _kind(sql: str) -> str:
+    """What a statement writes (or ``read``)."""
+    if "pg_advisory_xact_lock" in sql:
+        return "chain lock"
+    if not sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE")):
+        return "read"
+    return next(
+        t for t in ("sealed_secrets", "workspace_connectors", "audit_log") if f"agentzaaheen.{t}" in sql
+    )
+
+
+def _nothing_stored(setup: _Setup) -> None:
+    assert [_kind(sql) for _, sql, _ in setup.pool.statements() if _kind(sql) != "read"] in (
+        [],
+        ["chain lock", "audit_log"],  # the refusal's own audit entry, and nothing else
+    )
+    assert setup.sealer.sealed == []
+
+
+def _audit_details(args: tuple[object, ...]) -> dict[str, object]:
+    details = args[10]
+    assert isinstance(details, dict)
+    return details
+
+
+def _lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+    err = capsys.readouterr().err
+    assert KEY.get_secret_value() not in err
+    assert NEW_KEY.get_secret_value() not in err
+    return [json.loads(line) for line in err.splitlines() if line.startswith("{")]
+
+
+# ---- the pure checks --------------------------------------------------------------------------------
+
+
+def test_the_limiter_allows_five_tries_in_ten_minutes_per_tenant() -> None:
+    limiter = AttemptLimiter()
+    other = uuid4()
+    assert [limiter.allow(TENANT, NOW + timedelta(seconds=n)) for n in range(MAX_ATTEMPTS)] == [True] * 5
+    assert not limiter.allow(TENANT, NOW + timedelta(minutes=9))
+    assert limiter.allow(other, NOW + timedelta(minutes=9))  # another tenant has its own count
+    assert limiter.allow(TENANT, NOW + timedelta(minutes=10))  # the first try has left the window
+
+
+@pytest.mark.parametrize(
+    ("raw", "why"),
+    [
+        ("zk_li", "too short"),
+        ("zk_live_ abcdefghijk", "spaces"),
+        ("zk_live_abcdéfghijkl", "spaces"),
+        (WRONG_KEY, "not a Acme read key"),
+        ("zk_live_" + "a" * 600, "not a Acme read key"),
+    ],
+)
+def test_a_key_of_the_wrong_shape_is_refused_without_quoting_it(raw: str, why: str) -> None:
+    problem = key_problem(SPEC, SecretStr(raw))
+    assert problem is not None
+    assert why in problem
+    assert raw not in problem
+
+
+def test_a_key_of_the_right_shape_passes() -> None:
+    assert key_problem(SPEC, KEY) is None
+
+
+@pytest.mark.parametrize(
+    ("settings", "verdict"),
+    [
+        ({}, ConnectVerdict.BAD_SETTINGS),  # the account is required
+        ({"account": "Not Allowed!"}, ConnectVerdict.BAD_SETTINGS),
+        ({"account": "acme", "token": "x"}, ConnectVerdict.BAD_SETTINGS),  # no such setting
+        ({"account": "acme", "site": "http://plain.test"}, ConnectVerdict.BAD_SETTINGS),
+        ({"account": "acme", "repos": "one"}, ConnectVerdict.BAD_SETTINGS),  # a list kind needs a list
+        ({"account": "acme", "site": ["https://a.test"]}, ConnectVerdict.BAD_SETTINGS),
+        ({"account": "acme", "repos": ["r"] * 21}, ConnectVerdict.BAD_SETTINGS),
+        ({"account": "acme", "repos": ["ghp_" + "a" * 36]}, ConnectVerdict.SECRET_IN_SETTINGS),
+        ({"account": "acme", "site": "https://x.test/?token=abc"}, ConnectVerdict.SECRET_IN_SETTINGS),
+        ({"account": "acme", "repos": [KEY.get_secret_value()]}, ConnectVerdict.SECRET_IN_SETTINGS),
+    ],
+)
+def test_settings_are_checked_and_secret_looking_ones_refused(
+    settings: dict[str, Any], verdict: ConnectVerdict
+) -> None:
+    found = settings_problem(SPEC, settings, KEY)
+    assert found is not None
+    assert found[0] is verdict
+    assert KEY.get_secret_value() not in found[1]
+
+
+def test_good_settings_pass() -> None:
+    good = {"account": "acme", "site": "https://acme.test", "repos": ["a/b", "c/d"]}
+    assert settings_problem(SPEC, good, KEY) is None
+
+
+def test_the_passkey_purpose_binds_workspace_connector_settings_and_key() -> None:
+    purpose = connect_purpose(WORKSPACE, "acme", SETTINGS, KEY)
+    assert purpose.startswith(f"step:conn:{WORKSPACE}:acme:")
+    assert KEY.get_secret_value() not in purpose
+    _ws, _conn, prints, key = purpose.split(":")[2:]
+    assert len(prints) == len(key) == 16
+    others = {
+        connect_purpose(uuid4(), "acme", SETTINGS, KEY),
+        connect_purpose(WORKSPACE, "other", SETTINGS, KEY),
+        connect_purpose(WORKSPACE, "acme", {"account": "acme-shop2"}, KEY),
+        connect_purpose(WORKSPACE, "acme", SETTINGS, NEW_KEY),
+    }
+    assert purpose not in others
+    assert len(others) == 4
+    # The same settings in another order, or as a tuple instead of a list, sign the same change.
+    assert settings_print({"b": ["x"], "a": "y"}) == settings_print({"a": "y", "b": ("x",)})
+
+
+def test_probe_codes_are_short_codes_only() -> None:
+    read, write = judge_read(200), judge_write(403, "forbidden", _Acme.refusal)
+    assert probe_codes(read, write) == [
+        "probe.read.passed",
+        "probe.read.http_200",
+        "probe.write.refused_as_expected",
+        "probe.write.http_403",
+    ]
+
+
+# ---- connect ----------------------------------------------------------------------------------------
+
+
+def test_a_proven_key_is_sealed_connected_and_audited_in_one_transaction(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup = _Setup()
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert not outcome.alarm
+    assert outcome.key is not None
+    assert outcome.key.accepted
+    assert setup.http.sent == [("GET", "/v1/items"), ("POST", "/v1/items")]
+    assert setup.opened == [("api.acme.test", _short(KEY))]
+    assert setup.connector.settings_seen == [{"account": "acme-shop"}]
+    # The sealed key, the connection and the audit entry: one connection, in that order.
+    writes = [(n, _kind(sql)) for n, sql, _ in setup.pool.statements() if _kind(sql) != "read"]
+    assert [kind for _, kind in writes] == [
+        "sealed_secrets",
+        "workspace_connectors",
+        "chain lock",
+        "audit_log",
+    ]
+    assert len({n for n, _ in writes}) == 1
+    (slot, ends, access) = setup.sealer.sealed[0]
+    assert slot == SlotKey(TENANT, WORKSPACE, "acme", "api_key", "production")
+    assert (ends, access) == (NOW + timedelta(days=30), "read_only")  # the manifest's default
+    (audit,) = setup.pool.audits()
+    assert (audit[4], audit[5], audit[6]) == ("connections.connect", "allow", "connections.done")
+    assert _audit_details(audit)["key_reason"] == "connect.accepted"
+    (upsert,) = [args for _, sql, args in setup.pool.touching("workspace_connectors") if "INSERT" in sql]
+    assert upsert[8] == ["probe.read.passed", "probe.read.http_200", "probe.write.refused_as_expected",
+                         "probe.write.http_403"]  # fmt: skip
+    assert setup.hello.purposes == [connect_purpose(WORKSPACE, "acme", SETTINGS, KEY)]
+    events = [line["event"] for line in _lines(capsys)]
+    assert events.count("connector_probe_passed") == 2
+    assert "connector_connect_started" in events
+    assert "connector_connected" in events
+
+
+def test_the_key_end_date_comes_from_the_vendor_then_the_person_then_the_default() -> None:
+    vendor = NOW + timedelta(days=7)
+    setup = _Setup(read=ProbeAnswer(200, headers={"x-key-ends": vendor.isoformat()}))
+    setup.connect(expires_at=NOW + timedelta(days=60))
+    assert setup.sealer.sealed[0][1] == vendor
+    setup = _Setup()
+    setup.connect(expires_at=NOW + timedelta(days=60))
+    assert setup.sealer.sealed[0][1] == NOW + timedelta(days=60)
+
+
+@pytest.mark.parametrize(
+    ("read", "write", "reason"),
+    [
+        (ProbeAnswer(401), ProbeAnswer(403), "connect.read_refused"),
+        (ProbeAnswer(500), ProbeAnswer(403), "connect.read_failed"),
+        (ProbeAnswer(200), ProbeAnswer(400), "connect.key_can_write"),
+        (ProbeAnswer(200), ProbeAnswer(404), "connect.write_unexpected"),
+        (SourceError(SourceErrorCode.UNAVAILABLE, "down"), ProbeAnswer(403), "connect.read_failed"),
+        (ProbeAnswer(200), SourceError(SourceErrorCode.UNAVAILABLE, "down"), "connect.write_unexpected"),
+    ],
+)
+def test_a_key_not_proven_read_only_stores_nothing_and_says_why(
+    read: ProbeAnswer | Exception,
+    write: ProbeAnswer | Exception,
+    reason: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup = _Setup(read=read, write=write)
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    assert not outcome.alarm
+    assert outcome.key is not None
+    assert outcome.key.reason.value == reason
+    assert "not stored" in outcome.says
+    _nothing_stored(setup)
+    (audit,) = setup.pool.audits()
+    assert (audit[5], audit[6]) == ("deny", "connections.key_refused")
+    assert _audit_details(audit)["key_reason"] == reason
+    refused = [line for line in _lines(capsys) if line["event"] == "connector_probe_refused"]
+    assert [line["reason"] for line in refused] == [reason]
+
+
+def test_a_write_that_went_through_rings_the_alarm_and_stores_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup = _Setup(write=ProbeAnswer(201))
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.WRITE_WENT_THROUGH
+    assert outcome.alarm
+    assert "delete this key" in outcome.says
+    _nothing_stored(setup)
+    (audit,) = setup.pool.audits()
+    assert _audit_details(audit)["alarm"] is True
+    (alarm,) = [line for line in _lines(capsys) if line["event"] == "connector_write_went_through"]
+    assert (alarm["level"], alarm["status"]) == ("error", 201)
+
+
+def test_a_probe_client_that_cannot_be_made_proves_nothing() -> None:
+    setup = _Setup()
+
+    @asynccontextmanager
+    async def refused(_: ConnectPlan, __: SecretStr) -> AsyncIterator[ProbeHttp]:
+        raise SourceError(SourceErrorCode.REFUSED, "blocked", detail_code="net.blocked")
+        yield setup.http  # pragma: no cover
+
+    setup.control._opener = refused  # swap in the failing client
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    assert outcome.key is not None
+    assert outcome.key.read.code == "net.blocked"
+    _nothing_stored(setup)
+
+
+@pytest.mark.parametrize(
+    ("change", "verdict"),
+    [
+        ({"key": SecretStr(WRONG_KEY)}, ConnectVerdict.BAD_KEY),
+        ({"settings": {"account": "acme", "repos": ["ghp_" + "b" * 36]}}, ConnectVerdict.SECRET_IN_SETTINGS),
+        ({"settings": {}}, ConnectVerdict.BAD_SETTINGS),
+        ({"expires_at": NOW - timedelta(days=1)}, ConnectVerdict.BAD_EXPIRY),
+        ({"role": Role.VIEWER}, ConnectVerdict.NOT_ALLOWED),
+        ({"channel": Channel.TELEGRAM}, ConnectVerdict.NOT_ALLOWED),
+    ],
+)
+def test_a_refusal_before_the_probes_sends_nothing_and_stores_nothing(
+    change: dict[str, Any], verdict: ConnectVerdict, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = _Setup()
+    outcome = setup.connect(**change)
+    assert outcome.verdict is verdict
+    assert setup.http.sent == []
+    assert setup.opened == []
+    _nothing_stored(setup)
+    (audit,) = setup.pool.audits()
+    assert (audit[5], audit[6]) == ("deny", verdict.value)
+    _lines(capsys)
+
+
+def test_an_unknown_connector_or_one_not_offered_to_this_project_is_refused() -> None:
+    setup = _Setup()
+    outcome = run(setup.control.connect("nope", SETTINGS, KEY, SIGNED, role=Role.CHAIRMAN,
+                                        channel=Channel.DASHBOARD, now=NOW))  # fmt: skip
+    assert outcome.verdict is ConnectVerdict.UNKNOWN_CONNECTOR
+    only_shop = SPEC.model_copy(update={"applies_to": ("other-project",)})
+    setup = _Setup()
+    plan = ConnectPlan("acme", only_shop, setup.connector, "api.acme.test", lambda key: {"K": key})
+    setup.control._plans = lambda _: plan  # a plan for another project only
+    assert setup.connect().verdict is ConnectVerdict.NOT_FOR_PROJECT
+    assert setup.http.sent == []
+
+
+def test_without_a_signature_it_asks_for_windows_hello_and_counts_no_try() -> None:
+    limiter = AttemptLimiter(limit=1)
+    setup = _Setup(limiter=limiter)
+    assert setup.connect(credential=None).verdict is ConnectVerdict.NEEDS_PASSKEY
+    assert setup.pool.audits() == []
+    assert setup.connect().verdict is ConnectVerdict.DONE  # the one try was still there
+
+
+def test_a_signature_that_does_not_hold_stores_nothing() -> None:
+    setup = _Setup(hello=_Hello(good=False))
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.PASSKEY_FAILED
+    assert setup.http.sent == []
+    _nothing_stored(setup)
+
+
+def test_the_sixth_try_in_ten_minutes_is_refused_before_anything_else() -> None:
+    limiter = AttemptLimiter()
+    for _ in range(MAX_ATTEMPTS):
+        _Setup(limiter=limiter).connect(key=SecretStr("bad"))
+    setup = _Setup(limiter=limiter)
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.RATE_LIMITED
+    assert "Wait a few minutes" in outcome.says
+    assert setup.hello.purposes == []
+    assert setup.http.sent == []
+
+
+def test_no_vault_means_no_connect() -> None:
+    setup = _Setup(vault=False)
+    assert setup.connect().verdict is ConnectVerdict.NO_VAULT
+    assert setup.http.sent == []
+    with pytest.raises(PasskeyError) as caught:
+        run(setup.control.connect_options("acme", SETTINGS, KEY))
+    assert caught.value.code == ConnectVerdict.NO_VAULT.value
+
+
+def test_options_sign_exactly_this_connect_and_refuse_a_bad_key() -> None:
+    setup = _Setup()
+    assert run(setup.control.connect_options("acme", SETTINGS, KEY)) == {"challenge": "x"}
+    assert setup.hello.purposes == [connect_purpose(WORKSPACE, "acme", SETTINGS, KEY)]
+    with pytest.raises(PasskeyError) as caught:
+        run(setup.control.connect_options("acme", SETTINGS, SecretStr(WRONG_KEY)))
+    assert caught.value.code == ConnectVerdict.BAD_KEY.value
+    assert "sk_live" not in str(caught.value)
+
+
+def test_a_connected_connector_is_not_connected_twice() -> None:
+    setup = _Setup(row=_row("live"))
+    assert setup.connect().verdict is ConnectVerdict.ALREADY_CONNECTED
+    _nothing_stored(setup)
+
+
+def test_a_disconnected_connector_connects_again() -> None:
+    setup = _Setup(row=_row("disconnected"))
+    assert setup.connect().verdict is ConnectVerdict.DONE
+    assert len(setup.sealer.sealed) == 1
+
+
+# ---- a new key --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["live", "failing", "refused_now_writes"])
+def test_a_new_key_replaces_the_old_in_one_transaction_with_the_settings_kept(
+    status: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = _Setup(row=_row(status))
+    outcome = setup.rotate()
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert setup.opened == [("api.acme.test", _short(NEW_KEY))]
+    writes = {n for n, sql, _ in setup.pool.statements() if "sealed_secrets" in sql or "INSERT" in sql}
+    assert len(writes) == 1  # the new ciphertext and the connection's update land together
+    (audit,) = setup.pool.audits()
+    assert audit[4] == "connections.rotate"
+    assert setup.hello.purposes == [connect_purpose(WORKSPACE, "acme", SETTINGS, NEW_KEY)]
+    assert "connector_rotated" in [line["event"] for line in _lines(capsys)]
+
+
+def test_a_refused_new_key_leaves_the_old_one_serving() -> None:
+    setup = _Setup(row=_row("live"), write=ProbeAnswer(422))
+    outcome = setup.rotate()
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    _nothing_stored(setup)  # the old key's slot and the connection were not touched
+
+
+@pytest.mark.parametrize("row", [None, _row("disconnected")])
+def test_a_new_key_needs_a_connection(row: dict[str, object] | None) -> None:
+    setup = _Setup(row=row)
+    assert setup.rotate().verdict is ConnectVerdict.NOT_CONNECTED
+    _nothing_stored(setup)
+
+
+def test_a_new_key_may_bring_new_settings_which_are_signed_too() -> None:
+    setup = _Setup(row=_row("live"))
+    changed = {"account": "acme-two"}
+    outcome = setup.rotate(settings=changed)
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert setup.hello.purposes == [connect_purpose(WORKSPACE, "acme", changed, NEW_KEY)]
+
+
+# ---- disconnect and remove --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "status", "action", "event"),
+    [
+        ("disconnect", "disconnected", "connections.disconnect", "connector_disconnected"),
+        ("remove", "removed", "connections.remove", "connector_removed"),
+    ],
+)
+def test_taking_away_needs_no_passkey_and_deletes_the_key_with_the_status(
+    method: str, status: str, action: str, event: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = _Setup(row=_row("live"))
+    call: Callable[..., Coroutine[Any, Any, ConnectOutcome]] = getattr(setup.control, method)
+    outcome = run(call("acme", role=Role.CHAIRMAN, channel=Channel.TELEGRAM, now=NOW))
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert setup.hello.purposes == []
+    statements = setup.pool.statements()
+    assert len({n for n, _, _ in statements}) == 1  # one transaction
+    (update,) = [args for _, sql, args in statements if "SET status" in sql]
+    assert update[3] == status
+    (delete,) = [args for _, sql, args in statements if "DELETE FROM agentzaaheen.sealed_secrets" in sql]
+    assert delete == (TENANT, WORKSPACE, "acme", "api_key", "production")
+    (audit,) = setup.pool.audits()
+    assert (audit[4], audit[5]) == (action, "allow")
+    assert event in [line["event"] for line in _lines(capsys)]
+
+
+def test_taking_away_what_is_not_there_changes_nothing() -> None:
+    setup = _Setup(row=None)
+    outcome = run(setup.control.disconnect("acme", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW))
+    assert outcome.verdict is ConnectVerdict.NOT_CONNECTED
+    assert setup.pool.touching("sealed_secrets") == []
+    (audit,) = setup.pool.audits()
+    assert audit[5] == "deny"
+    bad = run(setup.control.remove("Not An Id", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW))
+    assert bad.verdict is ConnectVerdict.NOT_CONNECTED
+
+
+def test_a_viewer_cannot_take_away() -> None:
+    setup = _Setup(row=_row("live"))
+    outcome = run(setup.control.remove("acme", role=Role.VIEWER, channel=Channel.DASHBOARD, now=NOW))
+    assert outcome.verdict is ConnectVerdict.NOT_ALLOWED
+    assert setup.pool.touching("sealed_secrets") == []
+
+
+# ---- the key goes nowhere -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "setup_kw",
+    [
+        {},
+        {"write": ProbeAnswer(201)},
+        {"read": ProbeAnswer(401)},
+        {"read": SourceError(SourceErrorCode.AUTH, "no")},
+    ],
+)
+def test_the_key_is_in_no_statement_audit_entry_outcome_or_log_line(
+    setup_kw: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = _Setup(**setup_kw)
+    outcome = setup.connect()
+    raw = KEY.get_secret_value()
+    assert raw not in repr(setup.pool.calls)
+    assert raw not in repr(outcome)
+    assert raw not in outcome.says
+    _lines(capsys)  # checks the log lines

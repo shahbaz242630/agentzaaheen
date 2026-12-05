@@ -327,6 +327,68 @@ def test_an_archived_workspace_has_no_live_connections_and_erasing_removes_them(
     assert (kept, after) == (1, 0)
 
 
+def test_archiving_disconnects_every_connection_in_the_same_transaction(test_db: ScratchDb) -> None:
+    """Archiving deletes the keys, so each connection that held one says disconnected (F21 slice 4)."""
+    at = NOW + timedelta(minutes=5)
+
+    async def statuses() -> list[tuple[str, str, str, datetime]]:
+        conn = await asyncpg.connect(test_db.admin_url)
+        try:
+            rows = await conn.fetch(
+                "SELECT connector, status, status_by, status_at FROM agentzaaheen.workspace_connectors"
+                " WHERE project_id = $1 ORDER BY connector, created_at",
+                OTHER_WORKSPACE,
+            )
+            return [(r["connector"], r["status"], r["status_by"], r["status_at"]) for r in rows]
+        finally:
+            await conn.close()
+
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            await _connect(db, "stripe", workspace=OTHER_WORKSPACE)
+            await _connect(db, "paddle", workspace=OTHER_WORKSPACE)
+            await _connect(db, "github", workspace=OTHER_WORKSPACE)
+            await _connect(db, "supabase", workspace=OTHER_WORKSPACE)
+            repo = Connections(db.scoped(TENANT, OTHER_WORKSPACE))
+            assert await repo.set_status("paddle", "failing", by=MANAGER, at=NOW)
+            assert await repo.set_status("github", "removed", by=CHAIRMAN, at=NOW)
+            assert await repo.set_status("supabase", "disconnected", by=CHAIRMAN, at=NOW)
+            await _connect(db, "stripe")  # another workspace: left alone
+            gone = await WorkspaceLifecycle(db.scoped(TENANT, OTHER_WORKSPACE)).archive(
+                StateChange(by=CHAIRMAN, at=at, step_up_at=at)
+            )
+            assert gone is not None
+            assert gone.connections_disconnected == 2
+            mine = await Connections(db.scoped(TENANT, PROJECT)).get("stripe")
+            assert mine is not None
+            assert mine.status == "live"
+
+        assert await statuses() == [
+            ("github", "removed", CHAIRMAN, NOW),
+            ("paddle", "disconnected", CHAIRMAN, at),
+            ("stripe", "disconnected", CHAIRMAN, at),
+            ("supabase", "disconnected", CHAIRMAN, NOW),
+        ]
+
+    run(body())
+
+
+def test_a_workspace_that_is_not_active_is_not_archived_and_its_connections_stay(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            await _connect(db, workspace=OTHER_WORKSPACE)
+            life = WorkspaceLifecycle(db.scoped(TENANT, OTHER_WORKSPACE))
+            assert await life.archive(StateChange(by=CHAIRMAN, at=LATER, step_up_at=LATER)) is not None
+            assert await life.archive(StateChange(by=CHAIRMAN, at=LATER, step_up_at=LATER)) is None
+            restored = await life.restore(StateChange(by=CHAIRMAN, at=LATER, step_up_at=LATER))
+            assert restored
+            row = await Connections(db.scoped(TENANT, OTHER_WORKSPACE)).get("stripe")
+            assert row is not None
+            assert row.status == "disconnected"  # brought back with no keys: Connect again
+
+    run(body())
+
+
 # ---- the database's rules
 
 

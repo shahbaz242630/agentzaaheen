@@ -18,9 +18,12 @@ import pytest
 
 from agentzaaheen.core.store import (
     AllConnections,
+    AuditRow,
     ConnectionRow,
     Connections,
     Database,
+    SealedRow,
+    SlotKey,
     StoreError,
     StoreErrorCode,
 )
@@ -335,6 +338,71 @@ def test_live_connections_are_listed_one_active_workspace_at_a_time_in_id_order(
     scopes = [args for sql, args in pool.calls if "set_config" in sql]
     assert (str(TENANT), str(earlier)) in scopes
     assert (str(TENANT), str(later)) in scopes
+
+
+# ---- the key, the connection and the audit entry together (F21 slice 4)
+
+
+def _sealed(connector: str = "stripe", workspace: UUID = WORKSPACE) -> SealedRow:
+    slot = SlotKey(TENANT, workspace, connector, "api_key", "production")
+    return SealedRow(slot, 1, "test-key", b"w" * 60, b"c" * 40, NOW, "read_only")
+
+
+def _audit(head: AuditRow | None) -> AuditRow:
+    assert head is None
+    return AuditRow(TENANT, 1, NOW, CHAIRMAN, "connections.connect", "allow", "connections.done", uuid4(),
+                    WORKSPACE, "connector:stripe", {}, "0" * 64, "1" * 64)  # fmt: skip
+
+
+def test_the_sealed_key_connection_and_audit_entry_go_in_one_transaction_in_order() -> None:
+    db, pool = _db(lambda sql, _args: False if "workspace_connectors" in sql else None)
+    done = run(
+        Connections(db.scoped(TENANT, WORKSPACE)).connect_sealed(
+            "stripe", key=_sealed(), settings={"account": "acct_1"}, probe_codes=["probe.read.passed"],
+            probed_at=NOW, by=CHAIRMAN, at=NOW, audit=_audit,
+        )
+    )  # fmt: skip
+    assert done == "connected"
+    tables = [
+        next(t for t in ("sealed_secrets", "workspace_connectors", "advisory", "audit_log") if t in sql)
+        for sql, _ in pool.queries()
+    ]
+    assert tables == ["sealed_secrets", "workspace_connectors", "advisory", "audit_log", "audit_log"]
+    assert sum("set_config" in sql for sql, _ in pool.calls) == 1  # one scoped transaction
+
+
+@pytest.mark.parametrize(
+    "key", [_sealed(connector="paddle"), _sealed(workspace=UUID("00000000-0000-4000-8000-0000000000b2"))]
+)
+def test_a_key_for_another_slot_is_refused_before_any_query(key: SealedRow) -> None:
+    db, pool = _db()
+    repo = Connections(db.scoped(TENANT, WORKSPACE))
+    with pytest.raises(StoreError) as caught:
+        run(repo.connect_sealed("stripe", key=key, settings={}, probe_codes=["probe.read.passed"],
+                                probed_at=NOW, by=CHAIRMAN, at=NOW, audit=_audit))  # fmt: skip
+    assert caught.value.code is StoreErrorCode.DENIED
+    with pytest.raises(StoreError):
+        run(repo.take_away("stripe", "removed", slot=key.slot, by=CHAIRMAN, at=NOW, audit=_audit))
+    assert pool.calls == []
+
+
+def test_taking_away_deletes_the_key_and_audits_only_when_the_status_moved() -> None:
+    moved = uuid4()
+    db, pool = _db(lambda sql, _args: moved if "SET status" in sql else None)
+    repo = Connections(db.scoped(TENANT, WORKSPACE))
+    assert run(
+        repo.take_away("stripe", "disconnected", slot=_sealed().slot, by=CHAIRMAN, at=NOW, audit=_audit)
+    )
+    sqls = [sql for sql, _ in pool.queries()]
+    assert "SET status" in sqls[0]
+    assert "DELETE FROM agentzaaheen.sealed_secrets" in sqls[1]
+    assert "audit_log" in sqls[-1]
+    db, pool = _db(lambda _sql, _args: None)
+    repo = Connections(db.scoped(TENANT, WORKSPACE))
+    assert not run(
+        repo.take_away("stripe", "removed", slot=_sealed().slot, by=CHAIRMAN, at=NOW, audit=_audit)
+    )
+    assert [sql for sql, _ in pool.queries() if "sealed_secrets" in sql or "audit_log" in sql] == []
 
 
 # ---- the code and the migration agree

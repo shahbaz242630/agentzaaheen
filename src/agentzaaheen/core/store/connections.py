@@ -8,6 +8,9 @@ connection. The key is never here: it is sealed in ``sealed_secrets``
 - :class:`Connections` works in the one workspace of its handle: connect or
   rotate (:meth:`Connections.upsert`), change the status, write down a probe or
   a read, list and get.
+- :meth:`Connections.connect_sealed` and :meth:`Connections.take_away` (F21
+  slice 4) write the sealed key (or delete it), the connection's change and
+  the audit entry in one transaction: all of it, or none.
 - :class:`AllConnections` lists every live connection of a tenant, one
   workspace at a time behind each wall (for the connector manager). Only active
   workspaces are read: an archived one has no keys left.
@@ -24,7 +27,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, get_args
@@ -32,12 +35,17 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
+from agentzaaheen.core.store.audit import AuditRow, append_in
 from agentzaaheen.core.store.db import Scoped, require_aware, written
+from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
+from agentzaaheen.core.store.sealed import SealedRow, SlotKey, delete_in, put_in
 from agentzaaheen.core.store.workspaces import WorkspaceRows
 
 ConnectionStatus = Literal["live", "failing", "refused_now_writes", "disconnected", "removed"]
 STATUSES: frozenset[str] = frozenset(get_args(ConnectionStatus))
 Connected = Literal["connected", "rotated"]
+TakenAway = Literal["disconnected", "removed"]
+AuditBuild = Callable[[AuditRow | None], AuditRow]  # the policy layer's chain step (``Ledger.chained``)
 
 MAX_SETTINGS_BYTES = 4096  # the database refuses a bigger settings object too
 MAX_PROBE_CODES = 8
@@ -217,6 +225,59 @@ class Connections:
         async with self._scope.write("a connector connection") as conn:
             rotated = await conn.fetchval(_UPSERT, *self._key, uuid4(), *values)
         return "rotated" if rotated else "connected"
+
+    async def connect_sealed(  # noqa: PLR0913  # one connect: the sealed key and every fact of it
+        self,
+        connector: str,
+        *,
+        key: SealedRow,
+        settings: Mapping[str, Any],
+        probe_codes: Sequence[str],
+        probed_at: datetime,
+        by: str,
+        at: datetime,
+        audit: AuditBuild,
+    ) -> Connected:
+        """Seal the key, connect (or rotate) and write the audit entry: all three, or none (F21 slice 4).
+
+        ``key`` must be this connector's slot in this workspace. On a rotation the new
+        ciphertext replaces the old one in the same transaction as the connection's update,
+        so readers see the old key or the new one, never neither.
+        """
+        require_aware(probed_at, at)
+        if (key.slot.tenant_id, key.slot.project_id) != self._key or key.slot.connector != connector:
+            raise StoreError(StoreErrorCode.DENIED, "a key slot of another workspace or connector")
+        values = (
+            check_connector(connector),
+            check_settings(settings),
+            check_actor(by),
+            at,
+            probed_at,
+            check_codes(probe_codes),
+        )
+        async with self._scope.write("a connector connection with its sealed key") as conn:
+            await put_in(conn, key)
+            rotated = await conn.fetchval(_UPSERT, *self._key, uuid4(), *values)
+            await append_in(conn, self._key[0], audit)
+        return "rotated" if rotated else "connected"
+
+    async def take_away(  # noqa: PLR0913  # what, where its key is, who, when and the audit step
+        self, connector: str, status: TakenAway, *, slot: SlotKey, by: str, at: datetime, audit: AuditBuild
+    ) -> bool:
+        """Disconnect or remove: the status, the key's deletion and the audit entry, all or none.
+
+        False (and nothing written) if there is no such connection or it is already there.
+        """
+        require_aware(at)
+        if (slot.tenant_id, slot.project_id) != self._key or slot.connector != connector:
+            raise StoreError(StoreErrorCode.DENIED, "a key slot of another workspace or connector")
+        values = (check_connector(connector), check_status(status), check_actor(by), at)
+        async with self._scope.write("a connector taken away") as conn:
+            if not written(await conn.fetchval(_STATUS, *self._key, *values)):
+                return False
+            await delete_in(conn, slot)
+            await append_in(conn, self._key[0], audit)
+        return True
 
     async def set_status(self, connector: str, status: str, *, by: str, at: datetime) -> bool:
         """Move the connection to ``status``. False if there is none, it is already there, or it may not.

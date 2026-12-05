@@ -291,6 +291,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A call to {host} failed after {attempt} attempt(s) and {duration_ms} ms (http {http_status}).",
         explains="code",
     ),
+    "net_key_probe_answered": LogEvent(
+        "info",
+        what="The {kind} probe to {host} got http {http_status} in {duration_ms} ms.",
+        why="A pasted connector key is tested before it is stored: one read and one write the key must be "
+        "refused; nothing else is sent, and the key is in no address or log.",
+    ),
     "probe_answered": LogEvent(
         "info",
         what="The uptime check of {host} got http {http_status} in {duration_ms} ms.",
@@ -1273,6 +1279,29 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "one was not proven read-only, so it was not stored.",
         next="Make a read-only key with only the permissions the Connect guide lists, then connect again.",
     ),
+    "connections_decided": LogEvent(
+        "info",
+        what="A {action} of {source} on {project} by {actor} ended as {verdict}.",
+        why="Every connect, key change, disconnect and removal is checked (who asked, how many tries in 10 "
+        "minutes, the key's shape, the settings, Windows Hello, the probes) and written to the audit log, "
+        "refusals included; a refused one stores nothing.",
+    ),
+    "connector_write_went_through": LogEvent(
+        "error",
+        what="The key for {source} on {project} was able to create something when its write probe ran "
+        "(http {status}), so it was not stored.",
+        why="The write probe leaves out a required field, so a read-only key is refused; this key got a "
+        "success answer, so it can change things and the service may now hold a new empty item.",
+        next="Check the service for anything new and delete it, delete this key there, and make a read-only "
+        "key with only the permissions the Connect guide lists.",
+    ),
+    "connector_connected": LogEvent(
+        "info",
+        what="The key for {source} on {project} was sealed in the vault and the connector connected by "
+        "{actor}.",
+        why="It passed both probes: it could read, and it was refused when it tried to change something. Its "
+        "cards turn live once its first read works.",
+    ),
     "connector_live": LogEvent(
         "info",
         what="The {source} connector is live for {project}: its first read worked and its cards show "
@@ -1338,13 +1367,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
 # A slice that starts saying one removes it from here; a test checks each is either here or said.
 NOT_YET_SAID: frozenset[str] = frozenset(
     {
-        "connector_connect_started",
-        "connector_probe_passed",
-        "connector_probe_refused",
         "connector_live",
-        "connector_rotated",
-        "connector_disconnected",
-        "connector_removed",
         "connector_recheck_failed",
         "connector_now_writes",
         "connector_import_started",

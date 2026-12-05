@@ -70,6 +70,14 @@ from agentzaaheen.core.policy.claude_key import (
     ClaudeKeyVerdict,
     key_problem,
 )
+from agentzaaheen.core.policy.connections import (
+    AttemptLimiter,
+    ConnectorControl,
+    ConnectOutcome,
+    ConnectPlan,
+    ConnectVerdict,
+    connect_purpose,
+)
 from agentzaaheen.core.policy.custom_mcp import RESERVED_NAMES, CustomMcpControl, McpVerdict
 from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallResult, McpCallVerdict
 from agentzaaheen.core.policy.custom_plugins import CustomPluginControl, PluginSkill, PluginVerdict, Refusal
@@ -140,6 +148,7 @@ __all__ = [
     "AgentMcpTools",
     "AgentPolicy",
     "AgentVerdict",
+    "AttemptLimiter",
     "AuditDraft",
     "AuditEntry",
     "AuditOutcome",
@@ -152,6 +161,10 @@ __all__ = [
     "ClaudeKeyControl",
     "ClaudeKeyStatus",
     "ClaudeKeyVerdict",
+    "ConnectOutcome",
+    "ConnectPlan",
+    "ConnectVerdict",
+    "ConnectorControl",
     "Conversation",
     "CustomMcpControl",
     "CustomPluginControl",
@@ -210,6 +223,7 @@ __all__ = [
     "append",
     "audit_draft",
     "authorize",
+    "connect_purpose",
     "decide",
     "give_purpose",
     "key_problem",
