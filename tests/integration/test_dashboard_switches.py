@@ -254,10 +254,12 @@ def test_a_fresh_install_sets_up_its_first_passkey_on_the_sign_in_page_with_no_c
         assert done.json()["set_up_at"] is not None  # shown on the Customize page
         assert client.get("/api/session").json() == {"required": True, "signed_in": True}  # it signs in
 
-        other = TestClient(app, base_url="http://localhost:8765", client=this_computer)  # another browser
-        refused = other.post("/api/passkey/first/options", json={}, headers=HERE)
+        # Another browser: no session cookie. (A second TestClient would run on its own event loop, where
+        # the app's database pool cannot be used, so the same client drops its cookies instead.)
+        client.cookies.clear()
+        refused = client.post("/api/passkey/first/options", json={}, headers=HERE)
         assert (refused.status_code, refused.json()) == (403, {"detail": "passkey.first_run_closed"})
-        assert other.get("/api/registry").status_code == 401
+        assert client.get("/api/registry").status_code == 401
 
 
 def test_our_servers_copy_never_offers_the_first_run_set_up(ui: Path, laptop_url: SecretStr) -> None:
