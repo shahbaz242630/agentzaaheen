@@ -262,12 +262,10 @@ def offered(spec: ConnectSpec, slug: str) -> bool:
 def write_proof(spec: ConnectSpec) -> tuple[WriteProof, str | None]:
     """Whether the key's write probe can prove it read-only, and if not, the manifest's reason why.
 
-    The ``connect:`` block's ``write_probe: unavailable`` and ``unverified_reason`` come with the S3
-    contract change; until then every block has a write probe.
+    From the ``connect:`` block's ``write_probe: unavailable`` and its ``unverified_reason``.
     """
-    if getattr(spec, "write_probe", None) == "unavailable":
-        reason = getattr(spec, "unverified_reason", None)
-        return "unavailable", reason if isinstance(reason, str) else None
+    if not spec.write_provable:
+        return "unavailable", spec.unverified_reason
     return "probe", None
 
 
@@ -361,13 +359,23 @@ class ProjectConnections(Protocol):
         ...
 
     async def connect_options(
-        self, connector: str, settings: Mapping[str, str | Sequence[str]], key: SecretStr
+        self,
+        connector: str,
+        settings: Mapping[str, str | Sequence[str]],
+        key: SecretStr,
+        *,
+        attested: bool = False,
     ) -> dict[str, object]:
         """Windows Hello options for connecting exactly this."""
         ...
 
     async def rotate_options(
-        self, connector: str, key: SecretStr, settings: Mapping[str, str | Sequence[str]] | None = None
+        self,
+        connector: str,
+        key: SecretStr,
+        settings: Mapping[str, str | Sequence[str]] | None = None,
+        *,
+        attested: bool = False,
     ) -> dict[str, object]:
         """Windows Hello options for exactly this new key."""
         ...
@@ -383,6 +391,7 @@ class ProjectConnections(Protocol):
         channel: Channel,
         now: datetime,
         expires_at: datetime | None = None,
+        attested: bool = False,
     ) -> ConnectOutcome:
         """Connect once signed and proven read-only."""
         ...
@@ -398,6 +407,7 @@ class ProjectConnections(Protocol):
         now: datetime,
         settings: Mapping[str, str | Sequence[str]] | None = None,
         expires_at: datetime | None = None,
+        attested: bool = False,
     ) -> ConnectOutcome:
         """A new key once signed and proven read-only."""
         ...
@@ -573,7 +583,9 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         attested(here, connector, body.attest_read_only)
         control = here.control(workspace)
         settings = chosen(body.settings) or {}
-        found = await guarded(lambda: control.connect_options(connector, settings, body.key))
+        found = await guarded(
+            lambda: control.connect_options(connector, settings, body.key, attested=body.attest_read_only)
+        )
         return StepUpOptions(options=dict(found))
 
     @app.post("/api/connections/{slug}/{connector}/rotate/options", dependencies=[Depends(refuse_foreign)])
@@ -583,7 +595,11 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         here = ready()
         attested(here, connector, body.attest_read_only)
         control = here.control(workspace)
-        found = await guarded(lambda: control.rotate_options(connector, body.key, chosen(body.settings)))
+        found = await guarded(
+            lambda: control.rotate_options(
+                connector, body.key, chosen(body.settings), attested=body.attest_read_only
+            )
+        )
         return StepUpOptions(options=dict(found))
 
     @app.post("/api/connections/{slug}/{connector}/connect", dependencies=[Depends(refuse_foreign)])
@@ -603,6 +619,7 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
                 channel=Channel.DASHBOARD,
                 now=here.now(),
                 expires_at=body.expires_at,
+                attested=body.attest_read_only,
             )
         )
         return await answered(outcome)
@@ -624,6 +641,7 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
                 now=here.now(),
                 settings=chosen(body.settings),
                 expires_at=body.expires_at,
+                attested=body.attest_read_only,
             )
         )
         return await answered(outcome)

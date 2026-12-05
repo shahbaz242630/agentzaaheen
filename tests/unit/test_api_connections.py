@@ -112,7 +112,9 @@ class _World:
         )
 
         @asynccontextmanager
-        async def opener(_plan: ConnectPlan, _key: SecretStr) -> AsyncIterator[ProbeHttp]:
+        async def opener(
+            _plan: ConnectPlan, _key: SecretStr, _routes: tuple[str, ...]
+        ) -> AsyncIterator[ProbeHttp]:
             yield self.http
 
         make = control_maker(
@@ -580,3 +582,6 @@ def test_with_the_owners_word_it_goes_on_to_windows_hello() -> None:
     world = _unprovable_world()
     options = world.post("/api/connections/zaaheen/acme/options", body(attest_read_only=True))
     assert options.status_code == 200
+    # The owner's word reaches the policy, so Windows Hello signs it too (ADR-SEC-016).
+    assert world.hello.purposes
+    assert all(p.endswith(":attested") for p in world.hello.purposes)

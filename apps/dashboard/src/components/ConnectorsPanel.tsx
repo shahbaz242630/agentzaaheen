@@ -403,7 +403,7 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProp
 
 // Each probe in plain words; for a service that can't prove a key read-only, the write line says so instead.
 function ProbeLines({ result, unverified }: { result: ConnectResult; unverified: string | null }) {
-  const unproven = result.code === "connect.write_unverified" && unverified !== null;
+  const unproven = result.code === "connect.accepted_write_unverified" && unverified !== null;
   return (
     <ul aria-label="What the key test found" className="flex flex-col gap-1.5">
       {unproven && (

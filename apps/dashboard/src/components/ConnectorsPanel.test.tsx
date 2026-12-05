@@ -454,7 +454,7 @@ describe("a service that cannot prove a key read-only", () => {
   };
   const UNVERIFIED: ConnectResult = {
     ...ACCEPTED,
-    code: "connect.write_unverified",
+    code: "connect.accepted_write_unverified",
     says: "The key can read; it could not be proven unable to change things.",
     probes: [READ_OK, { kind: "write", good: false, status: 400, says: "Write gave no clear answer (http 400)." }],
   };
@@ -524,7 +524,7 @@ describe("the small checks", () => {
       "unknown_connector", "not_for_project", "no_vault", "bad_key", "bad_settings", "secret_in_settings",
       "bad_expiry", "already_connected", "not_connected", "needs_passkey", "passkey_failed", "key_refused",
       "write_went_through", "key_can_write", "read_refused", "read_failed", "write_unexpected",
-      "write_unverified", "needs_attestation",
+      "accepted_write_unverified", "not_attested", "needs_attestation",
     ];
     for (const code of codes) expect(CONNECT_PROBLEM[`connect.${code}`]).toMatch(/\.$/);
     expect(connectProblem("connect.bad_key", "Ours, plainer.")).toBe("Ours, plainer.");

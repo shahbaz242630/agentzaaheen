@@ -112,8 +112,10 @@ export const CONNECT_PROBLEM: Record<string, string> = {
     "The service refused the key when reading, so it was not saved. Check the key was copied whole and has the read permissions listed.",
   "connect.read_failed":
     "The read test did not work, so the key was not saved. Try again in a few minutes; the service may be down.",
-  "connect.write_unverified":
+  "connect.accepted_write_unverified":
     "The key can read. This service gives no way to prove a key cannot change things, so it was connected on your word that you made it with only the read permissions listed.",
+  "connect.not_attested":
+    "This service can't prove a key is read-only, and the box confirming you made it with only the read permissions listed was not ticked, so the key was not saved.",
   "connect.needs_attestation":
     "This service can't prove a key is read-only. Tick the box to confirm you made the key with only the read permissions listed.",
   "connect.write_unexpected":
