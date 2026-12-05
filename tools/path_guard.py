@@ -35,6 +35,10 @@ ALLOWED: tuple[str, ...] = (
     "src/agentzaaheen/plugins/agents/*/prompt.md",
     "src/agentzaaheen/plugins/skills/*/SKILL.md",
     "src/agentzaaheen/plugins/*/*/plugin.yaml",
+    # The neutral starter role library shipped to every install (white-label A1): three named files per pack
+    "src/agentzaaheen/plugins/roles/*/ROLE.md",
+    "src/agentzaaheen/plugins/roles/*/authority.md",
+    "src/agentzaaheen/plugins/roles/*/instructions.md",
     # The dashboard web UI (F04): source, its config, and the API contract fixture
     "apps/dashboard/index.html",
     "apps/dashboard/package.json",
