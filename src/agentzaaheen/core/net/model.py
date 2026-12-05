@@ -46,7 +46,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Protocol, Self
@@ -79,6 +79,7 @@ SEARCH_DEADLINE_S = 20.0
 MAX_SEARCH_BYTES = 2 * 1024 * 1024
 MAX_SEARCH_RESULTS = 8
 MAX_QUERY_CHARS = 200
+SEARXNG = "searxng"  # the name our own search goes by in log lines
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 ACCESS_ID_HEADER = "CF-Access-Client-Id"
 ACCESS_SECRET_HEADER = "CF-Access-Client-Secret"  # noqa: S105  # nosec B105  # a header name, not a secret
@@ -113,16 +114,23 @@ def _plain_https(url: str) -> bool:
     )
 
 
-def search_results(payload: dict[str, object]) -> list[SearchResult]:
-    """The first :data:`MAX_SEARCH_RESULTS` usable results of a SearXNG JSON answer (https links only)."""
-    raw = payload.get("results")
-    if not isinstance(raw, list):
-        raise NetError(NetErrorCode.BAD_RESPONSE, "the search did not answer with results")
+def check_query(query: str) -> str:
+    """The words to search for, trimmed: 1 to :data:`MAX_QUERY_CHARS` plain characters, else ``BLOCKED``."""
+    words = query.strip()
+    if not 1 <= len(words) <= MAX_QUERY_CHARS or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in words):
+        raise NetError(NetErrorCode.BLOCKED, "a search is 1 to 200 plain characters")
+    return words
+
+
+def first_results(items: Iterable[tuple[object, object, object]]) -> list[SearchResult]:
+    """The first :data:`MAX_SEARCH_RESULTS` usable ``(url, title, snippet)`` items: https only, each once.
+
+    Every search provider's answer goes through here, so the same rules hold for all of them: odd
+    addresses are left out, control characters are removed, a title is at most 200 characters and a
+    snippet at most 400. What is kept is still someone else's words (untrusted).
+    """
     found: list[SearchResult] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        url, title, snippet = item.get("url"), item.get("title"), item.get("content")
+    for url, title, snippet in items:
         if not isinstance(url, str) or not _plain_https(url):
             continue
         if any(r.url == url for r in found):
@@ -137,6 +145,16 @@ def search_results(payload: dict[str, object]) -> list[SearchResult]:
         if len(found) == MAX_SEARCH_RESULTS:
             break
     return found
+
+
+def search_results(payload: dict[str, object]) -> list[SearchResult]:
+    """The first :data:`MAX_SEARCH_RESULTS` usable results of a SearXNG JSON answer (https links only)."""
+    raw = payload.get("results")
+    if not isinstance(raw, list):
+        raise NetError(NetErrorCode.BAD_RESPONSE, "the search did not answer with results")
+    return first_results(
+        (item.get("url"), item.get("title"), item.get("content")) for item in raw if isinstance(item, dict)
+    )
 
 
 class AccessToken(Protocol):
@@ -286,11 +304,10 @@ class ModelClient:
         Only the Cloudflare Access token goes with it (never the model's key). Failures carry
         ``GET /search``; never the query, a result or a key.
         """
-        words = query.strip()
-        if not 1 <= len(words) <= MAX_QUERY_CHARS or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in words):
-            raise NetError(NetErrorCode.BLOCKED, "a search is 1 to 200 plain characters").at(
-                _SEARCH_OPERATION, 1, 1
-            )
+        try:
+            words = check_query(query)
+        except NetError as exc:
+            raise exc.at(_SEARCH_OPERATION, 1, 1) from None
         host = urlsplit(self._base).hostname or ""
         started = time.monotonic()
         params = {"q": words, "format": "json", "safesearch": "1"}
@@ -316,10 +333,16 @@ class ModelClient:
                     found = search_results(decode_object(raw))
                 except RecursionError:  # absurdly nested JSON
                     raise NetError(NetErrorCode.BAD_RESPONSE, "the search answer could not be read") from None
-                say(self._log, "web_searched", count=len(found), duration_ms=elapsed_ms(started))
+                say(
+                    self._log,
+                    "web_searched",
+                    source=SEARXNG,
+                    count=len(found),
+                    duration_ms=elapsed_ms(started),
+                )
                 return found
         except NetError as exc:
-            say(self._log, "web_search_failed", code=exc.net_code.value, status=exc.status)
+            say(self._log, "web_search_failed", source=SEARXNG, code=exc.net_code.value, status=exc.status)
             raise exc.at(_SEARCH_OPERATION, 1, 1) from None
 
     async def _post(self, path: str, body: dict[str, object], limit: int) -> bytes:

@@ -58,6 +58,9 @@ With ``--briefing-ping-env NAME`` each sent briefing pings that Healthchecks
 check, which alerts the phone when no briefing arrives. With ``--log-dir DIR``
 every log line (redacted, as on screen) is also kept in DIR, one file a day,
 for 30 days, and the Logs page reads them (ADR-034; on the laptop: ``~/AppData/Local/AgentZaaheen/logs``).
+With ``--exa-key-env NAME`` and ``--tavily-key-env NAME`` an agent's ``web.search`` tries Exa, then
+Tavily, then our own SearXNG, each outside service stopped for the month before its free allowance
+runs out (``tools.dashboard_search``).
 
 Usage:
     cd apps/dashboard && npm ci && npm run build     # once, and after UI changes
@@ -150,6 +153,7 @@ from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonit
 from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_scout import LaptopScout
+from tools.dashboard_search import add_search_options, caps_usable, search_chain
 from tools.dashboard_sources import (
     GITHUB_REPOS,
     Clock,
@@ -353,6 +357,8 @@ def main(  # noqa: PLR0913  # the real world (files, server, env, network, clock
     done = _preflight(ns, static_dir)
     if done is not None:
         return done
+    if not caps_usable(ns):
+        return 1
     env = os.environ if environ is None else environ
     log_file = _log_file(ns.log_dir)
     if log_file is False:
@@ -486,6 +492,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--log-dir", type=Path, help="also keep every log line in this folder, one file a day, for 30 days"
     )
+    add_search_options(parser)
     add_tracing_options(parser)
     return parser
 
@@ -563,8 +570,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     chosen = portfolio or SamplePortfolio(clock())
     switches = None
     library = _library(ns.roles)
-    # Our own web search (F15 slice 3) needs our server's address and the switches' Access token.
-    search = OurSearch(ns.model_url, transport) if _our_server(ns.model_url) else None
+    # web.search (F15): Exa, then Tavily (each with its key), then our own SearXNG, which needs our
+    # server's address and the switches' Access token.
+    ours = OurSearch(ns.model_url, transport) if _our_server(ns.model_url) else None
+    search = search_chain(ns, env, None if ours is None else ours.search, clock=clock, transport=transport)
     if connected is not None:
         code = secrets.token_hex(4) if ns.enrol_passkey else None
         switches = LaptopSwitches(
@@ -580,8 +589,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             tool_runs=web_runs(searcher=None if search is None else search.search),
             names=_name_printer(ns.names_key),
         )
-        if search is not None:
-            search.connect(switches)
+        if ours is not None:
+            ours.connect(switches)
         if code is not None:
             print(f"dashboard: passkey set-up is open. The code to type on the Customize page is {code}")
     # Adding a project lists the repositories the GitHub token covers (unless GitHub is switched off),
