@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agentzaaheen.core.api import SamplePortfolio
 from tests.fixtures import paddle_world as world
 from tools import chat_tools, dashboard, dashboard_sources
 
@@ -129,6 +131,65 @@ def test_live_numbers_turn_unknown_once_they_are_old(ui: Path) -> None:
     card = _paddle_card(apps[0])
     assert card["freshness"] == "stale"
     assert all(m["value"]["kind"] == "unknown" for m in card["metrics"])  # type: ignore[attr-defined]
+
+
+def _card(app: FastAPI, project: str, card_id: str) -> dict[str, object] | None:
+    detail = TestClient(app, base_url="http://127.0.0.1").get(f"/api/workspaces/{project}").json()
+    return next((card for card in detail["cards"] if card["id"] == card_id), None)
+
+
+def test_live_mode_replaces_the_sample_clients_card_on_zaaheen_only(
+    ui: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = Clock(world.NOW + timedelta(minutes=1))
+    code, apps = _live(ui, httpx.MockTransport(world.PaddleWorld().serve), {"K": FAKE_KEY}, clock)
+    assert code == 0
+    card = _card(apps[0], "zaaheen", "clients")
+    assert card is not None
+    assert card["sample"] is False
+    assert card["freshness"] == "fresh"
+    assert card["source"] == "Paddle (live)"
+    values = {m["label"]: m["value"] for m in card["metrics"]}  # type: ignore[attr-defined]
+    # The pretend account: customers 1 (twice), 2 and 5 pay; 3 trials; 4 cancelled on 4 Oct.
+    assert values["Paying customers"] == {"kind": "count", "value": 3}
+    assert values["New this week"] == {"kind": "count", "value": 0}  # every one started on 1 Oct
+    assert values["Cancelled"] == {"kind": "count", "value": 1}
+    # Counts only: no customer id on the card or in what was printed.
+    assert "ctm_" not in json.dumps(card)
+    assert "ctm_" not in capsys.readouterr().out
+    for project in ("eva", "sandoq-kin", "agent-x", "family-checkin"):
+        other = _card(apps[0], project, "clients")
+        assert other is None or other["sample"] is True
+
+
+def test_the_live_clients_card_turns_unknown_once_the_read_is_old(ui: Path) -> None:
+    clock = Clock(world.NOW)
+    code, apps = _live(ui, httpx.MockTransport(world.PaddleWorld().serve), {"K": FAKE_KEY}, clock)
+    assert code == 0
+    clock.now = world.NOW + dashboard_sources.PADDLE_SCHEDULE * 3
+    card = _card(apps[0], "zaaheen", "clients")
+    assert card is not None
+    assert card["freshness"] == "stale"
+    assert all(m["value"]["kind"] == "unknown" for m in card["metrics"])  # type: ignore[attr-defined]
+
+
+def test_stripe_says_not_connected_and_shows_no_numbers(ui: Path) -> None:
+    clock = Clock(world.NOW + timedelta(minutes=1))
+    code, apps = _live(ui, httpx.MockTransport(world.PaddleWorld().serve), {"K": FAKE_KEY}, clock)
+    assert code == 0
+    stripe = _card(apps[0], "zaaheen", "stripe")
+    assert stripe is not None
+    assert stripe["freshness"] == "never"
+    assert all(m["value"] == {"kind": "unknown", "reason": "source.not_connected"} for m in stripe["metrics"])  # type: ignore[attr-defined]
+    assert "not connected" in stripe["entries"][0]["text"]  # type: ignore[index]
+
+
+def test_the_sample_clients_card_no_longer_claims_stripe() -> None:
+    detail = SamplePortfolio(world.NOW).project("zaaheen")
+    assert detail is not None
+    clients = next(card for card in detail.cards if card.id == "clients")
+    assert clients.source == "Paddle"
+    assert "Stripe" not in clients.model_dump_json()
 
 
 def test_a_refused_key_explains_itself_and_does_not_start(
