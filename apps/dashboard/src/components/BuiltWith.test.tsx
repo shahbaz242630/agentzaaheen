@@ -84,6 +84,22 @@ describe("what a workspace is built with", () => {
     expect(screen.getByText("Outside providers (2)")).toBeTruthy();
   });
 
+  it("counts the providers Agent Zaaheen watches and says where and when it read them", async () => {
+    serve(200, READY);
+    render(<BuiltWith slug="shop" registry={REGISTRY} />);
+    expect(await screen.findByText("Agent Zaaheen watches 1 of 2")).toBeTruthy();
+    expect(screen.getByText(/^From GitHub · main branch · read /)).toBeTruthy();
+    expect(screen.getByText("owner/shop (main)")).toBeTruthy();
+    expect(screen.getByText("live")).toBeTruthy();
+  });
+
+  it("shows the live mark only once GitHub was really read", async () => {
+    serve(200, { ...EMPTY, state: "failed", reason: "source.auth" });
+    render(<BuiltWith slug="shop" registry={null} />);
+    await screen.findByRole("alert");
+    expect(screen.queryByText("live")).toBeNull();
+  });
+
   it("names services Agent Zaaheen watches that the code does not call, but never its own checks", async () => {
     serve(200, READY);
     const registry = {

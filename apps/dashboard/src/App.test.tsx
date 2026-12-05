@@ -170,8 +170,9 @@ describe("real and sample cards side by side", () => {
     await startOn("Zaaheen");
     expect(await screen.findByText(/The others are real/)).toBeInTheDocument();
     const revenue = screen.getAllByRole("article", { name: "Revenue" });
-    expect(revenue[0]).not.toHaveTextContent("Sample");
-    expect(revenue[1]).toHaveTextContent("Sample");
+    expect(revenue[0]).not.toHaveTextContent(/sample/i);
+    expect(revenue[0]).toHaveTextContent("live");
+    expect(revenue[1]).toHaveTextContent("SAMPLE DATA");
   });
 });
 
