@@ -65,6 +65,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:48:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "MRR",
@@ -117,6 +118,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "MRR",
@@ -158,6 +160,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:48:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Paying customers",
@@ -201,6 +204,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:52:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Responded",
@@ -252,6 +256,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:30:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -293,6 +298,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -326,6 +332,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Up (28 days)",
@@ -359,6 +366,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Services healthy",
@@ -400,6 +408,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:55:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [],
           "entries": [
             {
@@ -444,6 +453,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:20:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "MRR",
@@ -480,6 +490,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:05:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "New reviews",
@@ -507,6 +518,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -548,6 +560,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -573,6 +586,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Up (28 days)",
@@ -606,6 +620,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Services healthy",
@@ -660,6 +675,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:57:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -687,6 +703,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:30:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -735,6 +752,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "MRR",
@@ -768,6 +786,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -809,6 +828,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -834,6 +854,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Up (28 days)",
@@ -867,6 +888,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Services healthy",
@@ -921,6 +943,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -962,6 +985,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -987,6 +1011,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Services healthy",

@@ -598,7 +598,10 @@ def test_the_daily_summaries_reach_the_laptop_database(
     ui: Path, laptop_url: SecretStr, capsys: pytest.CaptureFixture[str]
 ) -> None:
     early = datetime(2026, 10, 25, 0, 0, tzinfo=UTC)  # 04:00 in Dubai: nothing is due yet
-    with TestClient(start(ui, laptop_url, clock=lambda: early), base_url="http://127.0.0.1") as client:
+    # --demo: sample cards are hidden by default (F21), and this test is about how they are left out.
+    with TestClient(
+        start(ui, laptop_url, ["--demo"], clock=lambda: early), base_url="http://127.0.0.1"
+    ) as client:
         assert client.get("/api/summaries").json() == {"connected": True, "workspaces": {}}
         made = client.post("/api/summaries/make", json={}, headers=OURS)
         assert made.json() == {"made": len(laptop_db.LAPTOP_WORKSPACES), "failed": 0}

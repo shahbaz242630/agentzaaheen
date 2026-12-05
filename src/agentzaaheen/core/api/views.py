@@ -93,6 +93,9 @@ class Card(_View):
     freshness: Freshness
     last_success_at: datetime | None = None
     sample: bool
+    # False only for a service offered but never connected (F21): not a failed read, so the daily
+    # summary and the briefing leave it out instead of saying it "could not be read".
+    connected: bool = True
     metrics: tuple[Metric, ...] = ()
     entries: tuple[Entry, ...] = ()
 

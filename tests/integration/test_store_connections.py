@@ -380,7 +380,8 @@ def test_a_workspace_that_is_not_active_is_not_archived_and_its_connections_stay
             life = WorkspaceLifecycle(db.scoped(TENANT, OTHER_WORKSPACE))
             assert await life.archive(StateChange(by=CHAIRMAN, at=LATER, step_up_at=LATER)) is not None
             assert await life.archive(StateChange(by=CHAIRMAN, at=LATER, step_up_at=LATER)) is None
-            restored = await life.restore(StateChange(by=CHAIRMAN, at=LATER, step_up_at=LATER))
+            later_still = LATER + timedelta(minutes=5)  # each move needs a fresh step-up (m0008)
+            restored = await life.restore(StateChange(by=CHAIRMAN, at=later_still, step_up_at=later_still))
             assert restored
             row = await Connections(db.scoped(TENANT, OTHER_WORKSPACE)).get("stripe")
             assert row is not None

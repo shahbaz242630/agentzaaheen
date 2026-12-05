@@ -115,6 +115,19 @@ def test_only_sample_cards_still_says_nothing_real_even_with_agents_read() -> No
     assert first_line(made) == "Nothing to report: no real source is connected yet (5 sample cards left out)."
 
 
+def test_a_service_offered_but_never_connected_is_not_a_failed_read() -> None:
+    # F21: "Not connected: Connect Paddle…" cards must never fill the briefing with false alarms.
+    offered = Card(
+        id="paddle", title="Paddle", source="Paddle", freshness=Freshness.NEVER, sample=False, connected=False
+    )
+    made = summary(detail(offered))
+    assert made.unread == ()
+    assert made.sources == ()
+    assert first_line(made) == "Nothing to report: no real source is connected yet."
+    failed = card("code", "Code", fresh=Freshness.NEVER)  # a connected service whose read failed still counts
+    assert [u.title for u in summary(detail(offered, failed)).unread] == ["Code"]
+
+
 def test_no_data_says_nothing_to_report_never_zero() -> None:
     made = summary(None)
     assert made.nothing_to_report

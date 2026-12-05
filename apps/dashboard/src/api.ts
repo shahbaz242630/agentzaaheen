@@ -36,6 +36,7 @@ export const Card = z
     freshness: Freshness,
     last_success_at: time.nullable(),
     sample: z.boolean(),
+    connected: z.boolean().default(true), // false: offered, never connected (F21)
     metrics: z.array(Metric),
     entries: z.array(Entry),
   })

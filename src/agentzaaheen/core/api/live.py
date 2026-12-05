@@ -128,6 +128,7 @@ def not_connected_card(offer: Offer) -> Card:
         source=offer.display_name,
         freshness=Freshness.NEVER,
         sample=False,
+        connected=False,
         entries=(Entry(text=_fit(line), tone=Tone.INFO),),
     )
 
