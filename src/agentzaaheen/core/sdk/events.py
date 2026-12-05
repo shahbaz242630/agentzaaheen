@@ -697,6 +697,11 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="Saving our server model's key ended as {verdict}.",
         why="The Chairman saved it on the Customize page; the audit log keeps the same decision.",
     ),
+    "tenant_settings_decided": LogEvent(
+        "info",
+        what="Saving the settings (time zone, briefing times, names) ended as {verdict}.",
+        why="The owner saved them on the Customize page; the audit log keeps the same decision.",
+    ),
     # ---- the database (one line per write: what kind of record, never its contents)
     "store_saved": LogEvent(
         "info",
@@ -1058,6 +1063,17 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "warning",
         what="The Board's morning briefing could not be sent: {said}",
         explains="code",
+    ),
+    "tenant_settings_unread": LogEvent(
+        "warning",
+        what="The settings could not be read, so the morning job keeps the time zone and times it last knew.",
+        explains="code",
+    ),
+    "briefing_zone_unknown": LogEvent(
+        "warning",
+        what="The saved time zone is not one this computer knows, so the briefing uses Asia/Dubai for now.",
+        why="The computer's time zone list is older or newer than the one the settings were saved with.",
+        next="Pick the time zone again in Customize, Settings, or update Agent Zaaheen.",
     ),
     "briefing_job_failed": LogEvent(
         "warning",

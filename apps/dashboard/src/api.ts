@@ -650,6 +650,24 @@ export type ServerTokenStatus = ClaudeKeyStatus;
 export const ModelKeyStatus = ClaudeKeyStatus;
 export type ModelKeyStatus = ClaudeKeyStatus;
 
+// The tenant's own settings (white label A3): the time zone of the clock and the briefing, the briefing's two
+// times, the weekly meeting's day, what the page calls the owner and the product. ``switches``: they can be
+// changed here (there is a database); without one the defaults are shown read-only.
+export const Weekday = z.enum(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]);
+export type Weekday = z.infer<typeof Weekday>;
+const hhmm = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/);
+export const SettingsValues = z.strictObject({
+  time_zone: z.string().min(1).max(64),
+  briefing_gather_time: hhmm,
+  briefing_send_time: hhmm,
+  weekly_meeting_day: Weekday,
+  owner_display_name: z.string().min(1).max(60),
+  product_name: z.string().min(1).max(40),
+});
+export type SettingsValues = z.infer<typeof SettingsValues>;
+export const TenantSettings = SettingsValues.extend({ switches: z.boolean(), changed_at: time.nullable() });
+export type TenantSettings = z.infer<typeof TenantSettings>;
+
 // Custom MCP servers (ADR-041 slice 1): added as requests, tested by listing their tools; nothing can use them.
 // Tool names and descriptions are the server's own words: shown as plain text, marked as not checked.
 export const McpTool = z.strictObject({ name: z.string(), description: z.string() });
@@ -986,6 +1004,12 @@ export const api = {
     postJson("/api/model-key", { key, credential }, ModelKeyStatus),
   modelKeyOptions: async (key: string) =>
     (await postJson("/api/model-key/options", { key }, PasskeyOptions)).options,
+  // The tenant's settings: changing them answers `settings.needs_passkey` until Windows Hello signs exactly them.
+  settings: () => getJson("/api/settings", TenantSettings),
+  saveSettings: (values: SettingsValues, credential?: unknown) =>
+    postJson("/api/settings", { ...values, credential }, TenantSettings),
+  settingsOptions: async (values: SettingsValues) =>
+    (await postJson("/api/settings/options", values, PasskeyOptions)).options,
   // Custom MCP servers: adding is a request and a test only lists tools, so neither needs Windows Hello;
   // saving a key and approving answer `mcp.needs_passkey` until Windows Hello signs that exact change.
   mcp: () => getJson("/api/mcp", McpPage),

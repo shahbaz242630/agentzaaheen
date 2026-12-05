@@ -2,16 +2,17 @@ import { ChevronRight, House, LogOut, ScanFace, ScrollText, SlidersHorizontal, t
 import type { ReactNode } from "react";
 
 import type { ProjectSummary } from "../api";
+import { useSettings } from "../settings";
 import { NAV_ITEM, NAV_LABEL } from "./navStyles";
 import { ProjectList } from "./ProjectList";
 import { BrandMark } from "./ui/BrandMark";
-import { DubaiClock } from "./ui/DubaiClock";
 import { LiveBadge } from "./ui/LiveBadge";
 import { SampleBadge } from "./ui/SampleBadge";
 import { ThemeToggle } from "./ui/ThemeToggle";
 import { useNarrow } from "./ui/useNarrow";
+import { ZoneClock } from "./ui/ZoneClock";
 
-// Where the Chairman is: the Board (home), a project, the Logs page or the Customize page.
+// Where the owner is: the Board (home), a project, the Logs page or the Customize page.
 export type Place = { kind: "board" } | { kind: "project"; slug: string } | { kind: "logs" } | { kind: "customize" };
 
 // What the top bar's badge may say: "live" only when real, connected data is on show.
@@ -43,8 +44,10 @@ const LIVE_TITLE = "Reading live data from the dashboard server";
 const SAMPLE_TITLE = "Every project here shows sample data, not real figures";
 
 // The app's frame (design A2): sidebar and top bar on a wide screen, a header with pill links on a phone.
+// The product's name, the owner's name and the clock's zone come from the settings (white label A3).
 export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, onSignOut, aside, children }: Props) {
   const narrow = useNarrow();
+  const settings = useSettings();
   const badge =
     feed === "live" ? <LiveBadge title={LIVE_TITLE} /> : feed === "sample" ? <SampleBadge title={SAMPLE_TITLE} /> : null;
   const selected = place.kind === "project" ? place.slug : null;
@@ -80,7 +83,7 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
         <div className="flex items-center gap-2.5 px-2 pt-0.5 pb-[18px]">
           <BrandMark />
           <div>
-            <span className="block text-[15px] font-semibold tracking-[-0.01em] text-ink">Agent Zaaheen</span>
+            <span className="block text-[15px] font-semibold tracking-[-0.01em] text-ink">{settings.product_name}</span>
             <span className="-mt-0.5 block text-[11.5px] text-muted">Operations, 24/7</span>
           </div>
         </div>
@@ -128,7 +131,7 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
               <div className="flex items-start gap-2.5">
                 <ScanFace className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={1.6} aria-hidden="true" />
                 <div>
-                  <strong className="block font-medium text-ink">Chairman</strong>
+                  <strong className="block font-medium text-ink">{settings.owner_display_name}</strong>
                   signed in with Windows Hello
                 </div>
               </div>
@@ -146,7 +149,7 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
         <header className="sticky top-0 z-10 flex h-[52px] shrink-0 items-center gap-4 border-b border-line bg-topbar px-7 backdrop-blur-sm backdrop-saturate-[1.2]">
           <Breadcrumbs crumbs={crumbs} />
           <div className="flex-1" />
-          <DubaiClock />
+          <ZoneClock zone={settings.time_zone} />
           {badge}
           <ThemeToggle />
         </header>
@@ -199,6 +202,7 @@ interface MobileProps {
 }
 
 function MobileHeader({ place, onGo, projects, projectsNote, badge, onSignOut }: MobileProps) {
+  const settings = useSettings();
   const pills: { key: string; label: string; to: Place; current: boolean }[] = [
     { key: "board", label: "Home", to: { kind: "board" }, current: place.kind === "board" },
     ...(projects ?? []).map((p) => ({
@@ -214,7 +218,7 @@ function MobileHeader({ place, onGo, projects, projectsNote, badge, onSignOut }:
     <header className="sticky top-0 z-10 border-b border-line bg-rail">
       <div className="flex items-center gap-2.5 px-4 py-2.5">
         <BrandMark className="size-6" />
-        <span className="font-semibold text-ink">Agent Zaaheen</span>
+        <span className="font-semibold text-ink">{settings.product_name}</span>
         <span className="ml-auto">{badge}</span>
         <ThemeToggle compact />
       </div>
@@ -240,7 +244,7 @@ function MobileHeader({ place, onGo, projects, projectsNote, badge, onSignOut }:
       {projects === null && <div className="px-4 pb-2.5 text-[13px]">{projectsNote}</div>}
       {onSignOut !== null && (
         <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-2 text-xs text-muted">
-          <span>Chairman · signed in with Windows Hello</span>
+          <span>{settings.owner_display_name} · signed in with Windows Hello</span>
           <button type="button" onClick={onSignOut} className={GHOST_BUTTON}>
             Sign out
           </button>

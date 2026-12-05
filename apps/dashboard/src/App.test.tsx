@@ -7,12 +7,25 @@ import { DOCUMENT_SAMPLE_NOTE, failureReply, notConnectedReply, SAMPLE_NOTE } fr
 import sample from "./contract/sample.json";
 
 const NO_AGENTS = { enabled: false, cap_minor: null, spent_minor: 0, agents: [], switches: false };
+// Sample mode has no database: the settings are today's defaults, read-only.
+const DEFAULT_SETTINGS_ANSWER = {
+  switches: false,
+  time_zone: "Asia/Dubai",
+  briefing_gather_time: "05:00",
+  briefing_send_time: "07:00",
+  weekly_meeting_day: "monday",
+  owner_display_name: "Chairman",
+  product_name: "Agent Zaaheen",
+  changed_at: null,
+};
+let settingsAnswer: unknown = DEFAULT_SETTINGS_ANSWER;
 
 function answer(path: string): unknown {
   if (path === "/api/workspaces") return sample.projects;
   if (path === "/api/models") return sample.models;
   if (path === "/api/registry") return sample.registry;
   if (path === "/api/roles") return [];
+  if (path === "/api/settings") return settingsAnswer;
   if (path.endsWith("/agents")) return NO_AGENTS;
   // Sample mode has no database: summaries are "not set up yet" everywhere.
   if (path === "/api/summaries") return { connected: false, workspaces: {} };
@@ -42,6 +55,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  settingsAnswer = DEFAULT_SETTINGS_ANSWER;
 });
 
 // Open a workspace from the left column (the Board's cards carry the same names).
@@ -55,6 +69,32 @@ async function startOn(name: string) {
   render(<App />);
   await openWorkspace(name);
 }
+
+describe("the tenant's settings (white label A3)", () => {
+  it("names the product, the owner and the zone from the saved settings, everywhere at once", async () => {
+    settingsAnswer = {
+      ...DEFAULT_SETTINGS_ANSWER,
+      switches: true,
+      time_zone: "America/New_York",
+      owner_display_name: "Founder",
+      product_name: "Acme Ops",
+      changed_at: "2026-12-01T09:00:00Z",
+    };
+    render(<App />);
+    const nav = await screen.findByRole("complementary", { name: "Main navigation" });
+    expect(await within(nav).findByText("Acme Ops")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: /New York\.$/ })).toBeInTheDocument();
+    expect(document.title).toBe("Acme Ops");
+  });
+
+  it("keeps today's names when the settings cannot be read", async () => {
+    serve((path) => (path === "/api/settings" ? new Response("{}", { status: 503 }) : undefined));
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: /Dubai\.$/ })).toBeInTheDocument();
+    const nav = screen.getByRole("complementary", { name: "Main navigation" });
+    expect(within(nav).getByText("Agent Zaaheen")).toBeInTheDocument();
+  });
+});
 
 describe("the dashboard", () => {
   it("opens on the Board and lists every workspace on the left", async () => {

@@ -149,6 +149,7 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "folder_index": {"SELECT", "INSERT", "DELETE"},
         "folder_unblocks": {"SELECT", "INSERT", "DELETE"},
         "left_laptop": {"SELECT", "INSERT"},
+        "tenant_settings": mirror,  # the tenant's own settings: saved and changed, never deleted (A3)
     }
 
 

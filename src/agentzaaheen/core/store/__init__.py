@@ -13,7 +13,8 @@ What it does:
     and each workspace's agents, switch and cap with
     the frozen role versions they run (ADR-039), and each agent run's start
     (F11), and the custom MCP servers the Chairman added with their last
-    test (ADR-041). Every table has a ``tenant_id`` and sits
+    test (ADR-041), and each tenant's own settings (time zone, briefing
+    times, meeting day, names; white label A3). Every table has a ``tenant_id`` and sits
     behind a database wall (row-level security, forced): each transaction
     names its tenant, and for project-level tables its workspace, through
     :meth:`Database.scoped`; one that names none is refused. The app connects
@@ -116,6 +117,7 @@ from agentzaaheen.core.store.summaries import (
     SummaryRow,
 )
 from agentzaaheen.core.store.switches import EngagedSwitch, KillSwitchRows, SwitchScope
+from agentzaaheen.core.store.tenant_settings import SettingsRow, TenantSettingsRows
 from agentzaaheen.core.store.workspaces import (
     Archived,
     StateChange,
@@ -222,6 +224,7 @@ __all__ = [
     "SealedSecrets",
     "SealedTurn",
     "Sealer",
+    "SettingsRow",
     "SlotKey",
     "StateChange",
     "StoreError",
@@ -230,6 +233,7 @@ __all__ = [
     "SwitchRow",
     "SwitchScope",
     "SyncState",
+    "TenantSettingsRows",
     "WorkspaceLifecycle",
     "WorkspaceRow",
     "WorkspaceRows",

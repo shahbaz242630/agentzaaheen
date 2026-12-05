@@ -608,7 +608,7 @@ def test_the_daily_summaries_reach_the_laptop_database(
         assert client.get("/api/briefings").json() == {"connected": True, "briefings": []}
     said = capsys.readouterr().out
     assert "no ntfy topic, so the morning briefing is kept on the dashboard only" in said
-    assert "daily summaries at 05:00 and the briefing at 07:00 (Asia/Dubai)" in said
+    assert "daily summaries and the briefing at the times saved in Customize, Settings (Asia/Dubai" in said
 
 
 def test_an_unknown_briefing_zone_is_refused(ui: Path, capsys: pytest.CaptureFixture[str]) -> None:

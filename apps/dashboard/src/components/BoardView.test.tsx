@@ -190,6 +190,16 @@ describe("the Home screen's figures", () => {
     expect(greeting(new Date("2026-12-05T16:00:00Z")).hello).toBe("Good evening.");
   });
 
+  it("greets by the hour in the saved time zone, named after its place", () => {
+    // 03:00 UTC on 5 Dec is 22:00 on 4 Dec in New York.
+    expect(greeting(new Date("2026-12-05T03:00:00Z"), "America/New_York")).toEqual({
+      hello: "Good evening.",
+      time: "22:00 New York.",
+    });
+    expect(greeting(new Date("2026-12-05T14:00:00Z"), "America/New_York").hello).toBe("Good morning.");
+    expect(greeting(new Date("2026-12-05T03:00:00Z"), "Mars/Olympus").time).toBe("07:00 Dubai."); // never broken
+  });
+
   it("takes a tile's number from a fresh real card before a sample one, never from a stale one", () => {
     const stale = card({ freshness: "stale", metrics: [{ label: "MRR", value: { kind: "unknown", reason: "freshness.stale" }, detail: null }] });
     const sample = card({ id: "code", title: "Code", sample: true, metrics: [{ label: "Open issues", value: { kind: "count", value: 3 }, detail: null }] });
