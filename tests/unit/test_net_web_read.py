@@ -148,6 +148,60 @@ def test_the_connection_goes_to_the_checked_number_with_only_our_agent_name() ->
     assert "authorization" not in {k.lower() for k in asked.headers}
 
 
+DEAD_V6 = "2606:4700:3035::ac43:97a2"
+GOOD_V6 = "2606:4700:3034::6815:c2c"
+
+
+def unreachable(dead: set[str], pages: Mapping[str, httpx.Response], tried: list[str]) -> httpx.MockTransport:
+    """Numbers in ``dead`` never connect (as one of zaaheen.com's did, 5 Dec); the rest play ``pages``."""
+    inner = sites(pages)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        number = request.url.host.strip("[]")
+        tried.append(number)
+        if number in dead:
+            raise httpx.ConnectTimeout("no route", request=request)
+        return inner.handle_request(request)
+
+    return httpx.MockTransport(handle)
+
+
+def test_ipv4_is_tried_first() -> None:
+    tried: list[str] = []
+    answers = {"example.com": [DEAD_V6, GOOD_V6, PUBLIC]}
+    page = read("https://example.com/", unreachable({DEAD_V6}, {"example.com/": html()}, tried), answers)
+    assert page.title == "Status pages"
+    assert tried == [PUBLIC, PUBLIC]  # robots.txt, then the page: the dead IPv6 number is never waited on
+
+
+def test_an_unreachable_number_is_stepped_past() -> None:
+    tried: list[str] = []
+    answers = {"example.com": [DEAD_V6, GOOD_V6]}
+    page = read("https://example.com/", unreachable({DEAD_V6}, {"example.com/": html()}, tried), answers)
+    assert page.title == "Status pages"
+    assert tried == [DEAD_V6, GOOD_V6, DEAD_V6, GOOD_V6]  # robots.txt, then the page
+
+
+def test_when_no_number_connects_the_read_fails_plainly() -> None:
+    tried: list[str] = []
+    answers = {"example.com": [DEAD_V6, PUBLIC]}
+    error = refused("https://example.com/", unreachable({DEAD_V6, PUBLIC}, {}, tried), answers)
+    assert error.net_code is NetErrorCode.TIMEOUT
+    assert tried.count(PUBLIC) == 2  # robots.txt (no rules when unreachable), then the page
+
+
+def test_a_site_that_connected_and_then_failed_is_not_asked_again() -> None:
+    tried: list[str] = []
+
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("stalled", request=request)
+
+    answers = {"example.com": [PUBLIC, GOOD_V6]}
+    error = refused("https://example.com/", unreachable(set(), {"example.com/": broken}, tried), answers)  # type: ignore[dict-item]
+    assert error.net_code is NetErrorCode.TIMEOUT
+    assert tried == [PUBLIC, PUBLIC]  # robots.txt once, the page once: a sent request is never repeated
+
+
 # ---- robots.txt
 
 
