@@ -108,61 +108,74 @@
           "id": "stripe",
           "title": "Revenue",
           "source": "Stripe",
-          "freshness": "fresh",
-          "last_success_at": "2026-10-18T11:35:00Z",
+          "freshness": "never",
+          "last_success_at": null,
           "sample": true,
           "metrics": [
             {
               "label": "MRR",
               "value": {
-                "kind": "money",
-                "minor": 31500,
-                "currency": "USD"
+                "kind": "unknown",
+                "reason": "source.not_connected"
               },
               "detail": null
             },
             {
               "label": "Active subscribers",
               "value": {
-                "kind": "count",
-                "value": 21
+                "kind": "unknown",
+                "reason": "source.not_connected"
               },
               "detail": null
             },
             {
               "label": "Failed payments",
               "value": {
-                "kind": "count",
-                "value": 0
+                "kind": "unknown",
+                "reason": "source.not_connected"
               },
-              "detail": "Last 7 days"
+              "detail": null
             }
           ],
-          "entries": []
+          "entries": [
+            {
+              "text": "Stripe is not connected yet.",
+              "tone": "info",
+              "at": null
+            }
+          ]
         },
         {
           "id": "clients",
           "title": "Clients",
-          "source": "Paddle + Stripe",
+          "source": "Paddle",
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:48:00Z",
           "sample": true,
           "metrics": [
             {
-              "label": "Signed up",
+              "label": "Paying customers",
               "value": {
                 "kind": "count",
-                "value": 412
+                "value": 87
               },
-              "detail": null
+              "detail": "Active or past due; trials not counted"
+            },
+            {
+              "label": "Ever subscribed",
+              "value": {
+                "kind": "count",
+                "value": 140
+              },
+              "detail": "Any subscription or trial, ever"
             },
             {
               "label": "New this week",
               "value": {
                 "kind": "count",
-                "value": 23
+                "value": 5
               },
-              "detail": null
+              "detail": "First subscription or trial, last 7 days"
             },
             {
               "label": "Cancelled",
@@ -170,7 +183,7 @@
                 "kind": "count",
                 "value": 3
               },
-              "detail": "Last 30 days"
+              "detail": "Subscriptions, last 30 days"
             }
           ],
           "entries": []
@@ -1163,6 +1176,34 @@
           "api_key"
         ],
         "fingerprint": "8a19863e8bac3f1f79db44d0f2f4c59968af49ebd670e991cf9c3be87e2c9d7b",
+        "uses": [
+          {
+            "project_id": "zaaheen",
+            "status": "needs_key"
+          }
+        ],
+        "state": "on"
+      },
+      {
+        "id": "stripe",
+        "name": "Stripe",
+        "category": "Revenue",
+        "description": "Subscriptions, payments, refunds and disputes, read-only: revenue, payments, last payment, MRR when there are subscriptions.",
+        "version": "0.1.0",
+        "level": "read",
+        "hosts": [
+          "api.stripe.com"
+        ],
+        "endpoints": [
+          "GET /v1/subscriptions",
+          "GET /v1/charges",
+          "GET /v1/refunds",
+          "GET /v1/disputes"
+        ],
+        "key_slots": [
+          "api_key"
+        ],
+        "fingerprint": "52797e6edb1a530153fa26a631b879dc1c51653832930df20a4d693c26c7592e",
         "uses": [
           {
             "project_id": "zaaheen",
