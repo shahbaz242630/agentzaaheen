@@ -108,11 +108,11 @@ describe("signing in", () => {
     const hello = windowsHello();
     render(<App />);
     const button = await screen.findByRole("button", { name: "Sign in with Windows Hello" });
-    expect(screen.queryByRole("heading", { name: "The Board" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^Good (morning|afternoon|evening)\./ })).not.toBeInTheDocument();
     expect(screen.getByText(/Confirm it's you/)).toBeInTheDocument();
 
     await userEvent.click(button);
-    expect(await screen.findByRole("heading", { level: 1, name: "The Board" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
     expect(hello.get).toHaveBeenCalledTimes(1);
     expect(hello.get).toHaveBeenCalledWith({ publicKey: { parsed: { challenge: "c" } } }); // the server's challenge
     const signIn = calls(fetch).find((c) => c.path === "/api/session" && c.method === "POST");
@@ -123,14 +123,14 @@ describe("signing in", () => {
   it("opens straight on the dashboard when this browser is already signed in", async () => {
     serve(server({ signedIn: true }));
     render(<App />);
-    expect(await screen.findByRole("heading", { level: 1, name: "The Board" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
   });
 
   it("asks nothing and shows no Sign out where sign-in is not needed", async () => {
     serve(server({ required: false }));
     render(<App />);
-    expect(await screen.findByRole("heading", { level: 1, name: "The Board" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
   });
 
@@ -148,7 +148,7 @@ describe("signing in", () => {
     const state = server({ signedIn: true });
     serve(state);
     render(<App />);
-    await screen.findByRole("heading", { level: 1, name: "The Board" });
+    await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ });
     state.signedIn = false; // 3 hours idle on the server
     const nav = screen.getByRole("navigation", { name: "Projects" });
     await userEvent.click(within(nav).getByRole("button", { name: /Zaaheen/ }));
@@ -166,7 +166,7 @@ describe("signing in", () => {
     state.refuse = "session.wait";
     await userEvent.click(screen.getByRole("button", { name: "Sign in with Windows Hello" }));
     expect(await screen.findByText(/Sign-in waits one minute/)).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "The Board" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^Good (morning|afternoon|evening)\./ })).not.toBeInTheDocument();
   });
 
   it("says nothing changed when Windows Hello is closed", async () => {
@@ -197,7 +197,7 @@ describe("signing in", () => {
   it("marks the page's own calls as the Chairman's actions", async () => {
     const fetch = serve(server({ signedIn: true }));
     render(<App />);
-    await screen.findByRole("heading", { level: 1, name: "The Board" });
+    await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ });
     const reads = calls(fetch).filter((c) => c.path === "/api/workspaces");
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every((c) => c.headers["X-AgentZaaheen-Active"] === "1")).toBe(true);
