@@ -33,7 +33,8 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationEr
 
 from agentzaaheen.core.registry.files import ItemError, fingerprint, load_mapping, read_text, refuse_secrets
 from agentzaaheen.core.registry.models import ITEM_ID, Connector
-from agentzaaheen.core.sdk import DataClass, ToolLevel, is_sensitive_key
+from agentzaaheen.core.sdk import ConnectSettings, DataClass, ToolLevel, fill_path, is_sensitive_key
+from agentzaaheen.core.sdk.connect import PLACEHOLDER
 
 MANIFEST = "plugin.yaml"
 _METHODS = ("GET /", "QUERY /", "POST /", "PUT /", "PATCH /", "DELETE /")
@@ -65,6 +66,7 @@ _UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(day
 _NESTED_REPEAT = re.compile(r"\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)[+*{]")
 _SETTING_NAME = r"^[a-z][a-z0-9_]{0,31}$"
 _PROBE_PATH = r"^/[A-Za-z0-9_./-]{0,200}$"
+WRITE_UNAVAILABLE = "unavailable"
 
 
 def _duration(value: object) -> object:
@@ -166,8 +168,15 @@ class ConnectSpec(_Strict):
     """The ``connect:`` block: how a customer connects this connector from the dashboard (F21).
 
     ``read_probe`` is one of the manifest's ``GET`` endpoints; ``write_probe`` is
-    a ``POST`` to a route with no id in its path, sent with a required field left
-    out, which a read-only key must be refused (``core.sdk.connect``).
+    a ``POST`` to a route with no item id in its path, sent with a required field
+    left out, which a read-only key must be refused (``core.sdk.connect``). A
+    route may name a setting as ``{name}`` (``POST /repos/{repo}/git/blobs``): it
+    must be a required text setting with a pattern, and its value is checked
+    against that pattern before it is placed (:meth:`probe_routes`).
+
+    ``write_probe: unavailable`` (with an ``unverified_reason``) is for vendors
+    that check a request's content before its permissions, so no harmless write
+    can be tested: the key is then accepted only with the owner's attestation.
     """
 
     display_name: str = Field(min_length=1, max_length=40)
@@ -182,7 +191,9 @@ class ConnectSpec(_Strict):
         min_length=1, max_length=20
     )
     read_probe: str = Field(pattern=r"^GET /")
-    write_probe: str = Field(pattern=r"^POST /")
+    write_probe: str = Field(pattern=r"^(POST /|unavailable$)")
+    # Why no harmless write probe exists (only with ``write_probe: unavailable``): shown and logged.
+    unverified_reason: str | None = Field(default=None, min_length=1, max_length=200)
     cards: tuple[Annotated[str, Field(pattern=ITEM_ID, max_length=64)], ...] = Field(
         min_length=1, max_length=8
     )
@@ -203,12 +214,53 @@ class ConnectSpec(_Strict):
         ):
             if len(items) != len(set(items)):
                 raise ValueError(f"{what} lists the same name twice")
-        for route in (self.read_probe, self.write_probe):
-            if not re.fullmatch(_PROBE_PATH, route.partition(" ")[2]) or "/." in route:
-                raise ValueError(
-                    f"'{route}' must be a plain path with no placeholders, such as 'POST /v1/items'"
-                )
+        for route in self._routes():
+            self._check_route(route)
+        unavailable = self.write_probe == WRITE_UNAVAILABLE
+        if unavailable != (self.unverified_reason is not None):
+            raise ValueError("write_probe: unavailable needs an unverified_reason, and only it may have one")
         return self
+
+    def _check_route(self, route: str) -> None:
+        """A route is a plain path; a ``{name}`` in it must be a required text setting with a pattern."""
+        path = route.partition(" ")[2]
+        kinds = {setting.name: setting for setting in self.settings}
+        for name in PLACEHOLDER.findall(path):
+            setting = kinds.get(name)
+            if setting is None or setting.kind != "string" or not setting.required or setting.pattern is None:
+                raise ValueError(
+                    f"'{route}' names {{{name}}}: a placeholder is a required text setting with a pattern"
+                )
+        plain = PLACEHOLDER.sub("x", path)
+        if not re.fullmatch(_PROBE_PATH, plain) or "/." in plain:
+            raise ValueError(
+                f"'{route}' must be a plain path (settings as {{name}} only), such as 'POST /v1/items'"
+            )
+
+    def _routes(self) -> tuple[str, ...]:
+        return (self.read_probe,) if not self.write_provable else (self.read_probe, self.write_probe)
+
+    @property
+    def write_provable(self) -> bool:
+        """Whether a harmless write probe exists (``False``: ``write_probe: unavailable``)."""
+        return self.write_probe != WRITE_UNAVAILABLE
+
+    def probe_routes(self, settings: ConnectSettings) -> tuple[str, ...]:
+        """The probe routes with their ``{name}`` placeholders filled from ``settings``: read first.
+
+        Each value must pass its setting's rules (its pattern in full) before it is
+        placed, URL-encoded; raises ``ValueError`` (saying which setting) otherwise.
+        Only the read route when the write probe is unavailable.
+        """
+        out: list[str] = []
+        for route in self._routes():
+            method, _, path = route.partition(" ")
+            for name in PLACEHOLDER.findall(path):
+                value = settings.get(name)
+                if not isinstance(value, str) or self.setting_problem(name, value) is not None:
+                    raise ValueError(f"the setting '{name}' is missing or not in the expected form")
+            out.append(f"{method} {fill_path(path, settings)}")
+        return tuple(out)
 
     def key_matches(self, key: str) -> bool:
         """Whether a pasted key has the right shape (checked before anything is sent)."""

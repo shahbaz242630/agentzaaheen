@@ -1300,6 +1300,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Check the service for anything new and delete it, delete this key there, and make a read-only "
         "key with only the permissions the Connect guide lists.",
     ),
+    "connector_write_unverified": LogEvent(
+        "warning",
+        what="The key for {source} on {project} can read; that it cannot change things was not tested.",
+        why="This service checks a request's content before its permissions, so no harmless write can "
+        "be tried; the owner confirmed they made the key with only the read permissions listed.",
+        next="Nothing now. If in doubt, open the key at the service and check it has only read permissions.",
+    ),
     "connector_connected": LogEvent(
         "info",
         what="The key for {source} on {project} was sealed in the vault and the connector connected by "

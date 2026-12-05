@@ -8,9 +8,16 @@ sends exactly those two, and only them:
 - it is made for **one host**, the connector's own (the first host in its
   manifest's ``egress``), https on the default port, never an IP literal;
 - it knows the **two routes** the manifest's ``connect:`` block declares
-  (``read_probe: GET /path``, ``write_probe: POST /path``); any other method
-  or path is refused before a byte leaves. A GET carries no body; a POST body
-  is a small JSON object;
+  (``read_probe: GET /path``, ``write_probe: POST /path``), with any
+  ``{setting}`` already filled from the connection's checked settings
+  (``ConnectSpec.probe_routes``), or only the read route when the vendor
+  allows no write probe; any other method or path (another repository, say) is
+  refused before a byte leaves. A GET carries no body; a POST body is a small
+  JSON object;
+- a host with several addresses is reached on whichever answers first:
+  httpx connects through anyio's ``connect_tcp``, which races the IPv6 and
+  IPv4 addresses ("happy eyeballs", 0.25 s apart), so one unreachable IPv6
+  address does not stall the probe until it times out;
 - **one attempt**, short timeouts, no retries (a write is never sent twice),
   **no redirects** (a 3xx comes back as its status, not followed);
 - the key travels only in the secret headers. It is never in a url, an

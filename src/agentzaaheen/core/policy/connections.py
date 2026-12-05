@@ -64,6 +64,7 @@ from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import (
+    WRITE_UNVERIFIED,
     Connectable,
     KeyReason,
     KeyVerdict,
@@ -77,6 +78,7 @@ from agentzaaheen.core.sdk import (
     judge_key,
     probe_failed,
     say,
+    write_unverified,
 )
 from agentzaaheen.core.store import (
     Access,
@@ -129,6 +131,7 @@ class ConnectVerdict(StrEnum):
     PASSKEY_FAILED = "connections.passkey_failed"
     KEY_REFUSED = "connections.key_refused"  # the probes did not prove it read-only: nothing stored
     WRITE_WENT_THROUGH = "connections.write_went_through"  # the alarm: nothing stored
+    NEEDS_ATTESTATION = "connections.needs_attestation"  # no write probe possible: the owner must attest
 
 
 _SAYS: Mapping[ConnectVerdict, str] = {
@@ -152,6 +155,8 @@ _SAYS: Mapping[ConnectVerdict, str] = {
     ConnectVerdict.PASSKEY_FAILED: "Windows Hello did not confirm this exact change, so nothing was saved.",
     ConnectVerdict.KEY_REFUSED: "The key was not saved.",
     ConnectVerdict.WRITE_WENT_THROUGH: "The key was not saved.",
+    ConnectVerdict.NEEDS_ATTESTATION: "This service does not let us test that a key cannot change things. "
+    "Confirm you made the key with only the read permissions listed, then try again.",
 }
 
 
@@ -183,7 +188,9 @@ class Sealer(Protocol):
 
 Plans = Callable[[str], ConnectPlan | None]
 # A probe client for one plan and key: ``net.ProbeClient(plan.host, routes=..., secret_headers=...)``.
-ProbeOpener = Callable[[ConnectPlan, SecretStr], AbstractAsyncContextManager[ProbeHttp]]
+# ``routes`` are the connect block's probe routes filled from this connection's settings
+# (``ConnectSpec.probe_routes``): the client may send those, and nothing else.
+ProbeOpener = Callable[[ConnectPlan, SecretStr, tuple[str, ...]], AbstractAsyncContextManager[ProbeHttp]]
 
 
 class AttemptLimiter:
@@ -233,10 +240,22 @@ def settings_print(settings: Mapping[str, SettingValue]) -> str:
 
 
 def connect_purpose(
-    workspace_id: UUID, connector: str, settings: Mapping[str, SettingValue], key: SecretStr
+    workspace_id: UUID,
+    connector: str,
+    settings: Mapping[str, SettingValue],
+    key: SecretStr,
+    *,
+    attested: bool = False,
 ) -> str:
-    """The challenge's purpose for connecting ``key`` with ``settings``: its signature fits nothing else."""
-    return f"step:conn:{workspace_id}:{connector}:{settings_print(settings)}:{_short(key.get_secret_value())}"
+    """The challenge's purpose for connecting ``key`` with ``settings``: its signature fits nothing else.
+
+    With ``attested`` (the owner confirmed the key has only the read permissions listed, for a
+    service that allows no write probe) the purpose ends ``:attested``, so the passkey signs that too.
+    """
+    purpose = (
+        f"step:conn:{workspace_id}:{connector}:{settings_print(settings)}:{_short(key.get_secret_value())}"
+    )
+    return f"{purpose}:attested" if attested else purpose
 
 
 def key_problem(spec: ConnectSpec, key: SecretStr) -> str | None:
@@ -298,15 +317,46 @@ def _for_probe(settings: Mapping[str, SettingValue]) -> dict[str, str | tuple[st
 
 
 def probe_codes(read: ProbeResult, write: ProbeResult) -> list[str]:
-    """The connection's probe codes: each probe's verdict and http status (never the vendor's words)."""
+    """The connection's probe codes: each probe's verdict and http status (never the vendor's words).
+
+    A write that could not be tested is ``probe.write_unverified`` alone (nothing was sent).
+    """
     return [
         code
         for result in (read, write)
         for code in (
-            f"probe.{result.probe.value}.{result.verdict.value}",
-            f"probe.{result.probe.value}.http_{result.status if result.status is not None else 'none'}",
+            (WRITE_UNVERIFIED,)
+            if result.verdict is ProbeVerdict.UNVERIFIED
+            else (
+                f"probe.{result.probe.value}.{result.verdict.value}",
+                f"probe.{result.probe.value}.http_{result.status if result.status is not None else 'none'}",
+            )
         )
     ]
+
+
+async def recheck_probe(
+    plan: ConnectPlan, settings: Mapping[str, SettingValue], key: SecretStr, opener: ProbeOpener
+) -> ProbeResult:
+    """The daily re-check of a connected key (the connector manager's ``recheck`` in real use).
+
+    The write probe again; for a service that allows no write probe, the read probe
+    instead (writes stay unverified). No answer, or a route that cannot be filled,
+    gives an ``unexpected`` result, never an exception.
+    """
+    kind = ProbeKind.WRITE if plan.spec.write_provable else ProbeKind.READ
+    given = _for_probe(settings)
+    try:
+        routes = plan.spec.probe_routes(given)
+    except ValueError:
+        return probe_failed(kind, "connect.bad_route")
+    try:
+        async with opener(plan, key, routes) as http:
+            if kind is ProbeKind.WRITE:
+                return await _probe(kind, plan.connectable.write_probe(http, given))
+            return await _probe(kind, plan.connectable.read_probe(http, given))
+    except SourceError as exc:
+        return probe_failed(kind, exc.reason_code)
 
 
 class ConnectorControl:
@@ -361,16 +411,26 @@ class ConnectorControl:
         return ends
 
     async def connect_options(
-        self, connector: str, settings: Mapping[str, SettingValue], key: SecretStr
+        self,
+        connector: str,
+        settings: Mapping[str, SettingValue],
+        key: SecretStr,
+        *,
+        attested: bool = False,
     ) -> dict[str, object]:
         """Options for Windows Hello to sign connecting exactly ``key`` with ``settings``, if allowed."""
-        return await self._options("connect", connector, settings, key)
+        return await self._options("connect", connector, settings, key, attested=attested)
 
     async def rotate_options(
-        self, connector: str, key: SecretStr, settings: Mapping[str, SettingValue] | None = None
+        self,
+        connector: str,
+        key: SecretStr,
+        settings: Mapping[str, SettingValue] | None = None,
+        *,
+        attested: bool = False,
     ) -> dict[str, object]:
         """Options for Windows Hello to sign giving ``connector`` exactly this new key (and settings)."""
-        return await self._options("rotate", connector, settings, key)
+        return await self._options("rotate", connector, settings, key, attested=attested)
 
     async def connect(  # noqa: PLR0913  # the connection, the signature, who, where, when, an end date
         self,
@@ -383,11 +443,16 @@ class ConnectorControl:
         channel: Channel,
         now: datetime,
         expires_at: datetime | None = None,
+        attested: bool = False,
     ) -> ConnectOutcome:
-        """Connect ``connector`` with ``key`` once Windows Hello signed and the probes proved it read-only."""
+        """Connect ``connector`` with ``key`` once Windows Hello signed and the probes proved it read-only.
+
+        ``attested``: the owner confirmed the key has only the read permissions listed. Needed (and
+        only counted) for a service that allows no write probe (``write_probe: unavailable``).
+        """
         return await self._attempt(
             "connect", connector, settings, key, credential, role=role, channel=channel, now=now,
-            expires_at=expires_at,
+            expires_at=expires_at, attested=attested,
         )  # fmt: skip
 
     async def rotate(  # noqa: PLR0913  # the connection, the signature, who, where, when, settings, end date
@@ -401,11 +466,12 @@ class ConnectorControl:
         now: datetime,
         settings: Mapping[str, SettingValue] | None = None,
         expires_at: datetime | None = None,
+        attested: bool = False,
     ) -> ConnectOutcome:
         """Give a connection a new key; the old one serves until the new one passed (None: settings kept)."""
         return await self._attempt(
             "rotate", connector, settings, key, credential, role=role, channel=channel, now=now,
-            expires_at=expires_at,
+            expires_at=expires_at, attested=attested,
         )  # fmt: skip
 
     async def disconnect(
@@ -420,16 +486,23 @@ class ConnectorControl:
 
     # ---- the steps ------------------------------------------------------------------------------
 
-    async def _options(
-        self, intent: Intent, connector: str, settings: Mapping[str, SettingValue] | None, key: SecretStr
+    async def _options(  # what, and whether the owner attested it
+        self,
+        intent: Intent,
+        connector: str,
+        settings: Mapping[str, SettingValue] | None,
+        key: SecretStr,
+        *,
+        attested: bool,
     ) -> dict[str, object]:
-        checked = await self._checked(intent, connector, settings, key)
+        checked = await self._checked(intent, connector, settings, key, attested=attested)
         if isinstance(checked, _Why):
             raise PasskeyError(checked.verdict.value)
         if self._passkeys is None or self._sealer is None:
             raise PasskeyError(ConnectVerdict.NO_VAULT.value)
         _, chosen = checked
-        return await self._passkeys.step_up_options(connect_purpose(self._workspace, connector, chosen, key))
+        purpose = connect_purpose(self._workspace, connector, chosen, key, attested=attested)
+        return await self._passkeys.step_up_options(purpose)
 
     async def _attempt(  # noqa: PLR0911, PLR0913  # one return per reason; what, signature, who, where, when
         self,
@@ -443,6 +516,7 @@ class ConnectorControl:
         channel: Channel,
         now: datetime,
         expires_at: datetime | None,
+        attested: bool,
     ) -> ConnectOutcome:
         operation = Operation.CONNECT_CONNECTOR if intent == "connect" else Operation.ROTATE_CONNECTOR_KEY
         actor = _ACTORS[role]
@@ -456,13 +530,13 @@ class ConnectorControl:
             return await self._refused(action, ConnectVerdict.RATE_LIMITED, actor, connector, now)
         if expires_at is not None and (expires_at.tzinfo is None or expires_at <= now):
             return await self._refused(action, ConnectVerdict.BAD_EXPIRY, actor, connector, now)
-        checked = await self._checked(intent, connector, settings, key)
+        checked = await self._checked(intent, connector, settings, key, attested=attested)
         if isinstance(checked, _Why):
             return await self._refused(action, checked.verdict, actor, connector, now, why=checked.why)
         if self._passkeys is None or self._sealer is None:
             return await self._refused(action, ConnectVerdict.NO_VAULT, actor, connector, now)
         plan, chosen = checked
-        purpose = connect_purpose(self._workspace, connector, chosen, key)
+        purpose = connect_purpose(self._workspace, connector, chosen, key, attested=attested)
         signed = await self._passkeys.step_up(purpose, credential)
         if signed is None:
             return await self._refused(action, ConnectVerdict.PASSKEY_FAILED, actor, connector, now)
@@ -470,7 +544,7 @@ class ConnectorControl:
             return await self._refused(action, ConnectVerdict.NOT_ALLOWED, actor, connector, now)
         say(self._log, "connector_connect_started", source=connector, project=self._project, actor=actor)
         read, write = await self._probes(plan, chosen, key)
-        verdict = judge_key(read, write)
+        verdict = judge_key(read, write, attested=attested)
         self._said_probes(connector, verdict)
         if not verdict.accepted:
             outcome = ConnectVerdict.WRITE_WENT_THROUGH if verdict.alarm else ConnectVerdict.KEY_REFUSED
@@ -486,6 +560,8 @@ class ConnectorControl:
         connector: str,
         settings: Mapping[str, SettingValue] | None,
         key: SecretStr,
+        *,
+        attested: bool,
     ) -> tuple[ConnectPlan, Mapping[str, SettingValue]] | _Why:
         """The plan and the settings to use, or why not (all checked before anything is sent)."""
         plan = self._plans(connector)
@@ -496,6 +572,8 @@ class ConnectorControl:
             return _Why(ConnectVerdict.NOT_FOR_PROJECT)
         if (problem := key_problem(plan.spec, key)) is not None:
             return _Why(ConnectVerdict.BAD_KEY, problem)
+        if not plan.spec.write_provable and not attested:
+            return _Why(ConnectVerdict.NEEDS_ATTESTATION, plan.spec.unverified_reason)
         row = await self._connections.get(connector)
         working = row is not None and row.status in _WORKING
         if intent == "connect" and working:
@@ -514,9 +592,18 @@ class ConnectorControl:
         """Run the read probe, then the write probe, through a client that can send only those two."""
         given = _for_probe(settings)
         try:
-            async with self._opener(plan, key) as http:
+            routes = plan.spec.probe_routes(given)
+        except ValueError:  # the settings were checked first, so this is a manifest or connector mistake
+            return probe_failed(ProbeKind.READ, "connect.bad_route"), probe_failed(
+                ProbeKind.WRITE, "connect.bad_route"
+            )
+        try:
+            async with self._opener(plan, key, routes) as http:
                 read = await _probe(ProbeKind.READ, plan.connectable.read_probe(http, given))
-                write = await _probe(ProbeKind.WRITE, plan.connectable.write_probe(http, given))
+                if plan.spec.write_provable:
+                    write = await _probe(ProbeKind.WRITE, plan.connectable.write_probe(http, given))
+                else:  # the vendor allows no harmless write: nothing is sent
+                    write = write_unverified()
         except SourceError as exc:  # the client could not be made or closed: nothing proven
             failed = exc.reason_code
             return probe_failed(ProbeKind.READ, failed), probe_failed(ProbeKind.WRITE, failed)
@@ -600,6 +687,8 @@ class ConnectorControl:
             if result.verdict is good[result.probe]:
                 say(self._log, "connector_probe_passed", kind=result.probe.value, source=connector,
                     project=self._project, status=result.status, verdict=result.verdict.value)  # fmt: skip
+        if verdict.write_unverified:
+            say(self._log, "connector_write_unverified", source=connector, project=self._project)
         if verdict.accepted:
             return
         failed = verdict.read if verdict.reason in _READ_REASONS else verdict.write
@@ -660,6 +749,7 @@ class ConnectorControl:
                 "read_code": key.read.code,
                 "write_status": key.write.status,
                 "write_code": key.write.code,
+                "write_unverified": key.write.verdict is ProbeVerdict.UNVERIFIED,
                 "alarm": key.alarm,
             }
         return AuditDraft(

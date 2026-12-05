@@ -114,7 +114,7 @@ def _control(db: Database, write_status: int = 403) -> ConnectorControl:
     plan = ConnectPlan("acme", SPEC, _Acme(), "api.acme.test", lambda key: {"Authorization": key})
 
     @asynccontextmanager
-    async def opener(_: ConnectPlan, __: SecretStr) -> AsyncIterator[ProbeHttp]:
+    async def opener(_: ConnectPlan, __: SecretStr, ___: tuple[str, ...]) -> AsyncIterator[ProbeHttp]:
         yield _Http(write_status)
 
     return ConnectorControl(

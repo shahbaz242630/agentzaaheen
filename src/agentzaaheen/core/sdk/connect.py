@@ -6,16 +6,29 @@ probes through the core's one HTTP client:
 - the **read probe**: one GET the connector already uses for its card. It must
   answer 2xx;
 - the **write probe**: one create with a required field left out, on a route
-  with no id in its path, so even a key that *can* write changes nothing. It
-  must be **refused** with the permission answer the connector declares
-  (:class:`WriteRefusal`: 403 for Stripe, Paddle and GitHub, 401 for
-  Healthchecks). A 400 or 422 means the vendor got past the permission check
-  and complained about the missing field: the key can write. A 2xx means
-  something may have been created: an alarm. Anything else (404, 429, 5xx, a
-  network failure) proves nothing, so the key is refused too.
+  with no item id in its path, so even a key that *can* write changes nothing.
+  It must be **refused** with the permission answer the connector declares
+  (:class:`WriteRefusal`: 403 for Stripe and GitHub, 401 for Healthchecks). A
+  400 or 422 means the vendor got past the permission check and complained
+  about the missing field: the key can write. A 2xx means something may have
+  been created: an alarm. Anything else (404, 429, 5xx, a network failure)
+  proves nothing, so the key is refused too.
+
+A route may hold a ``{setting}`` placeholder (``POST /repos/{repo}/git/blobs``),
+filled by :func:`fill_path` from the connection's own settings.
+
+Some vendors check a request's content before its permissions (Paddle answers
+400 to every write, whatever the key may do), so no harmless write can tell a
+read-only key from one that can write. Such a connector declares
+``write_probe: unavailable`` with its reason; its write result is
+:func:`write_unverified` (nothing is sent), and the key is accepted only if
+the read passed **and** the owner attested they made the key with only the read
+permissions listed. The verdict, the connection's probe codes and the audit
+all say the write was not verified.
 
 :func:`judge_key` accepts a key **only** if the read passed and the write was
-refused as expected. A :class:`ProbeResult` keeps the HTTP status and the
+refused as expected (or, for those vendors, was unverified and attested). A
+:class:`ProbeResult` keeps the HTTP status and the
 vendor's error code, never the response text and never the key; its own rules
 make a verdict that does not fit its status impossible to build, so a
 connector cannot report a 200 as "refused".
@@ -33,6 +46,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal, Protocol
+from urllib.parse import quote
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -49,6 +63,11 @@ _CARD_ID = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 _SOURCE = r"^[a-z][a-z0-9_]{0,63}$"
 _MAX_DIG = 4
 
+# The code a write probe carries when the vendor makes it impossible (``write_probe: unavailable``).
+WRITE_UNVERIFIED = "probe.write_unverified"
+# A ``{setting}`` placeholder in a probe route.
+PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
+_DOT_PARTS = frozenset({"", ".", ".."})
 # The permission refusals a write probe may count on: anything else does not prove the key is read-only.
 REFUSAL_STATUSES = frozenset({401, 403})
 # The vendor checked the request's fields, so it had already let the key through the permission check.
@@ -77,6 +96,7 @@ class ProbeVerdict(StrEnum):
     REFUSED_AS_EXPECTED = "refused_as_expected"
     KEY_CAN_WRITE = "key_can_write"
     UNEXPECTED = "unexpected"
+    UNVERIFIED = "unverified"  # a write probe the vendor makes impossible: nothing was sent
 
 
 def _ok(status: int | None) -> bool:
@@ -109,6 +129,10 @@ class ProbeResult(_Shape):
             read or not (_ok(self.status) or self.status in VALIDATION_STATUSES)
         ):
             raise ValueError("only a write probe that answered 2xx, 400, 409 or 422 shows the key can write")
+        if self.verdict is ProbeVerdict.UNVERIFIED and (
+            read or self.status is not None or self.code != WRITE_UNVERIFIED
+        ):
+            raise ValueError("only a write probe that was never sent is unverified")
         return self
 
 
@@ -195,7 +219,11 @@ class Connectable(Protocol):
         ...
 
     async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
-        """One create with a required field left out; build the result with :func:`judge_write`."""
+        """One create with a required field left out (build the result with :func:`judge_write`).
+
+        A connector whose manifest says ``write_probe: unavailable`` returns :func:`write_unverified`
+        and sends nothing; the core does not call it then.
+        """
         ...
 
     async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:
@@ -260,10 +288,39 @@ def probe_failed(probe: ProbeKind, reason_code: str) -> ProbeResult:
     )
 
 
+def write_unverified() -> ProbeResult:
+    """The write result of a connector whose vendor makes a harmless write probe impossible (nothing sent)."""
+    return ProbeResult(probe=ProbeKind.WRITE, verdict=ProbeVerdict.UNVERIFIED, code=WRITE_UNVERIFIED)
+
+
+def fill_path(template: str, settings: ConnectSettings) -> str:
+    """``template`` with each ``{name}`` replaced by the setting ``name``, each part URL-encoded.
+
+    A value may hold at most one ``/`` (``owner/name``), and no part of it may be
+    empty, ``.`` or ``..``, so a setting can never climb out of its place in the
+    path. Raises ``ValueError`` for a missing, listed or unusable value. The
+    manifest's patterns are checked by the core before any probe is sent
+    (``ConnectSpec.probe_routes``); this only places the value safely.
+    """
+
+    def one(match: re.Match[str]) -> str:
+        value = settings.get(match.group(1))
+        if not isinstance(value, str):
+            raise ValueError(f"the route needs the setting '{match.group(1)}' as plain text")
+        parts = value.split("/")
+        if len(parts) > 2 or any(part in _DOT_PARTS for part in parts):  # owner/name
+            raise ValueError(f"the setting '{match.group(1)}' cannot be placed in a path")
+        return "/".join(quote(part, safe="") for part in parts)
+
+    return PLACEHOLDER.sub(one, template)
+
+
 class KeyReason(StrEnum):
     """Why a key was accepted or refused. Safe to log, store and show."""
 
     ACCEPTED = "connect.accepted"
+    ACCEPTED_WRITE_UNVERIFIED = "connect.accepted_write_unverified"
+    NOT_ATTESTED = "connect.not_attested"
     WRITE_WENT_THROUGH = "connect.write_went_through"
     KEY_CAN_WRITE = "connect.key_can_write"
     READ_REFUSED = "connect.read_refused"
@@ -274,6 +331,11 @@ class KeyReason(StrEnum):
 _SAYS: Mapping[KeyReason, str] = {
     KeyReason.ACCEPTED: "The key can read, and it was refused when it tried to change something, so it is "
     "read-only. It can be connected.",
+    KeyReason.ACCEPTED_WRITE_UNVERIFIED: "The key can read. This service does not let us test that a key "
+    "cannot change things, so that was not verified: it is connected because you confirmed you made it "
+    "with only the read permissions listed.",
+    KeyReason.NOT_ATTESTED: "This service does not let us test that a key cannot change things, so the "
+    "key was not stored. Confirm you made it with only the read permissions listed, then connect again.",
     KeyReason.WRITE_WENT_THROUGH: "The key was able to create something when we tested it, so it is not "
     "read-only and was not stored. Check the service for anything new, delete this key there, and make a "
     "read-only one.",
@@ -306,25 +368,42 @@ class KeyVerdict(_Shape):
 
     @model_validator(mode="after")
     def _accepted_only_when_proven(self) -> KeyVerdict:
-        proven = (
-            self.read.verdict is ProbeVerdict.PASSED
-            and self.write.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
-        )
-        if self.accepted != proven or self.accepted != (self.reason is KeyReason.ACCEPTED):
-            raise ValueError("a key is accepted only when its read passed and its write was refused")
+        passed = self.read.verdict is ProbeVerdict.PASSED
+        proven = passed and self.write.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
+        attested = passed and self.write.verdict is ProbeVerdict.UNVERIFIED
+        good = {KeyReason.ACCEPTED: proven, KeyReason.ACCEPTED_WRITE_UNVERIFIED: attested}
+        if self.accepted != good.get(self.reason, False):
+            raise ValueError(
+                "a key is accepted only when its read passed and its write was refused (or, where no write "
+                "can be tested, the owner attested it is read-only)"
+            )
         if self.alarm != _ok(self.write.status):
             raise ValueError("the alarm rings exactly when the write probe answered 2xx")
         return self
 
+    @property
+    def write_unverified(self) -> bool:
+        """Accepted with writes untested: the vendor allows no write probe; the owner attested it."""
+        return self.reason is KeyReason.ACCEPTED_WRITE_UNVERIFIED
 
-def judge_key(read: ProbeResult, write: ProbeResult) -> KeyVerdict:
+
+def judge_key(read: ProbeResult, write: ProbeResult, *, attested: bool = False) -> KeyVerdict:
     """Accept the key only if ``read`` passed **and** ``write`` was refused as expected.
 
     The worst finding wins: a write that went through, then a key that can
     write, then a read that failed, then a write answer that proves nothing.
+    A write that is :func:`write_unverified` (the vendor allows no harmless
+    write probe) is accepted only with a passed read **and** ``attested``: the
+    owner confirmed they made the key with only the read permissions listed.
     """
     if read.probe is not ProbeKind.READ or write.probe is not ProbeKind.WRITE:
         raise ValueError("judge_key takes the read probe's result first, then the write probe's")
+    unverified = write.verdict is ProbeVerdict.UNVERIFIED
+    if unverified and read.verdict is ProbeVerdict.PASSED:
+        reason = KeyReason.ACCEPTED_WRITE_UNVERIFIED if attested else KeyReason.NOT_ATTESTED
+        return KeyVerdict(
+            accepted=attested, reason=reason, alarm=False, says=_SAYS[reason], read=read, write=write
+        )
     if _ok(write.status):
         reason = KeyReason.WRITE_WENT_THROUGH
     elif write.verdict is ProbeVerdict.KEY_CAN_WRITE:

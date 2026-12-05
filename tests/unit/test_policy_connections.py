@@ -33,6 +33,7 @@ from agentzaaheen.core.policy.connections import (
     connect_purpose,
     key_problem,
     probe_codes,
+    recheck_probe,
     settings_print,
     settings_problem,
 )
@@ -41,11 +42,14 @@ from agentzaaheen.core.sdk import (
     ProbeAnswer,
     ProbeHttp,
     ProbeResult,
+    ProbeVerdict,
     SourceError,
     SourceErrorCode,
     WriteRefusal,
+    fill_path,
     judge_read,
     judge_write,
+    write_unverified,
 )
 from agentzaaheen.core.sdk.connect import ConnectSettings, ProbeMethod
 from agentzaaheen.core.store import Access, Database, SealedRow, SlotKey
@@ -60,26 +64,31 @@ NEW_KEY = SecretStr("zk_live_" + "W3" * 12)
 SETTINGS: dict[str, Any] = {"account": "acme-shop"}
 SIGNED: dict[str, object] = {"id": "credential-1"}
 
-SPEC = ConnectSpec.model_validate(
-    {
-        "display_name": "Acme Billing",
-        "applies_to": "any",
-        "key_format": r"^zk_(live|test)_[A-Za-z0-9]{10,200}$",
-        "key_label": "Acme read key",
-        "settings": [
-            {"name": "account", "label": "Account name", "pattern": r"^[a-z0-9-]{1,40}$"},
-            {"name": "site", "label": "Site address", "kind": "url", "required": False},
-            {"name": "repos", "label": "Repositories", "kind": "list", "required": False},
-        ],
-        "guide": {"steps": ["Make a read key."], "deep_link": "https://acme.test/keys"},
-        "required_read_permissions": ["Items: read"],
-        "read_probe": "GET /v1/items",
-        "write_probe": "POST /v1/items",
-        "cards": ["revenue"],
-        "reread": "1h",
-        "expiry": "default:30d",
-    }
+SPEC_FIELDS: dict[str, Any] = {
+    "display_name": "Acme Billing",
+    "applies_to": "any",
+    "key_format": r"^zk_(live|test)_[A-Za-z0-9]{10,200}$",
+    "key_label": "Acme read key",
+    "settings": [
+        {"name": "account", "label": "Account name", "pattern": r"^[a-z0-9-]{1,40}$"},
+        {"name": "site", "label": "Site address", "kind": "url", "required": False},
+        {"name": "repos", "label": "Repositories", "kind": "list", "required": False},
+    ],
+    "guide": {"steps": ["Make a read key."], "deep_link": "https://acme.test/keys"},
+    "required_read_permissions": ["Items: read"],
+    "read_probe": "GET /v1/items",
+    "write_probe": "POST /v1/items",
+    "cards": ["revenue"],
+    "reread": "1h",
+    "expiry": "default:30d",
+}
+SPEC = ConnectSpec.model_validate(SPEC_FIELDS)
+# A vendor that checks content before permissions (like Paddle): no write probe can be tested.
+UNVERIFIABLE = ConnectSpec.model_validate(
+    {**SPEC_FIELDS, "write_probe": "unavailable", "unverified_reason": "Acme checks content first"}
 )
+# A write probe on this connection's own account, named by its setting.
+PER_ACCOUNT = ConnectSpec.model_validate({**SPEC_FIELDS, "write_probe": "POST /shops/{account}/items"})
 
 
 def run[T](coro: Coroutine[Any, Any, T]) -> T:
@@ -261,6 +270,8 @@ class _Setup:
         limiter: AttemptLimiter | None = None,
         project: str = "shop",
         vault: bool = True,
+        spec: ConnectSpec = SPEC,
+        connector: _Acme | None = None,
     ) -> None:
         self.pool = _Pool(row)
         self.http = _Http(
@@ -269,21 +280,25 @@ class _Setup:
                 "POST": write if write is not None else ProbeAnswer(403),
             }
         )
-        self.connector = _Acme()
+        self.connector = connector or _Acme()
         self.sealer = _Sealer()
         self.hello = hello or _Hello()
         self.opened: list[tuple[str, str]] = []
+        self.routes: list[tuple[str, ...]] = []
         plan = ConnectPlan(
             connector="acme",
-            spec=SPEC,
+            spec=spec,
             connectable=self.connector,
             host="api.acme.test",
             key_headers=lambda key: {"Authorization": SecretStr(f"Bearer {key.get_secret_value()}")},
         )
 
         @asynccontextmanager
-        async def opener(given: ConnectPlan, key: SecretStr) -> AsyncIterator[ProbeHttp]:
+        async def opener(
+            given: ConnectPlan, key: SecretStr, routes: tuple[str, ...]
+        ) -> AsyncIterator[ProbeHttp]:
             self.opened.append((given.host, _short(key)))
+            self.routes.append(routes)
             yield self.http
 
         self.control = ConnectorControl(
@@ -454,6 +469,7 @@ def test_a_proven_key_is_sealed_connected_and_audited_in_one_transaction(
     assert outcome.key.accepted
     assert setup.http.sent == [("GET", "/v1/items"), ("POST", "/v1/items")]
     assert setup.opened == [("api.acme.test", _short(KEY))]
+    assert setup.routes == [("GET /v1/items", "POST /v1/items")]
     assert setup.connector.settings_seen == [{"account": "acme-shop"}]
     # The sealed key, the connection and the audit entry: one connection, in that order.
     writes = [(n, _kind(sql)) for n, sql, _ in setup.pool.statements() if _kind(sql) != "read"]
@@ -541,7 +557,7 @@ def test_a_probe_client_that_cannot_be_made_proves_nothing() -> None:
     setup = _Setup()
 
     @asynccontextmanager
-    async def refused(_: ConnectPlan, __: SecretStr) -> AsyncIterator[ProbeHttp]:
+    async def refused(_: ConnectPlan, __: SecretStr, ___: tuple[str, ...]) -> AsyncIterator[ProbeHttp]:
         raise SourceError(SourceErrorCode.REFUSED, "blocked", detail_code="net.blocked")
         yield setup.http  # pragma: no cover
 
@@ -760,3 +776,137 @@ def test_the_key_is_in_no_statement_audit_entry_outcome_or_log_line(
     assert raw not in repr(outcome)
     assert raw not in outcome.says
     _lines(capsys)  # checks the log lines
+
+
+# ---- a write probe on the connection's own account (a setting in the route) ----------------------
+
+
+class _Shop(_Acme):
+    """A connector whose write probe is on the connection's own account."""
+
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        answer = await http.probe("POST", fill_path("/shops/{account}/items", settings), params={}, body={})
+        return judge_write(answer.status, None, self.refusal)
+
+
+def test_a_route_with_a_setting_is_filled_from_this_connections_checked_settings() -> None:
+    setup = _Setup(spec=PER_ACCOUNT, connector=_Shop())
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert setup.routes == [("GET /v1/items", "POST /shops/acme-shop/items")]
+    assert setup.http.sent == [("GET", "/v1/items"), ("POST", "/shops/acme-shop/items")]
+
+
+def test_a_setting_that_fails_its_pattern_never_reaches_a_route() -> None:
+    setup = _Setup(spec=PER_ACCOUNT, connector=_Shop())
+    outcome = setup.connect(settings={"account": "../admin"})
+    assert outcome.verdict is ConnectVerdict.BAD_SETTINGS
+    assert setup.routes == []
+    assert setup.http.sent == []
+
+
+# ---- a vendor that allows no write probe ----------------------------------------------------------
+
+
+def test_without_the_owners_word_nothing_is_sent_or_stored(capsys: pytest.CaptureFixture[str]) -> None:
+    setup = _Setup(spec=UNVERIFIABLE)
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.NEEDS_ATTESTATION
+    assert "Acme checks content first" in outcome.says
+    assert setup.http.sent == []
+    assert setup.hello.purposes == []
+    _nothing_stored(setup)
+    _lines(capsys)
+    with pytest.raises(PasskeyError, match="needs_attestation"):
+        run(setup.control.connect_options("acme", SETTINGS, KEY))
+
+
+def test_with_the_owners_word_the_read_runs_and_the_write_is_never_sent(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup = _Setup(spec=UNVERIFIABLE)
+    outcome = setup.connect(attested=True)
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert outcome.key is not None
+    assert outcome.key.write_unverified
+    assert "not verified" in outcome.says
+    assert setup.http.sent == [("GET", "/v1/items")]
+    assert setup.routes == [("GET /v1/items",)]  # the client cannot even send a write
+    assert setup.hello.purposes == [connect_purpose(WORKSPACE, "acme", SETTINGS, KEY, attested=True)]
+    assert setup.hello.purposes[0].endswith(":attested")
+    (upsert,) = [args for _, sql, args in setup.pool.touching("workspace_connectors") if "INSERT" in sql]
+    assert upsert[8] == ["probe.read.passed", "probe.read.http_200", "probe.write_unverified"]
+    (audit,) = setup.pool.audits()
+    details = _audit_details(audit)
+    assert (details["key_reason"], details["write_unverified"]) == ("connect.accepted_write_unverified", True)
+    events = [line["event"] for line in _lines(capsys)]
+    assert "connector_write_unverified" in events
+    assert "connector_connected" in events
+
+
+def test_the_owners_word_never_rescues_a_key_that_cannot_read() -> None:
+    setup = _Setup(spec=UNVERIFIABLE, read=ProbeAnswer(401))
+    outcome = setup.connect(attested=True)
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    _nothing_stored(setup)
+
+
+def test_a_tested_write_is_still_tested_when_the_owner_attests() -> None:
+    setup = _Setup(write=ProbeAnswer(400))
+    outcome = setup.connect(attested=True)
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    assert setup.http.sent == [("GET", "/v1/items"), ("POST", "/v1/items")]
+    _nothing_stored(setup)
+
+
+def test_the_codes_of_an_unverified_write() -> None:
+    assert probe_codes(judge_read(200), write_unverified()) == [
+        "probe.read.passed",
+        "probe.read.http_200",
+        "probe.write_unverified",
+    ]
+
+
+# ---- the daily re-check ---------------------------------------------------------------------------
+
+
+def _plan(spec: ConnectSpec, connector: _Acme | None = None) -> ConnectPlan:
+    return ConnectPlan(
+        connector="acme",
+        spec=spec,
+        connectable=connector or _Acme(),
+        host="api.acme.test",
+        key_headers=lambda key: {"Authorization": key},
+    )
+
+
+def _opener(http: _Http, routes_seen: list[tuple[str, ...]]) -> Callable[..., Any]:
+    @asynccontextmanager
+    async def opener(_: ConnectPlan, __: SecretStr, routes: tuple[str, ...]) -> AsyncIterator[ProbeHttp]:
+        routes_seen.append(routes)
+        yield http
+
+    return opener
+
+
+def test_the_daily_recheck_runs_the_write_probe_again() -> None:
+    http, seen = _Http({"GET": ProbeAnswer(200), "POST": ProbeAnswer(403)}), list[tuple[str, ...]]()
+    result = run(recheck_probe(_plan(SPEC), SETTINGS, KEY, _opener(http, seen)))
+    assert result.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
+    assert http.sent == [("POST", "/v1/items")]
+    assert seen == [("GET /v1/items", "POST /v1/items")]
+
+
+def test_the_daily_recheck_reads_when_no_write_probe_is_possible() -> None:
+    http, seen = _Http({"GET": ProbeAnswer(200), "POST": ProbeAnswer(400)}), list[tuple[str, ...]]()
+    result = run(recheck_probe(_plan(UNVERIFIABLE), SETTINGS, KEY, _opener(http, seen)))
+    assert (result.probe.value, result.verdict) == ("read", ProbeVerdict.PASSED)
+    assert http.sent == [("GET", "/v1/items")]
+    assert seen == [("GET /v1/items",)]
+
+
+def test_a_recheck_with_settings_that_no_longer_fit_proves_nothing() -> None:
+    http, seen = _Http({"GET": ProbeAnswer(200), "POST": ProbeAnswer(403)}), list[tuple[str, ...]]()
+    result = run(recheck_probe(_plan(PER_ACCOUNT, _Shop()), {"account": "A/B"}, KEY, _opener(http, seen)))
+    assert (result.verdict, result.code) == (ProbeVerdict.UNEXPECTED, "connect.bad_route")
+    assert http.sent == []

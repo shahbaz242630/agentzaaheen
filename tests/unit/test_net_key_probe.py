@@ -6,11 +6,14 @@ No real network: every request goes to an ``httpx.MockTransport`` handler.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from collections.abc import Callable, Mapping
 
+import anyio
 import httpx
 import pytest
+from httpcore._backends.anyio import AnyIOBackend  # the backend httpx uses on asyncio
 from pydantic import SecretStr
 
 from agentzaaheen.core.net import NetError, NetErrorCode, ProbeClient, check_route
@@ -185,6 +188,47 @@ def test_a_client_without_the_key_is_refused() -> None:
 
 def test_check_route_splits_a_route() -> None:
     assert check_route("POST /v1/products") == ("POST", "/v1/products")
+
+
+def test_a_route_filled_from_settings_is_the_only_one_of_its_kind_allowed() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(403)
+
+    async def run() -> None:
+        filled = ("GET /v1/items", "POST /repos/acme-labs/widget/git/blobs")
+        async with client(handler, routes=filled) as http:
+            await http.probe("POST", "/repos/acme-labs/widget/git/blobs", params={}, body={})
+            with pytest.raises(NetError):  # another repository: not this connection's route
+                await http.probe("POST", "/repos/acme-labs/other/git/blobs", params={}, body={})
+            with pytest.raises(NetError):  # the unfilled template itself is not a route
+                await http.probe("POST", "/repos/{repo}/git/blobs", params={}, body={})
+
+    asyncio.run(run())
+    assert seen == ["/repos/acme-labs/widget/git/blobs"]
+
+
+def test_a_read_only_client_knows_just_the_read_route() -> None:
+    async def run() -> None:
+        async with client(lambda _: httpx.Response(200), routes=("GET /v1/items",)) as http:
+            assert (await http.probe("GET", "/v1/items", params={}, body=None)).status == 200
+            with pytest.raises(NetError):
+                await http.probe("POST", "/v1/products", params={}, body={})
+
+    asyncio.run(run())
+
+
+def test_a_host_with_an_unreachable_ipv6_address_is_still_reached_on_another() -> None:
+    # Seen live: a probe from PowerShell hung on a dead IPv6 address while curl moved on. httpx (through
+    # httpcore's anyio backend) connects with anyio.connect_tcp, which races every address the name has
+    # ("happy eyeballs"). Guard the pieces that give us that, so an upgrade that drops it is caught.
+
+    delay = inspect.signature(anyio.connect_tcp).parameters["happy_eyeballs_delay"].default
+    assert 0 < delay <= 1
+    assert "anyio.connect_tcp(" in inspect.getsource(AnyIOBackend.connect_tcp)
+    assert "happy_eyeballs_delay" not in inspect.getsource(AnyIOBackend.connect_tcp)  # left at its default
 
 
 @pytest.mark.parametrize(
