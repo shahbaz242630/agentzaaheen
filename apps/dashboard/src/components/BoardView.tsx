@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type BoardSummaries, type ProjectSummary, type RegistryPage } from "../api";
+import { useSettings } from "../settings";
 import { AddProject } from "./AddProject";
 import { greeting, healthSentence, type Seen, spendThisMonth, waitingProposals, waitingSentence } from "./homeData";
 import { LastDay, NeedsYou, ProjectTiles, WeekMinutes } from "./HomeSections";
@@ -75,6 +76,7 @@ function useNow(now: () => Date): Date {
 // what needs the Chairman and this week's minutes. Each workspace's summary only, never its raw data.
 export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, onChanged, onAdded, now = systemNow }: Props) {
   const at = useNow(now);
+  const settings = useSettings();
   const agents = useEach(workspaces, api.agents);
   const details = useEach(workspaces, api.project);
   const proposals = useEach(workspaces, readProposals);
@@ -105,7 +107,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
     workspaces.filter((w) => w.escalations > 0).length + proposalCount + requests;
   const good = workspaces.filter((w) => w.health === "ok").length;
   const spend = spendThisMonth(workspaces, agents);
-  const { hello, time } = greeting(at);
+  const { hello, time } = greeting(at, settings.time_zone);
   const stats = [
     { value: `${String(good)}/${String(workspaces.length)}`, label: "projects all good" },
     { value: String(needCount), label: needCount === 1 ? "item needs you" : "items need you" },

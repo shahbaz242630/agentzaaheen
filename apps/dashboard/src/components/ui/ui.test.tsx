@@ -3,12 +3,12 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyStoredTheme, storedTheme, THEME_KEY } from "../../theme";
-import { DubaiClock, dubaiWords } from "./DubaiClock";
 import { LiveBadge } from "./LiveBadge";
 import { Panel } from "./Panel";
 import { SAMPLE_HATCH, SampleBadge } from "./SampleBadge";
 import { StatusChip } from "./StatusChip";
 import { ThemeToggle } from "./ThemeToggle";
+import { ZoneClock, zoneWords } from "./ZoneClock";
 
 afterEach(() => {
   localStorage.clear();
@@ -125,19 +125,30 @@ describe("the theme", () => {
   });
 });
 
-describe("the Dubai clock", () => {
+describe("the clock in the settings' time zone", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
 
-  it("tells Dubai's time, not the computer's (UTC+4, no daylight saving)", () => {
-    expect(dubaiWords(new Date("2026-12-05T03:00:00Z"))).toEqual({ day: "Sat 5 Dec", time: "07:00" });
-    expect(dubaiWords(new Date("2026-12-04T20:30:00Z"))).toEqual({ day: "Sat 5 Dec", time: "00:30" });
+  it("tells Dubai's time by default, not the computer's (UTC+4, no daylight saving)", () => {
+    expect(zoneWords(new Date("2026-12-05T03:00:00Z"), "Asia/Dubai")).toEqual({ day: "Sat 5 Dec", time: "07:00" });
+    expect(zoneWords(new Date("2026-12-04T20:30:00Z"), "Asia/Dubai")).toEqual({ day: "Sat 5 Dec", time: "00:30" });
+  });
+
+  it("tells another zone's time and names its place", () => {
+    expect(zoneWords(new Date("2026-12-05T03:00:00Z"), "America/New_York")).toEqual({ day: "Fri 4 Dec", time: "22:00" });
+    render(<ZoneClock zone="America/New_York" now={() => new Date("2026-12-05T03:00:00Z")} />);
+    expect(screen.getByText("22:00 New York")).toBeInTheDocument();
+  });
+
+  it("falls back to Dubai for a zone the browser does not know", () => {
+    render(<ZoneClock zone="Mars/Olympus" now={() => new Date("2026-12-05T03:00:00Z")} />);
+    expect(screen.getByText("07:00 Dubai")).toBeInTheDocument();
   });
 
   it("ticks", () => {
     let at = new Date("2026-12-05T03:00:00Z");
-    render(<DubaiClock now={() => at} />);
+    render(<ZoneClock zone="Asia/Dubai" now={() => at} />);
     expect(screen.getByText("07:00 Dubai")).toBeInTheDocument();
     at = new Date("2026-12-05T03:01:00Z");
     act(() => {

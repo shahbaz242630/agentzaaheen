@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectSummary } from "../api";
+import { SettingsContext } from "../settings";
 import { AppShell, feedOf, type Feed, type Place } from "./AppShell";
 
 const PROJECTS: ProjectSummary[] = [
@@ -166,5 +167,61 @@ describe("the phone frame (under 860px)", () => {
     expect(screen.getByRole("button", { name: "Dark" })).toBeInTheDocument();
     await userEvent.click(within(pills).getByRole("button", { name: "Customize" }));
     expect(onGo).toHaveBeenLastCalledWith({ kind: "customize" });
+  });
+});
+
+describe("the frame follows the tenant's settings (white label A3)", () => {
+  const OTHER = {
+  time_zone: "America/New_York",
+  briefing_gather_time: "06:30",
+  briefing_send_time: "08:15",
+  weekly_meeting_day: "friday" as const,
+  owner_display_name: "Founder",
+  product_name: "Acme Ops",
+};
+
+  function branded() {
+    render(
+      <SettingsContext value={OTHER}>
+        <AppShell
+          place={{ kind: "board" }}
+          onGo={vi.fn()}
+          projects={PROJECTS}
+          projectsNote={null}
+          crumbs={["Home"]}
+          feed="live"
+          onSignOut={vi.fn()}
+          aside={<p>chat</p>}
+        >
+          <h1>Page</h1>
+        </AppShell>
+      </SettingsContext>,
+    );
+  }
+
+  it("says Agent Zaaheen, Chairman and Dubai when nothing was saved", () => {
+    shell();
+    const nav = screen.getByRole("complementary", { name: "Main navigation" });
+    expect(within(nav).getByText("Agent Zaaheen")).toBeInTheDocument();
+    expect(within(nav).getByText("Chairman")).toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).getByText(/Dubai$/)).toBeInTheDocument();
+  });
+
+  it("shows the saved product name, the owner's name and the clock in the saved zone", () => {
+    branded();
+    const nav = screen.getByRole("complementary", { name: "Main navigation" });
+    expect(within(nav).getByText("Acme Ops")).toBeInTheDocument();
+    expect(within(nav).getByText("Founder")).toBeInTheDocument();
+    expect(within(nav).queryByText("Agent Zaaheen")).not.toBeInTheDocument();
+    expect(within(nav).queryByText("Chairman")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).getByText(/New York$/)).toBeInTheDocument();
+  });
+
+  it("uses them on a phone too", () => {
+    narrow(true);
+    branded();
+    const header = screen.getByRole("banner");
+    expect(within(header).getByText("Acme Ops")).toBeInTheDocument();
+    expect(within(header).getByText("Founder · signed in with Windows Hello")).toBeInTheDocument();
   });
 });

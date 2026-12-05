@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 
-import { api, onSignedOut, type ModelChoice, type ProjectDetail, type ProjectSummary, type RegistryPage } from "./api";
+import {
+  api,
+  onSignedOut,
+  type ModelChoice,
+  type ProjectDetail,
+  type ProjectSummary,
+  type RegistryPage,
+  type SettingsValues,
+} from "./api";
 import { ChatThreads } from "./chatThreads";
 import { AppShell, feedOf, type Place } from "./components/AppShell";
 import { BoardView } from "./components/BoardView";
@@ -9,6 +17,7 @@ import { CustomizeView } from "./components/CustomizeView";
 import { LogsView } from "./components/LogsView";
 import { SignInScreen } from "./components/SignInScreen";
 import { type Tab, TAB_LABEL, WorkspaceView } from "./components/WorkspaceView";
+import { DEFAULT_SETTINGS, SettingsContext } from "./settings";
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
 
@@ -86,8 +95,15 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
   const [registry, setRegistry] = useState<Load<RegistryPage>>({ state: "loading" });
   const [notice, setNotice] = useState<string | null>(null);
   const [threads] = useState(() => new ChatThreads()); // a new sign-in is a new Dashboard: chats start afresh
+  // The tenant's own settings (white label A3): today's defaults until read, and if they cannot be read.
+  const [settings, setSettings] = useState<SettingsValues>(DEFAULT_SETTINGS);
 
   const slug = view.kind === "workspace" ? view.slug : null;
+
+  // The browser tab carries the product's name too (white label A3).
+  useEffect(() => {
+    document.title = settings.product_name;
+  }, [settings.product_name]);
 
   useEffect(() => {
     let live = true;
@@ -105,6 +121,14 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
       },
       () => {
         if (live) setModels([]);
+      },
+    );
+    api.settings().then(
+      (found) => {
+        if (live) setSettings(valuesOf(found));
+      },
+      () => {
+        // Kept at the defaults: the frame, the clock and the greeting still work.
       },
     );
     // The Board's "Needs you", a workspace's Sources and the Customize page all read it.
@@ -194,6 +218,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
       : [view.kind === "board" ? "Home" : view.kind === "logs" ? "Logs" : "Customize"];
 
   return (
+    <SettingsContext value={settings}>
     <AppShell
       place={place}
       onGo={(to) => {
@@ -257,6 +282,9 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
               onChange={(data) => {
                 setRegistry({ state: "ready", data });
               }}
+              onSettings={(saved) => {
+                setSettings(valuesOf(saved));
+              }}
             />
           )}
         </>
@@ -288,5 +316,18 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
         </>
       )}
     </AppShell>
+    </SettingsContext>
   );
+}
+
+// The values the page uses, without whether they can be changed here or when.
+function valuesOf(found: SettingsValues): SettingsValues {
+  return {
+    time_zone: found.time_zone,
+    briefing_gather_time: found.briefing_gather_time,
+    briefing_send_time: found.briefing_send_time,
+    weekly_meeting_day: found.weekly_meeting_day,
+    owner_display_name: found.owner_display_name,
+    product_name: found.product_name,
+  };
 }

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import SecretStr
 
@@ -96,11 +97,13 @@ from agentzaaheen.core.policy import (
     WorkspaceControl,
 )
 from agentzaaheen.core.policy.folders import FolderControl
+from agentzaaheen.core.policy.tenant_settings import TenantSettingsControl
 from agentzaaheen.core.registry import Kind, PluginUpload, Registry
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.chairman_board import ChairmanBoard, ChairmanPost
 from agentzaaheen.core.runner.door import ToolRun
+from agentzaaheen.core.scheduler import Schedule, read_schedule
 from agentzaaheen.core.sdk import ToolSpec
 from agentzaaheen.core.store import (
     AgentRow,
@@ -207,6 +210,7 @@ class LaptopSwitches:
         self._claude_key: ClaudeKeyControl | None = None
         self._server_token: ServerTokenControl | None = None
         self._model_key: ModelKeyControl | None = None
+        self._tenant_settings: TenantSettingsControl | None = None
         self._custom_mcp: DashboardCustomMcp | None = None
         self._mcp_control: CustomMcpControl | None = None
         self._custom_plugins: DashboardCustomPlugins | None = None
@@ -546,6 +550,26 @@ class LaptopSwitches:
     async def model_key(self) -> SecretStr:
         """The key for one call to our server's model; raises ``SourceError`` when it cannot be opened."""
         return await (await self.model_key_control()).key_source()()
+
+    # ---- the tenant's own settings (white label A3): zone, briefing times, meeting day, names
+
+    async def settings_control(self) -> TenantSettingsControl:
+        """Reading and changing the settings, with the same passkey (opens the database on first use)."""
+        passkeys = await self._passkeys_now()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        if self._tenant_settings is None:
+            self._tenant_settings = TenantSettingsControl(
+                self._db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock
+            )
+        return self._tenant_settings
+
+    async def schedule(self, zone: ZoneInfo | None = None) -> Schedule:
+        """The morning schedule from the saved settings; ``zone`` (given at start) wins over the saved one."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await read_schedule(self._db.scoped(LAPTOP_TENANT), zone=zone)
 
     # ---- custom MCP servers (ADR-041): added as requests, tested, keyed and approved; given to no agent yet
 

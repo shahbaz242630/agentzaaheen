@@ -1,8 +1,10 @@
 """Daily summaries and the morning briefing on this laptop (F17 slice 6, ADR-039).
 
 Split from ``tools.dashboard``. While the dashboard runs, :class:`LaptopSummaries`
-checks once a minute what is due in the Chairman's time zone
-(``core.scheduler.plan``):
+checks once a minute what is due in the owner's time zone
+(``core.scheduler.plan``). The zone, both times and the meeting day are the
+tenant's own settings, read fresh at each check (``schedule``, white label A3);
+the times below are their defaults:
 
 1. **05:00, gather:** each active workspace's summary is written by code from
    what the dashboard holds (its cards, the phone alerts counted by
@@ -61,6 +63,7 @@ from agentzaaheen.core.policy import RunsReport, SkippedRun, SummaryControl
 from agentzaaheen.core.policy.board import BOARD_SEATS
 from agentzaaheen.core.scheduler import (
     Plan,
+    Schedule,
     is_meeting_day,
     local_day,
     meeting_start,
@@ -97,6 +100,8 @@ Stops = Callable[[], Awaitable[Sequence[EngagedSwitch]]]  # the stop switches th
 Scout = Callable[[WorkspaceRow], Awaitable[ScoutRun | None]]
 # The Board's Claude lines for a briefing made at a given time (F10 slice 3a).
 ClaudeLines = Callable[[datetime], Awaitable[tuple[str, ...]]]
+# The tenant's schedule now: zone, times and meeting day from its settings (white label A3).
+ScheduleSource = Callable[[], Awaitable[Schedule]]
 
 
 class AlertLog:
@@ -138,6 +143,7 @@ class LaptopSummaries:
         directory: WorkspaceDirectory,
         clock: Clock,
         zone: ZoneInfo,
+        schedule: ScheduleSource | None = None,
         agents: Agents | None = None,
         runs: Runs | None = None,
         stops: Stops | None = None,
@@ -156,7 +162,9 @@ class LaptopSummaries:
         self._portfolio = portfolio
         self._directory = directory
         self._clock = clock
-        self._zone = zone
+        self._schedule_source = schedule
+        # Without a source, or until it is first read, the defaults in ``zone`` (the start-up zone).
+        self._schedule = Schedule(zone=zone)
         self._agents = agents
         self._runs = runs
         self._stops = stops
@@ -177,12 +185,21 @@ class LaptopSummaries:
 
     # ---- what the routes read
 
-    def _today(self) -> date:
-        return local_day(self._clock(), self._zone)
+    async def schedule(self) -> Schedule:
+        """The schedule now, read from the settings; if they cannot be read, the last one known."""
+        if self._schedule_source is not None:
+            try:
+                self._schedule = await self._schedule_source()
+            except StoreError as exc:
+                say(self._log, "tenant_settings_unread", code=exc.code.value)
+        return self._schedule
+
+    async def _today(self) -> date:
+        return local_day(self._clock(), (await self.schedule()).zone)
 
     async def newest(self) -> Mapping[str, SummaryRow]:
         """Each active workspace's newest summary, by its address (a workspace with none is left out)."""
-        control, today = await self._control(), self._today()
+        control, today = await self._control(), await self._today()
         found: dict[str, SummaryRow] = {}
         for workspace in self._directory.all():
             rows = await control.recent(workspace, until=today, days=1)
@@ -192,17 +209,17 @@ class LaptopSummaries:
 
     async def recent(self, workspace: WorkspaceRow) -> Sequence[SummaryRow]:
         """One workspace's last 7 days, newest first."""
-        return await (await self._control()).recent(workspace, until=self._today(), days=7)
+        return await (await self._control()).recent(workspace, until=await self._today(), days=7)
 
     async def briefings(self) -> Sequence[BriefingRow]:
         """The Board's last 7 briefings, newest first."""
-        return await (await self._control()).briefings(until=self._today(), days=7)
+        return await (await self._control()).briefings(until=await self._today(), days=7)
 
     async def make_now(self) -> tuple[int, int]:
         """Make today's summaries again for every active workspace (nothing is sent)."""
-        now = self._clock()
-        day = local_day(now, self._zone)
-        return await self._make(day, window_start(day, self._zone), only_missing=False)
+        now, schedule = self._clock(), await self.schedule()
+        day = local_day(now, schedule.zone)
+        return await self._make(day, window_start(day, schedule.zone, schedule.gather_at), only_missing=False)
 
     # ---- the morning job
 
@@ -228,14 +245,21 @@ class LaptopSummaries:
 
     async def tick(self) -> Plan | None:
         """One check: gather today's summaries and send today's briefing, if due (``None``: waiting)."""
-        now = self._clock()
-        day = local_day(now, self._zone)
+        now, schedule = self._clock(), await self.schedule()
+        day = local_day(now, schedule.zone)
         if self._next_try is not None and now < self._next_try:
             return None  # a try failed: wait before the next
         self._next_try = None
         control = await self._control()
         briefed = await self._briefed(control, day)
-        due = plan(now, self._zone, gathered=self._gathered == day, briefed=briefed)
+        due = plan(
+            now,
+            schedule.zone,
+            gathered=self._gathered == day,
+            briefed=briefed,
+            gather_at=schedule.gather_at,
+            brief_at=schedule.brief_at,
+        )
         if due.gather:
             _made, failed = await self._make(day, due.window_start, only_missing=True)
             if failed:
@@ -331,14 +355,15 @@ class LaptopSummaries:
         self, workspace: WorkspaceRow, day: date, not_read: list[Unread]
     ) -> BoardWeekFact | None:
         """Mondays: the board's week in counts, and the Board Secretary's minutes written once."""
-        if not self._board or not is_meeting_day(day):
+        schedule = self._schedule  # read at the start of this check
+        if not self._board or not is_meeting_day(day, schedule.meeting_day):
             return None
         control = await self._control()
-        since = week_start(day, self._zone)
+        since = week_start(day, schedule.zone, schedule.gather_at)
         try:
             fact = board_week_fact(await control.board_week(workspace, since, self._clock()), since)
             await control.write_minutes(
-                workspace, minutes_text(workspace.name, fact, day), since=meeting_start(day, self._zone)
+                workspace, minutes_text(workspace.name, fact, day), since=meeting_start(day, schedule.zone)
             )
         except StoreError as exc:  # never "a quiet week" when it could not be read
             say(self._log, "board_minutes_failed", workspace=workspace.slug, code=exc.code.value)
@@ -383,7 +408,7 @@ class LaptopSummaries:
             )
             for s in engaged
         ]
-        return stop_lines(facts, self._zone)
+        return stop_lines(facts, self._schedule.zone)
 
     async def _claude_lines(self) -> tuple[str, ...]:
         """The Board's Claude lines; if they cannot be read, the briefing says so (never left out)."""
@@ -416,7 +441,7 @@ class LaptopSummaries:
         if self._topic is None:
             if saved.reason != NO_TOPIC:
                 await control.briefing_not_sent(due.day, NO_TOPIC)
-            self._next_try = _next_day(self._clock(), self._zone)  # nothing can send it today
+            self._next_try = _next_day(self._clock(), self._schedule.zone)  # nothing can send it today
             return
         try:
             async with PushClient(self._topic, transport=self._transport) as pusher:
