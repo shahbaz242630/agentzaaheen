@@ -34,6 +34,7 @@ const UNKNOWN_REASONS: Record<string, string> = {
   "freshness.alert": "Data is badly out of date",
   "freshness.never": "Never synced",
   "mrr.price_not_exact": "A price could not be worked out exactly, so no guess is shown",
+  "revenue.tax_not_known": "The tax inside some payments is not known, so no guess is shown",
 };
 
 export function explainUnknown(reason: string): string {
