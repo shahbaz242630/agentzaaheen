@@ -1251,7 +1251,107 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="The next round runs in 5 minutes; phone alerts for downtime do not depend on it. "
         + _SEE_DASHBOARD,
     ),
+    # ---- connecting a connector from the dashboard (F21): connector ids, project slugs, probe kinds,
+    # http statuses, vendor and reason codes and counts; never the key, any hash of it, or a vendor's words
+    "connector_connect_started": LogEvent(
+        "info",
+        what="Connecting {source} to {project} was started by {actor}.",
+        why="A Connect request came from the Customize page; the key's shape was checked and its read and "
+        "write probes run next, and nothing is stored until both give the safe answer.",
+    ),
+    "connector_probe_passed": LogEvent(
+        "info",
+        what="The {kind} probe for {source} on {project} gave the safe answer (http {status}, {verdict}).",
+        why="A key is connected only if its read probe answers and its write probe is refused; this one of "
+        "the two did what a read-only key does.",
+    ),
+    "connector_probe_refused": LogEvent(
+        "warning",
+        what="The key for {source} on {project} was not connected ({reason}): the {kind} probe answered "
+        "http {status} ({code}).",
+        why="A key is connected only if it can read and is refused when it tries to change something; this "
+        "one was not proven read-only, so it was not stored.",
+        next="Make a read-only key with only the permissions the Connect guide lists, then connect again.",
+    ),
+    "connector_live": LogEvent(
+        "info",
+        what="The {source} connector is live for {project}: its first read worked and its cards show "
+        "real numbers.",
+        why="Its key passed both probes and was sealed in the vault; it is read again on its own schedule.",
+    ),
+    "connector_rotated": LogEvent(
+        "info",
+        what="The key for {source} on {project} was replaced by {actor}.",
+        why="The new key passed both probes and was sealed in the vault; the old one was deleted from it.",
+    ),
+    "connector_disconnected": LogEvent(
+        "info",
+        what="The {source} connector was disconnected from {project} by {actor}.",
+        why="It was asked for on the Customize page; its key was deleted from the vault and its cards say "
+        "Not connected again (its settings are kept for a later Connect).",
+    ),
+    "connector_removed": LogEvent(
+        "info",
+        what="The {source} connector was removed from {project} by {actor}, with its settings.",
+        why="It was asked for on the Customize page; its key and settings were deleted, and only the audit "
+        "log remembers it was connected.",
+    ),
+    "connector_recheck_failed": LogEvent(
+        "warning",
+        what="The daily check of the key for {source} on {project} could not finish: the {kind} probe "
+        "answered http {status} ({code}).",
+        why="The service did not answer as a read-only key expects, so it could not be proven still "
+        "read-only today; the cards keep their last read until the next check.",
+        next="Nothing to do unless it keeps happening; then check the service's status page and the key.",
+    ),
+    "connector_now_writes": LogEvent(
+        "error",
+        what="The key for {source} on {project} can now change things, so reading with it was stopped.",
+        why="The daily check found the service no longer refuses it a change (http {status}): someone gave "
+        "the key more permissions after it was connected.",
+        next="Make a new read-only key at the service, delete this one there, and connect again on the "
+        "Customize page.",
+    ),
+    "connector_import_started": LogEvent(
+        "info",
+        what="Importing {count} connector keys from the {kind} into the vault was started by {actor}.",
+        why="Keys kept outside the vault move into it once; each must pass the same read and write probes as "
+        "a pasted key.",
+    ),
+    "connector_imported": LogEvent(
+        "info",
+        what="The {source} key for {project} was imported into the vault.",
+        why="It passed both probes, so it was sealed in the vault; the old place it was kept is no longer "
+        "read.",
+    ),
+    "connector_import_refused": LogEvent(
+        "warning",
+        what="The {source} key for {project} was not imported ({reason}): the {kind} probe answered "
+        "http {status} ({code}).",
+        why="An imported key must pass the same proof as a pasted one: it must read and be refused a change.",
+        next="Make a read-only key with the permissions the Connect guide lists and connect it on the "
+        "Customize page.",
+    ),
 }
+
+# Registered ahead of the code that says them (F21 slice 1), so every slice uses the same names and words.
+# A slice that starts saying one removes it from here; a test checks each is either here or said.
+NOT_YET_SAID: frozenset[str] = frozenset(
+    {
+        "connector_connect_started",
+        "connector_probe_passed",
+        "connector_probe_refused",
+        "connector_live",
+        "connector_rotated",
+        "connector_disconnected",
+        "connector_removed",
+        "connector_recheck_failed",
+        "connector_now_writes",
+        "connector_import_started",
+        "connector_imported",
+        "connector_import_refused",
+    }
+)
 
 
 def say(log: Any, name: str, /, **fields: object) -> None:  # noqa: ANN401  # structlog's bound logger
