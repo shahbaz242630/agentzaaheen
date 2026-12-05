@@ -12,6 +12,8 @@ import {
   type McpPage,
   type PasskeyStatus,
   type RegistryPage,
+  type SettingsValues,
+  type TenantSettings,
 } from "../api";
 import {
   PASSKEY_PROBLEM,
@@ -30,6 +32,7 @@ import { ModelKeyPanel } from "./ModelKeyPanel";
 import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
 import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
+import { SettingsPanel, settingsProblem } from "./SettingsPanel";
 import {
   FIELD_BOX,
   FIELD_BOX_INPUT,
@@ -42,13 +45,16 @@ import {
 
 function explain(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
+  const aboutSettings = settingsProblem(failure);
+  if (aboutSettings !== null) return aboutSettings;
   return reason(failure instanceof ApiError ? failure.code : null);
 }
 
 type Shelf = "yours" | "discover";
-// The MCP tab holds custom MCP servers (ADR-041), and the last the passkey and the keys it guards (both only
-// with switches: they live in the laptop database).
-type Tab = Kind | "mcp" | "keys";
+// The MCP tab holds custom MCP servers (ADR-041), and "keys" the passkey and the keys it guards (both only
+// with switches: they live in the laptop database). Settings are the tenant's own (white label A3): shown
+// always, changed only with switches.
+type Tab = Kind | "mcp" | "keys" | "settings";
 
 const TABS: { kind: Tab; label: string }[] = [
   { kind: "connector", label: "Connectors" },
@@ -56,6 +62,7 @@ const TABS: { kind: Tab; label: string }[] = [
   { kind: "plugin", label: "Plugins" },
   { kind: "mcp", label: "MCP" },
   { kind: "keys", label: "Passkeys" },
+  { kind: "settings", label: "Settings" },
 ];
 
 const EMPTY: Record<Shelf, Record<Kind, string>> = {
@@ -81,6 +88,8 @@ interface Props {
   page: RegistryPage;
   projectName: (id: string) => string;
   onChange: (page: RegistryPage) => void;
+  // The settings were saved: the frame, the clock and the greeting follow them at once.
+  onSettings?: (saved: TenantSettings) => void;
 }
 
 function matches(query: string, ...texts: string[]): boolean {
@@ -88,7 +97,7 @@ function matches(query: string, ...texts: string[]): boolean {
   return wanted === "" || texts.some((text) => text.toLowerCase().includes(wanted));
 }
 
-export function CustomizeView({ page, projectName, onChange }: Props) {
+export function CustomizeView({ page, projectName, onChange, onSettings }: Props) {
   const [tab, setTab] = useState<Tab>("connector");
   const [shelf, setShelf] = useState<Shelf>("yours");
   const [query, setQuery] = useState("");
@@ -101,6 +110,22 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
   const [serverToken, setServerToken] = useState<ServerTokenStatus | null>(null);
   const [modelKey, setModelKey] = useState<ModelKeyStatus | null>(null);
   const [mcp, setMcp] = useState<McpPage | null>(null);
+  const [settings, setSettings] = useState<TenantSettings | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.settings().then(
+      (found) => {
+        if (live) setSettings(found);
+      },
+      () => {
+        if (live) setSettings(null);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!page.switches) return;
@@ -168,9 +193,17 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
     mcp: mcp?.servers.length ?? 0,
     // What is set up: the passkey, and each key saved with it.
     keys: [passkey?.enrolled, claudeKey?.saved, serverToken?.saved, modelKey?.saved].filter(Boolean).length,
+    settings: 0, // not counted: there is always one set
   };
   const tabs = TABS.filter(({ kind }) => (kind !== "keys" && kind !== "mcp") || page.switches);
-  const shown = { connector: connectors.length, skill: skills.length, plugin: plugins.length, mcp: 0, keys: 0 }[tab];
+  const shown = {
+    connector: connectors.length,
+    skill: skills.length,
+    plugin: plugins.length,
+    mcp: 0,
+    keys: 0,
+    settings: 0,
+  }[tab];
   const problems = page.problems.filter((p) => p.kind === tab);
   const canSign = passkey?.enrolled === true && onPasskeyAddress();
   // Above the tabs while it needs you (wrong address, none yet, set-up open, or just set up: here or in the
@@ -258,6 +291,26 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
     ).then(
       (status) => {
         setModelKey(status);
+        setBusy(false);
+      },
+      (failure: unknown) => {
+        setError(explain(failure));
+        setBusy(false);
+      },
+    );
+  }
+
+  function saveSettings(values: SettingsValues) {
+    setBusy(true);
+    setError(null);
+    withPasskeyIfNeeded(
+      () => api.saveSettings(values),
+      () => api.settingsOptions(values),
+      (credential) => api.saveSettings(values, credential),
+    ).then(
+      (saved) => {
+        setSettings(saved);
+        onSettings?.(saved);
         setBusy(false);
       },
       (failure: unknown) => {
@@ -360,12 +413,18 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
               }}
               className={TAB}
             >
-              {label} <span className="ml-0.5 font-mono text-xs text-muted tabular">{counts[kind]}</span>
+              {label}
+              {kind !== "settings" && (
+                <>
+                  {" "}
+                  <span className="ml-0.5 font-mono text-xs text-muted tabular">{counts[kind]}</span>
+                </>
+              )}
             </button>
           ))}
         </div>
       </div>
-      {tab !== "keys" && tab !== "mcp" && (
+      {tab !== "keys" && tab !== "mcp" && tab !== "settings" && (
         <div className="flex flex-wrap items-center gap-3">
           <div role="group" aria-label="Show" className={SEG_GROUP}>
             {(["yours", "discover"] as const).map((value) => (
@@ -398,7 +457,15 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
         </div>
       )}
 
-      {tab === "mcp" ? (
+      {tab === "settings" ? (
+        settings !== null ? (
+          <div className="max-w-[760px]">
+            <SettingsPanel settings={settings} canSign={canSign} busy={busy} onSave={saveSettings} />
+          </div>
+        ) : (
+          <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
+        )
+      ) : tab === "mcp" ? (
         mcp !== null ? (
           <McpPanel
             page={mcp}

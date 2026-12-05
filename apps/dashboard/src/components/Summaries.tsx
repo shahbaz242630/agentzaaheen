@@ -9,6 +9,7 @@ import {
   type WorkspaceSummaries,
 } from "../api";
 import { ago, capWords, explainUnknown, formatValue, money } from "../format";
+import { DEFAULT_SETTINGS, useSettings, usableZone, zoneLabel } from "../settings";
 import { Panel } from "./ui/Panel";
 
 // Daily summaries and the Board's briefings (F17 slice 6). Every word of a summary was written by code
@@ -41,12 +42,17 @@ export function dayWords(day: string): string {
 }
 
 // The Board card's line: honest when there is no database, none yet, or it could not be read.
-export function boardLine(found: BoardSummaries | "failed" | undefined, slug: string): string {
+// ``gatherAt``: when the summaries are made (the settings; 05:00 by default).
+export function boardLine(
+  found: BoardSummaries | "failed" | undefined,
+  slug: string,
+  gatherAt: string = DEFAULT_SETTINGS.briefing_gather_time,
+): string {
   if (found === undefined) return "Daily summary: …";
   if (found === "failed") return "Daily summary: could not be read";
   if (!found.connected) return "Daily summary: not set up yet";
   const line: SummaryLine | undefined = found.workspaces[slug];
-  if (line === undefined) return "Daily summary: none yet (made at 05:00)";
+  if (line === undefined) return `Daily summary: none yet (made at ${gatherAt})`;
   return `${dayWords(line.day)}: ${line.line ?? "the saved summary could not be read"}`;
 }
 
@@ -80,6 +86,7 @@ export function DailySummaryPanel({ slug }: { slug: string }) {
 }
 
 function SummaryBody({ load }: { load: Load<WorkspaceSummaries> }) {
+  const settings = useSettings();
   if (load.state === "loading") return <p className="mt-2 text-sm text-muted">Loading…</p>;
   if (load.state === "failed") {
     return (
@@ -94,7 +101,7 @@ function SummaryBody({ load }: { load: Load<WorkspaceSummaries> }) {
   }
   const [newest, ...older] = days;
   if (newest === undefined) {
-    return <p className="mt-2 text-sm text-muted">None yet. The first one is made at 05:00.</p>;
+    return <p className="mt-2 text-sm text-muted">None yet. The first one is made at {settings.briefing_gather_time}.</p>;
   }
   return (
     <div className="mt-2 flex flex-col gap-4">
@@ -258,6 +265,8 @@ function briefingState(b: Briefing): { words: string; tone: string } {
 export function BriefingsPanel({ onMade }: { onMade: () => void }) {
   const [load, setLoad] = useState<Load<Briefing[]> | { state: "off" }>({ state: "loading" });
   const [making, setMaking] = useState("idle") // "idle", "busy", or what happened;
+  const settings = useSettings();
+  const place = zoneLabel(usableZone(settings.time_zone));
   const read = useCallback(() => {
     let live = true;
     api.briefings().then(
@@ -294,8 +303,8 @@ export function BriefingsPanel({ onMade }: { onMade: () => void }) {
     <Panel title="Morning briefings" meta="last 7 days">
       <div className="flex flex-wrap items-center gap-3">
         <p className="min-w-0 flex-1 basis-60 text-[13px] text-muted">
-          Summaries are made at 05:00 and the briefing goes to your phone at 07:00. Making them now does not send
-          anything.
+          Summaries are made at {settings.briefing_gather_time} and the briefing goes to your phone at{" "}
+          {settings.briefing_send_time} ({place} time). Making them now does not send anything.
         </p>
         <button
           type="button"
@@ -319,7 +328,7 @@ export function BriefingsPanel({ onMade }: { onMade: () => void }) {
       )}
       {load.state === "ready" &&
         (load.data.length === 0 ? (
-          <p className="mt-2 text-sm text-muted">No briefing yet. The first one goes at 07:00.</p>
+          <p className="mt-2 text-sm text-muted">No briefing yet. The first one goes at {settings.briefing_send_time}.</p>
         ) : (
           <ul className="mt-3 flex flex-col divide-y divide-line">
             {load.data.map((b) => {

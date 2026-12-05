@@ -79,6 +79,7 @@ from agentzaaheen.core.api.removal import WorkspaceRemoval, removal_routes
 from agentzaaheen.core.api.scout import WorkspaceScout, scout_routes
 from agentzaaheen.core.api.server_token import ServerTokens, server_token_routes
 from agentzaaheen.core.api.session import SessionGate, session_routes
+from agentzaaheen.core.api.settings import TenantSettingsApi, settings_routes
 from agentzaaheen.core.api.summaries import WorkspaceSummaries, summary_routes
 from agentzaaheen.core.api.views import (
     ChatAnswer,
@@ -500,6 +501,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     knowledge: KnowledgeSearch | None = None,
     folder_passages: FolderSearch | None = None,
     company: CompanySearch | None = None,
+    settings: TenantSettingsApi | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
@@ -531,6 +533,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``knowledge`` finds a workspace's product documents for its chat (F12); without it the chat has
     only the dashboard's numbers.
     ``company`` finds our own documents for the Board's chat only (F12 slice 2).
+    ``settings`` keeps the tenant's own time zone, briefing times, meeting day and names (with a
+    database, white label A3); without it the defaults are shown read-only.
     ``folder_passages`` finds passages in a workspace's Our server folders for its chat (F18 slice 3a);
     given only when the chat's model is our own server, so a passage can never reach a cloud model.
     ``on_start`` runs once the server is up, inside its event loop (the morning job starts there);
@@ -618,6 +622,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
+    settings_routes(app, settings, _refuse_foreign)
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:
         """The conversation going on in this chat, read from the records (never from the page)."""

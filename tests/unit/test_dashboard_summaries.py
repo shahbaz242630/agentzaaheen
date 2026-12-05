@@ -9,7 +9,7 @@ a check that crashes (the job carries on).
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -23,6 +23,7 @@ from agentzaaheen.core.api.summary import AgentsFact, MissedFact, ScoutFact, Ski
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.notify import Alert
 from agentzaaheen.core.policy import RunsReport, SkippedRun, SummaryControl
+from agentzaaheen.core.scheduler import Schedule
 from agentzaaheen.core.store import (
     BriefingRow,
     EngagedSwitch,
@@ -277,3 +278,55 @@ def test_stop_switches_are_named_by_project_and_a_failed_read_is_said() -> None:
         "Stop switches could not be read (store.unavailable).",
     )
     assert asyncio.run(job(Store())._stop_lines()) == ()
+
+
+# ---- the schedule comes from the tenant's settings (white label A3)
+
+
+def settings_source(*schedules: Schedule | StoreError) -> Any:
+    """A settings source that answers each schedule (or failure) in turn, then the last one again."""
+    answers = list(schedules)
+
+    async def now() -> Schedule:
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, StoreError):
+            raise answer
+        return answer
+
+    return now
+
+
+def test_without_saved_settings_the_job_keeps_todays_times() -> None:
+    due = asyncio.run(job(Store(), schedule=settings_source(Schedule())).tick())  # 05:00 in Dubai
+    assert due is not None
+    assert (due.day, due.gather, due.send, due.local_time) == (NOW.date(), True, False, "05:00")
+
+
+def test_the_job_gathers_at_the_saved_time_not_at_five() -> None:
+    store = Store()
+    later = Schedule(zone=DUBAI, gather_at=time(6, 0), brief_at=time(8, 0))
+    due = asyncio.run(job(store, schedule=settings_source(later)).tick())
+    assert due is not None
+    assert (due.gather, due.send) == (False, False)  # 05:00 in Dubai is before the saved 06:00
+    assert store.rows == {}
+
+
+def test_the_job_works_in_the_saved_time_zone() -> None:
+    store = Store()
+    # 01:00 UTC on 25 Oct is 21:00 on 24 Oct in New York: that day's summaries are due there.
+    new_york = Schedule(zone=ZoneInfo("America/New_York"), gather_at=time(5), brief_at=time(23))
+    summaries = job(store, schedule=settings_source(new_york))
+    due = asyncio.run(summaries.tick())
+    assert due is not None
+    assert (due.day, due.gather, due.send, due.local_time) == (date(2026, 10, 24), True, False, "21:00")
+    assert ("eva", date(2026, 10, 24)) in store.rows
+
+
+def test_settings_that_cannot_be_read_keep_the_last_schedule_known() -> None:
+    later = Schedule(zone=DUBAI, gather_at=time(6, 0), brief_at=time(8, 0))
+    down = StoreError(StoreErrorCode.UNAVAILABLE, "down")
+    summaries = job(Store(), schedule=settings_source(later, down))
+    assert asyncio.run(summaries.schedule()) == later
+    assert asyncio.run(summaries.schedule()) == later  # the read failed: the last one known is kept
+    never = job(Store(), schedule=settings_source(down))
+    assert asyncio.run(never.schedule()) == Schedule(zone=DUBAI)  # never read: the start-up zone's defaults

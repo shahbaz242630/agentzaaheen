@@ -53,6 +53,7 @@ from agentzaaheen.core.store.migrations import (
     m0031_local_folders,
     m0032_folders_our_server,
     m0033_workspace_connectors,
+    m0034_tenant_settings,
 )
 
 
@@ -104,6 +105,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(31, m0031_local_folders.NAME, m0031_local_folders.SQL),
     Migration(32, m0032_folders_our_server.NAME, m0032_folders_our_server.SQL),
     Migration(33, m0033_workspace_connectors.NAME, m0033_workspace_connectors.SQL),
+    Migration(34, m0034_tenant_settings.NAME, m0034_tenant_settings.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

@@ -15,7 +15,7 @@ A new table without a wall, or one this file forgot to fill, fails here.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import time, timedelta
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -60,10 +60,12 @@ from agentzaaheen.core.store import (
     ScoutRuns,
     SealedRow,
     SealedSecrets,
+    SettingsRow,
     SlotKey,
     StoreError,
     StoreErrorCode,
     SwitchScope,
+    TenantSettingsRows,
     WorkspaceRows,
     WorkspaceSettings,
     WorkspaceSources,
@@ -126,6 +128,10 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await RevenueRows(here).save_batch(full_batch(), at=AT)
         await KillSwitchRows(db.scoped(TENANT)).set(
             SwitchScope.ALL, "", engaged=False, changed_by=CHAIRMAN, changed_at=NOW
+        )
+        await TenantSettingsRows(db.scoped(TENANT)).put(  # the tenant's own settings (white label A3)
+            SettingsRow("Asia/Dubai", time(5), time(7), "monday", "Chairman", "Agent Zaaheen", CHAIRMAN, NOW),
+            step_up_at=NOW,
         )
         await Ledger(db, TENANT).record(draft(0))
         registry = RegistrySwitchRows(db.scoped(TENANT))

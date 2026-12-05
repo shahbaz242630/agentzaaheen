@@ -174,6 +174,7 @@ from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_scout import LaptopScout
 from tools.dashboard_search import add_search_options, caps_usable, search_chain
+from tools.dashboard_settings import LaptopSettings, schedule_source
 from tools.dashboard_sources import (
     GITHUB_REPOS,
     Clock,
@@ -574,8 +575,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--briefing-zone",
-        default=DEFAULT_ZONE,
-        help="the time zone of the 05:00 summaries and the 07:00 briefing (needs --switches)",
+        help="the briefing's time zone, over the one saved in Customize, Settings (needs --switches)",
     )
     parser.add_argument(
         "--log-dir", type=Path, help="also keep every log line in this folder, one file a day, for 30 days"
@@ -600,7 +600,7 @@ def _preflight(ns: argparse.Namespace, static_dir: Path) -> int | None:
         print("dashboard: the web UI is not built yet. Run: cd apps/dashboard && npm ci && npm run build")
         return 1
     try:
-        zoneinfo.ZoneInfo(ns.briefing_zone)
+        zoneinfo.ZoneInfo(ns.briefing_zone or DEFAULT_ZONE)
     except (zoneinfo.ZoneInfoNotFoundError, ValueError):
         print(f"dashboard: {ns.briefing_zone!r} is not a time zone Agent Zaaheen knows (try Asia/Dubai).")
         return 1
@@ -833,6 +833,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         claude_key=LaptopClaudeKeys(switches) if switches is not None else None,
         server_token=LaptopServerTokens(switches) if switches is not None else None,
         model_key=LaptopModelKeys(switches) if switches is not None else None,
+        settings=LaptopSettings(switches) if switches is not None else None,
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
         connections=wiring.desk() if wiring is not None else None,
@@ -876,7 +877,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         what += "; switches remembered in the laptop database"
         what += "; sign-in is off" if ns.no_sign_in else "; sign in with Windows Hello"
     if summaries is not None:
-        what += f"; daily summaries at 05:00 and the briefing at 07:00 ({ns.briefing_zone})"
+        what += "; daily summaries and the briefing at the times saved in Customize, Settings"
+        zone = ns.briefing_zone
+        what += f" (in {zone}, set at start)" if zone else f" ({DEFAULT_ZONE} until changed)"
     print(f"dashboard: open http://localhost:{ns.port} ({what}; press Ctrl+C to stop)")
     (serve or _serve)(app, HOST, ns.port)
     return 0
@@ -1127,7 +1130,8 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
         portfolio=portfolio,
         directory=directory,
         clock=clock,
-        zone=zoneinfo.ZoneInfo(ns.briefing_zone),
+        zone=zoneinfo.ZoneInfo(ns.briefing_zone or DEFAULT_ZONE),
+        schedule=schedule_source(switches, ns.briefing_zone),  # the saved settings (white label A3)
         agents=switches.view,
         runs=switches.runs_report,
         stops=switches.stop_switches,

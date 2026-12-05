@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Briefing, DailySummary, SummaryDay } from "../api";
+import { SettingsContext } from "../settings";
 import { boardLine, BriefingsPanel, DailySummaryPanel, dayWords, reasonWords } from "./Summaries";
 
 const SUMMARIES = "/api/workspaces/sage/summaries";
@@ -228,6 +229,8 @@ describe("the morning briefings", () => {
     serve({ "/api/briefings": { connected: true, briefings: [] }, "/api/summaries/make": { made: 4, failed: 1 } }, posts);
     render(<BriefingsPanel onMade={onMade} />);
     expect(await screen.findByText("No briefing yet. The first one goes at 07:00.")).toBeInTheDocument();
+    expect(screen.getByText(/Summaries are made at 05:00 and the briefing goes to your phone at 07:00 \(Dubai time\)/))
+      .toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Make today's summaries now" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Made 4 summaries; 1 could not be made.");
     expect(posts).toEqual(["/api/summaries/make"]);
@@ -248,5 +251,27 @@ describe("the morning briefings", () => {
     await vi.waitFor(() => {
       expect(container).toBeEmptyDOMElement();
     });
+  });
+});
+
+describe("the times follow the tenant's settings (white label A3)", () => {
+  it("says the saved gathering and briefing times, in the saved zone", async () => {
+    serve({ "/api/briefings": { connected: true, briefings: [] } });
+    render(
+      <SettingsContext value={{
+        time_zone: "America/New_York",
+        briefing_gather_time: "06:30",
+        briefing_send_time: "08:15",
+        weekly_meeting_day: "friday" as const,
+        owner_display_name: "Founder",
+        product_name: "Acme Ops",
+      }}>
+        <BriefingsPanel onMade={vi.fn()} />
+      </SettingsContext>,
+    );
+    expect(await screen.findByText("No briefing yet. The first one goes at 08:15.")).toBeInTheDocument();
+    expect(screen.getByText(/made at 06:30 and the briefing goes to your phone at 08:15 \(New York time\)/))
+      .toBeInTheDocument();
+    expect(boardLine({ connected: true, workspaces: {} }, "sage", "06:30")).toBe("Daily summary: none yet (made at 06:30)");
   });
 });

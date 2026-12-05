@@ -11,6 +11,7 @@ import type {
   WorkspaceAgents,
 } from "../api";
 import { ago } from "../format";
+import { dayName, useSettings } from "../settings";
 import { HEALTH, HEALTH_STATUS } from "./health";
 import { agentLine, keyFigure, type Seen, waitingProposals, weekMinutes } from "./homeData";
 import { Panel } from "./ui/Panel";
@@ -122,7 +123,8 @@ function ProjectTile({
   );
 }
 
-// The last day, per project: the daily summary line (written by code at 05:00 from the day before)
+// The last day, per project: the daily summary line (written by code at the gathering time, 05:00 by
+// default, from the day before)
 // and its agents. There is no hour-by-hour up and down record yet, so no hourly cells are drawn.
 export function LastDay({
   workspaces,
@@ -133,8 +135,9 @@ export function LastDay({
   summaries: BoardSummaries | "failed" | undefined;
   agents: Seen<WorkspaceAgents>;
 }) {
+  const gatherAt = useSettings().briefing_gather_time;
   return (
-    <Panel title="Last 24 hours" meta="daily summaries, made 05:00" bodyClassName="">
+    <Panel title="Last 24 hours" meta={`daily summaries, made ${gatherAt}`} bodyClassName="">
       {workspaces.length === 0 ? (
         <p className="p-4 text-sm text-muted">No workspaces yet.</p>
       ) : (
@@ -157,7 +160,7 @@ export function LastDay({
                   )}
                 </span>
                 <span className="flex min-w-0 flex-col gap-0.5 text-[13px]">
-                  <span className="text-ink">{boardLine(summaries, w.id)}</span>
+                  <span className="text-ink">{boardLine(summaries, w.id, gatherAt)}</span>
                   <span className="text-muted">{agentLine(agents[w.id])}</span>
                 </span>
               </li>
@@ -301,6 +304,7 @@ export function WeekMinutes({
   now: Date;
   onOpen: (slug: string) => void;
 }) {
+  const settings = useSettings();
   const found = workspaces.flatMap((w) => {
     const board = boards[w.id];
     const minutes = board === undefined || board === "failed" ? null : weekMinutes(board, now);
@@ -312,7 +316,9 @@ export function WeekMinutes({
     <Panel title="This week's board minutes" meta="the last 7 days" bodyClassName="px-4 pt-3 pb-4">
       {found.length === 0 ? (
         <p className="text-sm text-muted">
-          {reading ? "Reading the boards…" : "No minutes this week. The Board Secretary writes them on Mondays."}
+          {reading
+            ? "Reading the boards…"
+            : `No minutes this week. The Board Secretary writes them on ${dayName(settings.weekly_meeting_day)}s.`}
         </p>
       ) : (
         <ul className="flex flex-col gap-3">

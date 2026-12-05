@@ -3,7 +3,8 @@
 
 import type { BoardMessage, Card, Metric, ProjectDetail, ProjectSummary, Proposal, WorkspaceAgents } from "../api";
 import { capWords, formatValue, money } from "../format";
-import { dubaiWords } from "./ui/DubaiClock";
+import { DEFAULT_SETTINGS, usableZone, zoneLabel } from "../settings";
+import { zoneWords } from "./ui/ZoneClock";
 
 // What one workspace's read gave: its data, "failed", or nothing yet (undefined, still loading).
 export type Seen<T> = Record<string, T | "failed">;
@@ -18,12 +19,12 @@ export function agentLine(found: WorkspaceAgents | "failed" | undefined): string
   return `Agents: ${counts} · spent ${money(found.spent_minor)} · cap ${capWords(found.cap_minor)}`;
 }
 
-// "Good morning", "Good afternoon" or "Good evening", by the time in Dubai.
-export function greeting(at: Date): { hello: string; time: string } {
-  const { time } = dubaiWords(at);
+// "Good morning", "Good afternoon" or "Good evening", by the time in the settings' zone (Dubai by default).
+export function greeting(at: Date, zone: string = DEFAULT_SETTINGS.time_zone): { hello: string; time: string } {
+  const { time } = zoneWords(at, zone);
   const hour = Number(time.slice(0, 2));
   const hello = hour >= 5 && hour < 12 ? "Good morning." : hour >= 12 && hour < 17 ? "Good afternoon." : "Good evening.";
-  return { hello, time: `${time} Dubai.` };
+  return { hello, time: `${time} ${zoneLabel(usableZone(zone))}.` };
 }
 
 // One tile's key number: the first known number of a fresh card, real cards before sample ones.
