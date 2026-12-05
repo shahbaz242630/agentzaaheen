@@ -49,6 +49,9 @@ type Shelf = "yours" | "discover";
 // with switches: they live in the laptop database).
 type Tab = Kind | "mcp" | "keys";
 
+// For a day after a passkey is set up, its notice stays above the tabs.
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 const TABS: { kind: Tab; label: string }[] = [
   { kind: "connector", label: "Connectors" },
   { kind: "skill", label: "Skills" },
@@ -95,6 +98,7 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [passkey, setPasskey] = useState<PasskeyStatus | null>(null);
   const [justSetUp, setJustSetUp] = useState(false); // keeps the confirmation where it was asked for
+  const [setUpToday, setSetUpToday] = useState(false); // set up in the last day: its notice stays above the tabs
   const [claudeKey, setClaudeKey] = useState<ClaudeKeyStatus | null>(null);
   const [serverToken, setServerToken] = useState<ServerTokenStatus | null>(null);
   const [modelKey, setModelKey] = useState<ModelKeyStatus | null>(null);
@@ -105,7 +109,9 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
     let live = true;
     api.passkey().then(
       (status) => {
-        if (live) setPasskey(status);
+        if (!live) return;
+        setPasskey(status);
+        setSetUpToday(status.set_up_at ? Date.now() - Date.parse(status.set_up_at) < DAY_MS : false);
       },
       () => {
         if (live) setPasskey(null);
@@ -169,9 +175,11 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
   const shown = { connector: connectors.length, skill: skills.length, plugin: plugins.length, mcp: 0, keys: 0 }[tab];
   const problems = page.problems.filter((p) => p.kind === tab);
   const canSign = passkey?.enrolled === true && onPasskeyAddress();
-  // Above the tabs while it needs you (wrong address, none yet, set-up open, or just set up); else on its tab.
+  // Above the tabs while it needs you (wrong address, none yet, set-up open, or just set up: here or in the
+  // last day, so a passkey nobody here made is seen, ADR-SEC-015); else on its tab.
   const passkeyNeedsYou =
-    passkey !== null && (justSetUp || !onPasskeyAddress() || !passkey.enrolled || passkey.enrolment_open);
+    passkey !== null &&
+    (justSetUp || setUpToday || !onPasskeyAddress() || !passkey.enrolled || passkey.enrolment_open);
 
   function act(change: Promise<RegistryPage>) {
     setBusy(true);

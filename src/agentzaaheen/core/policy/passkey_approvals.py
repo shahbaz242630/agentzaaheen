@@ -4,10 +4,15 @@ Set-up works only while the dashboard was started with a one-time code (it
 must be sent back); five wrong codes close it until the next start. If a
 passkey already exists, set-up *replaces* it (the old one is revoked and
 stops working): that is how a lost passkey is recovered, by someone at this
-laptop's terminal (Chairman, 20 Oct 2026). Approving: a challenge is issued for one request only, the
-browser has Windows Hello sign it, and the signed answer is checked here with
-the stored public key. Only then is ``RegistryControl.approve`` called, with
-the time of that check as the step-up. Signing in to the dashboard is the
+laptop's terminal (Chairman, 20 Oct 2026). On a fresh install, where no
+passkey exists yet, the laptop dashboard may also set up the *first* one with
+no code (ADR-SEC-015): only while none is active, only from its own page, and
+the database's one-active index makes sure two tries at once cannot both win;
+it never replaces a passkey, so recovery still needs the code. Approving: a
+challenge is issued for one request only, the browser has Windows Hello sign
+it, and the signed answer is checked here with the stored public key. Only
+then is ``RegistryControl.approve`` called, with the time of that check as the
+step-up. Signing in to the dashboard is the
 same check for the purpose ``signin`` (ADR-SEC-010). Every set-up, approval,
 sign-in, sign-out and failed check is audited (never the credential, the
 signature, the challenge or a session token).
@@ -15,12 +20,15 @@ signature, the challenge or a session token).
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.auth import (
+    FIRST_RUN,
     SIGN_IN,
     Challenges,
     KnownPasskey,
@@ -42,6 +50,17 @@ MAX_WRONG_CODES = 5
 # The dashboard on this laptop acts as the Chairman (no login yet; it serves localhost only).
 CHAIRMAN = "user:chairman"
 ENROL = "enrol"
+FIRST_RUN_CLOSED = "passkey.first_run_closed"
+
+
+@dataclass(frozen=True)
+class PasskeyOverview:
+    """How the passkey stands: whether one exists (and since when), and which set-up is open now."""
+
+    enrolled: bool
+    enrolment_open: bool  # set-up or replacement with the start-up code
+    first_run_open: bool  # the first passkey, with no code (none exists yet, ADR-SEC-015)
+    set_up_at: datetime | None
 
 
 class PasskeyApprovals:
@@ -56,7 +75,9 @@ class PasskeyApprovals:
         *,
         enrol_code: str | None,
         clock: Callable[[], datetime],
+        first_run: bool = False,
     ) -> None:
+        """``first_run``: the first passkey may be set up with no code while none exists (laptop only)."""
         self._rows = PasskeyRows(db.scoped(tenant_id))
         self._ledger = Ledger(db, tenant_id)
         self._tenant = tenant_id
@@ -66,6 +87,8 @@ class PasskeyApprovals:
         self._wrong = 0
         self._clock = clock
         self._challenges = Challenges(clock)
+        self._first_run = first_run
+        self._first_lock = asyncio.Lock()  # one first-run set-up at a time here; the database guards the rest
 
     async def _known(self) -> list[KnownPasskey]:
         row = await self._rows.active()
@@ -73,8 +96,18 @@ class PasskeyApprovals:
 
     async def status(self) -> tuple[bool, bool]:
         """(a passkey exists, set-up or replacement is open on this run)."""
-        enrolled = await self._rows.active() is not None
-        return enrolled, self._code is not None and self._wrong < MAX_WRONG_CODES
+        overview = await self.overview()
+        return overview.enrolled, overview.enrolment_open
+
+    async def overview(self) -> PasskeyOverview:
+        """Whether a passkey exists and when it was set up, and which set-up is open now."""
+        row = await self._rows.active()
+        return PasskeyOverview(
+            enrolled=row is not None,
+            enrolment_open=self._code is not None and self._wrong < MAX_WRONG_CODES,
+            first_run_open=self._first_run and row is None,
+            set_up_at=None if row is None else row.created_at,
+        )
 
     def _check_code(self, code: str) -> None:
         if self._code is None or self._wrong >= MAX_WRONG_CODES:
@@ -110,6 +143,35 @@ class PasskeyApprovals:
         await self._audit(
             "passkey.enrol", "passkey.replaced" if replacing else "passkey.enrolled", now, allowed=True
         )
+
+    async def first_run_options(self) -> dict[str, object]:
+        """Options to make the first passkey with no code: only while none exists (ADR-SEC-015)."""
+        now = self._clock()
+        if not self._first_run or await self._rows.active() is not None:
+            await self._audit("passkey.first_run", FIRST_RUN_CLOSED, now, allowed=False)
+            raise PasskeyError(FIRST_RUN_CLOSED)
+        return enrol_options(self._site, self._challenges.issue(FIRST_RUN), [])
+
+    async def first_run(self, answer: dict[str, object]) -> None:
+        """Keep the first passkey made with no code; refused once any passkey exists. Audited either way.
+
+        It only ever *adds* the first passkey, never replaces one: if two set-ups race, the database's
+        one-active index lets exactly one in and the other is refused as closed.
+        """
+        async with self._first_lock:
+            now = self._clock()
+            try:
+                if not self._first_run or await self._rows.active() is not None:
+                    raise PasskeyError(FIRST_RUN_CLOSED)
+                made = verify_enrol(self._site, self._challenges.take(FIRST_RUN), answer)
+                row = PasskeyRow(made.credential_id, made.public_key, made.sign_count, CHAIRMAN, now)
+                if not await self._rows.add_first(row):  # another set-up got there first
+                    raise PasskeyError(FIRST_RUN_CLOSED)
+            except PasskeyError as exc:
+                await self._audit("passkey.first_run", exc.code, now, allowed=False)
+                raise
+            say(get_logger("agentzaaheen.passkey"), "passkey_first_run_set_up")
+            await self._audit("passkey.first_run", "passkey.enrolled_first_run", now, allowed=True)
 
     async def approve_options(self, request_id: UUID) -> dict[str, object]:
         """Options for Windows Hello to sign a challenge for this one request."""

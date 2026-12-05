@@ -652,6 +652,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A passkey step ({action}) ended as {verdict}.",
         why="The Chairman used Windows Hello on the Customize page; the audit log keeps the same decision.",
     ),
+    "passkey_first_run_set_up": LogEvent(
+        "warning",
+        what="The first passkey was set up on this computer's sign-in page, with no code.",
+        why="No passkey existed yet, so the first one could be set up from this computer's own page "
+        "(ADR-SEC-015); from now on a new passkey needs the start-up code.",
+        next="If the owner did not just set up Windows Hello, treat this computer as unsafe and replace "
+        "the passkey with the start-up code.",
+    ),
+    "passkey_first_run_not_local": LogEvent(
+        "warning",
+        what="A try to set up the first passkey with no code was refused: it did not come from this "
+        "computer's own page at localhost.",
+        why="The first passkey may be set up with no code only from the dashboard page opened at "
+        "localhost on this computer (ADR-SEC-015).",
+        next="Open the dashboard at http://localhost on this computer; if nobody here tried, check what "
+        "else is running on it.",
+    ),
     "session_started": LogEvent(
         "info",
         what="The Chairman signed in to the dashboard.",

@@ -96,7 +96,7 @@ from agentzaaheen.core.policy.model_key import (
     ModelKeyVerdict,
     model_key_problem,
 )
-from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals
+from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals, PasskeyOverview
 from agentzaaheen.core.policy.proposals import (
     CHAIRMAN_ID,
     Decided,
@@ -177,6 +177,7 @@ __all__ = [
     "ModelKeyVerdict",
     "Operation",
     "PasskeyApprovals",
+    "PasskeyOverview",
     "Pending",
     "PluginSkill",
     "PluginVerdict",

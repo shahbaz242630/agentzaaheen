@@ -13,6 +13,8 @@ interface Server {
   signedIn: boolean;
   required: boolean;
   enrolled: boolean;
+  // A fresh install: no passkey yet, so the first is set up with no code (ADR-SEC-015).
+  firstRun: boolean;
   // Set to make the next sign-in fail with this code.
   refuse: string | null;
 }
@@ -29,7 +31,18 @@ function serve(server: Server) {
       return Promise.resolve(json(200, { required: server.required, signed_in: server.signedIn }));
     }
     if (path === "/api/passkey") {
-      return Promise.resolve(json(200, { enrolled: server.enrolled, enrolment_open: false }));
+      return Promise.resolve(
+        json(200, { enrolled: server.enrolled, enrolment_open: false, first_run_open: server.firstRun && !server.enrolled }),
+      );
+    }
+    if (path === "/api/passkey/first/options") {
+      if (server.enrolled) return Promise.resolve(json(403, { detail: "passkey.first_run_closed" }));
+      return Promise.resolve(json(200, { options: { challenge: "first" } }));
+    }
+    if (path === "/api/passkey/first") {
+      server.enrolled = true;
+      server.signedIn = true;
+      return Promise.resolve(json(200, { enrolled: true, enrolment_open: false, first_run_open: false, set_up_at: null }));
     }
     if (path === "/api/session/options") return Promise.resolve(json(200, { options: { challenge: "c" } }));
     if (path === "/api/session" && post) {
@@ -63,6 +76,7 @@ function windowsHello(outcome: "signs" | "cancels" = "signs") {
     }
   }
   const credentials = {
+    create: vi.fn(() => Promise.resolve(new FakeCredential())),
     get: vi.fn(() =>
       outcome === "signs"
         ? Promise.resolve(new FakeCredential())
@@ -93,6 +107,7 @@ const server = (over: Partial<Server> = {}): Server => ({
   signedIn: false,
   required: true,
   enrolled: true,
+  firstRun: false,
   refuse: null,
   ...over,
 });
@@ -184,6 +199,41 @@ describe("signing in", () => {
     const button = await screen.findByRole("button", { name: "Sign in with Windows Hello" });
     expect(await screen.findByText(/No passkey yet/)).toBeInTheDocument();
     expect(button).toBeDisabled();
+  });
+
+  it("on a fresh install, sets up Windows Hello with no code and opens the dashboard", async () => {
+    const state = server({ enrolled: false, firstRun: true });
+    const fetch = serve(state);
+    const hello = windowsHello();
+    render(<App />);
+    const setUp = await screen.findByRole("button", { name: "Set up Windows Hello" });
+    expect(screen.queryByRole("button", { name: "Sign in with Windows Hello" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Code" })).not.toBeInTheDocument(); // no code to find
+    expect(screen.queryByText(/--enrol-passkey|terminal/)).not.toBeInTheDocument();
+
+    await userEvent.click(setUp);
+    expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
+    expect(hello.create).toHaveBeenCalledWith({ publicKey: { parsed: { challenge: "first" } } });
+    const sent = calls(fetch).filter((c) => c.method === "POST").map((c) => c.path);
+    expect(sent).toEqual(["/api/passkey/first/options", "/api/passkey/first"]);
+  });
+
+  it("offers no code-free set-up once a passkey exists, and explains if it was just taken", async () => {
+    serve(server({ enrolled: true, firstRun: true }));
+    windowsHello();
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Sign in with Windows Hello" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Set up Windows Hello" })).not.toBeInTheDocument();
+    cleanup();
+
+    // The page still thought none existed, but another set-up got there first.
+    const state = server({ enrolled: false, firstRun: true });
+    serve(state);
+    render(<App />);
+    const setUp = await screen.findByRole("button", { name: "Set up Windows Hello" });
+    state.enrolled = true;
+    await userEvent.click(setUp);
+    expect(await screen.findByRole("alert")).toHaveTextContent("A passkey is already set up");
   });
 
   it("at 127.0.0.1 points to localhost, where passkeys work", async () => {

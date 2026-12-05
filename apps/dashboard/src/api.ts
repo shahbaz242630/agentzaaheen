@@ -629,8 +629,15 @@ function logsPath(filters: LogFilters): string {
   return `/api/logs?${query.toString()}`;
 }
 
-// The Chairman's passkey (ADR-SEC-007): whether it exists, and whether it may be set up on this run.
-export const PasskeyStatus = z.strictObject({ enrolled: z.boolean(), enrolment_open: z.boolean() });
+// The Chairman's passkey (ADR-SEC-007): whether it exists (and since when), and which set-up is open on
+// this run: with the start-up code (`enrolment_open`), or the first one with no code while none exists
+// (`first_run_open`, ADR-SEC-015).
+export const PasskeyStatus = z.strictObject({
+  enrolled: z.boolean(),
+  enrolment_open: z.boolean(),
+  first_run_open: z.boolean().optional(),
+  set_up_at: z.string().nullable().optional(),
+});
 export type PasskeyStatus = z.infer<typeof PasskeyStatus>;
 
 // The Claude API key (ADR-033): only whether it is saved and when, never the key itself.
@@ -1028,6 +1035,9 @@ export const api = {
   enrolOptions: async (code: string) =>
     (await postJson("/api/passkey/enrol/options", { code }, PasskeyOptions)).options,
   enrol: (code: string, credential: unknown) => postJson("/api/passkey/enrol", { code, credential }, PasskeyStatus),
+  // The first passkey on a fresh install, with no code (ADR-SEC-015): only while none exists.
+  firstRunOptions: async () => (await postJson("/api/passkey/first/options", {}, PasskeyOptions)).options,
+  firstRun: (credential: unknown) => postJson("/api/passkey/first", { credential }, PasskeyStatus),
   ask: askChat,
   // A conversation per project (F19 slice 3): read back the one going on; New chat ends it.
   conversation: (workspace: string | null) => getJson(`${chatPath(workspace)}/conversation`, ChatThread),

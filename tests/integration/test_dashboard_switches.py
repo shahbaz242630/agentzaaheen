@@ -205,14 +205,19 @@ def test_set_up_a_passkey_then_approve_and_refuse_over_http(
     assert "sign in with Windows Hello" in out
     with TestClient(app, base_url="http://localhost:8765") as client:
         assert client.get("/api/registry").status_code == 401  # nothing shown before signing in
-        assert client.get("/api/passkey").json() == {"enrolled": False, "enrolment_open": True}
+        status = client.get("/api/passkey").json()
+        assert status == {
+            "enrolled": False, "enrolment_open": True, "first_run_open": True, "set_up_at": None
+        }  # fmt: skip
         options = client.post("/api/passkey/enrol/options", json={"code": code}, headers=HERE).json()[
             "options"
         ]
         done = client.post(
             "/api/passkey/enrol", json={"code": code, "credential": device.register(options)}, headers=HERE
         )
-        assert done.json() == {"enrolled": True, "enrolment_open": False}
+        assert {k: done.json()[k] for k in ("enrolled", "enrolment_open", "first_run_open")} == {
+            "enrolled": True, "enrolment_open": False, "first_run_open": False
+        }  # fmt: skip
         assert client.get("/api/session").json() == {"required": True, "signed_in": True}  # set-up signs in
 
         # Off, ask, approve with Windows Hello: on again.
@@ -227,6 +232,39 @@ def test_set_up_a_passkey_then_approve_and_refuse_over_http(
         refused = client.post(f"/api/registry/requests/{request}/refuse", json={}, headers=HERE)
         assert refused.json()["requests"] == []
         assert states(client)["triage-failing-build"] == "off"
+
+
+def test_a_fresh_install_sets_up_its_first_passkey_on_the_sign_in_page_with_no_code(
+    ui: Path, laptop_url: SecretStr, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ADR-SEC-015: no code is printed or needed while no passkey exists; once one does, the door shuts."""
+    owner = SoftAuthenticator()
+    app = start(ui, laptop_url, sign_in=True)
+    assert "The code to type" not in capsys.readouterr().out
+    this_computer = ("127.0.0.1", 50000)
+    with TestClient(app, base_url="http://localhost:8765", client=this_computer) as client:
+        assert client.get("/api/passkey").json()["first_run_open"] is True
+        no_origin = client.post("/api/passkey/first/options", json={}, headers={REQUEST_HEADER: "1"})
+        assert no_origin.status_code == 403
+        options = client.post("/api/passkey/first/options", json={}, headers=HERE).json()["options"]
+        done = client.post("/api/passkey/first", json={"credential": owner.register(options)}, headers=HERE)
+        assert done.status_code == 200
+        assert (done.json()["enrolled"], done.json()["first_run_open"]) == (True, False)
+        assert done.json()["set_up_at"] is not None  # shown on the Customize page
+        assert client.get("/api/session").json() == {"required": True, "signed_in": True}  # it signs in
+
+        other = TestClient(app, base_url="http://localhost:8765", client=this_computer)  # another browser
+        refused = other.post("/api/passkey/first/options", json={}, headers=HERE)
+        assert (refused.status_code, refused.json()) == (403, {"detail": "passkey.first_run_closed"})
+        assert other.get("/api/registry").status_code == 401
+
+
+def test_our_servers_copy_never_offers_the_first_run_set_up(ui: Path, laptop_url: SecretStr) -> None:
+    app = start(ui, laptop_url)  # --no-sign-in: our server's copy, which serves no pages
+    with TestClient(app, base_url="http://localhost:8765", client=("127.0.0.1", 50000)) as client:
+        assert client.get("/api/passkey").json()["first_run_open"] is False
+        refused = client.post("/api/passkey/first/options", json={}, headers=HERE)
+        assert (refused.status_code, refused.json()) == (403, {"detail": "passkey.first_run_closed"})
 
 
 def test_the_server_token_and_model_key_saved_with_windows_hello_go_with_each_call_to_our_server(

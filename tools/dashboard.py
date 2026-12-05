@@ -36,12 +36,15 @@ page's on/off switches work and are remembered in the laptop database
 and the chat may use only what is on. Requests are approved with a Windows
 Hello passkey (ADR-SEC-007); passkeys need a name, not an IP, so the
 dashboard is opened at http://localhost (it still listens on 127.0.0.1 only).
-``--enrol-passkey`` allows the one-time passkey set-up and prints the code
-the page asks for. With ``--switches`` the page also asks for a Windows Hello
-sign-in before it shows anything (ADR-SEC-010; 3 hours idle, 12 hours at most,
-a restart signs out); a new passkey made with the code signs in too, which is
-how a lost one is recovered. ``--no-sign-in`` turns that off (our server's
-copy, which serves no pages and answers only on 127.0.0.1). ``--uptime FILE``
+On a fresh install, while no passkey exists yet, the sign-in page offers "Set
+up Windows Hello" with no code (ADR-SEC-015; this computer's own page only, and
+never once a passkey exists). ``--enrol-passkey`` allows set-up or replacement
+with a one-time code it prints, which the page asks for. With ``--switches`` the
+page also asks for a Windows Hello sign-in before it shows anything
+(ADR-SEC-010; 3 hours idle, 12 hours at most, a restart signs out); a new
+passkey signs in too, and one made with the code is how a lost one is
+recovered. ``--no-sign-in`` turns that off (our server's copy, which serves no
+pages and answers only on 127.0.0.1). ``--uptime FILE``
 checks each project's public addresses once (status only, never the page)
 from the local list ``projects/uptime.yaml`` (``tools.dashboard_uptime``)
 and shows them on each project's Uptime card, re-checking every 5 minutes;
@@ -70,7 +73,7 @@ Usage:
     uv run python -m tools.dashboard --model-url http://127.0.0.1:8766
     uv run python -m tools.dashboard --bundles ~/.claude/plugins
     uv run python -m tools.dashboard --switches     # after: uv run python -m tools.laptop_db up
-    uv run python -m tools.dashboard --switches --enrol-passkey   # once, to set up the passkey
+    uv run python -m tools.dashboard --switches --enrol-passkey   # to replace a lost passkey
     uv run python -m tools.dashboard --uptime projects/uptime.yaml --ntfy-topic-env AGENTZAAHEEN_NTFY_TOPIC
     uv run python -m tools.dashboard --supabase projects/supabase.yaml
     uv run python -m tools.dashboard --model-url http://127.0.0.1:8766 --fixes projects/fixes.yaml
@@ -424,7 +427,9 @@ def _parser() -> argparse.ArgumentParser:
         help="the customer-name fingerprint key: agents' findings are checked for our customers' names",
     )
     parser.add_argument(
-        "--enrol-passkey", action="store_true", help="allow the one-time passkey set-up (needs --switches)"
+        "--enrol-passkey",
+        action="store_true",
+        help="allow passkey set-up or replacement with a printed code (needs --switches)",
     )
     parser.add_argument(
         "--no-sign-in", action="store_true", help="do not ask for a Windows Hello sign-in (our server's copy)"
@@ -583,6 +588,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             clock,
             site=Site(origin=f"http://localhost:{ns.port}"),
             enrol_code=code,
+            # The first passkey with no code (ADR-SEC-015): only where the page asks for sign-in, so
+            # never on our server's copy (--no-sign-in, which serves no pages).
+            first_run=not ns.no_sign_in,
             library=library,
             keyring=vault_key.load_keyring(ns.vault_key),
             tools=agent_tools(search=search is not None),

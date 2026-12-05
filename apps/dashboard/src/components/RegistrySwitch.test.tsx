@@ -233,6 +233,28 @@ describe("the registry switches", () => {
     ]);
   });
 
+  it("says when the passkey was set up, and keeps that above the tabs for a day", async () => {
+    atLocalhost();
+    const justNow = new Date(Date.now() - 60_000).toISOString();
+    serve({}, { ...ENROLLED, set_up_at: justNow });
+    view(page);
+    const notice = await screen.findByRole("note");
+    expect(notice).toHaveTextContent("A passkey was set up at");
+    expect(notice).toHaveTextContent(new Date(justNow).toLocaleString());
+    expect(notice).toHaveTextContent("If that wasn't you");
+    expect(screen.queryByRole("textbox", { name: "Code" })).not.toBeInTheDocument();
+  });
+
+  it("an older passkey's set-up time waits on its own tab", async () => {
+    atLocalhost();
+    serve({}, { ...ENROLLED, set_up_at: "2026-10-20T12:00:00Z" });
+    view(page);
+    await screen.findByRole("tab", { name: /Passkeys/ });
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /Passkeys/ }));
+    expect(await screen.findByRole("note")).toHaveTextContent("A passkey was set up at");
+  });
+
   it("offers to replace a lost passkey, with a warning, when started with the code", async () => {
     serve({}, { enrolled: true, enrolment_open: true });
     atLocalhost();

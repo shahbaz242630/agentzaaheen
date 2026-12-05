@@ -61,6 +61,17 @@ export async function setUpPasskey(code: string) {
   return api.enrol(code, asJson(credential));
 }
 
+// Set up the first passkey on a fresh install (ADR-SEC-015): no code, only while none exists yet.
+export async function setUpFirstPasskey() {
+  ready();
+  const options = await api.firstRunOptions();
+  const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(
+    options as unknown as PublicKeyCredentialCreationOptionsJSON,
+  );
+  const credential = await windowsHello(() => navigator.credentials.create({ publicKey }));
+  return api.firstRun(asJson(credential));
+}
+
 // Approve one request: Windows Hello signs a challenge made for that request only.
 export async function approveWithPasskey(requestId: string): Promise<RegistryPage> {
   ready();
