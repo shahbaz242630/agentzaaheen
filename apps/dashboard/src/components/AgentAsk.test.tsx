@@ -68,7 +68,7 @@ describe("asking an agent", () => {
     render(<AgentAsk slug="eva" agent={agent} />);
     expect(await screen.findByText("Two status pages")).toBeInTheDocument();
     expect(screen.getByText("Upptime and <b>Cachet</b>.")).toBeInTheDocument();
-    expect(screen.getByText(/Sources \(not opened\): https:\/\/github.com\/upptime\/upptime/)).toBeInTheDocument();
+    expect(screen.getByText(/Sources \(plain text for safety, not clickable\): https:\/\/github.com\/upptime\/upptime/)).toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(screen.getByText(/cited a link it never read/)).toBeInTheDocument();
     expect(screen.getByText(/check before relying on it/)).toBeInTheDocument();

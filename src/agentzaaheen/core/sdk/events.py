@@ -314,7 +314,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "model_answered": LogEvent(
         "info",
         what="The local model answered in {duration_ms} ms.",
-        why="The dashboard chat asked it a question.",
+        why="The dashboard chat or one of the agents asked it a question.",
     ),
     "push_secret_refused": LogEvent(
         "warning",
