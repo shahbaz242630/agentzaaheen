@@ -351,7 +351,7 @@ def _passkey_routes(app: FastAPI, switches: RegistrySwitches | None, session: Se
             return await _stored(call)
         except PasskeyError as exc:
             closed = {"passkey.wrong_code", "passkey.enrol_closed", "passkey.first_run_closed"}
-            status = 403 if exc.code in closed else 409
+            status = 429 if exc.code == "passkey.first_run_wait" else 403 if exc.code in closed else 409
             raise HTTPException(status_code=status, detail=exc.code) from None
 
     @app.post("/api/registry/requests/{request_id}/approve/options", dependencies=[Depends(_refuse_foreign)])

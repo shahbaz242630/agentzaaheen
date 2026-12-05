@@ -15,7 +15,7 @@ import {
   setUpPasskey,
   signInWithPasskey,
 } from "../passkey";
-import { PasskeyPanel } from "./PasskeyPanel";
+import { PasskeyPanel, SetUpNotice, setUpWithinADay } from "./PasskeyPanel";
 import { BrandMark } from "./ui/BrandMark";
 import { BUTTON_PRIMARY, NOTE_WARN } from "./ui/controlStyles";
 
@@ -25,6 +25,7 @@ const SIGN_IN_PROBLEM: Record<string, string> = {
   "registry.no_passkey": "There is no passkey on this computer yet. Set up Windows Hello first.",
   "passkey.first_run_closed":
     "A passkey is already set up for Agent Zaaheen on this computer, so a new one can't be added here. Sign in with it instead.",
+  "passkey.first_run_wait": "Too many tries that didn't work. Setting up waits one minute; then try again.",
   "passkey.not_local": "Windows Hello can only be set up from this computer, with the dashboard open at localhost.",
   "passkey.not_verified": "Windows Hello did not confirm it, so nothing was set up. Please try again.",
   "registry.store_unavailable": "Agent Zaaheen's database is not answering, so nothing could be set up. Is it running?",
@@ -47,13 +48,17 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [passkey, setPasskey] = useState<PasskeyStatus | null>(null);
+  // A passkey set up in the last day is named here too, so one nobody here made is seen (ADR-SEC-015).
+  const [recent, setRecent] = useState(false);
   const onAddress = onPasskeyAddress();
 
   useEffect(() => {
     let live = true;
     api.passkey().then(
       (status) => {
-        if (live) setPasskey(status);
+        if (!live) return;
+        setPasskey(status);
+        setRecent(status.enrolled && setUpWithinADay(status));
       },
       () => {
         if (live) setPasskey(null);
@@ -138,6 +143,11 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
                 . Open the dashboard there.
               </span>
             </p>
+          )}
+          {recent && passkey?.set_up_at && (
+            <div className="mt-3">
+              <SetUpNotice at={passkey.set_up_at} />
+            </div>
           )}
           {error && (
             <p role="alert" className="mt-3 inline-flex items-start gap-1.5 text-[13px] text-alert">

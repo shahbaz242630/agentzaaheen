@@ -106,6 +106,8 @@ class FakeSwitches:
 
     async def first_run_options(self) -> dict[str, Any]:
         self.calls.append(("first_run_options", None))
+        if self.passkey_error:
+            raise PasskeyError(self.passkey_error)
         if self.enrolled or not self.first_run_open:
             raise PasskeyError("passkey.first_run_closed")
         return {"challenge": "first"}
@@ -373,3 +375,11 @@ def test_the_first_run_set_up_takes_only_a_credential() -> None:
 def test_without_a_database_there_is_no_first_run_set_up() -> None:
     response = local_client(None).post(f"{FIRST}/options", json={}, headers=HERE)
     assert (response.status_code, response.json()["detail"]) == (503, "registry.read_only")
+
+
+def test_too_many_refused_first_run_tries_make_it_wait() -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    switches.passkey_error = "passkey.first_run_wait"
+    response = local_client(switches).post(f"{FIRST}/options", json={}, headers=HERE)
+    assert (response.status_code, response.json()["detail"]) == (429, "passkey.first_run_wait")

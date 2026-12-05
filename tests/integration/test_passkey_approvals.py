@@ -658,3 +658,35 @@ def test_a_bad_first_run_answer_is_refused_audited_and_leaves_the_window_open(te
 
     assert session(test_db, use, code=None, first_run=True) == ("passkey.not_verified", True)
     assert audit(test_db) == [("passkey.first_run", "deny", "passkey.not_verified")]
+
+
+def test_refused_first_run_tries_are_audited_at_most_five_before_a_minutes_wait(
+    test_db: ScratchDb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A local process hammering the closed door cannot flood the audit log."""
+    owner, intruder = SoftAuthenticator(), SoftAuthenticator()
+    clock = Clock()
+
+    async def use(passkeys: PasskeyApprovals, _c: RegistryControl) -> list[str]:
+        await enrol(passkeys, owner)  # a passkey exists, so the first-run door is closed
+        codes = []
+        for _ in range(8):
+            with pytest.raises(PasskeyError) as refused:
+                await passkeys.first_run_options()
+            codes.append(refused.value.code)
+        with pytest.raises(PasskeyError) as answer:  # the answer route waits too
+            await passkeys.first_run(intruder.register(enrol_options(SITE, b"c" * 32, [])))
+        codes.append(answer.value.code)
+        clock.now += timedelta(minutes=1, seconds=1)
+        with pytest.raises(PasskeyError) as later:
+            await passkeys.first_run_options()
+        codes.append(later.value.code)
+        return codes
+
+    codes = session(test_db, use, first_run=True, clock=clock)
+    closed, wait = "passkey.first_run_closed", "passkey.first_run_wait"
+    assert codes == [closed] * 5 + [wait] * 4 + [closed]
+    assert [row for row in audit(test_db) if row[0] == "passkey.first_run"] == [
+        ("passkey.first_run", "deny", closed)
+    ] * 6  # five, the wait (nothing written), then one more after the minute
+    assert len(lines(capsys, "passkey_first_run_waiting")) == 1

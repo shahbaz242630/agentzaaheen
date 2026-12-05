@@ -12,6 +12,13 @@ import { BUTTON_PRIMARY, FIELD_BOX, FIELD_BOX_INPUT, FIELD_BOX_LABEL, NOTE_WARN 
 import { KeySaved, KeyTitle } from "./ui/KeySaved";
 import { Panel } from "./ui/Panel";
 
+// For a day after a passkey is set up, its notice is shown first (Customize and the sign-in screen).
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function setUpWithinADay(status: PasskeyStatus): boolean {
+  return status.set_up_at ? Date.now() - Date.parse(status.set_up_at) < DAY_MS : false;
+}
+
 interface Props {
   status: PasskeyStatus;
   onAddress: boolean;
@@ -111,8 +118,8 @@ export function PasskeyPanel({ status, onAddress, busy, onSetUp }: Props) {
   );
 }
 
-// When the passkey was set up, with what to do if it wasn't you.
-function SetUpNotice({ at }: { at: string }) {
+// When the passkey was set up, with what to do if it wasn't you (also on the sign-in screen for a day).
+export function SetUpNotice({ at }: { at: string }) {
   return (
     <p role="note" className="text-[13px] text-body">
       A passkey was set up at <span className="font-mono tabular">{new Date(at).toLocaleString()}</span>. If that

@@ -26,7 +26,7 @@ import { CustomPluginsPanel } from "./CustomPluginsPanel";
 import { McpPanel, mcpProblem } from "./McpPanel";
 import { ServerTokenPanel } from "./ServerTokenPanel";
 import { ModelKeyPanel } from "./ModelKeyPanel";
-import { PasskeyPanel } from "./PasskeyPanel";
+import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
 import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
 import {
@@ -48,9 +48,6 @@ type Shelf = "yours" | "discover";
 // The MCP tab holds custom MCP servers (ADR-041), and the last the passkey and the keys it guards (both only
 // with switches: they live in the laptop database).
 type Tab = Kind | "mcp" | "keys";
-
-// For a day after a passkey is set up, its notice stays above the tabs.
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const TABS: { kind: Tab; label: string }[] = [
   { kind: "connector", label: "Connectors" },
@@ -111,7 +108,7 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
       (status) => {
         if (!live) return;
         setPasskey(status);
-        setSetUpToday(status.set_up_at ? Date.now() - Date.parse(status.set_up_at) < DAY_MS : false);
+        setSetUpToday(setUpWithinADay(status));
       },
       () => {
         if (live) setPasskey(null);

@@ -660,6 +660,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="If the owner did not just set up Windows Hello, treat this computer as unsafe and replace "
         "the passkey with the start-up code.",
     ),
+    "passkey_first_run_waiting": LogEvent(
+        "warning",
+        what="Setting up the first passkey with no code now waits 1 minute.",
+        why="Five tries were refused within 10 minutes; the wait keeps the audit log from being flooded.",
+        next="If the owner did not make those tries, check what else is running on this computer.",
+    ),
     "passkey_first_run_not_local": LogEvent(
         "warning",
         what="A try to set up the first passkey with no code was refused: it did not come from this "

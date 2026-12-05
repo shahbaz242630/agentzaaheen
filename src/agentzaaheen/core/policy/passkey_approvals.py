@@ -33,6 +33,7 @@ from agentzaaheen.core.auth import (
     Challenges,
     KnownPasskey,
     PasskeyError,
+    SignInWait,
     Site,
     approve_options,
     enrol_options,
@@ -51,6 +52,7 @@ MAX_WRONG_CODES = 5
 CHAIRMAN = "user:chairman"
 ENROL = "enrol"
 FIRST_RUN_CLOSED = "passkey.first_run_closed"
+FIRST_RUN_WAIT = "passkey.first_run_wait"
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,9 @@ class PasskeyApprovals:
         self._challenges = Challenges(clock)
         self._first_run = first_run
         self._first_lock = asyncio.Lock()  # one first-run set-up at a time here; the database guards the rest
+        # Refused first-run tries wait like failed sign-ins (5 in 10 minutes, then 1 minute), so a local
+        # process cannot flood the audit log: at most 5 audited refusals before each minute's wait.
+        self._first_wait = SignInWait(clock)
 
     async def _known(self) -> list[KnownPasskey]:
         row = await self._rows.active()
@@ -147,10 +152,18 @@ class PasskeyApprovals:
     async def first_run_options(self) -> dict[str, object]:
         """Options to make the first passkey with no code: only while none exists (ADR-SEC-015)."""
         now = self._clock()
+        if self._first_wait.waiting():
+            raise PasskeyError(FIRST_RUN_WAIT)
         if not self._first_run or await self._rows.active() is not None:
-            await self._audit("passkey.first_run", FIRST_RUN_CLOSED, now, allowed=False)
+            await self._first_refused(FIRST_RUN_CLOSED, now)
             raise PasskeyError(FIRST_RUN_CLOSED)
         return enrol_options(self._site, self._challenges.issue(FIRST_RUN), [])
+
+    async def _first_refused(self, reason: str, now: datetime) -> None:
+        """Audit one refused first-run try and count it; enough of them start a minute's wait."""
+        await self._audit("passkey.first_run", reason, now, allowed=False)
+        if self._first_wait.failed():
+            say(get_logger("agentzaaheen.passkey"), "passkey_first_run_waiting")
 
     async def first_run(self, answer: dict[str, object]) -> None:
         """Keep the first passkey made with no code; refused once any passkey exists. Audited either way.
@@ -160,6 +173,8 @@ class PasskeyApprovals:
         """
         async with self._first_lock:
             now = self._clock()
+            if self._first_wait.waiting():  # not audited: the wait is what keeps the audit log readable
+                raise PasskeyError(FIRST_RUN_WAIT)
             try:
                 if not self._first_run or await self._rows.active() is not None:
                     raise PasskeyError(FIRST_RUN_CLOSED)
@@ -168,8 +183,9 @@ class PasskeyApprovals:
                 if not await self._rows.add_first(row):  # another set-up got there first
                     raise PasskeyError(FIRST_RUN_CLOSED)
             except PasskeyError as exc:
-                await self._audit("passkey.first_run", exc.code, now, allowed=False)
+                await self._first_refused(exc.code, now)
                 raise
+            self._first_wait.succeeded()
             say(get_logger("agentzaaheen.passkey"), "passkey_first_run_set_up")
             await self._audit("passkey.first_run", "passkey.enrolled_first_run", now, allowed=True)
 
