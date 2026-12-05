@@ -353,8 +353,9 @@ def test_the_database_keeps_one_active_passkey_and_revoked_ones_stay_revoked(tes
             with pytest.raises(asyncpg.UniqueViolationError):
                 await conn.execute(
                     "INSERT INTO agentzaaheen.passkeys (tenant_id, credential_id, public_key, sign_count,"
-                    " created_by, created_at) VALUES ($1, $2, $3, 0, 'user:chairman', now())",
-                    TENANT, b"c" * 16, b"k" * 64,
+                    " created_by, created_at, rp_id, user_id) VALUES ($1, $2, $3, 0, 'user:chairman', now(),"
+                    " 'localhost', $4)",
+                    TENANT, b"c" * 16, b"k" * 64, active.user_id,
                 )  # fmt: skip
             with pytest.raises(asyncpg.CheckViolationError):
                 await conn.execute(

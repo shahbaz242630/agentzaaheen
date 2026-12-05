@@ -50,12 +50,14 @@ import secrets
 import sys
 import time
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid5
 
 import asyncpg
 from pydantic import SecretStr
 
+from agentzaaheen.core.policy import link_owner
 from agentzaaheen.core.store import Database, DatabaseSettings, WorkspaceRow, WorkspaceRows, migrate
 from tools import dev_db
 
@@ -206,6 +208,8 @@ async def set_up(admin: str, database: str = DATABASE) -> SecretStr:
 
     Safe to run every time: roles get their (derived) passwords again, and
     migrations, the tenant and the workspace already there are skipped. No project is added.
+    The first run after migration 0035 writes the audit entry linking ``user:chairman`` to the
+    owner's user id; later runs find it there and write nothing.
     """
     admin_password = urlsplit(admin).password or ""
     owner_password = derived_password(admin_password, OWNER)
@@ -236,6 +240,8 @@ async def set_up(admin: str, database: str = DATABASE) -> SecretStr:
         workspaces = WorkspaceRows(app.scoped(LAPTOP_TENANT))
         await workspaces.add_tenant("Agent Zaaheen")
         await workspaces.add(INSTALL_WORKSPACE)
+        # Once: the audit log says the old owner ``user:chairman`` is now a user with an id (ADR-042).
+        await link_owner(app, LAPTOP_TENANT, now=datetime.now(UTC))
     finally:
         await app.close()
     return url
