@@ -28,10 +28,11 @@ from pydantic import SecretStr
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.policy.connections import SERVER_IMPORT
 from agentzaaheen.core.store import AuditRows, Connections, Database, DatabaseSettings, WorkspaceRows
+from tests import sample_install
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import Server, run
+from tests.sample_install import SAMPLE_REPOS as GITHUB_REPOS
 from tools import dashboard, import_connector_keys, laptop_db, server_core, vault_key
-from tools.dashboard_sources import GITHUB_REPOS
 
 HERE = {REQUEST_HEADER: "1", "Origin": "http://localhost:8765"}
 HC_KEY = "hcr_" + "Ab3" * 9 + "x"
@@ -52,7 +53,9 @@ async def _admin(server: Server, *statements: str) -> None:
 def laptop_url(server: Server) -> Iterator[SecretStr]:
     name = f"e_{uuid4().hex}"  # named like the conftest's scratch databases, so a broken run is cleaned up
     try:
-        yield run(laptop_db.set_up(server.admin_url, name))
+        url = run(laptop_db.set_up(server.admin_url, name))
+        run(sample_install.seed(url))  # a fresh install has no projects; these tests want ours
+        yield url
     finally:
         run(
             _admin(

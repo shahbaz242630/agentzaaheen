@@ -1,6 +1,6 @@
 """Adding a project on the laptop, against a real database and a pretend GitHub (F17 slice 5a).
 
-The laptop set-up saves each of its five projects' repositories once; the
+Setting up again leaves every project and its repository as it was; the
 Add a project form lists only the repositories the token covers, marks the
 ones in use, and refuses one the token cannot read before anything is saved.
 A project added over HTTP is still there after a restart.
@@ -16,7 +16,8 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api.adding import RepoOption
 from agentzaaheen.core.policy import Added, LifecycleVerdict
-from agentzaaheen.core.store import Database, DatabaseSettings, WorkspaceSources
+from agentzaaheen.core.store import Database, DatabaseSettings, WorkspaceRows, WorkspaceSources
+from tests import sample_install
 from tests.integration.conftest import Server, run
 from tests.integration.test_dashboard_switches import OURS, _switches, laptop_url, start, ui
 from tools import laptop_db
@@ -25,7 +26,7 @@ from tools.dashboard_switches import LaptopSwitches
 
 __all__ = ["laptop_url", "ui"]  # pytest fixtures shared with the switches tests
 
-COVERED = [*laptop_db.LAPTOP_REPOS.values(), "shahbaz242630/Sage"]
+COVERED = [*sample_install.SAMPLE_REPOS.values(), "shahbaz242630/Sage"]
 
 
 def _github(request: httpx.Request) -> httpx.Response:
@@ -39,23 +40,25 @@ def _adding(url: SecretStr, token: SecretStr | None) -> tuple[LaptopAdding, Lapt
     return LaptopAdding(switches, token, httpx.MockTransport(_github)), switches
 
 
-def test_the_laptop_set_up_saves_each_project_s_repository_once(
+def test_set_up_again_never_removes_or_changes_a_project_or_its_repository(
     laptop_url: SecretStr, server: Server
 ) -> None:
-    run(laptop_db.set_up(server.admin_url, laptop_url.get_secret_value().rsplit("/", 1)[1]))  # twice is safe
+    # Our own laptop and server databases already hold our projects: a new set-up must leave them be.
+    run(laptop_db.set_up(server.admin_url, laptop_url.get_secret_value().rsplit("/", 1)[1]))
 
     async def body() -> dict[str, str | None]:
         db = await Database.open(DatabaseSettings(dsn=laptop_url))
         try:
             return {
                 w.slug: await WorkspaceSources(db.scoped(laptop_db.LAPTOP_TENANT, w.workspace_id)).github()
-                for w in laptop_db.LAPTOP_WORKSPACES
+                for w in await WorkspaceRows(db.scoped(laptop_db.LAPTOP_TENANT)).workspaces()
             }
         finally:
             await db.close()
 
-    # Agent Zaaheen's own workspace has no repository linked yet: it is saved with none.
-    assert run(body()) == {w.slug: laptop_db.LAPTOP_REPOS.get(w.slug) for w in laptop_db.LAPTOP_WORKSPACES}
+    # Agent Zaaheen's own workspace has no repository linked: it is saved with none.
+    expected = {w.slug: sample_install.SAMPLE_REPOS.get(w.slug) for w in sample_install.LAPTOP_WORKSPACES}
+    assert run(body()) == expected
 
 
 def test_the_form_lists_the_token_s_repositories_and_who_reads_them(laptop_url: SecretStr) -> None:

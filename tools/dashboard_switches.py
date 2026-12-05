@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -139,11 +139,18 @@ Prepare = Callable[[], Awaitable[SecretStr | None]]
 
 @dataclass(frozen=True)
 class Connected:
-    """The laptop database as the dashboard starts: where it is, how every item stands, its workspaces."""
+    """The laptop database as the dashboard starts: where it is, how every item stands, its workspaces.
+
+    ``slugs`` is every project address the install has used (archived ones too), which the local
+    lists given at start may name; ``repos`` is the GitHub repository each active project reads.
+    A fresh install has only its own workspace, so both start empty of projects (white label, G4).
+    """
 
     url: SecretStr
     standing: Standing
     workspaces: tuple[WorkspaceRow, ...]
+    slugs: frozenset[str] = field(default_factory=frozenset)
+    repos: Mapping[str, str] = field(default_factory=dict)
 
 
 def connect(registry: Registry, prepare: Prepare = laptop_db.prepare) -> Connected | None:
@@ -156,8 +163,12 @@ def connect(registry: Registry, prepare: Prepare = laptop_db.prepare) -> Connect
         db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=1))
         try:
             standing = await RegistryControl(db, LAPTOP_TENANT, registry).standing()
-            workspaces = await WorkspaceRows(db.scoped(LAPTOP_TENANT)).workspaces()
-            return Connected(url, standing, tuple(workspaces))
+            rows = WorkspaceRows(db.scoped(LAPTOP_TENANT))
+            workspaces = await rows.workspaces()
+            active = {w.slug for w in workspaces}
+            saved = await WorkspaceControl(db, LAPTOP_TENANT, datetime.now).repos()  # archived ones too
+            repos = {slug: repo for slug, repo in saved.items() if slug in active}
+            return Connected(url, standing, tuple(workspaces), frozenset(await rows.slugs()), repos)
         finally:
             await db.close()
 

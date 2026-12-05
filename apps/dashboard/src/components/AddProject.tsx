@@ -7,8 +7,9 @@ import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_ALERT } from "
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
 
 const REASON: Record<string, string> = {
-  "workspaces.read_only": "Adding a project needs the laptop database. Start the dashboard with --switches.",
-  "workspaces.store_unavailable": "The laptop database did not answer. Is it running?",
+  "workspaces.read_only":
+    "Adding a project needs Agent Zaaheen's database, and this copy was started without one. Restart it with its database turned on.",
+  "workspaces.store_unavailable": "Agent Zaaheen's database did not answer. Please try again in a minute.",
   "workspaces.not_allowed": "That is not allowed from here.",
   "workspaces.bad_name": "Give the project a name (up to 80 characters).",
   "workspaces.bad_repo": "That repository name is not written owner/name.",

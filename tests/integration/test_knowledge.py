@@ -21,6 +21,7 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.store import Database, DatabaseSettings, KnowledgeRows, StoreError, StoreErrorCode
+from tests import sample_install
 from tests.integration.conftest import connect_as, run
 from tests.integration.test_dashboard_switches import _switches, laptop_url
 from tools import knowledge_check, laptop_db
@@ -29,7 +30,7 @@ from tools.dashboard_knowledge import KnowledgeSync, LaptopKnowledge
 __all__ = ["laptop_url"]  # the pytest fixture shared with the switches tests
 
 NOW = datetime(2026, 10, 29, 9, 0, tzinfo=UTC)
-BY_SLUG = {w.slug: w for w in laptop_db.LAPTOP_WORKSPACES}
+BY_SLUG = {w.slug: w for w in sample_install.LAPTOP_WORKSPACES}
 ZAAHEEN, SANDOQ = BY_SLUG["zaaheen"], BY_SLUG["sandoq-kin"]
 SHA_A, SHA_B = "a" * 40, "b" * 40
 
@@ -251,7 +252,7 @@ def _sync(url: SecretStr, github: PretendGitHub, listed: dict[str, tuple[str, ..
         try:
             job = KnowledgeSync(
                 listed,
-                lambda: laptop_db.LAPTOP_WORKSPACES,
+                lambda: sample_install.LAPTOP_WORKSPACES,
                 switches.repos_in_use,
                 switches.knowledge,
                 token=SecretStr("t" * 40),
@@ -323,7 +324,7 @@ def test_a_crash_in_one_project_is_said_and_the_others_still_read(
 
             job = KnowledgeSync(
                 {"zaaheen": ("README.md",), "sandoq-kin": ("README.md",)},
-                lambda: laptop_db.LAPTOP_WORKSPACES,
+                lambda: sample_install.LAPTOP_WORKSPACES,
                 switches.repos_in_use,
                 odd_rows,
                 token=SecretStr("t" * 40),
@@ -364,7 +365,7 @@ def test_the_repository_list_failing_reads_nothing(capsys: pytest.CaptureFixture
 
     job = KnowledgeSync(
         {"zaaheen": ("README.md",)},
-        lambda: laptop_db.LAPTOP_WORKSPACES,
+        lambda: sample_install.LAPTOP_WORKSPACES,
         no_repos,
         no_rows,
         token=SecretStr("t" * 40),
