@@ -23,6 +23,7 @@ function card(over: Partial<Card>): Card {
     freshness: "fresh",
     last_success_at: "2026-12-05T02:00:00Z",
     sample: false,
+    connected: true,
     metrics: [{ label: "MRR", value: { kind: "money", minor: 124000, currency: "USD" }, detail: null }],
     entries: [],
     ...over,

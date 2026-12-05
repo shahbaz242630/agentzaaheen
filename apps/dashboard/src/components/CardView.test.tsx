@@ -13,6 +13,7 @@ const LIVE: Card = {
   freshness: "fresh",
   last_success_at: "2026-12-05T09:58:00Z",
   sample: false,
+  connected: true,
   metrics: [
     { label: "Up", value: { kind: "count", value: 9 }, detail: "of 10 addresses" },
     { label: "Down", value: { kind: "count", value: 1 }, detail: null },
