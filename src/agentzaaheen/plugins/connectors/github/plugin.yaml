@@ -47,7 +47,8 @@ connect:
     - "Pull requests: Read-only"
     - "Actions: Read-only"
   read_probe: GET /user/repos
-  write_probe: POST /user/repos
+  # On the chosen repository: a read-only token gets 403, one with Contents write 422 (no content sent).
+  write_probe: POST /repos/{repo}/git/blobs
   cards: [github]
   reread: 1h
   recheck: 1d

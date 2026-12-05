@@ -51,17 +51,9 @@ PADDLE_READ_BAD_KEY = ProbeAnswer(
     401,
     paddle_error("authentication_malformed", "Authentication header included, but incorrectly formatted."),
 )
-PADDLE_WRITE_REFUSED = ProbeAnswer(
-    403, paddle_error("forbidden", "You aren't permitted to perform this request.")
-)
-PADDLE_WRITE_VALIDATED = ProbeAnswer(  # a key with product.write: Paddle checked the fields
-    400,
-    {
-        **paddle_error("bad_request", "Invalid request."),
-        "errors": [{"field": "name", "message": "is required"}],
-    },
-)
-PADDLE_WRITE_CREATED = ProbeAnswer(201, {"data": {"id": "pro_01aaaaaaaaaaaaaaaaaaaaaaaa"}})
+# What a live read-only key got for POST /products {} (5 Dec 2026, status and code only): the content is
+# checked before the permissions, so a key that can write gets the same. Paddle therefore has no write probe.
+PADDLE_WRITE_ANY_KEY = ProbeAnswer(400, paddle_error("bad_request", "Invalid request."))
 
 # ---- GitHub (docs.github.com: REST errors; fine-grained tokens get "Resource not accessible ...")
 
@@ -79,28 +71,28 @@ GITHUB_WRITE_REFUSED = ProbeAnswer(
     403,
     {
         "message": "Resource not accessible by personal access token",
-        "documentation_url": "https://docs.github.com/rest/repos/repos#create-a-repository-for-the-authenticated-user",
+        "documentation_url": "https://docs.github.com/rest/git/blobs#create-a-blob",
         "status": "403",
     },
 )
-GITHUB_WRITE_VALIDATED = ProbeAnswer(  # a token with Administration: write: GitHub checked the fields
+GITHUB_WRITE_VALIDATED = ProbeAnswer(  # a token with Contents: write: GitHub checked the fields
     422,
     {
-        "message": "Repository creation failed.",
-        "errors": [{"resource": "Repository", "code": "missing_field", "field": "name"}],
-        "documentation_url": GITHUB_DOCS,
+        "message": 'Invalid request.\n\n"content" wasn\'t supplied.',
+        "documentation_url": "https://docs.github.com/rest/git/blobs#create-a-blob",
         "status": "422",
     },
 )
-GITHUB_WRITE_CREATED = ProbeAnswer(201, {"id": 1, "full_name": "acme-labs/new"})
+GITHUB_WRITE_NO_REPO = ProbeAnswer(404, {"message": "Not Found", "documentation_url": GITHUB_DOCS})
+GITHUB_WRITE_CREATED = ProbeAnswer(
+    201, {"sha": "c" * 40, "url": "https://api.github.com/repos/x/y/git/blobs/c"}
+)
 
 # ---- Supabase (supabase.com/docs: Management API; a scoped token lacking a permission gets 403)
 
-SUPABASE_READ_OK = ProbeAnswer(200, {})  # a JSON array of projects: only the status counts
+SUPABASE_READ_OK = ProbeAnswer(200, {"id": "abcdefghijklmnopqrst", "status": "ACTIVE_HEALTHY"})
 SUPABASE_READ_BAD_KEY = ProbeAnswer(401, {"message": "Unauthorized"})
-SUPABASE_WRITE_REFUSED = ProbeAnswer(
-    403, {"message": "Your access token does not have the required permissions for this action"}
-)
+SUPABASE_WRITE_REFUSED = ProbeAnswer(403, {"message": "Resource context not found"})  # seen 5 Dec 2026
 SUPABASE_WRITE_VALIDATED = ProbeAnswer(  # a token that may create projects: the missing fields were checked
     400, {"message": ["name must be a string", "organization_slug must be a string"]}
 )
@@ -152,7 +144,12 @@ def through_probe_client(  # the connector, its key and both answers, named
     read: ProbeAnswer,
     write: ProbeAnswer,
 ) -> tuple[ProbeResult, ProbeResult, list[httpx.Request]]:
-    """Both probes sent through the core's real ``ProbeClient``, limited to the manifest's two routes."""
+    """Both probes sent through the core's real ``ProbeClient``, limited to the manifest's routes.
+
+    The routes are filled from ``settings`` as the core fills them (``ConnectSpec.probe_routes``).
+    For a connector with ``write_probe: unavailable`` the client knows the read route only, so the
+    connector's write probe could not send anything even if it tried.
+    """
     spec = connect_spec(connector)
     seen: list[httpx.Request] = []
 
@@ -163,7 +160,7 @@ def through_probe_client(  # the connector, its key and both answers, named
     async def body() -> tuple[ProbeResult, ProbeResult]:
         async with ProbeClient(
             egress_host(connector),
-            routes=(spec.read_probe, spec.write_probe),
+            routes=spec.probe_routes(settings),
             secret_headers=key_headers,
             transport=httpx.MockTransport(serve),
         ) as http:

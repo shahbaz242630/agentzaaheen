@@ -1,10 +1,14 @@
 """Connecting Paddle from the dashboard: the key's proof and the Revenue card (F21 slice 3).
 
 - **Read probe:** ``GET /subscriptions`` (one row), the list the card reads first.
-- **Write probe:** ``POST /products`` with an empty body. A product needs a name
-  and a tax category, so even a key that may create products changes nothing:
-  Paddle answers 400 about the missing fields. A read-only key is refused
-  first, with 403 and the error code ``forbidden``, the only answer accepted.
+- **Write probe: unavailable.** Paddle checks a request's content before its
+  permissions: tried with a live read-only key (5 Dec 2026), ``POST /products``,
+  ``/customers`` and ``/discounts`` with an empty or half-empty body all
+  answered 400 ``bad_request``, exactly as a key that can write would. So no
+  harmless write can tell the two apart, nothing is sent
+  (:func:`~agentzaaheen.core.sdk.write_unverified`), and the key is connected
+  only when the owner attests they made it with only the read permissions
+  listed. The verdict, the connection and the audit say writes were not verified.
 - **Reader:** the existing :class:`PaddleSource`, payments from the start of this month.
 - **Card:** the same Revenue card the laptop's dashboard shows today.
 
@@ -26,17 +30,14 @@ from agentzaaheen.core.sdk import (
     ProbeHttp,
     ProbeResult,
     RevenueBatch,
-    WriteRefusal,
     judge_read,
-    judge_write,
     vendor_code,
+    write_unverified,
 )
 from agentzaaheen.plugins.connectors.paddle.adapter import API_VERSION_HEADER, PaddleSource
 from agentzaaheen.plugins.connectors.paddle.mapping import SOURCE
 
 READ_PATH = "/subscriptions"
-WRITE_PATH = "/products"
-REFUSAL = WriteRefusal(statuses=frozenset({403}), codes=frozenset({"forbidden"}))
 RECIPE = CardRecipe(card_id="paddle", title="Revenue", source_label="Paddle (live)", currency="USD")
 HEADERS = API_VERSION_HEADER
 
@@ -60,9 +61,8 @@ class PaddleConnect:
         return judge_read(answer.status, vendor_code(answer.body, "error", "code"))
 
     async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:  # noqa: ARG002
-        """A product with no name or tax category: nothing can be created, a read-only key gets 403."""
-        answer = await http.probe("POST", WRITE_PATH, params={}, body={})
-        return judge_write(answer.status, vendor_code(answer.body, "error", "code"), REFUSAL)
+        """Nothing is sent: Paddle allows no harmless write probe (``write_probe: unavailable``)."""
+        return write_unverified()
 
     async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:  # noqa: ARG002
         """Every subscription, this month's payments and every refund."""

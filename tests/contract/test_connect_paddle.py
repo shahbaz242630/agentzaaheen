@@ -1,4 +1,4 @@
-"""Connecting Paddle (F21 slice 3): the key's shape, both probes judged right, and the same Revenue card."""
+"""Connecting Paddle (F21 slice 3): live keys only, a read probe, no write probe, the same Revenue card."""
 
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ from agentzaaheen.core.sdk import (
     ProbeResult,
     ProbeVerdict,
     RevenueBatch,
+    WriteRefusal,
     judge_key,
+    judge_write,
 )
 from agentzaaheen.plugins.connectors.paddle import ALLOWED_HOSTS, LIVE_BASE_URL
 from agentzaaheen.plugins.connectors.paddle.connect import CONNECTABLE, HEADERS, RECIPE, key_headers
@@ -54,37 +56,41 @@ def test_only_a_live_key_has_the_right_shape() -> None:
     assert not SPEC.key_matches(LIVE_KEY[:-10])
 
 
-def test_a_read_only_key_passes_both_probes_through_the_core_client() -> None:
-    read, write, seen = probes(answers.PADDLE_READ_OK, answers.PADDLE_WRITE_REFUSED)
+def test_paddle_declares_it_has_no_harmless_write_probe_and_why() -> None:
+    assert not SPEC.write_provable
+    assert SPEC.unverified_reason == "Paddle checks a request's content before its permissions"
+    assert SPEC.probe_routes({}) == ("GET /subscriptions",)
+
+
+def test_the_read_runs_and_no_write_is_ever_sent() -> None:
+    read, write, seen = probes(answers.PADDLE_READ_OK, answers.PADDLE_WRITE_ANY_KEY)
     assert read.verdict is ProbeVerdict.PASSED
-    assert write.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
-    assert (write.status, write.code) == (403, "forbidden")
-    assert judge_key(read, write).accepted
-    get, post = seen
+    assert write.verdict is ProbeVerdict.UNVERIFIED
+    (get,) = seen  # the client knows only the read route; the connector does not even try a write
     assert (get.method, get.url.host, get.url.path) == ("GET", "api.paddle.com", "/subscriptions")
     assert get.url.params["per_page"] == "1"
-    assert (post.method, post.url.path, post.content) == ("POST", "/products", b"{}")
-    assert post.headers["Authorization"] == f"Bearer {LIVE_KEY}"
+    assert get.headers["Authorization"] == f"Bearer {LIVE_KEY}"
 
 
-def test_a_key_that_may_create_products_is_refused() -> None:
-    read, write, _ = probes(answers.PADDLE_READ_OK, answers.PADDLE_WRITE_VALIDATED)
-    assert write.verdict is ProbeVerdict.KEY_CAN_WRITE
-    verdict = judge_key(read, write)
-    assert (verdict.accepted, verdict.reason, verdict.alarm) == (False, KeyReason.KEY_CAN_WRITE, False)
+def test_a_key_that_reads_is_connected_only_on_the_owners_word() -> None:
+    read, write, _ = probes(answers.PADDLE_READ_OK, answers.PADDLE_WRITE_ANY_KEY)
+    attested = judge_key(read, write, attested=True)
+    assert (attested.accepted, attested.reason, attested.alarm) == (
+        True,
+        KeyReason.ACCEPTED_WRITE_UNVERIFIED,
+        False,
+    )
+    assert attested.write_unverified
+    bare = judge_key(read, write)
+    assert (bare.accepted, bare.reason) == (False, KeyReason.NOT_ATTESTED)
 
 
-def test_a_write_that_went_through_rings_the_alarm() -> None:
-    read, write, _ = probes(answers.PADDLE_READ_OK, answers.PADDLE_WRITE_CREATED)
-    verdict = judge_key(read, write)
-    assert (verdict.accepted, verdict.reason, verdict.alarm) == (False, KeyReason.WRITE_WENT_THROUGH, True)
-
-
-def test_a_403_without_paddles_forbidden_code_proves_nothing() -> None:
-    other = ProbeAnswer(403, answers.paddle_error("ip_not_allowed", "Not from this address."))
-    read, write, _ = probes(answers.PADDLE_READ_OK, other)
-    assert write.verdict is ProbeVerdict.UNEXPECTED
-    assert judge_key(read, write).reason is KeyReason.WRITE_UNEXPECTED
+def test_why_a_write_probe_cannot_work_for_paddle() -> None:
+    # Paddle checks the body first: a read-only key and a key that can write both get 400, so a write
+    # probe would refuse every key as "can write". The connector never sends one.
+    refusal = WriteRefusal(statuses=frozenset({403}), codes=frozenset({"forbidden"}))
+    answered = judge_write(answers.PADDLE_WRITE_ANY_KEY.status, "bad_request", refusal)
+    assert answered.verdict is ProbeVerdict.KEY_CAN_WRITE
 
 
 @pytest.mark.parametrize(
@@ -95,10 +101,12 @@ def test_a_403_without_paddles_forbidden_code_proves_nothing() -> None:
         (ProbeAnswer(503, {}), KeyReason.READ_FAILED),
     ],
 )
-def test_a_key_that_cannot_read_is_refused(answer: ProbeAnswer, reason: KeyReason) -> None:
-    read, write, _ = probes(answer, answers.PADDLE_WRITE_REFUSED)
+def test_a_key_that_cannot_read_is_refused_even_on_the_owners_word(
+    answer: ProbeAnswer, reason: KeyReason
+) -> None:
+    read, write, _ = probes(answer, answers.PADDLE_WRITE_ANY_KEY)
     assert read.verdict is ProbeVerdict.UNEXPECTED
-    assert judge_key(read, write).reason is reason
+    assert judge_key(read, write, attested=True).reason is reason
 
 
 def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:

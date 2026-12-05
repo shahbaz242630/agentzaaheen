@@ -41,7 +41,8 @@ def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert SPEC.cards == (RECIPE.card_id,)
     assert SPEC.reread == SUPABASE_SCHEDULE == timedelta(hours=1)
     assert SPEC.expiry.kind == "ask"
-    assert [setting.name for setting in SPEC.settings] == ["ref"]
+    assert [setting.name for setting in SPEC.settings] == ["ref", "unused"]
+    assert SPEC.probe_routes(SETTINGS) == (f"GET /v1/projects/{REF}", "POST /v1/projects")
 
 
 def test_only_a_scoped_token_has_the_right_shape() -> None:
@@ -64,7 +65,7 @@ def test_a_read_only_token_passes_both_probes_through_the_core_client() -> None:
     assert write.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
     assert judge_key(read, write).accepted
     get, post = seen
-    assert (get.method, get.url.host, get.url.path) == ("GET", "api.supabase.com", "/v1/projects")
+    assert (get.method, get.url.host, get.url.path) == ("GET", "api.supabase.com", f"/v1/projects/{REF}")
     assert (post.method, post.url.path, post.content) == ("POST", "/v1/projects", b"{}")
     assert post.headers["Authorization"] == f"Bearer {TOKEN}"
 
@@ -102,6 +103,27 @@ def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:
     live = build_card(CONNECTABLE.card(batch), batch, read_at=NOW, schedule=SPEC.reread, now=later)
     assert live == supabase_maker(batch, lambda: later)()
     assert live.id == "supabase"
+
+
+def test_services_switched_off_on_purpose_are_never_asked_about() -> None:
+    assert SPEC.setting_problem("unused", "rest") is None
+    assert SPEC.setting_problem("unused", "graphql") is not None  # not a service we know
+    unhealthy_rest = healthy_api()
+    unhealthy_rest[f"/v1/projects/{REF}/health"] = [
+        {"name": name, "healthy": name != "rest", "status": "ACTIVE_HEALTHY"}
+        for name in ("db", "auth", "rest", "storage", "realtime")
+    ]
+    api = FakeSupabaseApi(unhealthy_rest)
+    batch = asyncio.run(CONNECTABLE.reader(api, {**SETTINGS, "unused": ("rest",)}, NOW))
+    assert isinstance(batch, BackendHealth)
+    assert [service.name for service in batch.services] == ["db", "auth", "storage", "realtime"]
+    assert batch.healthy_services == len(batch.services)
+    asked = [params.get("services") for path, params in api.asked if path.endswith("/health")]
+    assert asked == ["db,auth,storage,realtime"]
+    # Without the setting, the same project shows rest as unhealthy, as the dashboard does today.
+    everything = asyncio.run(CONNECTABLE.reader(FakeSupabaseApi(unhealthy_rest), SETTINGS, NOW))
+    assert isinstance(everything, BackendHealth)
+    assert everything.healthy_services == len(everything.services) - 1
 
 
 def test_the_card_takes_a_projects_health_only() -> None:

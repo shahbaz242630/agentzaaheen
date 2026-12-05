@@ -32,6 +32,7 @@ connect:
       - "Choose New API key and name it Agent Zaaheen."
       - "Tick only the read permissions listed here. Leave every write permission off."
       - "Set an expiry date, save, and copy the key (it starts pdl_live_apikey_). Paste it here."
+      - "Paddle does not let us test that a key cannot change things, so confirm you ticked only these."
     deep_link: "https://vendors.paddle.com/authentication-v2"
   required_read_permissions:
     - subscription.read
@@ -39,7 +40,9 @@ connect:
     - adjustment.read
     - discount.read
   read_probe: GET /subscriptions
-  write_probe: POST /products
+  # Paddle answers 400 to any write with a bad body, whatever the key may do (tried 5 Dec 2026).
+  write_probe: unavailable
+  unverified_reason: "Paddle checks a request's content before its permissions"
   cards: [paddle]
   reread: 1h
   recheck: 1d

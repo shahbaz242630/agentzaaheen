@@ -5,15 +5,12 @@
 - **Read probe:** ``GET /user/repos`` (one repository), which any working
   fine-grained token may call. GitHub says when the token ends in the
   ``github-authentication-token-expiration`` header; that date is kept.
-- **Write probe:** ``POST /user/repos`` with an empty body. A repository needs
-  a name, so even a token that may create one changes nothing: GitHub answers
-  422. A token without write access is refused first with 403.
-
-  The probe routes must be plain paths (no repository in them), so this probe
-  shows the token cannot create repositories (Administration: write); it cannot
-  show the token lacks Contents or Issues write on the chosen repository. A
-  route built from the ``repo`` setting (``POST /repos/{owner}/{repo}/git/blobs``)
-  would; that needs the connect contract to allow setting placeholders.
+- **Write probe:** ``POST /repos/{repo}/git/blobs`` with an empty body, on the
+  chosen repository (the ``repo`` setting, checked against its pattern before
+  it is placed). A blob needs its content, so even a token with Contents write
+  (the power to push code, the biggest risk) changes nothing: GitHub answers
+  422. A read-only token is refused first with 403. A token that cannot see the
+  repository at all gets 404, which proves nothing, so it is refused too.
 - **Reader:** the existing :class:`GitHubSource` for the ``repo`` setting.
 - **Card:** the same Code card the laptop's dashboard shows today.
 """
@@ -34,6 +31,7 @@ from agentzaaheen.core.sdk import (
     ProbeResult,
     RepoHealth,
     WriteRefusal,
+    fill_path,
     judge_read,
     judge_write,
 )
@@ -41,7 +39,7 @@ from agentzaaheen.plugins.connectors.github.adapter import API_HEADERS, GitHubSo
 from agentzaaheen.plugins.connectors.github.mapping import SOURCE
 
 READ_PATH = "/user/repos"
-WRITE_PATH = "/user/repos"
+WRITE_PATH = "/repos/{repo}/git/blobs"  # the manifest's write_probe; {repo} is the owner/name setting
 EXPIRY_HEADER = "github-authentication-token-expiration"
 REFUSAL = WriteRefusal(statuses=frozenset({403}))  # GitHub sends a sentence, never a code
 RECIPE = CardRecipe(card_id="github", title="Code", source_label="GitHub (live)")
@@ -88,9 +86,9 @@ class GitHubConnect:
         answer = await http.probe("GET", READ_PATH, params={"per_page": "1"}, body=None)
         return judge_read(answer.status, key_expires_at=token_ends(answer.header(EXPIRY_HEADER)))
 
-    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:  # noqa: ARG002
-        """A repository with no name: nothing can be created, a read-only token gets 403."""
-        answer = await http.probe("POST", WRITE_PATH, params={}, body={})
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        """A blob with no content in the chosen repository: nothing is written, a read-only token gets 403."""
+        answer = await http.probe("POST", fill_path(WRITE_PATH, settings), params={}, body={})
         return judge_write(answer.status, None, REFUSAL)
 
     async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:

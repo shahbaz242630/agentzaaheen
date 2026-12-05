@@ -77,8 +77,17 @@ def test_a_read_only_token_passes_both_probes_and_its_end_date_is_kept() -> None
     assert judge_key(read, write).accepted
     get, post = seen
     assert (get.method, get.url.host, get.url.path) == ("GET", "api.github.com", "/user/repos")
-    assert (post.method, post.url.path, post.content) == ("POST", "/user/repos", b"{}")
+    # On the chosen repository, filled from its checked setting: Contents write is what it tests.
+    assert (post.method, post.url.path, post.content) == ("POST", f"/repos/{world.REPO}/git/blobs", b"{}")
     assert post.headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_the_write_route_is_this_connections_repository_only() -> None:
+    assert SPEC.write_probe == "POST /repos/{repo}/git/blobs"
+    assert SPEC.probe_routes(SETTINGS) == ("GET /user/repos", f"POST /repos/{world.REPO}/git/blobs")
+    for bad in ("acme/widget/../../admin", "acme/..", "-acme/widget"):
+        with pytest.raises(ValueError, match="'repo'"):
+            SPEC.probe_routes({"repo": bad})
 
 
 @pytest.mark.parametrize(
@@ -95,7 +104,7 @@ def test_the_end_date_is_read_from_githubs_header(value: str | None, expected: d
     assert token_ends(value) == expected
 
 
-def test_a_token_that_may_create_repositories_is_refused() -> None:
+def test_a_token_that_may_write_contents_is_refused() -> None:
     read, write, _ = probes(answers.GITHUB_READ_OK, answers.GITHUB_WRITE_VALIDATED)
     assert write.verdict is ProbeVerdict.KEY_CAN_WRITE
     verdict = judge_key(read, write)
@@ -108,8 +117,8 @@ def test_a_write_that_went_through_rings_the_alarm() -> None:
     assert (verdict.reason, verdict.alarm) == (KeyReason.WRITE_WENT_THROUGH, True)
 
 
-def test_a_404_on_the_write_proves_nothing() -> None:
-    read, write, _ = probes(answers.GITHUB_READ_OK, ProbeAnswer(404, {"message": "Not Found"}))
+def test_a_token_that_cannot_see_the_repository_proves_nothing() -> None:
+    read, write, _ = probes(answers.GITHUB_READ_OK, answers.GITHUB_WRITE_NO_REPO)
     assert judge_key(read, write).reason is KeyReason.WRITE_UNEXPECTED
 
 

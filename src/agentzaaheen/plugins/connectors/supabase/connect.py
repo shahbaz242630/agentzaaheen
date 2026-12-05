@@ -2,14 +2,16 @@
 
 - **Key:** a scoped personal access token only (``sbp_fc...``); an unscoped
   token can do everything the account can, so its format is refused.
-- **Read probe:** ``GET /v1/projects``, which a scoped token with "Projects
-  (account-wide): Read only" may call. (The card's own reads all carry the
-  project's ref in the path, and probe routes must be plain paths.)
+- **Read probe:** ``GET /v1/projects/{ref}``, the chosen project, the first
+  read the card makes ("Project settings: Read only"). The ``ref`` setting is
+  checked against its pattern before it is placed.
 - **Write probe:** ``POST /v1/projects`` with an empty body. A project needs a
   name, an organization and a database password, so even a token that may
   create projects changes nothing: Supabase answers 400. A token without
   "Organization projects: Read and write" is refused first with 403.
-- **Reader:** the existing :class:`SupabaseSource` for the ``ref`` setting.
+- **Settings:** ``ref``, and ``unused``: services the project switched off on
+  purpose (such as ``rest``), never asked about, so they never show as unhealthy.
+- **Reader:** the existing :class:`SupabaseSource` for those settings.
 - **Card:** the same Backend card the laptop's dashboard shows today.
 """
 
@@ -28,13 +30,14 @@ from agentzaaheen.core.sdk import (
     ProbeHttp,
     ProbeResult,
     WriteRefusal,
+    fill_path,
     judge_read,
     judge_write,
 )
 from agentzaaheen.plugins.connectors.supabase.adapter import API_HEADERS, SupabaseSource
 from agentzaaheen.plugins.connectors.supabase.mapping import SOURCE
 
-READ_PATH = "/v1/projects"
+READ_PATH = "/v1/projects/{ref}"  # the manifest's read_probe; {ref} is the project ref setting
 WRITE_PATH = "/v1/projects"
 REFUSAL = WriteRefusal(statuses=frozenset({403}))  # Supabase sends a sentence, never a code
 RECIPE = CardRecipe(card_id="supabase", title="Backend", source_label="Supabase (live)")
@@ -54,6 +57,12 @@ def ref_of(settings: ConnectSettings) -> str:
     return ref
 
 
+def unused_of(settings: ConnectSettings) -> tuple[str, ...]:
+    """The ``unused`` setting: services switched off on purpose (none if left out)."""
+    unused = settings.get("unused", ())
+    return (unused,) if isinstance(unused, str) else tuple(unused)
+
+
 class SupabaseConnect:
     """Supabase's ``connect.py``. Implements the SDK's ``Connectable``."""
 
@@ -62,9 +71,9 @@ class SupabaseConnect:
         """The connector id."""
         return SOURCE
 
-    async def read_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:  # noqa: ARG002
-        """The projects the token can see."""
-        answer = await http.probe("GET", READ_PATH, params={}, body=None)
+    async def read_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        """The chosen project, read the way the card reads it first."""
+        answer = await http.probe("GET", fill_path(READ_PATH, settings), params={}, body=None)
         return judge_read(answer.status)
 
     async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:  # noqa: ARG002
@@ -74,7 +83,7 @@ class SupabaseConnect:
 
     async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:
         """The chosen project's state, services, disk and the last day's API requests."""
-        return await SupabaseSource(http, ref_of(settings)).fetch(now=now)
+        return await SupabaseSource(http, ref_of(settings), unused=unused_of(settings)).fetch(now=now)
 
     def card(self, batch: ConnectorBatch) -> CardRecipe:
         """The Backend card."""
