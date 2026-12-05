@@ -14,7 +14,8 @@ What it does:
     (each project's external checks by the hour, and its uptime-target standing), the repository bundle
     the scout reads (paths and untrusted file text, secret files never), what a
     project is built with (languages, and providers code found), the model
-    levels of the model map (ADR-033), and spans: :func:`span`
+    levels of the model map (ADR-033), the connect proof (a pasted key's read
+    and write probes and the verdict on it, F21), and spans: :func:`span`
     opens one, :func:`traceparent` names the current one, and every log line
     inside a span carries its IDs (ADR-032); :func:`install_log_sink` lets
     telemetry ship each redacted line.
@@ -47,6 +48,25 @@ from agentzaaheen.core.sdk.backend import (
     ServiceHealth,
 )
 from agentzaaheen.core.sdk.code import REPO_PATTERN, BuildState, RepoHealth, RepoSource
+from agentzaaheen.core.sdk.connect import (
+    CardRecipe,
+    Connectable,
+    ConnectorBatch,
+    ConnectSettings,
+    KeyReason,
+    KeyVerdict,
+    ProbeAnswer,
+    ProbeHttp,
+    ProbeKind,
+    ProbeResult,
+    ProbeVerdict,
+    WriteRefusal,
+    judge_key,
+    judge_read,
+    judge_write,
+    probe_failed,
+    vendor_code,
+)
 from agentzaaheen.core.sdk.docs import DOC_SUFFIXES, DocPiece, doc_pieces, is_doc
 from agentzaaheen.core.sdk.events import LOG_EVENTS, LogEvent, elapsed_ms, say
 from agentzaaheen.core.sdk.expiry import (
@@ -200,9 +220,13 @@ __all__ = [
     "BuildLogSource",
     "BuildState",
     "BytesGetter",
+    "CardRecipe",
     "CertAnswer",
     "CertGetter",
     "CheckStatus",
+    "ConnectSettings",
+    "Connectable",
+    "ConnectorBatch",
     "DataClass",
     "DocPiece",
     "Event",
@@ -222,6 +246,8 @@ __all__ = [
     "JsonGetter",
     "JsonQuerier",
     "JsonReader",
+    "KeyReason",
+    "KeyVerdict",
     "Language",
     "LogEvent",
     "LogSink",
@@ -229,6 +255,11 @@ __all__ = [
     "ModelLevel",
     "Payment",
     "PaymentStatus",
+    "ProbeAnswer",
+    "ProbeHttp",
+    "ProbeKind",
+    "ProbeResult",
+    "ProbeVerdict",
     "ProjectState",
     "Provider",
     "ProviderCategory",
@@ -261,6 +292,7 @@ __all__ = [
     "UptimeHistory",
     "UptimeHour",
     "UptimeReport",
+    "WriteRefusal",
     "check_site",
     "clean_log",
     "combine_trust",
@@ -281,6 +313,9 @@ __all__ = [
     "is_secret_path",
     "is_sensitive_key",
     "judge",
+    "judge_key",
+    "judge_read",
+    "judge_write",
     "log_digest",
     "make_failed_step_log",
     "make_idempotency_key",
@@ -289,10 +324,12 @@ __all__ = [
     "pick_code",
     "pick_files",
     "pick_manifests",
+    "probe_failed",
     "redact",
     "redact_text",
     "say",
     "span",
     "trace_ids",
     "traceparent",
+    "vendor_code",
 ]

@@ -1,0 +1,292 @@
+"""The ``connect:`` block in a connector's ``plugin.yaml`` (F21): strict, optional, and safe to show."""
+
+from __future__ import annotations
+
+import copy
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+from agentzaaheen.core.registry import load_registry
+from agentzaaheen.core.registry.connectors import read_connect, read_connector
+from agentzaaheen.core.registry.files import ItemError
+
+PLUGINS = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
+
+CONNECT: dict[str, object] = {
+    "display_name": "Acme Billing",
+    "applies_to": "any",
+    "key_format": r"^rk_(live|test)_[A-Za-z0-9]{10,200}$",
+    "key_label": "Restricted key",
+    "settings": [
+        {"name": "account", "label": "Account name", "kind": "string", "pattern": r"^[a-z0-9-]{1,40}$"},
+        {"name": "site", "label": "Site address", "kind": "url", "required": False},
+    ],
+    "guide": {
+        "steps": ["Open Developers, then API keys.", "Create a restricted key with read access only."],
+        "deep_link": "https://dashboard.acme.test/apikeys/create",
+    },
+    "required_read_permissions": ["Products: read", "Subscriptions: read"],
+    "read_probe": "GET /items",
+    "write_probe": "POST /v1/products",
+    "cards": ["revenue"],
+    "reread": "1h",
+    "recheck": "1d",
+    "expiry": "default:90d",
+}
+
+
+def manifest(connect: object = None, **changes: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "id": "acme",
+        "type": "connector",
+        "version": "0.1.0",
+        "sdk": ">=1.5,<2",
+        "permissions": ["read"],
+        "egress": ["api.acme.test"],
+        "endpoints": ["GET /items"],
+        "credentials": [{"name": "api_key", "scope_hint": "read-only", "verify": True}],
+        "data_class": "internal",
+        "interface": {"display_name": "Acme", "category": "Ops", "description": "Reads items."},
+        "connect": connect,
+    }
+    base.update(changes)
+    return {key: value for key, value in base.items() if value is not None}
+
+
+def connect(**changes: object) -> dict[str, object]:
+    block = copy.deepcopy(CONNECT)
+    block.update(changes)
+    return {key: value for key, value in block.items() if value is not None}
+
+
+def folder(root: Path, fields: dict[str, object]) -> Path:
+    path = root / "acme"
+    path.mkdir()
+    (path / "plugin.yaml").write_text(yaml.safe_dump(fields), encoding="utf-8")
+    return path
+
+
+def refused(root: Path, fields: dict[str, object]) -> ItemError:
+    with pytest.raises(ItemError) as caught:
+        read_connector(folder(root, fields))
+    return caught.value
+
+
+# --- reading it -----------------------------------------------------------------------------------
+
+
+def test_a_manifest_without_a_connect_block_loads_as_before(tmp_path: Path) -> None:
+    path = folder(tmp_path, manifest())
+    assert read_connector(path).key_slots == ("api_key",)
+    assert read_connect(path) is None
+
+
+def test_every_connector_we_ship_still_loads() -> None:
+    registry = load_registry(PLUGINS)
+    assert registry.problems == ()
+    assert {c.id for c in registry.connectors} >= {"paddle", "github", "healthchecks", "supabase"}
+
+
+def test_the_block_is_read_with_durations_and_expiry_understood(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect())))
+    assert spec is not None
+    assert (spec.display_name, spec.applies_to, spec.cards) == ("Acme Billing", "any", ("revenue",))
+    assert (spec.reread, spec.recheck) == (timedelta(hours=1), timedelta(days=1))
+    assert (spec.expiry.kind, spec.expiry.days, spec.expiry.header) == ("default", 90, None)
+    assert [s.name for s in spec.settings] == ["account", "site"]
+    assert spec.settings[1].required is False
+
+
+def test_recheck_defaults_to_daily(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect(recheck=None))))
+    assert spec is not None
+    assert spec.recheck == timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("expiry", "kind", "header", "days"),
+    [
+        ("ask", "ask", None, None),
+        (
+            "header:github-authentication-token-expiration",
+            "header",
+            "github-authentication-token-expiration",
+            None,
+        ),
+        ("default:30d", "default", None, 30),
+    ],
+)
+def test_the_three_ways_to_know_when_a_key_ends(
+    tmp_path: Path, expiry: str, kind: str, header: str | None, days: int | None
+) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect(expiry=expiry))))
+    assert spec is not None
+    assert (spec.expiry.kind, spec.expiry.header, spec.expiry.days) == (kind, header, days)
+
+
+def test_it_may_name_the_projects_it_suits(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect(applies_to=["eva", "zaaheen"]))))
+    assert spec is not None
+    assert spec.applies_to == ("eva", "zaaheen")
+
+
+def test_5m_is_fine_and_reads_as_five_minutes(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect(reread="5m"))))
+    assert spec is not None
+    assert spec.reread == timedelta(minutes=5)
+
+
+# --- the key's shape and the settings ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("key", "fits"),
+    [
+        ("rk_live_" + "a" * 24, True),
+        ("rk_test_" + "B1" * 12, True),
+        ("sk_live_" + "a" * 24, False),  # a secret key can write: only restricted keys
+        ("rk_live_short", False),
+        (" rk_live_" + "a" * 24, False),
+        ("rk_live_" + "a" * 24 + "\n", False),
+        ("rk_live_" + "a" * 600, False),
+    ],
+)
+def test_a_pasted_key_is_checked_against_its_format(tmp_path: Path, key: str, fits: bool) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect())))
+    assert spec is not None
+    assert spec.key_matches(key) is fits
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "problem"),
+    [
+        ("account", "acme-co", None),
+        ("account", "Acme Co", "Account name is not in the expected form"),
+        ("site", "https://acme.test", None),
+        ("site", "http://acme.test", "Site address must be an https:// address"),
+        (
+            "site",
+            "https://acme.test/\x00",
+            "Site address is too long or holds characters that cannot be typed",
+        ),
+        ("nope", "x", "there is no setting called 'nope'"),
+    ],
+)
+def test_a_setting_value_is_checked_in_plain_english(
+    tmp_path: Path, name: str, value: str, problem: str | None
+) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect())))
+    assert spec is not None
+    assert spec.setting_problem(name, value) == problem
+
+
+# --- what refuses it ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"surprise": 1},  # strict: unknown fields refuse the manifest
+        {"display_name": ""},
+        {"applies_to": []},
+        {"applies_to": "some"},
+        {"applies_to": ["Eva"]},
+        {"applies_to": ["eva", "eva"]},
+        {"key_format": "rk_live_[a-z]+"},  # not anchored
+        {"key_format": "^rk_live_[a-z]+"},
+        {"key_format": r"^rk_live_[a-z]+\$"},  # an escaped $ is not an anchor
+        {"key_format": "^rk_(live$"},  # does not compile
+        {"key_format": "^(a+)+$"},  # a repeat inside a repeat can take very long
+        {"key_format": "^" + "a" * 200 + "$"},  # too long
+        {"key_label": None},
+        {"settings": [{"name": "api_token", "label": "Token"}]},  # a secret is not a setting
+        {"settings": [{"name": "account", "label": "A"}, {"name": "account", "label": "B"}]},
+        {"settings": [{"name": "account", "label": "A", "kind": "number"}]},
+        {"settings": [{"name": "account", "label": "A", "pattern": "[a-z]+"}]},
+        {"settings": [{"name": "Account", "label": "A"}]},
+        {"guide": {"steps": ["Do it."], "deep_link": "http://dashboard.acme.test/keys"}},
+        {"guide": {"steps": ["Do it."], "deep_link": "javascript:alert(1)"}},
+        {"guide": {"steps": [], "deep_link": "https://dashboard.acme.test/keys"}},
+        {"guide": {"steps": ["Do it."]}},
+        {"required_read_permissions": []},
+        {"read_probe": "GET /other"},  # must be one of the manifest's endpoints
+        {"read_probe": "POST /items"},
+        {"write_probe": "GET /v1/products"},
+        {"write_probe": "POST /v1/products/{id}"},  # no id in the path
+        {"write_probe": "POST /v1/products?name=x"},
+        {"write_probe": "POST /v1/../admin"},
+        {"cards": []},
+        {"cards": ["revenue", "revenue"]},
+        {"cards": ["Revenue"]},
+        {"reread": "30s"},
+        {"reread": "0m"},
+        {"reread": "2d"},  # slower than daily
+        {"reread": 60},
+        {"reread": "1 hour"},
+        {"recheck": "30m"},
+        {"recheck": "8d"},
+        {"expiry": "never"},
+        {"expiry": "header:"},
+        {"expiry": "default:90"},
+        {"expiry": "default:0d"},
+        {"expiry": "ask:me"},
+        {"expiry": None},
+    ],
+)
+def test_a_bad_connect_block_refuses_the_manifest(tmp_path: Path, change: dict[str, object]) -> None:
+    assert refused(tmp_path, manifest(connect(**change))).code == "registry.bad_manifest"
+
+
+def test_only_a_read_only_connector_can_be_connected(tmp_path: Path) -> None:
+    fields = manifest(connect(), permissions=["read", "draft"], endpoints=["GET /items", "POST /drafts"])
+    assert "read-only" in refused(tmp_path, fields).message
+
+
+def test_a_connectable_connector_needs_a_key_slot(tmp_path: Path) -> None:
+    assert "key slot" in refused(tmp_path, manifest(connect(), credentials=[])).message
+
+
+def test_a_key_itself_in_the_block_is_refused_as_a_secret(tmp_path: Path) -> None:
+    fields = manifest(connect(key_label="rk_live_" + "a" * 24))
+    assert refused(tmp_path, fields).code == "registry.secret_in_manifest"
+
+
+def test_the_reason_names_where_the_problem_is(tmp_path: Path) -> None:
+    error = refused(tmp_path, manifest(connect(cards=[])))
+    assert "connect.cards" in error.message
+
+
+def test_a_link_with_a_login_in_it_is_refused(tmp_path: Path) -> None:
+    guide = {"steps": ["Do it."], "deep_link": "https://someone@dashboard.acme.test/"}
+    assert refused(tmp_path, manifest(connect(guide=guide))).code in {
+        "registry.bad_manifest",
+        "registry.secret_in_manifest",
+    }
+
+
+def test_a_github_style_block_with_token_words_in_its_guide_is_fine(tmp_path: Path) -> None:
+    repo = {"name": "repo", "label": "Repository (owner/name)", "pattern": r"^[\w.-]{1,39}/[\w.-]{1,100}$"}
+    block = connect(
+        display_name="GitHub",
+        key_format=r"^github_pat_[A-Za-z0-9_]{82}$",
+        key_label="Fine-grained personal access token",
+        settings=[repo],
+        guide={
+            "steps": [
+                "Open Settings, then Developer settings, then Personal access tokens, then Fine-grained.",
+                "Give it read-only access to Actions, Contents, Issues, Metadata and Pull requests.",
+            ],
+            "deep_link": "https://github.com/settings/personal-access-tokens/new",
+        },
+        required_read_permissions=["Actions: read", "Contents: read", "Metadata: read"],
+        write_probe="POST /user/repos",
+        cards=["code"],
+        expiry="header:github-authentication-token-expiration",
+    )
+    spec = read_connect(folder(tmp_path, manifest(block)))
+    assert spec is not None
+    assert spec.key_matches("github_pat_" + "a" * 82)
+    assert not spec.key_matches("ghp_" + "a" * 36)
