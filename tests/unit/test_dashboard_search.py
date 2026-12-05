@@ -245,11 +245,18 @@ def test_a_count_we_cannot_trust_stops_the_outside_services_but_not_our_own(
     assert (tmp_path / "usage.json").read_text(encoding="utf-8") == text  # never overwritten
 
 
-def test_a_count_that_cannot_be_saved_is_not_sent(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    blocker = tmp_path / "blocked"
-    blocker.write_text("a file where the folder should be", encoding="utf-8")
-    usage = SearchUsage(blocker / "usage.json", Clock())
+def test_a_count_that_cannot_be_saved_is_not_sent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The swap-in fails (a full disk, a locked file): the same on Windows and Linux. (A file where the
+    # folder should be fails the *read* on Linux but only the save on Windows, so it is not used here.)
+    def refuse(self: Path, target: Path) -> Path:
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(Path, "replace", refuse)
+    usage = SearchUsage(tmp_path / "usage.json", Clock())
     assert asyncio.run(usage.take("exa", 5)) == (Taken.UNREADABLE, 0)
+    assert not (tmp_path / "usage.json").exists()  # nothing half-written in its place
     events = _events(capsys.readouterr().err)
     assert [(e["event"], e["action"]) for e in events] == [("web_search_usage_unreadable", "saved")]
 
