@@ -4,11 +4,12 @@
 through :func:`agentzaaheen.core.net.web_read.read_page` (address checked and
 pinned, robots.txt honoured, size and time capped).
 
-``web.search`` (slice 3, ADR-SEC-014) asks **our own** search on our server
-(SearXNG, through the tunnel, behind Cloudflare Access): the search leaves from
-our server, never this laptop, and no outside account or key is used. It
-exists only when the dashboard's model is our server (the same address and
-token).
+``web.search`` (slice 3, ADR-SEC-014) asks one search service at a time, in
+order (``tools.dashboard_search``): Exa, then Tavily (each only with its key,
+and only under its monthly allowance), then **our own** search on our server
+(SearXNG, through the tunnel, behind Cloudflare Access, only when the
+dashboard's model is our server). Only the words searched go out, to that one
+service. It exists only when at least one service is set up.
 
 Both are **read** tools that are **outbound** (free-form words or addresses go
 out): the gate's split-run rule refuses them in a run that holds private data
@@ -52,7 +53,7 @@ ToolRun = Callable[[Mapping[str, object], Target | None], Awaitable[str]]
 
 
 def web_tools(*, search: bool) -> dict[str, ToolSpec]:
-    """The web tools this dashboard can run: ``web.read`` always, ``web.search`` with our server's search."""
+    """The web tools this dashboard can run: ``web.read`` always, ``web.search`` with a search service."""
     return {WEB_READ: READ_SPEC, **({WEB_SEARCH: SEARCH_SPEC} if search else {})}
 
 
