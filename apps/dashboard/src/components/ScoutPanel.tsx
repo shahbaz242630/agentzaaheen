@@ -1,8 +1,10 @@
-import { Check, Plus, Search, Telescope } from "lucide-react";
+import { Check, CircleCheck, LoaderCircle, Plus, Search, SquareX, Telescope } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type RoleAdvice, type RoleChoice, type ScoutReport, type ScoutView } from "../api";
 import { ago, centsFrom } from "../format";
+import { BTN, BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
+import { Panel } from "./ui/Panel";
 
 // How often the page asks how a running scout is doing. A run takes about 5 minutes on the server's CPU.
 export const POLL_MS = 5000;
@@ -52,14 +54,6 @@ const STEPS: readonly [Step, string][] = [
   ["done", "Done"],
 ];
 
-const BUTTON = [
-  "inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-panel px-4 text-sm font-medium text-ink",
-  "hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50",
-].join(" ");
-const PRIMARY = [
-  "inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand px-5 text-sm font-semibold text-on-brand",
-  "hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50",
-].join(" ");
 
 type Load = { state: "loading" } | { state: "ready"; view: ScoutView } | { state: "failed" };
 
@@ -138,10 +132,18 @@ export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = 
     };
   }, [loaded, pollMs]);
 
-  if (loaded.state === "loading") return <p className="text-sm text-muted">Loading the scout…</p>;
+  const title = (
+    <span className="flex items-center gap-2">
+      <Telescope className="size-4 text-brand" strokeWidth={1.8} aria-hidden="true" />
+      The scout
+    </span>
+  );
+  // Until the scout has answered there is no panel yet, only a line (the panel appears once there is something in it).
+  if (loaded.state === "loading") return <p className="text-[13px] text-muted">Loading the scout…</p>;
   if (loaded.state === "failed") {
     return (
-      <p role="alert" className="text-sm text-alert">
+      <p role="alert" className="flex items-center gap-2 text-[13px] text-alert">
+        <SquareX className="size-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
         Could not load the scout.
       </p>
     );
@@ -151,16 +153,16 @@ export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = 
     made !== null ? "done" : scout.state === "done" ? "choose" : scout.state === "none" ? "connect" : "review";
 
   return (
-    <section aria-labelledby={`scout-${slug}`} className="flex flex-col gap-4 rounded-2xl border border-line bg-panel p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id={`scout-${slug}`} className="flex items-center gap-2 font-semibold text-ink">
-          <Telescope className="size-4 text-brand" aria-hidden="true" />
-          The scout
-        </h2>
-        <Steps current={step} />
-      </div>
-
-      <p className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted">
+    <Panel
+      title={title}
+      actions={
+        <div className="ml-auto">
+          <Steps current={step} />
+        </div>
+      }
+      bodyClassName="flex flex-col gap-4 p-4"
+    >
+      <p className="flex flex-wrap gap-x-6 gap-y-1 text-[13px] text-muted">
         <span>
           GitHub: {scout.repo ?? "the project's repository"}
           {scout.branch !== null && ` (${scout.branch})`}
@@ -170,42 +172,46 @@ export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = 
       </p>
 
       {problem !== null && (
-        <p role="alert" className="rounded-xl border border-alert bg-alert-soft px-4 py-2.5 text-sm text-ink">
+        <p role="alert" className="flex gap-2 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">
+          <SquareX className="mt-0.5 size-4 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
           {problem}
         </p>
       )}
 
       {!scout.connected && scout.state !== "done" && (
-        <p className="text-sm text-muted">{REASON["scout.not_connected"]}</p>
+        <p className="text-[13px] text-muted">{REASON["scout.not_connected"]}</p>
       )}
 
       {scout.state === "none" && scout.connected && (
         <div className="flex flex-wrap items-center gap-3">
-          <p className="text-sm text-muted">
+          <p className="text-[13px] text-muted">
             The scout reads {name}'s repository on our own server's model and recommends agents, each with its reason
             and the files it found.
           </p>
-          <button type="button" className={PRIMARY} disabled={asking} onClick={ask}>
+          <button type="button" className={BTN_PRIMARY} disabled={asking} onClick={ask}>
             {asking ? "Asking…" : "Ask the scout"}
           </button>
         </div>
       )}
 
       {scout.state === "running" && (
-        <p role="status" className="rounded-xl bg-brand-soft px-4 py-3 text-sm text-ink">
+        <p role="status" className="flex gap-2 rounded-md bg-brand-soft px-3 py-2.5 text-[13px] text-ink">
+          <LoaderCircle className="mt-0.5 size-4 shrink-0 text-brand motion-safe:animate-spin" strokeWidth={1.8} aria-hidden="true" />
+          <span>
           {STAGE[scout.stage ?? "reading"] ?? STAGE.reading}
           {scout.started_at !== null && ` Started ${ago(scout.started_at)}.`} You can leave this page; the scout keeps
           going.
+          </span>
         </p>
       )}
 
       {scout.state === "failed" && (
         <div className="flex flex-wrap items-center gap-3">
-          <p role="alert" className="text-sm text-ink">
+          <p role="alert" className="text-[13px] text-ink">
             {reasonWords(scout.reason)}
           </p>
           {scout.connected && (
-            <button type="button" className={BUTTON} disabled={asking} onClick={ask}>
+            <button type="button" className={BTN} disabled={asking} onClick={ask}>
               {asking ? "Asking…" : "Ask the scout again"}
             </button>
           )}
@@ -229,7 +235,7 @@ export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = 
           }}
         />
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -242,7 +248,7 @@ function Steps({ current }: { current: Step }) {
           key={step}
           aria-current={n === at ? "step" : undefined}
           className={[
-            "flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold",
+            "flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
             n === at ? "bg-brand text-on-brand" : n < at ? "bg-brand-soft text-brand-ink" : "bg-raised text-muted",
           ].join(" ")}
         >
@@ -307,7 +313,7 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-sm text-ink">{report.summary}</p>
+      <p className="text-[13px] text-ink">{report.summary}</p>
       <p className="text-xs text-faint">
         Scout finished{finishedAt !== null && ` ${ago(finishedAt)}`}. Every file it names was checked against the
         repository by code.
@@ -321,20 +327,23 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
       )}
 
       {made !== null && (
-        <p role="status" className="rounded-xl bg-ok-soft px-4 py-3 text-sm text-ink">
+        <p role="status" className="flex gap-2 rounded-md border border-ok-line bg-ok-soft px-3 py-2.5 text-[13px] text-ink">
+          <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={1.8} aria-hidden="true" />
+          <span>
           {made === 1 ? "1 agent was made" : `${String(made)} agents were made`}, switched off with no spending. Switch
           each on below when you are ready (Windows Hello).
+          </span>
         </p>
       )}
 
       <div className="flex flex-wrap items-start gap-4">
         <section aria-labelledby={`${ids}-rec`} className="flex min-w-0 flex-[3_1_28rem] flex-col">
-          <h3 id={`${ids}-rec`} className="font-semibold text-ink">
+          <h3 id={`${ids}-rec`} className="text-sm font-semibold text-ink">
             The scout recommends
           </h3>
-          <p className="mb-2 text-sm text-muted">Tick the agents you want. Nothing runs until you press Create.</p>
+          <p className="mb-2 text-[13px] text-muted">Tick the agents you want. Nothing runs until you press Create.</p>
           {recommended.length === 0 && (
-            <p className="text-sm text-muted">Nothing yet: the scout found no evidence in the code for any role.</p>
+            <p className="text-[13px] text-muted">Nothing yet: the scout found no evidence in the code for any role.</p>
           )}
           <ul className="flex flex-col divide-y divide-line border-t border-line">
             {recommended.map((advice) => (
@@ -364,14 +373,14 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
         </section>
 
         <aside aria-labelledby={`${ids}-lib`} className="flex min-w-0 flex-[2_1_20rem] flex-col gap-2">
-          <h3 id={`${ids}-lib`} className="font-semibold text-ink">
+          <h3 id={`${ids}-lib`} className="text-sm font-semibold text-ink">
             Add more from the library
           </h3>
-          <label htmlFor={`${ids}-find`} className="text-sm text-muted">
+          <label htmlFor={`${ids}-find`} className="text-[13px] text-muted">
             Search {library.length} roles
           </label>
           <div className="relative">
-            <Search className="pointer-events-none absolute top-3.5 left-3 size-4 text-faint" aria-hidden="true" />
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-faint" aria-hidden="true" />
             <input
               id={`${ids}-find`}
               type="search"
@@ -380,7 +389,7 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
               onChange={(event) => {
                 setFind(event.target.value);
               }}
-              className="min-h-11 w-full rounded-lg border border-line bg-panel pr-3 pl-9 text-sm text-ink"
+              className={`${FIELD} block min-h-9 w-full pl-9`}
             />
           </div>
           <ul className="flex flex-col divide-y divide-line border-t border-line">
@@ -403,9 +412,11 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
                         flip(role.id);
                       }}
                       className={[
-                        "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg border px-3 text-sm font-medium",
-                        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50",
-                        on ? "border-brand bg-brand-soft text-brand-ink" : "border-line bg-panel text-ink hover:bg-raised",
+                        "inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-md border px-2.5 text-[13px] font-medium",
+                        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-45",
+                        on
+                          ? "border-brand bg-brand-soft text-brand-ink"
+                          : "border-dashed border-line-strong text-body hover:border-brand hover:text-ink",
                       ].join(" ")}
                     >
                       {on ? "Added" : <Plus className="size-4" aria-hidden="true" />}
@@ -415,11 +426,11 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
               );
             })}
           </ul>
-          {matching.length === 0 && <p className="text-sm text-muted">No role matches "{find.trim()}".</p>}
+          {matching.length === 0 && <p className="text-[13px] text-muted">No role matches "{find.trim()}".</p>}
           {!showAll && query === "" && matching.length > LIBRARY_SHOWN && (
             <button
               type="button"
-              className={BUTTON}
+              className={BTN}
               onClick={() => {
                 setShowAll(true);
               }}
@@ -453,7 +464,7 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
             onChange={(event) => {
               setCapText(event.target.value);
             }}
-            className="min-h-11 w-40 rounded-lg border border-line bg-panel px-3 font-normal text-ink"
+            className={`${FIELD} figure block w-40 font-normal`}
           />
         </label>
         <p id={`${ids}-cap-help`} className="min-w-60 flex-1 text-sm text-muted">
@@ -462,11 +473,11 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
             : "Agents are made switched off and cannot spend until a cap is set. Setting a cap uses Windows Hello."}
         </p>
         {canAsk && (
-          <button type="button" className={BUTTON} disabled={busy || creating} onClick={onAsk}>
+          <button type="button" className={BTN} disabled={busy || creating} onClick={onAsk}>
             Ask the scout again
           </button>
         )}
-        <button type="submit" className={PRIMARY} disabled={busy || creating || wanted.length === 0 || cap === "bad"}>
+        <button type="submit" className={BTN_PRIMARY} disabled={busy || creating || wanted.length === 0 || cap === "bad"}>
           {creating ? "Creating…" : `Create ${String(wanted.length)} ${wanted.length === 1 ? "agent" : "agents"}`}
         </button>
       </form>
@@ -505,7 +516,7 @@ function Recommended({ advice, has, ticked, onFlip }: RecommendedProps) {
           {advice.title}
           {has && <span className="ml-2 text-sm font-normal text-muted">Already in this workspace</span>}
         </label>
-        <p id={`${id}-why`} className="text-sm text-ink">
+        <p id={`${id}-why`} className="text-[13px] text-ink">
           {advice.reason}
         </p>
         {advice.files.length > 0 && (

@@ -1,7 +1,10 @@
+import { Check, Minus } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { api, type Profile, type ProviderCategory, type RegistryPage } from "../api";
 import { ago } from "../format";
+import { LiveBadge } from "./ui/LiveBadge";
+import { Panel } from "./ui/Panel";
 
 type Load = { state: "loading" } | { state: "ready"; data: Profile } | { state: "failed" };
 
@@ -104,36 +107,47 @@ export function BuiltWith({ slug, registry }: Props) {
     };
   }, [slug]);
 
+  // The repository's name and the live mark show only once GitHub has really been read.
+  const read = loaded.state === "ready" && loaded.data.state === "ready" ? loaded.data : null;
   return (
-    <section aria-labelledby="built-with" className="flex flex-col gap-4 rounded-2xl border border-line bg-panel p-5">
-      <h2 id="built-with" className="text-base font-semibold text-ink">
-        Built with
-      </h2>
+    <Panel
+      title="Built with"
+      actions={
+        read?.repo != null && (
+          <span className="text-xs text-muted">
+            {read.repo}
+            {read.branch !== null && ` (${read.branch})`}
+          </span>
+        )
+      }
+      meta={read !== null ? <LiveBadge variant="tag" title="Read live from GitHub" /> : undefined}
+      bodyClassName=""
+    >
       <Body loaded={loaded} slug={slug} registry={registry} />
-    </section>
+    </Panel>
+  );
+}
+
+function Note({ children, alert = false }: { children: string; alert?: boolean }) {
+  return alert ? (
+    <p role="alert" className="p-4 text-sm text-alert">
+      {children}
+    </p>
+  ) : (
+    <p className="p-4 text-sm text-muted">{children}</p>
   );
 }
 
 function Body({ loaded, slug, registry }: { loaded: Load } & Props) {
-  if (loaded.state === "loading") return <p className="text-sm text-muted">Reading the repository…</p>;
-  if (loaded.state === "failed") {
-    return (
-      <p role="alert" className="text-sm text-alert">
-        Could not load what this project is built with.
-      </p>
-    );
-  }
+  if (loaded.state === "loading") return <Note>Reading the repository…</Note>;
+  if (loaded.state === "failed") return <Note alert>Could not load what this project is built with.</Note>;
   const profile = loaded.data;
   if (profile.state === "not_connected") {
-    return <p className="text-sm text-muted">GitHub is not connected, so the languages and providers can't be read.</p>;
+    return <Note>GitHub is not connected, so the languages and providers can't be read.</Note>;
   }
-  if (profile.state === "no_repo") return <p className="text-sm text-muted">No code repository is connected yet.</p>;
+  if (profile.state === "no_repo") return <Note>No code repository is connected yet.</Note>;
   if (profile.state === "failed") {
-    return (
-      <p role="alert" className="text-sm text-alert">
-        {(profile.reason && REASON[profile.reason]) ?? "GitHub could not be read just now."}
-      </p>
-    );
+    return <Note alert>{(profile.reason && REASON[profile.reason]) ?? "GitHub could not be read just now."}</Note>;
   }
   // Outside services Agent Zaaheen itself reads for this workspace (its connectors; not its own health checks).
   const connectors =
@@ -143,51 +157,96 @@ function Body({ loaded, slug, registry }: { loaded: Load } & Props) {
         )
       : [];
   const watched = new Set(connectors.map((c) => c.id));
+  const watching = profile.providers.filter((p) => watched.has(p.id)).length;
   // Watched, but not found in the code: connected some other way (e.g. a key the app keeps outside the code).
   const elsewhere = connectors.filter((c) => !profile.providers.some((p) => p.id === c.id)).map((c) => c.name);
+  const from = [
+    "From GitHub",
+    ...(profile.branch !== null ? [`${profile.branch} branch`] : []),
+    `read ${profile.checked_at ? ago(profile.checked_at) : "now"}`,
+    ...(profile.changed_at ? [`last change ${ago(profile.changed_at)}`] : []),
+  ];
   return (
-    <div className="flex flex-col gap-5">
-      <p className="text-xs text-faint">
-        {profile.repo} ({profile.branch}) · checked {profile.checked_at ? ago(profile.checked_at) : "now"}
-        {profile.changed_at && ` · last change ${ago(profile.changed_at)}`}
-      </p>
-      <Languages languages={profile.languages} />
-      <Providers providers={profile.providers} watched={watched} />
-      {elsewhere.length > 0 && (
-        <p className="text-sm text-muted">
-          Agent Zaaheen also watches {elsewhere.join(", ")} for this project. The code in this repository does not call{" "}
-          {elsewhere.length === 1 ? "it" : "them"}, so it is connected some other way.
-        </p>
-      )}
-    </div>
+    <>
+      <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+        <div className="p-4">
+          <Languages languages={profile.languages} />
+        </div>
+        <div className="flex flex-col gap-4 border-t border-line p-4 md:border-t-0 md:border-l">
+          <Providers providers={profile.providers} watched={watched} />
+          {elsewhere.length > 0 && (
+            <p className="text-[13px] text-muted">
+              Agent Zaaheen also watches {elsewhere.join(", ")} for this project. The code in this repository does not
+              call {elsewhere.length === 1 ? "it" : "them"}, so it is connected some other way.
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap justify-between gap-2 border-t border-line px-4 py-2 text-xs text-muted">
+        <span>{from.join(" · ")}</span>
+        {profile.providers.length > 0 && (
+          <span>
+            Agent Zaaheen watches {watching} of {profile.providers.length}
+          </span>
+        )}
+      </div>
+    </>
   );
 }
 
 function Languages({ languages }: { languages: Profile["languages"] }) {
-  if (languages.length === 0) return <p className="text-sm text-muted">GitHub has not counted any languages yet.</p>;
+  const heading = <h3 className="mb-3 text-[12.5px] font-medium text-body">Languages</h3>;
+  if (languages.length === 0) {
+    return (
+      <>
+        {heading}
+        <p className="text-sm text-muted">GitHub has not counted any languages yet.</p>
+      </>
+    );
+  }
   const shown = slices(languages);
   return (
-    <div className="flex flex-col gap-2">
-      <h3 className="text-sm font-medium text-muted">Languages</h3>
+    <>
+      {heading}
       <div
         role="img"
         aria-label={shown.map((s) => `${s.name} ${percent(s.share_bp)}`).join(", ")}
-        className="flex h-2.5 overflow-hidden rounded-full bg-raised"
+        className="flex h-2.5 gap-0.5 overflow-hidden rounded-[5px] bg-panel"
       >
         {shown.map((s) => (
-          <span key={s.name} style={{ width: `${String(s.share_bp / 100)}%`, backgroundColor: s.colour }} />
+          <span
+            key={s.name}
+            title={`${s.name} ${percent(s.share_bp)}`}
+            className="block h-full min-w-[3px]"
+            style={{ width: `${String(s.share_bp / 100)}%`, backgroundColor: s.colour }}
+          />
         ))}
       </div>
-      <ul className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+      <ul className="mt-3.5 grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-x-5 gap-y-[7px] text-[13px]">
         {shown.map((s) => (
-          <li key={s.name} className="flex items-center gap-1.5">
-            <span className="size-2.5 rounded-full" style={{ backgroundColor: s.colour }} aria-hidden="true" />
-            <span className="font-medium text-ink">{s.name}</span>
-            <span className="text-muted tabular">{percent(s.share_bp)}</span>
+          <li key={s.name} className="flex min-w-0 items-center gap-2">
+            <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: s.colour }} aria-hidden="true" />
+            <span className="truncate text-ink">{s.name}</span>
+            <span className="ml-auto font-mono text-[12.5px] text-body">{percent(s.share_bp)}</span>
           </li>
         ))}
       </ul>
-    </div>
+    </>
+  );
+}
+
+// Whether Agent Zaaheen reads this provider for the project: a shape and words, not colour alone.
+function WatchChip({ on }: { on: boolean }) {
+  return on ? (
+    <span className="inline-flex items-center gap-[5px] rounded-full bg-ok-soft py-0.5 pr-2 pl-1.5 text-[11.5px] whitespace-nowrap text-ink shadow-[inset_0_0_0_1px_var(--color-ok-line)]">
+      <Check className="size-3 text-ok" strokeWidth={2} aria-hidden="true" />
+      Agent Zaaheen watches it
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-[5px] rounded-full bg-raised py-0.5 pr-2 pl-1.5 text-[11.5px] whitespace-nowrap text-body shadow-[inset_0_0_0_1px_var(--color-line)]">
+      <Minus className="size-3 text-muted" strokeWidth={2} aria-hidden="true" />
+      Not watched yet
+    </span>
   );
 }
 
@@ -199,22 +258,20 @@ function Providers({ providers, watched }: { providers: Profile["providers"]; wa
     .map((category) => ({ category, items: providers.filter((p) => p.category === category) }))
     .filter((g) => g.items.length > 0);
   return (
-    <div className="flex flex-col gap-3">
-      <h3 className="text-sm font-medium text-muted">Outside providers ({providers.length})</h3>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-4">
+    <div>
+      <h3 className="mb-3 text-[12.5px] font-medium text-body">Outside providers ({providers.length})</h3>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-x-6 gap-y-4">
         {groups.map(({ category, items }) => (
-          <div key={category} className="flex flex-col gap-2">
-            <h4 className="text-xs font-medium tracking-wide text-faint uppercase">{CATEGORY[category]}</h4>
+          <div key={category}>
+            <h4 className="mb-2 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
+              {CATEGORY[category]}
+            </h4>
             <ul className="flex flex-col gap-2">
               {items.map((p) => (
                 <li key={p.id} className="flex flex-col gap-0.5">
-                  <span className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="flex flex-wrap items-center gap-2 text-[13.5px]">
                     <span className="font-medium text-ink">{p.name}</span>
-                    {watched.has(p.id) ? (
-                      <span className="rounded-full bg-ok-soft px-2 py-0.5 text-xs text-ink">Agent Zaaheen watches it</span>
-                    ) : (
-                      <span className="rounded-full bg-raised px-2 py-0.5 text-xs text-muted">Not watched yet</span>
-                    )}
+                    <WatchChip on={watched.has(p.id)} />
                   </span>
                   <span className="text-xs [overflow-wrap:anywhere] text-faint">Found in {p.evidence.join(" · ")}</span>
                 </li>
@@ -226,3 +283,4 @@ function Providers({ providers, watched }: { providers: Profile["providers"]; wa
     </div>
   );
 }
+

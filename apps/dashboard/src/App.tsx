@@ -1,15 +1,14 @@
-import { LayoutGrid, LogOut, ScrollText, SlidersHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { api, onSignedOut, type ModelChoice, type ProjectDetail, type ProjectSummary, type RegistryPage } from "./api";
 import { ChatThreads } from "./chatThreads";
+import { AppShell, type Feed, type Place } from "./components/AppShell";
 import { BoardView } from "./components/BoardView";
 import { ChatPanel } from "./components/ChatPanel";
 import { CustomizeView } from "./components/CustomizeView";
 import { LogsView } from "./components/LogsView";
-import { ProjectList } from "./components/ProjectList";
 import { SignInScreen } from "./components/SignInScreen";
-import { type Tab, WorkspaceView } from "./components/WorkspaceView";
+import { type Tab, TAB_LABEL, WorkspaceView } from "./components/WorkspaceView";
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
 
@@ -20,11 +19,6 @@ type View =
   | { kind: "workspace"; slug: string; tab: Tab; scout?: boolean }
   | { kind: "logs" }
   | { kind: "customize" };
-
-const NAV_BUTTON = [
-  "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left font-medium transition-colors",
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
-].join(" ");
 
 // Signing in (ADR-SEC-010). "open": no sign-in asked here (our server's copy, sample mode), or the check
 // itself failed, in which case the dashboard shows its own "could not load" and any 401 brings sign-in back.
@@ -180,169 +174,119 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
     workspaces.state === "ready" ? (workspaces.data.find((w) => w.id === id)?.name ?? id) : id;
   const registryData = registry.state === "ready" ? registry.data : null;
 
-  return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center justify-between border-b border-line bg-panel px-5 py-3">
-        <div className="flex items-center gap-2.5">
-          <img src="/favicon.svg" alt="" className="size-7" />
-          <span className="text-lg font-semibold tracking-tight text-ink">Agent Zaaheen</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="hidden text-xs text-faint sm:inline">Read-only · runs on this laptop</span>
-          {onSignOut && (
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-ink hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-            >
-              <LogOut className="size-4" aria-hidden="true" />
-              Sign out
-            </button>
-          )}
-        </div>
-      </header>
+  const projects = workspaces.state === "ready" && workspaces.data.length > 0 ? workspaces.data : null;
+  const projectsNote =
+    workspaces.state === "loading" ? (
+      <p className="text-muted">Loading workspaces…</p>
+    ) : workspaces.state === "failed" ? (
+      <p role="alert" className="text-alert">
+        Could not load the workspaces. Is the dashboard server running?
+      </p>
+    ) : (
+      <p className="text-muted">No workspaces yet.</p>
+    );
+  // LIVE only when at least one project shows real figures; all-sample says so instead.
+  const feed: Feed = projects === null ? null : projects.some((p) => !p.sample) ? "live" : "sample";
+  const place: Place = view.kind === "workspace" ? { kind: "project", slug: view.slug } : view;
+  const crumbs =
+    view.kind === "workspace"
+      ? ["Projects", nameOf(view.slug), TAB_LABEL[view.tab]]
+      : [view.kind === "board" ? "Home" : view.kind === "logs" ? "Logs" : "Customize"];
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[16rem_minmax(0,1fr)_24rem]">
-        <aside className="flex flex-col gap-3 border-b border-line bg-panel p-3 lg:overflow-y-auto lg:border-r lg:border-b-0">
-          <button
-            type="button"
-            onClick={() => {
-              open({ kind: "board" });
-            }}
-            aria-current={view.kind === "board" ? "page" : undefined}
-            className={`${NAV_BUTTON} ${view.kind === "board" ? "bg-brand-soft text-brand-ink" : "text-ink hover:bg-raised"}`}
-          >
-            <LayoutGrid className="size-4" aria-hidden="true" />
-            The Board
-          </button>
-          {workspaces.state === "loading" && <p className="p-3 text-sm text-muted">Loading workspaces…</p>}
-          {workspaces.state === "failed" && (
-            <p role="alert" className="p-3 text-sm text-alert">
-              Could not load the workspaces. Is the dashboard server running?
+  return (
+    <AppShell
+      place={place}
+      onGo={(to) => {
+        open(to.kind === "project" ? { kind: "workspace", slug: to.slug, tab: "overview" } : to);
+      }}
+      projects={projects}
+      projectsNote={projectsNote}
+      crumbs={crumbs}
+      feed={feed}
+      onSignOut={onSignOut}
+      aside={
+        // A chat per workspace (and one for the Board): one workspace's conversation never shows in another,
+        // and each is kept while signed in (F19 slice 3).
+        <ChatPanel
+          key={slug ?? "board"}
+          threads={threads}
+          models={models}
+          projectId={slug}
+          projectName={slug === null ? null : nameOf(slug)}
+        />
+      }
+    >
+      {view.kind === "board" && workspaces.state === "ready" && (
+        <BoardView
+          workspaces={workspaces.data}
+          registry={registryData}
+          onOpen={(id) => {
+            open({ kind: "workspace", slug: id, tab: "overview" });
+          }}
+          onCustomize={() => {
+            open({ kind: "customize" });
+          }}
+          notice={notice}
+          onChanged={reloadWorkspaces}
+          onAdded={(added) => {
+            api.projects().then(
+              (data) => {
+                setWorkspaces({ state: "ready", data });
+                open({ kind: "workspace", slug: added, tab: "agents", scout: true });
+              },
+              () => {
+                setWorkspaces({ state: "failed" });
+              },
+            );
+          }}
+        />
+      )}
+      {view.kind === "logs" && <LogsView workspaces={workspaces.state === "ready" ? workspaces.data : []} />}
+      {view.kind === "customize" && (
+        <>
+          {registry.state === "loading" && <p className="text-muted">Loading…</p>}
+          {registry.state === "failed" && (
+            <p role="alert" className="text-alert">
+              Could not load the connectors and skills.
             </p>
           )}
-          {workspaces.state === "ready" && workspaces.data.length === 0 && (
-            <p className="p-3 text-sm text-muted">No workspaces yet.</p>
-          )}
-          {workspaces.state === "ready" && workspaces.data.length > 0 && (
-            <ProjectList
-              projects={workspaces.data}
-              selected={slug}
-              onSelect={(id) => {
-                open({ kind: "workspace", slug: id, tab: "overview" });
+          {registry.state === "ready" && (
+            <CustomizeView
+              page={registry.data}
+              projectName={nameOf}
+              onChange={(data) => {
+                setRegistry({ state: "ready", data });
               }}
             />
           )}
-          <button
-            type="button"
-            onClick={() => {
-              open({ kind: "logs" });
-            }}
-            aria-current={view.kind === "logs" ? "page" : undefined}
-            className={`${NAV_BUTTON} mt-auto ${view.kind === "logs" ? "bg-brand-soft text-brand-ink" : "text-ink hover:bg-raised"}`}
-          >
-            <ScrollText className="size-4" aria-hidden="true" />
-            Logs
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              open({ kind: "customize" });
-            }}
-            aria-current={view.kind === "customize" ? "page" : undefined}
-            className={`${NAV_BUTTON} ${view.kind === "customize" ? "bg-brand-soft text-brand-ink" : "text-ink hover:bg-raised"}`}
-          >
-            <SlidersHorizontal className="size-4" aria-hidden="true" />
-            Customize
-          </button>
-        </aside>
-
-        <main className="min-w-0 p-5 lg:overflow-y-auto lg:p-8">
-          {view.kind === "board" && workspaces.state === "ready" && (
-            <BoardView
-              workspaces={workspaces.data}
-              registry={registryData}
-              onOpen={(id) => {
-                open({ kind: "workspace", slug: id, tab: "overview" });
+        </>
+      )}
+      {view.kind === "workspace" && (
+        <>
+          {detail.state === "loading" && <p className="text-muted">Loading…</p>}
+          {detail.state === "failed" && (
+            <p role="alert" className="text-alert">
+              Could not load this workspace.
+            </p>
+          )}
+          {detail.state === "ready" && (
+            <WorkspaceView
+              detail={detail.data}
+              registry={registry.state === "failed" ? "failed" : registryData}
+              tab={view.tab}
+              askScout={view.scout === true}
+              onTab={(tab) => {
+                open({ ...view, tab });
               }}
-              onCustomize={() => {
-                open({ kind: "customize" });
-              }}
-              notice={notice}
-              onChanged={reloadWorkspaces}
-              onAdded={(added) => {
-                api.projects().then(
-                  (data) => {
-                    setWorkspaces({ state: "ready", data });
-                    open({ kind: "workspace", slug: added, tab: "agents", scout: true });
-                  },
-                  () => {
-                    setWorkspaces({ state: "failed" });
-                  },
-                );
+              onRemoved={(message) => {
+                reloadWorkspaces();
+                open({ kind: "board" });
+                setNotice(message);
               }}
             />
           )}
-          {view.kind === "logs" && <LogsView workspaces={workspaces.state === "ready" ? workspaces.data : []} />}
-          {view.kind === "customize" && (
-            <>
-              {registry.state === "loading" && <p className="text-muted">Loading…</p>}
-              {registry.state === "failed" && (
-                <p role="alert" className="text-alert">
-                  Could not load the connectors and skills.
-                </p>
-              )}
-              {registry.state === "ready" && (
-                <CustomizeView
-                  page={registry.data}
-                  projectName={nameOf}
-                  onChange={(data) => {
-                    setRegistry({ state: "ready", data });
-                  }}
-                />
-              )}
-            </>
-          )}
-          {view.kind === "workspace" && (
-            <>
-              {detail.state === "loading" && <p className="text-muted">Loading…</p>}
-              {detail.state === "failed" && (
-                <p role="alert" className="text-alert">
-                  Could not load this workspace.
-                </p>
-              )}
-              {detail.state === "ready" && (
-                <WorkspaceView
-                  detail={detail.data}
-                  registry={registry.state === "failed" ? "failed" : registryData}
-                  tab={view.tab}
-                  askScout={view.scout === true}
-                  onTab={(tab) => {
-                    open({ ...view, tab });
-                  }}
-                  onRemoved={(message) => {
-                    reloadWorkspaces();
-                    open({ kind: "board" });
-                    setNotice(message);
-                  }}
-                />
-              )}
-            </>
-          )}
-        </main>
-
-        <aside className="min-h-[28rem] border-t border-line bg-panel lg:min-h-0 lg:border-t-0 lg:border-l">
-          {/* A chat per workspace (and one for the Board): one workspace's conversation never shows in another,
-              and each is kept while signed in (F19 slice 3). */}
-          <ChatPanel
-            key={slug ?? "board"}
-            threads={threads}
-            models={models}
-            projectId={slug}
-            projectName={slug === null ? null : nameOf(slug)}
-          />
-        </aside>
-      </div>
-    </div>
+        </>
+      )}
+    </AppShell>
   );
 }

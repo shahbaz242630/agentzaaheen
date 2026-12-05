@@ -30,6 +30,7 @@ from tools import path_guard
         "apps/dashboard/src/index.css",
         "apps/dashboard/src/contract/sample.json",
         "apps/dashboard/public/favicon.svg",
+        "apps/dashboard/public/theme-boot.js",
     ],
 )
 def test_code_is_allowed(path: str) -> None:

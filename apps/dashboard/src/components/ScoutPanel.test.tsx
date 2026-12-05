@@ -203,7 +203,7 @@ describe("the scout on the Agents tab", () => {
     ]);
     expect(within(box).getByRole("listitem", { current: "step" })).toHaveTextContent("Done");
     // The agents list below now shows them, and the scout shows them as already there.
-    expect(screen.getByRole("button", { name: "Switch Analytics on" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Analytics agent", checked: false })).toBeInTheDocument();
     expect(within(box).getByRole("checkbox", { name: /Monitoring/ })).toBeDisabled();
     expect(within(box).getByRole("button", { name: "Create 0 agents" })).toBeDisabled();
   });

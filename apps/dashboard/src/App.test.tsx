@@ -46,7 +46,7 @@ afterEach(() => {
 
 // Open a workspace from the left column (the Board's cards carry the same names).
 async function openWorkspace(name: string) {
-  const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+  const nav = await screen.findByRole("navigation", { name: "Projects" });
   await userEvent.click(within(nav).getByRole("button", { name: new RegExp(name) }));
   return screen.findByRole("heading", { level: 1, name });
 }
@@ -59,8 +59,8 @@ async function startOn(name: string) {
 describe("the dashboard", () => {
   it("opens on the Board and lists every workspace on the left", async () => {
     render(<App />);
-    expect(await screen.findByRole("heading", { level: 1, name: "The Board" })).toBeInTheDocument();
-    const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+    expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
+    const nav = await screen.findByRole("navigation", { name: "Projects" });
     const names = within(nav)
       .getAllByRole("button")
       .map((button) => button.textContent);
@@ -170,8 +170,9 @@ describe("real and sample cards side by side", () => {
     await startOn("Zaaheen");
     expect(await screen.findByText(/The others are real/)).toBeInTheDocument();
     const revenue = screen.getAllByRole("article", { name: "Revenue" });
-    expect(revenue[0]).not.toHaveTextContent("Sample");
-    expect(revenue[1]).toHaveTextContent("Sample");
+    expect(revenue[0]).not.toHaveTextContent(/sample/i);
+    expect(revenue[0]).toHaveTextContent("live");
+    expect(revenue[1]).toHaveTextContent("SAMPLE DATA");
   });
 });
 
@@ -187,7 +188,7 @@ describe("the UI enforces the API's rules too", () => {
       path === "/api/workspaces/zaaheen" ? new Response(JSON.stringify(stale), { status: 200 }) : undefined,
     );
     render(<App />);
-    const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+    const nav = await screen.findByRole("navigation", { name: "Projects" });
     await userEvent.click(within(nav).getByRole("button", { name: /Zaaheen/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this workspace");
     expect(screen.queryByText("$1,240")).not.toBeInTheDocument();
@@ -201,7 +202,7 @@ describe("the UI enforces the API's rules too", () => {
     };
     serve((path) => (path === "/api/workspaces/eva" ? new Response(JSON.stringify(odd), { status: 200 }) : undefined));
     render(<App />);
-    const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+    const nav = await screen.findByRole("navigation", { name: "Projects" });
     await userEvent.click(within(nav).getByRole("button", { name: /Eva/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this workspace");
   });
@@ -213,7 +214,7 @@ describe("the UI enforces the API's rules too", () => {
     const models = { models: sample.models.models.map((m) => ({ ...m, ...change(m) })) };
     serve((path) => (path === "/api/models" ? new Response(JSON.stringify(models), { status: 200 }) : undefined));
     render(<App />);
-    await screen.findByRole("heading", { level: 1, name: "The Board" });
+    await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ });
     expect(screen.queryByRole("option", { name: /Claude/ })).not.toBeInTheDocument();
     expect(screen.getByText(/No model list yet/)).toBeInTheDocument();
   });
@@ -412,7 +413,7 @@ describe("the Board and the workspace pages (ADR-039)", () => {
     for (const project of escalated) {
       expect(within(needs).getByRole("button", { name: `Open ${project.name}` })).toBeInTheDocument();
     }
-    const cards = screen.getByRole("region", { name: "Workspaces" });
+    const cards = screen.getByRole("region", { name: "Project health" });
     await userEvent.click(within(cards).getByRole("button", { name: /Sandoq Kin/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "Sandoq Kin" })).toBeInTheDocument();
   });
@@ -449,7 +450,7 @@ describe("the Board and the workspace pages (ADR-039)", () => {
 
   it("says plainly what is not set up yet, never made-up agents or summaries", async () => {
     render(<App />);
-    const cards = await screen.findByRole("region", { name: "Workspaces" });
+    const cards = await screen.findByRole("region", { name: "Last 24 hours" });
     expect(await within(cards).findAllByText("Agents: none yet")).toHaveLength(sample.projects.length);
     expect(within(cards).getAllByText("Daily summary: not set up yet")).toHaveLength(sample.projects.length);
   });
@@ -464,7 +465,7 @@ describe("the Board and the workspace pages (ADR-039)", () => {
       return undefined;
     });
     render(<App />);
-    const cards = await screen.findByRole("region", { name: "Workspaces" });
+    const cards = await screen.findByRole("region", { name: "Last 24 hours" });
     expect(await within(cards).findByText("Sun 25 Oct: Needs a look.")).toBeInTheDocument();
     expect(within(cards).getAllByText("Daily summary: none yet (made at 05:00)")).toHaveLength(
       sample.projects.length - 1,
@@ -511,7 +512,7 @@ describe("the Board and the workspace pages (ADR-039)", () => {
     expect(screen.getByText("Only about Zaaheen")).toBeInTheDocument();
     await openWorkspace("Eva");
     expect(screen.queryByText("Only about Zaaheen")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /The Board/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Home" }));
     expect(screen.queryByText("Only about Zaaheen")).not.toBeInTheDocument();
   });
 });
@@ -542,7 +543,7 @@ describe("the chat asks at the open workspace's own address", () => {
     await screen.findByRole("option", { name: /Gemma \(local\) · default$/ });
     await userEvent.type(screen.getByLabelText("Message"), "Why red?{Enter}");
     await screen.findByText("Done.");
-    await userEvent.click(screen.getByRole("button", { name: /The Board/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Home" }));
     await screen.findByRole("option", { name: /Gemma \(local\) · default$/ });
     await userEvent.type(screen.getByLabelText("Message"), "Any news?{Enter}");
     await screen.findByText("Done.");

@@ -8,11 +8,34 @@
 // Windows Hello signs exactly that list with those ticks. If the server's tools
 // later change, it is switched off until approved again. An approved server is
 // given to no agent yet: that is the next step.
-import { Fingerprint, KeyRound, Plug, Power, Search, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import {
+  CircleCheck,
+  Clock,
+  ScanFace,
+  KeyRound,
+  Plug,
+  Power,
+  Search,
+  ShieldCheck,
+  SquareX,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { useState } from "react";
 
 import { ApiError, type McpPage, type McpServer } from "../api";
 import { ago } from "../format";
+import {
+  BUTTON,
+  BUTTON_GHOST,
+  BUTTON_PRIMARY,
+  FIELD_BOX,
+  FIELD_BOX_INPUT,
+  FIELD_BOX_LABEL,
+} from "./ui/controlStyles";
+import { KeyTitle } from "./ui/KeySaved";
+import { Panel } from "./ui/Panel";
+import { StateTag } from "./ui/StateTag";
 
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const MIN_KEY = 8;
@@ -62,31 +85,39 @@ function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
 }
 
-const button =
-  "inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50";
-const primary =
-  "inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-sm font-medium text-on-brand hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50";
+const button = BUTTON;
+const primary = BUTTON_PRIMARY;
 
 function Status({ server }: { server: McpServer }) {
-  const [label, tone] =
-    server.status === "approved"
-      ? ["Approved · given to no agent yet", "bg-ok-soft"]
-      : server.status === "changed"
-        ? ["Changed since approved · off", "bg-alert-soft"]
-        : ["Requested · not usable", "bg-warn-soft"];
+  if (server.status === "approved") {
+    return (
+      <StateTag tone="ok" icon={CircleCheck}>
+        Approved · given to no agent yet
+      </StateTag>
+    );
+  }
+  if (server.status === "changed") {
+    return (
+      <StateTag tone="alert" icon={SquareX}>
+        Changed since approved · off
+      </StateTag>
+    );
+  }
   return (
-    <span className={`inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-xs font-medium text-ink ${tone}`}>
-      {label}
-    </span>
+    <StateTag tone="warn" icon={Clock}>
+      Requested · not usable
+    </StateTag>
   );
 }
 
 function TestResult({ server }: { server: McpServer }) {
   const { test, approval } = server;
-  if (test === null) return <p className="text-sm text-muted">Not tested yet. Test lists its tools without using any.</p>;
+  if (test === null) {
+    return <p className="text-[13px] text-muted">Not tested yet. Test lists its tools without using any.</p>;
+  }
   if (test.outcome !== "mcp.listed" || test.tools === null) {
     return (
-      <p className="flex items-start gap-1.5 text-sm text-muted">
+      <p className="flex items-start gap-1.5 text-[13px] text-body">
         <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
         <span>
           Tested {ago(test.at)}: {OUTCOME[test.outcome] ?? "the test failed."}
@@ -97,22 +128,25 @@ function TestResult({ server }: { server: McpServer }) {
   const skipped = test.skipped ?? 0;
   const reads = new Set(server.status === "approved" ? (approval?.read_only ?? []) : []);
   return (
-    <details className="text-sm">
-      <summary className="cursor-pointer text-muted hover:text-ink">
+    <details className="text-[13px]">
+      <summary className="cursor-pointer rounded-sm text-body hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
         Tested {ago(test.at)}: {plural(test.tools.length, "tool")}
         {test.server_name ? ` from "${test.server_name}"` : ""}
         {skipped > 0 ? ` (${plural(skipped, "tool")} left out: unusable names)` : ""}
       </summary>
-      <p className="mt-2 text-xs text-faint">What the server says about its tools, in its own words. Not checked.</p>
+      <p className="mt-2 flex items-center gap-1.5 text-xs text-untrusted">
+        <TriangleAlert className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+        What the server says about its tools, in its own words. Not checked.
+      </p>
       <ul className="mt-1.5 flex max-h-64 flex-col gap-1.5 overflow-y-auto">
         {test.tools.map((tool) => (
-          <li key={tool.name} className="rounded-lg bg-raised px-2.5 py-1.5">
+          <li key={tool.name} className="rounded-md border border-line bg-well px-2.5 py-1.5">
             <span className="font-mono text-xs text-ink">{tool.name}</span>
             {server.status === "approved" && (
-              <span className="ml-2 text-xs text-faint">{reads.has(tool.name) ? "only reads" : "acts"}</span>
+              <span className="ml-2 text-xs text-muted">{reads.has(tool.name) ? "only reads" : "acts"}</span>
             )}
             {tool.description !== "" && (
-              <p className="line-clamp-3 text-xs whitespace-pre-line text-muted" title={tool.description}>
+              <p className="line-clamp-3 text-xs whitespace-pre-line text-body" title={tool.description}>
                 {tool.description}
               </p>
             )}
@@ -135,10 +169,10 @@ function KeyForm({ server, canSign, busy, onSave }: KeyProps) {
   const cleaned = key.trim();
   const looksRight = cleaned.length >= MIN_KEY && cleaned.length <= MAX_KEY && !/\s/.test(cleaned);
   return (
-    <div className="flex flex-col gap-1.5 text-sm">
+    <div className="flex flex-col gap-1.5 text-[13px]">
       {server.key_saved_at !== null ? (
-        <p className="inline-flex items-center gap-1.5 text-muted">
-          <ShieldCheck className="size-4 text-ok" aria-hidden="true" />
+        <p className="inline-flex items-start gap-1.5 text-body">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
           Key saved {ago(server.key_saved_at)}, locked in the vault. Only this server ever gets it.
         </p>
       ) : (
@@ -154,8 +188,8 @@ function KeyForm({ server, canSign, busy, onSave }: KeyProps) {
             setKey(""); // never kept on the page after it is sent
           }}
         >
-          <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-panel px-3 py-1.5 focus-within:outline-2 focus-within:outline-brand">
-            <KeyRound className="size-4 text-faint" aria-hidden="true" />
+          <label className={`${FIELD_BOX} min-w-48 flex-1`}>
+            <KeyRound className="size-4 shrink-0 text-muted" aria-hidden="true" />
             <span className="sr-only">Key for {server.name}</span>
             <input
               type="password"
@@ -167,16 +201,16 @@ function KeyForm({ server, canSign, busy, onSave }: KeyProps) {
               spellCheck={false}
               maxLength={MAX_KEY}
               placeholder={server.key_saved_at !== null ? "Replace the key" : "Paste its key"}
-              className="min-w-0 flex-1 bg-transparent font-mono text-sm text-ink outline-none placeholder:text-faint"
+              className={FIELD_BOX_INPUT}
             />
           </label>
           <button type="submit" disabled={busy || !looksRight} className={button}>
-            <Fingerprint className="size-4" aria-hidden="true" />
+            <ScanFace className="size-4" aria-hidden="true" />
             Save key
           </button>
         </form>
       ) : (
-        <p className="text-faint">Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
+        <p className="text-muted">Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
       )}
     </div>
   );
@@ -196,7 +230,9 @@ function Approve({ server, canSign, busy, onApprove }: ApproveProps) {
   if (test?.tools == null || test.fingerprint === null) return null;
   const { tools, fingerprint } = test;
   if (!canSign) {
-    return <p className="text-sm text-faint">Set up your passkey first (Passkeys tab): approving needs Windows Hello.</p>;
+    return (
+      <p className="text-[13px] text-muted">Set up your passkey first (Passkeys tab): approving needs Windows Hello.</p>
+    );
   }
   if (!open) {
     return (
@@ -217,15 +253,15 @@ function Approve({ server, canSign, busy, onApprove }: ApproveProps) {
     );
   }
   return (
-    <fieldset className="flex flex-col gap-2 rounded-xl border border-line p-3 text-sm">
+    <fieldset className="flex flex-col gap-2.5 rounded-md border border-line-strong bg-well p-3 text-[13px]">
       <legend className="px-1 font-medium text-ink">Approve {server.name}</legend>
-      <p className="text-muted">
+      <p className="text-body">
         Tick only the tools that just read. Every tool you leave unticked counts as acting: later it can only ever
         suggest an action for you to approve. The server's own descriptions are not checked.
       </p>
       <ul className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
         {tools.map((tool) => (
-          <li key={tool.name} className="rounded-lg bg-raised px-2.5 py-1.5">
+          <li key={tool.name} className="rounded-md border border-line bg-panel px-2.5 py-1.5">
             <label className="flex items-start gap-2">
               <input
                 type="checkbox"
@@ -236,13 +272,13 @@ function Approve({ server, canSign, busy, onApprove }: ApproveProps) {
                   else next.delete(tool.name);
                   setReads(next);
                 }}
-                className="mt-0.5"
+                className="mt-0.5 accent-brand"
               />
               <span className="min-w-0">
                 <span className="font-mono text-xs text-ink">{tool.name}</span>
-                <span className="ml-2 text-xs text-faint">{reads.has(tool.name) ? "only reads" : "acts"}</span>
+                <span className="ml-2 text-xs text-muted">{reads.has(tool.name) ? "only reads" : "acts"}</span>
                 {tool.description !== "" && (
-                  <span className="line-clamp-3 block text-xs whitespace-pre-line text-muted" title={tool.description}>
+                  <span className="line-clamp-3 block text-xs whitespace-pre-line text-body" title={tool.description}>
                     {tool.description}
                   </span>
                 )}
@@ -251,7 +287,7 @@ function Approve({ server, canSign, busy, onApprove }: ApproveProps) {
           </li>
         ))}
       </ul>
-      <p className="text-xs text-faint">
+      <p className="text-xs text-muted">
         Approving gives it to no agent yet. If its tools change later, it is switched off until you approve again.
       </p>
       <div className="flex gap-2">
@@ -264,7 +300,7 @@ function Approve({ server, canSign, busy, onApprove }: ApproveProps) {
           }}
           className={primary}
         >
-          <Fingerprint className="size-4" aria-hidden="true" />
+          <ScanFace className="size-4" aria-hidden="true" />
           Approve with Windows Hello
         </button>
         <button
@@ -303,25 +339,18 @@ export function McpPanel({ page, busy, canSign, onAdd, onTest, onRemove, onSaveK
   const urlOk = cleanUrl.startsWith("https://") && cleanUrl.length <= 512;
 
   if (!page.available) {
-    return <p className="text-muted">{REFUSED["mcp.not_available"]}</p>;
+    return <p className="text-[13px] text-muted">{REFUSED["mcp.not_available"]}</p>;
   }
   return (
-    <div className="flex flex-col gap-4">
-      <section
-        aria-labelledby="mcp-add-title"
-        className="rounded-2xl border border-line bg-panel p-5 shadow-[0_1px_2px_oklch(0_0_0/0.04)]"
-      >
-        <h2 id="mcp-add-title" className="flex items-center gap-2 font-semibold text-ink">
-          <Plug className="size-4 text-faint" aria-hidden="true" />
-          Add custom MCP
-        </h2>
-        <p className="mt-0.5 text-sm text-muted">
+    <div className="flex flex-col gap-3">
+      <Panel title={<KeyTitle icon={Plug}>Add custom MCP</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
+        <p className="max-w-[80ch] text-[13px] text-body">
           For an MCP server that isn't in our list. Adding only files a request: nothing can use it until you approve
           it with Windows Hello, and every tool counts as acting until you mark it as only reading. Public https
           addresses only, for now.
         </p>
         <form
-          className="mt-3 flex flex-wrap items-center gap-2"
+          className="flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
             if (!nameOk || !urlOk) return;
@@ -330,8 +359,8 @@ export function McpPanel({ page, busy, canSign, onAdd, onTest, onRemove, onSaveK
             setUrl("");
           }}
         >
-          <label className="flex items-center gap-2 rounded-xl border border-line bg-panel px-3 py-1.5 focus-within:outline-2 focus-within:outline-brand">
-            <span className="text-sm text-muted">Name</span>
+          <label className={FIELD_BOX}>
+            <span className={FIELD_BOX_LABEL}>Name</span>
             <input
               value={name}
               onChange={(event) => {
@@ -341,11 +370,11 @@ export function McpPanel({ page, busy, canSign, onAdd, onTest, onRemove, onSaveK
               spellCheck={false}
               maxLength={32}
               placeholder="web-search"
-              className="w-32 bg-transparent font-mono text-sm text-ink outline-none placeholder:text-faint"
+              className={`${FIELD_BOX_INPUT} w-32 flex-none`}
             />
           </label>
-          <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-panel px-3 py-1.5 focus-within:outline-2 focus-within:outline-brand">
-            <span className="text-sm text-muted">Address</span>
+          <label className={`${FIELD_BOX} min-w-60 flex-1`}>
+            <span className={FIELD_BOX_LABEL}>Address</span>
             <input
               type="url"
               value={url}
@@ -356,32 +385,36 @@ export function McpPanel({ page, busy, canSign, onAdd, onTest, onRemove, onSaveK
               spellCheck={false}
               maxLength={512}
               placeholder="https://mcp.example.com/mcp"
-              className="min-w-0 flex-1 bg-transparent font-mono text-sm text-ink outline-none placeholder:text-faint"
+              className={FIELD_BOX_INPUT}
             />
           </label>
           <button type="submit" disabled={busy || !nameOk || !urlOk} className={primary}>
             Add
           </button>
-          {cleanName.length > 0 && !nameOk && <span className="w-full text-sm text-muted">{REFUSED["mcp.bad_name"]}</span>}
+          {cleanName.length > 0 && !nameOk && (
+            <span className="w-full text-[13px] text-muted">{REFUSED["mcp.bad_name"]}</span>
+          )}
           {cleanUrl.length > 0 && !cleanUrl.startsWith("https://") && (
-            <span className="w-full text-sm text-muted">The address must start with https://</span>
+            <span className="w-full text-[13px] text-muted">The address must start with https://</span>
           )}
         </form>
-      </section>
+      </Panel>
 
       {page.servers.length === 0 ? (
-        <p className="text-muted">No custom MCP servers added.</p>
+        <p className="rounded-lg border border-line bg-panel px-4 py-7 text-center text-[13px] text-muted shadow-panel">
+          No custom MCP servers added.
+        </p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
           {page.servers.map((server) => (
             <article
               key={server.name}
               aria-labelledby={`mcp-${server.name}`}
-              className="flex flex-col gap-3 rounded-2xl border border-line bg-panel p-5 shadow-[0_1px_2px_oklch(0_0_0/0.04)]"
+              className="flex flex-col rounded-lg border border-line bg-panel shadow-panel"
             >
-              <header className="flex items-start gap-3">
+              <header className="flex flex-wrap items-start gap-3 border-b border-line px-4 py-3">
                 <div className="min-w-0 flex-1">
-                  <h3 id={`mcp-${server.name}`} className="font-mono font-semibold text-ink">
+                  <h3 id={`mcp-${server.name}`} className="font-mono text-[14px] font-semibold text-ink">
                     {server.name}
                   </h3>
                   <p className="truncate font-mono text-xs text-muted" title={server.url}>
@@ -390,42 +423,43 @@ export function McpPanel({ page, busy, canSign, onAdd, onTest, onRemove, onSaveK
                 </div>
                 <Status server={server} />
               </header>
-              {server.status === "changed" && (
-                <p className="flex items-start gap-1.5 text-sm text-ink">
-                  <TriangleAlert className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden="true" />
-                  <span>
-                    Its tools changed since you approved them, so it was switched off. Look at them again and approve
-                    only if they are fine.
-                  </span>
-                </p>
-              )}
-              {server.status === "approved" && server.approval !== null && (
-                <p className="text-sm text-muted">
-                  Approved {ago(server.approval.at)}: {plural(server.approval.read_only.length, "tool")} only read, the
-                  rest act.
-                </p>
-              )}
-              <TestResult server={server} />
-              <KeyForm
-                server={server}
-                canSign={canSign}
-                busy={busy}
-                onSave={(key) => {
-                  onSaveKey(server.name, key);
-                }}
-              />
-              {server.status !== "approved" && (
-                <Approve
+              <div className="flex flex-col gap-3 p-4">
+                {server.status === "changed" && (
+                  <p className="flex items-start gap-1.5 text-[13px] text-ink">
+                    <TriangleAlert className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden="true" />
+                    <span>
+                      Its tools changed since you approved them, so it was switched off. Look at them again and
+                      approve only if they are fine.
+                    </span>
+                  </p>
+                )}
+                {server.status === "approved" && server.approval !== null && (
+                  <p className="text-[13px] text-body">
+                    Approved {ago(server.approval.at)}: {plural(server.approval.read_only.length, "tool")} only read,
+                    the rest act.
+                  </p>
+                )}
+                <TestResult server={server} />
+                <KeyForm
                   server={server}
                   canSign={canSign}
                   busy={busy}
-                  onApprove={(fingerprint, readOnly) => {
-                    onApprove(server.name, fingerprint, readOnly);
+                  onSave={(key) => {
+                    onSaveKey(server.name, key);
                   }}
                 />
-              )}
-              <p className="text-xs text-faint">Added {ago(server.added_at)}</p>
-              <div className="flex flex-wrap gap-2">
+                {server.status !== "approved" && (
+                  <Approve
+                    server={server}
+                    canSign={canSign}
+                    busy={busy}
+                    onApprove={(fingerprint, readOnly) => {
+                      onApprove(server.name, fingerprint, readOnly);
+                    }}
+                  />
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3">
                 <button
                   type="button"
                   disabled={busy}
@@ -458,11 +492,12 @@ export function McpPanel({ page, busy, canSign, onAdd, onTest, onRemove, onSaveK
                   onClick={() => {
                     onRemove(server.name);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-muted hover:bg-raised hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50"
+                  className={BUTTON_GHOST}
                 >
-                  <Trash2 className="size-4" aria-hidden="true" />
+                  <Trash2 className="size-3.5" aria-hidden="true" />
                   Remove
                 </button>
+                <span className="ml-auto text-xs text-muted">Added {ago(server.added_at)}</span>
               </div>
             </article>
           ))}

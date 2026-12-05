@@ -1,0 +1,220 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { BoardMessage, Card, ProjectDetail, ProjectSummary, Proposal, WorkspaceAgents } from "../api";
+import { BoardView } from "./BoardView";
+import { greeting, healthSentence, keyFigure, spendThisMonth, waitingSentence, weekMinutes } from "./homeData";
+
+// 03:00 UTC is 07:00 in Dubai.
+const NOW = new Date("2026-12-05T03:00:00Z");
+const now = () => NOW;
+
+const SAGE: ProjectSummary = { id: "sage", name: "Sage", summary: "Notes app", health: "ok", escalations: 0, sample: false };
+const ROOK: ProjectSummary = { id: "rook", name: "Rook", summary: "Chess site", health: "warn", escalations: 2, sample: true };
+
+const NO_AGENTS: WorkspaceAgents = { enabled: false, cap_minor: null, spent_minor: 0, agents: [], switches: false };
+
+function card(over: Partial<Card>): Card {
+  return {
+    id: "revenue",
+    title: "Revenue",
+    source: "Paddle",
+    freshness: "fresh",
+    last_success_at: "2026-12-05T02:00:00Z",
+    sample: false,
+    metrics: [{ label: "MRR", value: { kind: "money", minor: 124000, currency: "USD" }, detail: null }],
+    entries: [],
+    ...over,
+  };
+}
+
+const PROPOSAL: Proposal = {
+  id: "0c6f2f7e-3d5e-4a8b-9c1d-2e3f4a5b6c7d",
+  run_id: "1c6f2f7e-3d5e-4a8b-9c1d-2e3f4a5b6c7d",
+  tool: "mcp.call",
+  server: "github",
+  server_tool: "<b>merge_pull_request</b>",
+  arguments: {},
+  status: "proposed",
+  held: false,
+  tainted: false,
+  approved_at: null,
+  finished_at: null,
+  outcome: null,
+  created_at: "2026-12-05T02:20:00Z",
+  reached: null,
+};
+
+const MINUTES: BoardMessage = {
+  id: "2c6f2f7e-3d5e-4a8b-9c1d-2e3f4a5b6c7d",
+  author: "secretary",
+  role: null,
+  kind: "discussion",
+  body: "Weekly meeting minutes for Sage, week to Mon 1 Dec. <i>2 messages</i> in 1 conversation, 1 new.",
+  posted_at: "2026-12-01T04:00:00Z",
+  channel: "board",
+  thread_id: "3c6f2f7e-3d5e-4a8b-9c1d-2e3f4a5b6c7d",
+  answers: false,
+  thread_closed: false,
+  customer_side: false,
+};
+
+type Answers = Record<string, unknown>;
+
+// An error answer, made fresh for each call (a Response's body can be read only once).
+class Refusal {
+  constructor(
+    readonly status: number,
+    readonly detail: unknown,
+  ) {}
+}
+
+function serve(answers: Answers) {
+  const fetch = vi.fn((path: string) => {
+    if (path in answers) {
+      const body = answers[path];
+      if (body instanceof Refusal) return Promise.resolve(new Response(JSON.stringify(body.detail), { status: body.status }));
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    }
+    return Promise.resolve(new Response("{}", { status: 500 }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+const BASE: Answers = {
+  "/api/summaries": { connected: false, workspaces: {} },
+  "/api/briefings": { connected: false, briefings: [] },
+  "/api/workspaces/sage/agents": { ...NO_AGENTS, spent_minor: 150 },
+  "/api/workspaces/rook/agents": { ...NO_AGENTS, spent_minor: 25 },
+  "/api/workspaces/sage": { project: SAGE, cards: [card({})] } satisfies ProjectDetail,
+  "/api/workspaces/rook": {
+    project: ROOK,
+    cards: [card({ id: "code", title: "Code", sample: true, metrics: [{ label: "Open issues", value: { kind: "count", value: 7 }, detail: null }] })],
+  } satisfies ProjectDetail,
+  "/api/workspaces/sage/proposals": { proposals: [PROPOSAL] },
+  "/api/workspaces/rook/proposals": new Refusal(503, { detail: "proposals.read_only" }),
+  "/api/workspaces/sage/board": { messages: [MINUTES] },
+  "/api/workspaces/rook/board": { messages: [] },
+};
+
+function show(answers: Answers = BASE) {
+  serve(answers);
+  const onOpen = vi.fn();
+  render(
+    <BoardView
+      workspaces={[SAGE, ROOK]}
+      registry={null}
+      onOpen={onOpen}
+      onCustomize={vi.fn()}
+      notice={null}
+      onChanged={vi.fn()}
+      onAdded={vi.fn()}
+      now={now}
+    />,
+  );
+  return onOpen;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("the Home screen", () => {
+  it("greets by the time in Dubai and gives the three headline figures from real data", async () => {
+    show();
+    expect(screen.getByRole("heading", { level: 1, name: "Good morning. 07:00 Dubai." })).toBeInTheDocument();
+    expect(screen.getByText("1 of 2 projects is all good; 1 needs a look.")).toBeInTheDocument();
+    const figures = screen.getByText("projects all good").closest("dl");
+    expect(figures).not.toBeNull();
+    // 1 escalated project + 1 waiting proposal; spend is the sum of every workspace's month.
+    expect(await screen.findByText("$1.75")).toBeInTheDocument();
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    expect(await screen.findByText(/Sage has 1 proposal waiting for your approval/)).toBeInTheDocument();
+    expect(within(figures as HTMLElement).getByText("2")).toBeInTheDocument();
+  });
+
+  it("shows each project's health in words and one key number, live or marked as sample", async () => {
+    show();
+    const tiles = screen.getByRole("region", { name: "Project health" });
+    const sage = within(tiles).getByRole("button", { name: /Sage/ });
+    expect(sage).toHaveTextContent("All good");
+    expect(await within(sage).findByText("$1,240")).toBeInTheDocument();
+    expect(within(sage).getByText("live")).toBeInTheDocument();
+    const rook = within(tiles).getByRole("button", { name: /Rook/ });
+    expect(rook).toHaveTextContent("Needs a look");
+    expect(await within(rook).findByText("SAMPLE DATA")).toBeInTheDocument();
+    expect(rook).toHaveTextContent("Not connected yet");
+    expect(rook).toHaveTextContent("2 waiting for you");
+  });
+
+  it("lists a waiting proposal under Needs you, as plain text, and sends you to the project to approve it", async () => {
+    const onOpen = show();
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    expect(await within(needs).findByText("Proposal: <b>merge_pull_request</b>")).toBeInTheDocument();
+    // Never approved from Home: only the project's own panel asks for Windows Hello.
+    expect(within(needs).queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument();
+    await userEvent.click(within(needs).getByRole("button", { name: "Review in Sage" }));
+    expect(onOpen).toHaveBeenCalledWith("sage");
+    // No database for Rook's proposals is "none", not a failure.
+    expect(needs).not.toHaveTextContent("could not be checked");
+  });
+
+  it("says which projects' proposals could not be checked", async () => {
+    show({ ...BASE, "/api/workspaces/rook/proposals": new Refusal(500, {}) });
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    expect(await within(needs).findByText("Proposals could not be checked for Rook.")).toBeInTheDocument();
+  });
+
+  it("shows this week's minutes as plain text and opens the project for the rest", async () => {
+    const onOpen = show();
+    const minutes = screen.getByRole("region", { name: "This week's board minutes" });
+    expect(await within(minutes).findByText(/<i>2 messages<\/i>/)).toBeInTheDocument();
+    await userEvent.click(within(minutes).getByRole("button", { name: "Read the full minutes in Sage" }));
+    expect(onOpen).toHaveBeenCalledWith("sage");
+  });
+
+  it("draws no hourly cells it has no record for: the last day is each project's daily summary", async () => {
+    show();
+    const day = screen.getByRole("region", { name: "Last 24 hours" });
+    expect(await within(day).findAllByText("Daily summary: not set up yet")).toHaveLength(2);
+    expect(within(day).queryByRole("img")).not.toBeInTheDocument();
+  });
+});
+
+describe("the Home screen's figures", () => {
+  it("greets by the hour in Dubai", () => {
+    expect(greeting(new Date("2026-12-05T03:00:00Z"))).toEqual({ hello: "Good morning.", time: "07:00 Dubai." });
+    expect(greeting(new Date("2026-12-05T10:30:00Z")).hello).toBe("Good afternoon.");
+    expect(greeting(new Date("2026-12-05T16:00:00Z")).hello).toBe("Good evening.");
+  });
+
+  it("takes a tile's number from a fresh real card before a sample one, never from a stale one", () => {
+    const stale = card({ freshness: "stale", metrics: [{ label: "MRR", value: { kind: "unknown", reason: "freshness.stale" }, detail: null }] });
+    const sample = card({ id: "code", title: "Code", sample: true, metrics: [{ label: "Open issues", value: { kind: "count", value: 3 }, detail: null }] });
+    expect(keyFigure({ project: SAGE, cards: [sample, card({})] })).toEqual({ value: "$1,240", label: "MRR · Revenue", live: true });
+    expect(keyFigure({ project: SAGE, cards: [stale, sample] })).toEqual({ value: "3", label: "Open issues · Code", live: false });
+    expect(keyFigure({ project: SAGE, cards: [stale] })).toBeNull();
+  });
+
+  it("says spend is unknown until every workspace's agents are read", () => {
+    expect(spendThisMonth([SAGE, ROOK], { sage: NO_AGENTS })).toBeNull();
+    expect(spendThisMonth([SAGE, ROOK], { sage: NO_AGENTS, rook: "failed" })).toBeNull();
+    expect(spendThisMonth([SAGE], { sage: { ...NO_AGENTS, spent_minor: 99 } })).toBe("$0.99");
+  });
+
+  it("words the headline honestly", () => {
+    expect(healthSentence([SAGE])).toBe("All 1 project is all good.");
+    expect(healthSentence([SAGE, { ...ROOK, health: "unknown" }])).toBe("1 of 2 projects is all good; 1 unknown.");
+    expect(waitingSentence([SAGE], {}, 0)).toBe("Nothing is waiting for you.");
+    expect(waitingSentence([ROOK], {}, 1)).toBe("Rook has 2 things escalated to you; 1 Customize request waits for you.");
+  });
+
+  it("finds only the Board Secretary's minutes from the last 7 days", () => {
+    const old = { ...MINUTES, posted_at: "2026-11-20T04:00:00Z" };
+    const agent = { ...MINUTES, author: "agent" as const };
+    expect(weekMinutes([old, agent], NOW)).toBeNull();
+    expect(weekMinutes([old, MINUTES], NOW)).toBe(MINUTES);
+  });
+});

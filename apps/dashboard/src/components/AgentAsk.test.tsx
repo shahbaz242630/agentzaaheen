@@ -68,16 +68,17 @@ describe("asking an agent", () => {
     render(<AgentAsk slug="eva" agent={agent} />);
     expect(await screen.findByText("Two status pages")).toBeInTheDocument();
     expect(screen.getByText("Upptime and <b>Cachet</b>.")).toBeInTheDocument();
-    expect(screen.getByText(/Sources \(plain text for safety, not clickable\): https:\/\/github.com\/upptime\/upptime/)).toBeInTheDocument();
+    expect(screen.getByText("Sources (plain text for safety, not clickable)")).toBeInTheDocument();
+    expect(screen.getByText("https://github.com/upptime/upptime")).toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(screen.getByText(/cited a link it never read/)).toBeInTheDocument();
-    expect(screen.getByText(/check before relying on it/)).toBeInTheDocument();
+    expect(screen.getByText(/Check before relying on it/)).toBeInTheDocument();
   });
 
   it("asks with the typed task, then says it is working", async () => {
     const fetch = serve([{ working: false, runs: [] }, { working: true, runs: [] }]);
     render(<AgentAsk slug="eva" agent={agent} />);
-    const ask = await screen.findByRole("button", { name: "Ask" });
+    const ask = await screen.findByRole("button", { name: "Send task" });
     expect(ask).toBeDisabled(); // nothing typed yet
     await userEvent.type(screen.getByLabelText("Ask Research & Competitors to…"), "  Find status pages.  ");
     await userEvent.click(ask);
@@ -89,14 +90,14 @@ describe("asking an agent", () => {
     expect(JSON.parse(asked?.[1]?.body as string)).toEqual({ task: "Find status pages." });
     // One task at a time: even with a new task typed, Ask stays off while it works.
     await userEvent.type(screen.getByLabelText("Ask Research & Competitors to…"), "And another.");
-    expect(screen.getByRole("button", { name: "Ask" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send task" })).toBeDisabled();
   });
 
   it("says in words why an ask was refused", async () => {
     serve([{ working: false, runs: [] }], [409, { detail: "run.agent_off" }]);
     render(<AgentAsk slug="eva" agent={agent} />);
     await userEvent.type(await screen.findByLabelText(/Ask Research/), "Look.");
-    await userEvent.click(screen.getByRole("button", { name: "Ask" }));
+    await userEvent.click(screen.getByRole("button", { name: "Send task" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Switch this agent on first.");
   });
 
