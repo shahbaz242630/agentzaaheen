@@ -652,6 +652,29 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A passkey step ({action}) ended as {verdict}.",
         why="The Chairman used Windows Hello on the Customize page; the audit log keeps the same decision.",
     ),
+    "passkey_first_run_set_up": LogEvent(
+        "warning",
+        what="The first passkey was set up on this computer's sign-in page, with no code.",
+        why="No passkey existed yet, so the first one could be set up from this computer's own page "
+        "(ADR-SEC-015); from now on a new passkey needs the start-up code.",
+        next="If the owner did not just set up Windows Hello, treat this computer as unsafe and replace "
+        "the passkey with the start-up code.",
+    ),
+    "passkey_first_run_waiting": LogEvent(
+        "warning",
+        what="Setting up the first passkey with no code now waits 1 minute.",
+        why="Five tries were refused within 10 minutes; the wait keeps the audit log from being flooded.",
+        next="If the owner did not make those tries, check what else is running on this computer.",
+    ),
+    "passkey_first_run_not_local": LogEvent(
+        "warning",
+        what="A try to set up the first passkey with no code was refused: it did not come from this "
+        "computer's own page at localhost.",
+        why="The first passkey may be set up with no code only from the dashboard page opened at "
+        "localhost on this computer (ADR-SEC-015).",
+        next="Open the dashboard at http://localhost on this computer; if nobody here tried, check what "
+        "else is running on it.",
+    ),
     "session_started": LogEvent(
         "info",
         what="The Chairman signed in to the dashboard.",
@@ -1093,6 +1116,27 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         explains="reason_code",
         vendor="source",
     ),
+    "stripe_read_done": LogEvent(
+        "info",
+        what="Read Zaaheen's coaching {source} account: {subscriptions} subscriptions, {payments} payment "
+        "attempts and {refunds} refunds (totals only).",
+        why="The dashboard reads Stripe at start (read-only) and again every hour for its Revenue card.",
+    ),
+    "stripe_read_failed": LogEvent(
+        "warning",
+        what="Could not read Zaaheen's coaching {source} account, so its Revenue card stays not connected: "
+        "{said}",
+        explains="code",
+        vendor="source",
+    ),
+    "stripe_not_read": LogEvent(
+        "warning",
+        what="Did not read {source}, so Zaaheen's coaching Revenue card stays not connected.",
+        why="The environment variable named by --stripe-key-env is not set, or its key has spaces or "
+        "control characters.",
+        next="Set the restricted read-only Stripe key in that variable (copy it again if it was pasted "
+        "badly), then restart the dashboard.",
+    ),
     "revenue_sync_crashed": LogEvent(
         "error",
         what="The revenue sync from {source} crashed while trying to {stage}.",
@@ -1114,7 +1158,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "reread_done": LogEvent(
         "info",
         what="Read {source} again: {failing} projects could not be read.",
-        why="Paddle, GitHub and Supabase are read again every hour, so their cards never go out of date.",
+        why="Paddle, Stripe, GitHub and Supabase are read again every hour, so their cards never go "
+        "out of date.",
     ),
     "reread_failed": LogEvent(
         "warning",
@@ -1199,6 +1244,32 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The chat could not search {workspace}'s product documents ({code}).",
         why="The laptop database did not answer; the chat answered from the dashboard's numbers only.",
         next="Check the laptop database is running.",
+    ),
+    # ---- each project's brief for its model agents (--briefs): its workspace and length, never its words
+    "project_brief_loaded": LogEvent(
+        "info",
+        what="Read {workspace}'s project brief ({chars} characters); its agents read it before each task.",
+        why="An agent of {workspace} was asked to work a task and the brief was new or had changed.",
+    ),
+    "project_brief_trimmed": LogEvent(
+        "warning",
+        what="The project brief of {workspace} is {chars} characters, more than the 4,000 allowed, so its "
+        "agents get only the first 4,000.",
+        why="A brief says briefly what the project is; longer documents belong in the knowledge bank.",
+        next="Shorten {workspace}.md in the briefs folder; the next task reads it again.",
+    ),
+    "project_brief_unusable": LogEvent(
+        "warning",
+        what="The project brief of {workspace} was not used ({code}), so its agents work without it.",
+        why="The file could not be read, is not plain text, or holds something that looks like a key, "
+        "token or password.",
+        next="Check {workspace}.md in the briefs folder is plain text with no secrets in it.",
+    ),
+    "project_brief_missing": LogEvent(
+        "info",
+        what="The {workspace} project has no project brief, so its agents work without one.",
+        why="There is no {workspace}.md in the briefs folder (--briefs); this is said once.",
+        next="Write a short brief (what the project is, who it is for) to help its agents.",
     ),
     # ---- our own documents, for the Board's chat only (F12 slice 2): counts, never a document's words
     "company_docs_synced": LogEvent(

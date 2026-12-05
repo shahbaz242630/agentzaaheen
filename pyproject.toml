@@ -156,7 +156,7 @@ name = "Plugin families are independent of each other"
 type = "independence"
 modules = [
     "agentzaaheen.plugins.connectors", "agentzaaheen.plugins.agents",
-    "agentzaaheen.plugins.skills", "agentzaaheen.plugins.detectors",
+    "agentzaaheen.plugins.skills", "agentzaaheen.plugins.detectors", "agentzaaheen.plugins.roles",
 ]
 
 [[tool.importlinter.contracts]]

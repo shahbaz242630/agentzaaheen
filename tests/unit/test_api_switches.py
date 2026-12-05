@@ -44,6 +44,7 @@ class FakeSwitches:
         self.request_id = uuid4()
         self.enrolled = False
         self.passkey_error: str | None = None
+        self.first_run_open = False
 
     async def page(self) -> RegistryPage:
         if self.broken:
@@ -85,7 +86,11 @@ class FakeSwitches:
         return {"challenge": "abc"}
 
     async def passkey(self) -> PasskeyStatus:
-        return PasskeyStatus(enrolled=self.enrolled, enrolment_open=not self.enrolled)
+        return PasskeyStatus(
+            enrolled=self.enrolled,
+            enrolment_open=not self.enrolled,
+            first_run_open=self.first_run_open and not self.enrolled,
+        )
 
     async def enrol_options(self, code: str) -> dict[str, Any]:
         self.calls.append(("enrol_options", code))
@@ -97,6 +102,20 @@ class FakeSwitches:
         self.calls.append(("enrol", (code, credential)))
         if self.passkey_error:
             raise PasskeyError(self.passkey_error)
+        self.enrolled = True
+
+    async def first_run_options(self) -> dict[str, Any]:
+        self.calls.append(("first_run_options", None))
+        if self.passkey_error:
+            raise PasskeyError(self.passkey_error)
+        if self.enrolled or not self.first_run_open:
+            raise PasskeyError("passkey.first_run_closed")
+        return {"challenge": "first"}
+
+    async def first_run(self, credential: dict[str, Any]) -> None:
+        self.calls.append(("first_run", credential))
+        if self.enrolled or not self.first_run_open:
+            raise PasskeyError("passkey.first_run_closed")
         self.enrolled = True
 
 
@@ -250,11 +269,15 @@ def test_approve_options_are_passed_through_or_refused_with_a_reason() -> None:
 def test_passkey_status_and_set_up() -> None:
     switches = FakeSwitches()
     c = client(switches)
-    assert c.get("/api/passkey").json() == {"enrolled": False, "enrolment_open": True}
+    assert c.get("/api/passkey").json() == {
+        "enrolled": False, "enrolment_open": True, "first_run_open": False, "set_up_at": None
+    }  # fmt: skip
     options = c.post("/api/passkey/enrol/options", json={"code": "0a1b2c3d"}, headers=OURS)
     assert options.json() == {"options": {"challenge": "xyz"}}
     done = c.post("/api/passkey/enrol", json={"code": "0a1b2c3d", "credential": {"id": "n"}}, headers=OURS)
-    assert done.json() == {"enrolled": True, "enrolment_open": False}
+    assert done.json() == {
+        "enrolled": True, "enrolment_open": False, "first_run_open": False, "set_up_at": None
+    }  # fmt: skip
     assert switches.calls == [("enrol_options", "0a1b2c3d"), ("enrol", ("0a1b2c3d", {"id": "n"}))]
 
 
@@ -275,6 +298,88 @@ def test_an_odd_set_up_code_is_refused_before_anything(body: object) -> None:
 
 def test_without_a_database_there_is_no_passkey() -> None:
     c = client(None)
-    assert c.get("/api/passkey").json() == {"enrolled": False, "enrolment_open": False}
+    assert c.get("/api/passkey").json() == {
+        "enrolled": False, "enrolment_open": False, "first_run_open": False, "set_up_at": None
+    }  # fmt: skip
     response = c.post("/api/passkey/enrol/options", json={"code": "0a1b2c3d"}, headers=OURS)
     assert (response.status_code, response.json()["detail"]) == (503, "registry.read_only")
+
+
+# ---- the first passkey with no code (ADR-SEC-015)
+
+HERE = {REQUEST_HEADER: "1", "Origin": "http://localhost:8765"}
+FIRST = "/api/passkey/first"
+
+
+def local_client(switches: FakeSwitches | None, *, host: str = "127.0.0.1") -> TestClient:
+    """The page at http://localhost:8765, asked from ``host`` (this computer by default)."""
+    app = create_app(SamplePortfolio(NOW), registry=registry_page(REGISTRY, {}), switches=switches)
+    return TestClient(app, base_url="http://localhost:8765", client=(host, 50000))
+
+
+def test_with_no_passkey_the_first_is_set_up_from_the_local_page_with_no_code() -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    c = local_client(switches)
+    assert c.get("/api/passkey").json()["first_run_open"] is True
+    options = c.post(f"{FIRST}/options", json={}, headers=HERE)
+    assert options.json() == {"options": {"challenge": "first"}}
+    done = c.post(FIRST, json={"credential": {"id": "n"}}, headers=HERE)
+    assert done.status_code == 200
+    assert (done.json()["enrolled"], done.json()["first_run_open"]) == (True, False)
+    assert switches.calls == [("first_run_options", None), ("first_run", {"id": "n"})]
+
+
+def test_once_a_passkey_exists_the_first_run_set_up_is_refused() -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    switches.enrolled = True
+    c = local_client(switches)
+    for path, body in ((f"{FIRST}/options", {}), (FIRST, {"credential": {"id": "n"}})):
+        response = c.post(path, json=body, headers=HERE)
+        assert (response.status_code, response.json()["detail"]) == (403, "passkey.first_run_closed")
+
+
+@pytest.mark.parametrize(
+    ("headers", "host", "base"),
+    [
+        ({REQUEST_HEADER: "1", "Origin": "http://evil.example"}, "127.0.0.1", "http://localhost:8765"),
+        ({REQUEST_HEADER: "1"}, "127.0.0.1", "http://localhost:8765"),  # no Origin: not a browser page
+        ({"Origin": "http://localhost:8765"}, "127.0.0.1", "http://localhost:8765"),  # no custom header
+        (HERE, "192.168.1.20", "http://localhost:8765"),  # another computer
+        ({REQUEST_HEADER: "1", "Origin": "http://127.0.0.1:8765"}, "127.0.0.1", "http://127.0.0.1:8765"),
+    ],
+)
+def test_the_first_run_set_up_answers_only_this_computers_own_page(
+    headers: dict[str, str], host: str, base: str
+) -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    app = create_app(SamplePortfolio(NOW), registry=registry_page(REGISTRY, {}), switches=switches)
+    c = TestClient(app, base_url=base, client=(host, 50000))
+    for path, body in ((f"{FIRST}/options", {}), (FIRST, {"credential": {"id": "n"}})):
+        assert c.post(path, json=body, headers=headers).status_code == 403
+    assert switches.calls == []
+    assert switches.enrolled is False
+
+
+def test_the_first_run_set_up_takes_only_a_credential() -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    c = local_client(switches)
+    for body in ({}, {"credential": {"id": "n"}, "code": "0a1b2c3d"}):
+        assert c.post(FIRST, json=body, headers=HERE).status_code == 422
+    assert switches.calls == []
+
+
+def test_without_a_database_there_is_no_first_run_set_up() -> None:
+    response = local_client(None).post(f"{FIRST}/options", json={}, headers=HERE)
+    assert (response.status_code, response.json()["detail"]) == (503, "registry.read_only")
+
+
+def test_too_many_refused_first_run_tries_make_it_wait() -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    switches.passkey_error = "passkey.first_run_wait"
+    response = local_client(switches).post(f"{FIRST}/options", json={}, headers=HERE)
+    assert (response.status_code, response.json()["detail"]) == (429, "passkey.first_run_wait")

@@ -12,6 +12,12 @@ only, read again every hour (``tools.dashboard_reread``, as GitHub and
 Supabase are), and turn to "unknown" once they are older than the freshness
 rule allows.
 
+With ``--stripe-key-env NAME`` it reads Zaaheen's coaching Stripe account the
+same way (a restricted, read-only key; ``tools.dashboard_stripe``) for the
+Stripe Revenue card. Unlike Paddle, a missing key or a failed read never stops
+the start: the card stays "not connected". ``--stripe-currency`` labels that
+card only while the account has no subscriptions or payments (default AED).
+
 With ``--github-token-env NAME`` it also reads each project's GitHub
 repository (GET only: open issues, open pull requests and the newest
 build on the main branch, counts only) and shows them on its Code card. The
@@ -36,12 +42,15 @@ page's on/off switches work and are remembered in the laptop database
 and the chat may use only what is on. Requests are approved with a Windows
 Hello passkey (ADR-SEC-007); passkeys need a name, not an IP, so the
 dashboard is opened at http://localhost (it still listens on 127.0.0.1 only).
-``--enrol-passkey`` allows the one-time passkey set-up and prints the code
-the page asks for. With ``--switches`` the page also asks for a Windows Hello
-sign-in before it shows anything (ADR-SEC-010; 3 hours idle, 12 hours at most,
-a restart signs out); a new passkey made with the code signs in too, which is
-how a lost one is recovered. ``--no-sign-in`` turns that off (our server's
-copy, which serves no pages and answers only on 127.0.0.1). ``--uptime FILE``
+On a fresh install, while no passkey exists yet, the sign-in page offers "Set
+up Windows Hello" with no code (ADR-SEC-015; this computer's own page only, and
+never once a passkey exists). ``--enrol-passkey`` allows set-up or replacement
+with a one-time code it prints, which the page asks for. With ``--switches`` the
+page also asks for a Windows Hello sign-in before it shows anything
+(ADR-SEC-010; 3 hours idle, 12 hours at most, a restart signs out); a new
+passkey signs in too, and one made with the code is how a lost one is
+recovered. ``--no-sign-in`` turns that off (our server's copy, which serves no
+pages and answers only on 127.0.0.1). ``--uptime FILE``
 checks each project's public addresses once (status only, never the page)
 from the local list ``projects/uptime.yaml`` (``tools.dashboard_uptime``)
 and shows them on each project's Uptime card, re-checking every 5 minutes;
@@ -66,11 +75,12 @@ Usage:
     cd apps/dashboard && npm ci && npm run build     # once, and after UI changes
     uv run python -m tools.dashboard [--port 8765]
     uv run python -m tools.dashboard --paddle-key-env PADDLE_LIVE_API_KEY_ZAAHEEN
+    uv run python -m tools.dashboard --stripe-key-env STRIPE_READ_KEY_ZAAHEEN_COACHING
     uv run python -m tools.dashboard --github-token-env GITHUB_READ_TOKEN_AGENTZAAHEEN
     uv run python -m tools.dashboard --model-url http://127.0.0.1:8766
     uv run python -m tools.dashboard --bundles ~/.claude/plugins
     uv run python -m tools.dashboard --switches     # after: uv run python -m tools.laptop_db up
-    uv run python -m tools.dashboard --switches --enrol-passkey   # once, to set up the passkey
+    uv run python -m tools.dashboard --switches --enrol-passkey   # to replace a lost passkey
     uv run python -m tools.dashboard --uptime projects/uptime.yaml --ntfy-topic-env AGENTZAAHEEN_NTFY_TOPIC
     uv run python -m tools.dashboard --supabase projects/supabase.yaml
     uv run python -m tools.dashboard --model-url http://127.0.0.1:8766 --fixes projects/fixes.yaml
@@ -132,10 +142,12 @@ from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
 from agentzaaheen.core.store import ScoutRun, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFile, LogFolder
 from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
+from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import laptop_db, name_prints, vault_key
 from tools.chat_tools import LOCAL_MODEL_ID, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_ask import LaptopAsk
+from tools.dashboard_briefs import ProjectBriefs, project_briefs
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_folders import FolderIndex
@@ -164,6 +176,7 @@ from tools.dashboard_sources import (
     usable_secret,
     utc_now,
 )
+from tools.dashboard_stripe import DEFAULT_CURRENCY, stripe_portfolio
 from tools.dashboard_summaries import AlertLog, LaptopSummaries
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
@@ -190,8 +203,10 @@ UI_ROOT = Path(__file__).resolve().parent.parent / "apps" / "dashboard"
 UI_BUILD = UI_ROOT / "dist"
 CONTRACT_FIXTURE = UI_ROOT / "src" / "contract" / "sample.json"
 PLUGINS_ROOT = UI_ROOT.parent.parent / "src" / "agentzaaheen" / "plugins"
-# The role packs stay off GitHub (docs/ is local only); on the server they live in their own folder.
-ROLES_ROOT = UI_ROOT.parent.parent / "docs" / "hr" / "roles"
+# Our own role packs stay off GitHub (docs/ is local only); where they are not, the neutral starter
+# library shipped in the package is used (white-label A1). --roles always wins.
+OWN_ROLES = UI_ROOT.parent.parent / "docs" / "hr" / "roles"
+ROLES_ROOT = OWN_ROLES if OWN_ROLES.is_dir() else STARTER_ROLES
 CONTRACT_TIME = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 HOST = "127.0.0.1"
 SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server's CPU
@@ -202,6 +217,7 @@ DEFAULT_PORT = 8765
 # Uptime is added per run, for the projects on the local list.
 CONNECTOR_CARDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "paddle": ("paddle", ("zaaheen",)),
+    "stripe": ("stripe", ("zaaheen",)),
     "github": (CODE_CARD, tuple(GITHUB_REPOS)),
 }
 
@@ -290,6 +306,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     reads: list[Reread] = []
     asked_for = (
         ("paddle", ns.paddle_key_env),
+        ("stripe", ns.stripe_key_env),
         ("github", ns.github_token_env),
         ("uptime", uptime),
         ("supabase", backends),
@@ -302,6 +319,9 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
         if portfolio is None:
             raise _NotStartedError
         live.append("Paddle for Zaaheen")
+    portfolio = _with_stripe(
+        portfolio, ns, env, off=off, clock=clock, transport=transport, reads=reads, live=live
+    )
     if ns.github_token_env and "github" not in off:
         base = portfolio or SamplePortfolio(clock())
         portfolio = github_portfolio(
@@ -341,6 +361,36 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
         HourlyReads(reads).start()
         print(f"dashboard: {', '.join(r.source for r in reads)} will be read again every hour.")
     return portfolio, live
+
+
+def _with_stripe(  # noqa: PLR0913  # the portfolio so far, the options, the outside world, what it adds to
+    portfolio: Portfolio | None,
+    ns: argparse.Namespace,
+    env: Mapping[str, str],
+    *,
+    off: frozenset[str],
+    clock: Clock,
+    transport: httpx.AsyncBaseTransport | None,
+    reads: list[Reread],
+    live: list[str],
+) -> Portfolio | None:
+    """``portfolio`` with Zaaheen's Stripe card, if asked. Unlike Paddle, a failed read never stops start."""
+    if not ns.stripe_key_env or "stripe" in off:
+        return portfolio
+    base = portfolio or SamplePortfolio(clock())
+    found = stripe_portfolio(
+        base,
+        ns.stripe_key_env,
+        env,
+        currency=ns.stripe_currency,
+        clock=clock,
+        transport=transport,
+        reads=reads,
+    )
+    if found is base:
+        return portfolio  # not read: the card stays not connected
+    live.append("Stripe for Zaaheen")
+    return found
 
 
 def main(  # noqa: PLR0913  # the real world (files, server, env, network, clock) is injectable for tests
@@ -394,12 +444,30 @@ def _log_file(folder: Path | None) -> LogFile | Literal[False] | None:
     return log_file
 
 
+def _currency(raw: str) -> str:
+    """A three-letter ISO currency code, upper-cased (``aed`` → ``AED``)."""
+    code = raw.strip().upper()
+    if len(code) != 3 or not (code.isascii() and code.isalpha()):  # ISO 4217: three letters
+        raise argparse.ArgumentTypeError("give a three-letter currency code, such as AED")
+    return code
+
+
 def _parser() -> argparse.ArgumentParser:
     """The command-line options."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--export-contract", action="store_true", help="rewrite the UI's contract fixture")
     parser.add_argument("--paddle-key-env", help="env var holding the live READ-ONLY Zaaheen Paddle key")
+    parser.add_argument(
+        "--stripe-key-env", help="env var holding the restricted READ-ONLY Zaaheen coaching Stripe key"
+    )
+    parser.add_argument(
+        "--stripe-currency",
+        type=_currency,
+        default=DEFAULT_CURRENCY,
+        help="the Stripe card's currency only while the account has no subscriptions or payments"
+        f" (default {DEFAULT_CURRENCY}; otherwise the data's own currency is used)",
+    )
     parser.add_argument("--github-token-env", help="env var holding the READ-ONLY GitHub token")
     parser.add_argument(
         "--model-url",
@@ -425,7 +493,9 @@ def _parser() -> argparse.ArgumentParser:
         help="the customer-name fingerprint key: agents' findings are checked for our customers' names",
     )
     parser.add_argument(
-        "--enrol-passkey", action="store_true", help="allow the one-time passkey set-up (needs --switches)"
+        "--enrol-passkey",
+        action="store_true",
+        help="allow passkey set-up or replacement with a printed code (needs --switches)",
     )
     parser.add_argument(
         "--no-sign-in", action="store_true", help="do not ask for a Windows Hello sign-in (our server's copy)"
@@ -469,6 +539,11 @@ def _parser() -> argparse.ArgumentParser:
         "--company-knowledge",
         type=Path,
         help="our own documents (files and folders here) for the Board's chat only (needs --switches)",
+    )
+    parser.add_argument(
+        "--briefs",
+        type=Path,
+        help="each project's short brief (<workspace>.md in this folder), read first by its asked agents",
     )
     parser.add_argument(
         "--folders",
@@ -583,6 +658,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             clock,
             site=Site(origin=f"http://localhost:{ns.port}"),
             enrol_code=code,
+            # The first passkey with no code (ADR-SEC-015): only where the page asks for sign-in, so
+            # never on our server's copy (--no-sign-in, which serves no pages).
+            first_run=not ns.no_sign_in,
             library=library,
             keyring=vault_key.load_keyring(ns.vault_key),
             tools=agent_tools(search=search is not None),
@@ -632,6 +710,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         workspace_tools=_workspace_tools(
             connector_reads.tools_for, *(() if folder_passages is None else (folder_passages.tools_for,))
         ),
+        briefs=project_briefs(ns.briefs) if switches is not None else None,
     )
     chat: ChatBackend | None = None
     if ns.model_url:
@@ -777,13 +856,14 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     return 0
 
 
-def _asking(
+def _asking(  # noqa: PLR0913  # the model, the database, the roles and what each run is given
     model_url: str | None,
     switches: LaptopSwitches | None,
     *,
     library: RoleLibrary,
     transport: httpx.AsyncBaseTransport | None,
     workspace_tools: WorkspaceTools | None = None,
+    briefs: ProjectBriefs | None = None,
 ) -> LaptopAsk | None:
     """Asking an agent (F20 3b-2b), if there is a database; without a model it answers "ask.no_model"."""
     if switches is None:
@@ -802,7 +882,7 @@ def _asking(
             )
         except NetError:
             model = None  # the chat says why the address was refused
-    return LaptopAsk(switches, model, library, workspace_tools=workspace_tools)
+    return LaptopAsk(switches, model, library, workspace_tools=workspace_tools, briefs=briefs)
 
 
 def _meaning(

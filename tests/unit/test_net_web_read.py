@@ -26,7 +26,7 @@ from agentzaaheen.core.net.web_read import (
 )
 from agentzaaheen.core.sdk import SourceError
 from tests.integration.conftest import run
-from tools.dashboard_web import WEB_READ, page_answer, web_runs, web_tools
+from tools.dashboard_web import AGENT_PAGE_CHARS, AGENT_PAGE_CUT, WEB_READ, page_answer, web_runs, web_tools
 
 PUBLIC = "93.184.216.34"
 HTML = (
@@ -354,6 +354,21 @@ def test_the_tool_takes_only_a_url_and_answers_with_the_address_to_cite() -> Non
     for bad in ({}, {"url": 5}, {"url": "https://a.example/", "also": 1}, {"url": ""}):
         with pytest.raises(SourceError, match="give only url"):
             asyncio.run(_called(tool, bad))
+
+
+def test_an_agent_is_handed_at_most_6000_characters_of_a_page_and_told_so() -> None:
+    long = "w" * (AGENT_PAGE_CHARS + 1)
+
+    async def reader(url: str) -> Page:
+        return Page(url=url, title="T", text=long, cut=True)  # read_page kept up to 20,000
+
+    answer = asyncio.run(_called(web_runs(reader)[WEB_READ], {"url": "https://example.com/a"}))
+    assert answer.count("w") == AGENT_PAGE_CHARS
+    assert answer.endswith("\n[page cut to 6,000 characters]")
+    assert "Address: https://example.com/a" in answer  # the address to cite stays
+    exact = page_answer(Page("https://example.com/b", "T", "w" * AGENT_PAGE_CHARS, cut=False))
+    assert AGENT_PAGE_CUT not in exact  # a page that fits is not marked
+    assert MAX_TEXT == 20_000  # anything else using read_page keeps its own cap
 
 
 async def _called(tool: Callable[..., Awaitable[str]], args: Mapping[str, object]) -> str:

@@ -13,6 +13,10 @@ interface Server {
   signedIn: boolean;
   required: boolean;
   enrolled: boolean;
+  // A fresh install: no passkey yet, so the first is set up with no code (ADR-SEC-015).
+  firstRun: boolean;
+  // When the passkey was set up (ISO), or null.
+  setUpAt: string | null;
   // Set to make the next sign-in fail with this code.
   refuse: string | null;
 }
@@ -29,7 +33,23 @@ function serve(server: Server) {
       return Promise.resolve(json(200, { required: server.required, signed_in: server.signedIn }));
     }
     if (path === "/api/passkey") {
-      return Promise.resolve(json(200, { enrolled: server.enrolled, enrolment_open: false }));
+      return Promise.resolve(
+        json(200, {
+          enrolled: server.enrolled,
+          enrolment_open: false,
+          first_run_open: server.firstRun && !server.enrolled,
+          set_up_at: server.setUpAt,
+        }),
+      );
+    }
+    if (path === "/api/passkey/first/options") {
+      if (server.enrolled) return Promise.resolve(json(403, { detail: "passkey.first_run_closed" }));
+      return Promise.resolve(json(200, { options: { challenge: "first" } }));
+    }
+    if (path === "/api/passkey/first") {
+      server.enrolled = true;
+      server.signedIn = true;
+      return Promise.resolve(json(200, { enrolled: true, enrolment_open: false, first_run_open: false, set_up_at: null }));
     }
     if (path === "/api/session/options") return Promise.resolve(json(200, { options: { challenge: "c" } }));
     if (path === "/api/session" && post) {
@@ -63,6 +83,7 @@ function windowsHello(outcome: "signs" | "cancels" = "signs") {
     }
   }
   const credentials = {
+    create: vi.fn(() => Promise.resolve(new FakeCredential())),
     get: vi.fn(() =>
       outcome === "signs"
         ? Promise.resolve(new FakeCredential())
@@ -93,6 +114,8 @@ const server = (over: Partial<Server> = {}): Server => ({
   signedIn: false,
   required: true,
   enrolled: true,
+  firstRun: false,
+  setUpAt: null,
   refuse: null,
   ...over,
 });
@@ -184,6 +207,74 @@ describe("signing in", () => {
     const button = await screen.findByRole("button", { name: "Sign in with Windows Hello" });
     expect(await screen.findByText(/No passkey yet/)).toBeInTheDocument();
     expect(button).toBeDisabled();
+  });
+
+  it("on a fresh install, sets up Windows Hello with no code and opens the dashboard", async () => {
+    const state = server({ enrolled: false, firstRun: true });
+    const fetch = serve(state);
+    const hello = windowsHello();
+    render(<App />);
+    const setUp = await screen.findByRole("button", { name: "Set up Windows Hello" });
+    expect(screen.queryByRole("button", { name: "Sign in with Windows Hello" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Code" })).not.toBeInTheDocument(); // no code to find
+    expect(screen.queryByText(/--enrol-passkey|terminal/)).not.toBeInTheDocument();
+
+    await userEvent.click(setUp);
+    expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
+    expect(hello.create).toHaveBeenCalledWith({ publicKey: { parsed: { challenge: "first" } } });
+    const sent = calls(fetch).filter((c) => c.method === "POST").map((c) => c.path);
+    expect(sent).toEqual(["/api/passkey/first/options", "/api/passkey/first"]);
+  });
+
+  it("offers no code-free set-up once a passkey exists, and explains if it was just taken", async () => {
+    serve(server({ enrolled: true, firstRun: true }));
+    windowsHello();
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Sign in with Windows Hello" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Set up Windows Hello" })).not.toBeInTheDocument();
+    cleanup();
+
+    // The page still thought none existed, but another set-up got there first.
+    const state = server({ enrolled: false, firstRun: true });
+    serve(state);
+    render(<App />);
+    const setUp = await screen.findByRole("button", { name: "Set up Windows Hello" });
+    state.enrolled = true;
+    await userEvent.click(setUp);
+    expect(await screen.findByRole("alert")).toHaveTextContent("A passkey is already set up");
+  });
+
+  it("names a passkey set up in the last day, so one nobody here made is seen", async () => {
+    const justNow = new Date(Date.now() - 5 * 60_000).toISOString();
+    serve(server({ firstRun: true, setUpAt: justNow }));
+    windowsHello();
+    render(<App />);
+    const notice = await screen.findByRole("note");
+    expect(notice).toHaveTextContent(`A passkey was set up at ${new Date(justNow).toLocaleString()}`);
+    expect(notice).toHaveTextContent("If that wasn't you");
+    expect(screen.getByRole("button", { name: "Sign in with Windows Hello" })).toBeEnabled();
+  });
+
+  it("says nothing about an older passkey's set-up time", async () => {
+    serve(server({ setUpAt: "2026-10-20T12:00:00Z" }));
+    windowsHello();
+    render(<App />);
+    await screen.findByRole("button", { name: "Sign in with Windows Hello" });
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("explains the one-minute wait after too many first-run tries", async () => {
+    const fetch = serve(server({ enrolled: false, firstRun: true }));
+    windowsHello();
+    const answer = fetch.getMockImplementation();
+    fetch.mockImplementation((path: string, init?: RequestInit) =>
+      path === "/api/passkey/first/options"
+        ? Promise.resolve(json(429, { detail: "passkey.first_run_wait" }))
+        : (answer as (p: string, i?: RequestInit) => Promise<Response>)(path, init),
+    );
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Set up Windows Hello" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Setting up waits one minute");
   });
 
   it("at 127.0.0.1 points to localhost, where passkeys work", async () => {

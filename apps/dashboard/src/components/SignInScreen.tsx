@@ -1,20 +1,34 @@
 // The sign-in screen (ADR-SEC-010): one Windows Hello touch opens the dashboard. Shown when the
 // dashboard asks for sign-in and this browser has none (never signed in, signed out, 3 hours idle,
-// 12 hours reached, or the dashboard restarted). With no passkey yet, or a lost one, the passkey is
-// set up here with the code printed at start, and that signs in too.
+// 12 hours reached, or the dashboard restarted). On a fresh install, with no passkey yet, "Set up
+// Windows Hello" makes the first one here with no code (ADR-SEC-015); a lost one is replaced with the
+// start-up code. Either way the new passkey signs in too.
 import { ScanFace, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type PasskeyStatus } from "../api";
-import { PASSKEY_PROBLEM, PasskeyProblem, onPasskeyAddress, setUpPasskey, signInWithPasskey } from "../passkey";
-import { PasskeyPanel } from "./PasskeyPanel";
+import {
+  PASSKEY_PROBLEM,
+  PasskeyProblem,
+  onPasskeyAddress,
+  setUpFirstPasskey,
+  setUpPasskey,
+  signInWithPasskey,
+} from "../passkey";
+import { PasskeyPanel, SetUpNotice, setUpWithinADay } from "./PasskeyPanel";
 import { BrandMark } from "./ui/BrandMark";
 import { BUTTON_PRIMARY, NOTE_WARN } from "./ui/controlStyles";
 
 const SIGN_IN_PROBLEM: Record<string, string> = {
   "session.sign_in_failed": "That passkey was not accepted, so you are not signed in. Try again.",
   "session.wait": "Too many tries that failed. Sign-in waits one minute; then try again.",
-  "registry.no_passkey": "There is no passkey yet. Set one up below with the code shown at start.",
+  "registry.no_passkey": "There is no passkey on this computer yet. Set up Windows Hello first.",
+  "passkey.first_run_closed":
+    "A passkey is already set up for Agent Zaaheen on this computer, so a new one can't be added here. Sign in with it instead.",
+  "passkey.first_run_wait": "Too many tries that didn't work. Setting up waits one minute; then try again.",
+  "passkey.not_local": "Windows Hello can only be set up from this computer, with the dashboard open at localhost.",
+  "passkey.not_verified": "Windows Hello did not confirm it, so nothing was set up. Please try again.",
+  "registry.store_unavailable": "Agent Zaaheen's database is not answering, so nothing could be set up. Is it running?",
   "session.store_unavailable": "The laptop database is not answering, so sign-in can't be checked. Is it running?",
 };
 
@@ -34,13 +48,17 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [passkey, setPasskey] = useState<PasskeyStatus | null>(null);
+  // A passkey set up in the last day is named here too, so one nobody here made is seen (ADR-SEC-015).
+  const [recent, setRecent] = useState(false);
   const onAddress = onPasskeyAddress();
 
   useEffect(() => {
     let live = true;
     api.passkey().then(
       (status) => {
-        if (live) setPasskey(status);
+        if (!live) return;
+        setPasskey(status);
+        setRecent(status.enrolled && setUpWithinADay(status));
       },
       () => {
         if (live) setPasskey(null);
@@ -69,6 +87,18 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
     });
   }
 
+  function setUpFirst() {
+    setBusy(true);
+    setError(null);
+    setUpFirstPasskey().then(onSignedIn, (failure: unknown) => {
+      setError(explain(failure));
+      setBusy(false);
+    });
+  }
+
+  // A fresh install: no passkey yet, so the first one is set up here with no code.
+  const firstRun = passkey?.enrolled === false && passkey.first_run_open === true;
+
   const port = window.location.port ? `:${window.location.port}` : "";
   return (
     <div className="flex h-full items-center justify-center bg-canvas p-5">
@@ -81,11 +111,18 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
             </h1>
           </div>
           <p className="mt-2.5 text-[13.5px] text-body">
-            {ended
-              ? "You were signed out: after 3 hours with nothing done, after 12 hours, by Sign out, or because the dashboard restarted."
-              : "Confirm it's you with Windows Hello to open the dashboard."}
+            {firstRun
+              ? "Welcome. Set up Windows Hello (your PIN, face or fingerprint) to keep Agent Zaaheen yours. You'll use it each time you sign in."
+              : ended
+                ? "You were signed out: after 3 hours with nothing done, after 12 hours, by Sign out, or because the dashboard restarted."
+                : "Confirm it's you with Windows Hello to open the dashboard."}
           </p>
-          {onAddress ? (
+          {onAddress && firstRun ? (
+            <button type="button" onClick={setUpFirst} disabled={busy} className={`${BUTTON_PRIMARY} mt-4 px-4 py-2`}>
+              <ScanFace className="size-4" aria-hidden="true" />
+              {busy ? "Waiting for Windows Hello…" : "Set up Windows Hello"}
+            </button>
+          ) : onAddress ? (
             <button
               type="button"
               onClick={signIn}
@@ -107,6 +144,11 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
               </span>
             </p>
           )}
+          {recent && passkey?.set_up_at && (
+            <div className="mt-3">
+              <SetUpNotice at={passkey.set_up_at} />
+            </div>
+          )}
           {error && (
             <p role="alert" className="mt-3 inline-flex items-start gap-1.5 text-[13px] text-alert">
               <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -114,7 +156,7 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
             </p>
           )}
         </section>
-        {onAddress && passkey && (passkey.enrolment_open || !passkey.enrolled) && (
+        {onAddress && passkey && !firstRun && (passkey.enrolment_open || !passkey.enrolled) && (
           <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
         )}
       </main>
