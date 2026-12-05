@@ -8,6 +8,7 @@ import { BTN_PRIMARY, FIELD, LABEL, Sect, UntrustedNote } from "./ui/AgentsKit";
 // runner like any other: its switches, caps and tools decide what it may do, and anything it would *do*
 // is a proposal for the Chairman. Answers were written by a model from outside text: shown as plain text,
 // and their sources as plain text too (never links that open or load anything, SECURITY §6.6).
+// Sources are numbered in evidence order, so a marker like [2] in the answer points at the second one.
 
 const REASON: Record<string, string> = {
   "ask.busy": "This agent is already working on a task. Wait for its answer.",
@@ -171,7 +172,7 @@ export function AgentAsk({ slug, agent }: Props) {
                         <ul className="rounded-md border border-line bg-well px-3 py-2.5 font-mono text-xs text-body select-all">
                           {a.sources.map((source, k) => (
                             <li key={`${String(k)}-${source}`} className="py-0.5 break-all">
-                              {source}
+                              {`[${String(k + 1)}] ${source}`}
                             </li>
                           ))}
                         </ul>

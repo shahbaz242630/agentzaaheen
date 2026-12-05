@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -29,8 +29,8 @@ const answered: AgentAnswers = {
       answers: [
         {
           title: "Two status pages",
-          body: "Upptime and <b>Cachet</b>.",
-          sources: ["https://github.com/upptime/upptime"],
+          body: "Upptime [1] and <b>Cachet</b> [2].",
+          sources: ["https://github.com/upptime/upptime", "https://github.com/cachethq/cachet"],
           untrusted: true,
         },
       ],
@@ -67,10 +67,16 @@ describe("asking an agent", () => {
     serve([answered]);
     render(<AgentAsk slug="eva" agent={agent} />);
     expect(await screen.findByText("Two status pages")).toBeInTheDocument();
-    expect(screen.getByText("Upptime and <b>Cachet</b>.")).toBeInTheDocument();
-    expect(screen.getByText("Sources (plain text for safety, not clickable)")).toBeInTheDocument();
-    expect(screen.getByText("https://github.com/upptime/upptime")).toBeInTheDocument();
+    expect(screen.getByText("Upptime [1] and <b>Cachet</b> [2].")).toBeInTheDocument();
+    const heading = screen.getByText("Sources (plain text for safety, not clickable)");
+    // Numbered in evidence order, so [n] in the answer is the n-th line here.
+    const list = heading.nextElementSibling as HTMLElement;
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "[1] https://github.com/upptime/upptime",
+      "[2] https://github.com/cachethq/cachet",
+    ]);
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(document.querySelector("a")).toBeNull();
     expect(screen.getByText(/cited a link it never read/)).toBeInTheDocument();
     expect(screen.getByText(/Check before relying on it/)).toBeInTheDocument();
   });
