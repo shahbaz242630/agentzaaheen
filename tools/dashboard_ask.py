@@ -6,11 +6,16 @@ the audit), on the local model, with the agent's own frozen role pack and only
 the tools it was given. What it finds is one finding on the Agents tab; what
 it would do is a proposal for the Chairman (slice 3b-2a). One run per agent
 at a time.
+
+The agent first reads the brief of the workspace it was asked in, and only
+that one (``tools.dashboard_briefs``, ``--briefs``): what the project is, in our
+own words. Without one it works as before.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
@@ -62,8 +67,10 @@ class LaptopAsk:
         library: RoleLibrary,
         *,
         workspace_tools: WorkspaceTools | None = None,
+        briefs: Callable[[str], str] | None = None,
     ) -> None:
         self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
+        self._briefs = briefs  # a workspace's brief by its slug ("" for none): ProjectBriefs in real use
         self._switches = switches
         self._model = model
         self._library = library
@@ -76,7 +83,9 @@ class LaptopAsk:
         refused, role_id = await self._refusal(workspace, agent_id, task)
         if refused is not None or role_id is None:
             return refused or AskVerdict.UNKNOWN_ROLE.value
-        work = ToolLoopWork(role_id, task)
+        # The brief of the workspace asked in, which is the one the run below works in: never another's.
+        brief = "" if self._briefs is None else self._briefs(workspace.slug)
+        work = ToolLoopWork(role_id, task, brief=brief)
         self._running[agent_id] = asyncio.create_task(self._work(workspace, agent_id, work))
         say(self._log, "agent_asked", workspace=workspace.slug, role=role_id, chars=len(task))
         return AskVerdict.STARTED.value

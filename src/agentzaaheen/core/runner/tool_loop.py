@@ -7,6 +7,9 @@ tools and the custom MCP tools the Chairman gave it with Windows Hello. It
 never holds a tool itself: each call goes through ``door.use``, so the gate,
 the split-run rule, "one custom server per run", the limits and the audit all
 apply, and an acting tool only ever becomes a proposal for the Chairman.
+Before its job card it reads its own project's brief, when the project has
+one (:mod:`~agentzaaheen.core.runner.brief`): what the project is, in our own
+words. That is words only; it adds no tool and changes no rule.
 
 Each step, the model writes exactly one fenced block, checked by code
 (checkpoint 3, :class:`~agentzaaheen.core.runner.shape.CheckedModel`; a wrong
@@ -59,12 +62,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
+from agentzaaheen.core.runner.brief import brief_text
 from agentzaaheen.core.runner.shape import AgentFailedError, ShapeRefusal
 from agentzaaheen.core.sdk import (
     DataClass,
@@ -348,16 +352,21 @@ def board_text(board: Sequence[BoardMessage]) -> str:
     return f'<board_messages trust="untrusted">\n{shown}\n</board_messages>'
 
 
-def messages_for(
+def messages_for(  # noqa: PLR0913  # each is a separate part of what the model is shown
     pack: Mapping[str, str],
     tools: Sequence[ToolSpec],
     task: str,
     board: Sequence[BoardMessage] = (),
     seat: BoardSeat = SYSTEM_SEAT,
+    *,
+    brief: str = "",
 ) -> list[dict[str, str]]:
-    """The conversation the model starts from."""
+    """The conversation the model starts from: its own project's ``brief`` first, when it has one."""
+    about = brief_text(brief)
+    about = f"{about}\n\n" if about else ""
     system = (
         "You are one agent of Agent Zaaheen, doing one task with the tools listed below and nothing else.\n\n"
+        f"{about}"
         f"{pack_text(pack)}\n\n"
         "## Your tools\n"
         f"{catalogue(tools)}\n\n"
@@ -394,6 +403,7 @@ class ToolLoopWork:
     task: str
     tools: frozenset[str] = frozenset()  # its own tools; the given custom tools come through the door
     budget: Budget = LOOP_BUDGET
+    brief: str = field(default="", repr=False)  # its own project's brief, read by the ask: words only
 
     def with_tools(self, tools: frozenset[str]) -> ToolLoopWork:
         """The same task with ``tools``: the runner gives those its role's frozen job card names (F15)."""
@@ -406,7 +416,9 @@ class ToolLoopWork:
         if ticket.door is None:
             raise AgentFailedError("loop.no_door")
         specs = {t.name: t for t in ticket.door.tools}
-        talk = messages_for(ticket.pack, tuple(specs.values()), self.task, ticket.board, ticket.seat)
+        talk = messages_for(
+            ticket.pack, tuple(specs.values()), self.task, ticket.board, ticket.seat, brief=self.brief
+        )
         seen, calls = "", 0
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
         while True:

@@ -1184,6 +1184,32 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The laptop database did not answer; the chat answered from the dashboard's numbers only.",
         next="Check the laptop database is running.",
     ),
+    # ---- each project's brief for its model agents (--briefs): its workspace and length, never its words
+    "project_brief_loaded": LogEvent(
+        "info",
+        what="Read {workspace}'s project brief ({chars} characters); its agents read it before each task.",
+        why="An agent of {workspace} was asked to work a task and the brief was new or had changed.",
+    ),
+    "project_brief_trimmed": LogEvent(
+        "warning",
+        what="The project brief of {workspace} is {chars} characters, more than the 4,000 allowed, so its "
+        "agents get only the first 4,000.",
+        why="A brief says briefly what the project is; longer documents belong in the knowledge bank.",
+        next="Shorten {workspace}.md in the briefs folder; the next task reads it again.",
+    ),
+    "project_brief_unusable": LogEvent(
+        "warning",
+        what="The project brief of {workspace} was not used ({code}), so its agents work without it.",
+        why="The file could not be read, is not plain text, or holds something that looks like a key, "
+        "token or password.",
+        next="Check {workspace}.md in the briefs folder is plain text with no secrets in it.",
+    ),
+    "project_brief_missing": LogEvent(
+        "info",
+        what="The {workspace} project has no project brief, so its agents work without one.",
+        why="There is no {workspace}.md in the briefs folder (--briefs); this is said once.",
+        next="Write a short brief (what the project is, who it is for) to help its agents.",
+    ),
     # ---- our own documents, for the Board's chat only (F12 slice 2): counts, never a document's words
     "company_docs_synced": LogEvent(
         "info",

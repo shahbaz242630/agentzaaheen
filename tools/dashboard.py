@@ -136,6 +136,7 @@ from tools import laptop_db, name_prints, vault_key
 from tools.chat_tools import LOCAL_MODEL_ID, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_ask import LaptopAsk
+from tools.dashboard_briefs import ProjectBriefs, project_briefs
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_folders import FolderIndex
@@ -470,6 +471,11 @@ def _parser() -> argparse.ArgumentParser:
         help="our own documents (files and folders here) for the Board's chat only (needs --switches)",
     )
     parser.add_argument(
+        "--briefs",
+        type=Path,
+        help="each project's short brief (<workspace>.md in this folder), read first by its asked agents",
+    )
+    parser.add_argument(
         "--folders",
         action="store_true",
         help="let the Chairman connect folders on this laptop to projects (F18; never on our server)",
@@ -632,6 +638,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         workspace_tools=_workspace_tools(
             connector_reads.tools_for, *(() if folder_passages is None else (folder_passages.tools_for,))
         ),
+        briefs=project_briefs(ns.briefs) if switches is not None else None,
     )
     chat: ChatBackend | None = None
     if ns.model_url:
@@ -774,13 +781,14 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     return 0
 
 
-def _asking(
+def _asking(  # noqa: PLR0913  # the model, the database, the roles and what each run is given
     model_url: str | None,
     switches: LaptopSwitches | None,
     *,
     library: RoleLibrary,
     transport: httpx.AsyncBaseTransport | None,
     workspace_tools: WorkspaceTools | None = None,
+    briefs: ProjectBriefs | None = None,
 ) -> LaptopAsk | None:
     """Asking an agent (F20 3b-2b), if there is a database; without a model it answers "ask.no_model"."""
     if switches is None:
@@ -799,7 +807,7 @@ def _asking(
             )
         except NetError:
             model = None  # the chat says why the address was refused
-    return LaptopAsk(switches, model, library, workspace_tools=workspace_tools)
+    return LaptopAsk(switches, model, library, workspace_tools=workspace_tools, briefs=briefs)
 
 
 def _meaning(
