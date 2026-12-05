@@ -6,6 +6,10 @@
 *.md
 !src/agentzaaheen/plugins/skills/**/SKILL.md
 !src/agentzaaheen/plugins/agents/**/prompt.md
+# The neutral starter role library (white-label A1): exactly these three files per pack, nothing else.
+!src/agentzaaheen/plugins/roles/*/ROLE.md
+!src/agentzaaheen/plugins/roles/*/authority.md
+!src/agentzaaheen/plugins/roles/*/instructions.md
 docs/
 research/
 runbooks/
