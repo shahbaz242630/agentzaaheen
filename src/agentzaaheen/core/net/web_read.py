@@ -236,11 +236,36 @@ async def _robots_allow(address: str, resolver: Resolver, transport: httpx.Async
 async def _get(
     address: str, resolver: Resolver, transport: httpx.AsyncBaseTransport | None, limit: int
 ) -> tuple[int, str, str | None, str | None, bytes]:
-    """One GET to the pinned address: (status, kind, charset, redirect target, body up to ``limit``)."""
+    """One GET to the pinned address: (status, kind, charset, redirect target, body up to ``limit``).
+
+    Every checked number of the name is tried in turn, IPv4 first, until one connects: a site's
+    first number can be unreachable from here (seen 5 Dec: one of zaaheen.com's two IPv6 numbers),
+    which browsers quietly step past. Only a failed connect moves on; nothing was sent by then.
+    """
     parts = urlsplit(address)
     host = parts.hostname or ""
-    number = (await check_public(host, resolver))[0]
-    target = pinned_base(number) + (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    numbers = sorted(await check_public(host, resolver), key=lambda number: ":" in number)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    failure = NetError(NetErrorCode.UNAVAILABLE, "could not reach the site")
+    for number in numbers:
+        try:
+            return await _get_from(pinned_base(number) + path, host, transport, limit)
+        except _ConnectFailedError as exc:
+            failure = exc.error
+    raise failure
+
+
+class _ConnectFailedError(Exception):
+    """A connect to one number failed before anything was sent: the next number may be tried."""
+
+    def __init__(self, error: NetError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+async def _get_from(
+    target: str, host: str, transport: httpx.AsyncBaseTransport | None, limit: int
+) -> tuple[int, str, str | None, str | None, bytes]:
     headers = {
         "Host": host,
         "User-Agent": USER_AGENT,
@@ -262,6 +287,12 @@ async def _get(
                 location = response.headers.get("Location")
                 body = b"" if response.status_code != 200 else await _capped(response, limit)
                 return response.status_code, kind, charset, location, body
+        except httpx.ConnectTimeout:
+            raise _ConnectFailedError(NetError(NetErrorCode.TIMEOUT, "the site took too long")) from None
+        except httpx.ConnectError:
+            raise _ConnectFailedError(
+                NetError(NetErrorCode.UNAVAILABLE, "could not reach the site")
+            ) from None
         except httpx.TimeoutException:
             raise NetError(NetErrorCode.TIMEOUT, "the site took too long") from None
         except httpx.TransportError:
