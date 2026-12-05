@@ -149,6 +149,9 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "folder_index": {"SELECT", "INSERT", "DELETE"},
         "folder_unblocks": {"SELECT", "INSERT", "DELETE"},
         "left_laptop": {"SELECT", "INSERT"},
+        # Connectors a workspace connected (F21): plus UPDATE on status and results only (column
+        # grants); never deleted by the app, a removed one stays as history.
+        "workspace_connectors": read_add,
         "tenant_settings": mirror,  # the tenant's own settings: saved and changed, never deleted (A3)
     }
 

@@ -45,7 +45,8 @@ class FakeRemoval:
             return Removal(LifecycleVerdict.NEEDS_PASSKEY)
         self.live.remove(workspace)
         self.gone.append(workspace)
-        return Removal(LifecycleVerdict.DONE, Archived(agents_stopped=2, keys_deleted=3))
+        gone = Archived(agents_stopped=2, keys_deleted=3, connections_disconnected=4)
+        return Removal(LifecycleVerdict.DONE, gone)
 
     async def restore(self, workspace: WorkspaceRow, credential: dict[str, Any] | None) -> LifecycleVerdict:
         self.calls.append(("restore", (workspace.slug, credential)))
@@ -94,7 +95,7 @@ def test_archiving_asks_windows_hello_then_the_address_stops_answering() -> None
     options = post(c, "/api/workspaces/eva/archive/options")
     assert options.json() == {"options": {"challenge": "c"}}
     done = post(c, "/api/workspaces/eva/archive", {"credential": SIGNED})
-    assert done.json() == {"agents_stopped": 2, "keys_deleted": 3}
+    assert done.json() == {"agents_stopped": 2, "keys_deleted": 3, "connections_disconnected": 4}
 
     assert c.get("/api/workspaces/eva").json() == {"detail": "workspace.not_found"}
     assert "eva" not in [w["id"] for w in c.get("/api/workspaces").json()]

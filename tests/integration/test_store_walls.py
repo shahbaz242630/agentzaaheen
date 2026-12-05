@@ -29,6 +29,7 @@ from agentzaaheen.core.store import (
     Briefings,
     ChatRows,
     CompanyRows,
+    Connections,
     CustomMcpRows,
     CustomPluginRows,
     DailySummaries,
@@ -212,6 +213,9 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             folder_id, [IndexedFile("a.md", "walled words", 12)], {"state": "ready"}, at=NOW
         )
         await folders.unblock(folder_id, ".env", signed_at=NOW)
+        await Connections(here).upsert(  # a connector the workspace connected itself (F21)
+            "stripe", settings={}, probe_codes=["probe.read_ok"], probed_at=NOW, by=CHAIRMAN, at=NOW
+        )
     conn = await connect_as(url, TENANT, PROJECT)  # what left the laptop: no app writer yet (slices 2-3)
     try:
         await conn.execute(

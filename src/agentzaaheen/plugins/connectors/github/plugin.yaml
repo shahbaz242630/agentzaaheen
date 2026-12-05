@@ -23,3 +23,33 @@ interface:
   display_name: GitHub
   category: Code
   description: "Issue, PR and build counts; a failed build's log on demand; the scout's files; languages and providers, found by code; listed product documents (files are untrusted)."
+connect:
+  display_name: GitHub
+  applies_to: any
+  # Fine-grained tokens only (github_pat_...); classic tokens (ghp_...) have broad scopes and are refused.
+  key_format: "^github_pat_[A-Za-z0-9_]{60,255}$"
+  key_label: GitHub fine-grained token (read-only)
+  settings:
+    - name: repo
+      label: Repository (owner/name)
+      pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$"
+  guide:
+    steps:
+      - "In GitHub, open Settings, Developer settings, Personal access tokens, Fine-grained tokens."
+      - "Choose Generate new token, name it Agent Zaaheen, and set an expiry date."
+      - "Under Repository access choose Only select repositories and pick this project's repository."
+      - "Under Repository permissions give Read-only to the permissions listed here, and nothing else."
+      - "Generate the token and copy it (it starts github_pat_). Paste it here."
+    deep_link: "https://github.com/settings/personal-access-tokens/new"
+  required_read_permissions:
+    - "Metadata: Read-only"
+    - "Issues: Read-only"
+    - "Pull requests: Read-only"
+    - "Actions: Read-only"
+  read_probe: GET /user/repos
+  # On the chosen repository: a read-only token gets 403, one with Contents write 422 (no content sent).
+  write_probe: POST /repos/{repo}/git/blobs
+  cards: [github]
+  reread: 1h
+  recheck: 1d
+  expiry: header:github-authentication-token-expiration

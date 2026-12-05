@@ -223,6 +223,8 @@ def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact
     for card in detail.cards if detail is not None else ():
         if card.sample:
             sample.append(card.title)
+        elif not card.connected:
+            continue  # offered, never connected (F21): not a failed read, so not "could not read"
         elif not card.freshness.usable:
             unread.append(Unread(title=card.title, reason=_why_unread(card)))
         else:

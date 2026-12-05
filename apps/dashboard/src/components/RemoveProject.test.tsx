@@ -2,12 +2,12 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ArchivedProjects, RemoveButton, explainer } from "./RemoveProject";
+import { ArchivedProjects, RemoveButton, connectionsStopped, explainer } from "./RemoveProject";
 
 const SIGNED = { id: "cred", response: { signature: "sig" } };
 const NEEDS = [409, { detail: "workspaces.needs_passkey" }] as Route;
 const OPTIONS = [200, { options: { challenge: "c" } }] as Route;
-const ARCHIVED = { agents_stopped: 1, keys_deleted: 2 };
+const ARCHIVED = { agents_stopped: 1, keys_deleted: 2, connections_disconnected: 0 };
 
 type Route = [status: number, body: unknown];
 
@@ -95,6 +95,23 @@ describe("removing a project", () => {
       { path: "/api/workspaces/eva/archive/options", body: {} },
       { path: "/api/workspaces/eva/archive", body: { credential: SIGNED } },
     ]);
+  });
+
+  it("says how many connected services archiving disconnected", async () => {
+    windowsHello();
+    serve({
+      "/api/workspaces/eva/archive": [NEEDS, [200, { ...ARCHIVED, connections_disconnected: 2 }]],
+      "/api/workspaces/eva/archive/options": [OPTIONS],
+    });
+    const onRemoved = await openPopup();
+    await userEvent.click(screen.getByRole("button", { name: "Archive Eva" }));
+    await vi.waitFor(() => {
+      expect(onRemoved).toHaveBeenCalledWith(
+        "Eva is archived. 2 connected services were disconnected and their keys deleted. You can bring it back from the Board.",
+      );
+    });
+    expect(connectionsStopped(1)).toBe(" 1 connected service was disconnected and its key deleted.");
+    expect(connectionsStopped(0)).toBe("");
   });
 
   it("deleting for good archives first, so Windows Hello asks twice", async () => {

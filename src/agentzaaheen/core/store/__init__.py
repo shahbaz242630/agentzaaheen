@@ -67,6 +67,7 @@ from agentzaaheen.core.store.board import (
 )
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, Bookmarks
 from agentzaaheen.core.store.chats import MAX_TURNS, ChatRows, ChatThread, KeptTurn, SealedTurn, Sealer
+from agentzaaheen.core.store.connections import AllConnections, ConnectionRow, Connections
 from agentzaaheen.core.store.custom_mcp import (
     MAX_SERVERS,
     CustomMcpRow,
@@ -150,6 +151,7 @@ __all__ = [
     "AgentRow",
     "AgentRows",
     "AgentRun",
+    "AllConnections",
     "AllNamePrints",
     "AllSealedSecrets",
     "Archived",
@@ -169,6 +171,8 @@ __all__ = [
     "ChatRows",
     "ChatThread",
     "CompanyRows",
+    "ConnectionRow",
+    "Connections",
     "CredentialDates",
     "CustomMcpRow",
     "CustomMcpRows",

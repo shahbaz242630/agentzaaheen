@@ -16,7 +16,7 @@ from uuid import UUID
 
 import asyncpg
 
-from agentzaaheen.core.store.db import Scoped, require_aware
+from agentzaaheen.core.store.db import Connection, Scoped, require_aware
 
 PAGE_SIZE = 1000
 
@@ -76,6 +76,24 @@ def _values(row: AuditRow) -> tuple[object, ...]:
     )  # fmt: skip
 
 
+async def append_in(
+    conn: Connection, tenant_id: UUID, build: Callable[[AuditRow | None], AuditRow]
+) -> AuditRow:
+    """:meth:`AuditRows.append` inside a transaction the caller holds, so the entry commits with its change.
+
+    For a store module whose change and its audit entry must land together or not at all
+    (a connector's key, connection and audit entry, F21).
+    """
+    await conn.execute(_LOCK, tenant_id)
+    head = _row(await conn.fetchrow(_HEAD, tenant_id))
+    row = build(head)
+    if row.tenant_id != tenant_id:
+        raise ValueError("an audit row must belong to the tenant whose chain was locked")
+    require_aware(row.at)
+    await conn.execute(_INSERT, *_values(row))
+    return row
+
+
 class AuditRows:
     """Repository for the append-only audit table."""
 
@@ -86,14 +104,7 @@ class AuditRows:
     async def append(self, build: Callable[[AuditRow | None], AuditRow]) -> AuditRow:
         """Lock the tenant's chain, pass the head to ``build``, insert what it returns."""
         async with self._scope.write("an audit log entry") as conn:
-            await conn.execute(_LOCK, self._tenant)
-            head = _row(await conn.fetchrow(_HEAD, self._tenant))
-            row = build(head)
-            if row.tenant_id != self._tenant:
-                raise ValueError("an audit row must belong to the tenant whose chain was locked")
-            require_aware(row.at)
-            await conn.execute(_INSERT, *_values(row))
-            return row
+            return await append_in(conn, self._tenant, build)
 
     async def head(self) -> AuditRow | None:
         """The newest row of a tenant's chain, or None if it is empty."""

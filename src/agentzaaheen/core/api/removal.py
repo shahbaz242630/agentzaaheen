@@ -53,6 +53,7 @@ class ArchivedOut(_View):
 
     agents_stopped: int = Field(ge=0)
     keys_deleted: int = Field(ge=0)
+    connections_disconnected: int = Field(ge=0)
 
 
 class ArchivedWorkspace(_View):
@@ -221,7 +222,9 @@ def removal_routes(
         await done(removed.verdict)
         gone = removed.archived
         return ArchivedOut(
-            agents_stopped=gone.agents_stopped if gone else 0, keys_deleted=gone.keys_deleted if gone else 0
+            agents_stopped=gone.agents_stopped if gone else 0,
+            keys_deleted=gone.keys_deleted if gone else 0,
+            connections_disconnected=gone.connections_disconnected if gone else 0,
         )
 
     @app.post("/api/workspaces/{slug}/archive/options", dependencies=[Depends(refuse_foreign)])

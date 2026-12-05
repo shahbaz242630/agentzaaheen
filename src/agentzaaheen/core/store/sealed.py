@@ -23,7 +23,7 @@ from uuid import UUID
 
 import asyncpg
 
-from agentzaaheen.core.store.db import Scoped, written
+from agentzaaheen.core.store.db import Connection, Scoped, written
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 from agentzaaheen.core.store.workspaces import WorkspaceRows
 
@@ -118,6 +118,28 @@ def _row(record: asyncpg.Record) -> SealedRow:
     return SealedRow(slot=_slot(fields), **fields)
 
 
+async def put_in(conn: Connection, row: SealedRow) -> None:
+    """Store or replace one credential inside a transaction the caller holds (behind its walls).
+
+    The caller has checked the slot is its own workspace's; the wall refuses any other anyway.
+    """
+    await conn.execute(
+        _UPSERT,
+        *row.slot.params(),
+        row.format_version,
+        row.master_key_id,
+        row.wrapped_dek,
+        row.ciphertext,
+        row.expires_at,
+        row.access,
+    )
+
+
+async def delete_in(conn: Connection, slot: SlotKey) -> bool:
+    """Delete one credential inside a transaction the caller holds. False if the slot was empty."""
+    return written(await conn.fetchval(_DELETE, *slot.params()))
+
+
 class SealedSecrets:
     """Repository for the sealed credentials of the one workspace of its handle.
 
@@ -136,16 +158,7 @@ class SealedSecrets:
         """Store or replace the credential in one slot."""
         self._check(row.slot)
         async with self._scope.write("a sealed secret") as conn:
-            await conn.execute(
-                _UPSERT,
-                *row.slot.params(),
-                row.format_version,
-                row.master_key_id,
-                row.wrapped_dek,
-                row.ciphertext,
-                row.expires_at,
-                row.access,
-            )
+            await put_in(conn, row)
 
     async def get(self, slot: SlotKey) -> SealedRow | None:
         """The credential in one slot, or None."""
@@ -158,7 +171,7 @@ class SealedSecrets:
         """Remove one credential. Returns False if the slot was empty."""
         self._check(slot)
         async with self._scope.write("the removal of a sealed secret") as conn:
-            return written(await conn.fetchval(_DELETE, *slot.params()))
+            return await delete_in(conn, slot)
 
 
 class AllSealedSecrets:

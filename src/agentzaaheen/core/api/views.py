@@ -93,6 +93,9 @@ class Card(_View):
     freshness: Freshness
     last_success_at: datetime | None = None
     sample: bool
+    # False only for a service offered but never connected (F21): not a failed read, so the daily
+    # summary and the briefing leave it out instead of saying it "could not be read".
+    connected: bool = True
     metrics: tuple[Metric, ...] = ()
     entries: tuple[Entry, ...] = ()
 
@@ -115,7 +118,13 @@ class Health(StrEnum):
 
 
 class ProjectSummary(_View):
-    """A project as listed on the left of the dashboard."""
+    """A project as listed on the left of the dashboard.
+
+    ``sample`` is true while any of its cards is sample data. ``live`` is true
+    exactly when at least one card is real (not sample) and fresh right now: a
+    project with no cards, only "Not connected" cards, or only real cards that
+    have gone out of date is not live (F21).
+    """
 
     id: str = Field(pattern=_SLUG)
     name: str = Field(min_length=1, max_length=40)
@@ -123,6 +132,12 @@ class ProjectSummary(_View):
     health: Health
     escalations: int = Field(ge=0)
     sample: bool
+    live: bool = False
+
+
+def live_of(cards: tuple[Card, ...]) -> bool:
+    """True when at least one card is real (not sample) and fresh right now."""
+    return any(not card.sample and card.freshness is Freshness.FRESH for card in cards)
 
 
 class ProjectDetail(_View):

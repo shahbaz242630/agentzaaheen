@@ -7,9 +7,9 @@ import { SettingsContext } from "../settings";
 import { AppShell, feedOf, type Feed, type Place } from "./AppShell";
 
 const PROJECTS: ProjectSummary[] = [
-  { id: "zaaheen", name: "Zaaheen", summary: "", health: "ok", escalations: 2, sample: false },
-  { id: "eva", name: "Eva", summary: "", health: "alert", escalations: 0, sample: false },
-  { id: "sage", name: "Sage", summary: "", health: "unknown", escalations: 0, sample: false },
+  { id: "zaaheen", name: "Zaaheen", summary: "", health: "ok", escalations: 2, sample: false, live: false },
+  { id: "eva", name: "Eva", summary: "", health: "alert", escalations: 0, sample: false, live: false },
+  { id: "sage", name: "Sage", summary: "", health: "unknown", escalations: 0, sample: false, live: false },
 ];
 
 function shell(over: { place?: Place; feed?: Feed; onSignOut?: (() => void) | null; projects?: ProjectSummary[] | null } = {}) {
@@ -87,7 +87,7 @@ describe("the wide frame", () => {
   });
 
   it("never guesses LIVE from the projects list, and says SAMPLE only when every project is sample", () => {
-    const sample = (id: string): ProjectSummary => ({ id, name: id, summary: "", health: "ok", escalations: 0, sample: true });
+    const sample = (id: string): ProjectSummary => ({ id, name: id, summary: "", health: "ok", escalations: 0, sample: true, live: false });
     const noData: ProjectSummary = {
       id: "nearby",
       name: "Nearby",
@@ -95,6 +95,7 @@ describe("the wide frame", () => {
       health: "unknown",
       escalations: 0,
       sample: false,
+      live: false,
     };
     expect(feedOf([sample("eva"), sample("sage")])).toBe("sample");
     // A project with no cards yet is also ``sample: false``: that must not turn into LIVE.
@@ -103,6 +104,26 @@ describe("the wide frame", () => {
     expect(feedOf(PROJECTS)).toBeNull();
     expect(feedOf([])).toBeNull();
     expect(feedOf(null)).toBeNull();
+  });
+
+  it("says LIVE exactly when a project has a fresh real card, even beside sample and empty projects", () => {
+    const project = (id: string, flags: { sample: boolean; live: boolean }): ProjectSummary => ({
+      id,
+      name: id,
+      summary: "",
+      health: "ok",
+      escalations: 0,
+      ...flags,
+    });
+    const live = project("zaaheen", { sample: false, live: true });
+    const partlyLive = project("eva", { sample: true, live: true }); // a real card beside sample ones
+    const noData = project("nearby", { sample: false, live: false });
+    const sample = project("sage", { sample: true, live: false });
+    expect(feedOf([live])).toBe("live");
+    expect(feedOf([sample, noData, live])).toBe("live");
+    expect(feedOf([partlyLive, sample])).toBe("live");
+    expect(feedOf([noData, sample])).toBeNull();
+    expect(feedOf([sample])).toBe("sample");
   });
 
   it("says nothing about live data while the projects are unknown", () => {

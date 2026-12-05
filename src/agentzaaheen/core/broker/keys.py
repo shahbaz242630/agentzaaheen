@@ -54,20 +54,51 @@ async def save_credential(  # noqa: PLR0913  # where, what, and the two plain fa
     access: Access,
 ) -> None:
     """Seal ``secret`` for ``slot`` and store it, replacing any older key in that slot."""
+    await SealedSecrets(scope).put(sealed_row(keyring, slot, secret, expires_at=expires_at, access=access))
+
+
+def sealed_row(
+    keyring: Keyring, slot: CredentialSlot, secret: SecretStr, *, expires_at: datetime | None, access: Access
+) -> SealedRow:
+    """``secret`` sealed for ``slot``, as the row the store keeps (nothing is stored yet)."""
     if expires_at is not None and expires_at.tzinfo is None:
         raise ValueError("expires_at must be timezone-aware")
     sealed = seal(secret, slot, keyring)
-    await SealedSecrets(scope).put(
-        SealedRow(
-            slot=_key(slot),
-            format_version=sealed.format_version,
-            master_key_id=sealed.master_key_id,
-            wrapped_dek=sealed.wrapped_dek,
-            ciphertext=sealed.ciphertext,
-            expires_at=expires_at,
-            access=access,
-        )
+    return SealedRow(
+        slot=_key(slot),
+        format_version=sealed.format_version,
+        master_key_id=sealed.master_key_id,
+        wrapped_dek=sealed.wrapped_dek,
+        ciphertext=sealed.ciphertext,
+        expires_at=expires_at,
+        access=access,
     )
+
+
+class KeySealer:
+    """Seals a key for one slot without storing it, for a caller that stores it with other rows (F21).
+
+    The connect flow stores the sealed key, the connection and the audit entry in one
+    transaction, so it needs the row, not a save.
+    """
+
+    def __init__(self, keyring: Keyring) -> None:
+        self._keyring = keyring
+
+    def seal(
+        self, slot: SlotKey, secret: SecretStr, *, expires_at: datetime | None, access: Access
+    ) -> SealedRow:
+        """``secret`` sealed for ``slot``; a slot the vault would not accept fails as ``ValueError``."""
+        where = CredentialSlot.model_validate(
+            {
+                "tenant_id": slot.tenant_id,
+                "project_id": slot.project_id,
+                "connector": slot.connector,
+                "name": slot.name,
+                "environment": slot.environment,
+            }
+        )
+        return sealed_row(self._keyring, where, secret, expires_at=expires_at, access=access)
 
 
 async def open_credential(scope: Scoped, keyring: Keyring, slot: CredentialSlot) -> SecretStr:

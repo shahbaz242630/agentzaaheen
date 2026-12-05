@@ -49,6 +49,7 @@ from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.board import WorkspaceBoard, board_routes
 from agentzaaheen.core.api.chat_threads import ChatThreads, chat_thread_routes
 from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes
+from agentzaaheen.core.api.connections import ConnectionsDesk, connection_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
 from agentzaaheen.core.api.custom_plugins import CustomPlugins, custom_plugin_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
@@ -455,6 +456,7 @@ def _no_data(workspace: WorkspaceRow) -> ProjectSummary:
         health=Health.UNKNOWN,
         escalations=0,
         sample=False,
+        live=False,
     )
 
 
@@ -489,6 +491,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     model_key: ModelKeys | None = None,
     chats: ChatConversations | None = None,
     custom_mcp: CustomMcp | None = None,
+    connections: ConnectionsDesk | None = None,
     custom_plugins: CustomPlugins | None = None,
     proposals: WorkspaceProposals | None = None,
     board: WorkspaceBoard | None = None,
@@ -523,6 +526,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     going on (with a database, F19); without it nothing is kept and every chat opens empty.
     ``custom_mcp`` is the Customize page's MCP tab (with a database, ADR-041): servers added as requests
     and tested by listing their tools; without it the tab says servers can't be added here.
+    ``connections`` is the Connectors tab's Connect (with a database, F21): a service connected to a
+    project with a read-only key proven by its probes; without it the tab says it cannot connect here.
     ``session`` asks for a Windows Hello sign-in before any ``/api`` route answers (ADR-SEC-010);
     without it (our server's copy, tests) nothing is asked.
     ``knowledge`` finds a workspace's product documents for its chat (F12); without it the chat has
@@ -610,6 +615,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     server_token_routes(app, server_token, _refuse_foreign)
     model_key_routes(app, model_key, _refuse_foreign)
     custom_mcp_routes(app, custom_mcp, _refuse_foreign)
+    connection_routes(app, connections, directory, _refuse_foreign)
     custom_plugin_routes(app, custom_plugins, _refuse_foreign)
     proposal_routes(app, proposals, _refuse_foreign)
     board_routes(app, board, _refuse_foreign)
