@@ -151,7 +151,7 @@ export function AgentAsk({ slug, agent }: Props) {
                     <p className="font-medium text-ink">{a.title}</p>
                     <p className="text-sm whitespace-pre-wrap text-ink">{a.body}</p>
                     {a.sources.length > 0 && (
-                      <p className="text-xs break-all text-muted">Sources (not opened): {a.sources.join(" · ")}</p>
+                      <p className="text-xs break-all text-muted">Sources (plain text for safety, not clickable): {a.sources.join(" · ")}</p>
                     )}
                     {a.untrusted && (
                       <p className="text-xs text-muted">Written by the model from what it read: check before relying on it.</p>
