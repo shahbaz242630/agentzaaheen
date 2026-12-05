@@ -234,7 +234,7 @@ DISPUTES: list[Obj] = [
 ]
 EXPECTED_OPEN_DISPUTES = 2
 # The coaching business as it really is today: no subscriptions, one session paid in October.
-BOOKING = charge(11, "succeeded", 129_900, ts(19, 14, month=10))
+BOOKING = charge(11, "succeeded", 75_000, ts(12, 14, month=10))
 
 
 def bookings_world(charges: list[Obj] | None = None, refunds: list[Obj] | None = None) -> StripeWorld:

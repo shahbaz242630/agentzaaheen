@@ -279,7 +279,7 @@ def _plain(card: Card) -> dict[str, tuple[dict[str, object], str | None]]:
 
 
 def test_without_subscriptions_the_card_shows_bookings_not_mrr() -> None:
-    # Today's coaching account: never a subscription, one session paid on 19 October.
+    # An account with no subscriptions and one older one-off payment (made-up values).
     card = _plain(_bookings_card(world.bookings_world()))
     assert list(card) == [
         "Revenue this month",
@@ -298,19 +298,19 @@ def test_without_subscriptions_the_card_shows_bookings_not_mrr() -> None:
     assert card["Failed payments this month"][0] == {"kind": "count", "value": 0}
     # The October payment is older than this month's read, and still found.
     assert card["Last payment"] == (
-        {"kind": "money", "minor": 129_900, "currency": "AED"},
-        "19 Oct 2026 (UTC)",
+        {"kind": "money", "minor": 75_000, "currency": "AED"},
+        "12 Oct 2026 (UTC)",
     )
     assert card["Disputes (open)"][0] == {"kind": "count", "value": 0}
     assert not {"MRR", "Active subscribers", "Trials"} & set(card)
 
 
 def test_bookings_this_month_count_payments_refunds_and_failures() -> None:
-    paid = world.charge(21, "succeeded", 129_900, world.ts(2))  # a session, no invoice: tax not known
+    paid = world.charge(21, "succeeded", 75_000, world.ts(2))  # a session, no invoice: tax not known
     taxed = world.charge(22, "succeeded", 52_500, world.ts(3), bill=world.invoice(22, None, 52_500, 2_500))
-    declined = world.charge(23, "failed", 129_900, world.ts(4), failure_code="card_declined")
+    declined = world.charge(23, "failed", 75_000, world.ts(4), failure_code="card_declined")
     charges = [declined, taxed, paid, world.BOOKING]
-    refunds = [world.refund(21, "succeeded", 129_900, world.ts(4, 12), paid)]
+    refunds = [world.refund(21, "succeeded", 75_000, world.ts(4, 12), paid)]
     card = _plain(_bookings_card(world.bookings_world(charges, refunds)))
     # 129 900 + 52 500 - 129 900 refunded = 52 500 AED, tax included.
     assert card["Revenue this month"][0] == {"kind": "money", "minor": 52_500, "currency": "AED"}
