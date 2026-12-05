@@ -49,6 +49,7 @@ from agentzaaheen.core.sdk.backend import (
 )
 from agentzaaheen.core.sdk.code import REPO_PATTERN, BuildState, RepoHealth, RepoSource
 from agentzaaheen.core.sdk.connect import (
+    WRITE_UNVERIFIED,
     CardRecipe,
     Connectable,
     ConnectorBatch,
@@ -61,11 +62,13 @@ from agentzaaheen.core.sdk.connect import (
     ProbeResult,
     ProbeVerdict,
     WriteRefusal,
+    fill_path,
     judge_key,
     judge_read,
     judge_write,
     probe_failed,
     vendor_code,
+    write_unverified,
 )
 from agentzaaheen.core.sdk.docs import DOC_SUFFIXES, DocPiece, doc_pieces, is_doc
 from agentzaaheen.core.sdk.events import LOG_EVENTS, LogEvent, elapsed_ms, say
@@ -211,6 +214,7 @@ __all__ = [
     "REDACTED",
     "REPO_PATTERN",
     "SDK_VERSION",
+    "WRITE_UNVERIFIED",
     "Action",
     "ActionLevel",
     "ActionStatus",
@@ -305,6 +309,7 @@ __all__ = [
     "event",
     "explain",
     "failed",
+    "fill_path",
     "get_logger",
     "install_log_sink",
     "install_tracing",
@@ -332,4 +337,5 @@ __all__ = [
     "trace_ids",
     "traceparent",
     "vendor_code",
+    "write_unverified",
 ]

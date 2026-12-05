@@ -8,17 +8,21 @@ import pytest
 from pydantic import ValidationError
 
 from agentzaaheen.core.sdk import (
+    WRITE_UNVERIFIED,
     KeyReason,
+    KeyVerdict,
     ProbeAnswer,
     ProbeKind,
     ProbeResult,
     ProbeVerdict,
     WriteRefusal,
+    fill_path,
     judge_key,
     judge_read,
     judge_write,
     probe_failed,
     vendor_code,
+    write_unverified,
 )
 
 FORBIDDEN = WriteRefusal(statuses=frozenset({403}))
@@ -257,3 +261,99 @@ def test_an_answer_hides_its_body_and_headers_and_finds_a_header_in_any_case() -
     assert "secret words" not in repr(answer)
     assert answer.header("X-Expires") == "2027-01-01"
     assert answer.header("missing") is None
+
+
+# --- a vendor that allows no write probe (Paddle checks content before permissions) ---------------
+
+
+def test_an_unverified_write_was_never_sent() -> None:
+    result = write_unverified()
+    assert (result.probe, result.verdict, result.status, result.code) == (
+        ProbeKind.WRITE,
+        ProbeVerdict.UNVERIFIED,
+        None,
+        WRITE_UNVERIFIED,
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"probe": ProbeKind.READ, "code": WRITE_UNVERIFIED},  # only a write can be unverified
+        {"probe": ProbeKind.WRITE, "status": 403, "code": WRITE_UNVERIFIED},  # something was sent
+        {"probe": ProbeKind.WRITE, "code": "forbidden"},
+    ],
+)
+def test_an_unverified_result_that_does_not_fit_cannot_be_built(fields: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        ProbeResult(verdict=ProbeVerdict.UNVERIFIED, **fields)
+
+
+def test_an_unverified_write_is_accepted_only_with_a_passed_read_and_the_owners_word() -> None:
+    attested = judge_key(READ_OK, write_unverified(), attested=True)
+    assert (attested.accepted, attested.reason, attested.alarm) == (
+        True,
+        KeyReason.ACCEPTED_WRITE_UNVERIFIED,
+        False,
+    )
+    assert attested.write_unverified
+    assert "not verified" in attested.says
+    bare = judge_key(READ_OK, write_unverified())
+    assert (bare.accepted, bare.reason, bare.write_unverified) == (False, KeyReason.NOT_ATTESTED, False)
+
+
+@pytest.mark.parametrize(("status", "reason"), [(401, KeyReason.READ_REFUSED), (503, KeyReason.READ_FAILED)])
+def test_the_owners_word_never_rescues_a_read_that_failed(status: int, reason: KeyReason) -> None:
+    verdict = judge_key(judge_read(status), write_unverified(), attested=True)
+    assert (verdict.accepted, verdict.reason) == (False, reason)
+
+
+def test_attesting_changes_nothing_for_a_vendor_whose_write_was_tested() -> None:
+    assert judge_key(READ_OK, WRITE_REFUSED, attested=True).reason is KeyReason.ACCEPTED
+    can_write = judge_key(READ_OK, judge_write(400, None, FORBIDDEN), attested=True)
+    assert (can_write.accepted, can_write.reason) == (False, KeyReason.KEY_CAN_WRITE)
+
+
+def test_a_verdict_cannot_call_an_unverified_write_proven() -> None:
+    with pytest.raises(ValidationError):
+        KeyVerdict(
+            accepted=True,
+            reason=KeyReason.ACCEPTED,
+            alarm=False,
+            says="ok",
+            read=READ_OK,
+            write=write_unverified(),
+        )
+
+
+# --- settings in a probe's path ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("template", "settings", "path"),
+    [
+        ("/repos/{repo}/git/blobs", {"repo": "acme-labs/widget"}, "/repos/acme-labs/widget/git/blobs"),
+        ("/v1/projects/{ref}", {"ref": "abcdefghijklmnopqrst"}, "/v1/projects/abcdefghijklmnopqrst"),
+        ("/v1/items/{name}", {"name": "a b?c"}, "/v1/items/a%20b%3Fc"),  # each part URL-encoded
+        ("/v1/items", {}, "/v1/items"),
+    ],
+)
+def test_a_setting_is_placed_in_the_path_safely(template: str, settings: dict[str, str], path: str) -> None:
+    assert fill_path(template, settings) == path
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {},  # missing
+        {"repo": ("a", "b")},  # a list
+        {"repo": "a/b/c"},  # more than owner/name
+        {"repo": "../admin"},
+        {"repo": "acme/.."},
+        {"repo": "/widget"},
+        {"repo": ""},
+    ],
+)
+def test_a_setting_that_could_climb_out_of_its_place_is_refused(settings: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="setting 'repo'"):
+        fill_path("/repos/{repo}/git/blobs", settings)  # type: ignore[arg-type]

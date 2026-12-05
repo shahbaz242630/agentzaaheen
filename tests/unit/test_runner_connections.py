@@ -23,12 +23,15 @@ from agentzaaheen.core.runner.connections import (
     KEY_CAN_WRITE,
     READ_CRASHED,
     READ_OK,
+    READ_PASSED,
+    READ_UNEXPECTED,
     WRITE_REFUSED,
     WRITE_UNEXPECTED,
     ConnectorManager,
     Plug,
 )
 from agentzaaheen.core.sdk import (
+    WRITE_UNVERIFIED,
     CardRecipe,
     ConnectorBatch,
     JsonReader,
@@ -38,6 +41,7 @@ from agentzaaheen.core.sdk import (
     RevenueBatch,
     SourceError,
     SourceErrorCode,
+    judge_read,
 )
 from agentzaaheen.core.store import ConnectionRow
 from agentzaaheen.core.store.connections import ConnectionStatus
@@ -614,6 +618,43 @@ def test_the_write_probe_runs_again_each_day(monkeypatch: pytest.MonkeyPatch) ->
         await manager.close()
 
     asyncio.run(go())
+
+
+def test_where_no_write_probe_is_possible_the_daily_check_reads_and_writes_stay_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said = Said(monkeypatch)
+
+    async def go() -> None:
+        clock = Clock()
+        row = _row(last_probe_at=NOW - timedelta(days=1))  # due for its check at once
+        sleep, keys, ledger = Sleeper(clock, rounds=24), Keys(), Ledger()
+        refused = ProbeResult(probe=ProbeKind.READ, verdict=ProbeVerdict.UNEXPECTED, status=401)
+        checker = Checker([judge_read(200), refused])
+        paddle = Connector()
+        manager = _manager(
+            ledger,
+            _board(clock),
+            keys,
+            sleep,
+            plugs={"stripe": Plug(paddle, HOUR)},
+            recheck=checker.bind(clock),
+        )
+        await manager.start(row, "acme")
+        await _settle()
+        assert ledger.probes == [
+            ("stripe", (READ_PASSED, WRITE_UNVERIFIED)),
+            ("stripe", (READ_UNEXPECTED,)),
+        ]
+        assert ledger.moves == []  # a read check that fails never stops the reads by itself
+        assert manager.running == {(ACME, "stripe")}
+        await manager.close()
+
+    asyncio.run(go())
+    failed = [fields for name, fields in said.lines if name == "connector_recheck_failed"]
+    assert failed == [
+        {"source": "stripe", "project": "acme", "kind": "read", "status": "401", "code": "no_code"}
+    ]
 
 
 def test_a_key_that_can_now_write_is_stopped_and_stays_stopped(monkeypatch: pytest.MonkeyPatch) -> None:

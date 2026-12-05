@@ -17,6 +17,9 @@
   again through an injected checker (``core.policy.connections``, slice 4):
   vendors let a key's permissions be changed later, and a key that can now
   write is stopped at once, marked ``refused_now_writes`` and its card hidden.
+  For a service that allows no write probe (``write_probe: unavailable``) the
+  checker runs the read probe instead and the write stays unverified
+  (``probe.write_unverified``).
 
 :meth:`ConnectorManager.reconcile` (every 60 seconds in :meth:`run`) starts a
 task for each new live connection and stops the ones that were disconnected or
@@ -42,10 +45,12 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import (
+    WRITE_UNVERIFIED,
     CardRecipe,
     Connectable,
     ConnectorBatch,
     JsonReader,
+    ProbeKind,
     ProbeResult,
     ProbeVerdict,
     SourceError,
@@ -62,6 +67,8 @@ READ_CRASHED = "read.crashed"
 WRITE_REFUSED = "probe.write_refused"
 KEY_CAN_WRITE = "probe.key_can_write"
 WRITE_UNEXPECTED = "probe.write_unexpected"
+READ_PASSED = "probe.read_passed"
+READ_UNEXPECTED = "probe.read_unexpected"
 FAIL_AFTER = 3  # failed reads in a row before a connection is marked failing
 RECONCILE_EVERY = timedelta(seconds=60)
 MANAGER = "system:connector-manager"
@@ -73,7 +80,8 @@ Sleep = Callable[[float], Awaitable[None]]
 OpenKey = Callable[[ConnectionRow], Awaitable[SecretStr]]
 # The core's read-only HTTP client for a connector, with the key in its secret headers, closed after the read.
 ClientFor = Callable[[str, SecretStr], AbstractAsyncContextManager[JsonReader]]
-# Runs a connection's write probe again with the key given (slice 4's ConnectorControl in real use).
+# Runs a connection's write probe again with the key given (``core.policy.connections.recheck_probe``):
+# the read probe instead, for a service that allows no write probe.
 Recheck = Callable[[ConnectionRow, SecretStr], Awaitable[ProbeResult]]
 NowWrites = Callable[[ConnectionRow], Awaitable[None]]
 
@@ -322,7 +330,7 @@ class _Watch:
                 attempt=self.failures,
             )
 
-    async def check_once(self) -> bool:
+    async def check_once(self) -> bool:  # noqa: PLR0911  # one return per outcome, read top to bottom
         """Run the write probe again. True when the key can now write (reading has stopped)."""
         row, tools = self.row, self.tools
         if tools.recheck is None:
@@ -341,6 +349,9 @@ class _Watch:
             return False
         now = tools.clock()
         status = "no answer" if result.status is None else str(result.status)
+        if result.probe is ProbeKind.READ:  # a service with no write probe: read again, writes unverified
+            await self._read_rechecked(result, status, now)
+            return False
         if result.verdict is ProbeVerdict.REFUSED_AS_EXPECTED:
             await self._note("record a probe", tools.ledger.record_probe(row, [WRITE_REFUSED], at=now))
             return False
@@ -360,13 +371,23 @@ class _Watch:
         self._recheck_failed(status, result.code or "no_code")
         return False
 
-    def _recheck_failed(self, status: str, code: str) -> None:
+    async def _read_rechecked(self, result: ProbeResult, status: str, now: datetime) -> None:
+        """Write down a read-only re-check (no write probe possible): read passed, writes unverified."""
+        row, tools = self.row, self.tools
+        if result.verdict is ProbeVerdict.PASSED:
+            codes = [READ_PASSED, WRITE_UNVERIFIED]
+            await self._note("record a probe", tools.ledger.record_probe(row, codes, at=now))
+            return
+        await self._note("record a probe", tools.ledger.record_probe(row, [READ_UNEXPECTED], at=now))
+        self._recheck_failed(status, result.code or "no_code", kind="read")
+
+    def _recheck_failed(self, status: str, code: str, *, kind: str = "write") -> None:
         say(
             self._log,
             "connector_recheck_failed",
             source=self.row.connector,
             project=self.project,
-            kind="write",
+            kind=kind,
             status=status,
             code=code,
         )

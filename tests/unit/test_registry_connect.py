@@ -290,3 +290,88 @@ def test_a_github_style_block_with_token_words_in_its_guide_is_fine(tmp_path: Pa
     assert spec is not None
     assert spec.key_matches("github_pat_" + "a" * 82)
     assert not spec.key_matches("ghp_" + "a" * 36)
+
+
+# --- settings in a probe's route ---------------------------------------------------------------------
+
+REPO = {"name": "repo", "label": "Repository", "pattern": r"^[a-z0-9-]{1,39}/[a-z0-9_.-]{1,100}$"}
+
+
+def test_a_route_may_name_a_required_setting_with_a_pattern(tmp_path: Path) -> None:
+    block = connect(settings=[REPO], write_probe="POST /repos/{repo}/git/blobs")
+    spec = read_connect(folder(tmp_path, manifest(block)))
+    assert spec is not None
+    assert spec.probe_routes({"repo": "acme-labs/widget"}) == (
+        "GET /items",
+        "POST /repos/acme-labs/widget/git/blobs",
+    )
+
+
+@pytest.mark.parametrize("value", ["Acme/Widget", "acme", "acme/widget/x", "acme/..", "../x", "acme/wid get"])
+def test_a_value_that_does_not_fit_its_pattern_is_never_placed(tmp_path: Path, value: str) -> None:
+    block = connect(settings=[REPO], write_probe="POST /repos/{repo}/git/blobs")
+    spec = read_connect(folder(tmp_path, manifest(block)))
+    assert spec is not None
+    with pytest.raises(ValueError, match="'repo'"):
+        spec.probe_routes({"repo": value})
+
+
+def test_a_read_route_with_a_setting_must_still_be_a_manifest_endpoint(tmp_path: Path) -> None:
+    ref = {"name": "ref", "label": "Project ref", "pattern": r"^[a-z0-9]{8,40}$"}
+    block = connect(settings=[ref], read_probe="GET /v1/projects/{ref}")
+    spec = read_connect(folder(tmp_path, manifest(block, endpoints=["GET /v1/projects/{ref}"])))
+    assert spec is not None
+    assert spec.probe_routes({"ref": "abcdefghijklmnopqrst"})[0] == "GET /v1/projects/abcdefghijklmnopqrst"
+    other = tmp_path / "other"
+    other.mkdir()
+    assert refused(other, manifest(block)).code == "registry.bad_manifest"  # not among the endpoints
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        [],  # names no setting
+        [{"name": "repo", "label": "Repository"}],  # no pattern
+        [{**REPO, "required": False}],  # may be left out
+        [{**REPO, "kind": "list"}],  # a list cannot sit in a path
+    ],
+)
+def test_a_placeholder_must_be_a_required_text_setting_with_a_pattern(
+    tmp_path: Path, settings: list[dict[str, object]]
+) -> None:
+    block = connect(settings=settings, write_probe="POST /repos/{repo}/git/blobs")
+    assert "placeholder" in refused(tmp_path, manifest(block)).message
+
+
+# --- a vendor that allows no write probe -------------------------------------------------------------
+
+
+def test_write_probe_unavailable_needs_its_reason(tmp_path: Path) -> None:
+    reason = "Paddle checks a request's content before its permissions"
+    spec = read_connect(
+        folder(tmp_path, manifest(connect(write_probe="unavailable", unverified_reason=reason)))
+    )
+    assert spec is not None
+    assert not spec.write_provable
+    assert spec.unverified_reason == reason
+    assert spec.probe_routes({}) == ("GET /items",)  # the read route only
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"write_probe": "unavailable"},  # no reason
+        {"unverified_reason": "no write probe"},  # a reason for a write probe that exists
+        {"write_probe": "unavailable later"},
+        {"write_probe": "unavailable", "unverified_reason": ""},
+    ],
+)
+def test_an_unverified_write_is_declared_exactly(tmp_path: Path, change: dict[str, object]) -> None:
+    assert refused(tmp_path, manifest(connect(**change))).code == "registry.bad_manifest"
+
+
+def test_a_write_probe_that_exists_is_provable(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect())))
+    assert spec is not None
+    assert spec.write_provable
+    assert spec.probe_routes({}) == ("GET /items", "POST /v1/products")
