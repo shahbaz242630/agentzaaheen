@@ -3,11 +3,14 @@
 // The page never gets the key back: it shows only whether one is saved and when.
 // Using the key needs no Windows Hello (the agents run unattended); only saving
 // or replacing it does.
-import { Fingerprint, KeyRound, ShieldCheck, TriangleAlert } from "lucide-react";
+import { ScanFace, KeyRound, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
 import type { ClaudeKeyStatus } from "../api";
 import { ago } from "../format";
+import { BUTTON_PRIMARY, FIELD_BOX, FIELD_BOX_INPUT, FIELD_BOX_LABEL } from "./ui/controlStyles";
+import { KeySaved, KeyTitle } from "./ui/KeySaved";
+import { Panel } from "./ui/Panel";
 
 interface Props {
   status: ClaudeKeyStatus;
@@ -23,24 +26,28 @@ export function ClaudeKeyPanel({ status, canSign, busy, onSave }: Props) {
   const cleaned = key.trim();
   const looksRight = cleaned.startsWith(PREFIX) && cleaned.length > PREFIX.length && !/\s/.test(cleaned);
   return (
-    <section aria-labelledby="claude-key-title" className="rounded-2xl border border-line bg-panel p-5 shadow-[0_1px_2px_oklch(0_0_0/0.04)]">
-      <h2 id="claude-key-title" className="flex items-center gap-2 font-semibold text-ink">
-        <KeyRound className="size-4 text-faint" aria-hidden="true" />
-        Claude API key
-      </h2>
+    <Panel
+      title={<KeyTitle icon={KeyRound}>Claude API key</KeyTitle>}
+      actions={
+        <span className="ml-auto">
+          <KeySaved saved={status.saved && status.saved_at !== null} />
+        </span>
+      }
+      bodyClassName="flex flex-col gap-3 p-4"
+    >
       {status.saved && status.saved_at !== null ? (
-        <p className="mt-0.5 inline-flex items-center gap-1.5 text-sm text-muted">
-          <ShieldCheck className="size-4 text-ok" aria-hidden="true" />
+        <p className="inline-flex items-start gap-1.5 text-[13px] text-body">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
           Saved {ago(status.saved_at)}, sealed in the vault. Agents open it for each call; it is never shown again.
         </p>
       ) : (
-        <p className="mt-0.5 text-sm text-muted">
+        <p className="text-[13px] text-body">
           No key saved yet. Paste it once; Windows Hello confirms the save, then it is sealed in the vault. Nothing
           calls Claude until it is saved.
         </p>
       )}
       {!status.vault ? (
-        <p className="mt-2 flex items-start gap-2 text-sm text-ink">
+        <p className="flex items-start gap-2 text-[13px] text-ink">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
           <span>
             The vault has no master key yet. Run{" "}
@@ -49,10 +56,10 @@ export function ClaudeKeyPanel({ status, canSign, busy, onSave }: Props) {
           </span>
         </p>
       ) : !canSign ? (
-        <p className="mt-2 text-sm text-muted">Set up your passkey first: saving the key needs Windows Hello.</p>
+        <p className="text-[13px] text-muted">Set up your passkey first: saving the key needs Windows Hello.</p>
       ) : (
         <form
-          className="mt-3 flex flex-wrap items-center gap-2"
+          className="flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
             if (!looksRight) return;
@@ -60,8 +67,8 @@ export function ClaudeKeyPanel({ status, canSign, busy, onSave }: Props) {
             setKey(""); // never kept on the page after it is sent
           }}
         >
-          <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-panel px-3 py-1.5 focus-within:outline-2 focus-within:outline-brand">
-            <span className="text-sm text-muted">Key</span>
+          <label className={`${FIELD_BOX} flex-1`}>
+            <span className={FIELD_BOX_LABEL}>Key</span>
             <input
               type="password"
               value={key}
@@ -71,22 +78,20 @@ export function ClaudeKeyPanel({ status, canSign, busy, onSave }: Props) {
               autoComplete="off"
               spellCheck={false}
               placeholder="sk-ant-…"
-              className="min-w-0 flex-1 bg-transparent font-mono text-sm text-ink outline-none placeholder:text-faint"
+              className={FIELD_BOX_INPUT}
             />
           </label>
-          <button
-            type="submit"
-            disabled={busy || !looksRight}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-sm font-medium text-on-brand hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Fingerprint className="size-4" aria-hidden="true" />
+          <button type="submit" disabled={busy || !looksRight} className={BUTTON_PRIMARY}>
+            <ScanFace className="size-4" aria-hidden="true" />
             {status.saved ? "Replace key" : "Save key"}
           </button>
           {cleaned.length > 0 && !looksRight && (
-            <span className="w-full text-sm text-muted">Claude API keys start with {PREFIX} and have no spaces.</span>
+            <span className="w-full text-[13px] text-muted">
+              Claude API keys start with {PREFIX} and have no spaces.
+            </span>
           )}
         </form>
       )}
-    </section>
+    </Panel>
   );
 }

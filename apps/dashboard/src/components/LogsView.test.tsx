@@ -79,10 +79,25 @@ describe("LogsView", () => {
     const asked = serve(() => page([]));
     render(<LogsView workspaces={WORKSPACES} />);
     await screen.findByText("Nothing matches these filters.");
-    await userEvent.selectOptions(screen.getByLabelText("Show"), "error");
-    await userEvent.selectOptions(screen.getByLabelText("When"), "7");
+    const lines = screen.getByRole("group", { name: "Which lines" });
+    const range = screen.getByRole("group", { name: "Time range" });
+    expect(within(lines).getByRole("button", { name: "Warnings and errors" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(range).getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(within(lines).getByRole("button", { name: "Errors only" }));
+    await userEvent.click(within(range).getByRole("button", { name: "Last 7 days" }));
     await userEvent.selectOptions(screen.getByLabelText("Project"), "zaaheen");
     expect(asked.at(-1)).toBe("/api/logs?level=error&days=7&project=zaaheen");
+    expect(within(lines).getByRole("button", { name: "Errors only" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(lines).getByRole("button", { name: "Warnings and errors" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("does not ask again when the filter already on is pressed", async () => {
+    const asked = serve(() => page([]));
+    render(<LogsView workspaces={WORKSPACES} />);
+    await screen.findByText("Nothing matches these filters.");
+    const before = asked.length;
+    await userEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(asked.length).toBe(before);
   });
 
   it("follows a trace: every line of it, any level, the last 30 days", async () => {

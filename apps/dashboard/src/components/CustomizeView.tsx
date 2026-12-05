@@ -29,6 +29,15 @@ import { ModelKeyPanel } from "./ModelKeyPanel";
 import { PasskeyPanel } from "./PasskeyPanel";
 import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
+import {
+  FIELD_BOX,
+  FIELD_BOX_INPUT,
+  NOTE_ALERT,
+  SEG_BUTTON,
+  SEG_GROUP,
+  TAB,
+  TAB_LIST,
+} from "./ui/controlStyles";
 
 function explain(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
@@ -77,11 +86,6 @@ function matches(query: string, ...texts: string[]): boolean {
   const wanted = query.trim().toLowerCase();
   return wanted === "" || texts.some((text) => text.toLowerCase().includes(wanted));
 }
-
-const SEGMENT = [
-  "rounded-lg px-3 py-1.5 text-sm font-medium transition-colors",
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
-].join(" ");
 
 export function CustomizeView({ page, projectName, onChange }: Props) {
   const [tab, setTab] = useState<Tab>("connector");
@@ -293,12 +297,15 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
   }
 
   return (
-    <section aria-labelledby="customize-title" className="flex flex-col gap-6">
+    <section aria-labelledby="customize-title" className="flex flex-col gap-4">
       <header>
-        <h1 id="customize-title" className="text-2xl font-semibold tracking-tight text-ink">
+        <h1
+          id="customize-title"
+          className="text-[26px] leading-tight font-semibold tracking-[-0.015em] text-ink max-[860px]:text-[22px]"
+        >
           Customize
         </h1>
-        <p className="mt-1 text-muted">
+        <p className="mt-1 max-w-[80ch] text-[13px] text-muted">
           {page.switches
             ? "The connectors, skills and plugins Agent Zaaheen can use. Switch off anything you don't want used; switching something on always comes to you for approval."
             : "The connectors, skills and plugins Agent Zaaheen can use. Read-only for now: start the dashboard with --switches to change what is on."}
@@ -306,11 +313,14 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
       </header>
 
       {page.switches && passkey !== null && passkeyNeedsYou && (
-        <PasskeyPanel status={passkey} onAddress={onPasskeyAddress()} busy={busy} onSetUp={setUp} />
+        <div className="max-w-[760px]">
+          <PasskeyPanel status={passkey} onAddress={onPasskeyAddress()} busy={busy} onSetUp={setUp} />
+        </div>
       )}
 
       {error !== null && (
-        <p role="alert" className="rounded-xl border border-alert bg-alert-soft px-4 py-3 text-sm text-ink">
+        <p role="alert" className={`flex items-start gap-2 ${NOTE_ALERT}`}>
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden="true" />
           {error}
         </p>
       )}
@@ -331,8 +341,8 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
         }}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div role="tablist" aria-label="Kind" className="flex gap-1 rounded-xl bg-raised p-1">
+      <div className={TAB_LIST}>
+        <div role="tablist" aria-label="Kind" className="flex gap-0.5">
           {tabs.map(({ kind, label }) => (
             <button
               key={kind}
@@ -342,45 +352,45 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
               onClick={() => {
                 setTab(kind);
               }}
-              className={`${SEGMENT} ${tab === kind ? "bg-panel text-ink shadow-sm" : "text-muted hover:text-ink"}`}
+              className={TAB}
             >
-              {label} <span className="text-faint tabular">{counts[kind]}</span>
+              {label} <span className="ml-0.5 font-mono text-xs text-muted tabular">{counts[kind]}</span>
             </button>
           ))}
         </div>
-        {tab !== "keys" && tab !== "mcp" && (
-          <div className="flex items-center gap-2">
-            <div role="group" aria-label="Show" className="flex gap-1 rounded-xl bg-raised p-1">
-              {(["yours", "discover"] as const).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={shelf === value}
-                  onClick={() => {
-                    setShelf(value);
-                  }}
-                  className={`${SEGMENT} ${shelf === value ? "bg-panel text-ink shadow-sm" : "text-muted hover:text-ink"}`}
-                >
-                  {value === "yours" ? "Yours" : "Discover"}
-                </button>
-              ))}
-            </div>
-            <label className="flex items-center gap-2 rounded-xl border border-line bg-panel px-3 py-1.5 focus-within:outline-2 focus-within:outline-brand">
-              <Search className="size-4 text-faint" aria-hidden="true" />
-              <span className="sr-only">Search</span>
-              <input
-                type="search"
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                }}
-                placeholder="Search"
-                className="w-36 bg-transparent text-sm text-ink outline-none placeholder:text-faint"
-              />
-            </label>
-          </div>
-        )}
       </div>
+      {tab !== "keys" && tab !== "mcp" && (
+        <div className="flex flex-wrap items-center gap-3">
+          <div role="group" aria-label="Show" className={SEG_GROUP}>
+            {(["yours", "discover"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={shelf === value}
+                onClick={() => {
+                  setShelf(value);
+                }}
+                className={SEG_BUTTON}
+              >
+                {value === "yours" ? "Yours" : "Discover"}
+              </button>
+            ))}
+          </div>
+          <label className={`${FIELD_BOX} w-56`}>
+            <Search className="size-4 shrink-0 text-muted" aria-hidden="true" />
+            <span className="sr-only">Search</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+              }}
+              placeholder="Search"
+              className={`${FIELD_BOX_INPUT} font-sans`}
+            />
+          </label>
+        </div>
+      )}
 
       {tab === "mcp" ? (
         mcp !== null ? (
@@ -420,10 +430,10 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
             }}
           />
         ) : (
-          <p className="text-muted">Custom MCP servers could not be loaded. Reload the page to try again.</p>
+          <p className="text-[13px] text-muted">Custom MCP servers could not be loaded. Reload the page to try again.</p>
         )
       ) : tab === "keys" ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] items-start gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
           {passkey !== null && !passkeyNeedsYou && (
             <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
           )}
@@ -441,18 +451,18 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
         <>
           {tab === "plugin" && shelf === "yours" && page.switches && <CustomPluginsPanel />}
           {shelf === "discover" && (
-            <p className="flex items-center gap-2 text-sm text-muted">
-              <Compass className="size-4 text-faint" aria-hidden="true" />
+            <p className="flex items-center gap-2 text-[13px] text-muted">
+              <Compass className="size-4 shrink-0" aria-hidden="true" />
               Everything Agent Zaaheen has found that is not on. Asking to switch one on comes to you for approval.
             </p>
           )}
           {shelf === "yours" && problems.length > 0 && (
-            <div className="rounded-xl border border-alert bg-alert-soft px-4 py-3 text-sm text-ink">
+            <div className={NOTE_ALERT}>
               <p className="flex items-center gap-2 font-medium">
                 <TriangleAlert className="size-4 text-alert" aria-hidden="true" />
                 {problems.length === 1 ? "1 item could not be loaded" : `${problems.length} items could not be loaded`}
               </p>
-              <ul className="mt-1.5 flex flex-col gap-1 text-muted">
+              <ul className="mt-1.5 flex flex-col gap-1 text-body">
                 {problems.map((problem) => (
                   <li key={problem.path}>
                     <span className="font-mono text-xs text-ink">{problem.path}</span>: {problem.message}
@@ -462,9 +472,11 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
             </div>
           )}
           {shown === 0 ? (
-            <p className="text-muted">{query.trim() ? `Nothing matches "${query.trim()}".` : EMPTY[shelf][tab]}</p>
+            <p className="rounded-lg border border-line bg-panel px-4 py-7 text-center text-[13px] text-muted shadow-panel">
+              {query.trim() ? `Nothing matches "${query.trim()}".` : EMPTY[shelf][tab]}
+            </p>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] items-start gap-4">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] items-stretch gap-3">
               {tab === "connector" &&
                 connectors.map((item) => (
                   <ConnectorCard
