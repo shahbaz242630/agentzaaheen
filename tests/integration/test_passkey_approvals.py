@@ -8,6 +8,7 @@ switches the item on.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -15,12 +16,20 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from agentzaaheen.core.auth import PasskeyError, Site
-from agentzaaheen.core.policy import Channel, PasskeyApprovals, RegistryControl, Role, Verdict
+from agentzaaheen.core.auth import FIRST_RUN, PasskeyError, Site, enrol_options
+from agentzaaheen.core.policy import (
+    Channel,
+    PasskeyApprovals,
+    PasskeyOverview,
+    RegistryControl,
+    Role,
+    Verdict,
+)
 from agentzaaheen.core.registry import Invocation, Kind, Registry, Skill, State
 from agentzaaheen.core.store import PasskeyRow, PasskeyRows
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
+from tests.unit.test_log_door_lines import lines
 
 TENANT = uuid4()
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
@@ -51,11 +60,14 @@ def session[T](
     code: str | None = CODE,
     files: str = FILES,
     clock: Clock | None = None,
+    first_run: bool = False,
 ) -> T:
     async def body() -> T:
         async with open_db(test_db.app_url) as db:
             control = RegistryControl(db, TENANT, registry(files))
-            passkeys = PasskeyApprovals(db, TENANT, control, SITE, enrol_code=code, clock=clock or Clock())
+            passkeys = PasskeyApprovals(
+                db, TENANT, control, SITE, enrol_code=code, clock=clock or Clock(), first_run=first_run
+            )
             return await use(passkeys, control)
 
     return run(body())
@@ -517,3 +529,164 @@ def test_a_counter_that_cannot_move_forward_fails_the_sign_in(test_db: ScratchDb
 
     assert session(test_db, use) is False
     assert audit(test_db)[-1] == ("session.sign_in", "deny", "passkey.counter_went_back")
+
+
+# ---- the first passkey with no code (ADR-SEC-015)
+
+
+async def first_run(passkeys: PasskeyApprovals, device: SoftAuthenticator) -> None:
+    await passkeys.first_run(device.register(await passkeys.first_run_options()))
+
+
+def test_with_no_passkey_the_first_is_set_up_with_no_code_then_the_window_closes(
+    test_db: ScratchDb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    device = SoftAuthenticator()
+
+    async def use(
+        passkeys: PasskeyApprovals, _c: RegistryControl
+    ) -> tuple[PasskeyOverview, PasskeyOverview, str, PasskeyRow | None]:
+        before = await passkeys.overview()
+        await first_run(passkeys, device)
+        after = await passkeys.overview()
+        with pytest.raises(PasskeyError) as closed:
+            await passkeys.first_run_options()
+        active = await passkeys._rows.active()  # the stored row itself
+        return before, after, closed.value.code, active
+
+    before, after, closed, active = session(test_db, use, code=None, first_run=True)
+    assert (before.enrolled, before.first_run_open, before.enrolment_open, before.set_up_at) == (
+        False, True, False, None
+    )  # fmt: skip
+    assert (after.enrolled, after.first_run_open, after.set_up_at) == (True, False, NOW)
+    assert closed == "passkey.first_run_closed"
+    assert active is not None
+    assert active.created_by == "user:chairman"
+    assert audit(test_db) == [
+        ("passkey.first_run", "allow", "passkey.enrolled_first_run"),
+        ("passkey.first_run", "deny", "passkey.first_run_closed"),
+    ]
+    (line,) = lines(capsys, "passkey_first_run_set_up")  # the plain-English line, as well as the audit row
+    assert "with no code" in line["what"]
+
+
+def test_two_first_run_set_ups_at_once_cannot_both_win(test_db: ScratchDb) -> None:
+    """Two dashboards (each with its own challenges and lock) race: the database lets exactly one in."""
+    first, second = SoftAuthenticator(), SoftAuthenticator()
+
+    async def body() -> tuple[list[object], int]:
+        async with open_db(test_db.app_url) as db_a, open_db(test_db.app_url) as db_b:
+            a = PasskeyApprovals(
+                db_a, TENANT, RegistryControl(db_a, TENANT, registry()), SITE,
+                enrol_code=None, clock=Clock(), first_run=True,
+            )  # fmt: skip
+            b = PasskeyApprovals(
+                db_b, TENANT, RegistryControl(db_b, TENANT, registry()), SITE,
+                enrol_code=None, clock=Clock(), first_run=True,
+            )  # fmt: skip
+            answer_a = first.register(await a.first_run_options())
+            answer_b = second.register(await b.first_run_options())  # both asked while none existed
+            results = await asyncio.gather(
+                a.first_run(answer_a), b.first_run(answer_b), return_exceptions=True
+            )
+        conn = await connect_as(test_db.app_url, TENANT)
+        try:
+            count = await conn.fetchval(
+                "SELECT count(*) FROM agentzaaheen.passkeys WHERE tenant_id = $1", TENANT
+            )
+        finally:
+            await conn.close()
+        return list(results), int(count)
+
+    results, count = run(body())
+    assert results.count(None) == 1
+    (refused,) = [r for r in results if r is not None]
+    assert isinstance(refused, PasskeyError)
+    assert refused.code == "passkey.first_run_closed"
+    assert count == 1
+    assert sorted(row[1:] for row in audit(test_db) if row[0] == "passkey.first_run") == [
+        ("allow", "passkey.enrolled_first_run"),
+        ("deny", "passkey.first_run_closed"),
+    ]
+
+
+def test_once_a_passkey_exists_the_first_run_path_is_refused_and_never_replaces_it(
+    test_db: ScratchDb,
+) -> None:
+    owner, intruder = SoftAuthenticator(), SoftAuthenticator()
+
+    async def set_up(passkeys: PasskeyApprovals, _c: RegistryControl) -> None:
+        await enrol(passkeys, owner)  # the owner, with the start-up code
+
+    session(test_db, set_up)
+
+    async def later(passkeys: PasskeyApprovals, _c: RegistryControl) -> tuple[object, ...]:
+        before = await passkeys._rows.active()  # the stored row itself
+        with pytest.raises(PasskeyError) as options:
+            await passkeys.first_run_options()
+        # Even a well-made answer to a first-run challenge is refused now.
+        challenge = passkeys._challenges.issue(FIRST_RUN)
+        with pytest.raises(PasskeyError) as answer:
+            await passkeys.first_run(intruder.register(enrol_options(SITE, challenge, [])))
+        return before, options.value.code, answer.value.code, await passkeys._rows.active()
+
+    before, options, answer, after = session(test_db, later, code=None, first_run=True)
+    assert options == answer == "passkey.first_run_closed"
+    assert before == after  # the owner's passkey is untouched
+    assert ("passkey.first_run", "deny", "passkey.first_run_closed") in audit(test_db)
+
+
+def test_the_first_run_path_is_shut_where_it_is_not_turned_on(test_db: ScratchDb) -> None:
+    device = SoftAuthenticator()
+
+    async def use(passkeys: PasskeyApprovals, _c: RegistryControl) -> tuple[object, str]:
+        with pytest.raises(PasskeyError) as closed:
+            await first_run(passkeys, device)
+        return (await passkeys.overview()).first_run_open, closed.value.code
+
+    assert session(test_db, use, code=None) == (False, "passkey.first_run_closed")
+
+
+def test_a_bad_first_run_answer_is_refused_audited_and_leaves_the_window_open(test_db: ScratchDb) -> None:
+    device = SoftAuthenticator()
+
+    async def use(passkeys: PasskeyApprovals, _c: RegistryControl) -> tuple[str, bool]:
+        options = await passkeys.first_run_options()
+        with pytest.raises(PasskeyError) as unverified:
+            await passkeys.first_run(device.register(options, verified=False))
+        return unverified.value.code, (await passkeys.overview()).first_run_open
+
+    assert session(test_db, use, code=None, first_run=True) == ("passkey.not_verified", True)
+    assert audit(test_db) == [("passkey.first_run", "deny", "passkey.not_verified")]
+
+
+def test_refused_first_run_tries_are_audited_at_most_five_before_a_minutes_wait(
+    test_db: ScratchDb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A local process hammering the closed door cannot flood the audit log."""
+    owner, intruder = SoftAuthenticator(), SoftAuthenticator()
+    clock = Clock()
+
+    async def use(passkeys: PasskeyApprovals, _c: RegistryControl) -> list[str]:
+        await enrol(passkeys, owner)  # a passkey exists, so the first-run door is closed
+        codes = []
+        for _ in range(8):
+            with pytest.raises(PasskeyError) as refused:
+                await passkeys.first_run_options()
+            codes.append(refused.value.code)
+        with pytest.raises(PasskeyError) as answer:  # the answer route waits too
+            await passkeys.first_run(intruder.register(enrol_options(SITE, b"c" * 32, [])))
+        codes.append(answer.value.code)
+        clock.now += timedelta(minutes=1, seconds=1)
+        with pytest.raises(PasskeyError) as later:
+            await passkeys.first_run_options()
+        codes.append(later.value.code)
+        return codes
+
+    codes = session(test_db, use, first_run=True, clock=clock)
+    closed, wait = "passkey.first_run_closed", "passkey.first_run_wait"
+    assert codes == [closed] * 5 + [wait] * 4 + [closed]
+    assert [row for row in audit(test_db) if row[0] == "passkey.first_run"] == [
+        ("passkey.first_run", "deny", closed)
+    ] * 6  # five, the wait (nothing written), then one more after the minute
+    assert len(lines(capsys, "passkey_first_run_waiting")) == 1

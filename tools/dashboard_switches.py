@@ -185,6 +185,7 @@ class LaptopSwitches:
         *,
         site: Site,
         enrol_code: str | None = None,
+        first_run: bool = False,
         library: RoleLibrary | None = None,
         keyring: Keyring | None = None,
         tools: Mapping[str, ToolSpec] | None = None,
@@ -215,6 +216,7 @@ class LaptopSwitches:
         self._keyring = keyring
         self._site = site
         self._enrol_code = enrol_code
+        self._first_run = first_run  # the first passkey with no code while none exists (ADR-SEC-015)
         self._registry = registry
         self._uses = uses
         self._clock = clock
@@ -234,7 +236,13 @@ class LaptopSwitches:
                 self._ledger = Ledger(db, LAPTOP_TENANT)
                 control = RegistryControl(db, LAPTOP_TENANT, self._registry)
                 passkeys = self._passkeys = PasskeyApprovals(
-                    db, LAPTOP_TENANT, control, self._site, enrol_code=self._enrol_code, clock=self._clock
+                    db,
+                    LAPTOP_TENANT,
+                    control,
+                    self._site,
+                    enrol_code=self._enrol_code,
+                    clock=self._clock,
+                    first_run=self._first_run,
                 )
                 self._switches = DashboardSwitches(control, passkeys, self._registry, self._uses, self._clock)
                 agents = self._agent_control = AgentControl(db, LAPTOP_TENANT, self._library, self._clock)
@@ -753,6 +761,14 @@ class LaptopSwitches:
     async def enrol(self, code: str, credential: dict[str, Any]) -> None:
         """Keep the new passkey's public half."""
         await (await self._open()).enrol(code, credential)
+
+    async def first_run_options(self) -> dict[str, Any]:
+        """Options to make the first passkey with no code (only while none exists)."""
+        return await (await self._open()).first_run_options()
+
+    async def first_run(self, credential: dict[str, Any]) -> None:
+        """Keep the first passkey made with no code (refused once any passkey exists)."""
+        await (await self._open()).first_run(credential)
 
 
 class LaptopClaudeKeys:

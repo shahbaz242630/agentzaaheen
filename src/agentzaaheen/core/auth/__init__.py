@@ -13,7 +13,7 @@ What it does:
 Public interface:
     ``Site``, ``Challenges``, ``enrol_options``, ``verify_enrol``,
     ``approve_options``, ``verify_approval``, ``NewPasskey``, ``KnownPasskey``,
-    ``PasskeyError``, ``CHALLENGE_TTL``, ``SIGN_IN``; ``Sessions``, ``SessionCheck``,
+    ``PasskeyError``, ``CHALLENGE_TTL``, ``SIGN_IN``, ``FIRST_RUN``; ``Sessions``, ``SessionCheck``,
     ``Started``, ``SignInWait``, ``IDLE_AFTER``, ``LONGEST``, ``MAX_LIVE``.
 
 How to test:
@@ -29,6 +29,7 @@ Must never:
 
 from agentzaaheen.core.auth.passkeys import (
     CHALLENGE_TTL,
+    FIRST_RUN,
     SIGN_IN,
     Challenges,
     KnownPasskey,
@@ -52,6 +53,7 @@ from agentzaaheen.core.auth.sessions import (
 
 __all__ = [
     "CHALLENGE_TTL",
+    "FIRST_RUN",
     "IDLE_AFTER",
     "LONGEST",
     "MAX_LIVE",

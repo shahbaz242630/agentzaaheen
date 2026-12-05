@@ -1,7 +1,9 @@
 // The passkey's place on the Customize page (ADR-SEC-007): set it up with the
 // code printed at start (or replace a lost one the same way), then show that it
-// is ready. A page opened at 127.0.0.1 is told to use localhost, because
-// passkeys need a name, not an IP.
+// is ready and when it was set up, so a passkey nobody here made is noticed
+// (ADR-SEC-015: the first one may be set up on the sign-in page with no code).
+// A page opened at 127.0.0.1 is told to use localhost, because passkeys need a
+// name, not an IP.
 import { ScanFace, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
@@ -9,6 +11,13 @@ import type { PasskeyStatus } from "../api";
 import { BUTTON_PRIMARY, FIELD_BOX, FIELD_BOX_INPUT, FIELD_BOX_LABEL, NOTE_WARN } from "./ui/controlStyles";
 import { KeySaved, KeyTitle } from "./ui/KeySaved";
 import { Panel } from "./ui/Panel";
+
+// For a day after a passkey is set up, its notice is shown first (Customize and the sign-in screen).
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function setUpWithinADay(status: PasskeyStatus): boolean {
+  return status.set_up_at ? Date.now() - Date.parse(status.set_up_at) < DAY_MS : false;
+}
 
 interface Props {
   status: PasskeyStatus;
@@ -46,12 +55,17 @@ export function PasskeyPanel({ status, onAddress, busy, onSetUp }: Props) {
         bodyClassName="p-4"
       >
         {status.enrolled ? (
-          <p className="inline-flex items-start gap-1.5 text-[13px] text-body">
-            <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
-            Your passkey is set up: approvals ask Windows Hello.
-          </p>
+          <div className="flex flex-col gap-2">
+            <p className="inline-flex items-start gap-1.5 text-[13px] text-body">
+              <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
+              Your passkey is set up: approvals ask Windows Hello.
+            </p>
+            {status.set_up_at && <SetUpNotice at={status.set_up_at} />}
+          </div>
         ) : (
-          <p className="text-[13px] text-body">No passkey yet. Start the dashboard with --enrol-passkey to set one up.</p>
+          <p className="text-[13px] text-body">
+            No passkey yet. Set one up with Set up Windows Hello on this computer&apos;s sign-in page.
+          </p>
         )}
       </Panel>
     );
@@ -101,5 +115,15 @@ export function PasskeyPanel({ status, onAddress, busy, onSetUp }: Props) {
         </button>
       </form>
     </Panel>
+  );
+}
+
+// When the passkey was set up, with what to do if it wasn't you (also on the sign-in screen for a day).
+export function SetUpNotice({ at }: { at: string }) {
+  return (
+    <p role="note" className="text-[13px] text-body">
+      A passkey was set up at <span className="font-mono tabular">{new Date(at).toLocaleString()}</span>. If that
+      wasn't you, someone else on this computer set it up: stop using Agent Zaaheen here and replace the passkey.
+    </p>
   );
 }

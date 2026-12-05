@@ -126,10 +126,16 @@ class ItemRef(_View):
 
 
 class PasskeyStatus(_View):
-    """Whether the Chairman's passkey exists, and whether it may be set up on this run."""
+    """Whether the Chairman's passkey exists (and since when), and which set-up is open on this run.
+
+    ``enrolment_open``: set-up or replacement with the start-up code. ``first_run_open``: no passkey
+    exists yet, so the first may be set up with no code from this laptop's own page (ADR-SEC-015).
+    """
 
     enrolled: bool
     enrolment_open: bool
+    first_run_open: bool = False
+    set_up_at: datetime | None = None
 
 
 class EnrolCode(_View):
@@ -140,6 +146,12 @@ class EnrolCode(_View):
 
 class EnrolAnswer(EnrolCode):
     """The code again, and the browser's new passkey (``credential.toJSON()``)."""
+
+    credential: dict[str, Any]
+
+
+class FirstRunAnswer(_View):
+    """The browser's first passkey (``credential.toJSON()``), set up with no code (ADR-SEC-015)."""
 
     credential: dict[str, Any]
 
@@ -264,8 +276,13 @@ class DashboardSwitches:
 
     async def passkey(self) -> PasskeyStatus:
         """Whether the passkey exists and may be set up now."""
-        enrolled, open_now = await self._passkeys.status()
-        return PasskeyStatus(enrolled=enrolled, enrolment_open=open_now)
+        now = await self._passkeys.overview()
+        return PasskeyStatus(
+            enrolled=now.enrolled,
+            enrolment_open=now.enrolment_open,
+            first_run_open=now.first_run_open,
+            set_up_at=now.set_up_at,
+        )
 
     async def enrol_options(self, code: str) -> dict[str, Any]:
         """Options to make the passkey (needs the start-up code)."""
@@ -274,6 +291,14 @@ class DashboardSwitches:
     async def enrol(self, code: str, credential: dict[str, Any]) -> None:
         """Keep the new passkey's public half."""
         await self._passkeys.enrol(code, credential)
+
+    async def first_run_options(self) -> dict[str, Any]:
+        """Options to make the first passkey with no code (only while none exists)."""
+        return await self._passkeys.first_run_options()
+
+    async def first_run(self, credential: dict[str, Any]) -> None:
+        """Keep the first passkey made with no code (refused once any passkey exists)."""
+        await self._passkeys.first_run(credential)
 
     async def approve_options(self, request_id: UUID) -> dict[str, Any]:
         """Options for Windows Hello to sign for this one request."""
