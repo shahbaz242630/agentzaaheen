@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import httpx
@@ -10,11 +12,12 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.api.live import build_card
-from agentzaaheen.core.net import JsonClient, NetPolicy
-from agentzaaheen.core.policy.connections import key_problem
+from agentzaaheen.core.net import JsonClient, NetPolicy, ProbeClient
+from agentzaaheen.core.policy.connections import ConnectPlan, key_problem, recheck_probe
 from agentzaaheen.core.sdk import (
     KeyReason,
     ProbeAnswer,
+    ProbeHttp,
     ProbeResult,
     ProbeVerdict,
     RevenueBatch,
@@ -22,7 +25,13 @@ from agentzaaheen.core.sdk import (
     judge_key,
 )
 from agentzaaheen.plugins.connectors.stripe import ALLOWED_HOSTS, LIVE_BASE_URL
-from agentzaaheen.plugins.connectors.stripe.connect import CONNECTABLE, HEADERS, RECIPE, key_headers
+from agentzaaheen.plugins.connectors.stripe.connect import (
+    CONNECTABLE,
+    HEADERS,
+    RECIPE,
+    WRITE_PATHS,
+    key_headers,
+)
 from tests.fixtures import connect_answers as answers
 from tests.fixtures import stripe_world as world
 from tools import dashboard_stripe
@@ -84,21 +93,90 @@ def test_the_guide_asks_for_read_permissions_only() -> None:
     assert SPEC.guide.deep_link.startswith("https://dashboard.stripe.com/")
 
 
-def test_a_read_only_key_passes_both_probes_and_the_write_cannot_create_a_product() -> None:
+def test_the_manifest_lists_every_write_route_the_connector_tries() -> None:
+    assert SPEC.write_routes == tuple(f"POST {path}" for path in WRITE_PATHS)
+    assert len(WRITE_PATHS) == 16
+    # Refunds (body checked first) and creates an empty body could perform are never probed.
+    for never in ("/v1/refunds", "/v1/customers", "/v1/setup_intents", "/v1/checkout/sessions"):
+        assert never not in WRITE_PATHS
+    assert SPEC.probe_routes({})[0] == "GET /v1/subscriptions"
+    assert any("no Write permission anywhere" in step for step in SPEC.guide.steps)
+    assert (SPEC.attest, SPEC.needs_attestation, SPEC.write_provable) == ("required", True, True)
+
+
+def test_a_key_with_no_write_anywhere_is_refused_on_every_route_and_accepted_on_the_owners_word() -> None:
     read, write, seen = probes(answers.STRIPE_READ_OK, answers.STRIPE_WRITE_REFUSED)
     assert read.verdict is ProbeVerdict.PASSED
     assert write.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
     assert (write.status, write.code) == (403, None)
-    assert judge_key(read, write).accepted
-    get, post = seen
+    without = judge_key(read, write, attest_rest=True)
+    assert (without.accepted, without.reason) == (False, KeyReason.NOT_ATTESTED)
+    verdict = judge_key(read, write, attested=True, attest_rest=True)
+    assert (verdict.accepted, verdict.reason) == (True, KeyReason.ACCEPTED_PROVEN_AND_ATTESTED)
+    assert "refused on every change we could test" in verdict.says
+    get, *posts = seen
     assert (get.method, get.url.host, get.url.path, get.url.params["limit"]) == (
         "GET",
         "api.stripe.com",
         "/v1/subscriptions",
         "1",
     )
-    assert (post.method, post.url.path, post.content) == ("POST", "/v1/products", b"{}")  # no name
-    assert post.headers["Authorization"] == f"Bearer {KEY}"
+    assert [(p.method, p.url.path) for p in posts] == [("POST", path) for path in WRITE_PATHS]  # in order
+    assert all((p.content, p.url.query) == (b"{}", b"") for p in posts)  # an empty body: nothing can act
+    assert all(p.url.host == "api.stripe.com" for p in seen)  # inside the manifest's egress host
+    assert all(p.headers["Authorization"] == f"Bearer {KEY}" for p in seen)
+
+
+def _per_route(writable: dict[str, ProbeAnswer]) -> tuple[ProbeResult, list[httpx.Request]]:
+    """The write probe through the core's checks and its real probe client; ``writable`` answers by route."""
+    seen: list[httpx.Request] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "GET":
+            answer = answers.STRIPE_READ_OK
+        else:
+            answer = writable.get(request.url.path, answers.STRIPE_WRITE_REFUSED)
+        return httpx.Response(answer.status, json=dict(answer.body))
+
+    plan = ConnectPlan("stripe", SPEC, CONNECTABLE, "api.stripe.com", key_headers)
+
+    @asynccontextmanager
+    async def opener(given: ConnectPlan, key: SecretStr, routes: tuple[str, ...]) -> AsyncIterator[ProbeHttp]:
+        async with ProbeClient(
+            given.host,
+            routes=routes,
+            secret_headers=given.key_headers(key),
+            transport=httpx.MockTransport(serve),
+        ) as http:
+            yield http
+
+    return asyncio.run(recheck_probe(plan, {}, SecretStr(KEY), opener)), seen
+
+
+def test_a_key_refused_on_all_but_one_route_is_refused_and_probing_stops_there() -> None:
+    result, seen = _per_route({"/v1/charges": answers.STRIPE_WRITE_VALIDATED})
+    assert (result.verdict, result.status, result.code) == (
+        ProbeVerdict.KEY_CAN_WRITE,
+        400,
+        "parameter_missing",
+    )
+    assert [r.url.path for r in seen] == [
+        "/v1/products",
+        "/v1/payment_intents",
+        "/v1/charges",
+    ]  # stops at the first
+
+
+@pytest.mark.parametrize("path", ["/v1/products", "/v1/webhook_endpoints", "/v1/topups"])
+def test_the_daily_recheck_catches_any_one_route_turning_writable(path: str) -> None:
+    fine, every = _per_route({})
+    assert fine.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
+    assert [r.url.path for r in every] == list(WRITE_PATHS)  # the recheck runs all of them
+    later, _ = _per_route({path: answers.STRIPE_WRITE_VALIDATED})
+    assert later.verdict is ProbeVerdict.KEY_CAN_WRITE
+    created, _ = _per_route({path: answers.STRIPE_WRITE_CREATED})
+    assert (created.verdict, created.status) == (ProbeVerdict.KEY_CAN_WRITE, 200)
 
 
 def test_a_key_that_may_write_is_refused_by_the_missing_name_complaint() -> None:

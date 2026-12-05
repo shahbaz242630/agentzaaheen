@@ -86,7 +86,7 @@ def _vendors(seen: list[httpx.Request]) -> Callable[[httpx.Request], httpx.Respo
             return httpx.Response(401, json={}) if method == "POST" else httpx.Response(200, json=CHECKS)
         if host == "api.github.com" and path == "/user/repos":
             return httpx.Response(200, json=[])
-        if host == "api.github.com" and method == "POST" and path.endswith("/git/blobs"):
+        if host == "api.github.com" and method == "POST" and path.startswith("/repos/"):  # every write probe
             return httpx.Response(403, json={"message": "Resource not accessible by personal access token"})
         return httpx.Response(404, json={"message": "Not Found"})
 

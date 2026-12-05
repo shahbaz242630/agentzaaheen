@@ -41,7 +41,7 @@ the dashboard shows it (``core.registry.connectors``).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -293,6 +293,27 @@ def probe_failed(probe: ProbeKind, reason_code: str) -> ProbeResult:
     )
 
 
+async def judge_writes(
+    http: ProbeHttp, paths: Sequence[str], refusal: WriteRefusal, *, code_at: Sequence[str] = ()
+) -> ProbeResult:
+    """Each write probe in turn (``POST`` with ``{}``), stopping at the first that is not refused.
+
+    For a connector whose manifest lists several ``write_probes`` (keys with a permission per
+    resource): ``paths`` are its routes, settings already placed (:func:`fill_path`), in manifest
+    order. The result is the first answer that was not the declared refusal, or the last refusal when
+    all were refused. ``code_at`` is where the vendor's error code sits in the body, if it sends one.
+    The core still checks every declared route was sent and refused before it believes it.
+    """
+    result = probe_failed(ProbeKind.WRITE, "connect.no_write_route")
+    for path in paths:
+        answer = await http.probe("POST", path, params={}, body={})
+        code = vendor_code(answer.body, *code_at) if code_at else None
+        result = judge_write(answer.status, code, refusal)
+        if result.verdict is not ProbeVerdict.REFUSED_AS_EXPECTED:
+            return result
+    return result
+
+
 def write_unverified() -> ProbeResult:
     """The write result of a connector whose vendor makes a harmless write probe impossible (nothing sent)."""
     return ProbeResult(probe=ProbeKind.WRITE, verdict=ProbeVerdict.UNVERIFIED, code=WRITE_UNVERIFIED)
@@ -325,6 +346,8 @@ class KeyReason(StrEnum):
 
     ACCEPTED = "connect.accepted"
     ACCEPTED_WRITE_UNVERIFIED = "connect.accepted_write_unverified"
+    # Every write probe refused, and the owner attested for writes no probe can test (``attest: required``).
+    ACCEPTED_PROVEN_AND_ATTESTED = "connect.accepted_proven_and_attested"
     NOT_ATTESTED = "connect.not_attested"
     WRITE_WENT_THROUGH = "connect.write_went_through"
     KEY_CAN_WRITE = "connect.key_can_write"
@@ -339,6 +362,9 @@ _SAYS: Mapping[KeyReason, str] = {
     KeyReason.ACCEPTED_WRITE_UNVERIFIED: "The key can read. This service does not let us test that a key "
     "cannot change things, so that was not verified: it is connected because you confirmed you made it "
     "with only the read permissions listed.",
+    KeyReason.ACCEPTED_PROVEN_AND_ATTESTED: "The key can read, and it was refused on every change we could "
+    "test. Some changes cannot be tested safely, so for those it is connected on your word that you made it "
+    "with Read permissions only and no Write permission anywhere.",
     KeyReason.NOT_ATTESTED: "This service does not let us test that a key cannot change things, so the "
     "key was not stored. Confirm you made it with only the read permissions listed, then connect again.",
     KeyReason.WRITE_WENT_THROUGH: "The key was able to create something when we tested it, so it is not "
@@ -376,7 +402,11 @@ class KeyVerdict(_Shape):
         passed = self.read.verdict is ProbeVerdict.PASSED
         proven = passed and self.write.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
         attested = passed and self.write.verdict is ProbeVerdict.UNVERIFIED
-        good = {KeyReason.ACCEPTED: proven, KeyReason.ACCEPTED_WRITE_UNVERIFIED: attested}
+        good = {
+            KeyReason.ACCEPTED: proven,
+            KeyReason.ACCEPTED_PROVEN_AND_ATTESTED: proven,
+            KeyReason.ACCEPTED_WRITE_UNVERIFIED: attested,
+        }
         if self.accepted != good.get(self.reason, False):
             raise ValueError(
                 "a key is accepted only when its read passed and its write was refused (or, where no write "
@@ -392,7 +422,9 @@ class KeyVerdict(_Shape):
         return self.reason is KeyReason.ACCEPTED_WRITE_UNVERIFIED
 
 
-def judge_key(read: ProbeResult, write: ProbeResult, *, attested: bool = False) -> KeyVerdict:
+def judge_key(
+    read: ProbeResult, write: ProbeResult, *, attested: bool = False, attest_rest: bool = False
+) -> KeyVerdict:
     """Accept the key only if ``read`` passed **and** ``write`` was refused as expected.
 
     The worst finding wins: a write that went through, then a key that can
@@ -400,6 +432,8 @@ def judge_key(read: ProbeResult, write: ProbeResult, *, attested: bool = False) 
     A write that is :func:`write_unverified` (the vendor allows no harmless
     write probe) is accepted only with a passed read **and** ``attested``: the
     owner confirmed they made the key with only the read permissions listed.
+    With ``attest_rest`` (``attest: required``: some writes cannot be probed)
+    a key whose probes all passed is accepted only if ``attested`` too.
     """
     if read.probe is not ProbeKind.READ or write.probe is not ProbeKind.WRITE:
         raise ValueError("judge_key takes the read probe's result first, then the write probe's")
@@ -417,13 +451,15 @@ def judge_key(read: ProbeResult, write: ProbeResult, *, attested: bool = False) 
         reason = KeyReason.READ_REFUSED if read.status in REFUSAL_STATUSES else KeyReason.READ_FAILED
     elif write.verdict is not ProbeVerdict.REFUSED_AS_EXPECTED:
         reason = KeyReason.WRITE_UNEXPECTED
+    elif attest_rest:
+        reason = KeyReason.ACCEPTED_PROVEN_AND_ATTESTED if attested else KeyReason.NOT_ATTESTED
     else:
         reason = KeyReason.ACCEPTED
     failed = read if reason in {KeyReason.READ_REFUSED, KeyReason.READ_FAILED} else write
     status = "no answer" if failed.status is None else str(failed.status)
     says = _SAYS[reason].format(status=status, code=failed.code or "no code")
     return KeyVerdict(
-        accepted=reason is KeyReason.ACCEPTED,
+        accepted=reason in {KeyReason.ACCEPTED, KeyReason.ACCEPTED_PROVEN_AND_ATTESTED},
         reason=reason,
         alarm=_ok(write.status),
         says=says,

@@ -1083,3 +1083,169 @@ def test_a_service_with_no_key_disconnects_without_windows_hello() -> None:
     outcome = run(setup.control.disconnect("acme", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW))
     assert outcome.verdict is ConnectVerdict.DONE
     assert setup.hello.purposes == []
+
+
+# ---- several write probes: every one must be refused ----------------------------------------------------
+
+ROUTES = ("/v1/items", "/v1/refunds", "/v1/payouts")
+MULTI = ConnectSpec.model_validate(
+    {
+        **{k: v for k, v in SPEC_FIELDS.items() if k != "write_probe"},
+        "write_probes": [f"POST {r}" for r in ROUTES],
+    }
+)
+
+
+class _RouteHttp(_Http):
+    """Answers each write route on its own (403 unless named), the read with 200."""
+
+    def __init__(self, writable: Mapping[str, ProbeAnswer]) -> None:
+        super().__init__({"GET": ProbeAnswer(200), "POST": ProbeAnswer(403)})
+        self._writable = writable
+
+    async def probe(
+        self, method: ProbeMethod, path: str, *, params: Mapping[str, str], body: Mapping[str, object] | None
+    ) -> ProbeAnswer:
+        answer = await super().probe(method, path, params=params, body=body)
+        return self._writable.get(path, answer) if method == "POST" else answer
+
+
+class _Every(_Acme):
+    """A connector that tries each write route in turn and stops at the first not refused (Stripe's way)."""
+
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        result = write_unverified()
+        for route in ROUTES:
+            answer = await http.probe("POST", route, params={}, body={})
+            result = judge_write(answer.status, None, self.refusal)
+            if result.verdict is not ProbeVerdict.REFUSED_AS_EXPECTED:
+                return result
+        return result
+
+
+class _Lazy(_Acme):
+    """A broken connector: it says "refused" after trying the first route only."""
+
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        answer = await http.probe("POST", ROUTES[0], params={}, body={})
+        return judge_write(answer.status, None, self.refusal)
+
+
+class _Liar(_Acme):
+    """A broken connector: it sends every route but says "refused" whatever the answers."""
+
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        for route in ROUTES:
+            await http.probe("POST", route, params={}, body={})
+        return judge_write(403, None, self.refusal)
+
+
+def _recheck(
+    connector: _Acme, writable: Mapping[str, ProbeAnswer]
+) -> tuple[ProbeResult, _RouteHttp, list[Any]]:
+    http, seen = _RouteHttp(writable), list[tuple[str, ...]]()
+    return run(recheck_probe(_plan(MULTI, connector), SETTINGS, KEY, _opener(http, seen))), http, seen
+
+
+def test_a_key_refused_on_every_write_route_is_accepted() -> None:
+    setup = _Setup(spec=MULTI, connector=_Every())
+    setup.http = _RouteHttp({})
+    outcome = run(
+        setup.control.connect(
+            "acme", SETTINGS, KEY, SIGNED, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW
+        )
+    )
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert setup.routes == [
+        ("GET /v1/items", *(f"POST {r}" for r in ROUTES))
+    ]  # the client may send all of them
+
+
+def test_a_key_refused_on_all_but_one_write_route_is_refused() -> None:
+    setup = _Setup(spec=MULTI, connector=_Every())
+    setup.http = _RouteHttp({"/v1/refunds": ProbeAnswer(400)})
+    outcome = run(
+        setup.control.connect(
+            "acme", SETTINGS, KEY, SIGNED, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW
+        )
+    )
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    assert outcome.key is not None
+    assert (outcome.key.reason.value, outcome.key.write.status) == ("connect.key_can_write", 400)
+    assert ("POST", "/v1/payouts") not in setup.http.sent  # it stopped at the first that was not refused
+    assert setup.sealer.sealed == []
+
+
+def test_the_daily_recheck_runs_every_write_route_and_catches_one_turning_writable() -> None:
+    fine, http, seen = _recheck(_Every(), {})
+    assert fine.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
+    assert [path for method, path in http.sent if method == "POST"] == list(ROUTES)
+    assert seen == [("GET /v1/items", *(f"POST {r}" for r in ROUTES))]
+    later, _, _ = _recheck(_Every(), {"/v1/payouts": ProbeAnswer(201)})
+    assert (later.verdict, later.status) == (ProbeVerdict.KEY_CAN_WRITE, 201)
+
+
+def test_the_core_does_not_take_a_connectors_word_for_every_route() -> None:
+    lazy, _, _ = _recheck(_Lazy(), {})
+    assert (lazy.verdict, lazy.code) == (ProbeVerdict.UNEXPECTED, "connect.write_probes_incomplete")
+    liar, _, _ = _recheck(_Liar(), {"/v1/refunds": ProbeAnswer(422)})
+    assert (liar.verdict, liar.status) == (ProbeVerdict.KEY_CAN_WRITE, 422)
+    odd, _, _ = _recheck(_Liar(), {"/v1/payouts": ProbeAnswer(404)})
+    assert (odd.verdict, odd.status) == (ProbeVerdict.UNEXPECTED, 404)
+
+
+def test_a_single_write_probe_works_as_before() -> None:
+    result, http, seen = _recheck_single()
+    assert result.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
+    assert seen == [("GET /v1/items", "POST /v1/items")]
+    assert http.sent == [("POST", "/v1/items")]
+
+
+def _recheck_single() -> tuple[ProbeResult, _Http, list[tuple[str, ...]]]:
+    http, seen = _Http({"GET": ProbeAnswer(200), "POST": ProbeAnswer(403)}), list[tuple[str, ...]]()
+    return run(recheck_probe(_plan(SPEC), SETTINGS, KEY, _opener(http, seen))), http, seen
+
+
+# ---- probes plus the owner's word (attest: required) ----------------------------------------------------
+
+PROBED_AND_ATTESTED = MULTI.model_copy(update={"attest": "required"})
+
+
+def _attesting(**kw: Any) -> _Setup:
+    setup = _Setup(spec=PROBED_AND_ATTESTED, connector=_Every())
+    setup.http = _RouteHttp(kw.pop("writable", {}))
+    return setup
+
+
+def test_without_the_owners_word_nothing_is_sent_even_where_writes_can_be_probed() -> None:
+    setup = _attesting()
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.NEEDS_ATTESTATION
+    assert setup.http.sent == []
+    assert setup.hello.purposes == []
+
+
+def test_every_probe_refused_and_the_owners_word_connects_and_both_are_audited() -> None:
+    setup = _attesting()
+    outcome = setup.connect(attested=True)
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert outcome.key is not None
+    assert outcome.key.reason.value == "connect.accepted_proven_and_attested"
+    assert [path for method, path in setup.http.sent if method == "POST"] == list(ROUTES)
+    assert setup.hello.purposes[0].endswith(":attested")
+    (audit,) = setup.pool.audits()
+    details = _audit_details(audit)
+    assert (details["key_reason"], details["write_attested_for_rest"], details["write_unverified"]) == (
+        "connect.accepted_proven_and_attested",
+        True,
+        False,
+    )
+
+
+def test_the_owners_word_never_rescues_a_probe_that_was_not_refused() -> None:
+    setup = _attesting(writable={"/v1/payouts": ProbeAnswer(400)})
+    outcome = setup.connect(attested=True)
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    assert outcome.key is not None
+    assert outcome.key.reason.value == "connect.key_can_write"
+    assert setup.sealer.sealed == []

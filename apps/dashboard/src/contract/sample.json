@@ -1124,7 +1124,7 @@
         "name": "GitHub",
         "category": "Code",
         "description": "Issue, PR and build counts; a failed build's log on demand; the scout's files; languages and providers, found by code; listed product documents (files are untrusted).",
-        "version": "0.5.0",
+        "version": "0.6.0",
         "level": "read",
         "hosts": [
           "api.github.com",
@@ -1144,7 +1144,7 @@
         "key_slots": [
           "token"
         ],
-        "fingerprint": "0666211cf49cfe6041f2ee36f4d50e03f0ee945f015a5e3d63224a740e95e391",
+        "fingerprint": "1c124061bf8edd5f180c3e90bb13cb2bb292373dc914b04fc169319290d1fcdc",
         "uses": [
           {
             "project_id": "zaaheen",
@@ -1238,7 +1238,7 @@
         "key_slots": [
           "api_key"
         ],
-        "fingerprint": "910f5b639f335cd4437c5350fe5a0c6876740e7f970c0b7cf164b9b20558e199",
+        "fingerprint": "165d41d97855ef4e1e1fa6bb32137442d8c02c90579f37611f83d2f0485d99a2",
         "uses": [
           {
             "project_id": "zaaheen",
@@ -1252,7 +1252,7 @@
         "name": "Supabase",
         "category": "Backend",
         "description": "Each backend project's state, service health, disk use and API traffic: codes and numbers only, never data or messages.",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "level": "read",
         "hosts": [
           "api.supabase.com"
@@ -1266,7 +1266,7 @@
         "key_slots": [
           "token"
         ],
-        "fingerprint": "73221789bb62f4b509311811e418aad6c37f85609b3411acba1242ba625a083b",
+        "fingerprint": "54a98058b51271e4ea90f5c0cd51a083169fb46cb35bde5f4fafc1a761b7c1a5",
         "uses": [],
         "state": "on"
       },

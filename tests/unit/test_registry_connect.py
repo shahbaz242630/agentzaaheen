@@ -381,6 +381,65 @@ def test_a_write_probe_that_exists_is_provable(tmp_path: Path) -> None:
     assert spec.expiry_kind == "default"
 
 
+# --- several write probes (keys with a permission per resource) -------------------------------------------
+
+
+def test_one_write_probe_is_still_one_route() -> None:
+    spec = read_connect(PLUGINS / "connectors" / "healthchecks")
+    assert spec is not None
+    assert spec.write_routes == ("POST /api/v3/checks/",)
+    assert (spec.write_probes, spec.attest, spec.needs_attestation) == ((), None, False)
+
+
+def test_several_write_probes_are_every_route_after_the_read(tmp_path: Path) -> None:
+    block = connect(write_probe=None, write_probes=["POST /v1/products", "POST /v1/customers"])
+    spec = read_connect(folder(tmp_path, manifest(block)))
+    assert spec is not None
+    assert spec.write_provable
+    assert spec.write_routes == ("POST /v1/products", "POST /v1/customers")
+    assert spec.probe_routes({}) == ("GET /items", "POST /v1/products", "POST /v1/customers")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"write_probes": ["POST /v1/customers"]},  # both forms at once
+        {"write_probe": None, "write_probes": ["POST /v1/a", "POST /v1/a"]},  # the same route twice
+        {"write_probe": None, "write_probes": ["GET /v1/a"]},  # a write probe is a POST
+        {"write_probe": None, "write_probes": ["POST /v1/a/../b"]},
+        {"write_probe": None, "write_probes": [f"POST /v1/r{n}" for n in range(17)]},  # too many
+        {"write_probe": None, "write_probes": []},  # none at all
+    ],
+)
+def test_write_probes_are_declared_exactly(tmp_path: Path, change: dict[str, object]) -> None:
+    block = connect(**{k: v for k, v in change.items() if v is not None})
+    if change.get("write_probe", "keep") is None:
+        block.pop("write_probe", None)
+    assert refused(tmp_path, manifest(block)).code == "registry.bad_manifest"
+
+
+def test_probes_plus_the_owners_word(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect(attest="required"))))
+    assert spec is not None
+    assert (spec.write_provable, spec.needs_attestation) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"attest": "maybe"},
+        {"attest": "required", "write_probe": "unavailable", "unverified_reason": "no probe"},  # no probes
+    ],
+)
+def test_attest_is_declared_exactly(tmp_path: Path, change: dict[str, object]) -> None:
+    assert refused(tmp_path, manifest(connect(**change))).code == "registry.bad_manifest"
+
+
+def test_a_connector_with_no_key_has_no_write_probes(tmp_path: Path) -> None:
+    block = keyless(write_probes=["POST /v1/a"])
+    assert refused(tmp_path, manifest(block, credentials=[])).code == "registry.bad_manifest"
+
+
 # --- kinds of key refused in their own words -------------------------------------------------------------
 
 

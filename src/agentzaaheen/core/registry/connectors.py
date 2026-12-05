@@ -69,6 +69,7 @@ _NESTED_REPEAT = re.compile(r"\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)[+*{]")
 _SETTING_NAME = r"^[a-z][a-z0-9_]{0,31}$"
 _PROBE_PATH = r"^/[A-Za-z0-9_./-]{0,200}$"
 WRITE_UNAVAILABLE = "unavailable"
+MAX_WRITES = 16  # write probe routes a connect block may list
 KEYLESS = "none"  # ``key_format: none``: a connector that needs no key (uptime watches public addresses)
 
 
@@ -211,6 +212,13 @@ class ConnectSpec(_Strict):
     must be a required text setting with a pattern, and its value is checked
     against that pattern before it is placed (:meth:`probe_routes`).
 
+    ``write_probes`` (instead of ``write_probe``) lists several such routes, for
+    vendors whose keys hold a permission per resource (Stripe): the key must be
+    refused on **every** one, and the daily re-check runs them all again.
+    ``attest: required`` adds the owner's word on top of the probes, for vendors
+    where some writes cannot be probed harmlessly: the key is accepted only if
+    every probe was refused **and** the owner attested it can write nothing.
+
     ``write_probe: unavailable`` (with an ``unverified_reason``) is for vendors
     that check a request's content before its permissions, so no harmless write
     can be tested: the key is then accepted only with the owner's attestation.
@@ -237,6 +245,14 @@ class ConnectSpec(_Strict):
     )
     read_probe: str | None = Field(default=None, pattern=r"^GET /")
     write_probe: str | None = Field(default=None, pattern=r"^(POST /|unavailable$)")
+    # Several write probes, every one of which a read-only key must be refused (Stripe's restricted keys
+    # hold a permission per resource, so one refused route proves nothing about the others).
+    write_probes: tuple[Annotated[str, Field(pattern=r"^POST /")], ...] = Field(
+        default=(), max_length=MAX_WRITES
+    )
+    # ``required``: the probes must all be refused **and** the owner must attest the key has no write
+    # permission anywhere, for vendors where some writes cannot be probed harmlessly (Stripe's refunds).
+    attest: Literal["required"] | None = None
     # Why no harmless write probe exists (only with ``write_probe: unavailable``): shown and logged.
     unverified_reason: str | None = Field(default=None, min_length=1, max_length=200)
     cards: tuple[Annotated[str, Field(pattern=ITEM_ID, max_length=64)], ...] = Field(
@@ -268,7 +284,7 @@ class ConnectSpec(_Strict):
                 ("key_label", self.key_label),
                 ("required_read_permissions", self.required_read_permissions or None),
                 ("read_probe", self.read_probe),
-                ("write_probe", self.write_probe),
+                ("write_probe", self.write_probe or (self.write_probes or None)),
                 ("expiry", self.expiry),
                 ("guide.deep_link", self.guide.deep_link),
             )
@@ -276,6 +292,12 @@ class ConnectSpec(_Strict):
         ]
         if missing:
             raise ValueError(f"a connector with a key needs {', '.join(missing)}")
+        if self.write_probe is not None and self.write_probes:
+            raise ValueError("give write_probe or write_probes, not both")
+        if len(self.write_probes) != len(set(self.write_probes)):
+            raise ValueError("write_probes lists the same route twice")
+        if self.attest is not None and not self.write_routes:
+            raise ValueError("attest: required adds the owner's word to write probes; give write_probe(s)")
         for route in self._routes():
             self._check_route(route)
         unavailable = self.write_probe == WRITE_UNAVAILABLE
@@ -293,6 +315,8 @@ class ConnectSpec(_Strict):
                 ("required_read_permissions", self.required_read_permissions or None),
                 ("read_probe", self.read_probe),
                 ("write_probe", self.write_probe),
+                ("write_probes", self.write_probes or None),
+                ("attest", self.attest),
                 ("unverified_reason", self.unverified_reason),
                 ("expiry", self.expiry),
             )
@@ -340,14 +364,26 @@ class ConnectSpec(_Strict):
         """The probe routes, read first; none for a connector with no key."""
         if self.read_probe is None:
             return ()
+        return (self.read_probe, *self.write_routes)
+
+    @property
+    def write_routes(self) -> tuple[str, ...]:
+        """Every write probe route in order: ``write_probes``, else the one ``write_probe``; maybe none."""
+        if self.write_probes:
+            return self.write_probes
         if self.write_probe is None or self.write_probe == WRITE_UNAVAILABLE:
-            return (self.read_probe,)
-        return (self.read_probe, self.write_probe)
+            return ()
+        return (self.write_probe,)
+
+    @property
+    def needs_attestation(self) -> bool:
+        """Whether the owner must attest the key is read-only: no write probe, or ``attest: required``."""
+        return not self.keyless and (not self.write_provable or self.attest == "required")
 
     @property
     def write_provable(self) -> bool:
         """Whether a harmless write probe exists (``False``: ``write_probe: unavailable``, or no key)."""
-        return self.write_probe is not None and self.write_probe != WRITE_UNAVAILABLE
+        return bool(self.write_routes)
 
     def probe_routes(self, settings: ConnectSettings) -> tuple[str, ...]:
         """The probe routes with their ``{name}`` placeholders filled from ``settings``: read first.

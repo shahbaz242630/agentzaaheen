@@ -469,7 +469,7 @@ class LaptopImport:
                     settings=dict(key.settings),
                     source=key.env,
                     key=SecretStr(self._env[key.env].strip()),
-                    attested=not spec.write_provable and key.id in attested,
+                    attested=spec.needs_attestation and key.id in attested,
                 )
             )
         return items

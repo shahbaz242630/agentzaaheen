@@ -185,6 +185,8 @@ class GuideView(_View):
     unverified_reason: str | None = None
     needs_key: bool = True
     key_refusals: tuple[KeyRefusalView, ...] = ()
+    # The probes run, and the owner must also confirm the key has no write permission anywhere.
+    attest_required: bool = False
 
 
 class ConnectIn(_View):
@@ -320,6 +322,7 @@ def guide_view(connector: str, spec: ConnectSpec) -> GuideView:
         unverified_reason=write_proof(spec)[1],
         needs_key=not spec.keyless,
         key_refusals=tuple(KeyRefusalView(pattern=r.pattern, says=r.says) for r in spec.key_refusals),
+        attest_required=spec.write_provable and spec.needs_attestation,
     )
 
 
@@ -600,9 +603,9 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         return await page()
 
     def attested(here: ConnectionsDesk, connector: str, attest: bool) -> None:
-        """A service whose key cannot be proven read-only needs the owner to say it was made read-only."""
+        """A service whose key cannot be (fully) proven read-only needs the owner to say it was made so."""
         spec = here.catalogue.get(connector)
-        if spec is not None and write_proof(spec)[0] == "unavailable" and not attest:
+        if spec is not None and spec.needs_attestation and not attest:
             raise HTTPException(status_code=422, detail="connect.needs_attestation")
 
     def chosen(settings: Mapping[str, str | list[str]] | None) -> dict[str, str | tuple[str, ...]] | None:

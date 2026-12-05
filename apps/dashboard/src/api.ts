@@ -743,6 +743,8 @@ export const ConnectGuide = z.strictObject({
   // false (key_format: none): no key, link, permissions or end date; Windows Hello confirms the settings.
   needs_key: z.boolean().optional(),
   key_refusals: z.array(KeyRefusal).optional(),
+  // true: the probes run AND the owner confirms the key has no write permission anywhere (Stripe).
+  attest_required: z.boolean().optional(),
 });
 export type ConnectGuide = z.infer<typeof ConnectGuide>;
 export const ProbeLine = z.strictObject({
@@ -789,6 +791,8 @@ export const ImportOffer = z.strictObject({
   state: ImportState,
   write_proof: WriteProof,
   unverified_reason: z.string().nullable(),
+  // true: its probes run, and the owner must also confirm the key can write nothing anywhere.
+  attest_required: z.boolean().optional(),
 });
 export type ImportOffer = z.infer<typeof ImportOffer>;
 export const ImportPage = z.strictObject({

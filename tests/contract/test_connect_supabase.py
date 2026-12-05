@@ -19,7 +19,13 @@ from agentzaaheen.core.sdk import (
     judge_key,
 )
 from agentzaaheen.plugins.connectors.supabase import FakeSupabaseApi
-from agentzaaheen.plugins.connectors.supabase.connect import CONNECTABLE, RECIPE, key_headers, ref_of
+from agentzaaheen.plugins.connectors.supabase.connect import (
+    CONNECTABLE,
+    RECIPE,
+    WRITE_PATHS,
+    key_headers,
+    ref_of,
+)
 from tests.fixtures import connect_answers as answers
 from tests.unit.test_supabase import NOW, REF, healthy_api
 from tools.dashboard_supabase import SUPABASE_SCHEDULE, supabase_maker
@@ -42,7 +48,12 @@ def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert SPEC.reread == SUPABASE_SCHEDULE == timedelta(hours=1)
     assert SPEC.expiry_kind == "ask"
     assert [setting.name for setting in SPEC.settings] == ["ref", "unused"]
-    assert SPEC.probe_routes(SETTINGS) == (f"GET /v1/projects/{REF}", "POST /v1/projects")
+    assert SPEC.probe_routes(SETTINGS) == (
+        f"GET /v1/projects/{REF}",
+        *(f"POST {path.replace('{ref}', REF)}" for path in WRITE_PATHS),
+    )
+    assert SPEC.write_routes == tuple(f"POST {path}" for path in WRITE_PATHS)
+    assert (len(WRITE_PATHS), WRITE_PATHS[0]) == (8, "/v1/projects")
 
 
 def test_only_a_scoped_token_has_the_right_shape() -> None:
@@ -64,10 +75,12 @@ def test_a_read_only_token_passes_both_probes_through_the_core_client() -> None:
     assert read.verdict is ProbeVerdict.PASSED
     assert write.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
     assert judge_key(read, write).accepted
-    get, post = seen
+    get, *posts = seen
     assert (get.method, get.url.host, get.url.path) == ("GET", "api.supabase.com", f"/v1/projects/{REF}")
-    assert (post.method, post.url.path, post.content) == ("POST", "/v1/projects", b"{}")
-    assert post.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert [(p.method, p.url.host, p.url.path, p.content) for p in posts] == [
+        ("POST", "api.supabase.com", path.replace("{ref}", REF), b"{}") for path in WRITE_PATHS
+    ]
+    assert all(p.headers["Authorization"] == f"Bearer {TOKEN}" for p in posts)
 
 
 def test_a_token_that_may_create_projects_is_refused() -> None:

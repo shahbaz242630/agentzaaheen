@@ -46,7 +46,8 @@ export function ImportBanner({ canSign, onPage, said }: Props) {
 
   const ready: ImportOffer[] = found?.available ? found.offers.filter((offer) => offer.state === "ready") : [];
   if (ready.length === 0 && result === null) return null;
-  const unproven = ready.filter((offer) => offer.write_proof === "unavailable");
+  // Keys that need the owner's word: no write probe at all, or probes plus the word (Stripe).
+  const unproven = ready.filter((offer) => offer.write_proof === "unavailable" || offer.attest_required === true);
   const worded = unproven.every((offer) => word.has(offer.id));
 
   function start() {
@@ -90,7 +91,7 @@ export function ImportBanner({ canSign, onPage, said }: Props) {
                   <span>
                     {offer.display_name} for {offer.name} <span className="text-muted">(from {offer.source})</span>
                   </span>
-                  {offer.write_proof === "unavailable" && (
+                  {(offer.write_proof === "unavailable" || offer.attest_required === true) && (
                     <label className="flex items-start gap-2 text-body">
                       <input
                         type="checkbox"
@@ -105,8 +106,14 @@ export function ImportBanner({ canSign, onPage, said }: Props) {
                       />
                       <span>
                         <ShieldQuestion className="mr-1 inline size-4 text-warn" aria-hidden="true" />
-                        I made the {offer.display_name} key with only the read permissions listed
-                        {offer.unverified_reason !== null ? ` (${offer.display_name} can't be tested: ${offer.unverified_reason.replace(/\.$/, "")}).` : "."}
+                        {offer.attest_required === true
+                          ? `I made the ${offer.display_name} key with Read permissions only, and no Write permission anywhere.`
+                          : `I made the ${offer.display_name} key with only the read permissions listed`}
+                        {offer.attest_required === true
+                          ? ""
+                          : offer.unverified_reason !== null
+                            ? ` (${offer.display_name} can't be tested: ${offer.unverified_reason.replace(/\.$/, "")}).`
+                            : "."}
                       </span>
                     </label>
                   )}

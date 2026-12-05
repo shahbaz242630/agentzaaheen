@@ -33,7 +33,8 @@ connect:
     steps:
       - "In Stripe, open Developers, then API keys."
       - "Under Restricted keys choose Create restricted key, and name it Agent Zaaheen."
-      - "Set the resources listed here to Read. Leave every other resource at None, and give nothing Write."
+      - "Set the resources listed here to Read. Leave every other resource at None."
+      - "The key must have no Write permission anywhere, on any resource: a key that can write anything is refused."
       - "Create the key and copy it (it starts rk_live_). Paste it here."
       - "Never paste the secret key (it starts sk_): it can change everything in your account."
     deep_link: "https://dashboard.stripe.com/apikeys"
@@ -44,8 +45,30 @@ connect:
     - "Invoices: Read"
     - "Disputes: Read"
   read_probe: GET /v1/subscriptions
-  # A product with no name: a read-only restricted key gets 403 (seen 5 Dec 2026), one that may write 400.
-  write_probe: POST /v1/products
+  # A restricted key holds a permission per resource: it must be refused (403) on every one of these creates,
+  # each with an empty body (every route needs a field, so none can act); a key that may write any of them
+  # gets 400 there and is refused. The daily re-check runs them all again.
+  # Verified 5 Dec 2026 with a real read-only key: 403 on every route.
+  write_probes:
+    - POST /v1/products
+    - POST /v1/payment_intents
+    - POST /v1/charges
+    - POST /v1/subscriptions
+    - POST /v1/invoices
+    - POST /v1/payouts
+    - POST /v1/transfers
+    - POST /v1/coupons
+    - POST /v1/prices
+    - POST /v1/webhook_endpoints
+    - POST /v1/payment_links
+    - POST /v1/invoiceitems
+    - POST /v1/promotion_codes
+    - POST /v1/tax_rates
+    - POST /v1/plans
+    - POST /v1/topups
+  # Refunds (fields checked before permissions) and customers, setup intents and checkout sessions (an empty
+  # body could create one) cannot be probed safely, so the owner must also attest: no Write anywhere.
+  attest: required
   cards: [stripe]
   reread: 1h
   recheck: 1d

@@ -8,7 +8,12 @@
 - **Write probe:** ``POST /v1/projects`` with an empty body. A project needs a
   name, an organization and a database password, so even a token that may
   create projects changes nothing: Supabase answers 400. A token without
-  "Organization projects: Read and write" is refused first with 403.
+  "Organization projects: Read and write" is refused first with 403. A scoped
+  token holds a permission per area, so seven more creates follow
+  (:data:`WRITE_PATHS`: organizations, and on the chosen project a database
+  query, secrets, functions, a custom hostname, SSO providers, migrations), each
+  with ``{}``, stopping at the first not refused; the core checks every one was
+  refused. Verified 5 Dec 2026 with a real read-only token: 403 on every route.
 - **Settings:** ``ref``, and ``unused``: services the project switched off on
   purpose (such as ``rest``), never asked about, so they never show as unhealthy.
 - **Reader:** the existing :class:`SupabaseSource` for those settings.
@@ -32,13 +37,26 @@ from agentzaaheen.core.sdk import (
     WriteRefusal,
     fill_path,
     judge_read,
-    judge_write,
+    judge_writes,
 )
 from agentzaaheen.plugins.connectors.supabase.adapter import API_HEADERS, SupabaseSource
 from agentzaaheen.plugins.connectors.supabase.mapping import SOURCE
 
 READ_PATH = "/v1/projects/{ref}"  # the manifest's read_probe; {ref} is the project ref setting
-WRITE_PATH = "/v1/projects"
+WRITE_PATH = "/v1/projects"  # the first write probe
+# Exactly the manifest's write_probes, in its order, each POSTed with {}: a scoped token holds a permission
+# per area, so each area it could write is tried; every route needs a field the empty body leaves out.
+# Verified 5 Dec 2026 with a real read-only token: 403 on every route.
+WRITE_PATHS = (
+    WRITE_PATH,
+    "/v1/organizations",
+    "/v1/projects/{ref}/database/query",
+    "/v1/projects/{ref}/secrets",
+    "/v1/projects/{ref}/functions",
+    "/v1/projects/{ref}/custom-hostname/initialize",
+    "/v1/projects/{ref}/config/auth/sso/providers",
+    "/v1/projects/{ref}/database/migrations",
+)
 REFUSAL = WriteRefusal(statuses=frozenset({403}))  # Supabase sends a sentence, never a code
 RECIPE = CardRecipe(card_id="supabase", title="Backend", source_label="Supabase (live)")
 HEADERS = API_HEADERS
@@ -76,10 +94,10 @@ class SupabaseConnect:
         answer = await http.probe("GET", fill_path(READ_PATH, settings), params={}, body=None)
         return judge_read(answer.status)
 
-    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:  # noqa: ARG002
-        """A project with no name: nothing can be created, a read-only token gets 403."""
-        answer = await http.probe("POST", WRITE_PATH, params={}, body={})
-        return judge_write(answer.status, None, REFUSAL)
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        """Each create with {}, in turn: nothing can be created; a read-only token gets 403 on every one."""
+        paths = [fill_path(path, settings) for path in WRITE_PATHS]
+        return await judge_writes(http, paths, REFUSAL)
 
     async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:
         """The chosen project's state, services, disk and the last day's API requests."""

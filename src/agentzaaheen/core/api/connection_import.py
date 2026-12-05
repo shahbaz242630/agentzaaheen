@@ -93,6 +93,8 @@ class ImportOfferView(_View):
     state: OfferState
     write_proof: Literal["probe", "unavailable"]
     unverified_reason: str | None = None
+    # The probes run and the owner's word is needed too (``attest: required``: some writes cannot be probed).
+    attest_required: bool = False
 
 
 class ImportPage(_View):
@@ -167,6 +169,7 @@ def offer_views(
                 state=offer.state,
                 write_proof="probe" if provable else "unavailable",
                 unverified_reason=None if provable else spec.unverified_reason,
+                attest_required=provable and spec.needs_attestation,
             )
         )
     return tuple(out)
@@ -224,7 +227,8 @@ def import_routes(  # noqa: PLR0913  # the app, the importer and what it shares 
         """The owner's word must cover every ready service that allows no write probe."""
         given = frozenset(attest)
         for offer in await offered(here):
-            if offer.state == "ready" and offer.write_proof == "unavailable" and offer.id not in given:
+            needs_word = offer.write_proof == "unavailable" or offer.attest_required
+            if offer.state == "ready" and needs_word and offer.id not in given:
                 raise HTTPException(status_code=422, detail="connect.needs_attestation")
         return given
 

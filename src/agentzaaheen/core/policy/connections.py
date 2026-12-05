@@ -75,20 +75,25 @@ from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import (
     WRITE_UNVERIFIED,
     Connectable,
+    ConnectSettings,
     KeyReason,
     KeyVerdict,
+    ProbeAnswer,
     ProbeHttp,
     ProbeKind,
     ProbeResult,
     ProbeVerdict,
     SourceError,
+    WriteRefusal,
     contains_secret,
     get_logger,
     judge_key,
+    judge_write,
     probe_failed,
     say,
     write_unverified,
 )
+from agentzaaheen.core.sdk.connect import REFUSAL_STATUSES, ProbeMethod
 from agentzaaheen.core.store import (
     Access,
     ConnectionRow,
@@ -412,10 +417,55 @@ async def recheck_probe(
     try:
         async with opener(plan, key, routes) as http:
             if kind is ProbeKind.WRITE:
-                return await _probe(kind, plan.connectable.write_probe(http, given))
+                return await _every_write(plan, given, http, routes)
             return await _probe(kind, plan.connectable.read_probe(http, given))
     except SourceError as exc:
         return probe_failed(kind, exc.reason_code)
+
+
+class _Writes:
+    """The probe client as a connector sees it, noting each write probe's route and status for the core."""
+
+    def __init__(self, http: ProbeHttp) -> None:
+        self._http = http
+        self.seen: list[tuple[str, int]] = []
+
+    async def probe(
+        self,
+        method: ProbeMethod,
+        path: str,
+        *,
+        params: Mapping[str, str],
+        body: Mapping[str, object] | None,
+    ) -> ProbeAnswer:
+        answer = await self._http.probe(method, path, params=params, body=body)
+        if method == "POST":
+            self.seen.append((path, answer.status))
+        return answer
+
+
+async def _every_write(
+    plan: ConnectPlan, given: ConnectSettings, http: ProbeHttp, routes: tuple[str, ...]
+) -> ProbeResult:
+    """The write probe's result, held by the core to "refused on **every** declared write route".
+
+    A connector whose manifest lists several write routes (``write_probes``) sends them one by one and
+    stops at the first that is not refused. The core does not take its word for it: "refused as
+    expected" stands only if every declared route was sent and every answer was a permission refusal
+    (401 or 403). Otherwise the first answer that was not decides (2xx, 400, 409, 422: the key can
+    write; anything else proves nothing), and a route never sent proves nothing either.
+    """
+    noted = _Writes(http)
+    result = await _probe(ProbeKind.WRITE, plan.connectable.write_probe(noted, given))
+    if result.verdict is not ProbeVerdict.REFUSED_AS_EXPECTED:
+        return result
+    for _, status in noted.seen:
+        if status not in REFUSAL_STATUSES:
+            return judge_write(status, None, WriteRefusal(statuses=REFUSAL_STATUSES))
+    declared = {route.partition(" ")[2] for route in routes if route.startswith("POST ")}
+    if not declared <= {path for path, _ in noted.seen}:
+        return probe_failed(ProbeKind.WRITE, "connect.write_probes_incomplete")
+    return result
 
 
 class ConnectorControl:
@@ -564,7 +614,7 @@ class ConnectorControl:
         plan, chosen = checked
         say(self._log, "connector_connect_started", source=connector, project=self._project, actor=actor)
         read, write = await self._probes(plan, chosen, key)
-        verdict = judge_key(read, write, attested=attested)
+        verdict = judge_key(read, write, attested=attested, attest_rest=plan.spec.attest == "required")
         self._said_probes(connector, verdict)
         if not verdict.accepted:
             outcome = ConnectVerdict.WRITE_WENT_THROUGH if verdict.alarm else ConnectVerdict.KEY_REFUSED
@@ -654,7 +704,7 @@ class ConnectorControl:
             return await self._store_keyless(plan, chosen, actor=actor, now=now)
         say(self._log, "connector_connect_started", source=connector, project=self._project, actor=actor)
         read, write = await self._probes(plan, chosen, key)
-        verdict = judge_key(read, write, attested=attested)
+        verdict = judge_key(read, write, attested=attested, attest_rest=plan.spec.attest == "required")
         self._said_probes(connector, verdict)
         if not verdict.accepted:
             outcome = ConnectVerdict.WRITE_WENT_THROUGH if verdict.alarm else ConnectVerdict.KEY_REFUSED
@@ -687,7 +737,7 @@ class ConnectorControl:
                 return _Why(ConnectVerdict.NO_KEY_TO_REPLACE)
         elif (problem := key_problem(plan.spec, key)) is not None:
             return _Why(ConnectVerdict.BAD_KEY, problem)
-        elif not plan.spec.write_provable and not attested:
+        elif plan.spec.needs_attestation and not attested:
             return _Why(ConnectVerdict.NEEDS_ATTESTATION, plan.spec.unverified_reason)
         row = await self._connections.get(connector)
         working = row is not None and row.status in _WORKING
@@ -718,7 +768,7 @@ class ConnectorControl:
             async with self._opener(plan, key, routes) as http:
                 read = await _probe(ProbeKind.READ, plan.connectable.read_probe(http, given))
                 if plan.spec.write_provable:
-                    write = await _probe(ProbeKind.WRITE, plan.connectable.write_probe(http, given))
+                    write = await _every_write(plan, given, http, routes)
                 else:  # the vendor allows no harmless write: nothing is sent
                     write = write_unverified()
         except SourceError as exc:  # the client could not be made or closed: nothing proven
@@ -896,6 +946,8 @@ class ConnectorControl:
                 "write_status": key.write.status,
                 "write_code": key.write.code,
                 "write_unverified": key.write.verdict is ProbeVerdict.UNVERIFIED,
+                # The probes proved writes refused on the listed routes; the rest rests on the owner's word.
+                "write_attested_for_rest": key.reason is KeyReason.ACCEPTED_PROVEN_AND_ATTESTED,
                 "alarm": key.alarm,
             }
         return AuditDraft(

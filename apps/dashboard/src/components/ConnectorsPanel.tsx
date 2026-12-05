@@ -536,6 +536,9 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
   const today = new Date().toISOString().slice(0, 10);
   const endsWrong = ends !== "" && ends <= today ? "The end date must be after today." : null;
   const unprovable = guide?.write_proof === "unavailable";
+  // Probes run AND the owner's word is needed (Stripe: some writes cannot be probed safely).
+  const partlyProvable = guide?.write_proof === "probe" && guide.attest_required === true;
+  const needsWord = unprovable || partlyProvable;
   // A service with no key (uptime): settings only, confirmed with Windows Hello; nothing to paste or test.
   const keyless = guide !== null && !needsKey(guide);
   const settingsReady = Object.values(settingProblems).every((p) => p === null);
@@ -543,7 +546,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
     guide !== null &&
     settingsReady &&
     (keyless ||
-      ((!unprovable || attested) && cleanedKey !== "" && keyWrong === null && endsWrong === null));
+      ((!needsWord || attested) && cleanedKey !== "" && keyWrong === null && endsWrong === null));
 
   function send() {
     if (!ready || slug === null || connector === null) return;
@@ -552,7 +555,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
     setProblem(null);
     setStep("checking");
     const expires_at = ends === "" || keyless ? null : `${ends}T23:59:59Z`;
-    const attest_read_only = unprovable && attested;
+    const attest_read_only = needsWord && attested;
     const asked =
       intent === "connect"
         ? (() => {
@@ -936,6 +939,27 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
               </label>
             </div>
           )}
+          {partlyProvable && (
+            <div className={NOTE_WARN}>
+              <p className="flex items-start gap-1.5 font-medium">
+                <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+                We test that the key is refused on every change {guide.display_name} lets us try safely.
+              </p>
+              <p className="mt-1">Some changes cannot be tried safely, so for those we need your word too:</p>
+              <label className="mt-2 flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  checked={attested}
+                  required
+                  onChange={(event) => {
+                    setAttested(event.target.checked);
+                  }}
+                  className="mt-0.5 accent-brand"
+                />
+                I made this key with Read permissions only, and no Write permission anywhere.
+              </label>
+            </div>
+          )}
           {!canSign && (
             <p className={NOTE_WARN}>Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
           )}
@@ -981,6 +1005,13 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
               result={result}
               unverified={guide?.write_proof === "unavailable" ? writeUnverified(name, guide.unverified_reason) : null}
             />
+          )}
+          {result.code === "connect.accepted_proven_and_attested" && (
+            <p className="flex items-start gap-2 text-[13px] text-ink">
+              <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+              Refused on every change we could test. The changes that cannot be tested safely rest on your word: no
+              Write permission anywhere.
+            </p>
           )}
           {result.key_expires_at !== null && (
             <p className="text-[13px] text-body">

@@ -661,3 +661,21 @@ def test_a_service_with_no_key_has_no_new_key_and_shows_as_keyless() -> None:
         if s["connector"] == "acme"
     ]
     assert (service["needs_key"], service["write_proof"], service["status"]) == (False, "none", "live")
+
+
+# ---- probes plus the owner's word (attest: required) ----------------------------------------------------
+
+
+def test_a_service_with_probes_and_the_owners_word_asks_for_both() -> None:
+    world = _World(spec=SPEC.model_copy(update={"attest": "required"}))
+    guide = world.client.get("/api/connections/zaaheen/acme/guide").json()
+    assert (guide["write_proof"], guide["attest_required"]) == ("probe", True)
+    refused = world.post("/api/connections/zaaheen/acme/connect", body(credential=SIGNED))
+    assert (refused.status_code, refused.json()) == (422, {"detail": "connect.needs_attestation"})
+    assert world.http.sent == []
+    done = world.post("/api/connections/zaaheen/acme/connect", body(credential=SIGNED, attest_read_only=True))
+    assert done.status_code == 200
+    assert (done.json()["accepted"], done.json()["code"]) == (True, "connect.accepted_proven_and_attested")
+    assert [line["kind"] for line in done.json()["probes"]] == ["read", "write"]
+    plain = _World().client.get("/api/connections/zaaheen/acme/guide").json()
+    assert plain["attest_required"] is False

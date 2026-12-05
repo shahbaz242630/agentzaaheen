@@ -45,9 +45,10 @@ async def check_public(host: str, resolver: Resolver) -> list[str]:
     return [address.split("%")[0] for address in addresses]
 
 
-# IPv6 ranges that carry an IPv4 number inside (NAT64, 6to4, Teredo): a gateway may reach a private one.
+# IPv6 ranges that carry an IPv4 number inside (NAT64, 6to4, Teredo, and the deprecated IPv4-compatible
+# ::/96 such as ::7f00:1): a gateway or an old stack may reach a private one.
 _WRAPPING = tuple(
-    ipaddress.ip_network(net) for net in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32")
+    ipaddress.ip_network(net) for net in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "::/96")
 )
 
 

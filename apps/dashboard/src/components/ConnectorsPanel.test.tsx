@@ -498,6 +498,38 @@ describe("a service that cannot prove a key read-only", () => {
   });
 });
 
+describe("probes plus the owner's word (Stripe)", () => {
+  it("asks for the owner's word as well, sends it, and says what was proven and what was attested", async () => {
+    windowsHello();
+    const guide: ConnectGuide = { ...GUIDE, attest_required: true };
+    const done: ConnectResult = {
+      ...ACCEPTED,
+      code: "connect.accepted_proven_and_attested",
+      says: "The key can read, and it was refused on every change we could test.",
+    };
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, guide]],
+      "POST /api/connections/eva/acme/connect": [NEEDS, [200, done]],
+      "POST /api/connections/eva/acme/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
+    await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
+    const submit = screen.getByRole("button", { name: "Test the key with Windows Hello" });
+    expect(submit).toBeDisabled(); // not without the owner's word
+    await userEvent.click(screen.getByLabelText(/no Write permission anywhere/));
+    expect(submit).toBeEnabled();
+    await userEvent.click(submit);
+    expect(await screen.findByRole("heading", { name: "Acme Billing is connected and live" })).toBeInTheDocument();
+    expect(screen.getByText("Write refused ✓: the key cannot change anything.")).toBeInTheDocument();
+    expect(screen.getByText(/rest on your word: no Write permission anywhere/)).toBeInTheDocument();
+    expect(sent(fetch)[0]?.body).toMatchObject({ attest_read_only: true });
+    noKeyOnThePage();
+  });
+});
+
 describe("a service with no key (uptime)", () => {
   const ADDRESSES = {
     name: "addresses",
@@ -681,6 +713,7 @@ describe("the small checks", () => {
       "bad_expiry", "already_connected", "not_connected", "needs_passkey", "passkey_failed", "key_refused",
       "write_went_through", "key_can_write", "read_refused", "read_failed", "write_unexpected",
       "accepted_write_unverified", "not_attested", "needs_attestation", "keyless", "no_key_to_replace",
+      "accepted_proven_and_attested",
     ];
     for (const code of codes) expect(CONNECT_PROBLEM[`connect.${code}`]).toMatch(/\.$/);
     expect(connectProblem("connect.bad_key", "Ours, plainer.")).toBe("Ours, plainer.");
