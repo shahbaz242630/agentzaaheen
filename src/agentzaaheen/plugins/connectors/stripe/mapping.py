@@ -69,6 +69,11 @@ _REFUND_STATUS = {
     "failed": RefundStatus.REJECTED,
     "canceled": RefundStatus.REJECTED,
 }
+# A dispute still waiting on us or on the bank; the rest are closed one way or the other.
+_OPEN_DISPUTES = frozenset(
+    {"warning_needs_response", "warning_under_review", "needs_response", "under_review"}
+)
+_CLOSED_DISPUTES = frozenset({"warning_closed", "won", "lost", "prevented"})
 _INTERVALS = {i.value: i for i in Interval}
 _ERROR_CODE_OK = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
 
@@ -380,3 +385,11 @@ def refund(data: Json, now: datetime) -> Mapped[Refund]:
         ),
         tax_known=tax is not None,
     )
+
+
+def open_disputes(disputes: Sequence[Json]) -> int | None:
+    """How many disputes are still open; ``None`` if any has a status we do not know (never a guess)."""
+    statuses = [text(dispute, "status") for dispute in disputes]
+    if any(status not in _OPEN_DISPUTES | _CLOSED_DISPUTES for status in statuses):
+        return None
+    return sum(1 for status in statuses if status in _OPEN_DISPUTES)

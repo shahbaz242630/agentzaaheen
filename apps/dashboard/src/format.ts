@@ -35,6 +35,9 @@ const UNKNOWN_REASONS: Record<string, string> = {
   "freshness.never": "Never synced",
   "mrr.price_not_exact": "A price could not be worked out exactly, so no guess is shown",
   "revenue.tax_not_known": "The tax inside some payments is not known, so no guess is shown",
+  "revenue.no_payments_yet": "No payments yet",
+  "revenue.last_payment_not_known": "None of the newest payments succeeded, so the last one is not known",
+  "revenue.disputes_not_known": "Disputes could not be read or have a status we do not know",
 };
 
 export function explainUnknown(reason: string): string {

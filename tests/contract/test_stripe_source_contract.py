@@ -62,6 +62,8 @@ def fake_source() -> FakeStripeSource:
         world.EXPECTED_PAYMENTS,
         world.EXPECTED_REFUNDS,
         world.EXPECTED_TAX_UNKNOWN,
+        last_payment=world.EXPECTED_LAST_PAYMENT,
+        open_disputes=world.EXPECTED_OPEN_DISPUTES,
     )
 
 
@@ -92,6 +94,15 @@ def test_full_read_returns_every_shape(read: Read) -> None:
     assert set(got.batch.payments) == set(world.EXPECTED_PAYMENTS)
     assert set(got.batch.refunds) == set(world.EXPECTED_REFUNDS)
     assert got.tax_unknown == world.EXPECTED_TAX_UNKNOWN
+    assert got.last_payment == world.EXPECTED_LAST_PAYMENT
+    assert got.no_payments_yet is False
+    assert got.open_disputes == world.EXPECTED_OPEN_DISPUTES
+
+
+def test_the_last_payment_is_found_even_from_before_the_window(read: Read) -> None:
+    got = read(world.MONTH_START + timedelta(days=30))  # nothing in the window at all
+    assert got.batch.payments == ()
+    assert got.last_payment == world.EXPECTED_LAST_PAYMENT
 
 
 def test_payments_since_keeps_only_later_payments_and_refunds(read: Read) -> None:
@@ -135,13 +146,21 @@ def test_real_source_pages_through_everything_with_get_only() -> None:
     assert {r.method for r in stripe.requests} == {"GET"}
     assert {r.url.host for r in stripe.requests} == {"api.stripe.com"}
     assert {r.url.scheme for r in stripe.requests} == {"https"}
-    assert {r.url.path for r in stripe.requests} == {"/v1/subscriptions", "/v1/charges", "/v1/refunds"}
+    assert {r.url.path for r in stripe.requests} == {
+        "/v1/subscriptions",
+        "/v1/charges",
+        "/v1/refunds",
+        "/v1/disputes",
+    }
     sub_pages = [r for r in stripe.requests if r.url.path == "/v1/subscriptions"]
     assert len(sub_pages) == 5  # 9 subscriptions, 2 per page
     assert "starting_after" not in sub_pages[0].url.params
     assert sub_pages[1].url.params["starting_after"] == world.sid("sub", 2)
     assert {r.url.params["status"] for r in sub_pages} == {"all"}
-    assert {r.url.params["limit"] for r in stripe.requests} == {"100"}
+    newest = [r for r in stripe.requests if r.url.params["limit"] == "10"]
+    assert [r.url.path for r in newest] == ["/v1/charges"]  # one page of the newest charges, never paged on
+    assert "created[gte]" not in newest[0].url.params
+    assert {r.url.params["limit"] for r in stripe.requests if r not in newest} == {"100"}
     assert all(r.headers["Authorization"] == f"Bearer {FAKE_KEY}" for r in stripe.requests)
     assert {r.headers["Stripe-Version"] for r in stripe.requests} == {"2024-06-20"}
 
@@ -149,7 +168,11 @@ def test_real_source_pages_through_everything_with_get_only() -> None:
 def test_real_source_asks_stripe_only_for_newer_charges_and_refunds() -> None:
     stripe = world.StripeWorld()
     got = real_read(stripe, world.MONTH_START)
-    dated = [r for r in stripe.requests if r.url.path in {"/v1/charges", "/v1/refunds"}]
+    dated = [
+        r
+        for r in stripe.requests
+        if r.url.path in {"/v1/charges", "/v1/refunds"} and r.url.params["limit"] == "100"
+    ]
     assert {r.url.params["created[gte]"] for r in dated} == {str(int(world.MONTH_START.timestamp()))}
     assert world.sid("ch", 6) not in {p.provider_id for p in got.batch.payments}
 
@@ -162,7 +185,65 @@ def test_real_source_expands_invoices_so_tax_and_subscription_arrive_in_the_same
         "/v1/subscriptions": None,
         "/v1/charges": "data.invoice",
         "/v1/refunds": "data.charge.invoice",
+        "/v1/disputes": None,
     }
+    assert {r.url.params.get("expand[]") for r in stripe.requests if r.url.path == "/v1/charges"} == {
+        "data.invoice"
+    }
+
+
+def test_disputes_are_counted_while_open_and_unknown_when_a_status_is_new() -> None:
+    assert real_read(world.StripeWorld()).open_disputes == 2
+    assert real_read(world.StripeWorld(disputes=[])).open_disputes == 0
+    odd = [world.dispute(9, "escalated_to_mars", world.CH1)]
+    assert real_read(world.StripeWorld(disputes=odd)).open_disputes is None
+
+
+def test_a_key_without_dispute_access_still_reads_the_rest() -> None:
+    stripe = world.StripeWorld()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/disputes":
+            return httpx.Response(403)
+        return stripe.serve(request)
+
+    got = asyncio.run(_read_with(serve))
+    assert got.open_disputes is None
+    assert set(got.batch.subscriptions) == set(world.EXPECTED_SUBSCRIPTIONS)
+
+
+def test_a_failing_disputes_read_that_is_not_about_the_key_still_fails() -> None:
+    stripe = world.StripeWorld()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/disputes":
+            return httpx.Response(200, json={"data": "nope", "has_more": False})
+        return stripe.serve(request)
+
+    with pytest.raises(SourceError) as caught:
+        asyncio.run(_read_with(serve))
+    assert caught.value.operation == "GET /v1/disputes"
+
+
+def test_no_charge_ever_means_no_payments_yet_and_failed_ones_mean_not_known() -> None:
+    empty = real_read(world.StripeWorld(subscriptions=[], charges=[], refunds=[], disputes=[]))
+    assert (empty.last_payment, empty.no_payments_yet) == (None, True)
+    declined = [world.charge(n, "failed", 1_000, world.ts(n)) for n in (3, 2, 1)]
+    failing = real_read(world.StripeWorld(charges=declined, refunds=[]))
+    assert (failing.last_payment, failing.no_payments_yet) == (None, False)
+
+
+def test_a_broken_newest_charges_page_says_where() -> None:
+    stripe = world.StripeWorld()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/charges" and request.url.params["limit"] == "10":
+            return httpx.Response(200, json={"data": None})
+        return stripe.serve(request)
+
+    with pytest.raises(SourceError) as caught:
+        asyncio.run(_read_with(serve))
+    assert caught.value.operation == "GET /v1/charges (newest)"
 
 
 def test_real_source_stops_at_the_page_cap() -> None:

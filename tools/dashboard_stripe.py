@@ -8,10 +8,19 @@ Every read is GET only, through the core's one HTTP client, to
 says why and leaves the Stripe card as it was ("not connected"); the
 dashboard still starts.
 
-The card's home currency (which labels an MRR of zero) is taken from the data:
-the currency most subscriptions are in, else most payments. Only when the
-account has neither is ``--stripe-currency`` used (default AED: the coaching
-business is in the UAE). Amounts in different currencies are never added.
+The card fits the business. With subscriptions it is the same Revenue card as
+Paddle's (MRR, subscribers, trials, failed payments, refunds, revenue excluding
+tax). With none at all, as the coaching business sells one-off sessions, MRR,
+subscribers and trials would be zeros that say nothing, so it shows this
+month's revenue (tax included, after refunds; and excluding tax where Stripe
+says the tax exactly), payments, refunds and failed payments instead. Both
+add the last payment of any date and the disputes still open.
+
+The card's home currency (which labels a zero) is taken from the data: the
+currency most subscriptions are in, else most payments, else the last
+payment's. Only when the account has none is ``--stripe-currency`` used
+(default AED: the coaching business is in the UAE). Amounts in different
+currencies are never added.
 """
 
 from __future__ import annotations
@@ -20,7 +29,7 @@ import asyncio
 import dataclasses
 from collections import Counter
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 
 import httpx
 from pydantic import SecretStr
@@ -28,10 +37,10 @@ from pydantic import SecretStr
 from agentzaaheen.core.api import Portfolio
 from agentzaaheen.core.api.overlay import CardMaker, OverlayPortfolio
 from agentzaaheen.core.api.revenue import revenue_card
-from agentzaaheen.core.api.views import Card
-from agentzaaheen.core.metrics import Unknown
+from agentzaaheen.core.api.views import Card, Count, Metric, Money, NotKnown
+from agentzaaheen.core.metrics import CountAndAmounts, Unknown
 from agentzaaheen.core.net import JsonClient, NetPolicy
-from agentzaaheen.core.scheduler import snapshot_from_rows
+from agentzaaheen.core.scheduler import RevenueSnapshot, snapshot_from_rows
 from agentzaaheen.core.sdk import PaymentStatus, RefundStatus, SourceError, explain, get_logger, say
 from agentzaaheen.plugins.connectors.stripe import (
     ALLOWED_HOSTS,
@@ -48,7 +57,11 @@ PROJECT = "zaaheen"
 # Read at start, then again every hour: "unknown" after two hours without a read.
 STRIPE_SCHEDULE = REREAD
 DEFAULT_CURRENCY = "AED"
+PERIOD = "This month"
 TAX_NOT_KNOWN = "revenue.tax_not_known"
+NO_PAYMENTS_YET = "revenue.no_payments_yet"
+LAST_PAYMENT_NOT_KNOWN = "revenue.last_payment_not_known"
+DISPUTES_NOT_KNOWN = "revenue.disputes_not_known"
 
 
 async def read_stripe(
@@ -70,6 +83,7 @@ def home_currency(read: StripeRead, fallback: str = DEFAULT_CURRENCY) -> str:
     for currencies in (
         [s.currency for s in read.batch.subscriptions],
         [p.currency for p in read.batch.payments],
+        [] if read.last_payment is None else [read.last_payment.currency],
     ):
         if currencies:
             counts = Counter(currencies)
@@ -113,16 +127,84 @@ def stripe_card(
         )
         if snapshot.freshness.usable and _tax_unknown_in(read, start, now):
             snapshot = dataclasses.replace(snapshot, cash_revenue_ex_tax=Unknown(TAX_NOT_KNOWN))
-        return revenue_card(
+        home = home_currency(read, fallback_currency)
+        card = revenue_card(
             snapshot,
             card_id=CARD_ID,
             title="Revenue",
             source_label="Stripe (live)",
-            home_currency=home_currency(read, fallback_currency),
+            home_currency=home,
             period_label="This month",
         )
+        if batch.subscriptions:  # a subscription business: the card above, as Paddle's
+            metrics = (*card.metrics, *_extras(read))
+        else:  # one-off bookings only: MRR, subscribers and trials would be zeros that say nothing
+            metrics = (*_bookings(read, snapshot, home, start, now), *_extras(read))
+        if not snapshot.freshness.usable:  # an old read: every number unknown, never an old one as new
+            gone = NotKnown(reason=f"freshness.{snapshot.freshness.value}")
+            metrics = tuple(m.model_copy(update={"value": gone}) for m in metrics)
+        return card.model_copy(update={"metrics": metrics})
 
     return make
+
+
+def _bookings(
+    read: StripeRead, snapshot: RevenueSnapshot, home: str, start: datetime, end: datetime
+) -> tuple[Metric, ...]:
+    """This month's money for a business that sells one-off sessions (a stale card is blanked later)."""
+    paid = sum(
+        1 for p in read.batch.payments if p.status is PaymentStatus.SUCCEEDED and start <= p.occurred_at < end
+    )
+    return (
+        *_money("Revenue this month", snapshot.cash_revenue, home, "Tax included, after refunds"),
+        *_money("Revenue excl. tax", snapshot.cash_revenue_ex_tax, home, PERIOD),
+        Metric(label="Payments this month", value=Count(value=paid)),
+        _count("Refunds this month", snapshot.refunds),
+        _count("Failed payments this month", snapshot.failed_payments),
+    )
+
+
+def _extras(read: StripeRead) -> tuple[Metric, ...]:
+    """The last payment of any date, and the disputes still open."""
+    last = read.last_payment
+    if last is not None:
+        when = f"{last.occurred_at.astimezone(UTC):%d %b %Y} (UTC)"
+        newest = Metric(
+            label="Last payment", value=Money(minor=last.amount_minor, currency=last.currency), detail=when
+        )
+    else:
+        reason = NO_PAYMENTS_YET if read.no_payments_yet else LAST_PAYMENT_NOT_KNOWN
+        newest = Metric(label="Last payment", value=NotKnown(reason=reason))
+    disputes = (
+        Metric(label="Disputes (open)", value=NotKnown(reason=DISPUTES_NOT_KNOWN))
+        if read.open_disputes is None
+        else Metric(label="Disputes (open)", value=Count(value=read.open_disputes))
+    )
+    return (newest, disputes)
+
+
+def _count(label: str, value: CountAndAmounts | Unknown) -> Metric:
+    if isinstance(value, Unknown):
+        return Metric(label=label, value=NotKnown(reason=value.reason), detail=PERIOD)
+    return Metric(label=label, value=Count(value=value.count))
+
+
+def _money(label: str, value: dict[str, int] | Unknown, home: str, detail: str) -> tuple[Metric, ...]:
+    """One metric per currency, the home currency first; none at all is a real 0 in the home currency."""
+    if isinstance(value, Unknown):
+        return (Metric(label=label, value=NotKnown(reason=value.reason), detail=detail),)
+    if not value:
+        return (Metric(label=label, value=Money(minor=0, currency=home), detail=detail),)
+    order = sorted(value, key=lambda currency: (currency != home, currency))
+    named = len(order) > 1
+    return tuple(
+        Metric(
+            label=f"{label} ({currency})" if named else label,
+            value=Money(minor=value[currency], currency=currency),
+            detail=detail,
+        )
+        for currency in order
+    )
 
 
 def stripe_portfolio(  # noqa: PLR0913  # the base, the key's name, the fallback currency, the outside world

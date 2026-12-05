@@ -165,6 +165,20 @@ def charge(  # one Stripe charge's fields that matter
     }
 
 
+def dispute(n: int, status: str, of: Obj) -> Obj:
+    return {
+        "id": sid("dp", n),
+        "object": "dispute",
+        "amount": of["amount"],
+        "charge": of["id"],
+        "currency": of["currency"],
+        "created": ts(4),
+        "status": status,
+        "reason": "fraudulent",
+        "evidence": {"customer_name": "Never Read", "customer_email_address": "never-read@example.invalid"},
+    }
+
+
 def refund(n: int, status: str, amount: int, created: int, of: Obj, currency: str = "aed") -> Obj:
     return {
         "id": sid("re", n),
@@ -213,6 +227,24 @@ REFUNDS: list[Obj] = [
     refund(1, "succeeded", 52_500, ts(3), CH1),
     refund(4, "succeeded", 50_000, ts(26, month=11), CH6),
 ]
+DISPUTES: list[Obj] = [
+    dispute(1, "needs_response", CH2),
+    dispute(2, "won", CH6),
+    dispute(3, "warning_under_review", CH4),
+]
+EXPECTED_OPEN_DISPUTES = 2
+# The coaching business as it really is today: no subscriptions, one session paid in October.
+BOOKING = charge(11, "succeeded", 129_900, ts(19, 14, month=10))
+
+
+def bookings_world(charges: list[Obj] | None = None, refunds: list[Obj] | None = None) -> StripeWorld:
+    """An account that sells one-off sessions only: never a subscription, no dispute."""
+    return StripeWorld(
+        subscriptions=[],
+        charges=[BOOKING] if charges is None else charges,
+        refunds=[] if refunds is None else refunds,
+        disputes=[],
+    )
 
 
 # ---------------------------------------------------------------- what it must map to
@@ -317,6 +349,8 @@ EXPECTED_REFUNDS: tuple[Refund, ...] = (
     _refund(1, RefundStatus.APPROVED, 1, 52_500, 2_500, when(3), 1),
     _refund(4, RefundStatus.APPROVED, 6, 50_000, 0, when(26, month=11), 5),
 )
+# Stripe lists newest first: the pending charge, then the USD renewal, the newest that succeeded.
+EXPECTED_LAST_PAYMENT = EXPECTED_PAYMENTS[1]
 # The one-off charge and the pending one have no invoice, so neither has a known tax; nor the refund of one.
 EXPECTED_TAX_UNKNOWN = frozenset({sid("ch", 4), sid("ch", 7), sid("re", 3)})
 
@@ -325,18 +359,20 @@ EXPECTED_TAX_UNKNOWN = frozenset({sid("ch", 4), sid("ch", 7), sid("re", 3)})
 
 
 class StripeWorld:
-    """Answers GET /v1/subscriptions, /v1/charges and /v1/refunds like Stripe, and records each request."""
+    """Answers Stripe's four list endpoints like Stripe (newest first, as given), and records each request."""
 
     def __init__(
         self,
         subscriptions: list[Obj] | None = None,
         charges: list[Obj] | None = None,
         refunds: list[Obj] | None = None,
+        disputes: list[Obj] | None = None,
     ) -> None:
         self.lists: Mapping[str, list[Obj]] = {
             "/v1/subscriptions": SUBSCRIPTIONS if subscriptions is None else subscriptions,
             "/v1/charges": CHARGES if charges is None else charges,
             "/v1/refunds": REFUNDS if refunds is None else refunds,
+            "/v1/disputes": DISPUTES if disputes is None else disputes,
         }
         self.requests: list[httpx.Request] = []
 

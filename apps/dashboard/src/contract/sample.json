@@ -1175,7 +1175,7 @@
         "id": "stripe",
         "name": "Stripe",
         "category": "Revenue",
-        "description": "Subscriptions, payments and refunds, read-only: MRR, subscribers, trials, failed payments.",
+        "description": "Subscriptions, payments, refunds and disputes, read-only: revenue, payments, last payment, MRR when there are subscriptions.",
         "version": "0.1.0",
         "level": "read",
         "hosts": [
@@ -1184,12 +1184,13 @@
         "endpoints": [
           "GET /v1/subscriptions",
           "GET /v1/charges",
-          "GET /v1/refunds"
+          "GET /v1/refunds",
+          "GET /v1/disputes"
         ],
         "key_slots": [
           "api_key"
         ],
-        "fingerprint": "97d6e2d82f58a43c536553d1f0834687d20997f82416c7df19f17d792136e59d",
+        "fingerprint": "52797e6edb1a530153fa26a631b879dc1c51653832930df20a4d693c26c7592e",
         "uses": [
           {
             "project_id": "zaaheen",

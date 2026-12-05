@@ -17,17 +17,22 @@ from agentzaaheen.plugins.connectors.stripe.mapping import SOURCE
 class FakeStripeSource:
     """Serves fixed shapes. Set ``fail_with`` to make the next fetches fail with that code."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # every part of a read it can serve
         self,
         subscriptions: tuple[Subscription, ...] = (),
         payments: tuple[Payment, ...] = (),
         refunds: tuple[Refund, ...] = (),
         tax_unknown: frozenset[str] = frozenset(),
+        *,
+        last_payment: Payment | None = None,
+        open_disputes: int | None = None,
     ) -> None:
         self.subscriptions = subscriptions
         self.payments = payments
         self.refunds = refunds
         self.tax_unknown = tax_unknown
+        self.last_payment = last_payment
+        self.open_disputes = open_disputes
         self.fail_with: SourceErrorCode | None = None
         self.calls: list[datetime | None] = []
 
@@ -57,4 +62,10 @@ class FakeStripeSource:
             refunds=refunds,
             fetched_at=now,
         )
-        return StripeRead(batch, self.tax_unknown & kept)
+        return StripeRead(
+            batch,
+            self.tax_unknown & kept,
+            last_payment=self.last_payment,
+            no_payments_yet=not self.payments,
+            open_disputes=self.open_disputes,
+        )

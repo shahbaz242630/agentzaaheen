@@ -116,7 +116,13 @@ def test_the_ex_tax_total_shows_when_every_tax_is_known() -> None:
 def test_payments_are_read_only_from_the_start_of_this_month(ui: Path) -> None:
     stripe = world.StripeWorld()
     assert _start(ui, httpx.MockTransport(stripe.serve), {"S": FAKE_KEY}, Clock(LATER))[0] == 0
-    dated = [r for r in stripe.requests if r.url.path != "/v1/subscriptions"]
+    dated = [
+        r
+        for r in stripe.requests
+        if r.url.path in {"/v1/charges", "/v1/refunds"} and r.url.params["limit"] == "100"
+    ]
+    newest = [r for r in stripe.requests if r.url.params["limit"] == "10"]
+    assert "created[gte]" not in newest[0].url.params  # the last payment may be older than this month
     assert {r.url.params["created[gte]"] for r in dated} == {str(int(world.MONTH_START.timestamp()))}
 
 
@@ -227,7 +233,12 @@ def test_the_customize_page_shows_stripe_feeding_zaaheen(ui: Path) -> None:
     page = TestClient(apps[0], base_url="http://127.0.0.1").get("/api/registry").json()
     stripe = next(c for c in page["connectors"] if c["id"] == "stripe")
     assert [(u["project_id"], u["status"]) for u in stripe["uses"]] == [("zaaheen", "live")]
-    assert stripe["endpoints"] == ["GET /v1/subscriptions", "GET /v1/charges", "GET /v1/refunds"]
+    assert stripe["endpoints"] == [
+        "GET /v1/subscriptions",
+        "GET /v1/charges",
+        "GET /v1/refunds",
+        "GET /v1/disputes",
+    ]
 
 
 # ---------------------------------------------------------------- the home currency and the flag
@@ -244,12 +255,122 @@ def test_the_home_currency_comes_from_the_data_and_the_flag_only_without_any() -
     assert dashboard_stripe.home_currency(_read(subs=(usd_sub,))) == "USD"
     assert dashboard_stripe.home_currency(_read(pays=(world.EXPECTED_PAYMENTS[1],))) == "USD"
     assert dashboard_stripe.home_currency(_read(), "SAR") == "SAR"
+    last = StripeRead(_read().batch, frozenset(), last_payment=world.EXPECTED_PAYMENTS[1])
+    assert dashboard_stripe.home_currency(last) == "USD"
     empty = dashboard_stripe.stripe_card(_read(), world.NOW, Clock(LATER), "SAR")()
-    assert {m.label: m.value.model_dump() for m in empty.metrics}["MRR"] == {
+    assert {m.label: m.value.model_dump() for m in empty.metrics}["Revenue this month"] == {
         "kind": "money",
         "minor": 0,
         "currency": "SAR",
     }
+
+
+# ---------------------------------------------------------------- a business of one-off sessions
+
+
+def _bookings_card(stripe: world.StripeWorld, clock: Clock | None = None) -> Card:
+    key = SecretStr(FAKE_KEY)
+    read = asyncio.run(dashboard_stripe.read_stripe(key, world.NOW, httpx.MockTransport(stripe.serve)))
+    return dashboard_stripe.stripe_card(read, world.NOW, clock or Clock(LATER))()
+
+
+def _plain(card: Card) -> dict[str, tuple[dict[str, object], str | None]]:
+    return {m.label: (m.value.model_dump(), m.detail) for m in card.metrics}
+
+
+def test_without_subscriptions_the_card_shows_bookings_not_mrr() -> None:
+    # Today's coaching account: never a subscription, one session paid on 19 October.
+    card = _plain(_bookings_card(world.bookings_world()))
+    assert list(card) == [
+        "Revenue this month",
+        "Revenue excl. tax",
+        "Payments this month",
+        "Refunds this month",
+        "Failed payments this month",
+        "Last payment",
+        "Disputes (open)",
+    ]
+    aed_zero = {"kind": "money", "minor": 0, "currency": "AED"}  # a real 0: nothing paid this month
+    assert card["Revenue this month"] == (aed_zero, "Tax included, after refunds")
+    assert card["Revenue excl. tax"] == (aed_zero, "This month")
+    assert card["Payments this month"][0] == {"kind": "count", "value": 0}
+    assert card["Refunds this month"][0] == {"kind": "count", "value": 0}
+    assert card["Failed payments this month"][0] == {"kind": "count", "value": 0}
+    # The October payment is older than this month's read, and still found.
+    assert card["Last payment"] == (
+        {"kind": "money", "minor": 129_900, "currency": "AED"},
+        "19 Oct 2026 (UTC)",
+    )
+    assert card["Disputes (open)"][0] == {"kind": "count", "value": 0}
+    assert not {"MRR", "Active subscribers", "Trials"} & set(card)
+
+
+def test_bookings_this_month_count_payments_refunds_and_failures() -> None:
+    paid = world.charge(21, "succeeded", 129_900, world.ts(2))  # a session, no invoice: tax not known
+    taxed = world.charge(22, "succeeded", 52_500, world.ts(3), bill=world.invoice(22, None, 52_500, 2_500))
+    declined = world.charge(23, "failed", 129_900, world.ts(4), failure_code="card_declined")
+    charges = [declined, taxed, paid, world.BOOKING]
+    refunds = [world.refund(21, "succeeded", 129_900, world.ts(4, 12), paid)]
+    card = _plain(_bookings_card(world.bookings_world(charges, refunds)))
+    # 129 900 + 52 500 - 129 900 refunded = 52 500 AED, tax included.
+    assert card["Revenue this month"][0] == {"kind": "money", "minor": 52_500, "currency": "AED"}
+    # The untaxed session was refunded in full, but its tax was never known: no ex-tax total is guessed.
+    assert card["Revenue excl. tax"][0] == {"kind": "unknown", "reason": "revenue.tax_not_known"}
+    assert card["Payments this month"][0] == {"kind": "count", "value": 2}
+    assert card["Refunds this month"][0] == {"kind": "count", "value": 1}
+    assert card["Failed payments this month"][0] == {"kind": "count", "value": 1}
+    newest_paid = {"kind": "money", "minor": 52_500, "currency": "AED"}  # the declined one is newer
+    assert card["Last payment"][0] == newest_paid
+
+
+def test_bookings_ex_tax_shows_when_every_tax_is_known() -> None:
+    taxed = world.charge(22, "succeeded", 52_500, world.ts(3), bill=world.invoice(22, None, 52_500, 2_500))
+    card = _plain(_bookings_card(world.bookings_world([taxed, world.BOOKING])))
+    assert card["Revenue excl. tax"][0] == {"kind": "money", "minor": 50_000, "currency": "AED"}
+
+
+def test_an_account_with_no_payment_ever_says_so_and_never_shows_a_zero_payment() -> None:
+    card = _plain(_bookings_card(world.bookings_world(charges=[])))
+    assert card["Last payment"][0] == {"kind": "unknown", "reason": "revenue.no_payments_yet"}
+
+
+def test_unknown_last_payment_and_disputes_stay_unknown() -> None:
+    declined = [world.charge(n, "failed", 1_000, world.ts(n)) for n in (3, 2, 1)]
+    stripe = world.bookings_world(charges=declined)
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/disputes":
+            return httpx.Response(403)  # a key without Disputes read
+        return stripe.serve(request)
+
+    key = SecretStr(FAKE_KEY)
+    read = asyncio.run(dashboard_stripe.read_stripe(key, world.NOW, httpx.MockTransport(serve)))
+    card = _plain(dashboard_stripe.stripe_card(read, world.NOW, Clock(LATER))())
+    assert card["Last payment"][0] == {"kind": "unknown", "reason": "revenue.last_payment_not_known"}
+    assert card["Disputes (open)"][0] == {"kind": "unknown", "reason": "revenue.disputes_not_known"}
+
+
+def test_an_old_bookings_read_is_unknown_everywhere() -> None:
+    card = _bookings_card(world.bookings_world(), Clock(world.NOW + dashboard_stripe.STRIPE_SCHEDULE * 3))
+    assert card.freshness.value == "stale"
+    assert {m.value.kind for m in card.metrics} == {"unknown"}
+
+
+def test_with_subscriptions_the_card_keeps_its_rows_and_adds_the_last_payment_and_disputes() -> None:
+    card = _plain(_bookings_card(world.StripeWorld()))
+    assert list(card) == [
+        "MRR (AED)",
+        "MRR (USD)",
+        "Active subscribers",
+        "Trials",
+        "Failed payments",
+        "Refunds",
+        "Revenue excl. tax",
+        "Last payment",
+        "Disputes (open)",
+    ]
+    assert card["Last payment"] == ({"kind": "money", "minor": 2_000, "currency": "USD"}, "04 Dec 2026 (UTC)")
+    assert card["Disputes (open)"][0] == {"kind": "count", "value": 2}
 
 
 def test_the_currency_flag_takes_three_letters_only() -> None:
