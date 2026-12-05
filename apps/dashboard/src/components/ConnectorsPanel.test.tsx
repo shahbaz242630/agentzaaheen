@@ -201,14 +201,61 @@ describe("the Connectors grid", () => {
     expect(sent(fetch)).toEqual([{ path: "/api/connections/zaaheen/acme/disconnect", body: {} }]);
   });
 
-  it("removes and says its history is kept; a refusal is said in plain words", async () => {
+  it("a refusal to remove is said in plain words", async () => {
     serve({
       "GET /api/connections": [[200, PAGE]],
       "POST /api/connections/zaaheen/zonly/remove": [[409, { detail: "connect.not_connected" }]],
     });
     render(<ConnectorsPanel canSign />);
     await userEvent.click(await screen.findByRole("button", { name: "Remove Zaaheen Only on Zaaheen" }));
+    const ask = screen.getByRole("group", { name: /Remove the key for Zaaheen Only on Zaaheen\?/ });
+    await userEvent.click(within(ask).getByRole("button", { name: "Remove" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.not_connected"));
+  });
+
+  it("asks before removing, since the key is deleted for good; Cancel and Escape send nothing", async () => {
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "POST /api/connections/zaaheen/acme/remove": [[200, CONNECTED]],
+    });
+    render(<ConnectorsPanel canSign />);
+    const remove = await screen.findByRole("button", { name: "Remove Acme Billing on Zaaheen" });
+    await userEvent.click(remove);
+    const ask = screen.getByRole("group", { name: /Remove the key for Acme Billing on Zaaheen\?/ });
+    expect(ask).toHaveTextContent(
+      "Remove the key for Acme Billing on Zaaheen? The key is deleted and can't be recovered; history is kept.",
+    );
+    expect(remove).toHaveAttribute("aria-expanded", "true");
+    // Focus starts on the safe choice, and goes back to Remove after Cancel.
+    expect(within(ask).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("group", { name: /Remove the key/ })).toBeNull();
+    expect(remove).toHaveFocus();
+    // From the keyboard: Enter opens it, Escape closes it.
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("group", { name: /Remove the key/ })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("group", { name: /Remove the key/ })).toBeNull();
+    expect(remove).toHaveFocus();
+    expect(sent(fetch)).toEqual([]);
+    // Confirmed: only then is it sent.
+    await userEvent.click(remove);
+    const again = screen.getByRole("group", { name: /Remove the key/ });
+    await userEvent.click(within(again).getByRole("button", { name: "Remove" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("its history is kept");
+    expect(sent(fetch)).toEqual([{ path: "/api/connections/zaaheen/acme/remove", body: {} }]);
+  });
+
+  it("disconnect needs no confirm", async () => {
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "POST /api/connections/zaaheen/acme/disconnect": [[200, CONNECTED]],
+    });
+    render(<ConnectorsPanel canSign />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect Acme Billing on Zaaheen" }));
+    expect(screen.queryByRole("group", { name: /Remove the key/ })).toBeNull();
+    await screen.findByRole("status");
+    expect(sent(fetch)).toHaveLength(1);
   });
 });
 

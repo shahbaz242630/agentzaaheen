@@ -44,6 +44,7 @@ import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey
 import { reason } from "./RegistrySwitch";
 import {
   BUTTON,
+  BUTTON_DANGER,
   BUTTON_GHOST,
   BUTTON_PRIMARY,
   FIELD,
@@ -227,7 +228,64 @@ interface GridProps {
   onRemove: (project: ProjectConnections, service: ConnectService) => void;
 }
 
+function removeId(project: ProjectConnections, service: ConnectService): string {
+  return `remove-${project.slug}-${service.connector}`;
+}
+
+interface ConfirmProps {
+  service: string;
+  project: string;
+  busy: boolean;
+  onRemove: () => void;
+  onCancel: () => void;
+}
+
+// Remove deletes the sealed key for good, so it asks first, in place. Focus starts on Cancel (the safe
+// choice); Escape cancels too.
+function RemoveConfirm({ service, project, busy, onRemove, onCancel }: ConfirmProps) {
+  const ids = useId();
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancel.current?.focus();
+  }, []);
+  return (
+    <div
+      role="group"
+      aria-labelledby={`${ids}-ask`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+      className={`flex flex-col gap-2.5 ${NOTE_ALERT}`}
+    >
+      <p id={`${ids}-ask`}>
+        Remove the key for {service} on {project}? The key is deleted and can't be recovered; history is kept.
+      </p>
+      <div className="flex gap-2">
+        <button type="button" disabled={busy} onClick={onRemove} className={BUTTON_DANGER}>
+          <Trash2 className="size-4" aria-hidden="true" />
+          Remove
+        </button>
+        <button ref={cancel} type="button" onClick={onCancel} className={BUTTON}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProps) {
+  // Which connection's Remove is asking to be confirmed, and where focus goes back after Cancel.
+  const [asking, setAsking] = useState<string | null>(null);
+  const returnTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (asking === null && returnTo.current !== null) {
+      document.getElementById(returnTo.current)?.focus();
+      returnTo.current = null;
+    }
+  }, [asking]);
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(22rem,1fr))] items-start gap-3">
       {page.projects.map((project) => (
@@ -302,11 +360,13 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProp
                       )}
                       {service.status !== "not_connected" && (
                         <button
+                          id={removeId(project, service)}
                           type="button"
-                          disabled={busy}
+                          disabled={busy || asking !== null}
                           aria-label={`Remove ${where}`}
+                          aria-expanded={asking === removeId(project, service)}
                           onClick={() => {
-                            onRemove(project, service);
+                            setAsking(removeId(project, service));
                           }}
                           className={BUTTON_GHOST}
                         >
@@ -315,6 +375,21 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProp
                         </button>
                       )}
                     </div>
+                    {asking === removeId(project, service) && (
+                      <RemoveConfirm
+                        service={service.display_name}
+                        project={project.name}
+                        busy={busy}
+                        onRemove={() => {
+                          setAsking(null);
+                          onRemove(project, service);
+                        }}
+                        onCancel={() => {
+                          returnTo.current = removeId(project, service);
+                          setAsking(null);
+                        }}
+                      />
+                    )}
                   </li>
                 );
               })}
