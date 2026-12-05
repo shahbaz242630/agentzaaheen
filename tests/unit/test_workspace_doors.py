@@ -67,6 +67,9 @@ DOORS = {
     # Connecting a connector (F21 slice 4): the workspace comes from the API door's address; a key is
     # sealed and a connection kept only behind that workspace's wall.
     "src/agentzaaheen/core/policy/connections.py",
+    # The connector manager (F21 slice 5): each write goes to the workspace of the connection row it
+    # read from the tenant-wide live list, and only behind that workspace's wall.
+    "src/agentzaaheen/core/runner/connections.py",
 }
 
 
