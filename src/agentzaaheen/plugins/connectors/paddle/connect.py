@@ -10,7 +10,9 @@
   only when the owner attests they made it with only the read permissions
   listed. The verdict, the connection and the audit say writes were not verified.
 - **Reader:** the existing :class:`PaddleSource`, payments from the start of this month.
-- **Card:** the same Revenue card the laptop's dashboard shows today.
+- **Cards:** the same Revenue and Clients cards the laptop's dashboard shows
+  from its env key, both from the one read so they always agree on its age.
+  The Clients card counts customers only, never who.
 
 The key travels as ``Authorization: Bearer ...`` (:func:`key_headers`) with
 :data:`API_VERSION_HEADER`; this module never sees it.
@@ -18,6 +20,7 @@ The key travels as ``Authorization: Bearer ...`` (:func:`key_headers`) with
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from pydantic import SecretStr
@@ -39,6 +42,7 @@ from agentzaaheen.plugins.connectors.paddle.mapping import SOURCE
 
 READ_PATH = "/subscriptions"
 RECIPE = CardRecipe(card_id="paddle", title="Revenue", source_label="Paddle (live)", currency="USD")
+CLIENTS_RECIPE = CardRecipe(card_id="clients", title="Clients", source_label="Paddle (live)", kind="clients")
 HEADERS = API_VERSION_HEADER
 
 
@@ -70,10 +74,14 @@ class PaddleConnect:
         return await PaddleSource(http).fetch(payments_since=start, now=now)
 
     def card(self, batch: ConnectorBatch) -> CardRecipe:
-        """The Revenue card."""
+        """The Revenue card (the first of the two :meth:`cards` names)."""
         if not isinstance(batch, RevenueBatch):
             raise TypeError("Paddle fills the Revenue card from a revenue batch only")
         return RECIPE
+
+    def cards(self, batch: ConnectorBatch) -> Sequence[CardRecipe]:
+        """The Revenue card, then the Clients card, both from the same read."""
+        return (self.card(batch), CLIENTS_RECIPE)
 
 
 CONNECTABLE = PaddleConnect()

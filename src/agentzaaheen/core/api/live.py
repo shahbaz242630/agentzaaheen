@@ -34,6 +34,7 @@ from typing import Literal
 
 from agentzaaheen.core.api.app import Portfolio
 from agentzaaheen.core.api.backend import backend_card
+from agentzaaheen.core.api.clients import clients_card
 from agentzaaheen.core.api.code import code_card
 from agentzaaheen.core.api.revenue import revenue_card
 from agentzaaheen.core.api.uptime import uptime_card
@@ -155,7 +156,13 @@ def build_card(
     whose read is too old for it shows every number as unknown.
     """
     card: Card
-    if isinstance(batch, RevenueBatch):
+    if recipe.kind == "clients":
+        if not isinstance(batch, RevenueBatch):
+            raise TypeError("a Clients card is counted from a revenue batch only")
+        card = clients_card(
+            batch.subscriptions, read_at=read_at, now=now, schedule=schedule, source_label=recipe.source_label
+        )
+    elif isinstance(batch, RevenueBatch):
         snapshot = snapshot_from_rows(
             batch.source,
             batch.subscriptions,
@@ -175,7 +182,7 @@ def build_card(
             home_currency=recipe.currency or HOME_CURRENCY,
             period_label=PERIOD,
         )
-    if isinstance(batch, RepoHealth):
+    elif isinstance(batch, RepoHealth):
         card = code_card(batch, source_label=recipe.source_label, schedule=schedule, now=now)
     elif isinstance(batch, BackendHealth):
         card = backend_card(batch, source_label=recipe.source_label, schedule=schedule, now=now)
@@ -256,18 +263,26 @@ class LivePortfolio:
         self,
         project_id: str,
         connector: str,
-        recipe: CardRecipe,
+        recipe: CardRecipe | Sequence[CardRecipe],
         batch: ConnectorBatch,
         *,
         read_at: datetime,
         schedule: timedelta,
     ) -> None:
-        """Show ``connector``'s newest good read on ``project_id``, replacing what it showed before."""
+        """Show ``connector``'s newest good read on ``project_id``, replacing what it showed before.
 
-        def make() -> Card:  # built on every request, so its freshness is judged when shown
-            return build_card(recipe, batch, read_at=read_at, schedule=schedule, now=self._clock())
+        ``recipe`` is one card or every card the read fills (Paddle: Revenue and
+        Clients); all are swapped in at once, from the same read.
+        """
+        recipes = (recipe,) if isinstance(recipe, CardRecipe) else tuple(recipe)
 
-        self._set(project_id, connector, recipe.card_id, make)
+        def maker(one: CardRecipe) -> CardMaker:
+            def make() -> Card:  # built on every request, so its freshness is judged when shown
+                return build_card(one, batch, read_at=read_at, schedule=schedule, now=self._clock())
+
+            return make
+
+        self._set(project_id, connector, {one.card_id: maker(one) for one in recipes})
 
     def fail(self, project_id: str, connector: str, code: str) -> None:
         """A read failed. A connector that already shows a read keeps it (it turns unknown as it ages).
@@ -355,10 +370,10 @@ class LivePortfolio:
             return None, ()
         return _no_data(project_id, name or project_id), ()
 
-    def _set(self, project_id: str, connector: str, card_id: str, make: CardMaker) -> None:
+    def _set(self, project_id: str, connector: str, makers: Mapping[str, CardMaker]) -> None:
         with self._lock:
             out = _without(self._cards, project_id, connector)
-            out[(project_id, card_id)] = _Slot(connector, make)
+            out.update({(project_id, card_id): _Slot(connector, make) for card_id, make in makers.items()})
             self._cards = MappingProxyType(out)
 
     def _offer(self, connector: str) -> Offer | None:
