@@ -1,16 +1,31 @@
 // The Customize page's switches (ADR-030): off at once (after a confirm on the
 // page), "Ask to switch on" files a request, and a waiting request can be
 // withdrawn, refused, or approved with your passkey (Windows Hello, ADR-SEC-007).
-import { Clock, Fingerprint, Power, TriangleAlert, Undo2, X } from "lucide-react";
+import {
+  CircleCheck,
+  CircleMinus,
+  Clock,
+  Eye,
+  ScanFace,
+  Power,
+  TriangleAlert,
+  Undo2,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import type { ItemState, Kind, SwitchRequest } from "../api";
+import { BUTTON, BUTTON_DANGER, BUTTON_PRIMARY, type ChipTone } from "./ui/controlStyles";
+import { Panel } from "./ui/Panel";
+import { StateTag } from "./ui/StateTag";
 
-const STATE: Record<ItemState, { label: string; dot: string }> = {
-  on: { label: "On", dot: "bg-ok" },
-  off: { label: "Off", dot: "bg-unknown" },
-  changed: { label: "Off: changed since approved", dot: "bg-warn" },
-  view_only: { label: "View only (unsigned)", dot: "bg-unknown" },
+// Each state has its own icon and words, never colour alone.
+const STATE: Record<ItemState, { label: string; tone: ChipTone; icon: LucideIcon }> = {
+  on: { label: "On", tone: "ok", icon: CircleCheck },
+  off: { label: "Off", tone: "plain", icon: CircleMinus },
+  changed: { label: "Off: changed since approved", tone: "warn", icon: TriangleAlert },
+  view_only: { label: "View only (unsigned)", tone: "plain", icon: Eye },
 };
 
 // The server's reason codes, in plain English.
@@ -52,22 +67,17 @@ export function reason(code: string | null): string {
 }
 
 export function StatePill({ state }: { state: ItemState }) {
+  const look = STATE[state];
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted">
-      <span className={`size-1.5 rounded-full ${STATE[state].dot}`} aria-hidden="true" />
-      {STATE[state].label}
-    </span>
+    <StateTag tone={look.tone} icon={look.icon}>
+      {look.label}
+    </StateTag>
   );
 }
 
-const BUTTON = [
-  "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors",
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
-  "disabled:cursor-not-allowed disabled:opacity-50",
-].join(" ");
-const QUIET = `${BUTTON} border border-line bg-panel text-ink hover:bg-raised`;
-const STRONG = `${BUTTON} bg-alert text-on-brand hover:opacity-90`;
-const APPROVE = `${BUTTON} bg-brand text-on-brand hover:opacity-90`;
+const QUIET = BUTTON;
+const STRONG = BUTTON_DANGER;
+const APPROVE = BUTTON_PRIMARY;
 
 interface SwitchProps {
   name: string;
@@ -83,8 +93,12 @@ export function SwitchControl({ name, state, waiting, busy, onSwitchOff, onReque
   if (state === "view_only") return null;
   if (state === "on") {
     return confirming ? (
-      <div role="group" aria-label={`Switch ${name} off?`} className="flex flex-col gap-2 rounded-xl bg-raised p-3">
-        <p className="text-sm text-ink">
+      <div
+        role="group"
+        aria-label={`Switch ${name} off?`}
+        className="flex flex-col gap-2.5 rounded-md border border-line bg-well p-3"
+      >
+        <p className="text-[13px] text-ink">
           Switch {name} off? To switch it back on, you ask and then approve it with your passkey.
         </p>
         <div className="flex gap-2">
@@ -127,7 +141,7 @@ export function SwitchControl({ name, state, waiting, busy, onSwitchOff, onReque
   }
   if (waiting) {
     return (
-      <p className="inline-flex items-center gap-1.5 text-sm text-muted">
+      <p className="inline-flex items-center gap-1.5 text-[13px] text-muted">
         <Clock className="size-4" aria-hidden="true" />
         Waiting for your approval
       </p>
@@ -155,20 +169,22 @@ const KIND_LABEL: Record<Kind, string> = { connector: "Connector", skill: "Skill
 export function RequestList({ requests, title, busy, canApprove, onWithdraw, onApprove, onRefuse }: RequestsProps) {
   if (requests.length === 0) return null;
   return (
-    <section aria-labelledby="waiting-title" className="rounded-2xl border border-line bg-panel px-5 py-4">
-      <h2 id="waiting-title" className="font-semibold text-ink">
-        Waiting for approval
-      </h2>
-      <p className="mt-0.5 text-sm text-muted">
+    <Panel
+      title="Waiting for approval"
+      meta={requests.length === 1 ? "1 waiting" : `${String(requests.length)} waiting`}
+      bodyClassName=""
+    >
+      <p className="px-4 pt-3 text-[13px] text-muted">
         Nothing switches on until you approve it with your passkey (Windows Hello asks each time).
       </p>
-      <ul className="mt-3 flex flex-col divide-y divide-line">
+      <ul className="flex flex-col divide-y divide-line">
         {requests.map((request) => (
-          <li key={request.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+          <li key={request.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
             <div className="min-w-0">
               <p className="font-medium text-ink">{title(request.kind, request.item_id)}</p>
               <p className="text-xs text-muted">
-                {KIND_LABEL[request.kind]} · asked {new Date(request.requested_at).toLocaleString()}
+                {KIND_LABEL[request.kind]} · asked{" "}
+                <span className="font-mono tabular">{new Date(request.requested_at).toLocaleString()}</span>
               </p>
               {request.stale && (
                 <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-ink">
@@ -187,7 +203,7 @@ export function RequestList({ requests, title, busy, canApprove, onWithdraw, onA
                   onApprove(request.id);
                 }}
               >
-                <Fingerprint className="size-4" aria-hidden="true" />
+                <ScanFace className="size-4" aria-hidden="true" />
                 Approve
               </button>
               <button
@@ -218,6 +234,6 @@ export function RequestList({ requests, title, busy, canApprove, onWithdraw, onA
           </li>
         ))}
       </ul>
-    </section>
+    </Panel>
   );
 }

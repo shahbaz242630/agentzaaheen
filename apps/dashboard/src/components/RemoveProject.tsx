@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type ArchivedList } from "../api";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { BUTTON, BUTTON_DANGER, BUTTON_GHOST, NOTE_ALERT, NOTE_PLAIN } from "./ui/controlStyles";
 
 type Choice = "archive" | "erase";
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
@@ -57,14 +58,8 @@ const signed = {
     ),
 };
 
-const QUIET = [
-  "inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-panel px-4 text-sm font-medium text-ink",
-  "hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50",
-].join(" ");
-const DANGER = [
-  "inline-flex min-h-11 items-center gap-2 rounded-lg border border-alert bg-alert-soft px-4 text-sm font-medium text-alert",
-  "hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50",
-].join(" ");
+const QUIET = BUTTON;
+const DANGER = BUTTON_DANGER;
 
 interface DialogProps {
   slug: string;
@@ -116,7 +111,7 @@ export function RemoveDialog({ slug, name, choices, onClose, onDone }: DialogPro
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-[2px]">
       <div
         role="dialog"
         aria-modal="true"
@@ -124,13 +119,13 @@ export function RemoveDialog({ slug, name, choices, onClose, onDone }: DialogPro
         onKeyDown={(event) => {
           if (event.key === "Escape" && !busy) onClose();
         }}
-        className="flex w-full max-w-lg flex-col gap-4 rounded-2xl border border-line bg-panel p-6 shadow-lg"
+        className="flex w-full max-w-lg flex-col gap-4 rounded-lg border border-line-strong bg-panel p-5 shadow-float"
       >
         <div className="flex items-start justify-between gap-3">
-          <h2 id={`${ids}-title`} className="text-lg font-semibold text-ink">
+          <h2 id={`${ids}-title`} className="text-[17px] font-semibold tracking-[-0.015em] text-ink">
             Remove {name}
           </h2>
-          <button type="button" aria-label="Close" disabled={busy} onClick={onClose} className={QUIET}>
+          <button type="button" aria-label="Close" disabled={busy} onClick={onClose} className={BUTTON_GHOST}>
             <X className="size-4" aria-hidden="true" />
           </button>
         </div>
@@ -141,8 +136,8 @@ export function RemoveDialog({ slug, name, choices, onClose, onDone }: DialogPro
             <label
               key={c}
               className={[
-                "flex cursor-pointer gap-3 rounded-xl border p-4",
-                choice === c ? (c === "erase" ? "border-alert bg-alert-soft" : "border-brand bg-brand-soft") : "border-line",
+                "flex cursor-pointer gap-3 rounded-md border p-3.5 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-brand",
+                choice === c ? (c === "erase" ? "border-alert bg-alert-soft" : "border-brand bg-brand-soft") : "border-line-strong",
               ].join(" ")}
             >
               <input
@@ -155,21 +150,21 @@ export function RemoveDialog({ slug, name, choices, onClose, onDone }: DialogPro
                 onChange={() => {
                   setChoice(c);
                 }}
-                className="mt-1"
+                className="mt-1 accent-brand"
               />
               <span className="flex flex-col gap-1">
                 <span className="font-medium text-ink">{c === "archive" ? "Archive" : "Delete for good"}</span>
-                <span className="text-sm text-muted">{explainer(c, name)}</span>
+                <span className="text-[13px] text-body">{explainer(c, name)}</span>
               </span>
             </label>
           ))}
         </fieldset>
 
         {choice === "erase" && choices.includes("archive") && (
-          <p className="text-sm text-muted">Windows Hello asks twice: once to archive, once to delete.</p>
+          <p className="text-[13px] text-muted">Windows Hello asks twice: once to archive, once to delete.</p>
         )}
         {problem !== null && (
-          <p role="alert" className="rounded-xl border border-alert bg-alert-soft px-4 py-2.5 text-sm text-ink">
+          <p role="alert" className={NOTE_ALERT}>
             {problem}
           </p>
         )}
@@ -281,18 +276,18 @@ export function ArchivedProjects({ onChanged }: { onChanged: () => void }) {
 
   return (
     <section aria-labelledby="board-archived" className="flex flex-col gap-3">
-      <h2 id="board-archived" className="font-semibold text-ink">
+      <h2 id="board-archived" className="text-[15px] font-semibold tracking-[-0.015em] text-ink">
         Archived projects
       </h2>
       {note !== null && (
-        <p role="status" className="rounded-xl border border-line bg-raised px-4 py-2.5 text-sm text-ink">
+        <p role="status" className={NOTE_PLAIN}>
           {note}
         </p>
       )}
       {archived.length > 0 && (
-        <ul className="flex flex-col divide-y divide-line rounded-2xl border border-line bg-panel">
+        <ul className="flex flex-col divide-y divide-line rounded-lg border border-line bg-panel shadow-panel">
           {archived.map((w) => (
-            <li key={w.slug} className="flex flex-wrap items-center gap-3 px-5 py-3">
+            <li key={w.slug} className="flex flex-wrap items-center gap-3 px-4 py-3">
               <span className="min-w-0 flex-1 font-medium text-ink">{w.name}</span>
               <button type="button" disabled={busy} onClick={() => void bringBack(w.slug, w.name)} className={QUIET}>
                 <ArchiveRestore className="size-4" aria-hidden="true" />

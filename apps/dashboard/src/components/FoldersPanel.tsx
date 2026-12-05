@@ -2,6 +2,17 @@
 // Only the Folder Bridge reads them. File names and text come from the Chairman's own files: shown as
 // plain text, never as markup. In Local only nothing about a folder leaves the laptop; in Our server the
 // chat may send short passages to our own server's model, each listed under What left this laptop.
+import {
+  CircleCheck,
+  CircleMinus,
+  Clock,
+  FileText,
+  Folder as FolderIcon,
+  ScanFace,
+  Search,
+  TriangleAlert,
+  type LucideIcon,
+} from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
 import {
@@ -17,6 +28,18 @@ import {
   type LeftLaptop,
 } from "../api";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import {
+  BUTTON,
+  BUTTON_DANGER,
+  BUTTON_PRIMARY,
+  FIELD,
+  FIELD_MONO,
+  LABEL,
+  LINK_BUTTON,
+  MODE_CHIP,
+  NOTE_PLAIN,
+} from "./ui/controlStyles";
+import { Panel } from "./ui/Panel";
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
 
@@ -66,6 +89,14 @@ export function statusWords(folder: Folder): string {
   return `Ready: ${parts.join(", ")}${status.cut ? " (only the first 20,000 files)" : ""}.`;
 }
 
+// The icon and colour beside the counts: each state has its own shape, never colour alone.
+function statusLook(folder: Folder): { icon: LucideIcon; tone: string } {
+  if (folder.setting === "off") return { icon: CircleMinus, tone: "text-muted" };
+  if (folder.status === null) return { icon: Clock, tone: "text-muted" };
+  if (folder.status.state === "not_ready") return { icon: TriangleAlert, tone: "text-warn" };
+  return { icon: CircleCheck, tone: "text-ok" };
+}
+
 export const SETTING_WORDS: Record<"off" | "local_only" | "our_server", string> = {
   off: "Off",
   local_only: "Local only",
@@ -75,17 +106,42 @@ export const SETTING_WORDS: Record<"off" | "local_only" | "our_server", string> 
 export const OUR_SERVER_MEANS =
   "Our server: when you ask this project's chat a question, or one of its agents a task, up to 3 short passages of matching files may go with it to our own server's model (never a cloud model). They are checked for secrets first, are not kept there, and each one is listed under What left this laptop. An agent that reads them can no longer use outside tools in that task.";
 
-// One line of the What left this laptop record, in plain words (never a file name).
-export function leftWords(r: LeftLaptop["records"][number]): string {
+type LeftRecord = LeftLaptop["records"][number];
+
+// One line of the What left this laptop record, split into when, what and where to (never a file name).
+export function leftParts(r: LeftRecord): { when: string; what: string; where: string } {
   const when = new Date(r.at).toLocaleString();
+  const where = r.destination === "our_server" ? "Our server" : r.destination;
   if (r.kind === "passage" && r.scan === "blocked") {
-    return `${when}: a passage from folder ${r.folder_short_id} was stopped: it looked like it held a secret, so it never left.`;
+    return {
+      when,
+      what: `a passage from folder ${r.folder_short_id} was stopped: it looked like it held a secret, so it never left.`,
+      where: "Stayed on this laptop",
+    };
   }
   if (r.kind === "passage") {
     const with_ = r.why === "agent.run" ? "for an agent's task" : "with a chat question";
-    return `${when}: a passage from folder ${r.folder_short_id} went to our server's model ${with_} (you allowed it with Our server).`;
+    return {
+      when,
+      what: `a passage from folder ${r.folder_short_id} went to our server's model ${with_} (you allowed it with Our server).`,
+      where,
+    };
   }
-  return `${when}: ${r.kind} of folder ${r.folder_short_id} to ${r.destination} (${r.why}), approved by ${r.approved_by}, scan ${r.scan}.`;
+  return {
+    when,
+    what: `${r.kind} of folder ${r.folder_short_id} to ${r.destination} (${r.why}), approved by ${r.approved_by}, scan ${r.scan}.`,
+    where,
+  };
+}
+
+// The same line as one sentence.
+export function leftWords(r: LeftRecord): string {
+  const { when, what } = leftParts(r);
+  return `${when}: ${what}`;
+}
+
+function capitalised(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 const signed = {
@@ -140,39 +196,45 @@ export function FoldersPanel({ slug, name }: { slug: string; name: string }) {
   }
 
   return (
-    <section aria-label="Folders on this laptop" className="flex flex-col gap-4">
-      <header className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold text-ink">Folders on this laptop</h2>
-        <p className="text-sm text-muted">
-          Connect a folder to {name}. Only the Folder Bridge reads it: keys, passwords and databases are blocked, and
-          nothing outside the folder is ever read. In Local only, nothing about it leaves this laptop. In Our
-          server, the chat may send short passages to our own server&apos;s model.
+    <section aria-label="Folders on this laptop" className="flex flex-col gap-3">
+      <p className="max-w-[80ch] text-[13px] text-muted">
+        Connect a folder to {name}. Only the Folder Bridge reads it: keys, passwords and databases are blocked, and
+        nothing outside the folder is ever read. In Local only, nothing about it leaves this laptop. In Our server, the
+        chat may send short passages to our own server&apos;s model.
+      </p>
+      {folders.state === "loading" && <p className="text-[13px] text-muted">Loading…</p>}
+      {folders.state === "failed" && (
+        <p className="inline-flex items-center gap-1.5 text-[13px] text-alert">
+          <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
+          The folders could not be loaded.
         </p>
-      </header>
-      {folders.state === "loading" && <p className="text-muted">Loading…</p>}
-      {folders.state === "failed" && <p className="text-alert">The folders could not be loaded.</p>}
+      )}
       {folders.state === "ready" && !folders.data.here && (
-        <p className="text-muted">
-          Folders can only be connected on your laptop&apos;s dashboard, never on our server.
-        </p>
+        <p className={NOTE_PLAIN}>Folders can only be connected on your laptop&apos;s dashboard, never on our server.</p>
       )}
       {folders.state === "ready" && folders.data.here && (
         <>
-          <PickForm onPick={(path, setting) => act(() => signed.pick(slug, path, setting), "Folder connected.")} />
           {said !== null && (
-            <p role="status" className="text-sm text-ink">
+            <p role="status" className={NOTE_PLAIN}>
               {said}
             </p>
           )}
-          {folders.data.folders.length === 0 ? (
-            <p className="text-muted">No folder connected yet.</p>
-          ) : (
-            <ul aria-label="Connected folders" className="flex flex-col gap-3">
-              {folders.data.folders.map((folder) => (
-                <FolderItem key={folder.id} slug={slug} folder={folder} act={act} />
-              ))}
-            </ul>
-          )}
+          <Panel
+            title={folders.data.folders.length === 1 ? "Connected folder" : "Connected folders"}
+            meta={`${String(folders.data.folders.length)} connected`}
+            bodyClassName=""
+          >
+            {folders.data.folders.length === 0 ? (
+              <p className="p-4 text-[13px] text-muted">No folder connected yet.</p>
+            ) : (
+              <ul aria-label="Connected folders" className="divide-y divide-line">
+                {folders.data.folders.map((folder) => (
+                  <FolderItem key={folder.id} slug={slug} folder={folder} act={act} />
+                ))}
+              </ul>
+            )}
+          </Panel>
+          <PickForm onPick={(path, setting) => act(() => signed.pick(slug, path, setting), "Folder connected.")} />
           <LeftLaptopPanel slug={slug} />
         </>
       )}
@@ -185,50 +247,58 @@ function PickForm({ onPick }: { onPick: (path: string, setting: FolderSetting) =
   const [setting, setSetting] = useState<FolderSetting>("local_only");
   const ids = useId();
   return (
-    <form
-      className="flex flex-col gap-2 rounded-xl border border-line px-4 py-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (path.trim() !== "") void onPick(path.trim(), setting);
-      }}
-    >
-      <label htmlFor={`${ids}-path`} className="text-sm font-medium text-ink">
-        Folder path
-      </label>
-      <input
-        id={`${ids}-path`}
-        value={path}
-        maxLength={260}
-        placeholder="C:\Projects\MyApp"
-        onChange={(event) => {
-          setPath(event.target.value);
+    <Panel title="Connect a folder">
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (path.trim() !== "") void onPick(path.trim(), setting);
         }}
-        className="min-h-11 rounded-lg border border-line px-3 text-ink"
-      />
-      <fieldset className="flex flex-wrap gap-4 text-sm">
-        <legend className="mb-1 font-medium text-ink">Where the thinking happens</legend>
-        {(["off", "local_only", "our_server"] as const).map((s) => (
-          <label key={s} className="flex items-center gap-2">
-            <input
-              type="radio"
-              name={`${ids}-setting`}
-              checked={setting === s}
-              onChange={() => {
-                setSetting(s);
-              }}
-            />
-            {SETTING_WORDS[s]}
+      >
+        <div>
+          <label htmlFor={`${ids}-path`} className={LABEL}>
+            Folder path
           </label>
-        ))}
-        <label className="flex items-center gap-2 text-faint">
-          <input type="radio" disabled /> Cloud (later)
-        </label>
-      </fieldset>
-      {setting === "our_server" && <p className="text-sm text-muted">{OUR_SERVER_MEANS}</p>}
-      <button type="submit" className="min-h-11 self-start rounded-lg bg-brand px-4 text-sm font-medium text-on-brand">
-        Connect with Windows Hello
-      </button>
-    </form>
+          <input
+            id={`${ids}-path`}
+            value={path}
+            maxLength={260}
+            placeholder="C:\Projects\MyApp"
+            onChange={(event) => {
+              setPath(event.target.value);
+            }}
+            className={`${FIELD_MONO} max-w-xl`}
+          />
+        </div>
+        <fieldset>
+          <legend className={LABEL}>Where the thinking happens</legend>
+          <div className="flex flex-wrap gap-1.5">
+            {(["off", "local_only", "our_server"] as const).map((s) => (
+              <label key={s} className={`${MODE_CHIP} cursor-pointer`}>
+                <input
+                  type="radio"
+                  name={`${ids}-setting`}
+                  checked={setting === s}
+                  onChange={() => {
+                    setSetting(s);
+                  }}
+                  className="sr-only"
+                />
+                {SETTING_WORDS[s]}
+              </label>
+            ))}
+            <label className={MODE_CHIP}>
+              <input type="radio" disabled className="sr-only" /> Cloud (later)
+            </label>
+          </div>
+        </fieldset>
+        {setting === "our_server" && <p className="max-w-[80ch] text-[12.5px] text-muted">{OUR_SERVER_MEANS}</p>}
+        <button type="submit" className={`${BUTTON_PRIMARY} self-start`}>
+          <ScanFace className="size-4" aria-hidden="true" />
+          Connect with Windows Hello
+        </button>
+      </form>
+    </Panel>
   );
 }
 
@@ -236,31 +306,62 @@ type Act = (work: () => Promise<unknown>, done: string) => Promise<void>;
 
 function FolderItem({ slug, folder, act }: { slug: string; folder: Folder; act: Act }) {
   const [open, setOpen] = useState(false);
+  const ids = useId();
   const readable = folder.setting !== "off";
-  const others = (["off", "local_only", "our_server"] as const).filter((s) => s !== folder.setting);
+  const look = statusLook(folder);
+  const StatusIcon = look.icon;
   return (
-    <li className="flex flex-col gap-2 rounded-xl border border-line px-4 py-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium break-all text-ink">{folder.path}</span>
-        <span className="rounded-full bg-line px-2 text-xs text-ink">{SETTING_WORDS[folder.setting]}</span>
-      </div>
-      <p className="text-sm text-muted">{statusWords(folder)}</p>
-      {folder.setting === "our_server" && <p className="text-xs text-muted">{OUR_SERVER_MEANS}</p>}
-      <div className="flex flex-wrap gap-2 text-sm">
-        {others.map((s) => (
-          <button
-            key={s}
-            type="button"
-            className="min-h-11 rounded-lg border border-line px-3"
-            onClick={() => void act(() => signed.setting(slug, folder.id, s), `Set to ${SETTING_WORDS[s]}.`)}
-          >
-            {s === "off" ? "Set to Off" : `Set to ${SETTING_WORDS[s]} (Windows Hello)`}
+    <li className="flex flex-col gap-4 p-4">
+      <p className="flex items-center gap-2.5 font-mono text-[14px] break-all text-ink">
+        <FolderIcon className="size-4 shrink-0 text-brand" aria-hidden="true" />
+        {folder.path}
+      </p>
+      <div>
+        <span id={`${ids}-modes`} className={LABEL}>
+          Where the folder may be read
+        </span>
+        <div role="group" aria-labelledby={`${ids}-modes`} className="flex flex-wrap gap-1.5">
+          {(["off", "local_only", "our_server"] as const).map((s) =>
+            s === folder.setting ? (
+              <button key={s} type="button" aria-pressed="true" className={MODE_CHIP}>
+                <span>{SETTING_WORDS[s]}</span>
+                <span className="sr-only"> (current setting)</span>
+              </button>
+            ) : (
+              <button
+                key={s}
+                type="button"
+                aria-pressed="false"
+                aria-label={s === "off" ? "Set to Off" : `Set to ${SETTING_WORDS[s]} (Windows Hello)`}
+                title={s === "off" ? undefined : "Windows Hello confirms this change"}
+                className={MODE_CHIP}
+                onClick={() => void act(() => signed.setting(slug, folder.id, s), `Set to ${SETTING_WORDS[s]}.`)}
+              >
+                {s !== "off" && <ScanFace className="size-3.5 text-muted" aria-hidden="true" />}
+                {SETTING_WORDS[s]}
+              </button>
+            ),
+          )}
+          <button type="button" disabled className={MODE_CHIP}>
+            Cloud (later)
           </button>
-        ))}
+        </div>
+      </div>
+      <div className="flex flex-col gap-1">
+        <p className={`inline-flex items-center gap-1.5 text-[13.5px] ${look.tone}`}>
+          <StatusIcon className="size-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+          <span className="text-ink">{statusWords(folder)}</span>
+        </p>
+        {readable && folder.status !== null && folder.status.blocked > 0 && (
+          <p className="text-[12.5px] text-muted">Blocked files (keys, passwords, databases) never leave this laptop.</p>
+        )}
+        {folder.setting === "our_server" && <p className="text-[12.5px] text-muted">{OUR_SERVER_MEANS}</p>}
+      </div>
+      <div className="flex flex-wrap gap-2">
         {readable && (
           <button
             type="button"
-            className="min-h-11 rounded-lg border border-line px-3"
+            className={BUTTON}
             aria-expanded={open}
             onClick={() => {
               setOpen(!open);
@@ -271,7 +372,7 @@ function FolderItem({ slug, folder, act }: { slug: string; folder: Folder; act: 
         )}
         <button
           type="button"
-          className="min-h-11 rounded-lg border border-line px-3 text-alert"
+          className={BUTTON_DANGER}
           onClick={() => void act(() => api.removeFolder(slug, folder.id), "Folder disconnected.")}
         >
           Disconnect
@@ -316,7 +417,7 @@ function Explorer({ slug, folder, act }: { slug: string; folder: Folder; act: Ac
   }
 
   return (
-    <div className="flex flex-col gap-3 border-t border-line pt-3">
+    <div className="flex flex-col gap-3 rounded-md border border-line bg-well p-3.5">
       <form
         className="flex flex-wrap items-end gap-2"
         onSubmit={(event) => {
@@ -326,29 +427,32 @@ function Explorer({ slug, folder, act }: { slug: string; folder: Folder; act: Ac
           });
         }}
       >
-        <label htmlFor={`${ids}-q`} className="text-sm font-medium text-ink">
-          Search its words
-        </label>
-        <input
-          id={`${ids}-q`}
-          value={query}
-          maxLength={420}
-          onChange={(event) => {
-            setQuery(event.target.value);
-          }}
-          className="min-h-11 rounded-lg border border-line px-3 text-ink"
-        />
-        <button type="submit" className="min-h-11 rounded-lg border border-line px-3 text-sm">
+        <div className="min-w-0 flex-1 basis-56">
+          <label htmlFor={`${ids}-q`} className={LABEL}>
+            Search its words
+          </label>
+          <input
+            id={`${ids}-q`}
+            value={query}
+            maxLength={420}
+            onChange={(event) => {
+              setQuery(event.target.value);
+            }}
+            className={`${FIELD} bg-panel`}
+          />
+        </div>
+        <button type="submit" className={BUTTON}>
+          <Search className="size-4" aria-hidden="true" />
           Search
         </button>
       </form>
-      {typeof found === "string" && <p className="text-sm text-alert">{found}</p>}
+      {typeof found === "string" && <p className="text-[13px] text-alert">{found}</p>}
       {found !== null && typeof found !== "string" && (
-        <ul aria-label="Search results" className="flex flex-col gap-1 text-sm">
+        <ul aria-label="Search results" className="flex flex-col gap-1 text-[13px]">
           {found.hits.length === 0 && <li className="text-muted">Nothing found.</li>}
           {found.hits.map((hit) => (
             <li key={`${hit.name}-${String(hit.line)}`}>
-              <span className="font-medium text-ink">
+              <span className="font-mono text-[12.5px] text-ink">
                 {hit.name}:{String(hit.line)}
               </span>{" "}
               <span className="text-muted">{hit.text}</span>
@@ -356,15 +460,17 @@ function Explorer({ slug, folder, act }: { slug: string; folder: Folder; act: Ac
           ))}
         </ul>
       )}
-      <p className="text-sm text-muted">In: {where === "" ? "the folder itself" : where}</p>
-      {listing.state === "failed" && <p className="text-sm text-alert">This folder could not be listed.</p>}
+      <p className="text-xs text-muted">
+        In: <span className="font-mono">{where === "" ? "the folder itself" : where}</span>
+      </p>
+      {listing.state === "failed" && <p className="text-[13px] text-alert">This folder could not be listed.</p>}
       {listing.state === "ready" && (
-        <ul aria-label="Folder contents" className="flex flex-col gap-1 text-sm">
+        <ul aria-label="Folder contents" className="flex flex-col gap-1 font-mono text-[12.5px]">
           {where !== "" && (
             <li>
               <button
                 type="button"
-                className="underline"
+                className={`${LINK_BUTTON} font-sans text-[13px]`}
                 onClick={() => {
                   setWhere(where.split("/").slice(0, -1).join("/"));
                 }}
@@ -380,7 +486,7 @@ function Explorer({ slug, folder, act }: { slug: string; folder: Folder; act: Ac
                 {entry.refused === null && entry.kind === "folder" && (
                   <button
                     type="button"
-                    className="underline"
+                    className={LINK_BUTTON}
                     onClick={() => {
                       setWhere(path);
                     }}
@@ -389,18 +495,18 @@ function Explorer({ slug, folder, act }: { slug: string; folder: Folder; act: Ac
                   </button>
                 )}
                 {entry.refused === null && entry.kind === "file" && (
-                  <button type="button" className="underline" onClick={() => void open(path)}>
+                  <button type="button" className={LINK_BUTTON} onClick={() => void open(path)}>
                     {entry.name}
                   </button>
                 )}
                 {(entry.refused !== null || (entry.kind !== "file" && entry.kind !== "folder")) && (
                   <span className="text-faint">{entry.name}</span>
                 )}
-                {entry.why !== null && <span className="text-faint">· {entry.why}</span>}
+                {entry.why !== null && <span className="font-sans text-faint">· {entry.why}</span>}
                 {entry.refused === "bridge.blocked_name" && entry.kind === "file" && (
                   <button
                     type="button"
-                    className="text-xs underline"
+                    className={`${LINK_BUTTON} font-sans text-xs`}
                     onClick={() => void act(() => signed.unblock(slug, folder.id, path), "File unblocked.")}
                   >
                     Unblock this file (Windows Hello)
@@ -409,14 +515,17 @@ function Explorer({ slug, folder, act }: { slug: string; folder: Folder; act: Ac
               </li>
             );
           })}
-          {listing.data.cut && <li className="text-faint">Only the first 500 entries are shown.</li>}
+          {listing.data.cut && <li className="font-sans text-faint">Only the first 500 entries are shown.</li>}
         </ul>
       )}
-      {typeof file === "string" && <p className="text-sm text-alert">{file}</p>}
+      {typeof file === "string" && <p className="text-[13px] text-alert">{file}</p>}
       {file !== null && typeof file !== "string" && (
-        <figure className="flex flex-col gap-1">
-          <figcaption className="text-sm font-medium text-ink">{file.name}</figcaption>
-          <pre className="max-h-96 overflow-auto rounded-lg bg-line/40 p-3 text-xs whitespace-pre-wrap text-ink">
+        <figure className="flex flex-col gap-1.5">
+          <figcaption className="inline-flex items-center gap-1.5 font-mono text-[12.5px] text-ink">
+            <FileText className="size-3.5 text-muted" aria-hidden="true" />
+            {file.name}
+          </figcaption>
+          <pre className="max-h-96 overflow-auto rounded-md border border-line bg-panel p-3 font-mono text-xs whitespace-pre-wrap text-ink">
             {file.text}
           </pre>
           {file.cut && <p className="text-xs text-faint">Only the start of the file is shown.</p>}
@@ -442,21 +551,52 @@ function LeftLaptopPanel({ slug }: { slug: string }) {
       live = false;
     };
   }, [slug]);
+  const records = left.state === "ready" ? left.data.records : [];
   return (
-    <section aria-label="What left this laptop" className="flex flex-col gap-1 rounded-xl bg-line/30 px-4 py-3">
-      <h3 className="font-semibold text-ink">What left this laptop</h3>
-      {left.state === "loading" && <p className="text-sm text-muted">Loading…</p>}
-      {left.state === "failed" && <p className="text-sm text-alert">The record could not be read.</p>}
-      {left.state === "ready" && left.data.records.length === 0 && (
-        <p className="text-sm text-muted">Nothing about this project&apos;s folders has left this laptop.</p>
+    <Panel
+      title="What left this laptop"
+      meta={left.state === "ready" && records.length > 0 ? `${String(records.length)} kept on record` : undefined}
+      bodyClassName=""
+    >
+      {left.state === "loading" && <p className="p-4 text-[13px] text-muted">Loading…</p>}
+      {left.state === "failed" && <p className="p-4 text-[13px] text-alert">The record could not be read.</p>}
+      {left.state === "ready" && records.length === 0 && (
+        <p className="p-4 text-[13px] text-muted">Nothing about this project&apos;s folders has left this laptop.</p>
       )}
-      {left.state === "ready" && left.data.records.length > 0 && (
-        <ul className="flex flex-col gap-1 text-sm text-ink">
-          {left.data.records.map((r, i) => (
-            <li key={`${r.at}-${r.folder_short_id}-${String(i)}`}>{leftWords(r)}</li>
-          ))}
-        </ul>
+      {left.state === "ready" && records.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-[13px]">
+            <thead>
+              <tr>
+                <th scope="col" className="border-b border-line px-4 py-2 text-left text-xs font-medium text-muted">
+                  When
+                </th>
+                <th scope="col" className="border-b border-line px-4 py-2 text-left text-xs font-medium text-muted">
+                  What
+                </th>
+                <th scope="col" className="border-b border-line px-4 py-2 text-left text-xs font-medium text-muted">
+                  Where to
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {records.map((r, i) => {
+                const parts = leftParts(r);
+                return (
+                  <tr key={`${r.at}-${r.folder_short_id}-${String(i)}`} className="border-b border-line last:border-b-0">
+                    <td className="px-4 py-2.5 align-top font-mono text-[12.5px] whitespace-nowrap text-body">
+                      {parts.when}
+                    </td>
+                    <td className="px-4 py-2.5 align-top text-ink">{capitalised(parts.what)}</td>
+                    <td className="px-4 py-2.5 align-top whitespace-nowrap text-body">{parts.where}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
-    </section>
+    </Panel>
   );
 }
+

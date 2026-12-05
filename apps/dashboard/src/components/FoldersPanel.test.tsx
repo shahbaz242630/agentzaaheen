@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type Folder } from "../api";
-import { FoldersPanel, leftWords, reasonFor, statusWords } from "./FoldersPanel";
+import { FoldersPanel, leftParts, leftWords, reasonFor, statusWords } from "./FoldersPanel";
 
 const BASE = "/api/workspaces/eva";
 const FOLDER: Folder = {
@@ -222,6 +222,45 @@ describe("FoldersPanel", () => {
     fireEvent.click(within(contents).getByRole("button", { name: "notes.md" }));
     expect(await screen.findByText(/<img src=x onerror=alert\(1\)> plan/)).toBeInTheDocument();
     expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("shows the folder's setting as the pressed choice, and a change asks the server (Cloud greyed out)", async () => {
+    const calls = serve({
+      [`GET ${BASE}/folders`]: { body: { here: true, folders: [FOLDER] } },
+      [`POST ${FOLDER_PATH}/setting`]: { body: { here: true, folders: [{ ...FOLDER, setting: "off" }] } },
+      ...NOTHING_LEFT,
+    });
+    render(<FoldersPanel slug="eva" name="Eva" />);
+    const choices = await screen.findByRole("group", { name: "Where the folder may be read" });
+    expect(within(choices).getByRole("button", { name: /^Local only/ })).toHaveAttribute("aria-pressed", "true");
+    expect(within(choices).getByRole("button", { name: "Set to Our server (Windows Hello)" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(choices).getByRole("button", { name: "Cloud (later)" })).toBeDisabled();
+    fireEvent.click(within(choices).getByRole("button", { name: /^Local only/ })); // already on: nothing is asked
+    expect(calls.some((c) => c.init?.method === "POST")).toBe(false);
+    fireEvent.click(within(choices).getByRole("button", { name: "Set to Off" }));
+    expect(await screen.findByText("Set to Off.")).toBeInTheDocument();
+    const posted = calls.find((c) => c.init?.method === "POST");
+    expect(posted?.path).toBe(`${FOLDER_PATH}/setting`);
+    expect(JSON.parse(posted?.init?.body as string)).toMatchObject({ setting: "off" });
+  });
+
+  it("lays out what left the laptop as when, what and where to", () => {
+    const sent = {
+      folder_short_id: "11111111",
+      kind: "passage",
+      destination: "our_server",
+      why: "chat.question",
+      approved_by: "user:chairman",
+      scan: "clean",
+      at: "2026-12-04T09:00:00Z",
+    };
+    const parts = leftParts(sent);
+    expect(parts.where).toBe("Our server");
+    expect(leftWords(sent)).toBe(`${parts.when}: ${parts.what}`);
+    expect(leftParts({ ...sent, scan: "blocked" }).where).toBe("Stayed on this laptop");
   });
 
   it("disconnects without Windows Hello", async () => {
