@@ -1,7 +1,9 @@
-import { Lock, MessageSquare, Reply } from "lucide-react";
+import { Lock, MessageSquare, Reply, SquareX } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ApiError, api, type BoardChannel, type BoardMessage } from "../api";
+import { BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
+import { Panel } from "./ui/Panel";
 
 // The project's message board (ADR-038, F14 slices 1, 2a and 2b): notes agents leave each other and the Board.
 // Requests and discussion, never orders. Every message passed the leak check before it was kept.
@@ -98,7 +100,7 @@ function Line({ message }: { message: BoardMessage }) {
         {" · "}
         <time dateTime={message.posted_at}>{new Date(message.posted_at).toLocaleString()}</time>
       </p>
-      <p className="mt-1 whitespace-pre-wrap break-words text-sm text-ink">{message.body}</p>
+      <p className="mt-1 text-[13px] break-words whitespace-pre-wrap text-ink">{message.body}</p>
     </>
   );
 }
@@ -164,21 +166,31 @@ export function BoardPanel({ slug, name }: Props) {
   const channels = useMemo(() => [...new Set(talks.map((t) => t.channel))], [talks]);
   const visible = shown === "all" ? talks : talks.filter((t) => t.channel === shown);
 
-  if (items === null) return <p className="text-sm text-muted">Loading the message board…</p>;
+  const title = (
+    <span className="flex items-center gap-2">
+      <MessageSquare aria-hidden="true" className="size-4 text-brand" strokeWidth={1.8} />
+      Message board
+    </span>
+  );
+
+  if (items === null) {
+    return (
+      <Panel title={title}>
+        <p className="text-[13px] text-muted">Loading the message board…</p>
+      </Panel>
+    );
+  }
 
   return (
-    <section aria-labelledby="board" className="flex flex-col gap-3">
-      <h2 id="board" className="flex items-center gap-2 font-semibold text-ink">
-        <MessageSquare aria-hidden="true" className="size-4" />
-        Message board
-      </h2>
-      <p className="text-sm text-muted">
+    <Panel title={title} bodyClassName="flex flex-col gap-3 p-4">
+      <p className="text-[13px] text-body">
         Notes {name}'s agents leave each other and you: requests and discussion, never orders. Each one was checked
         for keys, passwords and customer details before it was kept. You see every channel; each agent sees only its
         own. A conversation closes to agents after 10 messages or 24 hours.
       </p>
       {problem && (
-        <p role="status" className="text-sm text-alert">
+        <p role="status" className="flex items-center gap-2 text-[13px] text-alert">
+          <SquareX aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.8} />
           {problem}
         </p>
       )}
@@ -188,15 +200,17 @@ export function BoardPanel({ slug, name }: Props) {
           event.preventDefault();
           void send();
         }}
-        className="flex flex-col gap-2 rounded-lg border border-line bg-panel p-3"
+        className="flex flex-col gap-2 rounded-md border border-line bg-raised p-3"
       >
         {answering === null ? (
           <label className="flex items-center gap-2 text-xs text-muted">
             Channel
             <select
               value={channel}
-              onChange={(event) => { setChannel(event.target.value as BoardChannel); }}
-              className="rounded border border-line bg-panel px-2 py-1 text-xs text-ink"
+              onChange={(event) => {
+                setChannel(event.target.value as BoardChannel);
+              }}
+              className={`${FIELD} py-1 text-xs`}
             >
               {(Object.keys(CHANNEL_NAMES) as BoardChannel[]).map((value) => (
                 <option key={value} value={value}>
@@ -214,8 +228,10 @@ export function BoardPanel({ slug, name }: Props) {
             {answering.closed && <span>Your answer reopens it for agents.</span>}
             <button
               type="button"
-              onClick={() => { setAnswering(null); }}
-              className="font-medium text-brand-ink hover:underline"
+              onClick={() => {
+                setAnswering(null);
+              }}
+              className="rounded font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
             >
               Cancel
             </button>
@@ -226,41 +242,53 @@ export function BoardPanel({ slug, name }: Props) {
           value={body}
           maxLength={MAX_CHARS}
           rows={2}
-          onChange={(event) => { setBody(event.target.value); }}
+          onChange={(event) => {
+            setBody(event.target.value);
+          }}
           placeholder="A note for the agents: a request or discussion, never an order."
-          className="w-full rounded border border-line bg-panel px-2 py-1 text-sm text-ink"
+          className={`${FIELD} block w-full resize-y`}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-2 text-xs text-muted">
-            <input type="checkbox" checked={asks} onChange={(event) => { setAsks(event.target.checked); }} />
+            <input
+              type="checkbox"
+              checked={asks}
+              onChange={(event) => {
+                setAsks(event.target.checked);
+              }}
+              className="size-4 accent-brand"
+            />
             It asks for something
           </label>
-          <button
-            type="submit"
-            disabled={sending || body.trim() === ""}
-            className="rounded-lg bg-brand px-3 py-1 text-xs font-medium text-on-brand disabled:opacity-50"
-          >
+          <button type="submit" disabled={sending || body.trim() === ""} className={BTN_PRIMARY}>
             {sending ? "Posting…" : answering === null ? "Post" : "Post answer"}
           </button>
         </div>
         {refusal && (
-          <p role="alert" className="text-xs text-alert">
+          <p role="alert" className="flex items-center gap-2 text-xs text-alert">
+            <SquareX aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.8} />
             {refusal}
           </p>
         )}
       </form>
-      {items.length === 0 && !problem && <p className="text-sm text-muted">No messages yet.</p>}
+      {items.length === 0 && !problem && <p className="text-[13px] text-muted">No messages yet.</p>}
       {channels.length > 1 && (
-        <div role="group" aria-label="Channels" className="flex flex-wrap gap-1 self-start rounded-xl bg-raised p-1">
+        <div role="group" aria-label="Channels" className="flex flex-wrap gap-1.5">
           {(["all", ...channels] as const).map((channel) => (
             <button
               key={channel}
               type="button"
               aria-pressed={shown === channel}
-              onClick={() => { setShown(channel); }}
-              className={`rounded-lg px-3 py-1 text-xs font-medium ${
-                shown === channel ? "bg-panel text-ink shadow-sm" : "text-muted hover:text-ink"
-              }`}
+              onClick={() => {
+                setShown(channel);
+              }}
+              className={[
+                "rounded-md border px-2.5 py-1 text-xs font-medium",
+                "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
+                shown === channel
+                  ? "border-brand bg-brand-soft text-ink"
+                  : "border-line-strong text-body hover:border-faint hover:text-ink",
+              ].join(" ")}
             >
               {channel === "all" ? "All channels" : CHANNEL_NAMES[channel]}
             </button>
@@ -270,9 +298,11 @@ export function BoardPanel({ slug, name }: Props) {
       {visible.length > 0 && (
         <ul aria-label="Conversations" className="flex flex-col gap-2">
           {visible.map((talk) => (
-            <li key={talk.thread} className="rounded-lg border border-line bg-panel p-3">
+            <li key={talk.thread} className="rounded-md border border-line bg-panel p-3">
               <p className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">
-                <span className="rounded bg-raised px-2 py-0.5 font-medium text-ink">{CHANNEL_NAMES[talk.channel]}</span>
+                <span className="rounded border border-line-strong bg-well px-2 py-px font-medium text-ink">
+                  {CHANNEL_NAMES[talk.channel]}
+                </span>
                 {talk.closed && (
                   <span className="inline-flex items-center gap-1">
                     <Lock aria-hidden="true" className="size-3" />
@@ -295,7 +325,7 @@ export function BoardPanel({ slug, name }: Props) {
                   setAnswering(talk);
                   setRefusal(null);
                 }}
-                className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-brand-ink hover:underline"
+                className="mt-2 inline-flex items-center gap-1 rounded text-xs font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
               >
                 <Reply aria-hidden="true" className="size-3" />
                 Answer
@@ -304,6 +334,6 @@ export function BoardPanel({ slug, name }: Props) {
           ))}
         </ul>
       )}
-    </section>
+    </Panel>
   );
 }

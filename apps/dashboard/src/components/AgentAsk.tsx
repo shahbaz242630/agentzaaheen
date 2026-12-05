@@ -1,17 +1,13 @@
-import { MessageSquare } from "lucide-react";
+import { LoaderCircle, Send, SquareX } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 
 import { ApiError, api, type AgentAnswers, type AgentOut } from "../api";
+import { BTN_PRIMARY, FIELD, LABEL, Sect, UntrustedNote } from "./ui/AgentsKit";
 
 // Ask one agent to work a task (F20 3b-2b/3c), and read what it answered. The run goes through the
 // runner like any other: its switches, caps and tools decide what it may do, and anything it would *do*
 // is a proposal for the Chairman. Answers were written by a model from outside text: shown as plain text,
 // and their sources as plain text too (never links that open or load anything, SECURITY §6.6).
-
-const BUTTON = [
-  "inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-panel px-4 text-sm font-medium text-ink",
-  "hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50",
-].join(" ");
 
 const REASON: Record<string, string> = {
   "ask.busy": "This agent is already working on a task. Wait for its answer.",
@@ -51,6 +47,7 @@ interface Props {
 
 export function AgentAsk({ slug, agent }: Props) {
   const field = useId();
+  const hint = useId();
   const [task, setTask] = useState("");
   const [answers, setAnswers] = useState<AgentAnswers | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -103,59 +100,84 @@ export function AgentAsk({ slug, agent }: Props) {
   }
 
   const working = answers?.working ?? false;
+  const runs = answers?.runs.slice(0, 3) ?? [];
   return (
-    <div className="flex flex-col gap-2">
-      <label htmlFor={field} className="text-sm font-medium text-ink">
-        Ask {agent.title} to…
-      </label>
-      <textarea
-        id={field}
-        value={task}
-        maxLength={2000}
-        rows={2}
-        onChange={(e) => {
-          setTask(e.target.value);
-        }}
-        className="rounded-lg border border-line bg-panel p-2 text-sm text-ink"
-      />
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className={BUTTON} disabled={busy || working || task.trim() === ""} onClick={() => void ask()}>
-          <MessageSquare className="size-4" aria-hidden="true" />
-          Ask
-        </button>
-        {working && (
-          <span role="status" className="text-sm text-muted">
-            Working on it… (the local model can take a minute or two)
+    <>
+      <Sect>
+        <label htmlFor={field} className={`${LABEL} mb-1.5`}>
+          Ask {agent.title} to…
+        </label>
+        <textarea
+          id={field}
+          value={task}
+          maxLength={2000}
+          rows={2}
+          placeholder="Describe the task in plain words"
+          aria-describedby={hint}
+          onChange={(e) => {
+            setTask(e.target.value);
+          }}
+          className={`${FIELD} block w-full resize-y`}
+        />
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2.5">
+          <span id={hint} className="text-xs text-muted">
+            It reads and reports. It cannot act without your approval.
           </span>
+          <button
+            type="button"
+            className={BTN_PRIMARY}
+            disabled={busy || working || task.trim() === ""}
+            onClick={() => void ask()}
+          >
+            <Send className="size-4" strokeWidth={1.8} aria-hidden="true" />
+            Send task
+          </button>
+        </div>
+        {working && (
+          <p role="status" className="mt-2 flex items-center gap-2 text-[13px] text-muted">
+            <LoaderCircle className="size-4 shrink-0 motion-safe:animate-spin" strokeWidth={1.8} aria-hidden="true" />
+            Working on it… (the local model can take a minute or two)
+          </p>
         )}
-      </div>
-      {problem !== null && (
-        <p role="alert" className="text-sm text-alert">
-          {problem}
-        </p>
-      )}
-      {answers !== null && answers.runs.length > 0 && (
-        <ul aria-label={`${agent.title}'s answers`} className="flex flex-col gap-2">
-          {answers.runs.slice(0, 3).map((run) => (
-            <li key={run.run_id} className="rounded-lg border border-line bg-raised p-3">
-              <p className="text-xs text-muted">{new Date(run.started_at).toLocaleString()}</p>
+        {problem !== null && (
+          <p role="alert" className="mt-2 flex items-center gap-2 text-[13px] text-alert">
+            <SquareX className="size-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+            {problem}
+          </p>
+        )}
+      </Sect>
+      {runs.length > 0 && (
+        <ul aria-label={`${agent.title}'s answers`}>
+          {runs.map((run, n) => (
+            <li key={run.run_id} className="border-b border-line px-4 py-3.5 last:border-b-0">
+              <p className={`${LABEL} mb-2`}>
+                {n === 0 ? "Latest answer" : "Earlier answer"} ·{" "}
+                <time dateTime={run.started_at}>{new Date(run.started_at).toLocaleString()}</time>
+              </p>
               {run.answers.length === 0 ? (
-                <p className="text-sm text-muted">
+                <p className="text-[13px] text-muted">
                   {run.outcome === "ok" || run.outcome === "nothing_found"
                     ? "No answer."
                     : `No answer. ${(run.code && ENDED[run.code]) ?? ""}`.trim()}
                 </p>
               ) : (
                 run.answers.map((a, i) => (
-                  <div key={`${run.run_id}-${String(i)}`} className="mt-1 flex flex-col gap-1">
-                    <p className="font-medium text-ink">{a.title}</p>
-                    <p className="text-sm whitespace-pre-wrap text-ink">{a.body}</p>
+                  <div key={`${run.run_id}-${String(i)}`} className={i > 0 ? "mt-4" : undefined}>
+                    <h4 className="mb-2 text-[15px] font-semibold text-ink">{a.title}</h4>
+                    <p className="mb-3 text-[13.5px] whitespace-pre-wrap text-body">{a.body}</p>
                     {a.sources.length > 0 && (
-                      <p className="text-xs break-all text-muted">Sources (not opened): {a.sources.join(" · ")}</p>
+                      <>
+                        <p className={`${LABEL} mb-1.5`}>Sources (plain text for safety, not clickable)</p>
+                        <ul className="rounded-md border border-line bg-well px-3 py-2.5 font-mono text-xs text-body select-all">
+                          {a.sources.map((source, k) => (
+                            <li key={`${String(k)}-${source}`} className="py-0.5 break-all">
+                              {source}
+                            </li>
+                          ))}
+                        </ul>
+                      </>
                     )}
-                    {a.untrusted && (
-                      <p className="text-xs text-muted">Written by the model from what it read: check before relying on it.</p>
-                    )}
+                    {a.untrusted && <UntrustedNote />}
                   </div>
                 ))
               )}
@@ -163,6 +185,6 @@ export function AgentAsk({ slug, agent }: Props) {
           ))}
         </ul>
       )}
-    </div>
+    </>
   );
 }
