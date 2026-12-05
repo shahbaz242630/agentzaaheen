@@ -129,7 +129,7 @@ def test_paddle_and_github_together(ui: Path, capsys: pytest.CaptureFixture[str]
     assert "real numbers from Paddle for Zaaheen and GitHub for every project" in capsys.readouterr().out
     detail = TestClient(apps[0], base_url="http://127.0.0.1").get("/api/workspaces/zaaheen").json()
     real = {card["id"] for card in detail["cards"] if card["sample"] is False}
-    assert real == {"paddle", "github"}
+    assert real == {"paddle", "clients", "github"}  # Clients is built from the same Paddle read
 
 
 @pytest.mark.parametrize(
