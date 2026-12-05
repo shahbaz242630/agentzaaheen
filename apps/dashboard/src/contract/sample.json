@@ -1106,7 +1106,7 @@
         "key_slots": [
           "token"
         ],
-        "fingerprint": "62264ddb33a7f2e60695daaea09c918af4b41c1673aadd83994f9881d8c5325b",
+        "fingerprint": "f80c11563ade0e18ad712e1f00245f67710add79d679f884ac4f3c73b3a943b2",
         "uses": [
           {
             "project_id": "zaaheen",
@@ -1147,7 +1147,7 @@
         "key_slots": [
           "key"
         ],
-        "fingerprint": "071b62f67ac52e975d44a08d5afa6fba52e85eec5e7a868f551e58892bd57639",
+        "fingerprint": "c36933b3815150fa73cbabaa62f6597d97b5c42f8cf320b1ff3555e673ba4f15",
         "uses": [],
         "state": "on"
       },
@@ -1172,7 +1172,7 @@
         "key_slots": [
           "api_key"
         ],
-        "fingerprint": "8a19863e8bac3f1f79db44d0f2f4c59968af49ebd670e991cf9c3be87e2c9d7b",
+        "fingerprint": "f6cb669c6477cd18a0a1352fe7bbf3c3ccf6dc3bd7847252a659e2155904a0c0",
         "uses": [
           {
             "project_id": "zaaheen",
@@ -1192,6 +1192,7 @@
           "api.supabase.com"
         ],
         "endpoints": [
+          "GET /v1/projects",
           "GET /v1/projects/{ref}",
           "GET /v1/projects/{ref}/health",
           "GET /v1/projects/{ref}/config/disk/util",
@@ -1200,7 +1201,7 @@
         "key_slots": [
           "token"
         ],
-        "fingerprint": "5d65b6fb969a236d8bf7300da3ced12aa649ea53475acc552fcfbe645c0362a2",
+        "fingerprint": "f00d3fd23c397c8639c59e4a74efed52ed67b2227416815d36096f6c8dad45b4",
         "uses": [],
         "state": "on"
       },

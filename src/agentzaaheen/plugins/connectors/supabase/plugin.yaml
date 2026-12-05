@@ -5,6 +5,7 @@ sdk: ">=1.8,<2"
 permissions: [read]
 egress: [api.supabase.com]
 endpoints:
+  - GET /v1/projects
   - GET /v1/projects/{ref}
   - GET /v1/projects/{ref}/health
   - GET /v1/projects/{ref}/config/disk/util
@@ -18,3 +19,31 @@ interface:
   display_name: Supabase
   category: Backend
   description: "Each backend project's state, service health, disk use and API traffic: codes and numbers only, never data or messages."
+connect:
+  display_name: Supabase
+  applies_to: any
+  # Scoped personal access tokens only (sbp_fc...): an unscoped token can do all the account can.
+  key_format: "^sbp_fc[A-Za-z0-9_]{20,120}$"
+  key_label: Supabase scoped access token (read-only)
+  settings:
+    - name: ref
+      label: Project ref (the 20 letters in the project's address)
+      pattern: "^[a-z0-9]{8,40}$"
+  guide:
+    steps:
+      - "In Supabase, open Account, then Access Tokens, and choose Generate new token."
+      - "Choose a scoped token, name it Agent Zaaheen, and pick only this project's organization."
+      - "Give Read only to the permissions listed here, and nothing else (never Database or API keys)."
+      - "Set an expiry date, generate, and copy the token (it starts sbp_fc). Paste it here."
+    deep_link: "https://supabase.com/dashboard/account/tokens"
+  required_read_permissions:
+    - "Projects (account-wide): Read only"
+    - "Project settings: Read only"
+    - "Disk config: Read only"
+    - "Usage analytics: Read only"
+  read_probe: GET /v1/projects
+  write_probe: POST /v1/projects
+  cards: [supabase]
+  reread: 1h
+  recheck: 1d
+  expiry: ask

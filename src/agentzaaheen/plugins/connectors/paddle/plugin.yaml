@@ -19,3 +19,28 @@ interface:
   display_name: Paddle
   category: Revenue
   description: "Subscriptions, payments and refunds, read-only: MRR, subscribers, trials, failed payments."
+connect:
+  display_name: Paddle
+  applies_to: any
+  # Live keys only (pdl_live_apikey_, 26 letters or digits, _, then more): probes and reads go to
+  # api.paddle.com. Sandbox keys (pdl_sdbx_) and old keys with no prefix (before May 2025) are refused.
+  key_format: "^pdl_live_apikey_[A-Za-z0-9]{26}_[A-Za-z0-9]{20,40}$"
+  key_label: Paddle API key (live, read-only)
+  guide:
+    steps:
+      - "In Paddle, open Settings, then Authentication, then the API keys tab."
+      - "Choose New API key and name it Agent Zaaheen."
+      - "Tick only the read permissions listed here. Leave every write permission off."
+      - "Set an expiry date, save, and copy the key (it starts pdl_live_apikey_). Paste it here."
+    deep_link: "https://vendors.paddle.com/authentication-v2"
+  required_read_permissions:
+    - subscription.read
+    - transaction.read
+    - adjustment.read
+    - discount.read
+  read_probe: GET /subscriptions
+  write_probe: POST /products
+  cards: [paddle]
+  reread: 1h
+  recheck: 1d
+  expiry: ask
