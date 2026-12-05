@@ -90,3 +90,11 @@ def test_passes_through_unknown_projects_and_models() -> None:
     assert portfolio.project("nope") is None
     assert portfolio.models() == SamplePortfolio(NOW).models()
     assert portfolio.projects() == SamplePortfolio(NOW).projects()
+
+
+def test_a_project_is_live_only_while_a_real_card_is_fresh() -> None:
+    fresh = OverlayPortfolio(SamplePortfolio(NOW), {("zaaheen", "paddle"): _real})
+    assert next(p for p in fresh.projects() if p.id == "zaaheen").live is True
+    assert next(p for p in fresh.projects() if p.id == "eva").live is False  # all sample
+    stale = OverlayPortfolio(SamplePortfolio(NOW), {("zaaheen", "paddle"): lambda: _real(fresh=False)})
+    assert next(p for p in stale.projects() if p.id == "zaaheen").live is False

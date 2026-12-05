@@ -7,7 +7,7 @@ import type { ProjectDetail } from "../api";
 import { type Tab, WorkspaceView } from "./WorkspaceView";
 
 const DETAIL: ProjectDetail = {
-  project: { id: "shop", name: "Shop", summary: "Online shop", health: "warn", escalations: 2, sample: false },
+  project: { id: "shop", name: "Shop", summary: "Online shop", health: "warn", escalations: 2, sample: false, live: false },
   cards: [],
 };
 

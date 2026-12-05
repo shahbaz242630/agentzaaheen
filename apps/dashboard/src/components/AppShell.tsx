@@ -17,6 +17,16 @@ export type Place = { kind: "board" } | { kind: "project"; slug: string } | { ki
 // What the top bar's badge may say: "live" only when real, connected data is on show.
 export type Feed = "live" | "sample" | null;
 
+// Which badge the projects list honestly supports. Each project says ``live`` only while one of its cards is
+// real and fresh right now, so LIVE shows exactly when real, connected data is on show. A project with no
+// cards yet ("No data yet"), with only "Not connected" cards, or whose real cards have all gone stale is
+// not live. Otherwise SAMPLE when every project is sample, and no badge rather than a wrong one.
+export function feedOf(projects: readonly ProjectSummary[] | null): Feed {
+  if (projects === null || projects.length === 0) return null;
+  if (projects.some((p) => p.live)) return "live";
+  return projects.every((p) => p.sample) ? "sample" : null;
+}
+
 interface Props {
   place: Place;
   onGo: (place: Place) => void;
