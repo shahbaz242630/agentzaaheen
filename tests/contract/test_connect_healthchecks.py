@@ -40,6 +40,7 @@ def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert CONNECTABLE.source == "healthchecks"
     assert SPEC.cards == (RECIPE.card_id,)
     assert SPEC.reread == timedelta(hours=1)
+    assert SPEC.expiry is not None
     assert (SPEC.expiry.kind, SPEC.expiry.days) == ("default", 90)
     assert SPEC.settings == ()
 

@@ -18,6 +18,8 @@ write (``core.sdk.connect``), which cards it fills, and how often it is read
 and re-checked. It is strict: an unknown field, a non-https link, an
 unanchored or risky key pattern, or a re-read faster than once a minute
 refuses the whole manifest. A manifest without it loads exactly as before.
+``key_format: none`` marks a connector that needs no key at all (uptime): it
+asks only for settings, sends no probes and stores nothing in the vault.
 """
 
 from __future__ import annotations
@@ -67,6 +69,8 @@ _NESTED_REPEAT = re.compile(r"\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)[+*{]")
 _SETTING_NAME = r"^[a-z][a-z0-9_]{0,31}$"
 _PROBE_PATH = r"^/[A-Za-z0-9_./-]{0,200}$"
 WRITE_UNAVAILABLE = "unavailable"
+MAX_WRITES = 16  # write probe routes a connect block may list
+KEYLESS = "none"  # ``key_format: none``: a connector that needs no key (uptime watches public addresses)
 
 
 def _duration(value: object) -> object:
@@ -108,14 +112,30 @@ def _compiled(pattern: str) -> re.Pattern[str]:
 type Pattern = Annotated[str, BeforeValidator(lambda v: _check_pattern(v) if isinstance(v, str) else v)]
 
 
+def _key_format(value: object) -> object:
+    """``none`` (a connector with no key), or a pattern :func:`_check_pattern` accepts."""
+    if value == KEYLESS:
+        return value
+    return _check_pattern(value) if isinstance(value, str) else value
+
+
+type KeyFormat = Annotated[str, BeforeValidator(_key_format)]
+
+
 class _Setting(_Strict):
-    """One non-secret setting the dashboard asks for (a repository name, a project's address)."""
+    """One non-secret setting the dashboard asks for (a repository name, a project's address).
+
+    ``public`` (a ``url`` or a ``list`` of them): each value is a web address the core will
+    fetch, so before it is accepted, and again before each read, it must be ``https://`` and
+    every address its name points to must be on the public internet (``core.net.public``).
+    """
 
     name: str = Field(pattern=_SETTING_NAME)
     label: str = Field(min_length=1, max_length=60)
     kind: Literal["string", "url", "list"] = "string"
     required: bool = True
     pattern: Pattern | None = None
+    public: bool = False
 
     @model_validator(mode="after")
     def _not_a_secret(self) -> _Setting:
@@ -123,23 +143,41 @@ class _Setting(_Strict):
             raise ValueError(
                 f"setting '{self.name}' sounds like a secret; secrets go in the key, not settings"
             )
+        if self.public and self.kind == "string":
+            raise ValueError(f"setting '{self.name}' is public: it must be a url or a list of urls")
         return self
 
 
 class _Guide(_Strict):
-    """How to make a read-only key: steps in order, and a link straight to the vendor's page for it."""
+    """How to make a read-only key: steps in order, and a link straight to the vendor's page for it.
+
+    ``deep_link`` may be left out only by a connector with no key (there is no vendor page to open).
+    """
 
     steps: tuple[Annotated[str, Field(min_length=1, max_length=200)], ...] = Field(
         min_length=1, max_length=12
     )
-    deep_link: str = Field(min_length=9, max_length=300)
+    deep_link: str | None = Field(default=None, min_length=9, max_length=300)
 
     @model_validator(mode="after")
     def _https_only(self) -> _Guide:
+        if self.deep_link is None:
+            return self
         parts = urlsplit(self.deep_link)
         if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
             raise ValueError("deep_link must be a plain https:// address")
         return self
+
+
+class _KeyRefusal(_Strict):
+    """A kind of key to refuse with its own plain words (Stripe's full-power ``sk_`` keys).
+
+    Checked before ``key_format``, so the person learns *why* that key is wrong, not only
+    that it is. ``says`` is our own sentence; it never quotes the key.
+    """
+
+    pattern: Pattern
+    says: str = Field(min_length=1, max_length=200)
 
 
 class Expiry(_Strict):
@@ -174,24 +212,47 @@ class ConnectSpec(_Strict):
     must be a required text setting with a pattern, and its value is checked
     against that pattern before it is placed (:meth:`probe_routes`).
 
+    ``write_probes`` (instead of ``write_probe``) lists several such routes, for
+    vendors whose keys hold a permission per resource (Stripe): the key must be
+    refused on **every** one, and the daily re-check runs them all again.
+    ``attest: required`` adds the owner's word on top of the probes, for vendors
+    where some writes cannot be probed harmlessly: the key is accepted only if
+    every probe was refused **and** the owner attested it can write nothing.
+
     ``write_probe: unavailable`` (with an ``unverified_reason``) is for vendors
     that check a request's content before its permissions, so no harmless write
     can be tested: the key is then accepted only with the owner's attestation.
+
+    ``key_format: none`` is a connector that needs **no key** (uptime: it only
+    asks public addresses for their status). It has no key label, read
+    permissions, probes, expiry or key refusals, and must ask for at least one
+    required setting; a ``public`` setting's addresses are checked to be public
+    before it is connected. Every other block loads exactly as before.
     """
 
     display_name: str = Field(min_length=1, max_length=40)
     applies_to: Literal["any"] | tuple[Annotated[str, Field(pattern=ITEM_ID, max_length=64)], ...] = Field(
         min_length=1
     )
-    key_format: Pattern
-    key_label: str = Field(min_length=1, max_length=60)
+    key_format: KeyFormat
+    key_label: str | None = Field(default=None, min_length=1, max_length=60)
+    # Kinds of key refused with their own words before the format is checked (Stripe's sk_ keys).
+    key_refusals: tuple[_KeyRefusal, ...] = Field(default=(), max_length=4)
     settings: tuple[_Setting, ...] = Field(default=(), max_length=8)
     guide: _Guide
     required_read_permissions: tuple[Annotated[str, Field(min_length=1, max_length=80)], ...] = Field(
-        min_length=1, max_length=20
+        default=(), max_length=20
     )
-    read_probe: str = Field(pattern=r"^GET /")
-    write_probe: str = Field(pattern=r"^(POST /|unavailable$)")
+    read_probe: str | None = Field(default=None, pattern=r"^GET /")
+    write_probe: str | None = Field(default=None, pattern=r"^(POST /|unavailable$)")
+    # Several write probes, every one of which a read-only key must be refused (Stripe's restricted keys
+    # hold a permission per resource, so one refused route proves nothing about the others).
+    write_probes: tuple[Annotated[str, Field(pattern=r"^POST /")], ...] = Field(
+        default=(), max_length=MAX_WRITES
+    )
+    # ``required``: the probes must all be refused **and** the owner must attest the key has no write
+    # permission anywhere, for vendors where some writes cannot be probed harmlessly (Stripe's refunds).
+    attest: Literal["required"] | None = None
     # Why no harmless write probe exists (only with ``write_probe: unavailable``): shown and logged.
     unverified_reason: str | None = Field(default=None, min_length=1, max_length=200)
     cards: tuple[Annotated[str, Field(pattern=ITEM_ID, max_length=64)], ...] = Field(
@@ -199,7 +260,7 @@ class ConnectSpec(_Strict):
     )
     reread: Duration
     recheck: Duration = timedelta(days=1)
-    expiry: Expiry
+    expiry: Expiry | None = None
 
     @model_validator(mode="after")
     def _sensible(self) -> ConnectSpec:
@@ -214,12 +275,74 @@ class ConnectSpec(_Strict):
         ):
             if len(items) != len(set(items)):
                 raise ValueError(f"{what} lists the same name twice")
+        if self.keyless:
+            self._keyless_fits()
+            return self
+        missing = [
+            name
+            for name, value in (
+                ("key_label", self.key_label),
+                ("required_read_permissions", self.required_read_permissions or None),
+                ("read_probe", self.read_probe),
+                ("write_probe", self.write_probe or (self.write_probes or None)),
+                ("expiry", self.expiry),
+                ("guide.deep_link", self.guide.deep_link),
+            )
+            if value is None
+        ]
+        if missing:
+            raise ValueError(f"a connector with a key needs {', '.join(missing)}")
+        if self.write_probe is not None and self.write_probes:
+            raise ValueError("give write_probe or write_probes, not both")
+        if len(self.write_probes) != len(set(self.write_probes)):
+            raise ValueError("write_probes lists the same route twice")
+        if self.attest is not None and not self.write_routes:
+            raise ValueError("attest: required adds the owner's word to write probes; give write_probe(s)")
         for route in self._routes():
             self._check_route(route)
         unavailable = self.write_probe == WRITE_UNAVAILABLE
         if unavailable != (self.unverified_reason is not None):
             raise ValueError("write_probe: unavailable needs an unverified_reason, and only it may have one")
         return self
+
+    def _keyless_fits(self) -> None:
+        """A connector with no key has nothing to prove: no probes, permissions, expiry or key words."""
+        given = [
+            name
+            for name, value in (
+                ("key_label", self.key_label),
+                ("key_refusals", self.key_refusals or None),
+                ("required_read_permissions", self.required_read_permissions or None),
+                ("read_probe", self.read_probe),
+                ("write_probe", self.write_probe),
+                ("write_probes", self.write_probes or None),
+                ("attest", self.attest),
+                ("unverified_reason", self.unverified_reason),
+                ("expiry", self.expiry),
+            )
+            if value is not None
+        ]
+        if given:
+            raise ValueError(f"key_format: none has no key, so it may not give {', '.join(given)}")
+        if not any(setting.required for setting in self.settings):
+            raise ValueError("key_format: none reads only what its settings name: give a required setting")
+
+    @property
+    def keyless(self) -> bool:
+        """Whether this connector needs no key (``key_format: none``)."""
+        return self.key_format == KEYLESS
+
+    @property
+    def expiry_kind(self) -> Literal["header", "ask", "default", "none"]:
+        """How the key's end date is known; ``none`` for a connector with no key."""
+        return "none" if self.expiry is None else self.expiry.kind
+
+    def key_refused(self, key: str) -> str | None:
+        """The manifest's own words for a kind of key it refuses (``sk_`` for Stripe), if ``key`` is one."""
+        for refusal in self.key_refusals:
+            if len(key) <= MAX_KEY_CHARS and _compiled(refusal.pattern).fullmatch(key) is not None:
+                return refusal.says
+        return None
 
     def _check_route(self, route: str) -> None:
         """A route is a plain path; a ``{name}`` in it must be a required text setting with a pattern."""
@@ -238,12 +361,29 @@ class ConnectSpec(_Strict):
             )
 
     def _routes(self) -> tuple[str, ...]:
-        return (self.read_probe,) if not self.write_provable else (self.read_probe, self.write_probe)
+        """The probe routes, read first; none for a connector with no key."""
+        if self.read_probe is None:
+            return ()
+        return (self.read_probe, *self.write_routes)
+
+    @property
+    def write_routes(self) -> tuple[str, ...]:
+        """Every write probe route in order: ``write_probes``, else the one ``write_probe``; maybe none."""
+        if self.write_probes:
+            return self.write_probes
+        if self.write_probe is None or self.write_probe == WRITE_UNAVAILABLE:
+            return ()
+        return (self.write_probe,)
+
+    @property
+    def needs_attestation(self) -> bool:
+        """Whether the owner must attest the key is read-only: no write probe, or ``attest: required``."""
+        return not self.keyless and (not self.write_provable or self.attest == "required")
 
     @property
     def write_provable(self) -> bool:
-        """Whether a harmless write probe exists (``False``: ``write_probe: unavailable``)."""
-        return self.write_probe != WRITE_UNAVAILABLE
+        """Whether a harmless write probe exists (``False``: ``write_probe: unavailable``, or no key)."""
+        return bool(self.write_routes)
 
     def probe_routes(self, settings: ConnectSettings) -> tuple[str, ...]:
         """The probe routes with their ``{name}`` placeholders filled from ``settings``: read first.
@@ -263,7 +403,9 @@ class ConnectSpec(_Strict):
         return tuple(out)
 
     def key_matches(self, key: str) -> bool:
-        """Whether a pasted key has the right shape (checked before anything is sent)."""
+        """Whether a pasted key has the right shape (checked before anything is sent); never, with no key."""
+        if self.keyless:
+            return False
         return len(key) <= MAX_KEY_CHARS and _compiled(self.key_format).fullmatch(key) is not None
 
     def setting_problem(self, name: str, value: str) -> str | None:
@@ -273,7 +415,7 @@ class ConnectSpec(_Strict):
             return f"there is no setting called '{name}'"
         if len(value) > MAX_SETTING_CHARS or not value.isprintable():
             return f"{setting.label} is too long or holds characters that cannot be typed"
-        if setting.kind == "url" and urlsplit(value).scheme != "https":
+        if (setting.kind == "url" or setting.public) and urlsplit(value).scheme != "https":
             return f"{setting.label} must be an https:// address"
         if setting.pattern is not None and _compiled(setting.pattern).fullmatch(value) is None:
             return f"{setting.label} is not in the expected form"
@@ -304,9 +446,12 @@ class _Manifest(_Strict):
         if self.connect is not None:
             if self.level is not ToolLevel.READ:
                 raise ValueError("only a read-only connector can be connected from the dashboard")
-            if not self.credentials:
+            if self.connect.keyless:
+                if self.credentials:
+                    raise ValueError("a connector with key_format: none may not list credentials")
+            elif not self.credentials:
                 raise ValueError("a connector that can be connected needs a key slot under credentials")
-            if self.connect.read_probe not in self.endpoints:
+            elif self.connect.read_probe not in self.endpoints:
                 raise ValueError("connect.read_probe must be one of the manifest's endpoints")
         return self
 

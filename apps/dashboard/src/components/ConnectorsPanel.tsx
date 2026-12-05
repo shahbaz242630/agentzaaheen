@@ -86,6 +86,8 @@ const STEPS: { step: Step; label: string }[] = [
   { step: "checking", label: "Windows Hello" },
   { step: "result", label: "Result" },
 ];
+// The same steps for a service with no key: nothing to make, only settings to fill in.
+const KEYLESS_LABELS: Partial<Record<Step, string>> = { guide: "What it watches", key: "Settings" };
 
 type Intent = "connect" | "rotate";
 interface Start {
@@ -118,13 +120,25 @@ export function keyProblem(key: string, guide: ConnectGuide): string | null {
   if (key.length < MIN_KEY) return "The key is too short.";
   if (key.length > MAX_KEY) return "The key is too long.";
   if (/\s/.test(key)) return "The key has spaces in it: copy it again, without spaces.";
+  // A kind of key the service refuses in its own words (Stripe's sk_ secret keys): say why, not only "wrong".
+  for (const refusal of guide.key_refusals ?? []) {
+    if (browserPattern(refusal.pattern)?.test(key) === true) {
+      return `${refusal.says.charAt(0).toUpperCase()}${refusal.says.slice(1)}.`;
+    }
+  }
   const shape = browserPattern(guide.key_format);
+  const label = guide.key_label ?? "key for this service";
   if (shape !== null && !shape.test(key)) {
     return guide.key_prefix !== null
-      ? `This is not a ${guide.key_label}: it should start with ${guide.key_prefix}.`
-      : `This is not a ${guide.key_label}. Check the steps above for the kind of key to make.`;
+      ? `This is not a ${label}: it should start with ${guide.key_prefix}.`
+      : `This is not a ${label}. Check the steps above for the kind of key to make.`;
   }
   return null;
+}
+
+// Whether a service is connected with settings alone (key_format: none): no key box, no "New key".
+export function needsKey(of: { needs_key?: boolean | undefined }): boolean {
+  return of.needs_key !== false;
 }
 
 function listValues(text: string): string[] {
@@ -140,7 +154,9 @@ export function settingProblem(setting: ConnectSetting, text: string): string | 
   if (values.length === 0) return setting.required ? `${setting.label} is needed.` : null;
   const shape = setting.pattern === null ? null : browserPattern(setting.pattern);
   for (const value of values) {
-    if (setting.kind === "url" && !value.startsWith("https://")) return `${setting.label} must start with https://`;
+    if ((setting.kind === "url" || setting.public === true) && !value.startsWith("https://")) {
+      return `${setting.label} must start with https://`;
+    }
     if (shape !== null && !shape.test(value)) return `${setting.label} is not in the expected form.`;
   }
   return null;
@@ -211,12 +227,18 @@ function ServiceLine({ service }: { service: ConnectService }) {
     case "disconnected":
       return (
         <p className="text-xs text-muted">
-          Disconnected{service.status_at !== null ? ` ${ago(service.status_at)}` : ""}. Its key was deleted; Connect to
-          use it again.
+          Disconnected{service.status_at !== null ? ` ${ago(service.status_at)}` : ""}.
+          {needsKey(service) ? " Its key was deleted; Connect to use it again." : " Connect to watch it again."}
         </p>
       );
     case "not_connected":
-      return <p className="text-xs text-muted">Not connected. Connect it with a read-only key.</p>;
+      return (
+        <p className="text-xs text-muted">
+          {needsKey(service)
+            ? "Not connected. Connect it with a read-only key."
+            : "Not connected. Connect it by typing the addresses to watch: no key needed."}
+        </p>
+      );
   }
 }
 
@@ -236,6 +258,7 @@ function removeId(project: ProjectConnections, service: ConnectService): string 
 interface ConfirmProps {
   service: string;
   project: string;
+  keyless?: boolean;
   busy: boolean;
   onRemove: () => void;
   onCancel: () => void;
@@ -243,7 +266,7 @@ interface ConfirmProps {
 
 // Remove deletes the sealed key for good, so it asks first, in place. Focus starts on Cancel (the safe
 // choice); Escape cancels too.
-function RemoveConfirm({ service, project, busy, onRemove, onCancel }: ConfirmProps) {
+function RemoveConfirm({ service, project, keyless = false, busy, onRemove, onCancel }: ConfirmProps) {
   const ids = useId();
   const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -262,7 +285,9 @@ function RemoveConfirm({ service, project, busy, onRemove, onCancel }: ConfirmPr
       className={`flex flex-col gap-2.5 ${NOTE_ALERT}`}
     >
       <p id={`${ids}-ask`}>
-        Remove the key for {service} on {project}? The key is deleted and can't be recovered; history is kept.
+        {keyless
+          ? `Remove ${service} on ${project}? It stops watching for good; history is kept.`
+          : `Remove the key for ${service} on ${project}? The key is deleted and can't be recovered; history is kept.`}
       </p>
       <div className="flex gap-2">
         <button type="button" disabled={busy} onClick={onRemove} className={BUTTON_DANGER}>
@@ -333,18 +358,20 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProp
                       )}
                       {WORKING.has(service.status) && (
                         <>
-                          <button
-                            type="button"
-                            disabled={busy || !canSign}
-                            aria-label={`New key for ${where}`}
-                            onClick={() => {
-                              onStart({ intent: "rotate", slug: project.slug, connector: service.connector });
-                            }}
-                            className={BUTTON_GHOST}
-                          >
-                            <KeyRound className="size-3.5" aria-hidden="true" />
-                            New key
-                          </button>
+                          {needsKey(service) && (
+                            <button
+                              type="button"
+                              disabled={busy || !canSign}
+                              aria-label={`New key for ${where}`}
+                              onClick={() => {
+                                onStart({ intent: "rotate", slug: project.slug, connector: service.connector });
+                              }}
+                              className={BUTTON_GHOST}
+                            >
+                              <KeyRound className="size-3.5" aria-hidden="true" />
+                              New key
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={busy}
@@ -380,6 +407,7 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProp
                       <RemoveConfirm
                         service={service.display_name}
                         project={project.name}
+                        keyless={!needsKey(service)}
                         busy={busy}
                         onRemove={() => {
                           setAsking(null);
@@ -508,22 +536,26 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
   const today = new Date().toISOString().slice(0, 10);
   const endsWrong = ends !== "" && ends <= today ? "The end date must be after today." : null;
   const unprovable = guide?.write_proof === "unavailable";
+  // Probes run AND the owner's word is needed (Stripe: some writes cannot be probed safely).
+  const partlyProvable = guide?.write_proof === "probe" && guide.attest_required === true;
+  const needsWord = unprovable || partlyProvable;
+  // A service with no key (uptime): settings only, confirmed with Windows Hello; nothing to paste or test.
+  const keyless = guide !== null && !needsKey(guide);
+  const settingsReady = Object.values(settingProblems).every((p) => p === null);
   const ready =
     guide !== null &&
-    (!unprovable || attested) &&
-    cleanedKey !== "" &&
-    keyWrong === null &&
-    endsWrong === null &&
-    Object.values(settingProblems).every((p) => p === null);
+    settingsReady &&
+    (keyless ||
+      ((!needsWord || attested) && cleanedKey !== "" && keyWrong === null && endsWrong === null));
 
   function send() {
     if (!ready || slug === null || connector === null) return;
-    const sentKey = cleanedKey;
+    const sentKey = keyless ? "" : cleanedKey;
     setKey(""); // never kept on the page once it is sent
     setProblem(null);
     setStep("checking");
-    const expires_at = ends === "" ? null : `${ends}T23:59:59Z`;
-    const attest_read_only = unprovable && attested;
+    const expires_at = ends === "" || keyless ? null : `${ends}T23:59:59Z`;
+    const attest_read_only = needsWord && attested;
     const asked =
       intent === "connect"
         ? (() => {
@@ -557,7 +589,9 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
     );
   }
 
-  const shownSteps = STEPS.filter(({ step: s }) => !preset || (s !== "project" && s !== "service"));
+  const shownSteps = STEPS.filter(({ step: s }) => !preset || (s !== "project" && s !== "service")).map((one) =>
+    keyless ? { ...one, label: KEYLESS_LABELS[one.step] ?? one.label } : one,
+  );
   const title =
     intent === "rotate" ? `New key for ${name}${project ? ` on ${project.name}` : ""}` : "Connect a service";
 
@@ -705,35 +739,47 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
       {step === "guide" && guide !== null && (
         <div className="flex flex-col gap-4">
           <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
-            Make a read-only key at {guide.display_name}
+            {keyless ? `What ${guide.display_name} watches` : `Make a read-only key at ${guide.display_name}`}
           </h3>
           <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-[13px] text-body">
             {guide.steps.map((text) => (
               <li key={text}>{text}</li>
             ))}
           </ol>
-          <div>
-            <a href={guide.deep_link} target="_blank" rel="noopener noreferrer" className={BUTTON}>
-              <ExternalLink className="size-4" aria-hidden="true" />
-              Open {guide.display_name}
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
-          </div>
-          <div className={NOTE_PLAIN}>
-            <p className="font-medium">Tick exactly these permissions, and nothing else:</p>
-            <ul aria-label="Permissions to tick" className="mt-1.5 flex flex-col gap-1">
-              {guide.required_read_permissions.map((permission) => (
-                <li key={permission} className="flex items-start gap-1.5">
-                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
-                  {permission}
-                </li>
-              ))}
-            </ul>
-            <p className="mt-2 text-xs text-muted">
-              We test the key before saving it: it must be able to read and must be refused when it tries to change
-              something. A key that can change anything is not saved.
-            </p>
-          </div>
+          {guide.deep_link !== null && (
+            <div>
+              <a href={guide.deep_link} target="_blank" rel="noopener noreferrer" className={BUTTON}>
+                <ExternalLink className="size-4" aria-hidden="true" />
+                Open {guide.display_name}
+                <span className="sr-only"> (opens in a new tab)</span>
+              </a>
+            </div>
+          )}
+          {keyless ? (
+            <div className={NOTE_PLAIN}>
+              <p className="font-medium">No key is needed.</p>
+              <p className="mt-1.5 text-xs text-muted">
+                Only public https addresses can be watched: each is checked before it is saved. You confirm the
+                addresses with Windows Hello, because they change what is asked on your behalf.
+              </p>
+            </div>
+          ) : (
+            <div className={NOTE_PLAIN}>
+              <p className="font-medium">Tick exactly these permissions, and nothing else:</p>
+              <ul aria-label="Permissions to tick" className="mt-1.5 flex flex-col gap-1">
+                {guide.required_read_permissions.map((permission) => (
+                  <li key={permission} className="flex items-start gap-1.5">
+                    <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
+                    {permission}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-muted">
+                We test the key before saving it: it must be able to read and must be refused when it tries to change
+                something. A key that can change anything is not saved.
+              </p>
+            </div>
+          )}
           <div className="flex gap-2">
             {!preset && (
               <button
@@ -754,7 +800,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
               }}
               className={BUTTON_PRIMARY}
             >
-              I have the key
+              {keyless ? "Next" : "I have the key"}
             </button>
           </div>
         </div>
@@ -769,7 +815,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
           }}
         >
           <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
-            {intent === "connect" ? "Settings and key" : "The new key"}
+            {keyless ? "Settings" : intent === "connect" ? "Settings and key" : "The new key"}
           </h3>
           {intent === "connect" &&
             guide.settings.map((setting) => {
@@ -806,67 +852,71 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
           {intent === "rotate" && service !== null && Object.keys(service.settings).length > 0 && (
             <p className="text-[13px] text-muted">Its settings stay as they are.</p>
           )}
-          <div>
-            <label htmlFor={`${ids}-key`} className={LABEL}>
-              {guide.key_label}
-            </label>
-            <input
-              id={`${ids}-key`}
-              type="password"
-              value={key}
-              onChange={(event) => {
-                setKey(event.target.value);
-              }}
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={MAX_KEY}
-              aria-invalid={keyWrong !== null}
-              aria-describedby={`${ids}-key-check`}
-              placeholder={guide.key_prefix !== null ? `${guide.key_prefix}…` : "Paste the key"}
-              className={FIELD_MONO}
-            />
-            <p id={`${ids}-key-check`} aria-live="polite" className="mt-1 text-xs text-muted">
-              {cleanedKey === "" ? (
-                guide.key_prefix !== null ? (
-                  `A ${guide.key_label} starts with ${guide.key_prefix}. It is sent once and never shown again.`
+          {!keyless && (
+            <div>
+              <label htmlFor={`${ids}-key`} className={LABEL}>
+                {guide.key_label}
+              </label>
+              <input
+                id={`${ids}-key`}
+                type="password"
+                value={key}
+                onChange={(event) => {
+                  setKey(event.target.value);
+                }}
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={MAX_KEY}
+                aria-invalid={keyWrong !== null}
+                aria-describedby={`${ids}-key-check`}
+                placeholder={guide.key_prefix !== null ? `${guide.key_prefix}…` : "Paste the key"}
+                className={FIELD_MONO}
+              />
+              <p id={`${ids}-key-check`} aria-live="polite" className="mt-1 text-xs text-muted">
+                {cleanedKey === "" ? (
+                  guide.key_prefix !== null ? (
+                    `A ${guide.key_label ?? "key"} starts with ${guide.key_prefix}. It is sent once and never shown again.`
+                  ) : (
+                    "It is sent once and never shown again."
+                  )
+                ) : keyWrong !== null ? (
+                  <span className="text-ink">{keyWrong}</span>
                 ) : (
-                  "It is sent once and never shown again."
-                )
-              ) : keyWrong !== null ? (
-                <span className="text-ink">{keyWrong}</span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-ink">
-                  <CircleCheck className="size-3.5 text-ok" aria-hidden="true" />
-                  Looks like a {guide.key_label}.
-                </span>
-              )}
-            </p>
-          </div>
-          <div>
-            <label htmlFor={`${ids}-ends`} className={LABEL}>
-              The key's end date (optional)
-            </label>
-            <input
-              id={`${ids}-ends`}
-              type="date"
-              value={ends}
-              min={today}
-              onChange={(event) => {
-                setEnds(event.target.value);
-              }}
-              aria-invalid={endsWrong !== null}
-              aria-describedby={`${ids}-ends-hint`}
-              className={`${FIELD} w-auto`}
-            />
-            <p id={`${ids}-ends-hint`} className="mt-1 text-xs text-muted">
-              {endsWrong ??
-                (guide.expiry === "ask"
-                  ? "Enter the end date you set for the key, so you are reminded before it ends."
-                  : guide.expiry === "header"
-                    ? `Leave it empty: ${guide.display_name} says when the key ends.`
-                    : `Leave it empty and you will be reminded to make a new key after ${guide.default_days ?? 90} days.`)}
-            </p>
-          </div>
+                  <span className="inline-flex items-center gap-1 text-ink">
+                    <CircleCheck className="size-3.5 text-ok" aria-hidden="true" />
+                    Looks like a {guide.key_label}.
+                  </span>
+                )}
+              </p>
+            </div>
+          )}
+          {!keyless && (
+            <div>
+              <label htmlFor={`${ids}-ends`} className={LABEL}>
+                The key's end date (optional)
+              </label>
+              <input
+                id={`${ids}-ends`}
+                type="date"
+                value={ends}
+                min={today}
+                onChange={(event) => {
+                  setEnds(event.target.value);
+                }}
+                aria-invalid={endsWrong !== null}
+                aria-describedby={`${ids}-ends-hint`}
+                className={`${FIELD} w-auto`}
+              />
+              <p id={`${ids}-ends-hint`} className="mt-1 text-xs text-muted">
+                {endsWrong ??
+                  (guide.expiry === "ask"
+                    ? "Enter the end date you set for the key, so you are reminded before it ends."
+                    : guide.expiry === "header"
+                      ? `Leave it empty: ${guide.display_name} says when the key ends.`
+                      : `Leave it empty and you will be reminded to make a new key after ${guide.default_days ?? 90} days.`)}
+              </p>
+            </div>
+          )}
           {guide.write_proof === "unavailable" && (
             <div className={NOTE_WARN}>
               <p className="flex items-start gap-1.5 font-medium">
@@ -889,6 +939,27 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
               </label>
             </div>
           )}
+          {partlyProvable && (
+            <div className={NOTE_WARN}>
+              <p className="flex items-start gap-1.5 font-medium">
+                <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+                We test that the key is refused on every change {guide.display_name} lets us try safely.
+              </p>
+              <p className="mt-1">Some changes cannot be tried safely, so for those we need your word too:</p>
+              <label className="mt-2 flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  checked={attested}
+                  required
+                  onChange={(event) => {
+                    setAttested(event.target.checked);
+                  }}
+                  className="mt-0.5 accent-brand"
+                />
+                I made this key with Read permissions only, and no Write permission anywhere.
+              </label>
+            </div>
+          )}
           {!canSign && (
             <p className={NOTE_WARN}>Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
           )}
@@ -905,7 +976,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
             </button>
             <button type="submit" disabled={!ready || !canSign} className={BUTTON_PRIMARY}>
               <ScanFace className="size-4" aria-hidden="true" />
-              Test the key with Windows Hello
+              {keyless ? "Confirm with Windows Hello" : "Test the key with Windows Hello"}
             </button>
           </div>
         </form>
@@ -913,8 +984,9 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
 
       {step === "checking" && (
         <p ref={heading} tabIndex={-1} role="status" className="text-[13px] text-body outline-none">
-          Confirm with Windows Hello, then we test the key with {name}: one read it must be allowed, and one change it
-          must be refused. Nothing is saved unless both go as they should.
+          {keyless
+            ? `Confirm with Windows Hello to let ${name} watch these addresses. Nothing is saved or asked until you do.`
+            : `Confirm with Windows Hello, then we test the key with ${name}: one read it must be allowed, and one change it must be refused. Nothing is saved unless both go as they should.`}
         </p>
       )}
 
@@ -928,17 +1000,26 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
             <CircleCheck className="size-4 text-ok" aria-hidden="true" />
             {intent === "connect" ? `${name} is connected and live` : `${name} has its new key`}
           </h3>
-          <ProbeLines
-            result={result}
-            unverified={guide?.write_proof === "unavailable" ? writeUnverified(name, guide.unverified_reason) : null}
-          />
+          {result.probes.length > 0 && (
+            <ProbeLines
+              result={result}
+              unverified={guide?.write_proof === "unavailable" ? writeUnverified(name, guide.unverified_reason) : null}
+            />
+          )}
+          {result.code === "connect.accepted_proven_and_attested" && (
+            <p className="flex items-start gap-2 text-[13px] text-ink">
+              <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+              Refused on every change we could test. The changes that cannot be tested safely rest on your word: no
+              Write permission anywhere.
+            </p>
+          )}
           {result.key_expires_at !== null && (
             <p className="text-[13px] text-body">
               {name} says this key ends on {day(result.key_expires_at)}. You will be reminded before then.
             </p>
           )}
           <p className="text-[13px] text-body">
-            The key is locked in the vault and never shown again.
+            {keyless ? "No key was needed, so nothing was stored in the vault." : "The key is locked in the vault and never shown again."}
             {project !== null && ` The first numbers show on ${project.name}'s page within a few minutes.`}
           </p>
           <div>
@@ -1119,13 +1200,13 @@ export function ConnectorsPanel({ canSign }: Props) {
         onDisconnect={(project, service) => {
           takeAway(
             api.disconnect(project.slug, service.connector),
-            `${service.display_name} is disconnected from ${project.name}. Its key was deleted.`,
+            `${service.display_name} is disconnected from ${project.name}.${needsKey(service) ? " Its key was deleted." : ""}`,
           );
         }}
         onRemove={(project, service) => {
           takeAway(
             api.removeConnection(project.slug, service.connector),
-            `${service.display_name} is removed from ${project.name}. Its key was deleted; its history is kept.`,
+            `${service.display_name} is removed from ${project.name}. ${needsKey(service) ? "Its key was deleted; its" : "Its"} history is kept.`,
           );
         }}
       />

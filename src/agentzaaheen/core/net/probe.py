@@ -6,14 +6,16 @@ literal), no credentials, no query, a plain path. Redirects are reported, not
 followed. The connection is closed as soon as the status line arrives: the
 page is never read, so nothing a server sends can reach Agent Zaaheen. No retries:
 one failed answer is what the card should show. Implements the SDK's
-``StatusGetter``.
+``StatusGetter``. :class:`PublicStatusProbe` is the same for addresses a
+customer typed in (uptime connected from the dashboard): every number the name
+points to must be public, and the connection is pinned to it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import TracebackType
 from typing import Self
 from urllib.parse import urlsplit
@@ -22,6 +24,7 @@ import httpx
 
 from agentzaaheen.core.net.client import NetPolicy, check_host, check_path
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
+from agentzaaheen.core.net.public import Resolver, check_public, pinned_base, resolve
 from agentzaaheen.core.sdk import StatusAnswer, get_logger, say, span
 
 USER_AGENT = "AgentZaaheen-uptime/1"
@@ -104,6 +107,80 @@ class StatusProbe:
                 async with self._http.stream("GET", checked) as response:
                     return response.status_code
         except (TimeoutError, httpx.TimeoutException):
+            raise NetError(NetErrorCode.TIMEOUT, "the address did not answer in time") from None
+        except httpx.TransportError:
+            raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the address") from None
+
+
+class _ConnectFailedError(Exception):
+    """A connect to one number failed before anything was sent: the next number may be tried."""
+
+    def __init__(self, error: NetError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+class PublicStatusProbe(StatusProbe):
+    """Status-only GETs to addresses a customer gave a connection with no key (uptime, F21).
+
+    As :class:`StatusProbe` (https, default port, a name on this probe's allowlist, which is the
+    connection's own addresses; no query; the page never read; redirects not followed), and
+    before each GET every number the name points to must be public (``core.net.public``). The
+    connection then goes to that exact number, the name kept for TLS and the Host header
+    (**pinned**), so a name cannot point somewhere private between the check and the request.
+
+    It is handed to the connector as its reader; it reads no JSON at all (those calls are refused).
+    """
+
+    def __init__(
+        self,
+        allowed_hosts: frozenset[str],
+        *,
+        resolver: Resolver = resolve,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        transport: httpx.AsyncBaseTransport | None = None,
+        clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
+        super().__init__(allowed_hosts, timeout_s=timeout_s, transport=transport, clock=clock)
+        self._resolver = resolver
+
+    async def get_json(self, path: str, params: Mapping[str, str]) -> dict[str, object]:  # noqa: ARG002
+        """Refused: an uptime probe reads no data, only an address's status."""
+        raise NetError(NetErrorCode.BLOCKED, "an uptime probe reads no data")
+
+    async def get_json_list(self, path: str, params: Mapping[str, str]) -> list[object]:  # noqa: ARG002
+        """Refused: an uptime probe reads no data, only an address's status."""
+        raise NetError(NetErrorCode.BLOCKED, "an uptime probe reads no data")
+
+    async def _status(self, checked: str) -> int:
+        parts = urlsplit(checked)
+        host = parts.hostname or ""
+        try:
+            async with asyncio.timeout(self._policy.total_timeout_s):
+                numbers = sorted(await check_public(host, self._resolver), key=lambda number: ":" in number)
+                failure = NetError(NetErrorCode.UNAVAILABLE, "could not reach the address")
+                for number in numbers:  # IPv4 first; only a failed connect moves on (nothing was sent)
+                    try:
+                        return await self._pinned(pinned_base(number) + (parts.path or "/"), host)
+                    except _ConnectFailedError as exc:
+                        failure = exc.error
+                raise failure
+        except (TimeoutError, httpx.TimeoutException):
+            raise NetError(NetErrorCode.TIMEOUT, "the address did not answer in time") from None
+
+    async def _pinned(self, target: str, host: str) -> int:
+        try:
+            async with self._http.stream(
+                "GET", target, headers={"Host": host}, extensions={"sni_hostname": host}
+            ) as response:
+                return response.status_code
+        except httpx.ConnectTimeout:
+            raise _ConnectFailedError(NetError(NetErrorCode.TIMEOUT, "the address took too long")) from None
+        except httpx.ConnectError:
+            raise _ConnectFailedError(
+                NetError(NetErrorCode.UNAVAILABLE, "could not reach the address")
+            ) from None
+        except httpx.TimeoutException:
             raise NetError(NetErrorCode.TIMEOUT, "the address did not answer in time") from None
         except httpx.TransportError:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the address") from None

@@ -378,3 +378,18 @@ def test_the_currency_flag_takes_three_letters_only() -> None:
     assert dashboard._parser().parse_args([]).stripe_currency == "AED"
     with pytest.raises(SystemExit):
         dashboard._parser().parse_args(["--stripe-currency", "dirham"])
+
+
+def test_without_a_reread_list_the_card_shows_the_read_at_start_only() -> None:
+    stripe = world.StripeWorld()
+    portfolio = dashboard_stripe.stripe_portfolio(
+        SamplePortfolio(world.NOW),
+        "S",
+        {"S": FAKE_KEY},
+        clock=Clock(world.NOW),
+        transport=httpx.MockTransport(stripe.serve),
+    )
+    detail = portfolio.project("zaaheen")
+    assert detail is not None
+    card = next(c for c in detail.cards if c.id == "stripe")
+    assert card.last_success_at == world.NOW  # read once at start, nothing scheduled to read it again

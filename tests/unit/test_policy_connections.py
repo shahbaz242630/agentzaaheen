@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,7 +25,9 @@ from pydantic import SecretStr
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy.access import Channel, Role
 from agentzaaheen.core.policy.connections import (
+    KEYLESS_SAYS,
     MAX_ATTEMPTS,
+    AddressCheck,
     AttemptLimiter,
     ConnectorControl,
     ConnectOutcome,
@@ -32,6 +35,7 @@ from agentzaaheen.core.policy.connections import (
     ConnectVerdict,
     connect_purpose,
     key_problem,
+    keyless_purpose,
     probe_codes,
     recheck_probe,
     settings_print,
@@ -273,6 +277,7 @@ class _Setup:
         vault: bool = True,
         spec: ConnectSpec = SPEC,
         connector: _Acme | None = None,
+        address_check: AddressCheck | None = None,
     ) -> None:
         self.pool = _Pool(row)
         self.http = _Http(
@@ -292,6 +297,7 @@ class _Setup:
             connectable=self.connector,
             host="api.acme.test",
             key_headers=lambda key: {"Authorization": SecretStr(f"Bearer {key.get_secret_value()}")},
+            address_check=address_check,
         )
 
         @asynccontextmanager
@@ -928,3 +934,320 @@ def test_a_recheck_with_settings_that_no_longer_fit_proves_nothing() -> None:
     result = run(recheck_probe(_plan(PER_ACCOUNT, _Shop()), {"account": "A/B"}, KEY, _opener(http, seen)))
     assert (result.verdict, result.code) == (ProbeVerdict.UNEXPECTED, "connect.bad_route")
     assert http.sent == []
+
+
+# ---- a service with no key (uptime) ---------------------------------------------------------------------
+
+NO_KEY = SecretStr("")
+WATCH: dict[str, Any] = {"addresses": ["https://shop.example.com", "https://shop.example.com/sign-in"]}
+KEYLESS = ConnectSpec.model_validate(
+    {
+        "display_name": "Watch",
+        "applies_to": "any",
+        "key_format": "none",
+        "settings": [
+            {
+                "name": "addresses",
+                "label": "Addresses to watch",
+                "kind": "list",
+                "public": True,
+                "pattern": r"^https://[a-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$",
+            }
+        ],
+        "guide": {"steps": ["Type the addresses to watch."]},
+        "cards": ["uptime"],
+        "reread": "5m",
+    }
+)
+
+
+class _Addresses:
+    """A stand-in for ``core.net.public_url_problem``: names under ``.example.com`` are public."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def __call__(self, url: str) -> str | None:
+        self.asked.append(url)
+        host = urlsplit(url).hostname or ""
+        return None if host.endswith(".example.com") else "points inside a private network"
+
+
+def _connections_written(setup: _Setup) -> list[str]:
+    return [sql for _, sql, _ in setup.pool.statements() if _kind(sql) == "workspace_connectors"]
+
+
+def _keyless(**kw: Any) -> tuple[_Setup, _Addresses]:
+    addresses = _Addresses()
+    return _Setup(spec=KEYLESS, address_check=addresses, **kw), addresses
+
+
+def test_a_service_with_no_key_connects_with_its_settings_alone_in_one_transaction(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup, addresses = _keyless(vault=False)  # no vault needed: there is nothing to seal
+    outcome = setup.connect(NO_KEY, WATCH)
+    assert (outcome.verdict, outcome.says, outcome.key, outcome.alarm) == (
+        ConnectVerdict.DONE,
+        KEYLESS_SAYS,
+        None,
+        False,
+    )
+    assert setup.opened == []  # no probe client, no probe
+    assert setup.http.sent == []
+    assert setup.sealer.sealed == []
+    assert addresses.asked == WATCH["addresses"]
+    # Windows Hello signed these settings, marked as having no key.
+    assert setup.hello.purposes == [keyless_purpose(WORKSPACE, "acme", WATCH)]
+    assert setup.hello.purposes[0].endswith(":keyless")
+    writes = [(n, _kind(sql)) for n, sql, _ in setup.pool.statements() if _kind(sql) != "read"]
+    assert [kind for _, kind in writes] == ["workspace_connectors", "chain lock", "audit_log"]
+    assert len({n for n, _ in writes}) == 1
+    (upsert,) = [args for _, sql, args in setup.pool.touching("workspace_connectors") if "INSERT" in sql]
+    assert upsert[8] == ["probe.keyless", "probe.addresses_public"]
+    (audit,) = setup.pool.audits()
+    assert (audit[4], audit[5], audit[6]) == ("connections.connect", "allow", "connections.done")
+    events = [line["event"] for line in _lines(capsys)]
+    assert "connector_connected_keyless" in events
+    assert "connector_connect_started" not in events
+
+
+def test_the_keyless_purpose_binds_the_settings_and_never_a_key() -> None:
+    purpose = keyless_purpose(WORKSPACE, "acme", WATCH)
+    other = keyless_purpose(WORKSPACE, "acme", {"addresses": ["https://other.example.com"]})
+    assert purpose != other
+    assert purpose != connect_purpose(WORKSPACE, "acme", WATCH, NO_KEY)
+
+
+def test_options_for_a_service_with_no_key_sign_its_settings() -> None:
+    setup, _ = _keyless(vault=False)
+    options = run(setup.control.connect_options("acme", WATCH, NO_KEY))
+    assert options == {"challenge": "x"}
+    assert setup.hello.purposes == [keyless_purpose(WORKSPACE, "acme", WATCH)]
+
+
+def test_a_service_with_no_key_still_needs_windows_hello() -> None:
+    setup, _ = _keyless()
+    asked = setup.connect(NO_KEY, WATCH, credential=None)
+    assert asked.verdict is ConnectVerdict.NEEDS_PASSKEY
+    failed, _ = _keyless(hello=_Hello(good=False))
+    assert failed.connect(NO_KEY, WATCH).verdict is ConnectVerdict.PASSKEY_FAILED
+    assert _connections_written(failed) == []
+
+
+def test_a_key_given_to_a_service_with_no_key_is_refused() -> None:
+    setup, _ = _keyless()
+    outcome = setup.connect(KEY, WATCH)
+    assert outcome.verdict is ConnectVerdict.BAD_KEY
+    assert "needs no key" in outcome.says
+    assert KEY.get_secret_value() not in outcome.says
+    assert setup.hello.purposes == []
+
+
+@pytest.mark.parametrize(
+    ("addresses", "why"),
+    [
+        (["http://shop.example.com"], "not in the expected form"),  # plain http: the pattern refuses it
+        (["https://10.0.0.1"], "points inside a private network"),  # an IP number: the address check
+        (["https://router.lan"], "points inside a private network"),
+        (["https://shop.example.com", "https://intranet.internal"], "points inside a private network"),
+        ([], "Addresses to watch is needed"),
+    ],
+)
+def test_an_address_that_is_not_public_https_is_refused_before_windows_hello(
+    addresses: list[str], why: str
+) -> None:
+    setup, _ = _keyless()
+    outcome = setup.connect(NO_KEY, {"addresses": addresses})
+    assert outcome.verdict is ConnectVerdict.BAD_SETTINGS
+    assert why in outcome.says
+    assert setup.hello.purposes == []
+    assert _connections_written(setup) == []
+
+
+def test_addresses_that_cannot_be_checked_are_never_watched() -> None:
+    setup = _Setup(spec=KEYLESS)  # a plan with public settings but no address check
+    outcome = setup.connect(NO_KEY, WATCH)
+    assert outcome.verdict is ConnectVerdict.BAD_SETTINGS
+    assert "cannot be checked here" in outcome.says
+
+
+def test_a_service_with_no_key_has_no_new_key() -> None:
+    setup, _ = _keyless(row=_row("live", settings=dict(WATCH)))
+    outcome = setup.rotate(NO_KEY)
+    assert outcome.verdict is ConnectVerdict.NO_KEY_TO_REPLACE
+    assert "no key to replace" in outcome.says
+    assert setup.hello.purposes == []
+
+
+def test_a_service_with_no_key_disconnects_without_windows_hello() -> None:
+    setup, _ = _keyless(row=_row("live", settings=dict(WATCH)))
+    outcome = run(setup.control.disconnect("acme", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW))
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert setup.hello.purposes == []
+
+
+# ---- several write probes: every one must be refused ----------------------------------------------------
+
+ROUTES = ("/v1/items", "/v1/refunds", "/v1/payouts")
+MULTI = ConnectSpec.model_validate(
+    {
+        **{k: v for k, v in SPEC_FIELDS.items() if k != "write_probe"},
+        "write_probes": [f"POST {r}" for r in ROUTES],
+    }
+)
+
+
+class _RouteHttp(_Http):
+    """Answers each write route on its own (403 unless named), the read with 200."""
+
+    def __init__(self, writable: Mapping[str, ProbeAnswer]) -> None:
+        super().__init__({"GET": ProbeAnswer(200), "POST": ProbeAnswer(403)})
+        self._writable = writable
+
+    async def probe(
+        self, method: ProbeMethod, path: str, *, params: Mapping[str, str], body: Mapping[str, object] | None
+    ) -> ProbeAnswer:
+        answer = await super().probe(method, path, params=params, body=body)
+        return self._writable.get(path, answer) if method == "POST" else answer
+
+
+class _Every(_Acme):
+    """A connector that tries each write route in turn and stops at the first not refused (Stripe's way)."""
+
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        result = write_unverified()
+        for route in ROUTES:
+            answer = await http.probe("POST", route, params={}, body={})
+            result = judge_write(answer.status, None, self.refusal)
+            if result.verdict is not ProbeVerdict.REFUSED_AS_EXPECTED:
+                return result
+        return result
+
+
+class _Lazy(_Acme):
+    """A broken connector: it says "refused" after trying the first route only."""
+
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        answer = await http.probe("POST", ROUTES[0], params={}, body={})
+        return judge_write(answer.status, None, self.refusal)
+
+
+class _Liar(_Acme):
+    """A broken connector: it sends every route but says "refused" whatever the answers."""
+
+    async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        for route in ROUTES:
+            await http.probe("POST", route, params={}, body={})
+        return judge_write(403, None, self.refusal)
+
+
+def _recheck(
+    connector: _Acme, writable: Mapping[str, ProbeAnswer]
+) -> tuple[ProbeResult, _RouteHttp, list[Any]]:
+    http, seen = _RouteHttp(writable), list[tuple[str, ...]]()
+    return run(recheck_probe(_plan(MULTI, connector), SETTINGS, KEY, _opener(http, seen))), http, seen
+
+
+def test_a_key_refused_on_every_write_route_is_accepted() -> None:
+    setup = _Setup(spec=MULTI, connector=_Every())
+    setup.http = _RouteHttp({})
+    outcome = run(
+        setup.control.connect(
+            "acme", SETTINGS, KEY, SIGNED, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW
+        )
+    )
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert setup.routes == [
+        ("GET /v1/items", *(f"POST {r}" for r in ROUTES))
+    ]  # the client may send all of them
+
+
+def test_a_key_refused_on_all_but_one_write_route_is_refused() -> None:
+    setup = _Setup(spec=MULTI, connector=_Every())
+    setup.http = _RouteHttp({"/v1/refunds": ProbeAnswer(400)})
+    outcome = run(
+        setup.control.connect(
+            "acme", SETTINGS, KEY, SIGNED, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW
+        )
+    )
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    assert outcome.key is not None
+    assert (outcome.key.reason.value, outcome.key.write.status) == ("connect.key_can_write", 400)
+    assert ("POST", "/v1/payouts") not in setup.http.sent  # it stopped at the first that was not refused
+    assert setup.sealer.sealed == []
+
+
+def test_the_daily_recheck_runs_every_write_route_and_catches_one_turning_writable() -> None:
+    fine, http, seen = _recheck(_Every(), {})
+    assert fine.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
+    assert [path for method, path in http.sent if method == "POST"] == list(ROUTES)
+    assert seen == [("GET /v1/items", *(f"POST {r}" for r in ROUTES))]
+    later, _, _ = _recheck(_Every(), {"/v1/payouts": ProbeAnswer(201)})
+    assert (later.verdict, later.status) == (ProbeVerdict.KEY_CAN_WRITE, 201)
+
+
+def test_the_core_does_not_take_a_connectors_word_for_every_route() -> None:
+    lazy, _, _ = _recheck(_Lazy(), {})
+    assert (lazy.verdict, lazy.code) == (ProbeVerdict.UNEXPECTED, "connect.write_probes_incomplete")
+    liar, _, _ = _recheck(_Liar(), {"/v1/refunds": ProbeAnswer(422)})
+    assert (liar.verdict, liar.status) == (ProbeVerdict.KEY_CAN_WRITE, 422)
+    odd, _, _ = _recheck(_Liar(), {"/v1/payouts": ProbeAnswer(404)})
+    assert (odd.verdict, odd.status) == (ProbeVerdict.UNEXPECTED, 404)
+
+
+def test_a_single_write_probe_works_as_before() -> None:
+    result, http, seen = _recheck_single()
+    assert result.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
+    assert seen == [("GET /v1/items", "POST /v1/items")]
+    assert http.sent == [("POST", "/v1/items")]
+
+
+def _recheck_single() -> tuple[ProbeResult, _Http, list[tuple[str, ...]]]:
+    http, seen = _Http({"GET": ProbeAnswer(200), "POST": ProbeAnswer(403)}), list[tuple[str, ...]]()
+    return run(recheck_probe(_plan(SPEC), SETTINGS, KEY, _opener(http, seen))), http, seen
+
+
+# ---- probes plus the owner's word (attest: required) ----------------------------------------------------
+
+PROBED_AND_ATTESTED = MULTI.model_copy(update={"attest": "required"})
+
+
+def _attesting(**kw: Any) -> _Setup:
+    setup = _Setup(spec=PROBED_AND_ATTESTED, connector=_Every())
+    setup.http = _RouteHttp(kw.pop("writable", {}))
+    return setup
+
+
+def test_without_the_owners_word_nothing_is_sent_even_where_writes_can_be_probed() -> None:
+    setup = _attesting()
+    outcome = setup.connect()
+    assert outcome.verdict is ConnectVerdict.NEEDS_ATTESTATION
+    assert setup.http.sent == []
+    assert setup.hello.purposes == []
+
+
+def test_every_probe_refused_and_the_owners_word_connects_and_both_are_audited() -> None:
+    setup = _attesting()
+    outcome = setup.connect(attested=True)
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert outcome.key is not None
+    assert outcome.key.reason.value == "connect.accepted_proven_and_attested"
+    assert [path for method, path in setup.http.sent if method == "POST"] == list(ROUTES)
+    assert setup.hello.purposes[0].endswith(":attested")
+    (audit,) = setup.pool.audits()
+    details = _audit_details(audit)
+    assert (details["key_reason"], details["write_attested_for_rest"], details["write_unverified"]) == (
+        "connect.accepted_proven_and_attested",
+        True,
+        False,
+    )
+
+
+def test_the_owners_word_never_rescues_a_probe_that_was_not_refused() -> None:
+    setup = _attesting(writable={"/v1/payouts": ProbeAnswer(400)})
+    outcome = setup.connect(attested=True)
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    assert outcome.key is not None
+    assert outcome.key.reason.value == "connect.key_can_write"
+    assert setup.sealer.sealed == []

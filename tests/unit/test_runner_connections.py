@@ -599,9 +599,15 @@ def test_plug_from_a_connect_block() -> None:
     class Spec:
         reread = timedelta(minutes=15)
         recheck = timedelta(days=1)
+        keyless = False
 
     stripe = Connector()
     assert Plug.from_spec(stripe, Spec()) == Plug(stripe, timedelta(minutes=15), timedelta(days=1))  # type: ignore[arg-type]
+
+    class NoKey(Spec):
+        keyless = True
+
+    assert Plug.from_spec(stripe, NoKey()).keyless  # type: ignore[arg-type]
 
 
 # --- the daily re-check ----------------------------------------------------------------------------
@@ -975,6 +981,69 @@ def test_a_reader_that_ended_is_started_again(monkeypatch: pytest.MonkeyPatch) -
         assert manager.running == {(ACME, "stripe")}
         assert manager._watches[(ACME, "stripe")].task is not old
         assert stripe.reads == 2
+        await manager.close()
+
+    asyncio.run(go())
+
+
+# --- a connection with no key (uptime) -------------------------------------------------------------------
+
+
+def test_a_connection_with_no_key_opens_nothing_and_is_never_rechecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    Said(monkeypatch)
+    made: list[ConnectionRow] = []
+
+    @asynccontextmanager
+    async def keyless(row: ConnectionRow) -> AsyncIterator[JsonReader]:
+        made.append(row)
+        yield object()  # type: ignore[misc]  # the fake connector never calls it
+
+    async def go() -> None:
+        clock = Clock()
+        sleep, keys, ledger, checker = Sleeper(clock, rounds=30), Keys(), Ledger(), Checker([])
+        watch = Connector("uptime")
+        manager = ConnectorManager(
+            ledger,
+            {"uptime": Plug(watch, HOUR, keyless=True)},
+            _board(clock),
+            open_key=keys.open,
+            client_for=keys.client,
+            recheck=checker.bind(clock),
+            clock=clock,
+            sleep=sleep,
+            keyless_client=keyless,
+        )
+        row = _row("uptime", settings={"addresses": ["https://shop.example.com"]})
+        await manager.start(row, "acme")
+        await _settle()
+        assert watch.reads == 31
+        assert keys.opened == []  # no key is ever opened
+        assert checker.calls == []  # a day passed: still no re-check, there is no key to re-check
+        assert {r.connector for r in made} == {"uptime"}
+        assert watch.settings[0] == {"addresses": ("https://shop.example.com",)}
+        await manager.close()
+
+    asyncio.run(go())
+
+
+def test_a_connection_with_no_key_and_no_client_fails_its_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+
+    async def go() -> None:
+        clock = Clock()
+        ledger = Ledger()
+        manager = _manager(
+            ledger,
+            _board(clock),
+            Keys(),
+            Sleeper(clock),
+            plugs={"uptime": Plug(Connector("uptime"), HOUR, keyless=True)},
+        )
+        await manager.start(_row("uptime"), "acme")
+        await _settle()
+        assert ledger.reads == [("uptime", "source.refused")]
         await manager.close()
 
     asyncio.run(go())

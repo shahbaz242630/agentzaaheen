@@ -95,6 +95,7 @@ def test_the_block_is_read_with_durations_and_expiry_understood(tmp_path: Path) 
     assert spec is not None
     assert (spec.display_name, spec.applies_to, spec.cards) == ("Acme Billing", "any", ("revenue",))
     assert (spec.reread, spec.recheck) == (timedelta(hours=1), timedelta(days=1))
+    assert spec.expiry is not None
     assert (spec.expiry.kind, spec.expiry.days, spec.expiry.header) == ("default", 90, None)
     assert [s.name for s in spec.settings] == ["account", "site"]
     assert spec.settings[1].required is False
@@ -124,6 +125,7 @@ def test_the_three_ways_to_know_when_a_key_ends(
 ) -> None:
     spec = read_connect(folder(tmp_path, manifest(connect(expiry=expiry))))
     assert spec is not None
+    assert spec.expiry is not None
     assert (spec.expiry.kind, spec.expiry.header, spec.expiry.days) == (kind, header, days)
 
 
@@ -375,3 +377,177 @@ def test_a_write_probe_that_exists_is_provable(tmp_path: Path) -> None:
     assert spec is not None
     assert spec.write_provable
     assert spec.probe_routes({}) == ("GET /items", "POST /v1/products")
+    assert not spec.keyless
+    assert spec.expiry_kind == "default"
+
+
+# --- several write probes (keys with a permission per resource) -------------------------------------------
+
+
+def test_one_write_probe_is_still_one_route() -> None:
+    spec = read_connect(PLUGINS / "connectors" / "healthchecks")
+    assert spec is not None
+    assert spec.write_routes == ("POST /api/v3/checks/",)
+    assert (spec.write_probes, spec.attest, spec.needs_attestation) == ((), None, False)
+
+
+def test_several_write_probes_are_every_route_after_the_read(tmp_path: Path) -> None:
+    block = connect(write_probe=None, write_probes=["POST /v1/products", "POST /v1/customers"])
+    spec = read_connect(folder(tmp_path, manifest(block)))
+    assert spec is not None
+    assert spec.write_provable
+    assert spec.write_routes == ("POST /v1/products", "POST /v1/customers")
+    assert spec.probe_routes({}) == ("GET /items", "POST /v1/products", "POST /v1/customers")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"write_probes": ["POST /v1/customers"]},  # both forms at once
+        {"write_probe": None, "write_probes": ["POST /v1/a", "POST /v1/a"]},  # the same route twice
+        {"write_probe": None, "write_probes": ["GET /v1/a"]},  # a write probe is a POST
+        {"write_probe": None, "write_probes": ["POST /v1/a/../b"]},
+        {"write_probe": None, "write_probes": [f"POST /v1/r{n}" for n in range(17)]},  # too many
+        {"write_probe": None, "write_probes": []},  # none at all
+    ],
+)
+def test_write_probes_are_declared_exactly(tmp_path: Path, change: dict[str, object]) -> None:
+    block = connect(**{k: v for k, v in change.items() if v is not None})
+    if change.get("write_probe", "keep") is None:
+        block.pop("write_probe", None)
+    assert refused(tmp_path, manifest(block)).code == "registry.bad_manifest"
+
+
+def test_probes_plus_the_owners_word(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, manifest(connect(attest="required"))))
+    assert spec is not None
+    assert (spec.write_provable, spec.needs_attestation) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"attest": "maybe"},
+        {"attest": "required", "write_probe": "unavailable", "unverified_reason": "no probe"},  # no probes
+    ],
+)
+def test_attest_is_declared_exactly(tmp_path: Path, change: dict[str, object]) -> None:
+    assert refused(tmp_path, manifest(connect(**change))).code == "registry.bad_manifest"
+
+
+def test_a_connector_with_no_key_has_no_write_probes(tmp_path: Path) -> None:
+    block = keyless(write_probes=["POST /v1/a"])
+    assert refused(tmp_path, manifest(block, credentials=[])).code == "registry.bad_manifest"
+
+
+# --- kinds of key refused in their own words -------------------------------------------------------------
+
+
+def test_a_kind_of_key_can_be_refused_with_its_own_words(tmp_path: Path) -> None:
+    says = "this is a full-power key: make a read-only one"
+    block = connect(key_refusals=[{"pattern": r"^sk_[A-Za-z0-9_]{1,250}$", "says": says}])
+    spec = read_connect(folder(tmp_path, manifest(block)))
+    assert spec is not None
+    assert spec.key_refused("sk_" + "x" * 20) == says
+    assert spec.key_refused("rk_" + "live_" + "x" * 20) is None
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        {"pattern": "sk_", "says": "unanchored"},
+        {"pattern": r"^sk_.*$", "says": ""},
+        {"pattern": r"^sk_.*$", "says": "x", "extra": True},
+    ],
+)
+def test_a_key_refusal_is_strict(tmp_path: Path, refusal: dict[str, object]) -> None:
+    assert refused(tmp_path, manifest(connect(key_refusals=[refusal]))).code == "registry.bad_manifest"
+
+
+# --- a connector with no key (key_format: none) -----------------------------------------------------------
+
+ADDRESSES = {
+    "name": "addresses",
+    "label": "Addresses to watch",
+    "kind": "list",
+    "public": True,
+    "pattern": r"^https://[a-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$",
+}
+
+
+def keyless(**changes: object) -> dict[str, object]:
+    block: dict[str, object] = {
+        "display_name": "Watch",
+        "applies_to": "any",
+        "key_format": "none",
+        "settings": [ADDRESSES],
+        "guide": {"steps": ["Type the addresses to watch."]},
+        "cards": ["uptime"],
+        "reread": "5m",
+    }
+    block.update(changes)
+    return {key: value for key, value in block.items() if value is not None}
+
+
+def test_a_connector_with_no_key_needs_only_settings(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, manifest(keyless(), credentials=[])))
+    assert spec is not None
+    assert spec.keyless
+    assert (spec.key_label, spec.expiry, spec.expiry_kind, spec.guide.deep_link) == (None, None, "none", None)
+    assert spec.probe_routes({}) == ()
+    assert not spec.write_provable
+    assert not spec.key_matches("anything-at-all")
+    assert spec.setting_problem("addresses", "https://shop.example.com") is None
+    assert spec.setting_problem("addresses", "http://shop.example.com") is not None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"key_label": "A key"},
+        {"read_probe": "GET /items"},
+        {"write_probe": "POST /v1/products"},
+        {"required_read_permissions": ["Items: read"]},
+        {"expiry": "default:90d"},
+        {"key_refusals": [{"pattern": r"^sk_.*$", "says": "no"}]},
+        {"settings": []},  # nothing to read
+        {"settings": [{**ADDRESSES, "required": False}]},  # no required setting
+        {"settings": [{"name": "site", "label": "Site", "kind": "string", "public": True}]},  # public text
+    ],
+)
+def test_a_connector_with_no_key_may_not_pretend_to_have_one(
+    tmp_path: Path, change: dict[str, object]
+) -> None:
+    assert refused(tmp_path, manifest(keyless(**change), credentials=[])).code == "registry.bad_manifest"
+
+
+def test_a_connector_with_no_key_lists_no_credentials(tmp_path: Path) -> None:
+    assert "credentials" in refused(tmp_path, manifest(keyless())).message
+
+
+@pytest.mark.parametrize(
+    "missing", ["key_label", "read_probe", "write_probe", "required_read_permissions", "expiry"]
+)
+def test_a_connector_with_a_key_still_needs_every_key_field(tmp_path: Path, missing: str) -> None:
+    block = connect()
+    block.pop(missing)
+    assert missing in refused(tmp_path, manifest(block)).message
+
+
+def test_a_connector_with_a_key_still_needs_a_deep_link(tmp_path: Path) -> None:
+    block = connect(guide={"steps": ["Make a key."]})
+    assert "deep_link" in refused(tmp_path, manifest(block)).message
+
+
+def test_the_uptime_and_stripe_connectors_we_ship_can_be_connected() -> None:
+    uptime = read_connect(PLUGINS / "connectors" / "uptime")
+    stripe = read_connect(PLUGINS / "connectors" / "stripe")
+    assert uptime is not None
+    assert uptime.keyless
+    assert [(s.name, s.kind, s.required, s.public) for s in uptime.settings] == [
+        ("addresses", "list", True, True),
+        ("api_addresses", "list", False, True),
+    ]
+    assert stripe is not None
+    assert not stripe.keyless
+    assert stripe.key_refused("sk_" + "live_" + "x" * 24) is not None

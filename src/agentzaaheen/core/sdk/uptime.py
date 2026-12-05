@@ -28,7 +28,7 @@ import ipaddress
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -88,8 +88,13 @@ class StatusAnswer:
     elapsed_ms: int
 
 
+@runtime_checkable
 class StatusGetter(Protocol):
-    """One GET that reads only the status line, given to a connector by the core (the one HTTP client)."""
+    """One GET that reads only the status line, given to a connector by the core (the one HTTP client).
+
+    Checkable at run time (SDK 1.17.0): a connector connected from the dashboard with no key
+    (``key_format: none``) is handed one in its reader, and checks it got one.
+    """
 
     async def status_of(self, url: str) -> StatusAnswer:
         """The status and timing. Raises :class:`~agentzaaheen.core.sdk.SourceError` (or a subclass) only."""

@@ -37,6 +37,7 @@ from agentzaaheen.core.api.backend import backend_card
 from agentzaaheen.core.api.clients import clients_card
 from agentzaaheen.core.api.code import code_card
 from agentzaaheen.core.api.revenue import revenue_card
+from agentzaaheen.core.api.revenue_read import revenue_read_card
 from agentzaaheen.core.api.uptime import uptime_card
 from agentzaaheen.core.api.views import (
     Card,
@@ -62,6 +63,7 @@ from agentzaaheen.core.sdk import (
     HeartbeatReport,
     RepoHealth,
     RevenueBatch,
+    RevenueRead,
     UptimeReport,
     explain,
 )
@@ -161,6 +163,17 @@ def build_card(
             raise TypeError("a Clients card is counted from a revenue batch only")
         card = clients_card(
             batch.subscriptions, read_at=read_at, now=now, schedule=schedule, source_label=recipe.source_label
+        )
+    elif isinstance(batch, RevenueRead):  # the card that fits the business (Stripe's: one-off sales too)
+        return revenue_read_card(
+            batch,
+            card_id=recipe.card_id,
+            title=recipe.title,
+            source_label=recipe.source_label,
+            read_at=read_at,
+            schedule=schedule,
+            now=now,
+            fallback_currency=recipe.currency or HOME_CURRENCY,
         )
     elif isinstance(batch, RevenueBatch):
         snapshot = snapshot_from_rows(

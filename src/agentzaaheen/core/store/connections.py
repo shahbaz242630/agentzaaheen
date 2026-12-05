@@ -261,6 +261,36 @@ class Connections:
             await append_in(conn, self._key[0], audit)
         return "rotated" if rotated else "connected"
 
+    async def connect_plain(  # noqa: PLR0913  # one connect: every fact of it, named
+        self,
+        connector: str,
+        *,
+        settings: Mapping[str, Any],
+        probe_codes: Sequence[str],
+        probed_at: datetime,
+        by: str,
+        at: datetime,
+        audit: AuditBuild,
+    ) -> Connected:
+        """Connect a service that needs no key, and write the audit entry: both, or neither (F21).
+
+        As :meth:`connect_sealed` with nothing sealed: a connector with ``key_format: none`` (uptime)
+        has no key, only its settings.
+        """
+        require_aware(probed_at, at)
+        values = (
+            check_connector(connector),
+            check_settings(settings),
+            check_actor(by),
+            at,
+            probed_at,
+            check_codes(probe_codes),
+        )
+        async with self._scope.write("a connector connection with no key") as conn:
+            rotated = await conn.fetchval(_UPSERT, *self._key, uuid4(), *values)
+            await append_in(conn, self._key[0], audit)
+        return "rotated" if rotated else "connected"
+
     async def take_away(  # noqa: PLR0913  # what, where its key is, who, when and the audit step
         self, connector: str, status: TakenAway, *, slot: SlotKey, by: str, at: datetime, audit: AuditBuild
     ) -> bool:

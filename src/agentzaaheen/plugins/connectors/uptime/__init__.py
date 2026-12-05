@@ -10,7 +10,8 @@ What it does:
 Public interface:
     ``UptimeSource``, ``FakeStatusGetter``, ``SOURCE``. Manifest: ``plugin.yaml``
     next to this file. The address list itself is local to the laptop and
-    never committed (Rulebook §7b).
+    never committed (Rulebook §7b). ``connect.py`` lets a customer connect it
+    from the dashboard with no key, by typing public https addresses (F21).
 
 How to test:
     ``uv run pytest tests/unit/test_uptime.py`` (a pretend network; no real requests).

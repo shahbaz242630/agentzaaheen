@@ -24,6 +24,7 @@ from agentzaaheen.plugins.connectors.github.connect import (
     CONNECTABLE,
     HEADERS,
     RECIPE,
+    WRITE_PATHS,
     key_headers,
     repo_of,
     token_ends,
@@ -48,6 +49,7 @@ def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert CONNECTABLE.source == "github"
     assert SPEC.cards == (RECIPE.card_id,)
     assert SPEC.reread == GITHUB_SCHEDULE == timedelta(hours=1)
+    assert SPEC.expiry is not None
     assert (SPEC.expiry.kind, SPEC.expiry.header) == ("header", "github-authentication-token-expiration")
     assert [setting.name for setting in SPEC.settings] == ["repo"]
 
@@ -75,16 +77,23 @@ def test_a_read_only_token_passes_both_probes_and_its_end_date_is_kept() -> None
     assert write.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
     assert write.code is None  # GitHub's sentence never travels on
     assert judge_key(read, write).accepted
-    get, post = seen
+    get, *posts = seen
     assert (get.method, get.url.host, get.url.path) == ("GET", "api.github.com", "/user/repos")
-    # On the chosen repository, filled from its checked setting: Contents write is what it tests.
-    assert (post.method, post.url.path, post.content) == ("POST", f"/repos/{world.REPO}/git/blobs", b"{}")
-    assert post.headers["Authorization"] == f"Bearer {TOKEN}"
+    # On the chosen repository, filled from its checked setting: every area a token could write, in order.
+    assert [(p.method, p.url.path, p.content) for p in posts] == [
+        ("POST", path.replace("{repo}", world.REPO), b"{}") for path in WRITE_PATHS
+    ]
+    assert all(p.headers["Authorization"] == f"Bearer {TOKEN}" for p in posts)
 
 
-def test_the_write_route_is_this_connections_repository_only() -> None:
-    assert SPEC.write_probe == "POST /repos/{repo}/git/blobs"
-    assert SPEC.probe_routes(SETTINGS) == ("GET /user/repos", f"POST /repos/{world.REPO}/git/blobs")
+def test_the_write_routes_are_this_connections_repository_only() -> None:
+    assert SPEC.write_routes == tuple(f"POST {path}" for path in WRITE_PATHS)
+    assert len(WRITE_PATHS) == 10
+    assert SPEC.write_routes[0] == "POST /repos/{repo}/git/blobs"
+    routes = SPEC.probe_routes(SETTINGS)
+    assert routes[:2] == ("GET /user/repos", f"POST /repos/{world.REPO}/git/blobs")
+    assert all(route.startswith(f"POST /repos/{world.REPO}/") for route in routes[1:])
+    assert not any(word in route for route in routes for word in ("/issues", "/releases", "/git/refs"))
     for bad in ("acme/widget/../../admin", "acme/..", "-acme/widget"):
         with pytest.raises(ValueError, match="'repo'"):
             SPEC.probe_routes({"repo": bad})

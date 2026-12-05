@@ -71,7 +71,8 @@ type Shown = Literal["not_connected", "live", "failing", "refused_now_writes", "
 type Intent = Literal["connect", "rotate"]
 # "probe": the write probe proves the key cannot change anything. "unavailable": the vendor gives no way to
 # prove it (Paddle checks a request's fields before its permissions), so the owner says so before connecting.
-type WriteProof = Literal["probe", "unavailable"]
+# "none": the service needs no key (uptime), so there is nothing to prove.
+type WriteProof = Literal["probe", "unavailable", "none"]
 type SettingIn = Annotated[str, Field(max_length=MAX_SETTING_CHARS)]
 type SettingValue = SettingIn | Annotated[list[SettingIn], Field(max_length=MAX_LIST_ITEMS)]
 
@@ -89,7 +90,9 @@ _REFUSED_STATUS: Mapping[ConnectVerdict, int] = {
     ConnectVerdict.NOT_CONNECTED: 409,
     ConnectVerdict.NEEDS_PASSKEY: 409,
     ConnectVerdict.PASSKEY_FAILED: 409,
+    ConnectVerdict.NO_KEY_TO_REPLACE: 409,
 }
+KEYLESS_CODE = "connect.keyless"  # connected with no key: nothing to test, nothing sealed
 # The probes ran and the key was not proven read-only: an answer to show, not an error.
 _PROBED = frozenset({ConnectVerdict.DONE, ConnectVerdict.KEY_REFUSED, ConnectVerdict.WRITE_WENT_THROUGH})
 # Refusals whose plain reason (the policy's own words, never the key) is worth showing.
@@ -124,6 +127,7 @@ class ServiceView(_View):
     key_expires_at: AwareDatetime | None = None
     settings: dict[str, str | tuple[str, ...]] = Field(default_factory=dict)
     write_proof: WriteProof = "probe"
+    needs_key: bool = True  # False: connected with settings alone (no key, no "new key")
 
 
 class ProjectConnectionsView(_View):
@@ -149,24 +153,40 @@ class SettingView(_View):
     kind: Literal["string", "url", "list"]
     required: bool
     pattern: str | None = None
+    public: bool = False  # each value is an address that must be on the public internet
+
+
+class KeyRefusalView(_View):
+    """A kind of key refused with its own words (``sk_`` for Stripe), so the page can say why at once."""
+
+    pattern: str
+    says: str
 
 
 class GuideView(_View):
-    """How to make a read-only key for one service on one project."""
+    """How to make a read-only key for one service on one project (or, with no key, what to fill in).
+
+    ``needs_key`` False (``key_format: none``): no key box, link, permissions or end date; the
+    settings alone are confirmed with Windows Hello.
+    """
 
     connector: str
     display_name: str
     steps: tuple[str, ...]
-    deep_link: str
+    deep_link: str | None
     required_read_permissions: tuple[str, ...]
     settings: tuple[SettingView, ...]
-    key_label: str
+    key_label: str | None
     key_format: str
     key_prefix: str | None
-    expiry: Literal["header", "ask", "default"]
+    expiry: Literal["header", "ask", "default", "none"]
     default_days: int | None
     write_proof: WriteProof = "probe"
     unverified_reason: str | None = None
+    needs_key: bool = True
+    key_refusals: tuple[KeyRefusalView, ...] = ()
+    # The probes run, and the owner must also confirm the key has no write permission anywhere.
+    attest_required: bool = False
 
 
 class ConnectIn(_View):
@@ -179,7 +199,7 @@ class ConnectIn(_View):
     settings: dict[Annotated[str, Field(max_length=32)], SettingValue] = Field(
         default_factory=dict, max_length=MAX_SETTINGS
     )
-    key: SecretStr
+    key: SecretStr  # sent empty ("") for a service with no key
     expires_at: AwareDatetime | None = None
     attest_read_only: bool = False  # the owner made the key with only the read permissions listed
 
@@ -267,6 +287,8 @@ def write_proof(spec: ConnectSpec) -> tuple[WriteProof, str | None]:
 
     From the ``connect:`` block's ``write_probe: unavailable`` and its ``unverified_reason``.
     """
+    if spec.keyless:
+        return "none", None
     if not spec.write_provable:
         return "unavailable", spec.unverified_reason
     return "probe", None
@@ -281,16 +303,26 @@ def guide_view(connector: str, spec: ConnectSpec) -> GuideView:
         deep_link=spec.guide.deep_link,
         required_read_permissions=spec.required_read_permissions,
         settings=tuple(
-            SettingView(name=s.name, label=s.label, kind=s.kind, required=s.required, pattern=s.pattern)
+            SettingView(
+                name=s.name,
+                label=s.label,
+                kind=s.kind,
+                required=s.required,
+                pattern=s.pattern,
+                public=s.public,
+            )
             for s in spec.settings
         ),
         key_label=spec.key_label,
         key_format=spec.key_format,
-        key_prefix=key_prefix(spec.key_format),
-        expiry=spec.expiry.kind,
-        default_days=spec.expiry.days,
+        key_prefix=None if spec.keyless else key_prefix(spec.key_format),
+        expiry=spec.expiry_kind,
+        default_days=None if spec.expiry is None else spec.expiry.days,
         write_proof=write_proof(spec)[0],
         unverified_reason=write_proof(spec)[1],
+        needs_key=not spec.keyless,
+        key_refusals=tuple(KeyRefusalView(pattern=r.pattern, says=r.says) for r in spec.key_refusals),
+        attest_required=spec.write_provable and spec.needs_attestation,
     )
 
 
@@ -319,6 +351,7 @@ def services_view(
         spec = catalogue.get(connector)
         display = spec.display_name if spec is not None else connector
         proof: WriteProof = write_proof(spec)[0] if spec is not None else "probe"
+        needs_key = spec is None or not spec.keyless
         row = by_connector.get(connector)
         if row is None or row.status == "removed":
             out.append(
@@ -327,6 +360,7 @@ def services_view(
                     display_name=display,
                     status="not_connected",
                     write_proof=proof,
+                    needs_key=needs_key,
                 )
             )
             continue
@@ -345,6 +379,7 @@ def services_view(
                 key_expires_at=key_ends.get(connector),
                 settings=_settings_shown(row.settings),
                 write_proof=proof,
+                needs_key=needs_key,
             )
         )
     return tuple(out)
@@ -545,6 +580,10 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         return spec
 
     async def answered(outcome: ConnectOutcome) -> ConnectResult:
+        if outcome.verdict is ConnectVerdict.DONE and outcome.key is None:  # no key: nothing was tested
+            return ConnectResult(
+                accepted=True, alarm=False, code=KEYLESS_CODE, says=outcome.says, probes=(), page=await page()
+            )
         if outcome.verdict not in _PROBED or outcome.key is None:
             raise HTTPException(status_code=_REFUSED_STATUS[outcome.verdict], detail=_detail(outcome))
         verdict = outcome.key
@@ -564,9 +603,9 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         return await page()
 
     def attested(here: ConnectionsDesk, connector: str, attest: bool) -> None:
-        """A service whose key cannot be proven read-only needs the owner to say it was made read-only."""
+        """A service whose key cannot be (fully) proven read-only needs the owner to say it was made so."""
         spec = here.catalogue.get(connector)
-        if spec is not None and write_proof(spec)[0] == "unavailable" and not attest:
+        if spec is not None and spec.needs_attestation and not attest:
             raise HTTPException(status_code=422, detail="connect.needs_attestation")
 
     def chosen(settings: Mapping[str, str | list[str]] | None) -> dict[str, str | tuple[str, ...]] | None:

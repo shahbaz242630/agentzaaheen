@@ -117,6 +117,52 @@ HEALTHCHECKS_WRITE_FULL = ProbeAnswer(403, {})  # a read-write key on a full pro
 HEALTHCHECKS_WRITE_CREATED = ProbeAnswer(201, {"slug": "", "status": "new"})
 
 
+# ---- Stripe (docs.stripe.com/api/errors: ``error.type``, ``error.code``, ``error.message``, ``error.param``)
+
+
+def stripe_error(
+    kind: str, message: str, code: str | None = None, param: str | None = None
+) -> dict[str, object]:
+    """Stripe's error body: everything under ``error``; ``code`` and ``param`` only when Stripe sends them."""
+    error: dict[str, object] = {
+        "type": kind,
+        "message": message,
+        "request_log_url": "https://example.invalid/log",
+    }
+    if code is not None:
+        error["code"] = code
+    if param is not None:
+        error["param"] = param
+    return {"error": error}
+
+
+STRIPE_READ_OK = ProbeAnswer(
+    200,
+    {"object": "list", "url": "/v1/subscriptions", "data": [], "has_more": False},
+    {"request-id": "req_FakeFakeFake0000"},
+)
+STRIPE_READ_BAD_KEY = ProbeAnswer(
+    401, stripe_error("invalid_request_error", "Invalid API Key provided.", code="api_key_invalid")
+)
+# What a read-only restricted key gets for POST /v1/products with no name (status seen 5 Dec 2026):
+# the permission check comes first. The message names the key in part; it is never kept or shown.
+STRIPE_WRITE_REFUSED = ProbeAnswer(
+    403,
+    stripe_error(
+        "invalid_request_error",
+        "The provided key does not have the required permissions for this endpoint.",
+    ),
+)
+STRIPE_WRITE_VALIDATED = ProbeAnswer(  # a key that may write products: Stripe checked the missing name
+    400,
+    stripe_error(
+        "invalid_request_error", "Missing required param: name.", code="parameter_missing", param="name"
+    ),
+)
+STRIPE_WRITE_CREATED = ProbeAnswer(200, {"id": "prod_FakeFakeFake0000", "object": "product"})
+STRIPE_WRITE_NOT_FOUND = ProbeAnswer(404, stripe_error("invalid_request_error", "Unrecognized request URL."))
+
+
 CONNECTORS = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins" / "connectors"
 
 

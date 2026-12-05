@@ -20,16 +20,15 @@ month) and the disputes, counted when still open.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 from datetime import datetime
 
 from pydantic import ValidationError
 
 from agentzaaheen.core.sdk import (
     JsonGetter,
-    Payment,
     PaymentStatus,
     RevenueBatch,
+    RevenueRead,
     SourceError,
     SourceErrorCode,
 )
@@ -46,21 +45,9 @@ PAGE_SIZE = "100"  # Stripe's per-page maximum on every list endpoint
 NEWEST_CHARGES = "10"  # enough to find the last successful payment past a few failed retries
 
 
-@dataclass(frozen=True)
-class StripeRead:
-    """One read: the batch, plus the payments and refunds whose tax Stripe did not say exactly.
-
-    Rows named in ``tax_unknown`` hold 0 as their ``tax_minor``: a placeholder,
-    so anything that takes tax out of revenue must show "unknown" for them.
-    """
-
-    batch: RevenueBatch
-    tax_unknown: frozenset[str]
-    # The newest succeeded payment of any date; ``None`` with ``no_payments_yet`` False means "not known".
-    last_payment: Payment | None = None
-    no_payments_yet: bool = False
-    # Disputes still open; ``None``: not known (an unseen status, or the key may not read disputes).
-    open_disputes: int | None = None
+# One read: the batch, plus the rows whose tax Stripe did not say exactly, the last payment of any date
+# and the disputes still open. The SDK's shape (SDK 1.17.0), so the core can build the card from it.
+StripeRead = RevenueRead
 
 
 class StripeSource:

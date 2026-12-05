@@ -126,6 +126,11 @@ export const CONNECT_PROBLEM: Record<string, string> = {
   "connect.too_many_to_import": "There are more than 20 keys to import at once. Connect some of them one by one.",
   "connect.write_unexpected":
     "The service gave an answer we did not expect when we checked the key cannot change things, so it was not saved. Try again in a few minutes.",
+  "connect.accepted_proven_and_attested":
+    "The key can read and was refused on every change we could test; the rest is connected on your word that it has no Write permission anywhere.",
+  "connect.keyless": "Connected. This service needs no key: it only asks the addresses you gave whether they answer.",
+  "connect.no_key_to_replace":
+    "This service has no key to replace. To watch other addresses, disconnect it, then connect it again with the new ones.",
 };
 
 // The refusals where the server's own reason (never the key) says more than our general words.

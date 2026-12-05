@@ -7,8 +7,9 @@ sends exactly those two, and only them:
 
 - it is made for **one host**, the connector's own (the first host in its
   manifest's ``egress``), https on the default port, never an IP literal;
-- it knows the **two routes** the manifest's ``connect:`` block declares
-  (``read_probe: GET /path``, ``write_probe: POST /path``), with any
+- it knows the **routes** the manifest's ``connect:`` block declares
+  (``read_probe: GET /path``, and ``write_probe: POST /path`` or, for a vendor
+  whose keys hold a permission per resource, each of ``write_probes``), with any
   ``{setting}`` already filled from the connection's checked settings
   (``ConnectSpec.probe_routes``), or only the read route when the vendor
   allows no write probe; any other method or path (another repository, say) is
@@ -50,7 +51,7 @@ from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.sdk import ProbeAnswer, elapsed_ms, get_logger, say, span
 from agentzaaheen.core.sdk.connect import ProbeMethod
 
-MAX_ROUTES = 2
+MAX_ROUTES = 17  # the read route and at most 16 write routes (a connect block's write_probes)
 MAX_PARAMS = 8
 MAX_PARAM_CHARS = 64
 MAX_BODY_BYTES = 4096
@@ -101,8 +102,11 @@ class ProbeClient:
         if urlsplit(self._base).path:
             raise NetError(NetErrorCode.BLOCKED, "a probe host is a bare host name")
         allowed = frozenset(check_route(route) for route in routes)
-        if not 1 <= len(allowed) <= MAX_ROUTES:
-            raise NetError(NetErrorCode.BLOCKED, "a probe client knows one or two routes")
+        reads = sum(1 for method, _ in allowed if method == "GET")
+        if reads != 1 or len(allowed) > MAX_ROUTES:
+            raise NetError(
+                NetErrorCode.BLOCKED, "a probe client knows one read route and its declared write routes"
+            )
         if not secret_headers:
             raise NetError(NetErrorCode.BLOCKED, "a probe sends the key being tested")
         self._routes = allowed

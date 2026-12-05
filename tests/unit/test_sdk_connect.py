@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -26,6 +27,7 @@ from agentzaaheen.core.sdk import (
     judge_key,
     judge_read,
     judge_write,
+    judge_writes,
     probe_failed,
     vendor_code,
     write_unverified,
@@ -363,6 +365,57 @@ def test_a_setting_is_placed_in_the_path_safely(template: str, settings: dict[st
 def test_a_setting_that_could_climb_out_of_its_place_is_refused(settings: dict[str, object]) -> None:
     with pytest.raises(ValueError, match="setting 'repo'"):
         fill_path("/repos/{repo}/git/blobs", settings)  # type: ignore[arg-type]
+
+
+# --- several write probes, and probes plus the owner's word ----------------------------------------------
+
+
+class _ByPath:
+    def __init__(self, answers: dict[str, ProbeAnswer]) -> None:
+        self.answers = answers
+        self.sent: list[tuple[str, str, object]] = []
+
+    async def probe(self, method: str, path: str, *, params: object, body: object) -> ProbeAnswer:
+        self.sent.append((method, path, body))
+        return self.answers.get(path, ProbeAnswer(403))
+
+
+def test_judge_writes_tries_each_route_in_turn_and_stops_at_the_first_not_refused() -> None:
+    every = _ByPath({})
+    result = asyncio.run(judge_writes(every, ["/a", "/b", "/c"], FORBIDDEN))
+    assert (result.verdict, result.status) == (ProbeVerdict.REFUSED_AS_EXPECTED, 403)
+    assert every.sent == [("POST", "/a", {}), ("POST", "/b", {}), ("POST", "/c", {})]
+    one = _ByPath({"/b": ProbeAnswer(400, {"error": {"code": "parameter_missing"}})})
+    result = asyncio.run(judge_writes(one, ["/a", "/b", "/c"], FORBIDDEN, code_at=("error", "code")))
+    assert (result.verdict, result.status, result.code) == (
+        ProbeVerdict.KEY_CAN_WRITE,
+        400,
+        "parameter_missing",
+    )
+    assert [path for _, path, _ in one.sent] == ["/a", "/b"]
+
+
+def test_probes_plus_the_owners_word_needs_both() -> None:
+    proven = judge_key(READ_OK, WRITE_REFUSED, attested=True, attest_rest=True)
+    assert (proven.accepted, proven.reason, proven.alarm) == (
+        True,
+        KeyReason.ACCEPTED_PROVEN_AND_ATTESTED,
+        False,
+    )
+    assert not proven.write_unverified
+    bare = judge_key(READ_OK, WRITE_REFUSED, attest_rest=True)
+    assert (bare.accepted, bare.reason) == (False, KeyReason.NOT_ATTESTED)
+    can_write = judge_key(READ_OK, judge_write(422, None, FORBIDDEN), attested=True, attest_rest=True)
+    assert (can_write.accepted, can_write.reason) == (False, KeyReason.KEY_CAN_WRITE)
+    with pytest.raises(ValidationError):  # a verdict cannot claim it without the probes' proof
+        KeyVerdict(
+            accepted=True,
+            reason=KeyReason.ACCEPTED_PROVEN_AND_ATTESTED,
+            alarm=False,
+            says="x",
+            read=READ_OK,
+            write=write_unverified(),
+        )
 
 
 # --- which cards a read fills ----------------------------------------------------------------------

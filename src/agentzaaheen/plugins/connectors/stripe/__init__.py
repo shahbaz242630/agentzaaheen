@@ -11,7 +11,8 @@ What it does:
 Public interface:
     ``StripeSource``, ``StripeRead``, ``FakeStripeSource``, ``LIVE_BASE_URL``,
     ``ALLOWED_HOSTS``, ``API_VERSION_HEADER``, ``SOURCE``. Manifest:
-    ``plugin.yaml`` next to this file.
+    ``plugin.yaml`` next to this file; ``connect.py`` lets a customer connect
+    it from the dashboard with a restricted, read-only key (F21).
 
 How to test:
     ``uv run pytest tests/unit/test_stripe_mapping.py tests/contract/test_stripe_source_contract.py``

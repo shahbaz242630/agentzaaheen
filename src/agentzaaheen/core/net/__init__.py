@@ -26,7 +26,9 @@ What it does:
     list only, public https addresses only, 8 s at most, never a tool call.
     :class:`ProbeClient` sends a pasted connector key's two probes (F21): the
     read GET and the write POST its manifest declares, to its one host, once
-    each, and nothing else.
+    each, and nothing else. :class:`PublicStatusProbe` is the uptime probe for
+    addresses a customer typed in: public numbers only, pinned;
+    :func:`public_url_problem` says why such an address may not be watched.
 
 Public interface:
     ``JsonClient``, ``NetPolicy``, ``DownloadPolicy``, ``NetError``, ``NetErrorCode``,
@@ -84,7 +86,8 @@ from agentzaaheen.core.net.model import (
     check_model_url,
 )
 from agentzaaheen.core.net.otlp import OtlpSender, check_otlp_endpoint
-from agentzaaheen.core.net.probe import StatusProbe, check_probe_url
+from agentzaaheen.core.net.probe import PublicStatusProbe, StatusProbe, check_probe_url
+from agentzaaheen.core.net.public import public_url_problem
 from agentzaaheen.core.net.push import NTFY_HOST, PushClient
 
 __all__ = [
@@ -110,6 +113,7 @@ __all__ = [
     "NetPolicy",
     "OtlpSender",
     "ProbeClient",
+    "PublicStatusProbe",
     "PushClient",
     "StatusProbe",
     "call_tool",
@@ -123,4 +127,5 @@ __all__ = [
     "check_read_query",
     "check_route",
     "list_tools",
+    "public_url_problem",
 ]

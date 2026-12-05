@@ -134,7 +134,7 @@ def plan_items(  # noqa: PLR0913  # the keys, where they are, what can be connec
         if why is not None or plan is None or workspace is None:
             skipped.append(Skipped(key, why or "not usable"))
             continue
-        unproven = not plan.spec.write_provable
+        unproven = plan.spec.needs_attestation  # no write probe, or probes plus the owner's word
         items.append(
             ImportItem(
                 workspace=workspace,

@@ -1,7 +1,7 @@
 id: github
 type: connector
-version: 0.5.0
-sdk: ">=1.12,<2"
+version: 0.6.0
+sdk: ">=1.17,<2"
 permissions: [read]
 egress: [api.github.com, "productionresultssa<n>.blob.core.windows.net"]
 endpoints:
@@ -47,8 +47,21 @@ connect:
     - "Pull requests: Read-only"
     - "Actions: Read-only"
   read_probe: GET /user/repos
-  # On the chosen repository: a read-only token gets 403, one with Contents write 422 (no content sent).
-  write_probe: POST /repos/{repo}/git/blobs
+  # On the chosen repository, each with {} (every route needs a field, so none can act): a read-only token
+  # gets 403 on every one, one that may write that area 422. A token holds a permission per area, so each
+  # is tried. Not issues, releases or git/refs: GitHub checks those bodies first (422 even when read-only).
+  # Verified 5 Dec 2026 with a real read-only key: 403 on every route.
+  write_probes:
+    - POST /repos/{repo}/git/blobs
+    - POST /repos/{repo}/pulls
+    - POST /repos/{repo}/labels
+    - POST /repos/{repo}/milestones
+    - POST /repos/{repo}/hooks
+    - POST /repos/{repo}/deployments
+    - POST /repos/{repo}/statuses/0000000000000000000000000000000000000000
+    - POST /repos/{repo}/actions/variables
+    - POST /repos/{repo}/dispatches
+    - POST /repos/{repo}/keys
   cards: [github]
   reread: 1h
   recheck: 1d

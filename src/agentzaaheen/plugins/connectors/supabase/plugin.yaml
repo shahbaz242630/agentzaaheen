@@ -1,7 +1,7 @@
 id: supabase
 type: connector
-version: 0.1.0
-sdk: ">=1.8,<2"
+version: 0.2.0
+sdk: ">=1.17,<2"
 permissions: [read]
 egress: [api.supabase.com]
 endpoints:
@@ -45,7 +45,18 @@ connect:
     - "Disk config: Read only"
     - "Usage analytics: Read only"
   read_probe: GET /v1/projects/{ref}
-  write_probe: POST /v1/projects
+  # Each with {} (every route needs a field, so none can act): a read-only token gets 403 on every one, one
+  # that may write that area 400. A scoped token holds a permission per area, so each is tried.
+  # Verified 5 Dec 2026 with a real read-only key: 403 on every route.
+  write_probes:
+    - POST /v1/projects
+    - POST /v1/organizations
+    - POST /v1/projects/{ref}/database/query
+    - POST /v1/projects/{ref}/secrets
+    - POST /v1/projects/{ref}/functions
+    - POST /v1/projects/{ref}/custom-hostname/initialize
+    - POST /v1/projects/{ref}/config/auth/sso/providers
+    - POST /v1/projects/{ref}/database/migrations
   cards: [supabase]
   reread: 1h
   recheck: 1d

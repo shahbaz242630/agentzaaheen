@@ -339,7 +339,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
             raise _NotStartedError
         live.append("Paddle for Zaaheen")
     portfolio = _with_stripe(
-        portfolio, ns, env, off=off, clock=clock, transport=transport, reads=reads, live=live
+        portfolio, ns, env, off=off, clock=clock, transport=transport, reads=reads, live=live, vaulted=vaulted
     )
     if ns.github_token_env and "github" not in off and repos:
         base = portfolio or SamplePortfolio(clock())
@@ -392,9 +392,14 @@ def _with_stripe(  # noqa: PLR0913  # the portfolio so far, the options, the out
     transport: httpx.AsyncBaseTransport | None,
     reads: list[Reread],
     live: list[str],
+    vaulted: Vaulted | None = None,
 ) -> Portfolio | None:
-    """``portfolio`` with Zaaheen's Stripe card, if asked. Unlike Paddle, a failed read never stops start."""
-    if not ns.stripe_key_env or "stripe" in off:
+    """``portfolio`` with Zaaheen's Stripe card, if asked. Unlike Paddle, a failed read never stops start.
+
+    Not once Stripe for Zaaheen is connected on the Customize page (``vaulted``): the connection serves
+    the same card, so the flag's read would only duplicate it.
+    """
+    if not ns.stripe_key_env or "stripe" in off or not (vaulted or Vaulted()).stripe(ns.stripe_key_env):
         return portfolio
     base = portfolio or SamplePortfolio(clock())
     found = stripe_portfolio(

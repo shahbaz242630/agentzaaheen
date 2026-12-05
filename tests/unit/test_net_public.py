@@ -42,6 +42,10 @@ def test_a_name_with_no_answers_is_not_found() -> None:
         ("not an address", False),
         ("::ffff:93.184.216.34", True),
         ("64:ff9b::5db8:d822", False),  # NAT64 is refused even around a public IPv4
+        ("::7f00:1", False),  # deprecated IPv4-compatible ::/96 around 127.0.0.1
+        ("::a00:7", False),  # ... around 10.0.0.7
+        ("::5db8:d822", False),  # ... refused even around a public IPv4
+        ("2606:2800:220:1::248", True),  # an ordinary public IPv6 number
     ],
 )
 def test_is_public(address: str, public: bool) -> None:
