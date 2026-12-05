@@ -12,6 +12,12 @@ only, read again every hour (``tools.dashboard_reread``, as GitHub and
 Supabase are), and turn to "unknown" once they are older than the freshness
 rule allows.
 
+With ``--stripe-key-env NAME`` it reads Zaaheen's coaching Stripe account the
+same way (a restricted, read-only key; ``tools.dashboard_stripe``) for the
+Stripe Revenue card. Unlike Paddle, a missing key or a failed read never stops
+the start: the card stays "not connected". ``--stripe-currency`` labels that
+card only while the account has no subscriptions or payments (default AED).
+
 With ``--github-token-env NAME`` it also reads each project's GitHub
 repository (GET only: open issues, open pull requests and the newest
 build on the main branch, counts only) and shows them on its Code card. The
@@ -66,6 +72,7 @@ Usage:
     cd apps/dashboard && npm ci && npm run build     # once, and after UI changes
     uv run python -m tools.dashboard [--port 8765]
     uv run python -m tools.dashboard --paddle-key-env PADDLE_LIVE_API_KEY_ZAAHEEN
+    uv run python -m tools.dashboard --stripe-key-env STRIPE_READ_KEY_ZAAHEEN_COACHING
     uv run python -m tools.dashboard --github-token-env GITHUB_READ_TOKEN_AGENTZAAHEEN
     uv run python -m tools.dashboard --model-url http://127.0.0.1:8766
     uv run python -m tools.dashboard --bundles ~/.claude/plugins
@@ -164,6 +171,7 @@ from tools.dashboard_sources import (
     usable_secret,
     utc_now,
 )
+from tools.dashboard_stripe import DEFAULT_CURRENCY, stripe_portfolio
 from tools.dashboard_summaries import AlertLog, LaptopSummaries
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
@@ -202,6 +210,7 @@ DEFAULT_PORT = 8765
 # Uptime is added per run, for the projects on the local list.
 CONNECTOR_CARDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "paddle": ("paddle", ("zaaheen",)),
+    "stripe": ("stripe", ("zaaheen",)),
     "github": (CODE_CARD, tuple(GITHUB_REPOS)),
 }
 
@@ -290,6 +299,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     reads: list[Reread] = []
     asked_for = (
         ("paddle", ns.paddle_key_env),
+        ("stripe", ns.stripe_key_env),
         ("github", ns.github_token_env),
         ("uptime", uptime),
         ("supabase", backends),
@@ -302,6 +312,9 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
         if portfolio is None:
             raise _NotStartedError
         live.append("Paddle for Zaaheen")
+    portfolio = _with_stripe(
+        portfolio, ns, env, off=off, clock=clock, transport=transport, reads=reads, live=live
+    )
     if ns.github_token_env and "github" not in off:
         base = portfolio or SamplePortfolio(clock())
         portfolio = github_portfolio(
@@ -341,6 +354,36 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
         HourlyReads(reads).start()
         print(f"dashboard: {', '.join(r.source for r in reads)} will be read again every hour.")
     return portfolio, live
+
+
+def _with_stripe(  # noqa: PLR0913  # the portfolio so far, the options, the outside world, what it adds to
+    portfolio: Portfolio | None,
+    ns: argparse.Namespace,
+    env: Mapping[str, str],
+    *,
+    off: frozenset[str],
+    clock: Clock,
+    transport: httpx.AsyncBaseTransport | None,
+    reads: list[Reread],
+    live: list[str],
+) -> Portfolio | None:
+    """``portfolio`` with Zaaheen's Stripe card, if asked. Unlike Paddle, a failed read never stops start."""
+    if not ns.stripe_key_env or "stripe" in off:
+        return portfolio
+    base = portfolio or SamplePortfolio(clock())
+    found = stripe_portfolio(
+        base,
+        ns.stripe_key_env,
+        env,
+        currency=ns.stripe_currency,
+        clock=clock,
+        transport=transport,
+        reads=reads,
+    )
+    if found is base:
+        return portfolio  # not read: the card stays not connected
+    live.append("Stripe for Zaaheen")
+    return found
 
 
 def main(  # noqa: PLR0913  # the real world (files, server, env, network, clock) is injectable for tests
@@ -394,12 +437,30 @@ def _log_file(folder: Path | None) -> LogFile | Literal[False] | None:
     return log_file
 
 
+def _currency(raw: str) -> str:
+    """A three-letter ISO currency code, upper-cased (``aed`` → ``AED``)."""
+    code = raw.strip().upper()
+    if len(code) != 3 or not (code.isascii() and code.isalpha()):  # ISO 4217: three letters
+        raise argparse.ArgumentTypeError("give a three-letter currency code, such as AED")
+    return code
+
+
 def _parser() -> argparse.ArgumentParser:
     """The command-line options."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--export-contract", action="store_true", help="rewrite the UI's contract fixture")
     parser.add_argument("--paddle-key-env", help="env var holding the live READ-ONLY Zaaheen Paddle key")
+    parser.add_argument(
+        "--stripe-key-env", help="env var holding the restricted READ-ONLY Zaaheen coaching Stripe key"
+    )
+    parser.add_argument(
+        "--stripe-currency",
+        type=_currency,
+        default=DEFAULT_CURRENCY,
+        help="the Stripe card's currency only while the account has no subscriptions or payments"
+        f" (default {DEFAULT_CURRENCY}; otherwise the data's own currency is used)",
+    )
     parser.add_argument("--github-token-env", help="env var holding the READ-ONLY GitHub token")
     parser.add_argument(
         "--model-url",
