@@ -1,8 +1,9 @@
-import { Bot, Mic, SendHorizontal, Square, SquarePen } from "lucide-react";
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { Bot, FileText, Mic, SendHorizontal, Square, SquarePen } from "lucide-react";
+import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { ApiError, api, type ChatAnswer, type ModelChoice } from "../api";
-import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, SAMPLE_NOTE } from "../chatThreads";
+import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, type Message, SAMPLE_NOTE } from "../chatThreads";
+import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, FOCUS_RING, LABEL } from "./ui/controlStyles";
 
 export { DOCUMENT_SAMPLE_NOTE, SAMPLE_NOTE };
 
@@ -23,6 +24,8 @@ export function notConnectedReply(model: ModelChoice | undefined, projectName: s
   );
 }
 
+const USED_MARK = "\n\nUsed: ";
+
 // The answer as shown: the model's words, then the sample note and what it used (skills, reads).
 // When product documents were used, the note says those are real and only the cards are samples.
 export function answerText(answer: ChatAnswer): string {
@@ -30,6 +33,16 @@ export function answerText(answer: ChatAnswer): string {
   const sample = documents ? DOCUMENT_SAMPLE_NOTE : SAMPLE_NOTE;
   const notes = [answer.from_sample ? sample : null, answer.used.length > 0 ? `Used: ${answer.used.join(" · ")}` : null];
   return [answer.answer, ...notes.filter((note) => note !== null)].join("\n\n");
+}
+
+// An answer's last paragraph "Used: a · b" (what it read: skills, documents, folder files), split off so each
+// label shows as a small tag. The labels stay plain text and are never links.
+export function splitUsed(text: string): { body: string; used: string[] } {
+  const at = text.lastIndexOf(USED_MARK);
+  if (at === -1) return { body: text, used: [] };
+  const tail = text.slice(at + USED_MARK.length);
+  if (tail.includes("\n") || tail.trim() === "") return { body: text, used: [] };
+  return { body: text.slice(0, at), used: tail.split(" · ") };
 }
 
 // What went wrong, in words: the server sends a code, never the question or answer.
@@ -57,6 +70,8 @@ interface Props {
   projectName: string | null;
   threads: ChatThreads; // every chat's conversation, kept while signed in (F19 slice 3)
 }
+
+const ICON_BUTTON = "size-[42px] shrink-0 px-0 py-0";
 
 export function ChatPanel({ models, projectId, projectName, threads }: Props) {
   // Never fall back to an arbitrary (possibly cloud) model: only the local default.
@@ -100,10 +115,10 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
 
   return (
     <section aria-label="Ask Agent Zaaheen" className="flex h-full min-h-0 flex-col">
-      <header className="flex flex-col gap-3 border-b border-line px-5 py-4">
-        <div className="flex items-center gap-2">
-          <Bot className="size-5 text-brand" aria-hidden="true" />
-          <h2 className="font-semibold text-ink">Ask Agent Zaaheen</h2>
+      <header className="flex flex-col gap-3 border-b border-line px-4 py-3">
+        <div className="flex items-center gap-2.5">
+          <Bot className="size-[18px] text-brand" strokeWidth={1.8} aria-hidden="true" />
+          <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-ink">Ask Agent Zaaheen</h2>
           <button
             type="button"
             disabled={loading || (messages.length === 0 && !waiting)}
@@ -111,14 +126,14 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
             onClick={() => {
               void threads.newChat(projectId);
             }}
-            className="ml-auto flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1 text-xs text-ink transition-colors hover:border-brand hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-brand"
+            className={`ml-auto ${BUTTON_GHOST}`}
           >
             <SquarePen className="size-3.5" aria-hidden="true" />
             New chat
           </button>
         </div>
-        <div className="flex flex-col gap-1">
-          <label htmlFor={selectId} className="text-xs text-muted">
+        <div>
+          <label htmlFor={selectId} className={LABEL}>
             Model
           </label>
           <select
@@ -127,7 +142,7 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
             onChange={(event) => {
               setModelId(event.target.value);
             }}
-            className="rounded-lg border border-line bg-panel px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-brand"
+            className={`${FIELD} py-[7px]`}
           >
             {models.map((m) => (
               <option key={m.id} value={m.id}>
@@ -138,20 +153,22 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
             ))}
           </select>
           {model ? (
-            <p className="text-xs text-faint">{model.note}</p>
+            <p className="mt-1.5 text-xs text-muted">{model.note}</p>
           ) : (
-            <p className="text-xs text-faint">No model list yet. The chat still answers that it is not connected.</p>
+            <p className="mt-1.5 text-xs text-muted">
+              No model list yet. The chat still answers that it is not connected.
+            </p>
           )}
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4" aria-live="polite">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-[18px]" aria-live="polite">
         {note !== null && <p className="text-xs text-muted">{note}</p>}
         {messages.length === 0 && loading ? (
-          <p className="text-sm text-muted">Loading the conversation…</p>
+          <p className="text-[13px] text-muted">Loading the conversation…</p>
         ) : messages.length === 0 ? (
           <div className="flex flex-col gap-3">
-            <p className="text-sm text-muted">
+            <p className="text-[13px] text-muted">
               Ask about {projectName ?? "all your workspaces (the Board)"} by typing. Voice comes after typing works.
             </p>
             <div className="flex flex-col items-start gap-2">
@@ -163,7 +180,7 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
                   onClick={() => {
                     send(suggestion);
                   }}
-                  className="rounded-full border border-line px-3 py-1.5 text-left text-sm text-ink transition-colors hover:border-brand hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-brand"
+                  className={`rounded-md border border-dashed border-line-strong px-3 py-2 text-left text-[13px] text-body transition-colors hover:border-brand hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 ${FOCUS_RING}`}
                 >
                   {suggestion}
                 </button>
@@ -171,20 +188,7 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
             </div>
           </div>
         ) : (
-          messages.map((message) => (
-            <p
-              key={message.id}
-              aria-busy={message.pending === true ? true : undefined}
-              className={[
-                "max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap",
-                message.from === "you" ? "self-end bg-brand text-on-brand" : "self-start bg-raised text-ink",
-                message.pending === true ? "animate-pulse text-muted" : "",
-              ].join(" ")}
-            >
-              <span className="sr-only">{message.from === "you" ? "You: " : "Agent Zaaheen: "}</span>
-              {message.text}
-            </p>
-          ))
+          messages.map((message) => <Bubble key={message.id} message={message} />)
         )}
         <div ref={endRef} />
       </div>
@@ -214,16 +218,16 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
               send(draft);
             }
           }}
-          className="min-h-11 flex-1 resize-none rounded-xl border border-line bg-panel px-3 py-2 text-sm text-ink placeholder:text-faint focus-visible:outline-2 focus-visible:outline-brand"
+          className={`${FIELD} min-h-[42px] flex-1 resize-none`}
         />
         <button
           type="button"
           disabled
           title="Voice comes after typing works"
           aria-label="Voice (coming later)"
-          className="grid size-11 place-items-center rounded-xl border border-line text-faint disabled:cursor-not-allowed"
+          className={`${BUTTON} ${ICON_BUTTON}`}
         >
-          <Mic className="size-5" aria-hidden="true" />
+          <Mic className="size-4" aria-hidden="true" />
         </button>
         {waiting ? (
           <button
@@ -233,21 +237,60 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
             onClick={() => {
               void threads.stop(projectId);
             }}
-            className="grid size-11 place-items-center rounded-xl border border-line bg-panel text-ink transition-colors hover:border-brand hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+            className={`${BUTTON} ${ICON_BUTTON}`}
           >
-            <Square className="size-4 fill-current" aria-hidden="true" />
+            <Square className="size-3.5 fill-current" aria-hidden="true" />
           </button>
         ) : (
           <button
             type="submit"
             aria-label="Send"
             disabled={draft.trim() === ""}
-            className="grid size-11 place-items-center rounded-xl bg-brand text-on-brand transition-opacity disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+            className={`${BUTTON_PRIMARY} ${ICON_BUTTON}`}
           >
-            <SendHorizontal className="size-5" aria-hidden="true" />
+            <SendHorizontal className="size-4" aria-hidden="true" />
           </button>
         )}
       </form>
     </section>
+  );
+}
+
+// One message (design A2): yours on the right in a raised bubble; Agent Zaaheen's on the left, open, with
+// what it read as small tags under it ("Folder file: README.md"). Every text is plain text, never markup.
+function Bubble({ message }: { message: Message }) {
+  const mine = message.from === "you";
+  const { body, used } = mine ? { body: message.text, used: [] } : splitUsed(message.text);
+  return (
+    <div className={`flex max-w-[92%] flex-col ${mine ? "items-end self-end" : "items-start self-start"}`}>
+      <span aria-hidden="true" className="mb-1 text-xs text-muted">
+        {mine ? "You" : "Agent Zaaheen"}
+      </span>
+      <div
+        aria-busy={message.pending === true ? true : undefined}
+        className={[
+          "max-w-full text-[13.5px] break-words whitespace-pre-wrap",
+          mine ? "rounded-lg border border-line-strong bg-raised px-[13px] py-2.5" : "",
+          message.pending === true ? "animate-pulse text-muted" : "text-ink",
+        ].join(" ")}
+      >
+        <span className="sr-only">{mine ? "You: " : "Agent Zaaheen: "}</span>
+        {body}
+        {used.length > 0 && (
+          <span className="mt-2 flex flex-wrap gap-1.5 whitespace-normal">
+            <span className="sr-only">{USED_MARK}</span>
+            {used.map((label, index) => (
+              <Fragment key={`${label}-${String(index)}`}>
+                {index > 0 && <span className="sr-only"> · </span>}
+                <span className="inline-flex max-w-full items-center gap-1.5 rounded border border-line-strong px-2 py-0.5 font-mono text-xs break-all text-body">
+                  <FileText className="size-[13px] shrink-0" aria-hidden="true" />
+                  {label}
+                </span>
+              </Fragment>
+            ))}
+          </span>
+        )}
+      </div>
+    </div>
   );
 }

@@ -1,0 +1,343 @@
+import { Fingerprint, SlidersHorizontal, TriangleAlert } from "lucide-react";
+import type { ReactNode } from "react";
+
+import type {
+  BoardMessage,
+  BoardSummaries,
+  ProjectDetail,
+  ProjectSummary,
+  Proposal,
+  RegistryPage,
+  WorkspaceAgents,
+} from "../api";
+import { ago } from "../format";
+import { HEALTH, HEALTH_STATUS } from "./health";
+import { agentLine, keyFigure, type Seen, waitingProposals, weekMinutes } from "./homeData";
+import { Panel } from "./ui/Panel";
+import { LiveBadge } from "./ui/LiveBadge";
+import { SAMPLE_HATCH, SampleBadge } from "./ui/SampleBadge";
+import { StatusChip } from "./ui/StatusChip";
+import { boardLine } from "./Summaries";
+
+// The parts of the Home screen (design A2): project tiles, the last day, what needs you, the minutes.
+
+const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
+const BUTTON = `inline-flex min-h-11 items-center gap-2 rounded-md border border-line-strong bg-raised px-3 text-[13px] font-medium text-ink hover:border-faint ${FOCUS}`;
+const LINK = `min-h-11 text-[13px] text-brand-ink underline underline-offset-[3px] hover:text-brand-hover ${FOCUS}`;
+
+// One tile per project: its health (icon and word) and one key number from its own cards.
+export function ProjectTiles({
+  workspaces,
+  details,
+  onOpen,
+}: {
+  workspaces: readonly ProjectSummary[];
+  details: Seen<ProjectDetail>;
+  onOpen: (slug: string) => void;
+}) {
+  return (
+    <section aria-labelledby="home-tiles" className="@container">
+      <h2 id="home-tiles" className="sr-only">
+        Project health
+      </h2>
+      {/* Sized by the space the page really has (the chat column takes some): 5, 3 or 2 across. */}
+      <ul className="grid grid-cols-2 gap-3 @min-[34rem]:grid-cols-3 @min-[56rem]:grid-cols-5">
+        {workspaces.map((w) => (
+          <li key={w.id} className="flex">
+            <ProjectTile workspace={w} detail={details[w.id]} onOpen={onOpen} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function ProjectTile({
+  workspace: w,
+  detail,
+  onOpen,
+}: {
+  workspace: ProjectSummary;
+  detail: ProjectDetail | "failed" | undefined;
+  onOpen: (slug: string) => void;
+}) {
+  const figure = detail === undefined || detail === "failed" ? null : keyFigure(detail);
+  const sample = figure !== null && !figure.live;
+  const ground = sample ? SAMPLE_HATCH : "bg-panel hover:bg-tile-hover";
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        onOpen(w.id);
+      }}
+      className={`flex w-full flex-col gap-2.5 rounded-lg border border-line p-3.5 text-left shadow-panel transition-colors hover:border-line-strong motion-reduce:transition-none ${ground} ${FOCUS}`}
+    >
+      <span className="flex flex-col gap-0.5">
+        <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+          <span className="text-[13.5px] font-medium text-ink">{w.name}</span>
+          <StatusChip status={HEALTH_STATUS[w.health]} label={HEALTH[w.health].label} />
+        </span>
+        <span className="block truncate text-xs text-muted" title={w.summary}>
+          {w.summary}
+        </span>
+      </span>
+      <span>
+        {figure === null ? (
+          <>
+            <span className="block font-mono text-[19px] leading-none font-medium text-muted min-[421px]:text-[22px]">
+              {detail === undefined ? "…" : "unknown"}
+            </span>
+            <span className="text-xs text-muted">
+              {detail === undefined
+                ? "Reading its cards"
+                : detail === "failed"
+                  ? "Its cards could not be read"
+                  : "No connected number yet"}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="block font-mono text-[19px] leading-none font-medium tracking-[-0.02em] text-ink tabular min-[421px]:text-[22px]">
+              {figure.value}
+            </span>
+            <span className="text-xs text-muted">{figure.label}</span>
+          </>
+        )}
+      </span>
+      {w.escalations > 0 && (
+        <span className="flex items-center gap-1.5 text-xs text-warn">
+          <TriangleAlert className="size-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+          {w.escalations === 1 ? "1 waiting for you" : `${String(w.escalations)} waiting for you`}
+        </span>
+      )}
+      {figure?.live === true && <LiveBadge variant="tag" title="This number comes from a connected source" />}
+      {sample && (
+        <span className="flex flex-col items-start gap-1">
+          <SampleBadge />
+          <span className="text-xs text-muted">Not connected yet. Made up to show the layout.</span>
+        </span>
+      )}
+      {!sample && w.sample && <span className="text-xs text-muted">Sample data</span>}
+    </button>
+  );
+}
+
+// The last day, per project: the daily summary line (written by code at 05:00 from the day before)
+// and its agents. There is no hour-by-hour up and down record yet, so no hourly cells are drawn.
+export function LastDay({
+  workspaces,
+  summaries,
+  agents,
+}: {
+  workspaces: readonly ProjectSummary[];
+  summaries: BoardSummaries | "failed" | undefined;
+  agents: Seen<WorkspaceAgents>;
+}) {
+  return (
+    <Panel title="Last 24 hours" meta="daily summaries, made 05:00" bodyClassName="">
+      {workspaces.length === 0 ? (
+        <p className="p-4 text-sm text-muted">No workspaces yet.</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {workspaces.map((w) => {
+            const line = summaries !== undefined && summaries !== "failed" ? summaries.workspaces[w.id] : undefined;
+            return (
+              <li
+                key={w.id}
+                className="grid gap-x-3 gap-y-1 px-4 py-3 min-[860px]:grid-cols-[8.5rem_minmax(0,1fr)] min-[860px]:items-baseline"
+              >
+                <span className="flex items-center justify-between gap-2 text-[13px] font-medium text-body min-[860px]:block">
+                  {w.name}
+                  {line !== undefined && (
+                    <StatusChip
+                      status={HEALTH_STATUS[line.health]}
+                      label={HEALTH[line.health].label}
+                      className="min-[860px]:mt-1 min-[860px]:flex"
+                    />
+                  )}
+                </span>
+                <span className="flex min-w-0 flex-col gap-0.5 text-[13px]">
+                  <span className="text-ink">{boardLine(summaries, w.id)}</span>
+                  <span className="text-muted">{agentLine(agents[w.id])}</span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+const KIND_WORDS = { connector: "connector", skill: "skill", plugin: "plugin bundle" } as const;
+
+function Item({
+  icon,
+  tone,
+  children,
+}: {
+  icon: ReactNode;
+  tone: "brand" | "warn";
+  children: ReactNode;
+}) {
+  const ground = tone === "brand" ? "bg-brand-soft text-brand-ink" : "bg-warn-soft text-warn";
+  return (
+    <li className="grid grid-cols-[auto_minmax(0,1fr)] gap-3 px-4 py-3.5">
+      <span className={`grid size-[30px] place-items-center rounded-md ${ground}`} aria-hidden="true">
+        {icon}
+      </span>
+      <div className="min-w-0">{children}</div>
+    </li>
+  );
+}
+
+// What needs the Chairman: things escalated in a project, agents' proposals waiting for Windows Hello,
+// and Customize requests. Proposals are approved only on the project's Agents tab, with Windows Hello.
+export function NeedsYou({
+  workspaces,
+  proposals,
+  registry,
+  onOpen,
+  onCustomize,
+}: {
+  workspaces: readonly ProjectSummary[];
+  proposals: Seen<readonly Proposal[]>;
+  registry: RegistryPage | null;
+  onOpen: (slug: string) => void;
+  onCustomize: () => void;
+}) {
+  const escalated = workspaces.filter((w) => w.escalations > 0);
+  const waiting = workspaces.flatMap((w) => {
+    const found = proposals[w.id];
+    return found === undefined || found === "failed" ? [] : waitingProposals(found).map((p) => ({ w, p }));
+  });
+  const unchecked = workspaces.filter((w) => proposals[w.id] === "failed").map((w) => w.name);
+  const requests = registry?.requests ?? [];
+  const total = escalated.length + waiting.length + requests.length;
+  const meta = total === 0 ? undefined : total === 1 ? "1 item" : `${String(total)} items`;
+  return (
+    <Panel title="Needs you" meta={meta} bodyClassName="">
+      {total === 0 ? (
+        <p className="px-4 py-3.5 text-sm text-muted">Nothing needs you right now.</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {waiting.map(({ w, p }) => (
+            <Item key={p.id} tone="brand" icon={<Fingerprint className="size-4" strokeWidth={1.6} />}>
+              {/* The tool's name was chosen by an agent: plain text only. */}
+              <b className="block font-medium text-ink">Proposal: {p.server_tool ?? p.tool}</b>
+              <small className="mt-px block text-[12.5px] text-muted">
+                From an agent in {w.name}
+                {p.server === null ? "" : ` · to ${p.server}`}
+                {p.created_at === null ? "" : ` · proposed ${ago(p.created_at)}`}
+                {p.held ? " · holds something that must not leave, so it can only be rejected" : ""}
+              </small>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpen(w.id);
+                  }}
+                  className={BUTTON}
+                >
+                  Review in {w.name}
+                </button>
+                <span className="text-xs text-muted">Approve it on {w.name}'s Agents tab, with Windows Hello.</span>
+              </div>
+            </Item>
+          ))}
+          {escalated.map((w) => (
+            <Item key={w.id} tone="warn" icon={<TriangleAlert className="size-4" strokeWidth={1.6} />}>
+              <b className="block font-medium text-ink">
+                {w.escalations === 1 ? "1 thing is waiting for you." : `${String(w.escalations)} things are waiting for you.`}
+              </b>
+              <small className="mt-px block text-[12.5px] text-muted">Escalated in {w.name}</small>
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpen(w.id);
+                  }}
+                  className={BUTTON}
+                >
+                  Open {w.name}
+                </button>
+              </div>
+            </Item>
+          ))}
+          {requests.map((r) => (
+            <Item key={r.id} tone="brand" icon={<SlidersHorizontal className="size-4" strokeWidth={1.6} />}>
+              <b className="block font-medium text-ink">
+                A request to switch on the {KIND_WORDS[r.kind]} “{r.item_id}” is waiting for your approval.
+              </b>
+              <small className="mt-px block text-[12.5px] text-muted">Customize · asked {ago(r.requested_at)}</small>
+              <div className="mt-2">
+                <button type="button" onClick={onCustomize} className={BUTTON}>
+                  Review
+                </button>
+              </div>
+            </Item>
+          ))}
+        </ul>
+      )}
+      {unchecked.length > 0 && (
+        <p className="border-t border-line px-4 py-2.5 text-xs text-muted">
+          Proposals could not be checked for {unchecked.join(", ")}.
+        </p>
+      )}
+    </Panel>
+  );
+}
+
+// This week's minutes from each project's Board Secretary (written by code from counts, never anyone's
+// words). Shown as plain text; the full board is on the project's Agents tab.
+export function WeekMinutes({
+  workspaces,
+  boards,
+  now,
+  onOpen,
+}: {
+  workspaces: readonly ProjectSummary[];
+  boards: Seen<readonly BoardMessage[]>;
+  now: Date;
+  onOpen: (slug: string) => void;
+}) {
+  const found = workspaces.flatMap((w) => {
+    const board = boards[w.id];
+    const minutes = board === undefined || board === "failed" ? null : weekMinutes(board, now);
+    return minutes === null ? [] : [{ w, minutes }];
+  });
+  const reading = workspaces.some((w) => boards[w.id] === undefined);
+  const unread = workspaces.filter((w) => boards[w.id] === "failed").map((w) => w.name);
+  return (
+    <Panel title="This week's board minutes" meta="the last 7 days" bodyClassName="px-4 pt-3 pb-4">
+      {found.length === 0 ? (
+        <p className="text-sm text-muted">
+          {reading ? "Reading the boards…" : "No minutes this week. The Board Secretary writes them on Mondays."}
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-3">
+          {found.map(({ w, minutes }) => (
+            <li key={minutes.id} className="flex flex-col gap-1">
+              <span className="text-[13px] font-medium text-ink">
+                {w.name} <span className="font-normal text-muted">· {ago(minutes.posted_at, now)}</span>
+              </span>
+              <p className="line-clamp-4 text-[13px] whitespace-pre-line text-body">{minutes.body}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpen(w.id);
+                }}
+                className={`self-start ${LINK}`}
+              >
+                Read the full minutes in {w.name}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {unread.length > 0 && (
+        <p className="mt-2 text-xs text-muted">The board could not be read for {unread.join(", ")}.</p>
+      )}
+    </Panel>
+  );
+}
