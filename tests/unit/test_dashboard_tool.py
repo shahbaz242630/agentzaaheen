@@ -383,6 +383,7 @@ def test_the_customize_page_lists_what_is_on_disk(ui: Path) -> None:
         "github",
         "healthchecks",
         "paddle",
+        "stripe",
         "supabase",
         "uptime",
     ]

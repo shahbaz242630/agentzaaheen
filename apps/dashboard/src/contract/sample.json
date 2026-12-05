@@ -1185,6 +1185,34 @@
         "state": "on"
       },
       {
+        "id": "stripe",
+        "name": "Stripe",
+        "category": "Revenue",
+        "description": "Subscriptions, payments, refunds and disputes, read-only: revenue, payments, last payment, MRR when there are subscriptions.",
+        "version": "0.1.0",
+        "level": "read",
+        "hosts": [
+          "api.stripe.com"
+        ],
+        "endpoints": [
+          "GET /v1/subscriptions",
+          "GET /v1/charges",
+          "GET /v1/refunds",
+          "GET /v1/disputes"
+        ],
+        "key_slots": [
+          "api_key"
+        ],
+        "fingerprint": "52797e6edb1a530153fa26a631b879dc1c51653832930df20a4d693c26c7592e",
+        "uses": [
+          {
+            "project_id": "zaaheen",
+            "status": "needs_key"
+          }
+        ],
+        "state": "on"
+      },
+      {
         "id": "supabase",
         "name": "Supabase",
         "category": "Backend",
