@@ -61,6 +61,19 @@ DOORS = {
     # The Chairman's own board messages (F14 slice 2b): the workspace comes from the API door's address;
     # an answer is looked up and kept only behind that workspace's wall.
     "src/agentzaaheen/core/runner/chairman_board.py",
+    # Connector connections (F21): the live list for the connector manager is tenant-wide, one active
+    # workspace at a time (slice 2).
+    "src/agentzaaheen/core/store/connections.py",
+    # Connecting a connector (F21 slice 4): the workspace comes from the API door's address; a key is
+    # sealed and a connection kept only behind that workspace's wall.
+    "src/agentzaaheen/core/policy/connections.py",
+    # The connector manager (F21 slice 5): each write goes to the workspace of the connection row it
+    # read from the tenant-wide live list, and only behind that workspace's wall.
+    "src/agentzaaheen/core/runner/connections.py",
+    # Connected services on the dashboard (F21 slice 7): which keys are in the vault is a tenant-wide read,
+    # one workspace of the database's own list at a time; a key is opened only for the workspace of the
+    # connection row the manager read.
+    "tools/dashboard_connections.py",
 }
 
 

@@ -25,6 +25,7 @@ const WORKSPACES: ProjectSummary[] = [
     health: "ok",
     escalations: 0,
     sample: false,
+    live: false,
   },
 ];
 

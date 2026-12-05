@@ -1,0 +1,687 @@
+"""The Customize page's Connectors: connect a service to a project with a read-only key (F21 slice 6).
+
+``GET /api/connections`` lists, for each project, every service that can be
+connected to it (the registry's ``connect:`` blocks) and how each stands:
+``not_connected``, ``live``, ``failing``, ``refused_now_writes`` or
+``disconnected``, with its last read, its last probe codes and its key's end
+date. Never a key, never a piece of one.
+
+``GET /api/connections/{slug}/{connector}/guide`` says how to make the key:
+the steps, a link to the vendor's page, the exact read permissions to tick,
+the settings to fill in, and what the key looks like.
+
+``POST .../options`` gives Windows Hello options that sign exactly this change
+(``step:conn:{workspace}:{connector}:{settings hash}:{key hash}``, made by
+:class:`~agentzaaheen.core.policy.ConnectorControl`), so the signature fits no
+other key, settings, service or project. ``POST .../connect`` and
+``POST .../rotate`` then send the settings, the key and the signed answer; the
+key is a ``SecretStr``, never echoed, logged or sent back. The answer is the
+probes' results in plain words and the verdict: a key that is not proven
+read-only is not saved. ``POST .../disconnect`` and ``POST .../remove`` need no
+passkey (they only take power away).
+
+Every refusal is a plain code ``connect.*`` the page explains (the policy's
+``connections.*`` verdicts, renamed for the page). One
+:class:`~agentzaaheen.core.policy.AttemptLimiter` serves every project of the
+app, so the limit of tries is the tenant's, not a project's. All of it as the
+signed-in owner, from our own page only (``refuse_foreign``).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, HTTPException, Path
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
+
+from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.api.workspaces import InWorkspace, WorkspaceDirectory
+from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy import (
+    AttemptLimiter,
+    Channel,
+    ConnectorControl,
+    ConnectOutcome,
+    ConnectPlan,
+    ConnectVerdict,
+    Role,
+)
+from agentzaaheen.core.policy.connections import ProbeOpener, Sealer
+from agentzaaheen.core.policy.custom_mcp import StepUp
+from agentzaaheen.core.registry.connectors import ConnectSpec
+from agentzaaheen.core.sdk import ProbeKind, ProbeResult, ProbeVerdict, get_logger, say
+from agentzaaheen.core.store import ConnectionRow, Database, StoreError, WorkspaceRow
+
+if TYPE_CHECKING:
+    from agentzaaheen.core.api.connection_import import KeyImports
+
+CONNECTOR = r"^[a-z][a-z0-9_-]{0,63}$"
+MAX_SETTINGS = 8
+MAX_SETTING_CHARS = 2_000
+MAX_LIST_ITEMS = 20
+MAX_WHY_CHARS = 200  # the page drops a reason longer than this
+_PREFIX_STOP = re.compile(r"[\\.^$*+?()\[\]{}|]")
+_MIN_PREFIX = 2
+
+type Shown = Literal["not_connected", "live", "failing", "refused_now_writes", "disconnected"]
+type Intent = Literal["connect", "rotate"]
+# "probe": the write probe proves the key cannot change anything. "unavailable": the vendor gives no way to
+# prove it (Paddle checks a request's fields before its permissions), so the owner says so before connecting.
+type WriteProof = Literal["probe", "unavailable"]
+type SettingIn = Annotated[str, Field(max_length=MAX_SETTING_CHARS)]
+type SettingValue = SettingIn | Annotated[list[SettingIn], Field(max_length=MAX_LIST_ITEMS)]
+
+_REFUSED_STATUS: Mapping[ConnectVerdict, int] = {
+    ConnectVerdict.NOT_ALLOWED: 403,
+    ConnectVerdict.RATE_LIMITED: 429,
+    ConnectVerdict.UNKNOWN_CONNECTOR: 404,
+    ConnectVerdict.NOT_FOR_PROJECT: 404,
+    ConnectVerdict.NO_VAULT: 409,
+    ConnectVerdict.BAD_KEY: 422,
+    ConnectVerdict.BAD_SETTINGS: 422,
+    ConnectVerdict.SECRET_IN_SETTINGS: 422,
+    ConnectVerdict.BAD_EXPIRY: 422,
+    ConnectVerdict.ALREADY_CONNECTED: 409,
+    ConnectVerdict.NOT_CONNECTED: 409,
+    ConnectVerdict.NEEDS_PASSKEY: 409,
+    ConnectVerdict.PASSKEY_FAILED: 409,
+}
+# The probes ran and the key was not proven read-only: an answer to show, not an error.
+_PROBED = frozenset({ConnectVerdict.DONE, ConnectVerdict.KEY_REFUSED, ConnectVerdict.WRITE_WENT_THROUGH})
+# Refusals whose plain reason (the policy's own words, never the key) is worth showing.
+_WITH_WHY = frozenset(
+    {ConnectVerdict.BAD_KEY, ConnectVerdict.BAD_SETTINGS, ConnectVerdict.SECRET_IN_SETTINGS}
+)
+
+
+def page_code(code: str) -> str:
+    """A policy code as the page knows it: ``connections.bad_key`` becomes ``connect.bad_key``."""
+    head, dot, rest = code.partition(".")
+    return f"connect.{rest}" if dot and head == "connections" else code
+
+
+class _View(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class ServiceView(_View):
+    """One service a project can have, and how it stands. Nothing secret."""
+
+    connector: str
+    display_name: str
+    status: Shown
+    connected_at: AwareDatetime | None = None
+    rotated_at: AwareDatetime | None = None
+    status_at: AwareDatetime | None = None
+    last_read_at: AwareDatetime | None = None
+    last_read_code: str | None = None
+    last_probe_at: AwareDatetime | None = None
+    last_probe_codes: tuple[str, ...] = ()
+    key_expires_at: AwareDatetime | None = None
+    settings: dict[str, str | tuple[str, ...]] = Field(default_factory=dict)
+    write_proof: WriteProof = "probe"
+
+
+class ProjectConnectionsView(_View):
+    """One project's services."""
+
+    slug: str
+    name: str
+    services: tuple[ServiceView, ...]
+
+
+class ConnectionsPage(_View):
+    """The Connectors grid. ``available``: services can be connected here (the laptop database is there)."""
+
+    available: bool
+    projects: tuple[ProjectConnectionsView, ...] = ()
+
+
+class SettingView(_View):
+    """One non-secret setting to fill in."""
+
+    name: str
+    label: str
+    kind: Literal["string", "url", "list"]
+    required: bool
+    pattern: str | None = None
+
+
+class GuideView(_View):
+    """How to make a read-only key for one service on one project."""
+
+    connector: str
+    display_name: str
+    steps: tuple[str, ...]
+    deep_link: str
+    required_read_permissions: tuple[str, ...]
+    settings: tuple[SettingView, ...]
+    key_label: str
+    key_format: str
+    key_prefix: str | None
+    expiry: Literal["header", "ask", "default"]
+    default_days: int | None
+    write_proof: WriteProof = "probe"
+    unverified_reason: str | None = None
+
+
+class ConnectIn(_View):
+    """What the page sends to connect: settings, the key, maybe its end date.
+
+    Every field but the key has a default, so a refused body never echoes the
+    key back (a missing field's error would quote the whole body).
+    """
+
+    settings: dict[Annotated[str, Field(max_length=32)], SettingValue] = Field(
+        default_factory=dict, max_length=MAX_SETTINGS
+    )
+    key: SecretStr
+    expires_at: AwareDatetime | None = None
+    attest_read_only: bool = False  # the owner made the key with only the read permissions listed
+
+
+class SignedConnectIn(ConnectIn):
+    """The same, with Windows Hello's signed answer once the change asked for one."""
+
+    credential: dict[str, Any] | None = None
+
+
+class RotateIn(_View):
+    """A new key for a connection there is; ``settings`` left out keeps the ones saved."""
+
+    settings: dict[Annotated[str, Field(max_length=32)], SettingValue] | None = Field(
+        default=None, max_length=MAX_SETTINGS
+    )
+    key: SecretStr
+    expires_at: AwareDatetime | None = None
+    attest_read_only: bool = False  # the owner made the key with only the read permissions listed
+
+
+class SignedRotateIn(RotateIn):
+    """The same, with Windows Hello's signed answer."""
+
+    credential: dict[str, Any] | None = None
+
+
+class ProbeLine(_View):
+    """One probe, in plain words: ``good`` is what a read-only key must give."""
+
+    kind: Literal["read", "write"]
+    good: bool
+    status: int | None
+    says: str
+
+
+class ConnectResult(_View):
+    """What a connect or new key came to. ``code`` is ``connect.accepted`` or why the key was refused."""
+
+    accepted: bool
+    alarm: bool
+    code: str
+    says: str
+    probes: tuple[ProbeLine, ...]
+    key_expires_at: AwareDatetime | None = None
+    page: ConnectionsPage
+
+
+def probe_line(result: ProbeResult) -> ProbeLine:
+    """A probe's result as one plain line (status and verdict only, never the vendor's words)."""
+    status = "no answer" if result.status is None else f"http {result.status}"
+    if result.probe is ProbeKind.READ:
+        good = result.verdict is ProbeVerdict.PASSED
+        says = "Read ✓: the key can read." if good else f"Read failed ({status}): the key could not read."
+        return ProbeLine(kind="read", good=good, status=result.status, says=says)
+    good = result.verdict is ProbeVerdict.REFUSED_AS_EXPECTED
+    if good:
+        says = "Write refused ✓: the key cannot change anything."
+    elif result.status is not None and 200 <= result.status < 300:  # the 2xx range
+        says = f"Write went through ✗ ({status}): the key changed something."
+    elif result.verdict is ProbeVerdict.KEY_CAN_WRITE:
+        says = f"Write allowed ✗ ({status}): the key is allowed to change things."
+    else:
+        says = f"Write gave no clear answer ({status}): we could not prove it is read-only."
+    return ProbeLine(kind="write", good=good, status=result.status, says=says)
+
+
+def key_prefix(pattern: str) -> str | None:
+    """The plain letters every key starts with (``rk_`` for ``^rk_(live|test)_...``), if there are some."""
+    body = pattern.removeprefix("\\A").removeprefix("^")
+    stop = _PREFIX_STOP.search(body)
+    prefix = body if stop is None else body[: stop.start()]
+    if stop is not None and stop.group() in "*?{" and prefix:
+        prefix = prefix[:-1]  # the last letter may be repeated or left out
+    return prefix if len(prefix) >= _MIN_PREFIX else None
+
+
+def offered(spec: ConnectSpec, slug: str) -> bool:
+    """Whether a service is offered to the project ``slug``."""
+    return spec.applies_to == "any" or slug in spec.applies_to
+
+
+def write_proof(spec: ConnectSpec) -> tuple[WriteProof, str | None]:
+    """Whether the key's write probe can prove it read-only, and if not, the manifest's reason why.
+
+    From the ``connect:`` block's ``write_probe: unavailable`` and its ``unverified_reason``.
+    """
+    if not spec.write_provable:
+        return "unavailable", spec.unverified_reason
+    return "probe", None
+
+
+def guide_view(connector: str, spec: ConnectSpec) -> GuideView:
+    """The guide for one service, from its manifest's ``connect:`` block."""
+    return GuideView(
+        connector=connector,
+        display_name=spec.display_name,
+        steps=spec.guide.steps,
+        deep_link=spec.guide.deep_link,
+        required_read_permissions=spec.required_read_permissions,
+        settings=tuple(
+            SettingView(name=s.name, label=s.label, kind=s.kind, required=s.required, pattern=s.pattern)
+            for s in spec.settings
+        ),
+        key_label=spec.key_label,
+        key_format=spec.key_format,
+        key_prefix=key_prefix(spec.key_format),
+        expiry=spec.expiry.kind,
+        default_days=spec.expiry.days,
+        write_proof=write_proof(spec)[0],
+        unverified_reason=write_proof(spec)[1],
+    )
+
+
+def _settings_shown(stored: Mapping[str, object]) -> dict[str, str | tuple[str, ...]]:
+    out: dict[str, str | tuple[str, ...]] = {}
+    for name, value in stored.items():
+        if isinstance(value, str):
+            out[name] = value
+        elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+            out[name] = tuple(value)
+    return out
+
+
+def services_view(
+    slug: str,
+    catalogue: Mapping[str, ConnectSpec],
+    rows: Sequence[ConnectionRow],
+    key_ends: Mapping[str, datetime | None],
+) -> tuple[ServiceView, ...]:
+    """Every service offered to ``slug``, and any connection it still has to a service no longer offered."""
+    by_connector = {row.connector: row for row in rows}
+    names = [c for c, spec in sorted(catalogue.items()) if offered(spec, slug)]
+    names += sorted(c for c in by_connector if c not in names)
+    out = []
+    for connector in names:
+        spec = catalogue.get(connector)
+        display = spec.display_name if spec is not None else connector
+        proof: WriteProof = write_proof(spec)[0] if spec is not None else "probe"
+        row = by_connector.get(connector)
+        if row is None or row.status == "removed":
+            out.append(
+                ServiceView(
+                    connector=connector,
+                    display_name=display,
+                    status="not_connected",
+                    write_proof=proof,
+                )
+            )
+            continue
+        out.append(
+            ServiceView(
+                connector=connector,
+                display_name=display,
+                status=row.status,
+                connected_at=row.connected_at,
+                rotated_at=row.rotated_at,
+                status_at=row.status_at,
+                last_read_at=row.last_read_at,
+                last_read_code=row.last_read_code,
+                last_probe_at=row.last_probe_at,
+                last_probe_codes=row.last_probe_codes,
+                key_expires_at=key_ends.get(connector),
+                settings=_settings_shown(row.settings),
+                write_proof=proof,
+            )
+        )
+    return tuple(out)
+
+
+class ProjectConnections(Protocol):
+    """One project's connections (a :class:`~agentzaaheen.core.policy.ConnectorControl` in real use)."""
+
+    async def connections(self) -> list[ConnectionRow]:
+        """The project's connections that are not removed."""
+        ...
+
+    async def key_ends(self, rows: Sequence[ConnectionRow]) -> dict[str, datetime | None]:
+        """When each working connection's key ends."""
+        ...
+
+    async def connect_options(
+        self,
+        connector: str,
+        settings: Mapping[str, str | Sequence[str]],
+        key: SecretStr,
+        *,
+        attested: bool = False,
+    ) -> dict[str, object]:
+        """Windows Hello options for connecting exactly this."""
+        ...
+
+    async def rotate_options(
+        self,
+        connector: str,
+        key: SecretStr,
+        settings: Mapping[str, str | Sequence[str]] | None = None,
+        *,
+        attested: bool = False,
+    ) -> dict[str, object]:
+        """Windows Hello options for exactly this new key."""
+        ...
+
+    async def connect(  # noqa: PLR0913  # as ConnectorControl.connect
+        self,
+        connector: str,
+        settings: Mapping[str, str | Sequence[str]],
+        key: SecretStr,
+        credential: dict[str, object] | None,
+        *,
+        role: Role,
+        channel: Channel,
+        now: datetime,
+        expires_at: datetime | None = None,
+        attested: bool = False,
+    ) -> ConnectOutcome:
+        """Connect once signed and proven read-only."""
+        ...
+
+    async def rotate(  # noqa: PLR0913  # as ConnectorControl.rotate
+        self,
+        connector: str,
+        key: SecretStr,
+        credential: dict[str, object] | None,
+        *,
+        role: Role,
+        channel: Channel,
+        now: datetime,
+        settings: Mapping[str, str | Sequence[str]] | None = None,
+        expires_at: datetime | None = None,
+        attested: bool = False,
+    ) -> ConnectOutcome:
+        """A new key once signed and proven read-only."""
+        ...
+
+    async def disconnect(
+        self, connector: str, *, role: Role, channel: Channel, now: datetime
+    ) -> ConnectOutcome:
+        """Stop reading and delete the key."""
+        ...
+
+    async def remove(self, connector: str, *, role: Role, channel: Channel, now: datetime) -> ConnectOutcome:
+        """End the connection for good."""
+        ...
+
+
+# One project's control, given the app's one limiter.
+type ControlFor = Callable[[WorkspaceRow, AttemptLimiter], ProjectConnections]
+
+
+def control_maker(  # noqa: PLR0913  # the store, the tenant, then each part handed to every control
+    db: Database,
+    tenant_id: UUID,
+    *,
+    plans: Mapping[str, ConnectPlan],
+    opener: ProbeOpener,
+    sealer: Sealer | None,
+    passkeys: StepUp | None,
+) -> ControlFor:
+    """Make each project's :class:`ConnectorControl`; the workspace comes from the API door's address."""
+
+    def make(workspace: WorkspaceRow, limiter: AttemptLimiter) -> ProjectConnections:
+        return ConnectorControl(
+            db,
+            tenant_id,
+            workspace.workspace_id,
+            project=workspace.slug,
+            plans=plans.get,
+            opener=opener,
+            limiter=limiter,
+            sealer=sealer,
+            passkeys=passkeys,
+        )
+
+    return make
+
+
+class ConnectionsDesk:
+    """The Connectors tab's actions: the dashboard on this laptop acts as the owner (signed in).
+
+    Holds the app's one :class:`AttemptLimiter`, handed to every project's control.
+    ``importer`` (F21 slice 7) is the banner that imports the keys kept in environment
+    variables into the vault; without it the banner is not shown.
+    """
+
+    def __init__(
+        self,
+        catalogue: Mapping[str, ConnectSpec],
+        control_for: ControlFor,
+        clock: Callable[[], datetime],
+        limiter: AttemptLimiter | None = None,
+        importer: KeyImports | None = None,
+    ) -> None:
+        self.catalogue = dict(catalogue)
+        self.limiter = limiter or AttemptLimiter()
+        self.importer = importer
+        self._control_for = control_for
+        self._clock = clock
+
+    def control(self, workspace: WorkspaceRow) -> ProjectConnections:
+        """One project's control, with the shared limiter."""
+        return self._control_for(workspace, self.limiter)
+
+    def now(self) -> datetime:
+        """The time now."""
+        return self._clock()
+
+
+def _detail(outcome: ConnectOutcome) -> str | dict[str, str]:
+    code = page_code(outcome.verdict.value)
+    if outcome.verdict in _WITH_WHY and len(outcome.says) <= MAX_WHY_CHARS:
+        return {"code": code, "why": outcome.says}
+    return code
+
+
+def connection_routes(  # noqa: PLR0915  # one small function per route
+    app: FastAPI,
+    desk: ConnectionsDesk | None,
+    directory: WorkspaceDirectory,
+    refuse_foreign: Callable[..., Any],
+) -> None:
+    """The Connectors routes. Without ``desk`` (no database or vault) the tab says it cannot connect here."""
+    log = get_logger("agentzaaheen.api")
+    connector_path = Path(pattern=CONNECTOR, max_length=64)
+
+    def ready() -> ConnectionsDesk:
+        if desk is None:
+            raise HTTPException(status_code=503, detail="connect.not_available")
+        return desk
+
+    async def guarded[T](call: Callable[[], Awaitable[T]]) -> T:
+        try:
+            return await call()
+        except StoreError as exc:
+            say(log, "connections_store_failed", code=exc.code.value)
+            raise HTTPException(status_code=503, detail="connect.store_unavailable") from None
+        except PasskeyError as exc:  # a code only (``connections.*`` or ``passkey.*``)
+            raise HTTPException(status_code=409, detail=page_code(exc.code)) from None
+
+    async def project_view(here: ConnectionsDesk, workspace: WorkspaceRow) -> ProjectConnectionsView:
+        control = here.control(workspace)
+        rows = await control.connections()
+        ends = await control.key_ends(rows)
+        services = services_view(workspace.slug, here.catalogue, rows, ends)
+        return ProjectConnectionsView(slug=workspace.slug, name=workspace.name, services=services)
+
+    async def page() -> ConnectionsPage:
+        if desk is None:
+            return ConnectionsPage(available=False)
+        try:
+            projects = [await project_view(desk, workspace) for workspace in directory.all()]
+        except StoreError as exc:
+            say(log, "connections_store_failed", code=exc.code.value)
+            raise HTTPException(status_code=503, detail="connect.store_unavailable") from None
+        return ConnectionsPage(available=True, projects=tuple(projects))
+
+    def offered_spec(here: ConnectionsDesk, workspace: WorkspaceRow, connector: str) -> ConnectSpec:
+        spec = here.catalogue.get(connector)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="connect.unknown_connector")
+        if not offered(spec, workspace.slug):
+            raise HTTPException(status_code=404, detail="connect.not_for_project")
+        return spec
+
+    async def answered(outcome: ConnectOutcome) -> ConnectResult:
+        if outcome.verdict not in _PROBED or outcome.key is None:
+            raise HTTPException(status_code=_REFUSED_STATUS[outcome.verdict], detail=_detail(outcome))
+        verdict = outcome.key
+        return ConnectResult(
+            accepted=verdict.accepted,
+            alarm=verdict.alarm,
+            code=verdict.reason.value,
+            says=verdict.says,
+            probes=(probe_line(verdict.read), probe_line(verdict.write)),
+            key_expires_at=verdict.read.key_expires_at,
+            page=await page(),
+        )
+
+    async def taken(outcome: ConnectOutcome) -> ConnectionsPage:
+        if outcome.verdict is not ConnectVerdict.DONE:
+            raise HTTPException(status_code=_REFUSED_STATUS[outcome.verdict], detail=_detail(outcome))
+        return await page()
+
+    def attested(here: ConnectionsDesk, connector: str, attest: bool) -> None:
+        """A service whose key cannot be proven read-only needs the owner to say it was made read-only."""
+        spec = here.catalogue.get(connector)
+        if spec is not None and write_proof(spec)[0] == "unavailable" and not attest:
+            raise HTTPException(status_code=422, detail="connect.needs_attestation")
+
+    def chosen(settings: Mapping[str, str | list[str]] | None) -> dict[str, str | tuple[str, ...]] | None:
+        if settings is None:
+            return None
+        return {name: value if isinstance(value, str) else tuple(value) for name, value in settings.items()}
+
+    # The import banner first: its paths must never be read as a project and a service.
+    from agentzaaheen.core.api.connection_import import import_routes  # noqa: PLC0415  # it imports this module
+
+    import_routes(
+        app,
+        None if desk is None else desk.importer,
+        catalogue={} if desk is None else desk.catalogue,
+        directory=directory,
+        page=page,
+        now=lambda: ready().now(),
+        refuse_foreign=refuse_foreign,
+    )
+
+    @app.get("/api/connections")
+    async def get_connections() -> ConnectionsPage:
+        return await page()
+
+    @app.get("/api/connections/{slug}/{connector}/guide")
+    async def get_guide(workspace: InWorkspace, connector: str = connector_path) -> GuideView:
+        return guide_view(connector, offered_spec(ready(), workspace, connector))
+
+    @app.post("/api/connections/{slug}/{connector}/options", dependencies=[Depends(refuse_foreign)])
+    async def options(
+        workspace: InWorkspace, body: ConnectIn, connector: str = connector_path
+    ) -> StepUpOptions:
+        here = ready()
+        attested(here, connector, body.attest_read_only)
+        control = here.control(workspace)
+        settings = chosen(body.settings) or {}
+        found = await guarded(
+            lambda: control.connect_options(connector, settings, body.key, attested=body.attest_read_only)
+        )
+        return StepUpOptions(options=dict(found))
+
+    @app.post("/api/connections/{slug}/{connector}/rotate/options", dependencies=[Depends(refuse_foreign)])
+    async def rotate_options(
+        workspace: InWorkspace, body: RotateIn, connector: str = connector_path
+    ) -> StepUpOptions:
+        here = ready()
+        attested(here, connector, body.attest_read_only)
+        control = here.control(workspace)
+        found = await guarded(
+            lambda: control.rotate_options(
+                connector, body.key, chosen(body.settings), attested=body.attest_read_only
+            )
+        )
+        return StepUpOptions(options=dict(found))
+
+    @app.post("/api/connections/{slug}/{connector}/connect", dependencies=[Depends(refuse_foreign)])
+    async def connect(
+        workspace: InWorkspace, body: SignedConnectIn, connector: str = connector_path
+    ) -> ConnectResult:
+        here = ready()
+        attested(here, connector, body.attest_read_only)
+        control = here.control(workspace)
+        outcome = await guarded(
+            lambda: control.connect(
+                connector,
+                chosen(body.settings) or {},
+                body.key,
+                body.credential,
+                role=Role.CHAIRMAN,
+                channel=Channel.DASHBOARD,
+                now=here.now(),
+                expires_at=body.expires_at,
+                attested=body.attest_read_only,
+            )
+        )
+        return await answered(outcome)
+
+    @app.post("/api/connections/{slug}/{connector}/rotate", dependencies=[Depends(refuse_foreign)])
+    async def rotate(
+        workspace: InWorkspace, body: SignedRotateIn, connector: str = connector_path
+    ) -> ConnectResult:
+        here = ready()
+        attested(here, connector, body.attest_read_only)
+        control = here.control(workspace)
+        outcome = await guarded(
+            lambda: control.rotate(
+                connector,
+                body.key,
+                body.credential,
+                role=Role.CHAIRMAN,
+                channel=Channel.DASHBOARD,
+                now=here.now(),
+                settings=chosen(body.settings),
+                expires_at=body.expires_at,
+                attested=body.attest_read_only,
+            )
+        )
+        return await answered(outcome)
+
+    @app.post("/api/connections/{slug}/{connector}/disconnect", dependencies=[Depends(refuse_foreign)])
+    async def disconnect(workspace: InWorkspace, connector: str = connector_path) -> ConnectionsPage:
+        here = ready()
+        control = here.control(workspace)
+        outcome = await guarded(
+            lambda: control.disconnect(
+                connector, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=here.now()
+            )
+        )
+        return await taken(outcome)
+
+    @app.post("/api/connections/{slug}/{connector}/remove", dependencies=[Depends(refuse_foreign)])
+    async def remove(workspace: InWorkspace, connector: str = connector_path) -> ConnectionsPage:
+        here = ready()
+        control = here.control(workspace)
+        outcome = await guarded(
+            lambda: control.remove(connector, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=here.now())
+        )
+        return await taken(outcome)

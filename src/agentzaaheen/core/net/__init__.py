@@ -24,6 +24,9 @@ What it does:
     valid, and when it ends), and sends nothing after it. :func:`list_tools`
     tests a custom MCP server the Chairman added (ADR-041): handshake and tool
     list only, public https addresses only, 8 s at most, never a tool call.
+    :class:`ProbeClient` sends a pasted connector key's two probes (F21): the
+    read GET and the write POST its manifest declares, to its one host, once
+    each, and nothing else.
 
 Public interface:
     ``JsonClient``, ``NetPolicy``, ``DownloadPolicy``, ``NetError``, ``NetErrorCode``,
@@ -31,7 +34,8 @@ Public interface:
     ``StatusProbe``, ``check_probe_url``, ``PushClient``, ``NTFY_HOST``,
     ``OtlpSender``, ``check_otlp_endpoint``, ``HeartbeatClient``,
     ``HEALTHCHECKS_PING_HOST``, ``check_ping_url``, ``ClaudeClient``, ``ClaudeReply``,
-    ``CLAUDE_HOST``, ``CertProbe``, ``list_tools``, ``check_mcp_url``, ``McpTool``, ``McpListing``.
+    ``CLAUDE_HOST``, ``CertProbe``, ``list_tools``, ``check_mcp_url``, ``McpTool``, ``McpListing``,
+    ``ProbeClient``, ``check_route``.
     A ``JsonClient`` satisfies the SDK's ``JsonGetter`` protocol, which is all
     a connector ever sees.
 
@@ -42,7 +46,8 @@ How to test:
 Must never:
     Send anything but GET (the certificate handshake, which sends nothing
     after it; the model chat POST, the Claude POST, the ntfy alert, the
-    telemetry POST and the MCP test's handshake and tool list aside); follow
+    telemetry POST, the MCP test's handshake and tool list, and a key's
+    declared write probe aside); follow
     a redirect (the one signed download aside, with no credentials); talk to
     a host not on the
     allowlist; put a key in a url, an error or a log line. No other module
@@ -61,6 +66,7 @@ from agentzaaheen.core.net.client import (
 )
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.net.heartbeat import HEALTHCHECKS_PING_HOST, HeartbeatClient, check_ping_url
+from agentzaaheen.core.net.key_probe import ProbeClient, check_route
 from agentzaaheen.core.net.mcp_probe import (
     McpListing,
     McpReply,
@@ -103,6 +109,7 @@ __all__ = [
     "NetErrorCode",
     "NetPolicy",
     "OtlpSender",
+    "ProbeClient",
     "PushClient",
     "StatusProbe",
     "call_tool",
@@ -114,5 +121,6 @@ __all__ = [
     "check_ping_url",
     "check_probe_url",
     "check_read_query",
+    "check_route",
     "list_tools",
 ]

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from agentzaaheen.core.sdk import KNOWN_CODES, LOG_EVENTS, LogEvent, explain, get_logger, say
-from agentzaaheen.core.sdk.events import SAID, placeholders
+from agentzaaheen.core.sdk.events import NOT_YET_SAID, SAID, placeholders
 from agentzaaheen.core.telemetry.logs import LOG_FIELDS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,7 +66,13 @@ def test_every_say_names_a_listed_event_by_its_literal_name() -> None:
 
 def test_every_event_is_used() -> None:
     used = {c.args[1].value for _, c in say_calls() if isinstance(c.args[1], ast.Constant)}
-    assert set(LOG_EVENTS) - used == set()
+    assert set(LOG_EVENTS) - used - NOT_YET_SAID == set()
+
+
+def test_events_registered_ahead_are_listed_and_leave_the_list_once_said() -> None:
+    used = {c.args[1].value for _, c in say_calls() if isinstance(c.args[1], ast.Constant)}
+    assert set(LOG_EVENTS) >= NOT_YET_SAID
+    assert NOT_YET_SAID & used == set(), "a slice that says an event removes it from NOT_YET_SAID"
 
 
 def test_each_call_gives_the_fields_its_sentences_name() -> None:
@@ -203,3 +209,57 @@ def test_own_and_catalogue_sentences_mix_part_by_part(monkeypatch: pytest.Monkey
 def test_every_catalogue_summary_is_a_whole_sentence() -> None:
     for code in sorted(KNOWN_CODES):
         assert explain(code).what.endswith("."), code
+
+
+# --- F21: connecting a connector -----------------------------------------------------------------
+
+F21_EVENTS = {
+    "connector_connect_started",
+    "connector_probe_passed",
+    "connector_probe_refused",
+    "connector_live",
+    "connector_rotated",
+    "connector_disconnected",
+    "connector_removed",
+    "connector_recheck_failed",
+    "connector_now_writes",
+    "connector_import_started",
+    "connector_imported",
+    "connector_import_refused",
+}
+
+
+def test_every_connect_event_is_registered_up_front() -> None:
+    assert set(LOG_EVENTS) >= F21_EVENTS
+
+
+@pytest.mark.parametrize("name", sorted(F21_EVENTS))
+def test_connect_events_never_name_a_key_or_its_hash(name: str) -> None:
+    event = LOG_EVENTS[name]
+    named = placeholders(event.what) | placeholders(event.why) | placeholders(event.next)
+    assert not {field for field in named if "key" in field or "hash" in field or "token" in field}
+    assert event.explains is None  # vendor codes are not ours to look up in the error catalogue
+
+
+def test_a_refused_key_says_which_probe_and_what_it_answered() -> None:
+    line = logged(
+        "connector_probe_refused",
+        source="stripe",
+        project="eva",
+        reason="connect.key_can_write",
+        kind="write",
+        status=400,
+        code="parameter_missing",
+    )
+    assert line["level"] == "warning"
+    assert line["what"] == (
+        "The key for stripe on eva was not connected (connect.key_can_write): the write probe answered "
+        "http 400 (parameter_missing)."
+    )
+    assert line["next"].startswith("Make a read-only key")
+
+
+def test_a_key_that_now_writes_is_an_error() -> None:
+    line = logged("connector_now_writes", source="paddle", project="zaaheen", status=422)
+    assert line["level"] == "error"
+    assert "reading with it was stopped" in line["what"]
