@@ -51,6 +51,12 @@ Reader = Callable[[str], Awaitable[Page]]
 Searcher = Callable[[str], Awaitable[Sequence[SearchResult]]]
 ToolRun = Callable[[Mapping[str, object], Target | None], Awaitable[str]]
 
+# Of a page's text, what an agent's model is handed (read_page itself keeps up to 20,000). Our server's
+# model holds 16,384 tokens and each step sends the whole conversation again: a search and three full
+# pages (about 5,000 tokens each) would not fit. 6,000 characters is about 1,500 tokens a page.
+AGENT_PAGE_CHARS = 6_000
+AGENT_PAGE_CUT = f"[page cut to {AGENT_PAGE_CHARS:,} characters]"
+
 
 def web_tools(*, search: bool) -> dict[str, ToolSpec]:
     """The web tools this dashboard can run: ``web.read`` always, ``web.search`` with a search service."""
@@ -58,9 +64,12 @@ def web_tools(*, search: bool) -> dict[str, ToolSpec]:
 
 
 def page_answer(page: Page) -> str:
-    """What the agent sees: the title, the final address (to cite), and the text."""
-    lines = [f"Title: {page.title or '(none)'}", f"Address: {page.url}", "", page.text or "(no text)"]
-    if page.cut:
+    """What the agent sees: the title, the address (to cite), at most :data:`AGENT_PAGE_CHARS` of text."""
+    text = page.text or "(no text)"
+    lines = [f"Title: {page.title or '(none)'}", f"Address: {page.url}", "", text[:AGENT_PAGE_CHARS]]
+    if len(text) > AGENT_PAGE_CHARS:
+        lines.append(f"\n{AGENT_PAGE_CUT}")
+    elif page.cut:
         lines.append("\n(Only the start of the page is shown.)")
     return "\n".join(lines)
 
