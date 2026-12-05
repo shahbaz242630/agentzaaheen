@@ -22,6 +22,7 @@ import {
   withPasskeyIfNeeded,
 } from "../passkey";
 import { ClaudeKeyPanel } from "./ClaudeKeyPanel";
+import { ConnectorsPanel } from "./ConnectorsPanel";
 import { CustomPluginsPanel } from "./CustomPluginsPanel";
 import { McpPanel, mcpProblem } from "./McpPanel";
 import { ServerTokenPanel } from "./ServerTokenPanel";
@@ -449,6 +450,7 @@ export function CustomizeView({ page, projectName, onChange }: Props) {
         </div>
       ) : (
         <>
+          {tab === "connector" && shelf === "yours" && page.switches && <ConnectorsPanel canSign={canSign} />}
           {tab === "plugin" && shelf === "yours" && page.switches && <CustomPluginsPanel />}
           {shelf === "discover" && (
             <p className="flex items-center gap-2 text-[13px] text-muted">

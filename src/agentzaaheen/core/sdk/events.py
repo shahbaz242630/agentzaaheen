@@ -84,6 +84,11 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A request on the Customize page's MCP tab could not be completed (the page answered 503).",
         explains="code",
     ),
+    "connections_store_failed": LogEvent(
+        "warning",
+        what="A request on the Customize page's Connectors tab could not be completed (it answered 503).",
+        explains="code",
+    ),
     "chat_tool_used": LogEvent(
         "info",
         what="The chat read {tool} to answer a question ({chars} characters).",

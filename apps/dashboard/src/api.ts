@@ -404,6 +404,7 @@ export interface SwitchChange {
 export const ArchiveResult = z.strictObject({
   agents_stopped: z.int().nonnegative(),
   keys_deleted: z.int().nonnegative(),
+  connections_disconnected: z.int().nonnegative(),
 });
 export type ArchiveResult = z.infer<typeof ArchiveResult>;
 
@@ -654,6 +655,89 @@ export type ModelKeyStatus = ClaudeKeyStatus;
 
 // Custom MCP servers (ADR-041 slice 1): added as requests, tested by listing their tools; nothing can use them.
 // Tool names and descriptions are the server's own words: shown as plain text, marked as not checked.
+// Connecting a service to a project (F21): mirrors core/api/connections.py. Never a key, in or out of the grid.
+const connectorId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+const settingValue = z.union([z.string(), z.array(z.string())]);
+// "unavailable": the vendor gives no way to prove a key read-only, so the owner says so before connecting.
+export const WriteProof = z.enum(["probe", "unavailable"]);
+export type WriteProof = z.infer<typeof WriteProof>;
+export const ConnectionStatus = z.enum(["not_connected", "live", "failing", "refused_now_writes", "disconnected"]);
+export type ConnectionStatus = z.infer<typeof ConnectionStatus>;
+export const ConnectService = z.strictObject({
+  connector: connectorId,
+  display_name: z.string(),
+  status: ConnectionStatus,
+  connected_at: time.nullable(),
+  rotated_at: time.nullable(),
+  status_at: time.nullable(),
+  last_read_at: time.nullable(),
+  last_read_code: z.string().nullable(),
+  last_probe_at: time.nullable(),
+  last_probe_codes: z.array(z.string()),
+  key_expires_at: time.nullable(),
+  settings: z.record(z.string(), settingValue),
+  write_proof: WriteProof,
+});
+export type ConnectService = z.infer<typeof ConnectService>;
+export const ProjectConnections = z.strictObject({ slug: item, name: z.string(), services: z.array(ConnectService) });
+export type ProjectConnections = z.infer<typeof ProjectConnections>;
+export const ConnectionsPage = z.strictObject({ available: z.boolean(), projects: z.array(ProjectConnections) });
+export type ConnectionsPage = z.infer<typeof ConnectionsPage>;
+export const ConnectSetting = z.strictObject({
+  name: z.string(),
+  label: z.string(),
+  kind: z.enum(["string", "url", "list"]),
+  required: z.boolean(),
+  pattern: z.string().nullable(),
+});
+export type ConnectSetting = z.infer<typeof ConnectSetting>;
+export const ConnectGuide = z.strictObject({
+  connector: connectorId,
+  display_name: z.string(),
+  steps: z.array(z.string()),
+  deep_link: z.string().startsWith("https://"),
+  required_read_permissions: z.array(z.string()),
+  settings: z.array(ConnectSetting),
+  key_label: z.string(),
+  key_format: z.string(),
+  key_prefix: z.string().nullable(),
+  expiry: z.enum(["header", "ask", "default"]),
+  default_days: z.int().positive().nullable(),
+  write_proof: WriteProof,
+  unverified_reason: z.string().nullable(),
+});
+export type ConnectGuide = z.infer<typeof ConnectGuide>;
+export const ProbeLine = z.strictObject({
+  kind: z.enum(["read", "write"]),
+  good: z.boolean(),
+  status: z.int().nullable(),
+  says: z.string(),
+});
+export type ProbeLine = z.infer<typeof ProbeLine>;
+export const ConnectResult = z.strictObject({
+  accepted: z.boolean(),
+  alarm: z.boolean(),
+  code,
+  says: z.string(),
+  probes: z.array(ProbeLine),
+  key_expires_at: time.nullable(),
+  page: ConnectionsPage,
+});
+export type ConnectResult = z.infer<typeof ConnectResult>;
+// What the page sends: the settings, the key (sent once, never kept on the page) and maybe its end date.
+export interface ConnectInput {
+  settings: Record<string, string | string[]>;
+  key: string;
+  expires_at: string | null;
+  attest_read_only: boolean;
+}
+// A new key: settings left out keep the ones saved.
+export interface RotateInput {
+  key: string;
+  expires_at: string | null;
+  attest_read_only: boolean;
+}
+
 export const McpTool = z.strictObject({ name: z.string(), description: z.string() });
 export type McpTool = z.infer<typeof McpTool>;
 export const McpTest = z.strictObject({
@@ -862,6 +946,8 @@ const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/propo
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
 const folderPath = (slug: string, id?: string) =>
   `${workspacePath(slug)}/folders${id === undefined ? "" : `/${encodeURIComponent(id)}`}`;
+const connectionPath = (slug: string, connector: string) =>
+  `/api/connections/${encodeURIComponent(slug)}/${encodeURIComponent(connector)}`;
 const archivedPath = (slug: string) => `/api/archived/${encodeURIComponent(slug)}`;
 
 export const api = {
@@ -1004,6 +1090,22 @@ export const api = {
     (await postJson(`/api/mcp/${encodeURIComponent(name)}/approve/options`, { fingerprint, read_only }, PasskeyOptions))
       .options,
   switchOffMcp: (name: string) => postJson(`/api/mcp/${encodeURIComponent(name)}/off`, {}, McpPage),
+  // Connecting a service (F21): connect and a new key answer `connect.needs_passkey` until Windows Hello signs
+  // exactly that change; disconnect and remove need no passkey (they only take power away).
+  connections: () => getJson("/api/connections", ConnectionsPage),
+  connectGuide: (slug: string, connector: string) => getJson(`${connectionPath(slug, connector)}/guide`, ConnectGuide),
+  connectOptions: async (slug: string, connector: string, input: ConnectInput) =>
+    (await postJson(`${connectionPath(slug, connector)}/options`, input, PasskeyOptions)).options,
+  connect: (slug: string, connector: string, input: ConnectInput, credential?: unknown) =>
+    postJson(`${connectionPath(slug, connector)}/connect`, { ...input, credential }, ConnectResult),
+  rotateOptions: async (slug: string, connector: string, input: RotateInput) =>
+    (await postJson(`${connectionPath(slug, connector)}/rotate/options`, input, PasskeyOptions)).options,
+  rotate: (slug: string, connector: string, input: RotateInput, credential?: unknown) =>
+    postJson(`${connectionPath(slug, connector)}/rotate`, { ...input, credential }, ConnectResult),
+  disconnect: (slug: string, connector: string) =>
+    postJson(`${connectionPath(slug, connector)}/disconnect`, {}, ConnectionsPage),
+  removeConnection: (slug: string, connector: string) =>
+    postJson(`${connectionPath(slug, connector)}/remove`, {}, ConnectionsPage),
   // Custom plugins (ADR-041 slice 4a): uploaded for review only; the zip goes as base64 inside JSON.
   customPlugins: () => getJson("/api/plugins/custom", CustomPluginsPage),
   pluginReview: (name: string) => getJson(`/api/plugins/custom/${encodeURIComponent(name)}`, PluginReview),

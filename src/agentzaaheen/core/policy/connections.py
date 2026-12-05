@@ -78,7 +78,15 @@ from agentzaaheen.core.sdk import (
     probe_failed,
     say,
 )
-from agentzaaheen.core.store import Access, ConnectionRow, Connections, Database, SealedRow, SlotKey
+from agentzaaheen.core.store import (
+    Access,
+    ConnectionRow,
+    Connections,
+    Database,
+    SealedRow,
+    SealedSecrets,
+    SlotKey,
+)
 from agentzaaheen.core.store.connections import check_connector, check_settings
 
 MAX_ATTEMPTS = 5
@@ -318,7 +326,8 @@ class ConnectorControl:
         passkeys: StepUp | None,
     ) -> None:
         # The workspace was chosen at a door (the API's address, checked against the database's list).
-        self._connections = Connections(db.scoped(tenant_id, workspace_id))
+        self._scope = db.scoped(tenant_id, workspace_id)
+        self._connections = Connections(self._scope)
         self._ledger = Ledger(db, tenant_id)
         self._tenant = tenant_id
         self._workspace = workspace_id
@@ -333,6 +342,23 @@ class ConnectorControl:
     async def connections(self) -> list[ConnectionRow]:
         """The workspace's connections that are not removed (nothing secret)."""
         return await self._connections.list_for_workspace()
+
+    async def key_ends(self, rows: Sequence[ConnectionRow]) -> dict[str, datetime | None]:
+        """When the key of each connection in ``rows`` that has one ends, by connector.
+
+        Read from the sealed slot's plain facts; the key is never opened. A
+        connection whose key is gone (disconnected) is left out.
+        """
+        sealed = SealedSecrets(self._scope)
+        ends: dict[str, datetime | None] = {}
+        for row in rows:
+            if row.status not in _WORKING:
+                continue
+            slot = SlotKey(self._tenant, self._workspace, row.connector, KEY_NAME, ENVIRONMENT)
+            found = await sealed.get(slot)
+            if found is not None:
+                ends[row.connector] = found.expires_at
+        return ends
 
     async def connect_options(
         self, connector: str, settings: Mapping[str, SettingValue], key: SecretStr

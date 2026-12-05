@@ -1,0 +1,487 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ConnectGuide, ConnectResult, ConnectService, ConnectionsPage } from "../api";
+import { CONNECT_PROBLEM, connectProblem } from "../format";
+import { ConnectorsPanel, browserPattern, keyProblem, settingProblem } from "./ConnectorsPanel";
+
+// Never a real key, in no vendor's shape.
+const KEY = "zk_live_" + "Q7".repeat(12);
+// Another vendor's shape, made up, split so no secret scanner trips on it.
+const WRONG_KEY = "sk" + "_live_" + "abcdefghijklmnop";
+const SIGNED = { id: "cred", response: { signature: "sig" } };
+
+const NOT_CONNECTED: ConnectService = {
+  connector: "acme",
+  display_name: "Acme Billing",
+  status: "not_connected",
+  connected_at: null,
+  rotated_at: null,
+  status_at: null,
+  last_read_at: null,
+  last_read_code: null,
+  last_probe_at: null,
+  last_probe_codes: [],
+  key_expires_at: null,
+  settings: {},
+  write_proof: "probe",
+};
+const LIVE: ConnectService = {
+  ...NOT_CONNECTED,
+  status: "live",
+  connected_at: "2026-12-01T09:00:00Z",
+  status_at: "2026-12-01T09:00:00Z",
+  last_read_at: "2026-12-05T08:00:00Z",
+  last_read_code: "read.ok",
+  last_probe_at: "2026-12-01T09:00:00Z",
+  last_probe_codes: ["probe.read.passed", "probe.write.refused_as_expected"],
+  key_expires_at: "2099-06-01T00:00:00Z",
+  settings: { account: "acme-shop" },
+};
+const ZAAHEEN = {
+  slug: "zaaheen",
+  name: "Zaaheen",
+  services: [LIVE, { ...NOT_CONNECTED, connector: "zonly", display_name: "Zaaheen Only", status: "refused_now_writes" as const }],
+};
+const PAGE: ConnectionsPage = {
+  available: true,
+  projects: [ZAAHEEN, { slug: "eva", name: "Eva", services: [NOT_CONNECTED] }],
+};
+const CONNECTED: ConnectionsPage = { ...PAGE, projects: [ZAAHEEN, { slug: "eva", name: "Eva", services: [LIVE] }] };
+const ACCOUNT = { name: "account", label: "Account name", kind: "string" as const, required: true, pattern: "^[a-z0-9-]{1,40}$" };
+const REPOS = { name: "repos", label: "Repositories", kind: "list" as const, required: false, pattern: null };
+const GUIDE: ConnectGuide = {
+  connector: "acme",
+  display_name: "Acme Billing",
+  steps: ["Open Developers, then API keys.", "Create a restricted key with read access only."],
+  deep_link: "https://dashboard.acme.test/apikeys/create",
+  required_read_permissions: ["Products: read", "Subscriptions: read"],
+  settings: [ACCOUNT, REPOS],
+  key_label: "Acme read key",
+  key_format: "^zk_(live|test)_[A-Za-z0-9]{10,200}$",
+  key_prefix: "zk_",
+  expiry: "default",
+  default_days: 90,
+  write_proof: "probe",
+  unverified_reason: null,
+};
+const READ_OK = { kind: "read" as const, good: true, status: 200, says: "Read ✓: the key can read." };
+const PROBES_OK = [
+  READ_OK,
+  { kind: "write" as const, good: true, status: 403, says: "Write refused ✓: the key cannot change anything." },
+];
+const ACCEPTED: ConnectResult = {
+  accepted: true,
+  alarm: false,
+  code: "connect.accepted",
+  says: "The key can read, and it was refused when it tried to change something, so it is read-only.",
+  probes: PROBES_OK,
+  key_expires_at: null,
+  page: CONNECTED,
+};
+const REFUSED: ConnectResult = {
+  accepted: false,
+  alarm: false,
+  code: "connect.key_can_write",
+  says: "The key is allowed to change things, so it was not stored. Make a read-only key with only the read permissions listed.",
+  probes: [READ_OK, { kind: "write", good: false, status: 400, says: "Write allowed ✗ (http 400): the key is allowed to change things." }],
+  key_expires_at: null,
+  page: PAGE,
+};
+const NEEDS: Answer = [409, { detail: "connect.needs_passkey" }];
+const OPTIONS: Answer = [200, { options: { challenge: "c" } }];
+
+type Answer = [number, unknown];
+
+function said(code: string): string {
+  return CONNECT_PROBLEM[code] ?? "(no words)";
+}
+
+// A pretend server: "METHOD path" answers its queued replies in turn (the last one again when it runs out).
+function serve(routes: Record<string, Answer[]>) {
+  const queues = new Map(Object.entries(routes).map(([k, v]) => [k, [...v]]));
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    const queue = queues.get(`${init?.method ?? "GET"} ${path}`) ?? [];
+    const [status, body] = (queue.length > 1 ? queue.shift() : queue[0]) ?? [404, { detail: "missing" }];
+    return Promise.resolve(new Response(JSON.stringify(body), { status }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function sent(fetch: ReturnType<typeof serve>) {
+  return fetch.mock.calls
+    .filter(([, init]) => init?.method === "POST")
+    .map(([path, init]) => ({ path, body: JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, unknown> }));
+}
+
+function windowsHello() {
+  class FakeCredential {
+    toJSON() {
+      return SIGNED;
+    }
+  }
+  const credentials = { get: vi.fn(() => Promise.resolve(new FakeCredential())) };
+  vi.stubGlobal(
+    "PublicKeyCredential",
+    Object.assign(FakeCredential, {
+      parseCreationOptionsFromJSON: (o: unknown) => ({ parsed: o }),
+      parseRequestOptionsFromJSON: (o: unknown) => ({ parsed: o }),
+    }),
+  );
+  vi.stubGlobal("navigator", { credentials });
+  vi.stubGlobal("location", { hostname: "localhost", port: "8765" });
+  return credentials;
+}
+
+// From the grid to the key step for Acme Billing on Eva, through every step of the wizard.
+async function toKeyStep() {
+  await userEvent.click(await screen.findByRole("button", { name: "Connect a service" }));
+  expect(screen.getByRole("heading", { name: "Which project is it for?" })).toHaveFocus();
+  await userEvent.click(screen.getByRole("radio", { name: "Eva" }));
+  await userEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByRole("heading", { name: "Which service for Eva?" })).toHaveFocus();
+  await userEvent.click(screen.getByRole("radio", { name: "Acme Billing" }));
+  await userEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByRole("heading", { name: "Make a read-only key at Acme Billing" })).toHaveFocus();
+  await userEvent.click(screen.getByRole("button", { name: "I have the key" }));
+  expect(screen.getByRole("heading", { name: "Settings and key" })).toHaveFocus();
+}
+
+function noKeyOnThePage() {
+  expect(document.body.innerHTML).not.toContain(KEY);
+  for (const input of document.querySelectorAll("input")) expect(input.value).not.toBe(KEY);
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("the Connectors grid", () => {
+  it("shows each project's services and how each stands, in words and icons, never a key", async () => {
+    serve({ "GET /api/connections": [[200, PAGE]] });
+    render(<ConnectorsPanel canSign />);
+    const zaaheen = await screen.findByRole("region", { name: "Zaaheen" });
+    expect(within(zaaheen).getByText("Live")).toBeInTheDocument();
+    expect(within(zaaheen).getByText(/Key ends/)).toBeInTheDocument();
+    expect(within(zaaheen).getByText("Stopped: key can now write")).toBeInTheDocument();
+    expect(within(zaaheen).getByText(/reading stopped\. Make a read-only key and use New key/)).toBeInTheDocument();
+    const eva = screen.getByRole("region", { name: "Eva" });
+    expect(within(eva).getByText("Not connected")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New key for Acme Billing on Zaaheen" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Connect Acme Billing on Eva" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Remove Acme Billing on Eva" })).toBeNull();
+  });
+
+  it("says when connecting needs the laptop database", async () => {
+    serve({ "GET /api/connections": [[200, { available: false, projects: [] }]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText(said("connect.not_available"))).toBeInTheDocument();
+  });
+
+  it("without a passkey it says to set one up and offers no Connect", async () => {
+    serve({ "GET /api/connections": [[200, PAGE]] });
+    render(<ConnectorsPanel canSign={false} />);
+    expect((await screen.findAllByText(/Set up your passkey first/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Connect a service" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect Acme Billing on Eva" })).toBeDisabled();
+  });
+
+  it("disconnects without Windows Hello and shows the new grid", async () => {
+    const credentials = windowsHello();
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "POST /api/connections/zaaheen/acme/disconnect": [[200, CONNECTED]],
+    });
+    render(<ConnectorsPanel canSign />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect Acme Billing on Zaaheen" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Acme Billing is disconnected from Zaaheen. Its key was deleted.");
+    expect(credentials.get).not.toHaveBeenCalled();
+    expect(sent(fetch)).toEqual([{ path: "/api/connections/zaaheen/acme/disconnect", body: {} }]);
+  });
+
+  it("removes and says its history is kept; a refusal is said in plain words", async () => {
+    serve({
+      "GET /api/connections": [[200, PAGE]],
+      "POST /api/connections/zaaheen/zonly/remove": [[409, { detail: "connect.not_connected" }]],
+    });
+    render(<ConnectorsPanel canSign />);
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Zaaheen Only on Zaaheen" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.not_connected"));
+  });
+});
+
+describe("the Connect wizard", () => {
+  it("goes project, service, guide, settings and key, Windows Hello, then shows the probes and live", async () => {
+    const credentials = windowsHello();
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, GUIDE]],
+      "POST /api/connections/eva/acme/connect": [NEEDS, [200, ACCEPTED]],
+      "POST /api/connections/eva/acme/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect a service" }));
+    const steps = screen.getByRole("list", { name: "Steps" });
+    expect(within(steps).getByText("1. Project")).toHaveAttribute("aria-current", "step");
+    await userEvent.click(screen.getByRole("radio", { name: "Eva" }));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Acme Billing" }));
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    // The guide: numbered steps, a link to the vendor's page, the exact permissions to tick.
+    await screen.findByRole("heading", { name: "Make a read-only key at Acme Billing" });
+    expect(screen.getByText("Open Developers, then API keys.").closest("ol")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: /Open Acme Billing/ });
+    expect(link).toHaveAttribute("href", "https://dashboard.acme.test/apikeys/create");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    const permissions = screen.getByRole("list", { name: "Permissions to tick" });
+    expect(within(permissions).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Products: read",
+      "Subscriptions: read",
+    ]);
+    await userEvent.click(screen.getByRole("button", { name: "I have the key" }));
+
+    // Settings and key: a live format check, the key in a password box.
+    const submit = screen.getByRole("button", { name: "Test the key with Windows Hello" });
+    expect(submit).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
+    const keyBox = screen.getByLabelText("Acme read key");
+    expect(keyBox).toHaveAttribute("type", "password");
+    await userEvent.type(keyBox, WRONG_KEY);
+    expect(screen.getByText("This is not a Acme read key: it should start with zk_.")).toBeInTheDocument();
+    expect(keyBox).toHaveAttribute("aria-invalid", "true");
+    expect(submit).toBeDisabled();
+    await userEvent.clear(keyBox);
+    await userEvent.type(keyBox, KEY);
+    expect(screen.getByText("Looks like a Acme read key.")).toBeInTheDocument();
+    await userEvent.click(submit);
+
+    // The result: each probe in plain words, then live. The key is gone from the page.
+    expect(await screen.findByRole("heading", { name: "Acme Billing is connected and live" })).toHaveFocus();
+    const found = screen.getByRole("list", { name: "What the key test found" });
+    expect(within(found).getByText("Read ✓: the key can read.")).toBeInTheDocument();
+    expect(within(found).getByText("Write refused ✓: the key cannot change anything.")).toBeInTheDocument();
+    expect(screen.getByText(/locked in the vault and never shown again/)).toBeInTheDocument();
+    noKeyOnThePage();
+    expect(credentials.get).toHaveBeenCalledTimes(1);
+    const input = { settings: { account: "acme-shop" }, key: KEY, expires_at: null, attest_read_only: false };
+    expect(sent(fetch)).toEqual([
+      { path: "/api/connections/eva/acme/connect", body: input },
+      { path: "/api/connections/eva/acme/options", body: input },
+      { path: "/api/connections/eva/acme/connect", body: { ...input, credential: SIGNED } },
+    ]);
+    // The grid behind it shows the new state.
+    expect(within(screen.getByRole("region", { name: "Eva" })).getByText("Live")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("list", { name: "Steps" })).toBeNull();
+  });
+
+  it("a key that is not proven read-only is not saved, and the page says what to fix", async () => {
+    windowsHello();
+    serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, GUIDE]],
+      "POST /api/connections/eva/acme/connect": [NEEDS, [200, REFUSED]],
+      "POST /api/connections/eva/acme/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
+    await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
+    await userEvent.click(screen.getByRole("button", { name: "Test the key with Windows Hello" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Not connected: nothing was saved");
+    expect(alert).toHaveTextContent("Make a read-only key with only the read permissions listed.");
+    expect(screen.getByText("Write allowed ✗ (http 400): the key is allowed to change things.")).toBeInTheDocument();
+    noKeyOnThePage();
+    await userEvent.click(screen.getByRole("button", { name: "Try another key" }));
+    expect(screen.getByRole("heading", { name: "Make a read-only key at Acme Billing" })).toHaveFocus();
+  });
+
+  it("a refusal before the test says why in the server's plain words, and the key must be pasted again", async () => {
+    windowsHello();
+    serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, GUIDE]],
+      "POST /api/connections/eva/acme/connect": [
+        NEEDS,
+        [422, { detail: { code: "connect.secret_in_settings", why: "A setting looks like a key or password. (Repositories looks like a key or password.)" } }],
+      ],
+      "POST /api/connections/eva/acme/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
+    await userEvent.type(screen.getByLabelText("Repositories (optional)"), "one, two");
+    await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
+    await userEvent.click(screen.getByRole("button", { name: "Test the key with Windows Hello" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("(Repositories looks like a key or password.)");
+    expect(screen.getByLabelText("Acme read key")).toHaveValue("");
+    expect(screen.getByLabelText("Account name")).toHaveValue("acme-shop");
+    noKeyOnThePage();
+  });
+
+  it("too many tries is said plainly", async () => {
+    windowsHello();
+    serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, GUIDE]],
+      "POST /api/connections/eva/acme/connect": [NEEDS, [429, { detail: "connect.rate_limited" }]],
+      "POST /api/connections/eva/acme/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
+    await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
+    await userEvent.click(screen.getByRole("button", { name: "Test the key with Windows Hello" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.rate_limited"));
+  });
+
+  it("a new key opens on the guide, keeps the settings, and goes to the rotate address", async () => {
+    windowsHello();
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/zaaheen/acme/guide": [[200, GUIDE]],
+      "POST /api/connections/zaaheen/acme/rotate": [NEEDS, [200, { ...ACCEPTED, page: PAGE }]],
+      "POST /api/connections/zaaheen/acme/rotate/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await userEvent.click(await screen.findByRole("button", { name: "New key for Acme Billing on Zaaheen" }));
+    expect(await screen.findByRole("heading", { name: "Make a read-only key at Acme Billing" })).toHaveFocus();
+    expect(screen.queryByText("1. Project")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "I have the key" }));
+    expect(screen.queryByLabelText("Account name")).toBeNull();
+    expect(screen.getByText("Its settings stay as they are.")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
+    await userEvent.click(screen.getByRole("button", { name: "Test the key with Windows Hello" }));
+    expect(await screen.findByRole("heading", { name: "Acme Billing has its new key" })).toBeInTheDocument();
+    expect(sent(fetch).map((c) => [c.path, c.body])).toEqual([
+      ["/api/connections/zaaheen/acme/rotate", { key: KEY, expires_at: null, attest_read_only: false }],
+      ["/api/connections/zaaheen/acme/rotate/options", { key: KEY, expires_at: null, attest_read_only: false }],
+      ["/api/connections/zaaheen/acme/rotate", { key: KEY, expires_at: null, attest_read_only: false, credential: SIGNED }],
+    ]);
+    noKeyOnThePage();
+  });
+
+  it("works from the keyboard alone, and Escape closes it", async () => {
+    serve({ "GET /api/connections": [[200, PAGE]] });
+    render(<ConnectorsPanel canSign />);
+    const open = await screen.findByRole("button", { name: "Connect a service" });
+    open.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("heading", { name: "Which project is it for?" })).toHaveFocus();
+    // Only projects with a service left to connect are offered (every one on Zaaheen has a key).
+    expect(screen.queryByRole("radio", { name: "Zaaheen" })).toBeNull();
+    await userEvent.tab();
+    expect(screen.getByRole("radio", { name: "Eva" })).toHaveFocus();
+    await userEvent.keyboard(" ");
+    expect(screen.getByRole("radio", { name: "Eva" })).toBeChecked();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Next" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("heading", { name: "Which service for Eva?" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("list", { name: "Steps" })).toBeNull();
+  });
+
+  it("an optional end date must be after today", async () => {
+    windowsHello();
+    serve({ "GET /api/connections": [[200, PAGE]], "GET /api/connections/eva/acme/guide": [[200, GUIDE]] });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    expect(screen.getByText("Leave it empty and you will be reminded to make a new key after 90 days.")).toBeInTheDocument();
+    const ends = screen.getByLabelText("The key's end date (optional)");
+    await userEvent.type(ends, "2000-01-01");
+    expect(screen.getByText("The end date must be after today.")).toBeInTheDocument();
+    expect(ends).toHaveAttribute("aria-invalid", "true");
+  });
+});
+
+describe("a service that cannot prove a key read-only", () => {
+  const UNPROVABLE: ConnectGuide = {
+    ...GUIDE,
+    write_proof: "unavailable",
+    unverified_reason: "It checks a request's fields before its permissions.",
+  };
+  const UNVERIFIED: ConnectResult = {
+    ...ACCEPTED,
+    code: "connect.write_unverified",
+    says: "The key can read; it could not be proven unable to change things.",
+    probes: [READ_OK, { kind: "write", good: false, status: 400, says: "Write gave no clear answer (http 400)." }],
+  };
+
+  it("asks the owner's word before Windows Hello, then says the write could not be verified", async () => {
+    windowsHello();
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, UNPROVABLE]],
+      "POST /api/connections/eva/acme/connect": [NEEDS, [200, UNVERIFIED]],
+      "POST /api/connections/eva/acme/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    expect(screen.getByText("Acme Billing gives no way to prove a key cannot change things.")).toBeInTheDocument();
+    expect(screen.getByText("It checks a request's fields before its permissions.")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
+    await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
+    const submit = screen.getByRole("button", { name: "Test the key with Windows Hello" });
+    expect(submit).toBeDisabled();
+    await userEvent.click(screen.getByRole("checkbox", { name: /I created this key with only these read permissions/ }));
+    await userEvent.click(submit);
+    const found = await screen.findByRole("list", { name: "What the key test found" });
+    expect(within(found).getByText("Read ✓: the key can read.")).toBeInTheDocument();
+    expect(
+      within(found).getByText("Write could not be verified by Acme Billing (It checks a request's fields before its permissions)."),
+    ).toBeInTheDocument();
+    expect(within(found).queryByText(/no clear answer/)).toBeNull();
+    expect(sent(fetch)[0]?.body).toMatchObject({ attest_read_only: true });
+    noKeyOnThePage();
+  });
+
+  it("marks the connection on the grid as not verifiable", async () => {
+    const page: ConnectionsPage = {
+      available: true,
+      projects: [{ slug: "eva", name: "Eva", services: [{ ...LIVE, write_proof: "unavailable" }] }],
+    };
+    serve({ "GET /api/connections": [[200, page]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText("Write-safety not verifiable")).toBeInTheDocument();
+  });
+});
+
+describe("the small checks", () => {
+  it("reads a manifest's pattern in the browser, Python's \\A and \\Z included", () => {
+    expect(browserPattern("\\Apdl_[a-z]+\\Z")?.test("pdl_abc")).toBe(true);
+    expect(browserPattern("(?P<x>a)")).toBeNull();
+  });
+
+  it("explains a key of the wrong shape without quoting it", () => {
+    const why = keyProblem(WRONG_KEY, GUIDE);
+    expect(why).toBe("This is not a Acme read key: it should start with zk_.");
+    expect(keyProblem("zk_live has spaces", GUIDE)).toMatch(/spaces/);
+    expect(keyProblem(KEY, GUIDE)).toBeNull();
+  });
+
+  it("checks settings: needed, form, https", () => {
+    expect(settingProblem(ACCOUNT, "")).toBe("Account name is needed.");
+    expect(settingProblem(ACCOUNT, "Not Valid!")).toBe("Account name is not in the expected form.");
+    expect(settingProblem(REPOS, "")).toBeNull();
+    expect(settingProblem({ ...ACCOUNT, kind: "url", pattern: null }, "http://x.test")).toMatch(/https/);
+  });
+
+  it("has plain words for every connect code the server sends", () => {
+    const codes = [
+      "done", "accepted", "not_available", "store_unavailable", "not_allowed", "rate_limited",
+      "unknown_connector", "not_for_project", "no_vault", "bad_key", "bad_settings", "secret_in_settings",
+      "bad_expiry", "already_connected", "not_connected", "needs_passkey", "passkey_failed", "key_refused",
+      "write_went_through", "key_can_write", "read_refused", "read_failed", "write_unexpected",
+      "write_unverified", "needs_attestation",
+    ];
+    for (const code of codes) expect(CONNECT_PROBLEM[`connect.${code}`]).toMatch(/\.$/);
+    expect(connectProblem("connect.bad_key", "Ours, plainer.")).toBe("Ours, plainer.");
+    expect(connectProblem("connect.rate_limited", "ignored")).toBe(CONNECT_PROBLEM["connect.rate_limited"]);
+    expect(connectProblem("passkey.not_verified")).toBeNull();
+  });
+});
