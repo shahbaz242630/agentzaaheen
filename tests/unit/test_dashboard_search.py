@@ -21,6 +21,7 @@ from agentzaaheen.core.net.web_search import EXA_HOST, TAVILY_HOST
 from tools.dashboard_search import (
     EXA_MONTHLY_CAP,
     TAVILY_MONTHLY_CAP,
+    USAGE_FILE,
     SearchChain,
     SearchUsage,
     Service,
@@ -343,3 +344,8 @@ def test_the_keys_reach_only_their_own_service_in_order_and_never_a_log_or_print
         assert WORDS not in text
     assert "web.search tries exa, then tavily." in captured.out
     assert json.loads((tmp_path / "u.json").read_text(encoding="utf-8"))["used"] == {"exa": 1, "tavily": 1}
+
+
+def test_the_counts_live_in_the_laptops_own_agentzaaheen_folder() -> None:
+    # The logs and the start script live in %LOCALAPPDATA%\AgentZaaheen (no space): one folder, not two.
+    assert USAGE_FILE.parts[-3:] == ("AgentZaaheen", "search", "usage.json")

@@ -18,7 +18,7 @@ forgets it. Counts start again on the 1st of each calendar month (UTC). A servic
 its allowance is passed over until the month ends.
 
 The counts live in one small JSON file (``--search-usage``, by default ``search/usage.json`` in the
-Agent Zaaheen folder under LocalAppData), written whole to a side file and then swapped in, so a crash
+AgentZaaheen folder under LocalAppData), written whole to a side file and then swapped in, so a crash
 never leaves half a file. A file instead of the laptop database because the outside services need no
 database (the dashboard can search without ``--switches`` set up for them), the data is two numbers and
 a month, and only this one dashboard process writes it. A file that cannot be read or written stops the
@@ -50,7 +50,8 @@ from agentzaaheen.core.net.web_search import EXA, EXA_SERVICE, TAVILY, TAVILY_SE
 from agentzaaheen.core.sdk import get_logger, say
 from tools.dashboard_sources import Clock, usable_secret
 
-USAGE_FILE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Agent Zaaheen" / "search" / "usage.json"
+# The same folder as the laptop's logs and start script (%LOCALAPPDATA%\AgentZaaheen, no space).
+USAGE_FILE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AgentZaaheen" / "search" / "usage.json"
 EXA_MONTHLY_CAP = 1000
 TAVILY_MONTHLY_CAP = 900
 MAX_MONTHLY_CAP = 100_000
