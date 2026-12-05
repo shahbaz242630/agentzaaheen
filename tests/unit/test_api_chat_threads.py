@@ -224,6 +224,10 @@ def test_a_second_question_waits_its_turn_and_is_answered() -> None:
 def test_only_a_long_queue_is_refused() -> None:
     chat = SlowChat()
     app = create_app(SamplePortfolio(NOW), chat=chat)
+    said: list[dict[str, object]] = []
+
+    def queue_full() -> bool:  # the log line is written in the same step a question joins the queue
+        return any(s.get("event") == "chat_waiting" and s.get("entries") == MAX_WAITING for s in said)
 
     async def scenario() -> tuple[list[int], int]:
         async with httpx.AsyncClient(
@@ -232,14 +236,18 @@ def test_only_a_long_queue_is_refused() -> None:
             answering = ask(c, "/api/chat", "first")
             await until(lambda: chat.started == 1)
             waiting = [ask(c, "/api/chat", f"q{n}") for n in range(MAX_WAITING)]
-            await asyncio.sleep(0.05)
+            await until(queue_full)  # every one is waiting (no guessing how long that takes under load)
             # Refused at once, never left waiting (2 s at most, so a broken queue fails fast).
             refused = await asyncio.wait_for(c.post("/api/chat", json=QUESTION, headers=OURS), timeout=2)
             chat.release.set()
             done = [await answering, *[await w for w in waiting]]
             return [r.status_code for r in done], refused.status_code
 
-    answered, refused = asyncio.run(scenario())
+    install_log_sink(lambda line: said.append(dict(line)))
+    try:
+        answered, refused = asyncio.run(scenario())
+    finally:
+        install_log_sink(None)
     assert answered == [200] * (MAX_WAITING + 1)
     assert refused == 429
 
