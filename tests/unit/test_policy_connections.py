@@ -47,6 +47,7 @@ from agentzaaheen.core.sdk import (
     SourceErrorCode,
     WriteRefusal,
     fill_path,
+    judge_key,
     judge_read,
     judge_write,
     write_unverified,
@@ -642,6 +643,23 @@ def test_no_vault_means_no_connect() -> None:
     with pytest.raises(PasskeyError) as caught:
         run(setup.control.connect_options("acme", SETTINGS, KEY))
     assert caught.value.code == ConnectVerdict.NO_VAULT.value
+
+
+def test_the_last_step_never_seals_without_the_vault_even_if_reached() -> None:
+    # The vault is checked before the probes; this guard is the last line, and it fails closed
+    # (an explicit check, not an assert that optimised Python would strip).
+    setup = _Setup(vault=False)
+    plan = setup.control._plans("acme")  # the defensive step, reached directly
+    assert plan is not None
+    proven = judge_key(judge_read(200), judge_write(403, "forbidden", _Acme.refusal))
+    assert proven.accepted
+    with pytest.raises(RuntimeError, match="no key is sealed"):
+        run(
+            setup.control._store(
+                "connect", plan, SETTINGS, KEY, proven, actor="user:chairman", now=NOW, expires_at=None
+            )
+        )
+    assert setup.sealer.sealed == []
 
 
 def test_options_sign_exactly_this_connect_and_refuse_a_bad_key() -> None:
