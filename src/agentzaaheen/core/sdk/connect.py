@@ -53,7 +53,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from agentzaaheen.core.sdk.backend import BackendHealth, JsonReader
 from agentzaaheen.core.sdk.code import RepoHealth
 from agentzaaheen.core.sdk.heartbeats import HeartbeatReport
-from agentzaaheen.core.sdk.revenue import RevenueBatch
+from agentzaaheen.core.sdk.revenue import RevenueBatch, RevenueRead
 from agentzaaheen.core.sdk.uptime import UptimeReport
 
 # A vendor's error code ("parameter_missing", "forbidden") or one of our reason codes ("net.timeout").
@@ -75,7 +75,7 @@ VALIDATION_STATUSES = frozenset({400, 409, 422})
 
 type ProbeMethod = Literal["GET", "POST"]
 type ConnectSettings = Mapping[str, str | tuple[str, ...]]
-type ConnectorBatch = RevenueBatch | BackendHealth | RepoHealth | HeartbeatReport | UptimeReport
+type ConnectorBatch = RevenueBatch | RevenueRead | BackendHealth | RepoHealth | HeartbeatReport | UptimeReport
 
 
 class _Shape(BaseModel):
@@ -227,7 +227,12 @@ class Connectable(Protocol):
         ...
 
     async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:
-        """Read the connector's data once. Raises ``SourceError`` (or a subclass) only."""
+        """Read the connector's data once. Raises ``SourceError`` (or a subclass) only.
+
+        A connector with no key (``key_format: none``, such as uptime) is handed the core's
+        status-only client instead, which is also a :class:`StatusGetter`; it never sends a probe
+        (the core does not call :meth:`read_probe` or :meth:`write_probe` for it).
+        """
         ...
 
     def card(self, batch: ConnectorBatch) -> CardRecipe:

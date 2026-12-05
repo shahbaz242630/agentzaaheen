@@ -40,7 +40,7 @@ def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert CONNECTABLE.source == "supabase"
     assert SPEC.cards == (RECIPE.card_id,)
     assert SPEC.reread == SUPABASE_SCHEDULE == timedelta(hours=1)
-    assert SPEC.expiry.kind == "ask"
+    assert SPEC.expiry_kind == "ask"
     assert [setting.name for setting in SPEC.settings] == ["ref", "unused"]
     assert SPEC.probe_routes(SETTINGS) == (f"GET /v1/projects/{REF}", "POST /v1/projects")
 

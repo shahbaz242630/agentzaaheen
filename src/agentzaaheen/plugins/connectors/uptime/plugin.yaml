@@ -1,9 +1,9 @@
 id: uptime
 type: connector
-version: 0.1.0
-sdk: ">=1.7,<2"
+version: 0.2.0
+sdk: ">=1.17,<2"
 permissions: [read]
-egress: ["the addresses in this laptop's uptime list (never committed)"]
+egress: ["the public addresses in this laptop's uptime list or a connection's settings (never committed)"]
 endpoints:
   - GET /
 credentials: []
@@ -12,3 +12,28 @@ interface:
   display_name: Uptime
   category: Health
   description: "Whether each project's public addresses answer as they should: status code and timing only, never the page."
+connect:
+  display_name: Uptime
+  applies_to: any
+  # No key: it only asks public addresses for their status line. Windows Hello signs the addresses.
+  key_format: none
+  settings:
+    - name: addresses
+      label: Addresses to watch
+      kind: list
+      public: true
+      pattern: "^https://[a-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$"
+    - name: api_addresses
+      label: API addresses (any answer counts)
+      kind: list
+      required: false
+      public: true
+      pattern: "^https://[a-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$"
+  guide:
+    steps:
+      - "Uptime needs no key: it asks each address whether it answers, and never reads the page."
+      - "Type each public address of this project that should be up, starting https://, such as its site and sign-in page."
+      - "A page or a redirect counts as up. Put bare API addresses, which have no page, in the second box: any answer below 500 counts there."
+      - "Only addresses on the public internet can be watched: private and local ones are refused."
+  cards: [uptime]
+  reread: 5m

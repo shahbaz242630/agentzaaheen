@@ -48,6 +48,7 @@ def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert CONNECTABLE.source == "github"
     assert SPEC.cards == (RECIPE.card_id,)
     assert SPEC.reread == GITHUB_SCHEDULE == timedelta(hours=1)
+    assert SPEC.expiry is not None
     assert (SPEC.expiry.kind, SPEC.expiry.header) == ("header", "github-authentication-token-expiration")
     assert [setting.name for setting in SPEC.settings] == ["repo"]
 

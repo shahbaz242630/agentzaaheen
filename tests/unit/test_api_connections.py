@@ -30,19 +30,23 @@ from agentzaaheen.core.api.connections import (
 )
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import AttemptLimiter, ConnectPlan, ConnectVerdict
-from agentzaaheen.core.policy.connections import MAX_ATTEMPTS, connect_purpose
+from agentzaaheen.core.policy.connections import MAX_ATTEMPTS, AddressCheck, connect_purpose, keyless_purpose
+from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import ProbeAnswer, ProbeHttp, judge_read, judge_write, probe_failed
 from agentzaaheen.core.sdk.connect import ProbeKind, WriteRefusal
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, StoreErrorCode, WorkspaceRow
 from tests.unit.test_policy_connections import (
     KEY,
+    KEYLESS,
     NEW_KEY,
     NOW,
     SETTINGS,
     SIGNED,
     SPEC,
     TENANT,
+    WATCH,
     _Acme,
+    _Addresses,
     _Hello,
     _Http,
     _Pool,
@@ -97,6 +101,8 @@ class _World:
         hello: _Hello | None = None,
         ends: datetime | None = None,
         vault: bool = True,
+        spec: ConnectSpec = SPEC,
+        address_check: AddressCheck | None = None,
     ) -> None:
         self.pool = _ListPool(row, ends=ends)
         self.http = _Http({"GET": read or ProbeAnswer(200), "POST": write or ProbeAnswer(403)})
@@ -105,10 +111,11 @@ class _World:
         self.made: list[tuple[str, AttemptLimiter]] = []
         plan = ConnectPlan(
             connector="acme",
-            spec=SPEC,
+            spec=spec,
             connectable=_Acme(),
             host="api.acme.test",
             key_headers=lambda key: {"Authorization": SecretStr(f"Bearer {key.get_secret_value()}")},
+            address_check=address_check,
         )
 
         @asynccontextmanager
@@ -130,7 +137,7 @@ class _World:
             self.made.append((workspace.slug, limiter))
             return make(workspace, limiter)
 
-        self.desk = ConnectionsDesk({"acme": SPEC, "zonly": ONLY_ZAAHEEN}, recorded, lambda: NOW)
+        self.desk = ConnectionsDesk({"acme": spec, "zonly": ONLY_ZAAHEEN}, recorded, lambda: NOW)
         self.app = create_app(SamplePortfolio(NOW), connections=self.desk)
         self.client = TestClient(self.app, base_url="http://127.0.0.1")
 
@@ -259,9 +266,11 @@ def test_the_guide_says_how_to_make_the_key() -> None:
         "kind": "string",
         "required": True,
         "pattern": r"^[a-z0-9-]{1,40}$",
+        "public": False,
     }
     assert (guide["key_label"], guide["key_prefix"]) == ("Acme read key", "zk_")
     assert (guide["expiry"], guide["default_days"]) == ("default", 30)
+    assert (guide["needs_key"], guide["key_refusals"]) == (True, [])
 
 
 @pytest.mark.parametrize(
@@ -585,3 +594,70 @@ def test_with_the_owners_word_it_goes_on_to_windows_hello() -> None:
     # The owner's word reaches the policy, so Windows Hello signs it too (ADR-SEC-016).
     assert world.hello.purposes
     assert all(p.endswith(":attested") for p in world.hello.purposes)
+
+
+# ---- a service with no key (uptime) ---------------------------------------------------------------------
+
+
+def _keyless_world(**kw: Any) -> _World:
+    return _World(spec=KEYLESS, address_check=_Addresses(), vault=False, **kw)
+
+
+def test_the_guide_of_a_service_with_no_key_asks_for_settings_only() -> None:
+    guide = _keyless_world().client.get("/api/connections/zaaheen/acme/guide").json()
+    assert (guide["needs_key"], guide["write_proof"], guide["key_label"], guide["key_prefix"]) == (
+        False,
+        "none",
+        None,
+        None,
+    )
+    assert (guide["deep_link"], guide["expiry"], guide["required_read_permissions"]) == (None, "none", [])
+    assert [(s["name"], s["kind"], s["public"]) for s in guide["settings"]] == [("addresses", "list", True)]
+
+
+def test_a_service_with_no_key_connects_once_windows_hello_signs_its_settings() -> None:
+    world = _keyless_world()
+    sent = {"settings": WATCH, "key": ""}
+    asked = world.post("/api/connections/zaaheen/acme/connect", sent)
+    assert (asked.status_code, asked.json()) == (409, {"detail": "connect.needs_passkey"})
+    options = world.post("/api/connections/zaaheen/acme/options", sent)
+    assert options.status_code == 200
+    done = world.post("/api/connections/zaaheen/acme/connect", {**sent, "credential": SIGNED})
+    assert done.status_code == 200
+    answer = done.json()
+    assert (answer["accepted"], answer["alarm"], answer["code"], answer["probes"]) == (
+        True,
+        False,
+        "connect.keyless",
+        [],
+    )
+    assert world.http.sent == []
+    assert world.sealer.sealed == []
+    workspace = world.workspace("zaaheen").workspace_id
+    assert set(world.hello.purposes) == {keyless_purpose(workspace, "acme", WATCH)}
+
+
+def test_a_private_address_is_refused_with_its_reason() -> None:
+    world = _keyless_world()
+    sent = {"settings": {"addresses": ["https://router.lan"]}, "key": "", "credential": SIGNED}
+    refused = world.post("/api/connections/zaaheen/acme/connect", sent)
+    assert refused.status_code == 422
+    detail = refused.json()["detail"]
+    assert detail["code"] == "connect.bad_settings"
+    assert "private network" in detail["why"]
+    assert world.hello.purposes == []
+
+
+def test_a_service_with_no_key_has_no_new_key_and_shows_as_keyless() -> None:
+    world = _keyless_world(row=_row("live", settings=dict(WATCH)))
+    refused = world.post("/api/connections/zaaheen/acme/rotate", body(key=SecretStr(""), credential=SIGNED))
+    assert (refused.status_code, refused.json()) == (409, {"detail": "connect.no_key_to_replace"})
+    grid = world.client.get("/api/connections").json()
+    (service,) = [
+        s
+        for p in grid["projects"]
+        if p["slug"] == "zaaheen"
+        for s in p["services"]
+        if s["connector"] == "acme"
+    ]
+    assert (service["needs_key"], service["write_proof"], service["status"]) == (False, "none", "live")

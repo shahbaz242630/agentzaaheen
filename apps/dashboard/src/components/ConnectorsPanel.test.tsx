@@ -498,7 +498,163 @@ describe("a service that cannot prove a key read-only", () => {
   });
 });
 
+describe("a service with no key (uptime)", () => {
+  const ADDRESSES = {
+    name: "addresses",
+    label: "Addresses to watch",
+    kind: "list" as const,
+    required: true,
+    pattern: "^https://[a-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$",
+    public: true,
+  };
+  const WATCH_GUIDE: ConnectGuide = {
+    connector: "uptime",
+    display_name: "Uptime",
+    steps: ["Type each public address of this project that should be up."],
+    deep_link: null,
+    required_read_permissions: [],
+    settings: [ADDRESSES],
+    key_label: null,
+    key_format: "none",
+    key_prefix: null,
+    expiry: "none",
+    default_days: null,
+    write_proof: "none",
+    unverified_reason: null,
+    needs_key: false,
+    key_refusals: [],
+  };
+  const WATCH_OFF: ConnectService = {
+    ...NOT_CONNECTED,
+    connector: "uptime",
+    display_name: "Uptime",
+    write_proof: "none",
+    needs_key: false,
+  };
+  const WATCHING: ConnectService = {
+    ...LIVE,
+    connector: "uptime",
+    display_name: "Uptime",
+    key_expires_at: null,
+    settings: { addresses: ["https://shop.example.com"] },
+    last_probe_codes: ["probe.keyless", "probe.addresses_public"],
+    write_proof: "none",
+    needs_key: false,
+  };
+  const WATCH_PAGE: ConnectionsPage = { available: true, projects: [{ slug: "eva", name: "Eva", services: [WATCH_OFF] }] };
+  const WATCHED: ConnectionsPage = { available: true, projects: [{ slug: "eva", name: "Eva", services: [WATCHING] }] };
+  const KEYLESS_DONE: ConnectResult = {
+    accepted: true,
+    alarm: false,
+    code: "connect.keyless",
+    says: "Connected. This service needs no key: it only asks the addresses you gave whether they answer.",
+    probes: [],
+    key_expires_at: null,
+    page: WATCHED,
+  };
+
+  it("skips the key: settings only, confirmed with Windows Hello, sent with an empty key", async () => {
+    const credentials = windowsHello();
+    const fetch = serve({
+      "GET /api/connections": [[200, WATCH_PAGE]],
+      "GET /api/connections/eva/uptime/guide": [[200, WATCH_GUIDE]],
+      "POST /api/connections/eva/uptime/connect": [NEEDS, [200, KEYLESS_DONE]],
+      "POST /api/connections/eva/uptime/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText(/no key needed/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Connect Uptime on Eva" }));
+
+    // The guide: what it watches, no vendor link, no permissions to tick, no key to make.
+    expect(await screen.findByRole("heading", { name: "What Uptime watches" })).toBeInTheDocument();
+    const steps = screen.getByRole("list", { name: "Steps" });
+    expect(within(steps).getByText(/What it watches/)).toBeInTheDocument();
+    expect(within(steps).getByText(/Settings$/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Open Uptime/ })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Permissions to tick" })).toBeNull();
+    expect(screen.getByText("No key is needed.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    // Settings only: no key box, no end date; a plain http address is refused before anything is sent.
+    expect(screen.getByRole("heading", { name: "Settings" })).toHaveFocus();
+    expect(screen.queryByLabelText(/key/i)).toBeNull();
+    expect(screen.queryByLabelText(/end date/)).toBeNull();
+    const submit = screen.getByRole("button", { name: "Confirm with Windows Hello" });
+    expect(submit).toBeDisabled();
+    const box = screen.getByLabelText("Addresses to watch");
+    await userEvent.type(box, "http://shop.example.com");
+    expect(screen.getByText("Addresses to watch must start with https://")).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    await userEvent.clear(box);
+    await userEvent.type(box, "https://shop.example.com, https://shop.example.com/sign-in");
+    expect(submit).toBeEnabled();
+    await userEvent.click(submit);
+
+    // Connected: no probes to show, nothing in the vault.
+    expect(await screen.findByRole("heading", { name: "Uptime is connected and live" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "What the key test found" })).toBeNull();
+    expect(screen.getByText(/nothing was stored in the vault/)).toBeInTheDocument();
+    expect(credentials.get).toHaveBeenCalledTimes(1);
+    const input = {
+      settings: { addresses: ["https://shop.example.com", "https://shop.example.com/sign-in"] },
+      key: "",
+      expires_at: null,
+      attest_read_only: false,
+    };
+    expect(sent(fetch)).toEqual([
+      { path: "/api/connections/eva/uptime/connect", body: input },
+      { path: "/api/connections/eva/uptime/options", body: input },
+      { path: "/api/connections/eva/uptime/connect", body: { ...input, credential: SIGNED } },
+    ]);
+  });
+
+  it("a private address the server refuses is said in its own words", async () => {
+    windowsHello();
+    serve({
+      "GET /api/connections": [[200, WATCH_PAGE]],
+      "GET /api/connections/eva/uptime/guide": [[200, WATCH_GUIDE]],
+      "POST /api/connections/eva/uptime/connect": [
+        [422, { detail: { code: "connect.bad_settings", why: "Addresses to watch: points inside a private network." } }],
+      ],
+    });
+    render(<ConnectorsPanel canSign />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect Uptime on Eva" }));
+    await screen.findByRole("heading", { name: "What Uptime watches" });
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await userEvent.type(screen.getByLabelText("Addresses to watch"), "https://router.example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Windows Hello" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("points inside a private network");
+  });
+
+  it("a connected one offers no New key, and its removal says nothing about a key", async () => {
+    serve({ "GET /api/connections": [[200, WATCHED]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByRole("button", { name: "Disconnect Uptime on Eva" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "New key for Uptime on Eva" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Remove Uptime on Eva" }));
+    expect(screen.getByRole("group", { name: /Remove Uptime on Eva\?/ })).toHaveTextContent(
+      "Remove Uptime on Eva? It stops watching for good; history is kept.",
+    );
+  });
+});
+
 describe("the small checks", () => {
+  it("refuses a kind of key the service names, in its own words", () => {
+    const secret = "sk" + "_live_" + "x".repeat(24); // made up, split so no scanner trips
+    const guide: ConnectGuide = {
+      ...GUIDE,
+      key_refusals: [{ pattern: "^sk_[A-Za-z0-9_]{1,250}$", says: "this is a secret key: make a restricted one" }],
+    };
+    expect(keyProblem(secret, guide)).toBe("This is a secret key: make a restricted one.");
+    expect(keyProblem(KEY, guide)).toBeNull();
+  });
+
+  it("a public setting must be an https address", () => {
+    const watch = { name: "addresses", label: "Addresses", kind: "list" as const, required: true, pattern: null, public: true };
+    expect(settingProblem(watch, "http://shop.example.com")).toBe("Addresses must start with https://");
+    expect(settingProblem(watch, "https://shop.example.com")).toBeNull();
+  });
+
   it("reads a manifest's pattern in the browser, Python's \\A and \\Z included", () => {
     expect(browserPattern("\\Apdl_[a-z]+\\Z")?.test("pdl_abc")).toBe(true);
     expect(browserPattern("(?P<x>a)")).toBeNull();
@@ -524,7 +680,7 @@ describe("the small checks", () => {
       "unknown_connector", "not_for_project", "no_vault", "bad_key", "bad_settings", "secret_in_settings",
       "bad_expiry", "already_connected", "not_connected", "needs_passkey", "passkey_failed", "key_refused",
       "write_went_through", "key_can_write", "read_refused", "read_failed", "write_unexpected",
-      "accepted_write_unverified", "not_attested", "needs_attestation",
+      "accepted_write_unverified", "not_attested", "needs_attestation", "keyless", "no_key_to_replace",
     ];
     for (const code of codes) expect(CONNECT_PROBLEM[`connect.${code}`]).toMatch(/\.$/);
     expect(connectProblem("connect.bad_key", "Ours, plainer.")).toBe("Ours, plainer.");

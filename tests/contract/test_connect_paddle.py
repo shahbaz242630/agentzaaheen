@@ -43,7 +43,7 @@ def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert SPEC.cards == (RECIPE.card_id,)
     assert SPEC.reread == PADDLE_SCHEDULE == timedelta(hours=1)
     assert SPEC.recheck == timedelta(days=1)
-    assert SPEC.expiry.kind == "ask"
+    assert SPEC.expiry_kind == "ask"
     assert SPEC.applies_to == "any"
 
 

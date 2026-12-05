@@ -21,8 +21,11 @@ restart:
   started with the app and stopped with it: each read opens its key from the
   vault for that read only; the daily re-check runs the write probe again and a
   key that can now write is stopped and pushed to the phone (with an ntfy topic).
+- **No key.** A connector with ``key_format: none`` (uptime) is connected with
+  its settings alone; each read goes through a status-only probe limited to the
+  connection's own addresses, every one checked public and pinned.
 - **The import banner.** The keys the flags name (``--paddle-key-env``,
-  ``--github-token-env``, the Supabase list's token variables) can be moved into
+  ``--stripe-key-env``, ``--github-token-env``, the Supabase list's token variables) can be moved into
   the vault with one Windows Hello touch (``core.policy.connection_import``); the
   server process reads each variable itself. Once a key is in the vault its flag
   is ignored for that card (said at start), and the connection serves it.
@@ -35,11 +38,12 @@ import asyncio
 import contextlib
 import importlib
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -51,7 +55,15 @@ from agentzaaheen.core.api.connections import ConnectionsDesk, ProjectConnection
 from agentzaaheen.core.api.live import LivePortfolio, Offer
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.broker import KeySealer, open_credential
-from agentzaaheen.core.net import JsonClient, NetPolicy, ProbeClient, PushClient
+from agentzaaheen.core.net import (
+    JsonClient,
+    NetPolicy,
+    ProbeClient,
+    PublicStatusProbe,
+    PushClient,
+    public_url_problem,
+)
+from agentzaaheen.core.net.public import Resolver, resolve
 from agentzaaheen.core.policy import (
     AttemptLimiter,
     Channel,
@@ -64,12 +76,24 @@ from agentzaaheen.core.policy import (
     KeyImport,
     Role,
 )
-from agentzaaheen.core.policy.connections import ENVIRONMENT, KEY_NAME, ProbeOpener, recheck_probe
+from agentzaaheen.core.policy.connections import (
+    ENVIRONMENT,
+    KEY_NAME,
+    AddressCheck,
+    ProbeOpener,
+    recheck_probe,
+)
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
-from agentzaaheen.core.runner.connections import ClientFor, ConnectorManager, Plug, StoreLedger
+from agentzaaheen.core.runner.connections import (
+    ClientFor,
+    ConnectorManager,
+    KeylessClientFor,
+    Plug,
+    StoreLedger,
+)
 from agentzaaheen.core.sdk import JsonReader, ProbeKind, ProbeResult, get_logger, probe_failed, say
 from agentzaaheen.core.store import (
     ConnectionRow,
@@ -89,6 +113,8 @@ Clock = Callable[[], datetime]
 
 # The project ``--paddle-key-env`` reads (``tools.dashboard_sources.live_portfolio``: Zaaheen's Revenue card).
 PADDLE_PROJECT = "zaaheen"
+# The project ``--stripe-key-env`` reads (``tools.dashboard_stripe``: Zaaheen's coaching Stripe card).
+STRIPE_PROJECT = "zaaheen"
 WORKING = frozenset({"live", "failing", "refused_now_writes"})  # a connection whose key is in the vault
 _CONNECT_MODULE = "agentzaaheen.plugins.connectors.{id}.connect"
 
@@ -124,8 +150,13 @@ def connect_plans(
     *,
     off: frozenset[str] = frozenset(),
     load: Callable[[str], ModuleType] = importlib.import_module,
+    address_check: AddressCheck = public_url_problem,
 ) -> Connectables:
-    """A plan for each connector with a ``connect:`` block and a ``connect.py`` (not switched-off ones)."""
+    """A plan for each connector with a ``connect:`` block and a ``connect.py`` (not switched-off ones).
+
+    A connector with no key (``key_format: none``) needs no ``key_headers``; one whose settings name
+    addresses to fetch (``public``) gets ``address_check``, which refuses any that is not public.
+    """
     plans: dict[str, ConnectPlan] = {}
     headers: dict[str, Mapping[str, str]] = {}
     for connector in registry.connectors:
@@ -141,14 +172,45 @@ def connect_plans(
             continue
         try:
             module = load(_CONNECT_MODULE.format(id=connector.id))
-            connectable, key_headers = module.CONNECTABLE, module.key_headers
+            connectable = module.CONNECTABLE
+            key_headers = None if spec.keyless else module.key_headers
         except (ImportError, AttributeError):
             print(f"dashboard: {spec.display_name} has a connect block but no usable connect.py: left out.")
             continue
         plain = getattr(module, "HEADERS", None) or {}
-        plans[connector.id] = ConnectPlan(connector.id, spec, connectable, connector.hosts[0], key_headers)
+        checks = address_check if any(setting.public for setting in spec.settings) else None
+        plan = ConnectPlan(connector.id, spec, connectable, connector.hosts[0], address_check=checks)
+        plans[connector.id] = plan if key_headers is None else replace(plan, key_headers=key_headers)
         headers[connector.id] = {str(name): str(value) for name, value in dict(plain).items()}
     return Connectables(plans, headers)
+
+
+def public_hosts(spec: ConnectSpec, row: ConnectionRow) -> frozenset[str]:
+    """The names in a connection's ``public`` settings: the only hosts its status probe may ask."""
+    hosts: set[str] = set()
+    for setting in spec.settings:
+        if not setting.public:
+            continue
+        value = row.settings.get(setting.name)
+        values = [value] if isinstance(value, str) else value if isinstance(value, list | tuple) else []
+        for item in values:
+            if isinstance(item, str) and (host := urlsplit(item).hostname):
+                hosts.add(host)
+    return frozenset(hosts)
+
+
+def keyless_client(
+    found: Connectables, transport: httpx.AsyncBaseTransport | None, resolver: Resolver = resolve
+) -> KeylessClientFor:
+    """The client for a connection with no key: a status-only probe to its own public addresses, pinned."""
+
+    def client_for(row: ConnectionRow) -> contextlib.AbstractAsyncContextManager[JsonReader]:
+        plan = found.plans.get(row.connector)
+        if plan is None or not plan.spec.keyless:  # only installed connectors with no key; never a guess
+            raise LookupError(f"{row.connector} cannot be read here without a key")
+        return PublicStatusProbe(public_hosts(plan.spec, row), resolver=resolver, transport=transport)
+
+    return client_for
 
 
 def probe_opener(found: Connectables, transport: httpx.AsyncBaseTransport | None) -> ProbeOpener:
@@ -238,11 +300,14 @@ def flag_keys(
     github_env: str | None,
     repos: Mapping[str, str],
     backends: Mapping[str, SupabaseEntry],
+    stripe_env: str | None = None,
 ) -> list[FlagKey]:
     """Every key the flags name, with the settings a connection would need."""
     keys: list[FlagKey] = []
     if paddle_env:
         keys.append(FlagKey(PADDLE_PROJECT, "paddle", paddle_env))
+    if stripe_env:
+        keys.append(FlagKey(STRIPE_PROJECT, "stripe", stripe_env))
     if github_env:
         keys += [FlagKey(project, "github", github_env, {"repo": repo}) for project, repo in repos.items()]
     for project, entry in backends.items():
@@ -293,6 +358,14 @@ class Vaulted:
             return bool(key_env)
         print(f"dashboard: --paddle-key-env {key_env}: Paddle for {PADDLE_PROJECT} is already in the vault,")
         print("dashboard: ignored (its Revenue card is read with the key in the vault).")
+        return False
+
+    def stripe(self, key_env: str | None) -> bool:
+        """Whether ``--stripe-key-env`` should still be read (not once its Stripe is in the vault)."""
+        if not key_env or (STRIPE_PROJECT, "stripe") not in self.held:
+            return bool(key_env)
+        print(f"dashboard: --stripe-key-env {key_env}: Stripe for {STRIPE_PROJECT} is already in the vault,")
+        print("dashboard: ignored (its Stripe card is read with the key in the vault).")
         return False
 
     def repos(self, repos: Mapping[str, str], token_env: str | None) -> dict[str, str]:
@@ -523,8 +596,10 @@ class ConnectionsWiring:
         demo: bool = False,
         keys: Sequence[FlagKey] = (),
         env: Mapping[str, str] | None = None,
+        resolver: Resolver = resolve,
     ) -> None:
         self.found = found
+        self._resolver = resolver
         self._laptop = laptop
         self._tenant = tenant
         self._directory = directory
@@ -595,6 +670,7 @@ class ConnectionsWiring:
             recheck=self._recheck,
             now_writes=self._now_writes,
             clock=self._clock,
+            keyless_client=keyless_client(self.found, self._transport, self._resolver),
         )
         self._task = asyncio.create_task(self._manager.run(), name="connector-manager")
         names = ", ".join(plan.spec.display_name for _, plan in sorted(self.found.plans.items()))
@@ -703,7 +779,11 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         return None
     found = connect_plans(registry, plugins_root, off=off)
     keys = flag_keys(
-        paddle_env=ns.paddle_key_env, github_env=ns.github_token_env, repos=repos, backends=backends
+        paddle_env=ns.paddle_key_env,
+        github_env=ns.github_token_env,
+        repos=repos,
+        backends=backends,
+        stripe_env=getattr(ns, "stripe_key_env", None),
     )
     return ConnectionsWiring(
         found,

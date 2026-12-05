@@ -21,6 +21,11 @@
   checker runs the read probe instead and the write stays unverified
   (``probe.write_unverified``).
 
+A connector with **no key** (``key_format: none``, uptime) opens nothing from
+the vault: each read gets a client made from the connection's own addresses
+(the injected ``keyless_client``, a ``core.net.PublicStatusProbe`` in real use),
+and there is no daily re-check (there is no key whose permissions could change).
+
 :meth:`ConnectorManager.reconcile` (every 60 seconds in :meth:`run`) starts a
 task for each new live connection and stops the ones that were disconnected or
 removed. The runner never sees the vault: the key comes from an injected
@@ -54,6 +59,7 @@ from agentzaaheen.core.sdk import (
     ProbeResult,
     ProbeVerdict,
     SourceError,
+    SourceErrorCode,
     get_logger,
     say,
 )
@@ -84,6 +90,9 @@ ClientFor = Callable[[str, SecretStr], AbstractAsyncContextManager[JsonReader]]
 # the read probe instead, for a service that allows no write probe.
 Recheck = Callable[[ConnectionRow, SecretStr], Awaitable[ProbeResult]]
 NowWrites = Callable[[ConnectionRow], Awaitable[None]]
+# The client for a connection with no key (uptime): made from its own settings (the addresses it may ask),
+# closed after the read. In real use a ``core.net.PublicStatusProbe``.
+KeylessClientFor = Callable[[ConnectionRow], AbstractAsyncContextManager[JsonReader]]
 
 
 def utc_now() -> datetime:
@@ -98,11 +107,12 @@ class Plug:
     connectable: Connectable
     reread: timedelta
     recheck: timedelta = timedelta(days=1)
+    keyless: bool = False  # ``key_format: none``: no key to open, nothing to re-check
 
     @classmethod
     def from_spec(cls, connectable: Connectable, spec: ConnectSpec) -> Plug:
         """The plug a connector's ``connect:`` block describes."""
-        return cls(connectable, spec.reread, spec.recheck)
+        return cls(connectable, spec.reread, spec.recheck, keyless=spec.keyless)
 
 
 class CardBoard(Protocol):
@@ -207,6 +217,7 @@ class _Tools:
     clock: Clock
     sleep: Sleep
     fail_after: int
+    keyless_client: KeylessClientFor | None = None
 
 
 def _settings(row: ConnectionRow) -> dict[str, str | tuple[str, ...]]:
@@ -249,15 +260,16 @@ class _Watch:
         tools = self.tools
         next_read = tools.clock()
         next_check = self.row.last_probe_at + self.plug.recheck
+        checks = tools.recheck is not None and not self.plug.keyless  # no key: nothing to re-check
         while True:
             if tools.clock() >= next_read:
                 await self.read_once()
                 next_read = tools.clock() + self.plug.reread
-            if tools.recheck is not None and tools.clock() >= next_check:
+            if checks and tools.clock() >= next_check:
                 if await self.check_once():
                     return
                 next_check = tools.clock() + self.plug.recheck
-            due = next_read if tools.recheck is None else min(next_read, next_check)
+            due = min(next_read, next_check) if checks else next_read
             await tools.sleep(max((due - tools.clock()).total_seconds(), 0.0))
 
     async def read_once(self) -> None:
@@ -274,6 +286,11 @@ class _Watch:
             await self._worked(recipe, batch, now)
 
     async def _read(self, now: datetime) -> ConnectorBatch:
+        if self.plug.keyless:  # no key to open: a client made from the connection's own addresses
+            if self.tools.keyless_client is None:
+                raise SourceError(SourceErrorCode.REFUSED, "no client for a connection with no key")
+            async with self.tools.keyless_client(self.row) as http:
+                return await self.plug.connectable.reader(http, _settings(self.row), now)
         key = await self.tools.open_key(self.row)
         async with self.tools.client_for(self.row.connector, key) as http:
             del key  # only the client's secret headers hold it, until the client closes after this read
@@ -433,12 +450,13 @@ class ConnectorManager:
         sleep: Sleep = asyncio.sleep,
         fail_after: int = FAIL_AFTER,
         reconcile_every: timedelta = RECONCILE_EVERY,
+        keyless_client: KeylessClientFor | None = None,
     ) -> None:
         if fail_after < 1:
             raise ValueError("fail_after is at least 1")
         self._plugs = dict(plugs)
         self._tools = _Tools(
-            ledger, board, open_key, client_for, recheck, now_writes, clock, sleep, fail_after
+            ledger, board, open_key, client_for, recheck, now_writes, clock, sleep, fail_after, keyless_client
         )
         self._every = reconcile_every
         self._watches: dict[tuple[UUID, str], _Watch] = {}

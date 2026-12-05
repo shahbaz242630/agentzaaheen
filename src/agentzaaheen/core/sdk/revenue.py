@@ -12,6 +12,7 @@ revenue row is ``internal`` data, never ``customer-pii``.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol, Self
@@ -174,6 +175,25 @@ class RevenueBatch(_Shape):
             if len(ids) != len(set(ids)):
                 raise ValueError(f"a {kind} appears twice in this batch")
         return self
+
+
+@dataclass(frozen=True)
+class RevenueRead:
+    """One read with the extras a one-off-sales business needs on its card (SDK 1.17.0).
+
+    ``batch`` is the read itself. ``tax_unknown`` names the payments and refunds
+    whose tax the vendor did not say exactly: they hold 0 as ``tax_minor``, a
+    placeholder, so anything that takes tax out of revenue shows "unknown" for
+    them. ``last_payment`` is the newest succeeded payment of any date (``None``
+    with ``no_payments_yet`` False means "not known"); ``open_disputes`` is how
+    many disputes are still open (``None``: not known).
+    """
+
+    batch: RevenueBatch
+    tax_unknown: frozenset[str] = frozenset()
+    last_payment: Payment | None = None
+    no_payments_yet: bool = False
+    open_disputes: int | None = None
 
 
 class SourceErrorCode(StrEnum):

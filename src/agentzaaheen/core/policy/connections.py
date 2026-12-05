@@ -27,6 +27,15 @@ whether it may be stored, and stores it only once it is proven read-only
    (``Connections.connect_sealed``). A refused key leaves nothing stored and
    says why in plain words; a write that went through also rings the alarm.
 
+A service with **no key** (``key_format: none``, such as uptime) skips the key
+steps: its settings are checked (a ``public`` setting's addresses must be
+public https addresses, through the plan's ``address_check``), Windows Hello
+signs ``step:conn:{workspace}:{connector}:{settings hash}:keyless`` (adding an
+address changes what the system fetches, so it is the owner's call), and the
+connection and its audit entry are written in one transaction with nothing
+sealed (``Connections.connect_plain``). It has no "new key"; disconnect needs
+no passkey, as for every service.
+
 A **new key** (rotate) works the same on a connection there is: the old key
 keeps serving until the new one has passed, then the new ciphertext replaces
 it in the same transaction as the connection's update.
@@ -117,6 +126,11 @@ IMPORT_ACTION = "connections.import"
 
 type SettingValue = str | Sequence[str]
 type Intent = Literal["connect", "rotate"]
+# Why one address may not be fetched, in plain words (never quoting it), or ``None`` if it is public https.
+AddressCheck = Callable[[str], Awaitable[str | None]]
+# What a connection with no key records as its probes: nothing was sent, its addresses were found public.
+KEYLESS_CODE = "probe.keyless"
+PUBLIC_CODE = "probe.addresses_public"
 
 
 class ConnectVerdict(StrEnum):
@@ -139,6 +153,7 @@ class ConnectVerdict(StrEnum):
     KEY_REFUSED = "connections.key_refused"  # the probes did not prove it read-only: nothing stored
     WRITE_WENT_THROUGH = "connections.write_went_through"  # the alarm: nothing stored
     NEEDS_ATTESTATION = "connections.needs_attestation"  # no write probe possible: the owner must attest
+    NO_KEY_TO_REPLACE = "connections.no_key_to_replace"  # a service with no key has no "new key"
 
 
 _SAYS: Mapping[ConnectVerdict, str] = {
@@ -164,7 +179,12 @@ _SAYS: Mapping[ConnectVerdict, str] = {
     ConnectVerdict.WRITE_WENT_THROUGH: "The key was not saved.",
     ConnectVerdict.NEEDS_ATTESTATION: "This service does not let us test that a key cannot change things. "
     "Confirm you made the key with only the read permissions listed, then try again.",
+    ConnectVerdict.NO_KEY_TO_REPLACE: "This service has no key to replace. To watch other addresses, "
+    "disconnect it, then connect it again with the new ones.",
 }
+KEYLESS_SAYS = (
+    "Connected. This service needs no key: it only asks the addresses you gave whether they answer."
+)
 
 
 @dataclass(frozen=True)
@@ -180,7 +200,10 @@ class ConnectPlan:
     spec: ConnectSpec
     connectable: Connectable
     host: str
-    key_headers: Callable[[SecretStr], Mapping[str, SecretStr]] = field(repr=False)
+    key_headers: Callable[[SecretStr], Mapping[str, SecretStr]] = field(repr=False, default=lambda _: {})
+    # Why an address a ``public`` setting names may not be fetched (``core.net.public_url_problem``), or
+    # ``None`` if it is a public https address. Needed by a plan whose settings name addresses to fetch.
+    address_check: AddressCheck | None = field(default=None, repr=False)
 
 
 class Sealer(Protocol):
@@ -265,6 +288,14 @@ def connect_purpose(
     return f"{purpose}:attested" if attested else purpose
 
 
+def keyless_purpose(workspace_id: UUID, connector: str, settings: Mapping[str, SettingValue]) -> str:
+    """The challenge's purpose for connecting a service with no key with ``settings`` (what it will fetch).
+
+    Ends ``:keyless`` in place of a key's hash, so it can never sign connecting a key.
+    """
+    return f"step:conn:{workspace_id}:{connector}:{settings_print(settings)}:keyless"
+
+
 def key_problem(spec: ConnectSpec, key: SecretStr) -> str | None:
     """Why ``key`` cannot be this connector's key, in plain words (never quoting it); else ``None``."""
     raw = key.get_secret_value()
@@ -272,6 +303,8 @@ def key_problem(spec: ConnectSpec, key: SecretStr) -> str | None:
         return "the key is too short"
     if not raw.isascii() or not raw.isprintable() or " " in raw:
         return "the key holds spaces or characters that are not part of a key"
+    if (said := spec.key_refused(raw)) is not None:  # a kind of key the manifest refuses in its own words
+        return said
     if not spec.key_matches(raw):
         return f"this is not a {spec.key_label}: check the Connect guide for the kind of key to make"
     return None
@@ -302,6 +335,25 @@ def settings_problem(  # noqa: PLR0911  # one return per reason, read top to bot
         check_settings(_stored(settings))
     except (TypeError, ValueError):
         return ConnectVerdict.BAD_SETTINGS, "the settings are too long"
+    return None
+
+
+async def public_problem(plan: ConnectPlan, settings: Mapping[str, SettingValue]) -> str | None:
+    """Why an address a ``public`` setting names may not be fetched (plain words); ``None`` if all are public.
+
+    Each address goes through the plan's ``address_check`` (https, a name not an IP number, every
+    address it points to on the public internet). Run after :func:`settings_problem`, so each value
+    already has the right shape. A plan with such settings but no check refuses them all.
+    """
+    for setting in plan.spec.settings:
+        if not setting.public or setting.name not in settings:
+            continue
+        values = _values(settings[setting.name], list_kind=setting.kind == "list") or []
+        if values and plan.address_check is None:
+            return f"{setting.label} cannot be checked here, so it is not watched"
+        for value in values:
+            if plan.address_check is not None and (why := await plan.address_check(value)) is not None:
+                return f"{setting.label}: {why}"
     return None
 
 
@@ -546,11 +598,19 @@ class ConnectorControl:
         checked = await self._checked(intent, connector, settings, key, attested=attested)
         if isinstance(checked, _Why):
             raise PasskeyError(checked.verdict.value)
-        if self._passkeys is None or self._sealer is None:
+        plan, chosen = checked
+        if self._passkeys is None or (self._sealer is None and not plan.spec.keyless):
             raise PasskeyError(ConnectVerdict.NO_VAULT.value)
-        _, chosen = checked
-        purpose = connect_purpose(self._workspace, connector, chosen, key, attested=attested)
+        purpose = self._purpose(plan, chosen, key, attested=attested)
         return await self._passkeys.step_up_options(purpose)
+
+    def _purpose(
+        self, plan: ConnectPlan, settings: Mapping[str, SettingValue], key: SecretStr, *, attested: bool
+    ) -> str:
+        """What Windows Hello signs: this key and settings, or (with no key) these settings alone."""
+        if plan.spec.keyless:
+            return keyless_purpose(self._workspace, plan.connector, settings)
+        return connect_purpose(self._workspace, plan.connector, settings, key, attested=attested)
 
     async def _attempt(  # noqa: PLR0911, PLR0913  # one return per reason; what, signature, who, where, when
         self,
@@ -581,15 +641,17 @@ class ConnectorControl:
         checked = await self._checked(intent, connector, settings, key, attested=attested)
         if isinstance(checked, _Why):
             return await self._refused(action, checked.verdict, actor, connector, now, why=checked.why)
-        if self._passkeys is None or self._sealer is None:
-            return await self._refused(action, ConnectVerdict.NO_VAULT, actor, connector, now)
         plan, chosen = checked
-        purpose = connect_purpose(self._workspace, connector, chosen, key, attested=attested)
+        if self._passkeys is None or (self._sealer is None and not plan.spec.keyless):
+            return await self._refused(action, ConnectVerdict.NO_VAULT, actor, connector, now)
+        purpose = self._purpose(plan, chosen, key, attested=attested)
         signed = await self._passkeys.step_up(purpose, credential)
         if signed is None:
             return await self._refused(action, ConnectVerdict.PASSKEY_FAILED, actor, connector, now)
         if not authorize(role, operation, channel, step_up_at=signed, now=signed).allowed:
             return await self._refused(action, ConnectVerdict.NOT_ALLOWED, actor, connector, now)
+        if plan.spec.keyless:  # nothing to prove and nothing to seal: the signed settings are the change
+            return await self._store_keyless(plan, chosen, actor=actor, now=now)
         say(self._log, "connector_connect_started", source=connector, project=self._project, actor=actor)
         read, write = await self._probes(plan, chosen, key)
         verdict = judge_key(read, write, attested=attested)
@@ -618,9 +680,14 @@ class ConnectorControl:
         applies = plan.spec.applies_to
         if applies != "any" and self._project not in applies:
             return _Why(ConnectVerdict.NOT_FOR_PROJECT)
-        if (problem := key_problem(plan.spec, key)) is not None:
+        if plan.spec.keyless:
+            if key.get_secret_value():
+                return _Why(ConnectVerdict.BAD_KEY, "this service needs no key: leave the key empty")
+            if intent == "rotate":
+                return _Why(ConnectVerdict.NO_KEY_TO_REPLACE)
+        elif (problem := key_problem(plan.spec, key)) is not None:
             return _Why(ConnectVerdict.BAD_KEY, problem)
-        if not plan.spec.write_provable and not attested:
+        elif not plan.spec.write_provable and not attested:
             return _Why(ConnectVerdict.NEEDS_ATTESTATION, plan.spec.unverified_reason)
         row = await self._connections.get(connector)
         working = row is not None and row.status in _WORKING
@@ -632,6 +699,8 @@ class ConnectorControl:
         chosen: Mapping[str, SettingValue] = kept if settings is None else settings
         if (bad := settings_problem(plan.spec, chosen, key)) is not None:
             return _Why(*bad)
+        if (far := await public_problem(plan, chosen)) is not None:
+            return _Why(ConnectVerdict.BAD_SETTINGS, far)
         return plan, chosen
 
     async def _probes(
@@ -695,6 +764,31 @@ class ConnectorControl:
             say(self._log, "connector_connected", source=plan.connector, project=self._project, actor=actor)
         return ConnectOutcome(ConnectVerdict.DONE, verdict.says, verdict)
 
+    async def _store_keyless(
+        self, plan: ConnectPlan, settings: Mapping[str, SettingValue], *, actor: str, now: datetime
+    ) -> ConnectOutcome:
+        """Connect a service with no key: the settings, the connection and the audit, in one transaction.
+
+        Nothing is sealed (there is no key) and no probe is sent; Windows Hello signed these settings.
+        """
+        action = "connections.connect"
+        public = any(setting.public for setting in plan.spec.settings)
+        codes = [KEYLESS_CODE, PUBLIC_CODE] if public else [KEYLESS_CODE]
+        draft = self._draft(action, ConnectVerdict.DONE, actor, plan.connector, now)
+        await self._connections.connect_plain(
+            plan.connector,
+            settings=_stored(settings),
+            probe_codes=codes,
+            probed_at=now,
+            by=actor,
+            at=now,
+            audit=self._ledger.chained(draft),
+        )
+        self._said_decision(action, ConnectVerdict.DONE, actor, plan.connector)
+        say(self._log, "connector_connected_keyless", source=plan.connector, project=self._project,
+            actor=actor)  # fmt: skip
+        return ConnectOutcome(ConnectVerdict.DONE, KEYLESS_SAYS)
+
     async def _take_away(
         self,
         connector: str,
@@ -729,7 +823,9 @@ class ConnectorControl:
 
     def _default_days(self, plan: ConnectPlan) -> int:
         expiry = plan.spec.expiry
-        return expiry.days if expiry.kind == "default" and expiry.days is not None else DEFAULT_KEY_DAYS
+        if expiry is not None and expiry.kind == "default" and expiry.days is not None:
+            return expiry.days
+        return DEFAULT_KEY_DAYS
 
     def _said_probes(self, connector: str, verdict: KeyVerdict) -> None:
         good = {ProbeKind.READ: ProbeVerdict.PASSED, ProbeKind.WRITE: ProbeVerdict.REFUSED_AS_EXPECTED}

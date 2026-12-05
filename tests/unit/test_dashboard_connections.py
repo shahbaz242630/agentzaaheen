@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ from agentzaaheen.core.api import SamplePortfolio
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy import Channel, ConnectOutcome, ConnectVerdict, ImportItem, ImportLine, Role
 from agentzaaheen.core.registry import load_registry
-from agentzaaheen.core.sdk import ProbeKind, ProbeVerdict
+from agentzaaheen.core.sdk import ProbeKind, ProbeVerdict, UptimeReport
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.core.vault import Keyring, MasterKey
 from tests.unit.test_policy_connections import _Pool
@@ -45,7 +46,9 @@ from tools.dashboard_connections import (
     in_vault,
     joined_close,
     joined_start,
+    keyless_client,
     probe_opener,
+    public_hosts,
     reader_client,
     settings_of,
 )
@@ -205,6 +208,105 @@ def test_the_dashboard_does_not_read_a_flag_whose_key_is_in_the_vault(
     )
     assert (portfolio, live) == (None, [])
     assert "already in the vault" in capsys.readouterr().out
+
+
+# ---- Stripe and uptime (F21) ------------------------------------------------------------------------
+
+
+def test_stripe_and_uptime_can_be_connected(found: Connectables) -> None:
+    assert found.plans["stripe"].host == "api.stripe.com"
+    assert found.headers["stripe"] == {"Stripe-Version": "2024-06-20"}
+    assert found.plans["stripe"].address_check is None  # it fetches no address a person typed
+    uptime = found.plans["uptime"]
+    assert uptime.spec.keyless
+    assert uptime.address_check is not None  # its addresses are checked to be public
+    assert uptime.key_headers(SecretStr("")) == {}  # it has no key to place
+
+
+def test_the_stripe_flag_is_offered_for_import_and_ignored_once_in_the_vault(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    keys = flag_keys(paddle_env=None, github_env=None, repos={}, backends={}, stripe_env="STRIPE_TEST")
+    assert [(k.id, k.env) for k in keys] == [("zaaheen/stripe", "STRIPE_TEST")]
+    vaulted = Vaulted(frozenset({("zaaheen", "stripe")}))
+    assert vaulted.stripe("STRIPE_TEST") is False
+    assert (
+        "--stripe-key-env STRIPE_TEST: Stripe for zaaheen is already in the vault" in capsys.readouterr().out
+    )
+    assert Vaulted().stripe("STRIPE_TEST") is True
+    assert Vaulted().stripe(None) is False
+
+
+def test_the_dashboard_does_not_read_the_stripe_flag_once_its_key_is_in_the_vault() -> None:
+    def never(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not be called
+        raise AssertionError(f"read {request.url}")
+
+    ns = dashboard._parser().parse_args(["--stripe-key-env", "STRIPE_TEST"])
+    stripe_key = "rk_" + "live_" + "q" * 24  # made up
+    portfolio, live = dashboard._real_data(
+        ns,
+        {"STRIPE_TEST": stripe_key},
+        lambda: NOW,
+        httpx.MockTransport(never),
+        vaulted=Vaulted(frozenset({("zaaheen", "stripe")})),
+    )
+    assert (portfolio, live) == (None, [])
+
+
+def _uptime_row(settings: dict[str, object]) -> ConnectionRow:
+    return ConnectionRow(
+        id=uuid4(),
+        tenant_id=TENANT,
+        project_id=ZAAHEEN.workspace_id,
+        connector="uptime",
+        status="live",
+        settings=settings,
+        connected_by="user:chairman",
+        connected_at=NOW,
+        rotated_at=None,
+        status_by="user:chairman",
+        status_at=NOW,
+        last_probe_at=NOW,
+        last_probe_codes=("probe.keyless", "probe.addresses_public"),
+        last_read_at=None,
+        last_read_code=None,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+
+
+def test_an_uptime_connection_is_read_only_at_its_own_addresses(found: Connectables) -> None:
+    seen: list[httpx.Request] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200)
+
+    async def lookup(host: str) -> Sequence[str]:
+        return ["93.184.216.34"]
+
+    row = _uptime_row(
+        {"addresses": ["https://shop.example.com"], "api_addresses": ["https://api.example.com/v1"]}
+    )
+    assert public_hosts(found.plans["uptime"].spec, row) == {"shop.example.com", "api.example.com"}
+    client_for = keyless_client(found, httpx.MockTransport(serve), lookup)
+
+    async def read() -> object:
+        async with client_for(row) as http:
+            return await found.plans["uptime"].connectable.reader(http, settings_of(row), NOW)
+
+    report = run(read())
+    assert isinstance(report, UptimeReport)
+    assert [(site.url, site.up) for site in report.sites] == [
+        ("https://shop.example.com", True),
+        ("https://api.example.com/v1", True),
+    ]
+    assert [(r.url.host, r.headers["host"]) for r in seen] == [
+        ("93.184.216.34", "shop.example.com"),
+        ("93.184.216.34", "api.example.com"),
+    ]
+    with pytest.raises(LookupError):  # a connector with a key is never read without one
+        client_for(replace(row, connector="stripe"))
 
 
 # ---- the import banner ------------------------------------------------------------------------------

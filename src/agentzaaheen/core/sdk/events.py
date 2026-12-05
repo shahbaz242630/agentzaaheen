@@ -1401,6 +1401,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="It passed both probes: it could read, and it was refused when it tried to change something. Its "
         "cards turn live once its first read works.",
     ),
+    "connector_connected_keyless": LogEvent(
+        "info",
+        what="The {source} connector was connected to {project} by {actor} with no key, so nothing was "
+        "stored in the vault.",
+        why="This service needs no key; it only asks the public addresses in its settings whether they "
+        "answer. The owner confirmed those settings with Windows Hello, and every address was checked to be "
+        "public.",
+    ),
     "connector_live": LogEvent(
         "info",
         what="The {source} connector is live for {project}: its first read worked and its cards show "

@@ -1224,7 +1224,7 @@
         "name": "Stripe",
         "category": "Revenue",
         "description": "Subscriptions, payments, refunds and disputes, read-only: revenue, payments, last payment, MRR when there are subscriptions.",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "level": "read",
         "hosts": [
           "api.stripe.com"
@@ -1238,7 +1238,7 @@
         "key_slots": [
           "api_key"
         ],
-        "fingerprint": "52797e6edb1a530153fa26a631b879dc1c51653832930df20a4d693c26c7592e",
+        "fingerprint": "910f5b639f335cd4437c5350fe5a0c6876740e7f970c0b7cf164b9b20558e199",
         "uses": [
           {
             "project_id": "zaaheen",
@@ -1275,16 +1275,16 @@
         "name": "Uptime",
         "category": "Health",
         "description": "Whether each project's public addresses answer as they should: status code and timing only, never the page.",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "level": "read",
         "hosts": [
-          "the addresses in this laptop's uptime list (never committed)"
+          "the public addresses in this laptop's uptime list or a connection's settings (never committed)"
         ],
         "endpoints": [
           "GET /"
         ],
         "key_slots": [],
-        "fingerprint": "f32ccb3edbfa4421b0a28e9d239908b908e5d3ec4a5dc182c90e4695e0a43495",
+        "fingerprint": "f3c268d1ef638688eb7619523a998ddd6fce8e8110a0c3f37286ba94fea8de23",
         "uses": [],
         "state": "on"
       }

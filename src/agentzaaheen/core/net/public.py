@@ -1,6 +1,7 @@
 """Only public addresses: the checks every call to an address someone else chose goes through.
 
-Used by the custom MCP calls (ADR-SEC-011) and the web page reader (ADR-SEC-013).
+Used by the custom MCP calls (ADR-SEC-011), the web page reader (ADR-SEC-013) and
+the addresses a customer gives a connection with no key (uptime, F21).
 A name is looked up once; every answer must be a public (global) IP number, or
 the call is refused before a byte leaves, so a name can never be used to reach
 inside this machine or its network. The caller then connects to that exact
@@ -14,6 +15,7 @@ import asyncio
 import ipaddress
 import socket
 from collections.abc import Awaitable, Callable, Sequence
+from urllib.parse import urlsplit
 
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
 
@@ -70,6 +72,42 @@ def is_ip_literal(host: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+async def public_url_problem(url: str, resolver: Resolver = resolve) -> str | None:  # noqa: PLR0911
+    """Why ``url`` may not be fetched as a public address, in plain words (never quoting it); else ``None``.
+
+    For an address a customer typed into a connection's settings (uptime, F21): https on the
+    normal port, no user or password, a name (never an IP number) that is not a local one, and
+    every address the name points to must be public. The check is made again, and the number
+    pinned, before each fetch (``core.net.probe.PublicStatusProbe``), so a name that changes its
+    answer later is still refused.
+    """
+    parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return "is not a usable address"
+    if parts.scheme != "https":
+        return "must be an https:// address"
+    if parts.username is not None or parts.password is not None:
+        return "may not hold a user name or password"
+    if port not in (None, 443):
+        return "must use the normal https port"
+    host = parts.hostname or ""
+    if not host:
+        return "is not a usable address"
+    if is_ip_literal(host):
+        return "must use the site's name, not an IP number"
+    if "." not in host or host.endswith(LOCAL_SUFFIXES):
+        return "points inside a private network"
+    try:
+        await check_public(host, resolver)
+    except NetError as exc:
+        if exc.net_code is NetErrorCode.BLOCKED:
+            return "points inside a private network"
+        return "could not be found on the internet"
+    return None
 
 
 def pinned_base(number: str) -> str:

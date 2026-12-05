@@ -36,6 +36,7 @@ from agentzaaheen.core.api.app import Portfolio
 from agentzaaheen.core.api.backend import backend_card
 from agentzaaheen.core.api.code import code_card
 from agentzaaheen.core.api.revenue import revenue_card
+from agentzaaheen.core.api.revenue_read import revenue_read_card
 from agentzaaheen.core.api.uptime import uptime_card
 from agentzaaheen.core.api.views import (
     Card,
@@ -61,6 +62,7 @@ from agentzaaheen.core.sdk import (
     HeartbeatReport,
     RepoHealth,
     RevenueBatch,
+    RevenueRead,
     UptimeReport,
     explain,
 )
@@ -155,6 +157,17 @@ def build_card(
     whose read is too old for it shows every number as unknown.
     """
     card: Card
+    if isinstance(batch, RevenueRead):  # the card that fits the business (Stripe's: one-off sales too)
+        return revenue_read_card(
+            batch,
+            card_id=recipe.card_id,
+            title=recipe.title,
+            source_label=recipe.source_label,
+            read_at=read_at,
+            schedule=schedule,
+            now=now,
+            fallback_currency=recipe.currency or HOME_CURRENCY,
+        )
     if isinstance(batch, RevenueBatch):
         snapshot = snapshot_from_rows(
             batch.source,

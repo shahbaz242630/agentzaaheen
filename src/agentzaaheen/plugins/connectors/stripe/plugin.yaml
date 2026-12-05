@@ -1,7 +1,7 @@
 id: stripe
 type: connector
-version: 0.1.0
-sdk: ">=1.2,<2"
+version: 0.2.0
+sdk: ">=1.17,<2"
 permissions: [read]
 egress: [api.stripe.com]
 endpoints:
@@ -18,3 +18,35 @@ interface:
   display_name: Stripe
   category: Revenue
   description: "Subscriptions, payments, refunds and disputes, read-only: revenue, payments, last payment, MRR when there are subscriptions."
+connect:
+  display_name: Stripe
+  applies_to: any
+  # Restricted keys only (rk_live_ or rk_test_). Secret keys (sk_) can change everything and are refused.
+  key_format: "^rk_(live|test)_[A-Za-z0-9]{24,247}$"
+  key_label: Stripe restricted key (read-only)
+  key_refusals:
+    - pattern: "^sk_[A-Za-z0-9_]{1,250}$"
+      says: "this is a secret key (it starts sk_), which can change everything in your Stripe account: make a restricted key (rk_) with Read permissions only"
+    - pattern: "^pk_[A-Za-z0-9_]{1,250}$"
+      says: "this is a publishable key (it starts pk_), which cannot read your data: make a restricted key (rk_) with Read permissions only"
+  guide:
+    steps:
+      - "In Stripe, open Developers, then API keys."
+      - "Under Restricted keys choose Create restricted key, and name it Agent Zaaheen."
+      - "Set the resources listed here to Read. Leave every other resource at None, and give nothing Write."
+      - "Create the key and copy it (it starts rk_live_). Paste it here."
+      - "Never paste the secret key (it starts sk_): it can change everything in your account."
+    deep_link: "https://dashboard.stripe.com/apikeys"
+  required_read_permissions:
+    - "Subscriptions: Read"
+    - "Charges: Read"
+    - "Refunds: Read"
+    - "Invoices: Read"
+    - "Disputes: Read"
+  read_probe: GET /v1/subscriptions
+  # A product with no name: a read-only restricted key gets 403 (seen 5 Dec 2026), one that may write 400.
+  write_probe: POST /v1/products
+  cards: [stripe]
+  reread: 1h
+  recheck: 1d
+  expiry: default:90d

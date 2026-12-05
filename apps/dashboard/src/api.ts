@@ -685,7 +685,8 @@ export type TenantSettings = z.infer<typeof TenantSettings>;
 const connectorId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const settingValue = z.union([z.string(), z.array(z.string())]);
 // "unavailable": the vendor gives no way to prove a key read-only, so the owner says so before connecting.
-export const WriteProof = z.enum(["probe", "unavailable"]);
+// "none": the service needs no key at all (uptime), so there is nothing to prove.
+export const WriteProof = z.enum(["probe", "unavailable", "none"]);
 export type WriteProof = z.infer<typeof WriteProof>;
 export const ConnectionStatus = z.enum(["not_connected", "live", "failing", "refused_now_writes", "disconnected"]);
 export type ConnectionStatus = z.infer<typeof ConnectionStatus>;
@@ -703,6 +704,8 @@ export const ConnectService = z.strictObject({
   key_expires_at: time.nullable(),
   settings: z.record(z.string(), settingValue),
   write_proof: WriteProof,
+  // false: connected with settings alone (no key, so no "New key"). Absent means it needs a key.
+  needs_key: z.boolean().optional(),
 });
 export type ConnectService = z.infer<typeof ConnectService>;
 export const ProjectConnections = z.strictObject({ slug: item, name: z.string(), services: z.array(ConnectService) });
@@ -715,22 +718,31 @@ export const ConnectSetting = z.strictObject({
   kind: z.enum(["string", "url", "list"]),
   required: z.boolean(),
   pattern: z.string().nullable(),
+  // true: each value is an address that must be public https (the server checks every one).
+  public: z.boolean().optional(),
 });
 export type ConnectSetting = z.infer<typeof ConnectSetting>;
+// A kind of key refused in its own words (Stripe's sk_ secret keys), so the page can say why at once.
+export const KeyRefusal = z.strictObject({ pattern: z.string(), says: z.string() });
+export type KeyRefusal = z.infer<typeof KeyRefusal>;
 export const ConnectGuide = z.strictObject({
   connector: connectorId,
   display_name: z.string(),
   steps: z.array(z.string()),
-  deep_link: z.string().startsWith("https://"),
+  // null only for a service with no key: there is no vendor page to open.
+  deep_link: z.string().startsWith("https://").nullable(),
   required_read_permissions: z.array(z.string()),
   settings: z.array(ConnectSetting),
-  key_label: z.string(),
+  key_label: z.string().nullable(),
   key_format: z.string(),
   key_prefix: z.string().nullable(),
-  expiry: z.enum(["header", "ask", "default"]),
+  expiry: z.enum(["header", "ask", "default", "none"]),
   default_days: z.int().positive().nullable(),
   write_proof: WriteProof,
   unverified_reason: z.string().nullable(),
+  // false (key_format: none): no key, link, permissions or end date; Windows Hello confirms the settings.
+  needs_key: z.boolean().optional(),
+  key_refusals: z.array(KeyRefusal).optional(),
 });
 export type ConnectGuide = z.infer<typeof ConnectGuide>;
 export const ProbeLine = z.strictObject({
