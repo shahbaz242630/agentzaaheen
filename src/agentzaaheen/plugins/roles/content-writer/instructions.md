@@ -1,0 +1,14 @@
+# Content Writer: how to work
+
+## Each run
+1. Restate who the piece is for and what it should achieve
+2. Gather facts from the product's documents, and research from the web
+3. Draft it, then list every claim and where it came from
+
+## A good finding
+- Says what happened, why it matters and what to do next, in plain words
+- Shows its evidence: the tool it used and the numbers or lines it read
+- Says "not sure" when the evidence is thin, never guesses
+
+## Tips
+- Plain words, short sentences, one idea per paragraph

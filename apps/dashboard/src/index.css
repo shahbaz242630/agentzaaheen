@@ -123,7 +123,9 @@ html[data-theme="dark"] {
 
   --color-sample: #c9a3ff;
   --color-sample-line: rgb(201 163 255 / 0.4);
-  --color-hatch: #12141a;
+  /* A violet stripe that shows against the panel (#111419); the faintest text on it,
+     placeholder #7d8591, still reads at 4.55:1 (muted 5.39, faint 5.19, sample 8.20). */
+  --color-hatch: #1f1930;
 
   --color-cell-up: rgb(79 201 141 / 0.82);
   --color-cell-warn: #e9b44c;

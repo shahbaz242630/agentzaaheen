@@ -142,6 +142,7 @@ from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
 from agentzaaheen.core.store import ScoutRun, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFile, LogFolder
 from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
+from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import laptop_db, name_prints, vault_key
 from tools.chat_tools import LOCAL_MODEL_ID, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
@@ -201,8 +202,10 @@ UI_ROOT = Path(__file__).resolve().parent.parent / "apps" / "dashboard"
 UI_BUILD = UI_ROOT / "dist"
 CONTRACT_FIXTURE = UI_ROOT / "src" / "contract" / "sample.json"
 PLUGINS_ROOT = UI_ROOT.parent.parent / "src" / "agentzaaheen" / "plugins"
-# The role packs stay off GitHub (docs/ is local only); on the server they live in their own folder.
-ROLES_ROOT = UI_ROOT.parent.parent / "docs" / "hr" / "roles"
+# Our own role packs stay off GitHub (docs/ is local only); where they are not, the neutral starter
+# library shipped in the package is used (white-label A1). --roles always wins.
+OWN_ROLES = UI_ROOT.parent.parent / "docs" / "hr" / "roles"
+ROLES_ROOT = OWN_ROLES if OWN_ROLES.is_dir() else STARTER_ROLES
 CONTRACT_TIME = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 HOST = "127.0.0.1"
 SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server's CPU
