@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { api, onSignedOut, type ModelChoice, type ProjectDetail, type ProjectSummary, type RegistryPage } from "./api";
 import { ChatThreads } from "./chatThreads";
-import { AppShell, type Feed, type Place } from "./components/AppShell";
+import { AppShell, feedOf, type Place } from "./components/AppShell";
 import { BoardView } from "./components/BoardView";
 import { ChatPanel } from "./components/ChatPanel";
 import { CustomizeView } from "./components/CustomizeView";
@@ -185,8 +185,8 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
     ) : (
       <p className="text-muted">No workspaces yet.</p>
     );
-  // LIVE only when at least one project shows real figures; all-sample says so instead.
-  const feed: Feed = projects === null ? null : projects.some((p) => !p.sample) ? "live" : "sample";
+  // SAMPLE when every project is sample; never LIVE on a guess (see feedOf).
+  const feed = feedOf(projects);
   const place: Place = view.kind === "workspace" ? { kind: "project", slug: view.slug } : view;
   const crumbs =
     view.kind === "workspace"
