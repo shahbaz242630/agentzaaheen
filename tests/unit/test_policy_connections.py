@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import pytest
@@ -968,7 +969,8 @@ class _Addresses:
 
     async def __call__(self, url: str) -> str | None:
         self.asked.append(url)
-        return None if ".example.com" in url else "points inside a private network"
+        host = urlsplit(url).hostname or ""
+        return None if host.endswith(".example.com") else "points inside a private network"
 
 
 def _connections_written(setup: _Setup) -> list[str]:
