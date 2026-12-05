@@ -1,0 +1,1134 @@
+// The Connectors tab's Connect (F21): connect a service (Stripe, Paddle, GitHub...) to one of your projects
+// with a read-only key, on your own. A grid shows each project's services and how each stands; the Connect
+// wizard goes project → service → guide (numbered steps, a link to the vendor's page, the exact permissions
+// to tick) → settings and key → Windows Hello → the probes' results → live.
+//
+// Before anything is saved the server proves the key: one read it must be allowed, and one change it must be
+// refused. A key that is not proven read-only is never saved, and the page says what to fix. The key is
+// sent once and never kept on the page: its box empties the moment it is sent, and no answer carries it.
+import {
+  ArrowLeft,
+  CircleCheck,
+  CircleMinus,
+  CircleX,
+  ExternalLink,
+  KeyRound,
+  Plug,
+  PlugZap,
+  ScanFace,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldQuestion,
+  Trash2,
+  TriangleAlert,
+  Unplug,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+
+import {
+  ApiError,
+  api,
+  type ConnectGuide,
+  type ConnectInput,
+  type ConnectResult,
+  type ConnectService,
+  type ConnectSetting,
+  type ConnectionStatus,
+  type ConnectionsPage,
+  type ProjectConnections,
+} from "../api";
+import { CONNECT_PROBLEM, WRITE_UNVERIFIED_NOTE, ago, connectProblem, writeUnverified } from "../format";
+import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { ImportBanner } from "./ImportBanner";
+import { reason } from "./RegistrySwitch";
+import {
+  BUTTON,
+  BUTTON_DANGER,
+  BUTTON_GHOST,
+  BUTTON_PRIMARY,
+  FIELD,
+  FIELD_MONO,
+  LABEL,
+  MODE_CHIP,
+  NOTE_ALERT,
+  NOTE_PLAIN,
+  NOTE_WARN,
+} from "./ui/controlStyles";
+import { KeyTitle } from "./ui/KeySaved";
+import { Panel } from "./ui/Panel";
+import { StateTag } from "./ui/StateTag";
+import type { ChipTone } from "./ui/controlStyles";
+
+const MIN_KEY = 8;
+const MAX_KEY = 512;
+const SOON_DAYS = 14;
+const DAY_MS = 86_400_000;
+// A service can be connected (again) when it has no key in use.
+const OPEN: ReadonlySet<ConnectionStatus> = new Set(["not_connected", "disconnected"]);
+const WORKING: ReadonlySet<ConnectionStatus> = new Set(["live", "failing", "refused_now_writes"]);
+
+const STATUS: Record<ConnectionStatus, { tone: ChipTone; icon: LucideIcon; word: string }> = {
+  live: { tone: "ok", icon: CircleCheck, word: "Live" },
+  failing: { tone: "warn", icon: TriangleAlert, word: "Failing" },
+  refused_now_writes: { tone: "alert", icon: ShieldAlert, word: "Stopped: key can now write" },
+  disconnected: { tone: "plain", icon: CircleMinus, word: "Disconnected" },
+  not_connected: { tone: "plain", icon: Plug, word: "Not connected" },
+};
+
+type Step = "project" | "service" | "guide" | "key" | "checking" | "result";
+const STEPS: { step: Step; label: string }[] = [
+  { step: "project", label: "Project" },
+  { step: "service", label: "Service" },
+  { step: "guide", label: "Make the key" },
+  { step: "key", label: "Settings and key" },
+  { step: "checking", label: "Windows Hello" },
+  { step: "result", label: "Result" },
+];
+
+type Intent = "connect" | "rotate";
+interface Start {
+  intent: Intent;
+  slug: string | null;
+  connector: string | null;
+}
+
+type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed"; why: string };
+
+// What went wrong, in plain words: our `connect.*` words first, then the passkey's and the switches' own.
+export function connectSaid(failure: unknown): string {
+  if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
+  if (failure instanceof ApiError) return connectProblem(failure.code, failure.why) ?? reason(failure.code);
+  return "That did not work. Try again in a moment.";
+}
+
+// A manifest's pattern as a browser one (Python's \A and \Z become ^ and $); null if the browser can't read it.
+export function browserPattern(pattern: string): RegExp | null {
+  const plain = pattern.replace(/^\\A/, "^").replace(/\\Z$/, "$");
+  try {
+    return new RegExp(plain);
+  } catch {
+    return null;
+  }
+}
+
+// Why a pasted key is not the right kind (never quoting it), or null when it looks right.
+export function keyProblem(key: string, guide: ConnectGuide): string | null {
+  if (key.length < MIN_KEY) return "The key is too short.";
+  if (key.length > MAX_KEY) return "The key is too long.";
+  if (/\s/.test(key)) return "The key has spaces in it: copy it again, without spaces.";
+  const shape = browserPattern(guide.key_format);
+  if (shape !== null && !shape.test(key)) {
+    return guide.key_prefix !== null
+      ? `This is not a ${guide.key_label}: it should start with ${guide.key_prefix}.`
+      : `This is not a ${guide.key_label}. Check the steps above for the kind of key to make.`;
+  }
+  return null;
+}
+
+function listValues(text: string): string[] {
+  return text
+    .split(/[,\n]/)
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+}
+
+// Why one setting can't be used, or null when it is fine (the server checks again).
+export function settingProblem(setting: ConnectSetting, text: string): string | null {
+  const values = setting.kind === "list" ? listValues(text) : [text.trim()].filter((v) => v !== "");
+  if (values.length === 0) return setting.required ? `${setting.label} is needed.` : null;
+  const shape = setting.pattern === null ? null : browserPattern(setting.pattern);
+  for (const value of values) {
+    if (setting.kind === "url" && !value.startsWith("https://")) return `${setting.label} must start with https://`;
+    if (shape !== null && !shape.test(value)) return `${setting.label} is not in the expected form.`;
+  }
+  return null;
+}
+
+function settingValues(guide: ConnectGuide, texts: Record<string, string>): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const setting of guide.settings) {
+    const text = texts[setting.name] ?? "";
+    if (setting.kind === "list") {
+      const values = listValues(text);
+      if (values.length > 0) out[setting.name] = values;
+    } else if (text.trim() !== "") {
+      out[setting.name] = text.trim();
+    }
+  }
+  return out;
+}
+
+function day(iso: string): string {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(iso));
+}
+
+function daysLeft(iso: string, now: Date = new Date()): number {
+  return Math.ceil((new Date(iso).getTime() - now.getTime()) / DAY_MS);
+}
+
+function KeyEnds({ iso }: { iso: string }) {
+  const left = daysLeft(iso);
+  if (left <= SOON_DAYS) {
+    return (
+      <span className="inline-flex items-center gap-1 text-ink">
+        <TriangleAlert className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+        {left <= 0 ? `Key ended ${day(iso)}` : `Key ends in ${left} day${left === 1 ? "" : "s"} (${day(iso)})`}
+      </span>
+    );
+  }
+  return <span>Key ends {day(iso)}</span>;
+}
+
+function ServiceLine({ service }: { service: ConnectService }) {
+  const name = service.display_name;
+  switch (service.status) {
+    case "live":
+      return (
+        <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
+          <span>{service.last_read_at !== null ? `Read ${ago(service.last_read_at)}` : "Waiting for its first read"}</span>
+          {service.key_expires_at !== null && <KeyEnds iso={service.key_expires_at} />}
+        </p>
+      );
+    case "failing":
+      return (
+        <p className="text-xs text-body">
+          Its last reads failed. It keeps trying; if this goes on, check {name} or give it a new key.
+          {service.key_expires_at !== null && (
+            <span className="ml-2 text-muted">
+              <KeyEnds iso={service.key_expires_at} />
+            </span>
+          )}
+        </p>
+      );
+    case "refused_now_writes":
+      return (
+        <p className="text-xs text-ink">
+          Its key can now change things at {name}, so reading stopped. Make a read-only key and use New key.
+        </p>
+      );
+    case "disconnected":
+      return (
+        <p className="text-xs text-muted">
+          Disconnected{service.status_at !== null ? ` ${ago(service.status_at)}` : ""}. Its key was deleted; Connect to
+          use it again.
+        </p>
+      );
+    case "not_connected":
+      return <p className="text-xs text-muted">Not connected. Connect it with a read-only key.</p>;
+  }
+}
+
+interface GridProps {
+  page: ConnectionsPage;
+  busy: boolean;
+  canSign: boolean;
+  onStart: (start: Start) => void;
+  onDisconnect: (project: ProjectConnections, service: ConnectService) => void;
+  onRemove: (project: ProjectConnections, service: ConnectService) => void;
+}
+
+function removeId(project: ProjectConnections, service: ConnectService): string {
+  return `remove-${project.slug}-${service.connector}`;
+}
+
+interface ConfirmProps {
+  service: string;
+  project: string;
+  busy: boolean;
+  onRemove: () => void;
+  onCancel: () => void;
+}
+
+// Remove deletes the sealed key for good, so it asks first, in place. Focus starts on Cancel (the safe
+// choice); Escape cancels too.
+function RemoveConfirm({ service, project, busy, onRemove, onCancel }: ConfirmProps) {
+  const ids = useId();
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancel.current?.focus();
+  }, []);
+  return (
+    <div
+      role="group"
+      aria-labelledby={`${ids}-ask`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+      className={`flex flex-col gap-2.5 ${NOTE_ALERT}`}
+    >
+      <p id={`${ids}-ask`}>
+        Remove the key for {service} on {project}? The key is deleted and can't be recovered; history is kept.
+      </p>
+      <div className="flex gap-2">
+        <button type="button" disabled={busy} onClick={onRemove} className={BUTTON_DANGER}>
+          <Trash2 className="size-4" aria-hidden="true" />
+          Remove
+        </button>
+        <button ref={cancel} type="button" onClick={onCancel} className={BUTTON}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProps) {
+  // Which connection's Remove is asking to be confirmed, and where focus goes back after Cancel.
+  const [asking, setAsking] = useState<string | null>(null);
+  const returnTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (asking === null && returnTo.current !== null) {
+      document.getElementById(returnTo.current)?.focus();
+      returnTo.current = null;
+    }
+  }, [asking]);
+  return (
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(22rem,1fr))] items-start gap-3">
+      {page.projects.map((project) => (
+        <Panel key={project.slug} title={project.name} headingLevel={3} bodyClassName="">
+          {project.services.length === 0 ? (
+            <p className="px-4 py-3 text-[13px] text-muted">No services can be connected to this project yet.</p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {project.services.map((service) => {
+                const look = STATUS[service.status];
+                const where = `${service.display_name} on ${project.name}`;
+                return (
+                  <li key={service.connector} className="flex flex-col gap-2 px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13.5px] font-medium text-ink">{service.display_name}</span>
+                      <StateTag tone={look.tone} icon={look.icon}>
+                        {look.word}
+                      </StateTag>
+                      {service.write_proof === "unavailable" && WORKING.has(service.status) && (
+                        <span
+                          className="inline-flex items-center gap-1 text-xs text-muted"
+                          title={`${service.display_name} gives no way to prove a key cannot change things.`}
+                        >
+                          <ShieldQuestion className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+                          {WRITE_UNVERIFIED_NOTE}
+                        </span>
+                      )}
+                    </div>
+                    <ServiceLine service={service} />
+                    <div className="flex flex-wrap gap-2">
+                      {OPEN.has(service.status) && (
+                        <button
+                          type="button"
+                          disabled={busy || !canSign}
+                          aria-label={`Connect ${where}`}
+                          onClick={() => {
+                            onStart({ intent: "connect", slug: project.slug, connector: service.connector });
+                          }}
+                          className={BUTTON_GHOST}
+                        >
+                          <PlugZap className="size-3.5" aria-hidden="true" />
+                          Connect
+                        </button>
+                      )}
+                      {WORKING.has(service.status) && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy || !canSign}
+                            aria-label={`New key for ${where}`}
+                            onClick={() => {
+                              onStart({ intent: "rotate", slug: project.slug, connector: service.connector });
+                            }}
+                            className={BUTTON_GHOST}
+                          >
+                            <KeyRound className="size-3.5" aria-hidden="true" />
+                            New key
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Disconnect ${where}`}
+                            onClick={() => {
+                              onDisconnect(project, service);
+                            }}
+                            className={BUTTON_GHOST}
+                          >
+                            <Unplug className="size-3.5" aria-hidden="true" />
+                            Disconnect
+                          </button>
+                        </>
+                      )}
+                      {service.status !== "not_connected" && (
+                        <button
+                          id={removeId(project, service)}
+                          type="button"
+                          disabled={busy || asking !== null}
+                          aria-label={`Remove ${where}`}
+                          aria-expanded={asking === removeId(project, service)}
+                          onClick={() => {
+                            setAsking(removeId(project, service));
+                          }}
+                          className={BUTTON_GHOST}
+                        >
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    {asking === removeId(project, service) && (
+                      <RemoveConfirm
+                        service={service.display_name}
+                        project={project.name}
+                        busy={busy}
+                        onRemove={() => {
+                          setAsking(null);
+                          onRemove(project, service);
+                        }}
+                        onCancel={() => {
+                          returnTo.current = removeId(project, service);
+                          setAsking(null);
+                        }}
+                      />
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Panel>
+      ))}
+    </div>
+  );
+}
+
+// Each probe in plain words; for a service that can't prove a key read-only, the write line says so instead.
+function ProbeLines({ result, unverified }: { result: ConnectResult; unverified: string | null }) {
+  const unproven = result.code === "connect.accepted_write_unverified" && unverified !== null;
+  return (
+    <ul aria-label="What the key test found" className="flex flex-col gap-1.5">
+      {unproven && (
+        <li key="unverified" className="order-last flex items-start gap-2 text-[13px] text-ink">
+          <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+          {unverified}
+        </li>
+      )}
+      {result.probes.filter((probe) => !unproven || probe.kind === "read").map((probe) => (
+        <li key={probe.kind} className="flex items-start gap-2 text-[13px] text-ink">
+          {probe.good ? (
+            <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
+          ) : (
+            <CircleX className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden="true" />
+          )}
+          {probe.says}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+interface WizardProps {
+  page: ConnectionsPage;
+  start: Start;
+  canSign: boolean;
+  onPage: (page: ConnectionsPage) => void;
+  onClose: () => void;
+}
+
+// The Connect wizard. The key lives only in its own box until it is sent, then the box is emptied.
+export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardProps) {
+  const ids = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const preset = start.slug !== null && start.connector !== null;
+  const [step, setStep] = useState<Step>(preset ? "guide" : "project");
+  const [slug, setSlug] = useState<string | null>(start.slug);
+  const [connector, setConnector] = useState<string | null>(start.connector);
+  const [guide, setGuide] = useState<ConnectGuide | null>(null);
+  const [texts, setTexts] = useState<Record<string, string>>({});
+  const [key, setKey] = useState("");
+  const [ends, setEnds] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [result, setResult] = useState<ConnectResult | null>(null);
+  const [loading, setLoading] = useState(preset);
+  const [attested, setAttested] = useState(false);
+  const intent = start.intent;
+
+  const project = page.projects.find((p) => p.slug === slug) ?? null;
+  const service = project?.services.find((s) => s.connector === connector) ?? null;
+  const choosable = page.projects.filter((p) => p.services.some((s) => OPEN.has(s.status)));
+  const name = guide?.display_name ?? service?.display_name ?? "the service";
+
+  // Each step (and the guide once it arrives) moves the focus to its heading, for keyboard and screen readers.
+  useEffect(() => {
+    heading.current?.focus();
+  }, [step, guide]);
+
+  function loadGuide(where: string, which: string) {
+    setLoading(true);
+    setProblem(null);
+    api.connectGuide(where, which).then(
+      (found) => {
+        setGuide(found);
+        setLoading(false);
+        setStep("guide");
+      },
+      (failure: unknown) => {
+        setProblem(connectSaid(failure));
+        setLoading(false);
+      },
+    );
+  }
+
+  // Opened on one project's service (Connect or New key on the grid): its guide, once.
+  useEffect(() => {
+    if (start.slug === null || start.connector === null) return;
+    let live = true;
+    api.connectGuide(start.slug, start.connector).then(
+      (found) => {
+        if (!live) return;
+        setGuide(found);
+        setLoading(false);
+      },
+      (failure: unknown) => {
+        if (!live) return;
+        setProblem(connectSaid(failure));
+        setLoading(false);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [start.slug, start.connector]);
+
+  const settingProblems = guide === null || intent === "rotate" ? {} : Object.fromEntries(
+    guide.settings.map((s) => [s.name, settingProblem(s, texts[s.name] ?? "")]),
+  );
+  const cleanedKey = key.trim();
+  const keyWrong = guide === null || cleanedKey === "" ? null : keyProblem(cleanedKey, guide);
+  const today = new Date().toISOString().slice(0, 10);
+  const endsWrong = ends !== "" && ends <= today ? "The end date must be after today." : null;
+  const unprovable = guide?.write_proof === "unavailable";
+  const ready =
+    guide !== null &&
+    (!unprovable || attested) &&
+    cleanedKey !== "" &&
+    keyWrong === null &&
+    endsWrong === null &&
+    Object.values(settingProblems).every((p) => p === null);
+
+  function send() {
+    if (!ready || slug === null || connector === null) return;
+    const sentKey = cleanedKey;
+    setKey(""); // never kept on the page once it is sent
+    setProblem(null);
+    setStep("checking");
+    const expires_at = ends === "" ? null : `${ends}T23:59:59Z`;
+    const attest_read_only = unprovable && attested;
+    const asked =
+      intent === "connect"
+        ? (() => {
+            const input: ConnectInput = {
+              settings: settingValues(guide, texts),
+              key: sentKey,
+              expires_at,
+              attest_read_only,
+            };
+            return withPasskeyIfNeeded(
+              () => api.connect(slug, connector, input),
+              () => api.connectOptions(slug, connector, input),
+              (credential) => api.connect(slug, connector, input, credential),
+            );
+          })()
+        : withPasskeyIfNeeded(
+            () => api.rotate(slug, connector, { key: sentKey, expires_at, attest_read_only }),
+            () => api.rotateOptions(slug, connector, { key: sentKey, expires_at, attest_read_only }),
+            (credential) => api.rotate(slug, connector, { key: sentKey, expires_at, attest_read_only }, credential),
+          );
+    asked.then(
+      (answer) => {
+        setResult(answer);
+        onPage(answer.page);
+        setStep("result");
+      },
+      (failure: unknown) => {
+        setProblem(connectSaid(failure));
+        setStep("key");
+      },
+    );
+  }
+
+  const shownSteps = STEPS.filter(({ step: s }) => !preset || (s !== "project" && s !== "service"));
+  const title =
+    intent === "rotate" ? `New key for ${name}${project ? ` on ${project.name}` : ""}` : "Connect a service";
+
+  return (
+    <section
+      aria-labelledby={`${ids}-title`}
+      className="flex flex-col gap-4 rounded-lg border border-line-strong bg-panel p-5 shadow-panel"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && step !== "checking") onClose();
+      }}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <h2 id={`${ids}-title`} className="text-[17px] font-semibold tracking-[-0.015em] text-ink">
+          {title}
+        </h2>
+        <button
+          type="button"
+          aria-label="Close"
+          disabled={step === "checking"}
+          onClick={onClose}
+          className={BUTTON_GHOST}
+        >
+          <X className="size-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <ol aria-label="Steps" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+        {shownSteps.map(({ step: s, label }, n) => (
+          <li
+            key={s}
+            aria-current={s === step ? "step" : undefined}
+            className={s === step ? "font-semibold text-ink" : undefined}
+          >
+            {n + 1}. {label}
+          </li>
+        ))}
+      </ol>
+
+      {problem !== null && (
+        <p role="alert" className={`flex items-start gap-2 ${NOTE_ALERT}`}>
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden="true" />
+          {problem}
+        </p>
+      )}
+
+      {step === "project" && (
+        <fieldset className="flex flex-col gap-3">
+          <legend className="contents">
+            <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
+              Which project is it for?
+            </h3>
+          </legend>
+          {choosable.length === 0 ? (
+            <p className="text-[13px] text-muted">Every service offered to your projects is connected.</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {choosable.map((p) => (
+                <label key={p.slug} className={MODE_CHIP}>
+                  <input
+                    type="radio"
+                    name={`${ids}-project`}
+                    checked={slug === p.slug}
+                    onChange={() => {
+                      setSlug(p.slug);
+                      setConnector(null);
+                    }}
+                    className="sr-only"
+                  />
+                  {p.name}
+                </label>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={slug === null}
+              onClick={() => {
+                setStep("service");
+              }}
+              className={BUTTON_PRIMARY}
+            >
+              Next
+            </button>
+          </div>
+        </fieldset>
+      )}
+
+      {step === "service" && project !== null && (
+        <fieldset className="flex flex-col gap-3">
+          <legend className="contents">
+            <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
+              Which service for {project.name}?
+            </h3>
+          </legend>
+          <div className="flex flex-wrap gap-2">
+            {project.services
+              .filter((s) => OPEN.has(s.status))
+              .map((s) => (
+                <label key={s.connector} className={MODE_CHIP}>
+                  <input
+                    type="radio"
+                    name={`${ids}-service`}
+                    checked={connector === s.connector}
+                    onChange={() => {
+                      setConnector(s.connector);
+                    }}
+                    className="sr-only"
+                  />
+                  {s.display_name}
+                </label>
+              ))}
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setStep("project");
+              }}
+              className={BUTTON}
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              Back
+            </button>
+            <button
+              type="button"
+              disabled={connector === null || loading}
+              onClick={() => {
+                if (connector !== null) loadGuide(project.slug, connector);
+              }}
+              className={BUTTON_PRIMARY}
+            >
+              Next
+            </button>
+          </div>
+        </fieldset>
+      )}
+
+      {step === "guide" && guide === null && (
+        <p ref={heading} tabIndex={-1} className="text-[13px] text-muted outline-none">
+          {loading ? "Loading the guide…" : "The guide could not be loaded."}
+        </p>
+      )}
+
+      {step === "guide" && guide !== null && (
+        <div className="flex flex-col gap-4">
+          <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
+            Make a read-only key at {guide.display_name}
+          </h3>
+          <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-[13px] text-body">
+            {guide.steps.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ol>
+          <div>
+            <a href={guide.deep_link} target="_blank" rel="noopener noreferrer" className={BUTTON}>
+              <ExternalLink className="size-4" aria-hidden="true" />
+              Open {guide.display_name}
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          </div>
+          <div className={NOTE_PLAIN}>
+            <p className="font-medium">Tick exactly these permissions, and nothing else:</p>
+            <ul aria-label="Permissions to tick" className="mt-1.5 flex flex-col gap-1">
+              {guide.required_read_permissions.map((permission) => (
+                <li key={permission} className="flex items-start gap-1.5">
+                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
+                  {permission}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-muted">
+              We test the key before saving it: it must be able to read and must be refused when it tries to change
+              something. A key that can change anything is not saved.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            {!preset && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStep("service");
+                }}
+                className={BUTTON}
+              >
+                <ArrowLeft className="size-4" aria-hidden="true" />
+                Back
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setStep("key");
+              }}
+              className={BUTTON_PRIMARY}
+            >
+              I have the key
+            </button>
+          </div>
+        </div>
+      )}
+
+      {step === "key" && guide !== null && (
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            send();
+          }}
+        >
+          <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
+            {intent === "connect" ? "Settings and key" : "The new key"}
+          </h3>
+          {intent === "connect" &&
+            guide.settings.map((setting) => {
+              const fieldId = `${ids}-setting-${setting.name}`;
+              const text = texts[setting.name] ?? "";
+              const wrong = text.trim() === "" ? null : (settingProblems[setting.name] ?? null);
+              return (
+                <div key={setting.name}>
+                  <label htmlFor={fieldId} className={LABEL}>
+                    {setting.label}
+                    {setting.required ? "" : " (optional)"}
+                  </label>
+                  <input
+                    id={fieldId}
+                    value={text}
+                    onChange={(event) => {
+                      setTexts({ ...texts, [setting.name]: event.target.value });
+                    }}
+                    type={setting.kind === "url" ? "url" : "text"}
+                    autoComplete="off"
+                    spellCheck={false}
+                    required={setting.required}
+                    aria-invalid={wrong !== null}
+                    aria-describedby={`${fieldId}-hint`}
+                    placeholder={setting.kind === "url" ? "https://" : undefined}
+                    className={FIELD}
+                  />
+                  <p id={`${fieldId}-hint`} className="mt-1 text-xs text-muted">
+                    {wrong ?? (setting.kind === "list" ? "Separate several with commas." : "Not secret: shown on this page.")}
+                  </p>
+                </div>
+              );
+            })}
+          {intent === "rotate" && service !== null && Object.keys(service.settings).length > 0 && (
+            <p className="text-[13px] text-muted">Its settings stay as they are.</p>
+          )}
+          <div>
+            <label htmlFor={`${ids}-key`} className={LABEL}>
+              {guide.key_label}
+            </label>
+            <input
+              id={`${ids}-key`}
+              type="password"
+              value={key}
+              onChange={(event) => {
+                setKey(event.target.value);
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={MAX_KEY}
+              aria-invalid={keyWrong !== null}
+              aria-describedby={`${ids}-key-check`}
+              placeholder={guide.key_prefix !== null ? `${guide.key_prefix}…` : "Paste the key"}
+              className={FIELD_MONO}
+            />
+            <p id={`${ids}-key-check`} aria-live="polite" className="mt-1 text-xs text-muted">
+              {cleanedKey === "" ? (
+                guide.key_prefix !== null ? (
+                  `A ${guide.key_label} starts with ${guide.key_prefix}. It is sent once and never shown again.`
+                ) : (
+                  "It is sent once and never shown again."
+                )
+              ) : keyWrong !== null ? (
+                <span className="text-ink">{keyWrong}</span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-ink">
+                  <CircleCheck className="size-3.5 text-ok" aria-hidden="true" />
+                  Looks like a {guide.key_label}.
+                </span>
+              )}
+            </p>
+          </div>
+          <div>
+            <label htmlFor={`${ids}-ends`} className={LABEL}>
+              The key's end date (optional)
+            </label>
+            <input
+              id={`${ids}-ends`}
+              type="date"
+              value={ends}
+              min={today}
+              onChange={(event) => {
+                setEnds(event.target.value);
+              }}
+              aria-invalid={endsWrong !== null}
+              aria-describedby={`${ids}-ends-hint`}
+              className={`${FIELD} w-auto`}
+            />
+            <p id={`${ids}-ends-hint`} className="mt-1 text-xs text-muted">
+              {endsWrong ??
+                (guide.expiry === "ask"
+                  ? "Enter the end date you set for the key, so you are reminded before it ends."
+                  : guide.expiry === "header"
+                    ? `Leave it empty: ${guide.display_name} says when the key ends.`
+                    : `Leave it empty and you will be reminded to make a new key after ${guide.default_days ?? 90} days.`)}
+            </p>
+          </div>
+          {guide.write_proof === "unavailable" && (
+            <div className={NOTE_WARN}>
+              <p className="flex items-start gap-1.5 font-medium">
+                <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
+                {guide.display_name} gives no way to prove a key cannot change things.
+              </p>
+              {guide.unverified_reason !== null && <p className="mt-1">{guide.unverified_reason}</p>}
+              <p className="mt-1">We still check the key can read. The rest is on your word:</p>
+              <label className="mt-2 flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  checked={attested}
+                  required
+                  onChange={(event) => {
+                    setAttested(event.target.checked);
+                  }}
+                  className="mt-0.5 accent-brand"
+                />
+                I created this key with only these read permissions: {guide.required_read_permissions.join(", ")}.
+              </label>
+            </div>
+          )}
+          {!canSign && (
+            <p className={NOTE_WARN}>Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setStep("guide");
+              }}
+              className={BUTTON}
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              Back
+            </button>
+            <button type="submit" disabled={!ready || !canSign} className={BUTTON_PRIMARY}>
+              <ScanFace className="size-4" aria-hidden="true" />
+              Test the key with Windows Hello
+            </button>
+          </div>
+        </form>
+      )}
+
+      {step === "checking" && (
+        <p ref={heading} tabIndex={-1} role="status" className="text-[13px] text-body outline-none">
+          Confirm with Windows Hello, then we test the key with {name}: one read it must be allowed, and one change it
+          must be refused. Nothing is saved unless both go as they should.
+        </p>
+      )}
+
+      {step === "result" && result !== null && result.accepted && (
+        <div className="flex flex-col gap-3">
+          <h3
+            ref={heading}
+            tabIndex={-1}
+            className="flex items-center gap-2 text-[14px] font-semibold text-ink outline-none"
+          >
+            <CircleCheck className="size-4 text-ok" aria-hidden="true" />
+            {intent === "connect" ? `${name} is connected and live` : `${name} has its new key`}
+          </h3>
+          <ProbeLines
+            result={result}
+            unverified={guide?.write_proof === "unavailable" ? writeUnverified(name, guide.unverified_reason) : null}
+          />
+          {result.key_expires_at !== null && (
+            <p className="text-[13px] text-body">
+              {name} says this key ends on {day(result.key_expires_at)}. You will be reminded before then.
+            </p>
+          )}
+          <p className="text-[13px] text-body">
+            The key is locked in the vault and never shown again.
+            {project !== null && ` The first numbers show on ${project.name}'s page within a few minutes.`}
+          </p>
+          <div>
+            <button type="button" onClick={onClose} className={BUTTON_PRIMARY}>
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+
+      {step === "result" && result !== null && !result.accepted && (
+        <div className="flex flex-col gap-3">
+          <div role="alert" className={NOTE_ALERT}>
+            <h3
+              ref={heading}
+              tabIndex={-1}
+              className="flex items-center gap-2 text-[14px] font-semibold text-ink outline-none"
+            >
+              <CircleX className="size-4 text-alert" aria-hidden="true" />
+              Not connected: nothing was saved
+            </h3>
+            <p className="mt-1.5">{result.says}</p>
+            {result.alarm && (
+              <p className="mt-1.5 font-medium">
+                Check {name} now for anything new, and delete this key there.
+              </p>
+            )}
+          </div>
+          <ProbeLines
+            result={result}
+            unverified={guide?.write_proof === "unavailable" ? writeUnverified(name, guide.unverified_reason) : null}
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setResult(null);
+                setStep("guide");
+              }}
+              className={BUTTON_PRIMARY}
+            >
+              Try another key
+            </button>
+            <button type="button" onClick={onClose} className={BUTTON}>
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+interface Props {
+  canSign: boolean;
+}
+
+// The Connectors tab's own part: the grid of each project's services, and the Connect wizard.
+export function ConnectorsPanel({ canSign }: Props) {
+  const [load, setLoad] = useState<Load<ConnectionsPage>>({ state: "loading" });
+  const [start, setStart] = useState<Start | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.connections().then(
+      (page) => {
+        if (live) setLoad({ state: "ready", data: page });
+      },
+      (failure: unknown) => {
+        if (live) setLoad({ state: "failed", why: connectSaid(failure) });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  function takeAway(change: Promise<ConnectionsPage>, said: string) {
+    setBusy(true);
+    setProblem(null);
+    setDone(null);
+    change.then(
+      (page) => {
+        setLoad({ state: "ready", data: page });
+        setDone(said);
+        setBusy(false);
+      },
+      (failure: unknown) => {
+        setProblem(connectSaid(failure));
+        setBusy(false);
+      },
+    );
+  }
+
+  if (load.state === "loading") return null;
+  if (load.state === "failed") {
+    return <p className="text-[13px] text-muted">Connected services could not be loaded: {load.why}</p>;
+  }
+  const page = load.data;
+  if (!page.available) {
+    return <p className="text-[13px] text-muted">{CONNECT_PROBLEM["connect.not_available"]}</p>;
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <Panel
+        title={<KeyTitle icon={PlugZap}>Connect a service</KeyTitle>}
+        bodyClassName="flex flex-wrap items-center gap-3 p-4"
+      >
+        <p className="max-w-[70ch] flex-1 text-[13px] text-body">
+          See a service's live numbers on a project's page: make a read-only key at the service, paste it here, and
+          confirm with Windows Hello. The key is tested first and saved only if it can read and cannot change
+          anything.
+        </p>
+        {canSign ? (
+          <button
+            type="button"
+            disabled={busy || start !== null}
+            onClick={() => {
+              setDone(null);
+              setStart({ intent: "connect", slug: null, connector: null });
+            }}
+            className={BUTTON_PRIMARY}
+          >
+            <PlugZap className="size-4" aria-hidden="true" />
+            Connect a service
+          </button>
+        ) : (
+          <p className="text-[13px] text-muted">Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
+        )}
+      </Panel>
+
+      <ImportBanner
+        canSign={canSign}
+        said={connectSaid}
+        onPage={(next) => {
+          setLoad({ state: "ready", data: next });
+        }}
+      />
+
+      {problem !== null && (
+        <p role="alert" className={`flex items-start gap-2 ${NOTE_ALERT}`}>
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden="true" />
+          {problem}
+        </p>
+      )}
+      {done !== null && (
+        <p role="status" className={NOTE_PLAIN}>
+          {done}
+        </p>
+      )}
+
+      {start !== null && (
+        <ConnectWizard
+          key={`${start.intent}:${start.slug ?? ""}:${start.connector ?? ""}`}
+          page={page}
+          start={start}
+          canSign={canSign}
+          onPage={(next) => {
+            setLoad({ state: "ready", data: next });
+          }}
+          onClose={() => {
+            setStart(null);
+          }}
+        />
+      )}
+
+      <Grid
+        page={page}
+        busy={busy}
+        canSign={canSign}
+        onStart={(next) => {
+          setDone(null);
+          setStart(next);
+        }}
+        onDisconnect={(project, service) => {
+          takeAway(
+            api.disconnect(project.slug, service.connector),
+            `${service.display_name} is disconnected from ${project.name}. Its key was deleted.`,
+          );
+        }}
+        onRemove={(project, service) => {
+          takeAway(
+            api.removeConnection(project.slug, service.connector),
+            `${service.display_name} is removed from ${project.name}. Its key was deleted; its history is kept.`,
+          );
+        }}
+      />
+    </div>
+  );
+}

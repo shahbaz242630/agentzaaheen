@@ -10,8 +10,8 @@ import { greeting, healthSentence, keyFigure, spendThisMonth, waitingSentence, w
 const NOW = new Date("2026-12-05T03:00:00Z");
 const now = () => NOW;
 
-const SAGE: ProjectSummary = { id: "sage", name: "Sage", summary: "Notes app", health: "ok", escalations: 0, sample: false };
-const ROOK: ProjectSummary = { id: "rook", name: "Rook", summary: "Chess site", health: "warn", escalations: 2, sample: true };
+const SAGE: ProjectSummary = { id: "sage", name: "Sage", summary: "Notes app", health: "ok", escalations: 0, sample: false, live: false };
+const ROOK: ProjectSummary = { id: "rook", name: "Rook", summary: "Chess site", health: "warn", escalations: 2, sample: true, live: false };
 
 const NO_AGENTS: WorkspaceAgents = { enabled: false, cap_minor: null, spent_minor: 0, agents: [], switches: false };
 
@@ -23,6 +23,7 @@ function card(over: Partial<Card>): Card {
     freshness: "fresh",
     last_success_at: "2026-12-05T02:00:00Z",
     sample: false,
+    connected: true,
     metrics: [{ label: "MRR", value: { kind: "money", minor: 124000, currency: "USD" }, detail: null }],
     entries: [],
     ...over,

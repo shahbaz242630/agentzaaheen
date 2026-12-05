@@ -6,7 +6,8 @@
       "summary": "Memory Vault desktop app",
       "health": "warn",
       "escalations": 2,
-      "sample": true
+      "sample": true,
+      "live": false
     },
     {
       "id": "sandoq-kin",
@@ -14,7 +15,8 @@
       "summary": "Family mobile app",
       "health": "ok",
       "escalations": 0,
-      "sample": true
+      "sample": true,
+      "live": false
     },
     {
       "id": "agent-x",
@@ -22,7 +24,8 @@
       "summary": "Payments platform (our own ops data only)",
       "health": "ok",
       "escalations": 0,
-      "sample": true
+      "sample": true,
+      "live": false
     },
     {
       "id": "eva",
@@ -30,7 +33,8 @@
       "summary": "AI agent SaaS",
       "health": "unknown",
       "escalations": 0,
-      "sample": true
+      "sample": true,
+      "live": false
     },
     {
       "id": "family-checkin",
@@ -38,7 +42,8 @@
       "summary": "Nearby: cross-border family check-ins",
       "health": "unknown",
       "escalations": 0,
-      "sample": true
+      "sample": true,
+      "live": false
     }
   ],
   "details": {
@@ -49,7 +54,8 @@
         "summary": "Memory Vault desktop app",
         "health": "warn",
         "escalations": 2,
-        "sample": true
+        "sample": true,
+        "live": false
       },
       "cards": [
         {
@@ -59,6 +65,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:48:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "MRR",
@@ -111,6 +118,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "MRR",
@@ -152,6 +160,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:48:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Paying customers",
@@ -195,6 +204,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:52:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Responded",
@@ -246,6 +256,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:30:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -287,6 +298,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -320,6 +332,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Up (28 days)",
@@ -353,6 +366,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Services healthy",
@@ -394,6 +408,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:55:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [],
           "entries": [
             {
@@ -427,7 +442,8 @@
         "summary": "Family mobile app",
         "health": "ok",
         "escalations": 0,
-        "sample": true
+        "sample": true,
+        "live": false
       },
       "cards": [
         {
@@ -437,6 +453,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:20:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "MRR",
@@ -473,6 +490,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:05:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "New reviews",
@@ -500,6 +518,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -541,6 +560,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -566,6 +586,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Up (28 days)",
@@ -599,6 +620,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Services healthy",
@@ -642,7 +664,8 @@
         "summary": "Payments platform (our own ops data only)",
         "health": "ok",
         "escalations": 0,
-        "sample": true
+        "sample": true,
+        "live": false
       },
       "cards": [
         {
@@ -652,6 +675,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:57:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -679,6 +703,7 @@
           "freshness": "fresh",
           "last_success_at": "2026-10-18T11:30:00Z",
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -716,7 +741,8 @@
         "summary": "AI agent SaaS",
         "health": "unknown",
         "escalations": 0,
-        "sample": true
+        "sample": true,
+        "live": false
       },
       "cards": [
         {
@@ -726,6 +752,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "MRR",
@@ -759,6 +786,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -800,6 +828,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -825,6 +854,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Up (28 days)",
@@ -858,6 +888,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Services healthy",
@@ -901,7 +932,8 @@
         "summary": "Nearby: cross-border family check-ins",
         "health": "unknown",
         "escalations": 0,
-        "sample": true
+        "sample": true,
+        "live": false
       },
       "cards": [
         {
@@ -911,6 +943,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Open issues",
@@ -952,6 +985,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Uptime (30 days)",
@@ -977,6 +1011,7 @@
           "freshness": "never",
           "last_success_at": null,
           "sample": true,
+          "connected": true,
           "metrics": [
             {
               "label": "Services healthy",
@@ -1109,7 +1144,7 @@
         "key_slots": [
           "token"
         ],
-        "fingerprint": "62264ddb33a7f2e60695daaea09c918af4b41c1673aadd83994f9881d8c5325b",
+        "fingerprint": "0666211cf49cfe6041f2ee36f4d50e03f0ee945f015a5e3d63224a740e95e391",
         "uses": [
           {
             "project_id": "zaaheen",
@@ -1150,7 +1185,7 @@
         "key_slots": [
           "key"
         ],
-        "fingerprint": "071b62f67ac52e975d44a08d5afa6fba52e85eec5e7a868f551e58892bd57639",
+        "fingerprint": "c36933b3815150fa73cbabaa62f6597d97b5c42f8cf320b1ff3555e673ba4f15",
         "uses": [],
         "state": "on"
       },
@@ -1175,7 +1210,7 @@
         "key_slots": [
           "api_key"
         ],
-        "fingerprint": "8a19863e8bac3f1f79db44d0f2f4c59968af49ebd670e991cf9c3be87e2c9d7b",
+        "fingerprint": "787a196b8332d5ca0edf43c691086f6c94e7d26f2fdede939bb6e7f4f563e97f",
         "uses": [
           {
             "project_id": "zaaheen",
@@ -1231,7 +1266,7 @@
         "key_slots": [
           "token"
         ],
-        "fingerprint": "5d65b6fb969a236d8bf7300da3ced12aa649ea53475acc552fcfbe645c0362a2",
+        "fingerprint": "73221789bb62f4b509311811e418aad6c37f85609b3411acba1242ba625a083b",
         "uses": [],
         "state": "on"
       },

@@ -10,6 +10,7 @@ stored switch makes no sense, the answer is "stop everything".
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TextIO
 from uuid import UUID
 
@@ -65,12 +66,20 @@ class Ledger:
 
     async def record(self, draft: AuditDraft) -> AuditEntry:
         """Append one decision to the chain and return the stored entry."""
+        return entry_from_row(await self._rows.append(self.chained(draft)))
+
+    def chained(self, draft: AuditDraft) -> Callable[[AuditRow | None], AuditRow]:
+        """The step that links ``draft`` to the chain's head, for a store write that appends it itself.
+
+        A store module that must commit a change and its audit entry together (F21's
+        connect) takes this and runs it under the chain's lock inside its own transaction.
+        """
 
         def build(head: AuditRow | None) -> AuditRow:
             previous = None if head is None else entry_from_row(head)
             return row_from_entry(self._tenant_id, append(previous, draft))
 
-        return entry_from_row(await self._rows.append(build))
+        return build
 
     async def verify(self, anchor: ChainAnchor | None = None) -> ChainReport:
         """Reload the whole chain and check every link (and that it still contains ``anchor``)."""

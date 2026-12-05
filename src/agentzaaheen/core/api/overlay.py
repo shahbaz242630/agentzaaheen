@@ -3,7 +3,7 @@
 Each real card is built on every request, so its freshness is judged at the
 moment it is shown: data read an hour ago turns to "unknown" by itself once it
 is older than its rule allows. A project counts as sample while any of its
-cards still is.
+cards still is, and as live while any real card is fresh.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 
 from agentzaaheen.core.api.app import Portfolio
-from agentzaaheen.core.api.views import Card, ModelList, ProjectDetail, ProjectSummary
+from agentzaaheen.core.api.views import Card, ModelList, ProjectDetail, ProjectSummary, live_of
 
 CardMaker = Callable[[], Card]
 
@@ -42,7 +42,8 @@ class OverlayPortfolio:
             return None
         cards = tuple(self._card(project_id, card) for card in detail.cards)
         sample = any(card.sample for card in cards)
-        return ProjectDetail(project=detail.project.model_copy(update={"sample": sample}), cards=cards)
+        flags = {"sample": sample, "live": live_of(cards)}
+        return ProjectDetail(project=detail.project.model_copy(update=flags), cards=cards)
 
     def models(self) -> ModelList:
         """The base model list, unchanged."""

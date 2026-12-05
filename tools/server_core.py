@@ -17,6 +17,14 @@ runs (``tools.dashboard --switches``), with three differences:
   would mean two of everything. With ``--send`` the ntfy topic and the
   Healthchecks briefing ping are used, if their credentials are there.
 
+**Keys move into the vault once (F21).** ``tools.import_connector_keys
+--from-credentials`` (run by hand, once) reads the same credentials, proves
+each key read-only exactly as the Connect page does, and seals the ones that
+pass in the server's vault as connections (audited as ``system:server-import``,
+the CEO's accepted exception to Windows Hello, 5 Dec 2026). From the next start
+each imported key's flag says "already in the vault, ignored" and the
+connection serves its card; the credentials stay until a later release.
+
 There is no web page here yet: a one-line placeholder (written at start, since
 HTML files are never committed) is served instead of the built UI, so Node is
 not needed on the server.
@@ -51,9 +59,11 @@ PAGE = (
 )
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
 # Which credential turns on which reader; the Supabase tokens are named inside supabase.yaml.
+PADDLE_KEY = "PADDLE_LIVE_API_KEY_ZAAHEEN"
+GITHUB_TOKEN = "GITHUB_READ_TOKEN_AGENTZAAHEEN"  # noqa: S105  # nosec B105  # a credential's name, not a secret
 READERS = {
-    "PADDLE_LIVE_API_KEY_ZAAHEEN": "--paddle-key-env",
-    "GITHUB_READ_TOKEN_AGENTZAAHEEN": "--github-token-env",
+    PADDLE_KEY: "--paddle-key-env",
+    GITHUB_TOKEN: "--github-token-env",
 }
 # Uptime targets need the checker's D1 key, slo.yaml and which D1 (checker-db.txt: ACCOUNT_ID/DATABASE_ID).
 CHECKER_KEY = "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN"

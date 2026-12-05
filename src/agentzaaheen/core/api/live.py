@@ -1,0 +1,398 @@
+"""The dashboard's live cards: real cards added or swapped in, and "Not connected" where nothing is (F21).
+
+:class:`LivePortfolio` replaces ``OverlayPortfolio`` for connectors a customer
+connects from the dashboard. Unlike the overlay it can **add** a card to a
+project that has none (a customer's new project starts with no cards at all),
+and it never needs a restart: the connector manager (``core.runner.connections``)
+calls :meth:`LivePortfolio.show` after each good read and
+:meth:`LivePortfolio.hide` when a connection stops.
+
+- Every card is built on every request, so its freshness is judged at the
+  moment it is shown: a read that is too old turns "unknown" by itself.
+- The cards are kept in one mapping that is swapped whole under a lock, so a
+  page never sees half of a change.
+- A project with nothing connected shows one "Not connected" card per service
+  that can be connected to it (an :class:`Offer`). Sample cards from the base
+  are shown only in demo mode; otherwise they are left out, so made-up numbers
+  never sit beside real ones.
+- Each project's ``live`` flag is exact: true only while one of its cards is
+  real and fresh (:func:`~agentzaaheen.core.api.views.live_of`).
+
+Connectors cannot build cards (cards live in the core, beyond the SDK), so a
+connector returns a :class:`~agentzaaheen.core.sdk.CardRecipe` with its batch and
+:func:`build_card` turns the two into a card with the core's card builders.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
+from typing import Literal
+
+from agentzaaheen.core.api.app import Portfolio
+from agentzaaheen.core.api.backend import backend_card
+from agentzaaheen.core.api.code import code_card
+from agentzaaheen.core.api.revenue import revenue_card
+from agentzaaheen.core.api.uptime import uptime_card
+from agentzaaheen.core.api.views import (
+    Card,
+    Count,
+    Entry,
+    Health,
+    Metric,
+    ModelList,
+    NotKnown,
+    ProjectDetail,
+    ProjectSummary,
+    Tone,
+    live_of,
+)
+from agentzaaheen.core.metrics import Freshness, freshness
+from agentzaaheen.core.registry.connectors import ConnectSpec
+from agentzaaheen.core.scheduler import snapshot_from_rows
+from agentzaaheen.core.sdk import (
+    BackendHealth,
+    CardRecipe,
+    CheckStatus,
+    ConnectorBatch,
+    HeartbeatReport,
+    RepoHealth,
+    RevenueBatch,
+    UptimeReport,
+    explain,
+)
+
+Clock = Callable[[], datetime]
+CardMaker = Callable[[], Card]
+Names = Callable[[], Mapping[str, str]]
+
+NO_DATA = "No data yet"
+LIVE_SUMMARY = "Live data from a connected service"
+HOME_CURRENCY = "USD"  # labels an MRR of zero when a connector names no currency
+PERIOD = "This month"
+_MAX_ENTRY = 160
+_HEARTBEAT_LABELS = ("Checks up", "Checks down", "Checks late")
+
+
+def utc_now() -> datetime:
+    """The time now, in UTC."""
+    return datetime.now(UTC)
+
+
+def month_start(moment: datetime) -> datetime:
+    """Midnight UTC on the first day of the month that ``moment`` falls in."""
+    return moment.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+@dataclass(frozen=True)
+class Offer:
+    """A service that can be connected to some projects: what its "Not connected" card says.
+
+    ``applies_to`` is ``"any"`` or the project slugs it suits; ``card_id`` is
+    the first card it fills, so its "Not connected" card sits where its real
+    card will.
+    """
+
+    connector: str
+    display_name: str
+    card_id: str
+    applies_to: Literal["any"] | tuple[str, ...]
+
+    @classmethod
+    def from_spec(cls, connector: str, spec: ConnectSpec) -> Offer:
+        """The offer a connector's ``connect:`` block makes."""
+        return cls(connector, spec.display_name, spec.cards[0], spec.applies_to)
+
+    def applies(self, project_id: str) -> bool:
+        """Whether this service can be connected to ``project_id``."""
+        return self.applies_to == "any" or project_id in self.applies_to
+
+
+@dataclass(frozen=True)
+class _Slot:
+    """One card of a project: the connector that fills it (``None`` for a card set directly) and its maker."""
+
+    connector: str | None
+    make: CardMaker
+
+
+def not_connected_card(offer: Offer) -> Card:
+    """The card a service shows before it is connected: no numbers, one line saying how to connect it."""
+    line = f"Not connected: Connect {offer.display_name} on the Customize page to see its live numbers."
+    return Card(
+        id=offer.card_id,
+        title=offer.display_name,
+        source=offer.display_name,
+        freshness=Freshness.NEVER,
+        sample=False,
+        connected=False,
+        entries=(Entry(text=_fit(line), tone=Tone.INFO),),
+    )
+
+
+def failed_card(title: str, card_id: str, source: str, code: str) -> Card:
+    """A connected service whose first read has not worked yet: no numbers, and why in words."""
+    said = explain(code, vendor=source)
+    return Card(
+        id=card_id,
+        title=title,
+        source=source,
+        freshness=Freshness.NEVER,
+        sample=False,
+        entries=(Entry(text=_fit(f"{said.what} {said.fix}"), tone=Tone.WARN),),
+    )
+
+
+def build_card(
+    recipe: CardRecipe, batch: ConnectorBatch, *, read_at: datetime, schedule: timedelta, now: datetime
+) -> Card:
+    """The card ``recipe`` names, filled from ``batch``, its freshness judged at ``now``.
+
+    ``schedule`` is how often the connector is read (its ``reread``): a card
+    whose read is too old for it shows every number as unknown.
+    """
+    card: Card
+    if isinstance(batch, RevenueBatch):
+        snapshot = snapshot_from_rows(
+            batch.source,
+            batch.subscriptions,
+            batch.payments,
+            batch.refunds,
+            now=now,
+            last_success=read_at,
+            schedule=schedule,
+            start=month_start(read_at),
+            end=now,
+        )
+        return revenue_card(
+            snapshot,
+            card_id=recipe.card_id,
+            title=recipe.title,
+            source_label=recipe.source_label,
+            home_currency=recipe.currency or HOME_CURRENCY,
+            period_label=PERIOD,
+        )
+    if isinstance(batch, RepoHealth):
+        card = code_card(batch, source_label=recipe.source_label, schedule=schedule, now=now)
+    elif isinstance(batch, BackendHealth):
+        card = backend_card(batch, source_label=recipe.source_label, schedule=schedule, now=now)
+    elif isinstance(batch, UptimeReport):
+        card = uptime_card(batch, schedule=schedule, now=now)
+    else:
+        card = heartbeat_card(batch, schedule=schedule, now=now)
+    # The builders name their own card; the connector's recipe says what this one is called.
+    named = {"id": recipe.card_id, "title": recipe.title, "source": recipe.source_label}
+    return card.model_copy(update=named)
+
+
+def heartbeat_card(report: HeartbeatReport, *, schedule: timedelta, now: datetime) -> Card:
+    """A Healthchecks account's card: how many checks are up, down and late (paused ones left out)."""
+    fresh = freshness(report.fetched_at, schedule, now)
+    if not fresh.usable:
+        gone = NotKnown(reason=f"freshness.{fresh.value}")
+        numbers = tuple(Metric(label=label, value=gone) for label in _HEARTBEAT_LABELS)
+    else:
+        statuses = [check.status for check in report.checks]
+        numbers = (
+            Metric(label=_HEARTBEAT_LABELS[0], value=Count(value=statuses.count(CheckStatus.UP))),
+            Metric(label=_HEARTBEAT_LABELS[1], value=Count(value=statuses.count(CheckStatus.DOWN))),
+            Metric(label=_HEARTBEAT_LABELS[2], value=Count(value=statuses.count(CheckStatus.GRACE))),
+        )
+    return Card(
+        id="heartbeats",
+        title="Heartbeats",
+        source="Healthchecks",
+        freshness=fresh,
+        last_success_at=report.fetched_at,
+        sample=False,
+        metrics=numbers,
+    )
+
+
+class LivePortfolio:
+    """``base`` with real cards added or swapped in, and "Not connected" cards where nothing is connected.
+
+    ``offers`` are the services that can be connected; ``names`` (optional)
+    gives the projects the base does not know (a customer's new workspace:
+    slug to name), each starting as "No data yet". ``demo`` keeps the base's
+    sample cards on show; without it they are left out.
+    """
+
+    def __init__(
+        self,
+        base: Portfolio,
+        *,
+        offers: Sequence[Offer] = (),
+        names: Names | None = None,
+        demo: bool = False,
+        clock: Clock = utc_now,
+    ) -> None:
+        self._base = base
+        self._names = names
+        self._demo = demo
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._offers: tuple[Offer, ...] = tuple(offers)
+        self._cards: Mapping[tuple[str, str], _Slot] = MappingProxyType({})
+
+    # ---- changing what is shown (each change swaps the whole mapping under the lock)
+
+    def swap(self, cards: Mapping[tuple[str, str], CardMaker]) -> None:
+        """Replace every card set directly, keyed by ``(project id, card id)``; connector cards stay."""
+        with self._lock:
+            kept = {key: slot for key, slot in self._cards.items() if slot.connector is not None}
+            kept.update({key: _Slot(None, make) for key, make in cards.items()})
+            self._cards = MappingProxyType(kept)
+
+    def put(self, project_id: str, card_id: str, make: CardMaker) -> None:
+        """Add or replace one card set directly."""
+        with self._lock:
+            self._cards = MappingProxyType({**self._cards, (project_id, card_id): _Slot(None, make)})
+
+    def show(  # noqa: PLR0913  # where, which connector, and what it read
+        self,
+        project_id: str,
+        connector: str,
+        recipe: CardRecipe,
+        batch: ConnectorBatch,
+        *,
+        read_at: datetime,
+        schedule: timedelta,
+    ) -> None:
+        """Show ``connector``'s newest good read on ``project_id``, replacing what it showed before."""
+
+        def make() -> Card:  # built on every request, so its freshness is judged when shown
+            return build_card(recipe, batch, read_at=read_at, schedule=schedule, now=self._clock())
+
+        self._set(project_id, connector, recipe.card_id, make)
+
+    def fail(self, project_id: str, connector: str, code: str) -> None:
+        """A read failed. A connector that already shows a read keeps it (it turns unknown as it ages).
+
+        One that has never read shows the failure and why, instead of "Not connected".
+        """
+        offer = self._offer(connector)
+        name = connector if offer is None else offer.display_name
+        card_id = connector if offer is None else offer.card_id
+        card = failed_card(name, card_id, name, code)
+        with self._lock:
+            if any(key[0] == project_id and s.connector == connector for key, s in self._cards.items()):
+                return
+            out = {**self._cards, (project_id, card_id): _Slot(connector, lambda: card)}
+            self._cards = MappingProxyType(out)
+
+    def hide(self, project_id: str, connector: str) -> None:
+        """Stop showing ``connector`` on ``project_id``: its "Not connected" card comes back."""
+        with self._lock:
+            self._cards = MappingProxyType(_without(self._cards, project_id, connector))
+
+    def set_offers(self, offers: Iterable[Offer]) -> None:
+        """Replace the services that can be connected (a connector was added or removed)."""
+        new = tuple(offers)
+        with self._lock:
+            self._offers = new
+
+    # ---- the Portfolio the dashboard reads
+
+    def projects(self) -> tuple[ProjectSummary, ...]:
+        """The base projects, then the named ones the base does not know, each with exact flags."""
+        listed = [summary.id for summary in self._base.projects()]
+        extra = [slug for slug in (self._names() if self._names else {}) if slug not in set(listed)]
+        out: list[ProjectSummary] = []
+        for project_id in (*listed, *extra):
+            detail = self.project(project_id)
+            if detail is not None:
+                out.append(detail.project)
+        return tuple(out)
+
+    def project(self, project_id: str) -> ProjectDetail | None:
+        """One project's cards: real ones, base ones (sample only in demo), then "Not connected" ones."""
+        with self._lock:
+            cards, offers = self._cards, self._offers
+        mine = {card_id: slot for (pid, card_id), slot in cards.items() if pid == project_id}
+        summary, base_cards = self._start(project_id, has_cards=bool(mine))
+        if summary is None:
+            return None
+        shown: list[Card] = []
+        for card in base_cards:
+            slot = mine.get(card.id)
+            if slot is not None:
+                shown.append(_made(slot, card.id))
+            elif self._demo or not card.sample:
+                shown.append(card)
+        ids = {card.id for card in shown}
+        shown.extend(_made(slot, card_id) for card_id, slot in mine.items() if card_id not in ids)
+        connected = {slot.connector for slot in mine.values()}
+        for offer in offers:
+            ids = {card.id for card in shown}
+            if offer.applies(project_id) and offer.connector not in connected and offer.card_id not in ids:
+                shown.append(not_connected_card(offer))
+        final = tuple(shown)
+        live = live_of(final)
+        flags: dict[str, object] = {"sample": any(card.sample for card in final), "live": live}
+        if summary.summary == NO_DATA and live:
+            flags["summary"] = LIVE_SUMMARY
+        return ProjectDetail(project=summary.model_copy(update=flags), cards=final)
+
+    def models(self) -> ModelList:
+        """The base model list, unchanged."""
+        return self._base.models()
+
+    # ---- inside
+
+    def _start(self, project_id: str, *, has_cards: bool) -> tuple[ProjectSummary | None, tuple[Card, ...]]:
+        detail = self._base.project(project_id)
+        if detail is not None:
+            summary = detail.project
+            if summary.sample and not self._demo:  # its words and colour came from sample data
+                summary = _no_data(project_id, summary.name)
+            return summary, detail.cards
+        name = (self._names() if self._names else {}).get(project_id)
+        if name is None and not has_cards:  # a project nobody named: unknown
+            return None, ()
+        return _no_data(project_id, name or project_id), ()
+
+    def _set(self, project_id: str, connector: str, card_id: str, make: CardMaker) -> None:
+        with self._lock:
+            out = _without(self._cards, project_id, connector)
+            out[(project_id, card_id)] = _Slot(connector, make)
+            self._cards = MappingProxyType(out)
+
+    def _offer(self, connector: str) -> Offer | None:
+        with self._lock:
+            offers = self._offers
+        return next((offer for offer in offers if offer.connector == connector), None)
+
+
+def _without(
+    cards: Mapping[tuple[str, str], _Slot], project_id: str, connector: str
+) -> dict[tuple[str, str], _Slot]:
+    """``cards`` less every card ``connector`` fills on ``project_id``."""
+    return {k: s for k, s in cards.items() if not (k[0] == project_id and s.connector == connector)}
+
+
+def _made(slot: _Slot, card_id: str) -> Card:
+    card = slot.make()
+    if card.id != card_id:
+        raise ValueError(f"card maker for {card_id!r} returned {card.id!r}")
+    return card
+
+
+def _no_data(project_id: str, name: str) -> ProjectSummary:
+    """A project with nothing to show yet: unknown, never "all fine"."""
+    return ProjectSummary(
+        id=project_id,
+        name=name[:40],
+        summary=NO_DATA,
+        health=Health.UNKNOWN,
+        escalations=0,
+        sample=False,
+        live=False,
+    )
+
+
+def _fit(text: str) -> str:
+    return text if len(text) <= _MAX_ENTRY else text[: _MAX_ENTRY - 3].rstrip() + "..."

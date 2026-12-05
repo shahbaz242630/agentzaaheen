@@ -8,7 +8,8 @@ What it does:
 
 Public interface:
     ``save_credential``, ``open_credential``, ``SealedSlot`` (one slot, for callers
-    that may not see the vault), ``ChatSeal`` (chat words, F19), ``BrokerError``, ``BrokerErrorCode``.
+    that may not see the vault), ``KeySealer`` (seal without storing, F21), ``ChatSeal``
+    (chat words, F19), ``BrokerError``, ``BrokerErrorCode``.
 
 How to test:
     ``uv run pytest tests/integration/test_broker.py`` (needs the dev database).
@@ -22,9 +23,18 @@ from agentzaaheen.core.broker.chats import ChatSeal
 from agentzaaheen.core.broker.keys import (
     BrokerError,
     BrokerErrorCode,
+    KeySealer,
     SealedSlot,
     open_credential,
     save_credential,
 )
 
-__all__ = ["BrokerError", "BrokerErrorCode", "ChatSeal", "SealedSlot", "open_credential", "save_credential"]
+__all__ = [
+    "BrokerError",
+    "BrokerErrorCode",
+    "ChatSeal",
+    "KeySealer",
+    "SealedSlot",
+    "open_credential",
+    "save_credential",
+]

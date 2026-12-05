@@ -15,3 +15,23 @@ interface:
   display_name: Healthchecks
   category: Monitoring
   description: "Each check's short name, status and last ping: never its name, notes or ping address."
+connect:
+  display_name: Healthchecks
+  applies_to: any
+  # Read-only project keys only: hcr_ then 28 letters or digits. Read-write keys (hcw_) are refused.
+  key_format: "^hcr_[A-Za-z0-9]{28}$"
+  key_label: Healthchecks read-only API key
+  guide:
+    steps:
+      - "In Healthchecks, open the project, then its Settings page."
+      - "Under API Access, choose Create API keys if the project has none yet."
+      - "Copy the read-only key (it starts hcr_), never the read-write one (hcw_). Paste it here."
+    deep_link: "https://healthchecks.io/"
+  required_read_permissions:
+    - API key (read-only)
+  read_probe: GET /api/v3/checks/
+  write_probe: POST /api/v3/checks/
+  cards: [heartbeats]
+  reread: 1h
+  recheck: 1d
+  expiry: default:90d

@@ -1,0 +1,137 @@
+"""Connecting Paddle (F21 slice 3): live keys only, a read probe, no write probe, the same Revenue card."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from agentzaaheen.core.api.live import build_card
+from agentzaaheen.core.net import JsonClient, NetPolicy
+from agentzaaheen.core.sdk import (
+    KeyReason,
+    ProbeAnswer,
+    ProbeResult,
+    ProbeVerdict,
+    RevenueBatch,
+    WriteRefusal,
+    judge_key,
+    judge_write,
+)
+from agentzaaheen.plugins.connectors.paddle import ALLOWED_HOSTS, LIVE_BASE_URL
+from agentzaaheen.plugins.connectors.paddle.connect import CONNECTABLE, HEADERS, RECIPE, key_headers
+from tests.fixtures import connect_answers as answers
+from tests.fixtures import paddle_world as world
+from tools.dashboard_sources import PADDLE_SCHEDULE, paddle_card
+
+# Built here from parts, never a real key.
+LIVE_KEY = "pdl_" + "live_" + "apikey_" + "0" * 26 + "_" + "z" * 26
+SPEC = answers.connect_spec("paddle")
+
+
+def probes(read: ProbeAnswer, write: ProbeAnswer) -> tuple[ProbeResult, ProbeResult, list[httpx.Request]]:
+    return answers.through_probe_client(
+        "paddle", CONNECTABLE, key_headers(SecretStr(LIVE_KEY)), {}, read, write
+    )
+
+
+def test_the_manifest_names_this_connector_and_its_card() -> None:
+    assert CONNECTABLE.source == "paddle"
+    assert SPEC.cards == (RECIPE.card_id,)
+    assert SPEC.reread == PADDLE_SCHEDULE == timedelta(hours=1)
+    assert SPEC.recheck == timedelta(days=1)
+    assert SPEC.expiry.kind == "ask"
+    assert SPEC.applies_to == "any"
+
+
+def test_only_a_live_key_has_the_right_shape() -> None:
+    assert SPEC.key_matches(LIVE_KEY)
+    assert not SPEC.key_matches(LIVE_KEY.replace("live", "sdbx"))  # sandbox: probes go to the live host
+    assert not SPEC.key_matches("a" * 50)  # an old key with no prefix and no permissions
+    assert not SPEC.key_matches("sk_" + "live_" + "z" * 24)
+    assert not SPEC.key_matches(LIVE_KEY + "\n")
+    assert not SPEC.key_matches(LIVE_KEY[:-10])
+
+
+def test_paddle_declares_it_has_no_harmless_write_probe_and_why() -> None:
+    assert not SPEC.write_provable
+    assert SPEC.unverified_reason == "Paddle checks a request's content before its permissions"
+    assert SPEC.probe_routes({}) == ("GET /subscriptions",)
+
+
+def test_the_read_runs_and_no_write_is_ever_sent() -> None:
+    read, write, seen = probes(answers.PADDLE_READ_OK, answers.PADDLE_WRITE_ANY_KEY)
+    assert read.verdict is ProbeVerdict.PASSED
+    assert write.verdict is ProbeVerdict.UNVERIFIED
+    (get,) = seen  # the client knows only the read route; the connector does not even try a write
+    assert (get.method, get.url.host, get.url.path) == ("GET", "api.paddle.com", "/subscriptions")
+    assert get.url.params["per_page"] == "1"
+    assert get.headers["Authorization"] == f"Bearer {LIVE_KEY}"
+
+
+def test_a_key_that_reads_is_connected_only_on_the_owners_word() -> None:
+    read, write, _ = probes(answers.PADDLE_READ_OK, answers.PADDLE_WRITE_ANY_KEY)
+    attested = judge_key(read, write, attested=True)
+    assert (attested.accepted, attested.reason, attested.alarm) == (
+        True,
+        KeyReason.ACCEPTED_WRITE_UNVERIFIED,
+        False,
+    )
+    assert attested.write_unverified
+    bare = judge_key(read, write)
+    assert (bare.accepted, bare.reason) == (False, KeyReason.NOT_ATTESTED)
+
+
+def test_why_a_write_probe_cannot_work_for_paddle() -> None:
+    # Paddle checks the body first: a read-only key and a key that can write both get 400, so a write
+    # probe would refuse every key as "can write". The connector never sends one.
+    refusal = WriteRefusal(statuses=frozenset({403}), codes=frozenset({"forbidden"}))
+    answered = judge_write(answers.PADDLE_WRITE_ANY_KEY.status, "bad_request", refusal)
+    assert answered.verdict is ProbeVerdict.KEY_CAN_WRITE
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (answers.PADDLE_READ_NO_PERMISSION, KeyReason.READ_REFUSED),
+        (answers.PADDLE_READ_BAD_KEY, KeyReason.READ_REFUSED),
+        (ProbeAnswer(503, {}), KeyReason.READ_FAILED),
+    ],
+)
+def test_a_key_that_cannot_read_is_refused_even_on_the_owners_word(
+    answer: ProbeAnswer, reason: KeyReason
+) -> None:
+    read, write, _ = probes(answer, answers.PADDLE_WRITE_ANY_KEY)
+    assert read.verdict is ProbeVerdict.UNEXPECTED
+    assert judge_key(read, write, attested=True).reason is reason
+
+
+def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:
+    async def read() -> RevenueBatch:
+        async with JsonClient(
+            LIVE_BASE_URL,
+            policy=NetPolicy(allowed_hosts=ALLOWED_HOSTS),
+            headers=HEADERS,
+            secret_headers=key_headers(SecretStr(LIVE_KEY)),
+            transport=httpx.MockTransport(world.PaddleWorld().serve),
+        ) as http:
+            batch = await CONNECTABLE.reader(http, {}, world.NOW)
+        assert isinstance(batch, RevenueBatch)
+        return batch
+
+    batch = asyncio.run(read())
+    later = world.NOW + timedelta(minutes=20)
+    recipe = CONNECTABLE.card(batch)
+    live = build_card(recipe, batch, read_at=world.NOW, schedule=SPEC.reread, now=later)
+    today = paddle_card(batch, world.NOW, lambda: later)()
+    assert live == today
+    assert live.id == "paddle"
+    assert not live.sample
+
+
+def test_the_card_takes_a_revenue_batch_only() -> None:
+    with pytest.raises(TypeError):
+        CONNECTABLE.card(answers.HEALTHCHECKS_READ_OK)  # type: ignore[arg-type]  # the wrong kind on purpose

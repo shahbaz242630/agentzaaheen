@@ -85,3 +85,61 @@ export function centsFrom(text: string): number | null | "bad" {
   if (!/^\d{1,7}(\.\d{1,2})?$/.test(trimmed)) return "bad";
   return Math.round(Number(trimmed) * 100);
 }
+
+// Connecting a service (F21): every `connect.*` code the server sends, in plain words that say what to do.
+export const CONNECT_PROBLEM: Record<string, string> = {
+  "connect.done": "Done.",
+  "connect.accepted": "The key can read and cannot change anything, so it is connected.",
+  "connect.not_available": "Connecting services needs the laptop database: start the dashboard with --switches.",
+  "connect.store_unavailable": "The laptop database did not answer. Try again in a moment.",
+  "connect.not_allowed": "Only the owner, signed in on this dashboard, can connect services.",
+  "connect.rate_limited": "There were 5 tries in the last 10 minutes. Wait a few minutes, then try again.",
+  "connect.unknown_connector": "That service cannot be connected from the dashboard.",
+  "connect.not_for_project": "That service is not offered for this project.",
+  "connect.no_vault":
+    "Keys cannot be saved yet: the vault's master key or Windows Hello is not set up. Set up your passkey and the vault first.",
+  "connect.bad_key": "That does not look like the right kind of key. Check the guide for the kind of key to make.",
+  "connect.bad_settings": "A setting is missing or not in the expected form. Check each box above.",
+  "connect.secret_in_settings":
+    "A setting looks like a key or password. Put the key only in the key box: settings are not kept secret.",
+  "connect.bad_expiry": "The key's end date must be in the future. Pick a later date, or leave it empty.",
+  "connect.already_connected": "This service is already connected to this project. Use New key to replace its key.",
+  "connect.not_connected": "This service is not connected to this project any more. Reload the page.",
+  "connect.needs_passkey": "Confirm with Windows Hello to continue.",
+  "connect.passkey_failed": "Windows Hello did not confirm this exact change, so nothing was saved. Try again.",
+  "connect.key_refused": "The key was not proven read-only, so nothing was saved.",
+  "connect.write_went_through":
+    "The key was able to create something when we tested it, so it was not saved. Check the service for anything new, delete this key there, and make a read-only one.",
+  "connect.key_can_write":
+    "The key is allowed to change things, so it was not saved. Make a new key with only the read permissions listed.",
+  "connect.read_refused":
+    "The service refused the key when reading, so it was not saved. Check the key was copied whole and has the read permissions listed.",
+  "connect.read_failed":
+    "The read test did not work, so the key was not saved. Try again in a few minutes; the service may be down.",
+  "connect.accepted_write_unverified":
+    "The key can read. This service gives no way to prove a key cannot change things, so it was connected on your word that you made it with only the read permissions listed.",
+  "connect.not_attested":
+    "This service can't prove a key is read-only, and the box confirming you made it with only the read permissions listed was not ticked, so the key was not saved.",
+  "connect.needs_attestation":
+    "This service can't prove a key is read-only. Tick the box to confirm you made the key with only the read permissions listed.",
+  "connect.nothing_to_import": "There are no keys left to import. Reload the page.",
+  "connect.too_many_to_import": "There are more than 20 keys to import at once. Connect some of them one by one.",
+  "connect.write_unexpected":
+    "The service gave an answer we did not expect when we checked the key cannot change things, so it was not saved. Try again in a few minutes.",
+};
+
+// The refusals where the server's own reason (never the key) says more than our general words.
+const CONNECT_WITH_WHY = new Set(["connect.bad_key", "connect.bad_settings", "connect.secret_in_settings"]);
+
+// Why a connect did not go through, in plain words; null when the code is not a `connect.*` one.
+export function connectProblem(code: string | null, why: string | null = null): string | null {
+  if (code?.startsWith("connect.") !== true) return null;
+  if (why !== null && CONNECT_WITH_WHY.has(code)) return why;
+  return CONNECT_PROBLEM[code] ?? "That did not work. Try again in a moment.";
+}
+
+// A connection whose key could not be proven read-only (the vendor gives no way): said on the grid and the result.
+export const WRITE_UNVERIFIED_NOTE = "Write-safety not verifiable";
+export function writeUnverified(vendor: string, reason: string | null): string {
+  return `Write could not be verified by ${vendor}${reason !== null ? ` (${reason.replace(/\.$/, "")})` : ""}.`;
+}

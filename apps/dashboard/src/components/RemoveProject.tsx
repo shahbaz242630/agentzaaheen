@@ -37,6 +37,14 @@ export function explainer(choice: Choice, name: string): string {
     : `Everything Archive does, then all of ${name}'s data is erased for good. This cannot be undone. The audit log keeps a record that it existed.`;
 }
 
+// How many connected services archiving disconnected (their keys deleted), as a sentence; nothing if none.
+export function connectionsStopped(count: number): string {
+  if (count === 0) return "";
+  return count === 1
+    ? " 1 connected service was disconnected and its key deleted."
+    : ` ${count} connected services were disconnected and their keys deleted.`;
+}
+
 const signed = {
   archive: (slug: string) =>
     withPasskeyIfNeeded(
@@ -87,16 +95,17 @@ export function RemoveDialog({ slug, name, choices, onClose, onDone }: DialogPro
     setBusy(true);
     setProblem(null);
     let archived = !choices.includes("archive");
+    let stopped = "";
     try {
       if (!archived) {
-        await signed.archive(slug);
+        stopped = connectionsStopped((await signed.archive(slug)).connections_disconnected);
         archived = true;
       }
       if (choice === "erase") {
         await signed.erase(slug);
-        onDone(`${name} was deleted for good. The audit log keeps a record that it existed.`);
+        onDone(`${name} was deleted for good.${stopped} The audit log keeps a record that it existed.`);
       } else {
-        onDone(`${name} is archived. You can bring it back from the Board.`);
+        onDone(`${name} is archived.${stopped} You can bring it back from the Board.`);
       }
     } catch (failure) {
       if (archived && choices.includes("archive")) {

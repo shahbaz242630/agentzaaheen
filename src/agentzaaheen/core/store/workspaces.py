@@ -55,6 +55,13 @@ ON CONFLICT (tenant_id, project_id) DO UPDATE SET enabled = false, cap_minor = N
     changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at
 """
 _FORGET_KEYS = "DELETE FROM agentzaaheen.sealed_secrets WHERE tenant_id = $1 AND project_id = $2"
+# Its keys are deleted just above, so every connection still holding one says so (F21): disconnected,
+# its settings kept. Done before the move, while the workspace is still open to updates.
+_CONNECTIONS_OFF = """
+UPDATE agentzaaheen.workspace_connectors SET status = 'disconnected', status_by = $3, status_at = $4,
+    updated_at = now()
+WHERE tenant_id = $1 AND project_id = $2 AND status NOT IN ('disconnected', 'removed')
+"""
 _MOVE = """
 UPDATE agentzaaheen.workspaces SET state = $4, state_changed_by = $5, state_changed_at = $6, step_up_at = $7
 WHERE tenant_id = $1 AND workspace_id = $2 AND state = $3
@@ -87,6 +94,7 @@ class Archived:
 
     agents_stopped: int
     keys_deleted: int
+    connections_disconnected: int = 0
 
 
 class WorkspaceRows:
@@ -185,7 +193,10 @@ class WorkspaceLifecycle:
         self._key = (scope.tenant_id, scope.require_workspace())
 
     async def archive(self, change: StateChange) -> Archived | None:
-        """Switch everything off, delete its saved keys, mark it archived. ``None``: it was not active."""
+        """Switch everything off, delete its saved keys, disconnect its connectors, mark it archived.
+
+        ``None``: it was not active.
+        """
         async with self._scope.write("an archived workspace") as conn:
             # Held until the end, so nothing can change the workspace's state half way.
             if await conn.fetchval(_STATE, *self._key) != "active":
@@ -193,8 +204,13 @@ class WorkspaceLifecycle:
             stopped = await conn.execute(_AGENTS_OFF, *self._key, change.by, change.at)
             await conn.execute(_WORKSPACE_OFF, *self._key, change.by, change.at)
             forgotten = await conn.execute(_FORGET_KEYS, *self._key)
+            disconnected = await conn.execute(_CONNECTIONS_OFF, *self._key, change.by, change.at)
             await conn.execute(_MOVE, *self._key, "active", "archived", *_fields(change))
-        return Archived(agents_stopped=_count(stopped), keys_deleted=_count(forgotten))
+        return Archived(
+            agents_stopped=_count(stopped),
+            keys_deleted=_count(forgotten),
+            connections_disconnected=_count(disconnected),
+        )
 
     async def restore(self, change: StateChange) -> bool:
         """Bring an archived workspace back (its agents stay off). False if it was not archived."""
