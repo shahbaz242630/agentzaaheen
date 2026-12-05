@@ -59,6 +59,8 @@ export const ProjectSummary = z.strictObject({
   health: Health,
   escalations: z.int().nonnegative(),
   sample: z.boolean(),
+  // True only while one of its cards is real (not sample) and fresh right now (F21).
+  live: z.boolean(),
 });
 export type ProjectSummary = z.infer<typeof ProjectSummary>;
 

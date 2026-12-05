@@ -409,6 +409,7 @@ def _no_data(workspace: WorkspaceRow) -> ProjectSummary:
         health=Health.UNKNOWN,
         escalations=0,
         sample=False,
+        live=False,
     )
 
 

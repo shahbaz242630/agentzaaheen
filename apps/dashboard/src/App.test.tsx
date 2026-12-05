@@ -110,7 +110,7 @@ describe("the dashboard", () => {
 
 describe("adding a project", () => {
   it("opens the new project on its Agents tab and asks the scout straight away", async () => {
-    const sage = { id: "sage", name: "Sage", summary: "", health: "unknown", escalations: 0, sample: false };
+    const sage = { id: "sage", name: "Sage", summary: "", health: "unknown", escalations: 0, sample: false, live: false };
     let added = false;
     const posts: string[] = [];
     vi.stubGlobal(
