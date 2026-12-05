@@ -31,6 +31,7 @@ def test_the_real_plugins_folder_loads_without_problems() -> None:
         "github",
         "healthchecks",
         "paddle",
+        "stripe",
         "supabase",
         "uptime",
     ]

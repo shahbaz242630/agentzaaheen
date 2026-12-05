@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from agentzaaheen.core.api import clients
 from agentzaaheen.core.api.views import (
     Card,
     Count,
@@ -30,6 +31,7 @@ from agentzaaheen.core.metrics import Freshness
 _NOT_CONNECTED = NotKnown(reason="source.not_connected")
 _CODE_LABELS = ("Open issues", "Open pull requests", "Failing workflows")
 _BACKEND_LABELS = ("Services healthy", "Disk used", "API requests (24h)")
+_STRIPE_LABELS = ("MRR", "Active subscribers", "Failed payments")
 
 
 class SamplePortfolio:
@@ -144,26 +146,17 @@ class SamplePortfolio:
                         Metric(label="Refunds", value=Count(value=1), detail="Last 30 days, USD 19.00"),
                     ),
                 ),
+                # The coaching app takes real payments through Stripe; no numbers until its key is connected.
+                self._not_connected("stripe", "Revenue", "Stripe", _STRIPE_LABELS),
+                # Paddle only until Stripe is connected; ``tools.dashboard_sources`` puts the live one here.
                 self._fresh(
-                    "stripe",
-                    "Revenue",
-                    "Stripe",
-                    25,
-                    metrics=(
-                        Metric(label="MRR", value=Money(minor=31_500, currency=usd)),
-                        Metric(label="Active subscribers", value=Count(value=21)),
-                        Metric(label="Failed payments", value=Count(value=0), detail="Last 7 days"),
-                    ),
-                ),
-                self._fresh(
-                    "clients",
-                    "Clients",
-                    "Paddle + Stripe",
+                    clients.CARD_ID,
+                    clients.TITLE,
+                    "Paddle",
                     12,
-                    metrics=(
-                        Metric(label="Signed up", value=Count(value=412)),
-                        Metric(label="New this week", value=Count(value=23)),
-                        Metric(label="Cancelled", value=Count(value=3), detail="Last 30 days"),
+                    metrics=tuple(
+                        Metric(label=label, value=Count(value=value), detail=clients.DETAILS[label])
+                        for label, value in zip(clients.LABELS, (87, 140, 5, 3), strict=True)
                     ),
                 ),
                 self._fresh(
