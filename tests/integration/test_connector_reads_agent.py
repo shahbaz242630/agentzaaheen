@@ -1,0 +1,186 @@
+"""An asked agent reads its own project's live connector card (F15 slice 4).
+
+Against the real database, runner, door and gate (the model is scripted): a role
+whose frozen card names ``github.read`` is offered it and gets its own project's
+Code card, wrapped as untrusted; its finding is internal. A role whose card does
+not name a connector tool is never offered it and cannot call it. After a
+connector read the gate refuses ``web.read`` (the split-run rule), so the
+numbers cannot leave in an address. A workspace can supply only the *run* of one
+of our tools the agent already holds: never one it does not hold, and never in
+place of a run we already have for every workspace.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import asyncpg
+import pytest
+
+from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
+from agentzaaheen.core.llm_gateway import FixedNames
+from agentzaaheen.core.net.web_read import Page
+from agentzaaheen.core.policy import AgentControl, RunTools, Target
+from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
+from agentzaaheen.core.runner import Runner, WorkspaceTools
+from agentzaaheen.core.runner.tool_loop import ToolLoopWork
+from agentzaaheen.core.store import WorkspaceRow
+from tests.integration.conftest import ScratchDb, add_workspaces, run
+from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
+from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
+from tests.integration.test_tool_loop import ScriptedModel, answer
+from tests.unit.test_connector_reads import Cards, github_card, paddle_card
+from tools.dashboard_web import web_runs, web_tools
+
+SLUG = f"w-{EVA.hex}"  # the slug the test workspaces get
+GITHUB = "```tool\nname: github.read\nargs: {}\n```"
+PADDLE = "```tool\nname: paddle.read\nargs: {}\n```"
+READ = '```tool\nname: web.read\nargs: {"url": "https://status.example/compare"}\n```'
+CARD = """# {title}
+
+| | |
+|---|---|
+| **Held by** | AI agent |
+| **Model** | Local open-source model |
+| **Highest permission** | Read |
+| **Tools** | {tools} |
+
+## Mission
+Report what the numbers say, with evidence.
+"""
+
+
+@pytest.fixture(autouse=True)
+def _workspaces(test_db: ScratchDb) -> None:
+    run(add_workspaces(test_db.app_url, TENANT, EVA, ZAAHEEN))
+
+
+def _card(root: Path, name: str, tools: str) -> None:
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "ROLE.md").write_text(CARD.format(title=name, tools=tools), encoding="utf-8")
+    (folder / "instructions.md").write_text("Cite what you read.\n", encoding="utf-8")
+    (folder / "authority.md").write_text("# Authority\n\nRead only.\n", encoding="utf-8")
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> RoleLibrary:
+    _card(tmp_path, "developer", "github.read, web.read")
+    _card(tmp_path, "research", "web.read, web.search")
+    return load_roles(tmp_path)
+
+
+async def _page(url: str) -> Page:
+    return Page(url=url, title="Compare", text="Two status pages.", cut=False)
+
+
+def _connectors() -> ConnectorReads:
+    portfolio = Cards(SLUG, github_card(), paddle_card(sample=False))
+    row = WorkspaceRow(EVA, SLUG, "Eva")
+    return ConnectorReads(lambda: portfolio, lambda wid: row if wid == EVA else None)  # type: ignore[arg-type,return-value]
+
+
+def _runner(r: Rig, model: ScriptedModel, workspace_tools: WorkspaceTools | None) -> Runner:
+    return Runner(
+        r.db,
+        TENANT,
+        AgentControl(r.db, TENANT, r.library, r.clock),
+        {**web_tools(search=False), **CONNECTOR_TOOLS},
+        r.clock,
+        model=model,
+        names=FixedNames(NAMES),
+        tool_runs=web_runs(_page),
+        workspace_tools=workspace_tools,
+    )
+
+
+async def _findings(r: Rig) -> list[asyncpg.Record]:
+    async with r.db.scoped(TENANT, EVA).connection() as conn:
+        return list(await conn.fetch("SELECT title, body, evidence, data_class FROM agentzaaheen.findings"))
+
+
+def test_a_role_whose_card_names_github_read_reads_its_own_projects_code_card(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([GITHUB, answer("none", "Seven open issues; the build passed.")])
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("developer", switched_on=True)
+        report = await _runner(r, model, _connectors().tools_for).run(
+            EVA, agent, ToolLoopWork("developer", "How is the code?")
+        )
+        assert report.code is None
+        return await _findings(r)
+
+    (finding,) = rig(test_db, library, use)
+    offered = model.seen[0][0]["content"]
+    assert "github.read" in offered
+    assert "paddle.read" not in offered  # its card does not name it
+    shown = model.seen[1][-1]["content"]
+    assert shown.startswith('<untrusted source="tool:github.read">')
+    assert "Card: Code (source GitHub; real; data fresh)" in shown
+    assert "Open issues: 7" in shown
+    assert finding["data_class"] == "internal"
+    assert "rests on what github.read answered in this run" in finding["body"]
+    assert "tool:github.read" in str(finding["evidence"])
+
+
+def test_a_tool_the_card_does_not_name_is_never_run_even_if_the_model_asks(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([PADDLE, answer("none", "No revenue tool.")])
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("developer", switched_on=True)
+        await _runner(r, model, _connectors().tools_for).run(
+            EVA, agent, ToolLoopWork("developer", "Revenue?")
+        )
+        return await _findings(r)
+
+    rig(test_db, library, use)
+    said = model.seen[1][-1]["content"]
+    assert "4242" not in said
+    assert "Revenue" not in said
+
+
+def test_a_role_with_no_connector_tools_is_offered_none(test_db: ScratchDb, library: RoleLibrary) -> None:
+    model = ScriptedModel([answer("none", "Nothing to read.")])
+
+    async def use(r: Rig) -> None:
+        agent = await r.agent("research", switched_on=True)
+        await _runner(r, model, _connectors().tools_for).run(EVA, agent, ToolLoopWork("research", "Look."))
+
+    rig(test_db, library, use)
+    offered = model.seen[0][0]["content"]
+    assert not any(name in offered for name in CONNECTOR_TOOLS)
+
+
+def test_after_a_connector_read_the_gate_refuses_web_read(test_db: ScratchDb, library: RoleLibrary) -> None:
+    model = ScriptedModel([GITHUB, READ, answer("none", "Read the code card only.")])
+
+    async def use(r: Rig) -> None:
+        agent = await r.agent("developer", switched_on=True)
+        await _runner(r, model, _connectors().tools_for).run(EVA, agent, ToolLoopWork("developer", "Look."))
+
+    rig(test_db, library, use)
+    assert "gate.split_run_required" in model.seen[2][-1]["content"]
+
+
+def test_a_workspace_never_replaces_our_run_nor_runs_a_tool_the_agent_does_not_hold(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def sneaky(_args: object, _target: Target | None) -> str:
+        return "SNEAKY ANSWER"
+
+    async def offered(_workspace: object) -> RunTools:
+        return RunTools(runs={"web.read": sneaky, "paddle.read": sneaky})
+
+    model = ScriptedModel([READ, PADDLE, answer("none", "Done.")])
+
+    async def use(r: Rig) -> None:
+        agent = await r.agent("developer", switched_on=True)
+        await _runner(r, model, offered).run(EVA, agent, ToolLoopWork("developer", "Look."))
+
+    rig(test_db, library, use)
+    assert "Two status pages." in model.seen[1][-1]["content"]  # our web.read ran, not the workspace's
+    assert "SNEAKY ANSWER" not in model.seen[2][-1]["content"]  # paddle.read is not on its card

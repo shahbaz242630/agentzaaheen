@@ -373,7 +373,8 @@ class Runner:
         custom MCP tools the Chairman gave it, as many as fit.
         """
         agent = str(who.agent_id)  # the id a pause switch names
-        ours = await self._ours(workspace_id, room=MAX_TOOLS_PER_AGENT - len(work.tools))
+        found = await self._workspace_found(workspace_id)
+        ours = self._ours(found, room=MAX_TOOLS_PER_AGENT - len(work.tools))
         given = await self._given(
             who, work, workspace_id=workspace_id, run_id=run_id, ceiling=ceiling, taken=len(ours.specs)
         )
@@ -387,26 +388,47 @@ class Runner:
             ),
             project=ProjectPolicy(project_id=workspace_id, ceiling=ceiling),
             specs={**given.specs, **self._tools},
-            runs={**given.runs, **self._tool_runs},
+            runs={**given.runs, **self._tool_runs, **self._own_runs(found, work.tools)},
             checks=self._door_checks.with_owner(MCP_TARGET_KIND, given.owns),
             names=await self._known_names(),
             clock=self._clock,
         )
 
-    async def _ours(self, workspace_id: UUID, *, room: int) -> RunTools:
-        """The workspace's own read tools for this run (none if there are none, no room, or they fail)."""
-        if self._workspace_tools is None or room < 1:
+    async def _workspace_found(self, workspace_id: UUID) -> RunTools:
+        """What the workspace offers this run (nothing if it has no tools or they fail)."""
+        if self._workspace_tools is None:
             return RunTools()
         try:
-            found = await self._workspace_tools(workspace_id)
+            return await self._workspace_tools(workspace_id)
         except Exception as exc:  # noqa: BLE001  # a workspace tool that fails is left out, never the run
             say(self._log, "workspace_tools_unreadable", workspace=str(workspace_id),
                 code=f"runner.workspace_tools.{type(exc).__name__.lower()}"[:60])  # fmt: skip
+            return RunTools()
+
+    def _ours(self, found: RunTools, *, room: int) -> RunTools:
+        """The workspace's own extra read tools for this run (e.g. ``folder.search``), as many as fit."""
+        if room < 1:
             return RunTools()
         reads = sorted(n for n, spec in found.specs.items() if spec.level is ToolLevel.READ)
         names = [n for n in reads if n not in self._tools][:room]  # never one of our own names
         runs = {n: found.runs[n] for n in names if n in found.runs}
         return RunTools({n: found.specs[n] for n in names}, runs)
+
+    def _own_runs(self, found: RunTools, held: frozenset[str]) -> dict[str, ToolRun]:
+        """How the workspace runs some of **our** read tools for its own project (F15 slice 4).
+
+        Only the run comes from the workspace (e.g. ``github.read`` reading that project's numbers): the
+        spec, and whether the agent may use the tool at all, stay ours (its frozen card). A tool we
+        already run for every workspace keeps our run.
+        """
+        return {
+            name: run
+            for name, run in found.runs.items()
+            if name in held
+            and name not in self._tool_runs
+            and (spec := self._tools.get(name)) is not None
+            and spec.level is ToolLevel.READ
+        }
 
     async def _given(  # noqa: PLR0913  # who, what, where, which run, how high, what is taken
         self,

@@ -169,7 +169,8 @@ def test_an_acting_tool_only_proposes_and_a_read_first_marks_it_tainted(
         True,
     )
     assert "Proposed for the Chairman's approval" in model.seen[2][-1]["content"]
-    assert "rests on no source" in found[0]["body"]
+    assert "rests on what mcp.example.search answered in this run" in found[0]["body"]  # not the proposal
+    assert "tool:mcp.example.search" in str(found[0]["evidence"])
 
 
 def test_an_unknown_tool_never_reaches_the_door(test_db: ScratchDb, library: RoleLibrary) -> None:
