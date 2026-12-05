@@ -129,6 +129,8 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "how",
         # F18 slice 1b: a laptop folder's short id (8 hex characters we made; never its path or a file name)
         "folder",
+        # F15 web search: a search service's monthly allowance (a number we configure)
+        "allowance",
     }
 )
 

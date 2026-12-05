@@ -478,10 +478,43 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "web_searched": LogEvent(
         "info",
-        what="An agent searched the web through our own search on the server: {count} results in "
-        "{duration_ms} ms.",
-        why="Its role's job card names web.search (ADR-SEC-014); the search leaves from our server, never "
-        "this laptop, and the words searched are never logged.",
+        what="An agent searched the web through {source}: {count} results in {duration_ms} ms.",
+        why="Its role's job card names web.search (ADR-SEC-014); the words went over https to that one "
+        "search service only (Exa or Tavily straight from this machine with our key, or our own SearXNG "
+        "from our server through the tunnel), and the words searched are never logged.",
+    ),
+    "web_search_service_off": LogEvent(
+        "info",
+        what="Web search passed over {source}: it is not set up ({reason}).",
+        why="Exa and Tavily are used only when the dashboard is given their key (--exa-key-env, "
+        "--tavily-key-env), and our own SearXNG only when the chat's model is our server.",
+    ),
+    "web_search_allowance_used": LogEvent(
+        "info",
+        what="Web search passed over {source}: {count} of its {allowance} searches this month are used.",
+        why="Each outside search service is stopped for the rest of the calendar month (UTC) before its "
+        "free allowance runs out, so a search never costs money.",
+    ),
+    "web_search_moved_on": LogEvent(
+        "info",
+        what="Web search tried the next service because {source} did not give results ({code}).",
+        why="Services are tried in order (Exa, then Tavily, then our own SearXNG); one that is down, slow, "
+        "rate-limited or refuses is passed over for this search.",
+    ),
+    "web_search_none_answered": LogEvent(
+        "warning",
+        what="No web search service gave results, so the agent was told its search failed.",
+        why="Every service was not set up, used up for the month, or failed; the lines just before this "
+        "one say which.",
+        next="Nothing to do unless it keeps happening; then check the lines before it for the reason.",
+    ),
+    "web_search_usage_unreadable": LogEvent(
+        "warning",
+        what="The web search usage count could not be {action}, so Exa and Tavily are not used until it can.",
+        why="The usage file is not the JSON we wrote, or its folder cannot be written; without a count we "
+        "trust, a free allowance could be overrun.",
+        next="Check the file named by --search-usage (by default search/usage.json in the Agent Zaaheen "
+        "folder under LocalAppData); delete it only if this month's searches are well under the allowance.",
     ),
     "connector_tool_read": LogEvent(
         "info",
@@ -497,8 +530,9 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "web_search_failed": LogEvent(
         "warning",
-        what="An agent's web search did not get results (http {status}).",
+        what="An agent's web search through {source} did not get results (http {status}).",
         explains="code",
+        vendor="source",
     ),
     "web_read_done": LogEvent(
         "info",
