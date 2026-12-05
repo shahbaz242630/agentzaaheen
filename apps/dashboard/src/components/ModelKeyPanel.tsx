@@ -3,11 +3,14 @@
 // Paste it once, Windows Hello confirms that exact save, and it is sealed in its
 // own place in the vault. The page never gets the key back: it shows only whether
 // one is saved and when. Using it needs no Windows Hello.
-import { Cpu, Fingerprint, ShieldCheck } from "lucide-react";
+import { Cpu, ScanFace, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 
 import type { ModelKeyStatus } from "../api";
 import { ago } from "../format";
+import { BUTTON_PRIMARY, FIELD_BOX, FIELD_BOX_INPUT, FIELD_BOX_LABEL } from "./ui/controlStyles";
+import { KeySaved, KeyTitle } from "./ui/KeySaved";
+import { Panel } from "./ui/Panel";
 
 interface Props {
   status: ModelKeyStatus;
@@ -30,29 +33,33 @@ export function ModelKeyPanel({ status, canSign, busy, onSave }: Props) {
     cleaned.length <= MAX_CHARS &&
     !cleaned.startsWith(CLAUDE_PREFIX);
   return (
-    <section aria-labelledby="model-key-title" className="rounded-2xl border border-line bg-panel p-5 shadow-[0_1px_2px_oklch(0_0_0/0.04)]">
-      <h2 id="model-key-title" className="flex items-center gap-2 font-semibold text-ink">
-        <Cpu className="size-4 text-faint" aria-hidden="true" />
-        Server model key
-      </h2>
+    <Panel
+      title={<KeyTitle icon={Cpu}>Server model key</KeyTitle>}
+      actions={
+        <span className="ml-auto">
+          <KeySaved saved={status.saved && status.saved_at !== null} />
+        </span>
+      }
+      bodyClassName="flex flex-col gap-3 p-4"
+    >
       {status.saved && status.saved_at !== null ? (
-        <p className="mt-0.5 inline-flex items-center gap-1.5 text-sm text-muted">
-          <ShieldCheck className="size-4 text-ok" aria-hidden="true" />
+        <p className="inline-flex items-start gap-1.5 text-[13px] text-body">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
           Saved {ago(status.saved_at)}, locked in the vault. It goes with each call to our server's model.
         </p>
       ) : (
-        <p className="mt-0.5 text-sm text-muted">
+        <p className="text-[13px] text-body">
           Not saved yet. Our server's model answers only calls that carry its own key, as well as the token above.
           Paste it once; Windows Hello confirms the save.
         </p>
       )}
       {!status.vault ? (
-        <p className="mt-2 text-sm text-muted">Set up the vault's master key first (see the Claude key above).</p>
+        <p className="text-[13px] text-muted">Set up the vault's master key first (see the Claude key above).</p>
       ) : !canSign ? (
-        <p className="mt-2 text-sm text-muted">Set up your passkey first: the model key is saved with Windows Hello.</p>
+        <p className="text-[13px] text-muted">Set up your passkey first: the model key is saved with Windows Hello.</p>
       ) : (
         <form
-          className="mt-3 flex flex-wrap items-center gap-2"
+          className="flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
             if (!looksRight) return;
@@ -60,8 +67,8 @@ export function ModelKeyPanel({ status, canSign, busy, onSave }: Props) {
             setKey(""); // never kept on the page after it is sent
           }}
         >
-          <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-panel px-3 py-1.5 focus-within:outline-2 focus-within:outline-brand">
-            <span className="text-sm text-muted">Model key</span>
+          <label className={`${FIELD_BOX} flex-1`}>
+            <span className={FIELD_BOX_LABEL}>Model key</span>
             <input
               type="password"
               value={key}
@@ -71,19 +78,15 @@ export function ModelKeyPanel({ status, canSign, busy, onSave }: Props) {
               autoComplete="off"
               spellCheck={false}
               placeholder="letters and digits"
-              className="min-w-0 flex-1 bg-transparent font-mono text-sm text-ink outline-none placeholder:text-faint"
+              className={FIELD_BOX_INPUT}
             />
           </label>
-          <button
-            type="submit"
-            disabled={busy || !looksRight}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-sm font-medium text-on-brand hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Fingerprint className="size-4" aria-hidden="true" />
+          <button type="submit" disabled={busy || !looksRight} className={BUTTON_PRIMARY}>
+            <ScanFace className="size-4" aria-hidden="true" />
             {status.saved ? "Replace model key" : "Save model key"}
           </button>
           {cleaned.length > 0 && !looksRight && (
-            <span className="w-full text-sm text-muted">
+            <span className="w-full text-[13px] text-muted">
               {cleaned.startsWith(CLAUDE_PREFIX)
                 ? "That is a Claude key. This box is for our server's model key."
                 : `The model key is ${MIN_CHARS} or more letters and digits, with no spaces.`}
@@ -91,6 +94,6 @@ export function ModelKeyPanel({ status, canSign, busy, onSave }: Props) {
           )}
         </form>
       )}
-    </section>
+    </Panel>
   );
 }

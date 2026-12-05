@@ -9,13 +9,27 @@
 // them away at once. A web MCP server inside can be added to the MCP tab as a
 // request (tested and approved there like any other). Remove takes it off the
 // list at once.
-import { FileArchive, FileWarning, Fingerprint, Plug, Power, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
+import {
+  CircleCheck,
+  Clock,
+  FileArchive,
+  FileWarning,
+  ScanFace,
+  Plug,
+  Power,
+  Search,
+  Trash2,
+  TriangleAlert,
+  Upload,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type CustomPluginsPage, type FileKind, type PluginReview, type PluginSummary } from "../api";
 import { ago } from "../format";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { mcpProblem } from "./McpPanel";
+import { BUTTON, BUTTON_GHOST, NOTE_WARN } from "./ui/controlStyles";
+import { StateTag } from "./ui/StateTag";
 
 const MCP_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
@@ -80,8 +94,7 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-const button =
-  "inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-1.5 text-sm font-medium text-ink hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50";
+const button = BUTTON;
 
 function Brings({ plugin }: { plugin: PluginSummary }) {
   const parts = [plural(plugin.files, "file"), plural(plugin.skills, "skill")];
@@ -89,7 +102,7 @@ function Brings({ plugin }: { plugin: PluginSummary }) {
   if (plugin.mcp_command > 0) parts.push(`${plural(plugin.mcp_command, "command MCP server")} (waits)`);
   if (plugin.hooks) parts.push("hooks (never run)");
   if (plugin.scripts > 0) parts.push(`${plural(plugin.scripts, "script")} (never run)`);
-  return <p className="text-sm text-muted">{parts.join(" · ")}</p>;
+  return <p className="text-[13px] text-body">{parts.join(" · ")}</p>;
 }
 
 type ReviewProps = {
@@ -117,15 +130,16 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
   }
 
   return (
-    <div className="mt-3 flex flex-col gap-4 border-t border-line pt-3 text-sm">
-      <p className="text-xs text-faint">
+    <div className="flex flex-col gap-4 border-t border-line p-4 text-[13px]">
+      <p className="flex items-start gap-1.5 text-xs text-untrusted">
+        <TriangleAlert className="mt-px size-3.5 shrink-0 text-warn" aria-hidden="true" />
         {plugin.approved_skills.length > 0
           ? "Everything below is in the plugin's own words. Nothing in it runs; only the skills marked approved are used, by the chat."
           : "Everything below is in the plugin's own words. Not checked. Nothing in it runs or can be used yet."}
       </p>
       {(review.hooks || review.scripts > 0) && (
-        <p className="flex items-start gap-2 rounded-lg bg-warn-soft px-3 py-2 text-ink">
-          <FileWarning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <p className={`flex items-start gap-2 ${NOTE_WARN} px-3 py-2`}>
+          <FileWarning className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
           This plugin brings {review.hooks ? "hooks" : ""}
           {review.hooks && review.scripts > 0 ? " and " : ""}
           {review.scripts > 0 ? plural(review.scripts, "script") : ""}: code meant to run on this machine. It never
@@ -133,7 +147,7 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
         </p>
       )}
       <section>
-        <h4 className="font-medium text-ink">Skills ({review.skills.length})</h4>
+        <h4 className="mb-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">Skills ({review.skills.length})</h4>
         {waiting && usable.length > 0 && (
           <p className="text-muted">
             Tick the skills you have read and want the chat to use, then approve them with Windows Hello.
@@ -148,7 +162,7 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
                 {waiting && skill.problem === null && skill.id !== null && (
                   <input
                     type="checkbox"
-                    className="mr-2 align-middle"
+                    className="mr-2 align-middle accent-brand"
                     aria-label={`Approve ${skill.id}`}
                     checked={ticked.includes(skill.id)}
                     onChange={(event) => {
@@ -182,13 +196,13 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
               onApprove(ticked);
             }}
           >
-            <Fingerprint className="size-4" aria-hidden="true" />
+            <ScanFace className="size-4" aria-hidden="true" />
             Approve {ticked.length === 1 ? "1 skill" : `${ticked.length} skills`} with Windows Hello
           </button>
         )}
       </section>
       <section>
-        <h4 className="font-medium text-ink">MCP servers ({review.mcp_servers.length})</h4>
+        <h4 className="mb-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">MCP servers ({review.mcp_servers.length})</h4>
         {review.mcp_servers.length === 0 ? (
           <p className="text-muted">None.</p>
         ) : (
@@ -217,7 +231,7 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
                         Add to the MCP tab
                       </button>
                     ) : (
-                      <span className="text-xs text-faint">Its name can't be used for a custom MCP server.</span>
+                      <span className="text-xs text-muted">Its name can't be used for a custom MCP server.</span>
                     )}
                     {mcpSaid[server.name] !== undefined && (
                       <span className="text-xs text-muted">{mcpSaid[server.name]}</span>
@@ -230,12 +244,12 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
         )}
       </section>
       <section>
-        <h4 className="font-medium text-ink">Files ({review.files.length})</h4>
+        <h4 className="mb-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">Files ({review.files.length})</h4>
         <ul className="mt-1 flex flex-col gap-1">
           {review.files.map((file) => (
             <li key={file.path}>
               <details>
-                <summary className="cursor-pointer">
+                <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
                   <span className="font-mono text-xs text-ink">{file.path}</span>
                   <span className="text-muted">
                     {" "}
@@ -243,11 +257,11 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
                   </span>
                 </summary>
                 {file.text !== null ? (
-                  <pre className="mt-1 max-h-80 overflow-auto rounded-lg bg-raised p-2 font-mono text-xs whitespace-pre-wrap text-ink">
+                  <pre className="mt-1.5 max-h-80 overflow-auto rounded-md border border-line bg-well p-2.5 font-mono text-xs whitespace-pre-wrap text-ink">
                     {file.text}
                   </pre>
                 ) : (
-                  <p className="mt-1 text-xs text-faint">Not shown: not text, or too long to show.</p>
+                  <p className="mt-1 text-xs text-muted">Not shown: not text, or too long to show.</p>
                 )}
               </details>
             </li>
@@ -284,38 +298,38 @@ function PluginCard({ plugin, busy, onRemove, onApprove, onSwitchOff }: CardProp
   }
 
   return (
-    <article className="rounded-xl border border-line bg-panel p-4" aria-label={plugin.name}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
+    <article className="flex flex-col rounded-lg border border-line bg-panel shadow-panel" aria-label={plugin.name}>
+      <div className="flex flex-wrap items-start justify-between gap-2 px-4 pt-3.5">
         <div className="min-w-0">
-          <h3 className="flex items-center gap-2 font-medium text-ink">
-            <FileArchive className="size-4 text-faint" aria-hidden="true" />
+          <h3 className="flex items-center gap-2 text-[14px] font-semibold text-ink">
+            <FileArchive className="size-4 text-muted" aria-hidden="true" />
             <span className="font-mono">{plugin.name}</span>
-            {plugin.version !== null && <span className="text-sm text-faint">v{plugin.version}</span>}
+            {plugin.version !== null && <span className="font-mono text-xs font-normal text-muted">v{plugin.version}</span>}
           </h3>
-          {plugin.description !== "" && <p className="mt-1 text-sm text-muted">{plugin.description}</p>}
+          {plugin.description !== "" && <p className="mt-1 text-[13px] text-body">{plugin.description}</p>}
         </div>
         {plugin.status === "approved" ? (
-          <span className="inline-flex shrink-0 items-center rounded-md bg-ok-soft px-2 py-0.5 text-xs font-medium text-ink">
+          <StateTag tone="ok" icon={CircleCheck}>
             Approved · {plural(plugin.approved_skills.length, "skill")} used by the chat
-          </span>
+          </StateTag>
         ) : (
-          <span className="inline-flex shrink-0 items-center rounded-md bg-warn-soft px-2 py-0.5 text-xs font-medium text-ink">
+          <StateTag tone="warn" icon={Clock}>
             Kept for review · nothing in it runs
-          </span>
+          </StateTag>
         )}
       </div>
-      <div className="mt-2">
+      <div className="flex flex-col gap-0.5 px-4 pt-2">
         <Brings plugin={plugin} />
         {plugin.status === "approved" && (
-          <p className="text-sm text-muted">
+          <p className="text-[13px] text-body">
             The chat may use: <span className="font-mono text-xs text-ink">{plugin.approved_skills.join(", ")}</span>
           </p>
         )}
-        <p className="text-xs text-faint">
+        <p className="text-xs text-muted">
           Uploaded {ago(plugin.added_at)} · {size(plugin.size)} · {plugin.layout} layout
         </p>
       </div>
-      <div className="mt-3 flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 px-4 pt-3 pb-3.5">
         <button type="button" className={button} onClick={toggle} aria-expanded={open}>
           <Search className="size-4" aria-hidden="true" />
           {open ? "Hide review" : "Review"}
@@ -335,18 +349,18 @@ function PluginCard({ plugin, busy, onRemove, onApprove, onSwitchOff }: CardProp
         )}
         <button
           type="button"
-          className={button}
+          className={BUTTON_GHOST}
           disabled={busy}
           onClick={() => {
             onRemove(plugin.name);
           }}
         >
-          <Trash2 className="size-4" aria-hidden="true" />
+          <Trash2 className="size-3.5" aria-hidden="true" />
           Remove
         </button>
       </div>
-      {open && problem !== null && <p className="mt-2 text-sm text-alert">{problem}</p>}
-      {open && review === null && problem === null && <p className="mt-2 text-sm text-muted">Loading…</p>}
+      {open && problem !== null && <p className="border-t border-line px-4 py-3 text-[13px] text-alert">{problem}</p>}
+      {open && review === null && problem === null && <p className="border-t border-line px-4 py-3 text-[13px] text-muted">Loading…</p>}
       {open && review !== null && (
         <Review
           review={review}
@@ -416,7 +430,7 @@ export function CustomPluginsPanel() {
   }
 
   if (loadFailed) {
-    return <p className="text-muted">Uploaded plugins could not be loaded. Reload the page to try again.</p>;
+    return <p className="text-[13px] text-muted">Uploaded plugins could not be loaded. Reload the page to try again.</p>;
   }
   if (page === null) return null;
   if (!page.available) return null;
@@ -425,13 +439,15 @@ export function CustomPluginsPanel() {
     <section aria-label="Custom plugins" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="font-medium text-ink">Your uploaded plugins</h2>
-          <p className="text-sm text-muted">
+          <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-ink">Your uploaded plugins</h2>
+          <p className="text-[13px] text-muted">
             Upload a plugin as a .zip to look at everything in it. Nothing in it runs; only the skills you approve
             after reading them are used, by the chat.
           </p>
         </div>
-        <label className={`${button} cursor-pointer ${busy ? "pointer-events-none opacity-50" : ""}`}>
+        <label
+          className={`${button} cursor-pointer has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-brand ${busy ? "pointer-events-none opacity-45" : ""}`}
+        >
           <Upload className="size-4" aria-hidden="true" />
           Add custom plugin
           <input
@@ -449,16 +465,16 @@ export function CustomPluginsPanel() {
         </label>
       </div>
       {error !== null && (
-        <p role="alert" className="flex items-start gap-2 text-sm text-alert">
+        <p role="alert" className="flex items-start gap-2 text-[13px] text-alert">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           {error}
         </p>
       )}
-      {busy && <p className="text-sm text-muted">Working…</p>}
+      {busy && <p className="text-[13px] text-muted">Working…</p>}
       {page.plugins.length === 0 ? (
-        <p className="text-sm text-muted">None uploaded yet.</p>
+        <p className="rounded-lg border border-line bg-panel px-4 py-7 text-center text-[13px] text-muted shadow-panel">None uploaded yet.</p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
           {page.plugins.map((plugin) => (
             <PluginCard
               key={plugin.name}

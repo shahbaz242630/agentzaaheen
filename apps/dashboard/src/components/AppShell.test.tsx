@@ -1,0 +1,130 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ProjectSummary } from "../api";
+import { AppShell, type Feed, type Place } from "./AppShell";
+
+const PROJECTS: ProjectSummary[] = [
+  { id: "zaaheen", name: "Zaaheen", summary: "", health: "ok", escalations: 2, sample: false },
+  { id: "eva", name: "Eva", summary: "", health: "alert", escalations: 0, sample: false },
+  { id: "sage", name: "Sage", summary: "", health: "unknown", escalations: 0, sample: false },
+];
+
+function shell(over: { place?: Place; feed?: Feed; onSignOut?: (() => void) | null; projects?: ProjectSummary[] | null } = {}) {
+  const onGo = vi.fn();
+  render(
+    <AppShell
+      place={over.place ?? { kind: "board" }}
+      onGo={onGo}
+      projects={over.projects === undefined ? PROJECTS : over.projects}
+      projectsNote={<p role="alert">Could not load the workspaces.</p>}
+      crumbs={over.place?.kind === "project" ? ["Projects", "Eva", "Overview"] : ["Home"]}
+      feed={over.feed === undefined ? "live" : over.feed}
+      onSignOut={over.onSignOut === undefined ? vi.fn() : over.onSignOut}
+      aside={<p>chat</p>}
+    >
+      <h1>Page</h1>
+    </AppShell>,
+  );
+  return onGo;
+}
+
+function narrow(on: boolean) {
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: on,
+    media: q,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("the wide frame", () => {
+  it("has Home, the projects with their health in words, and the oversight pages", async () => {
+    const onGo = shell();
+    expect(screen.getByRole("button", { name: "Home" })).toHaveAttribute("aria-current", "page");
+    const projects = screen.getByRole("navigation", { name: "Projects" });
+    const zaaheen = within(projects).getByRole("button", { name: /Zaaheen/ });
+    expect(zaaheen).toHaveTextContent("All good");
+    expect(zaaheen).toHaveTextContent("2 escalated to you");
+    expect(within(projects).getByRole("button", { name: /Eva/ })).toHaveTextContent("Urgent");
+    expect(within(projects).getByRole("button", { name: /Sage/ })).toHaveTextContent("Unknown");
+    const oversight = screen.getByRole("navigation", { name: "Oversight" });
+    expect(within(oversight).getAllByRole("button").map((b) => b.textContent)).toEqual(["Logs", "Customize"]);
+
+    await userEvent.click(within(projects).getByRole("button", { name: /Eva/ }));
+    expect(onGo).toHaveBeenLastCalledWith({ kind: "project", slug: "eva" });
+    await userEvent.click(within(oversight).getByRole("button", { name: "Logs" }));
+    expect(onGo).toHaveBeenLastCalledWith({ kind: "logs" });
+  });
+
+  it("marks the open project and shows where you are", () => {
+    shell({ place: { kind: "project", slug: "eva" } });
+    const projects = screen.getByRole("navigation", { name: "Projects" });
+    expect(within(projects).getByRole("button", { name: /Eva/ })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Home" })).not.toHaveAttribute("aria-current");
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
+    expect(within(crumbs).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Projects", "Eva", "Overview"]);
+  });
+
+  it("shows the Dubai time, LIVE and the theme switch in the top bar", () => {
+    shell();
+    const bar = screen.getByRole("banner");
+    expect(within(bar).getByText(/Dubai$/)).toBeInTheDocument();
+    expect(within(bar).getByText("LIVE")).toBeInTheDocument();
+    expect(within(bar).getByRole("group", { name: "Colour theme" })).toBeInTheDocument();
+  });
+
+  it("says sample, never LIVE, when every project shows sample data", () => {
+    shell({ feed: "sample" });
+    expect(screen.queryByText("LIVE")).not.toBeInTheDocument();
+    expect(screen.getByText("SAMPLE DATA")).toBeInTheDocument();
+  });
+
+  it("says nothing about live data while the projects are unknown", () => {
+    shell({ feed: null, projects: null });
+    expect(screen.queryByText("LIVE")).not.toBeInTheDocument();
+    expect(screen.queryByText("SAMPLE DATA")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load the workspaces.");
+  });
+
+  it("names Windows Hello and offers Sign out only when signed in", async () => {
+    const out = vi.fn();
+    shell({ onSignOut: out });
+    expect(screen.getByText(/signed in with Windows Hello/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(out).toHaveBeenCalledOnce();
+  });
+
+  it("claims no sign-in where none was asked", () => {
+    shell({ onSignOut: null });
+    expect(screen.queryByText(/Windows Hello/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
+  });
+});
+
+describe("the phone frame (under 860px)", () => {
+  it("swaps the sidebar for a header with pill links, one Sign out and the theme switch", async () => {
+    narrow(true);
+    const onGo = shell({ place: { kind: "project", slug: "zaaheen" } });
+    expect(screen.queryByRole("complementary", { name: "Main navigation" })).not.toBeInTheDocument();
+    const pills = screen.getByRole("navigation", { name: "Sections" });
+    expect(within(pills).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Home",
+      "Zaaheen",
+      "Eva",
+      "Sage",
+      "Logs",
+      "Customize",
+    ]);
+    expect(within(pills).getByRole("button", { name: "Zaaheen" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Dark" })).toBeInTheDocument();
+    await userEvent.click(within(pills).getByRole("button", { name: "Customize" }));
+    expect(onGo).toHaveBeenLastCalledWith({ kind: "customize" });
+  });
+});

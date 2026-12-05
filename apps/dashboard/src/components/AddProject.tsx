@@ -2,6 +2,7 @@ import { Plus, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
 import { ApiError, api, type RepoList } from "../api";
+import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_ALERT } from "./ui/controlStyles";
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
 
@@ -23,11 +24,6 @@ function said(failure: unknown): string {
   return (code && REASON[code]) ?? "That did not work. Please try again.";
 }
 
-const BUTTON =
-  "min-h-11 rounded-lg px-4 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
-const FIELD =
-  "min-h-11 w-full rounded-lg border border-line bg-panel px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
-
 interface Props {
   // The project was added: read the workspace list again and open it.
   onAdded: (slug: string) => void;
@@ -44,7 +40,7 @@ export function AddProject({ onAdded }: Props) {
         onClick={() => {
           setOpen(true);
         }}
-        className={`${BUTTON} inline-flex items-center gap-2 self-start border border-line bg-panel text-ink hover:bg-raised`}
+        className={`${BUTTON} self-start`}
       >
         <Plus aria-hidden="true" className="size-4" />
         Add a project
@@ -105,14 +101,14 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
         event.preventDefault();
         submit();
       }}
-      className="flex flex-col gap-4 rounded-2xl border border-line bg-panel p-5"
+      className="flex max-w-[760px] flex-col gap-4 rounded-lg border border-line bg-panel p-4 shadow-panel"
     >
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 id={`${id}-title`} className="font-semibold text-ink">
+          <h3 id={`${id}-title`} className="text-[15px] font-semibold tracking-[-0.015em] text-ink">
             Add a project
           </h3>
-          <p className="mt-1 text-sm text-muted">
+          <p className="mt-1 text-[13px] text-muted">
             It gets its own workspace. Nothing in it runs or spends until you choose agents and set a cap.
           </p>
         </div>
@@ -120,14 +116,14 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
           type="button"
           onClick={onClose}
           aria-label="Close Add a project"
-          className={`${BUTTON} inline-flex items-center border border-line bg-panel px-3 text-ink hover:bg-raised`}
+          className={BUTTON_GHOST}
         >
           <X aria-hidden="true" className="size-4" />
         </button>
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={`${id}-name`} className="text-sm font-medium text-ink">
+      <div className="flex flex-col">
+        <label htmlFor={`${id}-name`} className={LABEL}>
           Project name
         </label>
         <input
@@ -138,22 +134,22 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
           onChange={(event) => {
             setName(event.target.value);
           }}
-          className={FIELD}
+          className={`${FIELD} max-w-md`}
         />
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={`${id}-repo`} className="text-sm font-medium text-ink">
+      <div className="flex flex-col">
+        <label htmlFor={`${id}-repo`} className={LABEL}>
           GitHub repository (read-only)
         </label>
-        {repos.state === "loading" && <p className="text-sm text-muted">Reading the repositories Agent Zaaheen can see…</p>}
+        {repos.state === "loading" && <p className="text-[13px] text-muted">Reading the repositories Agent Zaaheen can see…</p>}
         {repos.state === "failed" && (
-          <p className="text-sm text-muted">
+          <p className="text-[13px] text-muted">
             The list of repositories could not be read. You can still add the project without one.
           </p>
         )}
         {repos.state === "ready" && !repos.data.connected && (
-          <p className="text-sm text-muted">
+          <p className="text-[13px] text-muted">
             GitHub is not connected on this run, so the project is added without a repository.
           </p>
         )}
@@ -165,7 +161,7 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
               onChange={(event) => {
                 setRepo(event.target.value);
               }}
-              className={FIELD}
+              className={`${FIELD} max-w-md`}
             >
               <option value="">No repository for now</option>
               {repos.data.repos.map((r) => (
@@ -174,7 +170,7 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
                 </option>
               ))}
             </select>
-            <p className="text-sm text-muted">
+            <p className="mt-1.5 text-[13px] text-muted">
               Only repositories Agent Zaaheen's read-only token covers are listed. For another one, add it to the token on
               GitHub first.
             </p>
@@ -183,7 +179,7 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
       </div>
 
       {problem !== null && (
-        <p role="alert" className="rounded-lg border border-line bg-raised px-3 py-2 text-sm text-ink">
+        <p role="alert" className={NOTE_ALERT}>
           {problem}
         </p>
       )}
@@ -192,11 +188,11 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
         <button
           type="submit"
           disabled={busy || name.trim() === ""}
-          className={`${BUTTON} bg-brand text-on-brand hover:opacity-90 disabled:opacity-50`}
+          className={BUTTON_PRIMARY}
         >
           {busy ? "Adding…" : "Add project"}
         </button>
-        <button type="button" onClick={onClose} className={`${BUTTON} border border-line bg-panel text-ink hover:bg-raised`}>
+        <button type="button" onClick={onClose} className={BUTTON}>
           Cancel
         </button>
       </div>

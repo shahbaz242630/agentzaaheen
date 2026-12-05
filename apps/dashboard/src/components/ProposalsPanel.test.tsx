@@ -90,6 +90,7 @@ describe("the proposals panel", () => {
     serve([waiting]);
     render(<ProposalsPanel slug="eva" name="Eva" />);
     const item = await screen.findByRole("listitem");
+    expect(within(screen.getByRole("region", { name: "Proposals" })).getByText("1 waiting")).toBeInTheDocument();
     expect(within(item).getByText("send on example")).toBeInTheDocument();
     expect(within(item).getByText("Waiting for you")).toBeInTheDocument();
     expect(within(item).getByText("Made after reading outside text")).toBeInTheDocument();
@@ -104,7 +105,7 @@ describe("the proposals panel", () => {
       [`${BASE}/approve`]: [[200, { verdict: "proposal.sent", outcome: "mcp_call.done", proposals: [sent] }]],
     });
     render(<ProposalsPanel slug="eva" name="Eva" />);
-    await userEvent.click(await screen.findByRole("button", { name: "Approve and send with Windows Hello" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Approve with Windows Hello" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Sent once, exactly as proposed.");
     expect(credentials.get).toHaveBeenCalledTimes(1);
     expect(posts(fetch)).toEqual([

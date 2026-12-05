@@ -137,17 +137,19 @@ describe("the Agents tab", () => {
     serve(one);
     render(<AgentsPanel slug="eva" name="Eva" />);
     expect(await screen.findByText(/Nothing can spend until you set a cap/)).toBeInTheDocument();
-    expect(screen.getByText(/Model: Gemma \(local\) · cap not set · spent \$0\.00 this month/)).toBeInTheDocument();
+    expect(screen.getByText("Model: Gemma (our server)")).toBeInTheDocument();
+    expect(screen.getByText("Cap not set · spent $0.00 this month")).toBeInTheDocument();
   });
 
   it("adds an agent from the library, offering only roles the workspace does not have yet", async () => {
     const fetch = serve(one, { "/api/workspaces/eva/agents": [[200, { ...one, agents: [monitoring, sales] }]] });
     render(<AgentsPanel slug="eva" name="Eva" />);
-    const picker = await screen.findByLabelText("Add an agent from the role library");
-    expect(within(picker).queryByRole("option", { name: /Monitoring/ })).not.toBeInTheDocument();
-    await userEvent.selectOptions(picker, "sales");
+    const picker = await screen.findByRole("radiogroup", { name: "Add an agent from the role library" });
+    expect(within(picker).queryByRole("radio", { name: /Monitoring/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
+    await userEvent.click(within(picker).getByRole("radio", { name: /Sales/ }));
     await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
-    expect(await screen.findByText("Sales")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Sales" })).toBeInTheDocument();
     expect(posts(fetch)).toEqual([{ path: "/api/workspaces/eva/agents", body: { role_id: "sales" } }]);
   });
 
@@ -161,8 +163,8 @@ describe("the Agents tab", () => {
       [`${AGENT_PATH}/options`]: [[200, { options: { challenge: "c" } }]],
     });
     render(<AgentsPanel slug="eva" name="Eva" />);
-    await userEvent.click(await screen.findByRole("button", { name: "Switch Monitoring on" }));
-    expect(await screen.findByRole("button", { name: "Switch Monitoring off" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("switch", { name: "Monitoring agent", checked: false }));
+    expect(await screen.findByRole("switch", { name: "Monitoring agent", checked: true })).toBeInTheDocument();
     expect(credentials.get).toHaveBeenCalledTimes(1);
     expect(posts(fetch)).toEqual([
       { path: AGENT_PATH, body: { enabled: true, cap_minor: null } },
@@ -176,8 +178,8 @@ describe("the Agents tab", () => {
     const on = { ...one, agents: [{ ...monitoring, enabled: true, cap_minor: 500 }] };
     const fetch = serve(on, { [AGENT_PATH]: [[200, one]] });
     render(<AgentsPanel slug="eva" name="Eva" />);
-    await userEvent.click(await screen.findByRole("button", { name: "Switch Monitoring off" }));
-    expect(await screen.findByRole("button", { name: "Switch Monitoring on" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("switch", { name: "Monitoring agent", checked: true }));
+    expect(await screen.findByRole("switch", { name: "Monitoring agent", checked: false })).toBeInTheDocument();
     expect(credentials.get).not.toHaveBeenCalled();
     expect(posts(fetch)).toEqual([{ path: AGENT_PATH, body: { enabled: false, cap_minor: 500 } }]);
   });
@@ -189,9 +191,60 @@ describe("the Agents tab", () => {
       [`${AGENT_PATH}/options`]: [[200, { options: { challenge: "c" } }]],
     });
     render(<AgentsPanel slug="eva" name="Eva" />);
-    await userEvent.click(await screen.findByRole("button", { name: "Switch Monitoring on" }));
+    await userEvent.click(await screen.findByRole("switch", { name: "Monitoring agent", checked: false }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Windows Hello was closed, so nothing changed.");
-    expect(screen.getByRole("button", { name: "Switch Monitoring on" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Monitoring agent", checked: false })).toBeInTheDocument();
+  });
+
+  it("switching the workspace on asks Windows Hello; the switch says On or Paused in words", async () => {
+    const credentials = windowsHello();
+    const fetch = serve(one, {
+      "/api/workspaces/eva/settings": [
+        [409, { detail: "agents.needs_passkey" }],
+        [200, { ...one, enabled: true }],
+      ],
+      "/api/workspaces/eva/settings/options": [[200, { options: { challenge: "c" } }]],
+    });
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    const off = await screen.findByRole("switch", { name: "Agents in this workspace", checked: false });
+    expect(off).toHaveTextContent("Agents in this workspace: Paused");
+    expect(off).toHaveAccessibleDescription("Switching on asks Windows Hello.");
+    await userEvent.click(off);
+    const on = await screen.findByRole("switch", { name: "Agents in this workspace", checked: true });
+    expect(on).toHaveTextContent("Agents in this workspace: On");
+    expect(credentials.get).toHaveBeenCalledTimes(1);
+    expect(posts(fetch).map((p) => p.path)).toEqual([
+      "/api/workspaces/eva/settings",
+      "/api/workspaces/eva/settings/options",
+      "/api/workspaces/eva/settings",
+    ]);
+  });
+
+  it("shows the tools an agent's job card allows, as plain chips", async () => {
+    serve(one);
+    const research = { ...ROLES[0], permission: "read", tools: ["web.search", "web.read"] };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const body =
+          path === "/api/roles"
+            ? [research]
+            : path.endsWith("/scout")
+              ? NO_SCOUT
+              : path.endsWith("/agent-tools")
+                ? []
+                : path.endsWith("/proposals")
+                  ? { proposals: [] }
+                  : path.endsWith("/answers")
+                    ? { working: false, runs: [] }
+                    : one;
+        return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+      }),
+    );
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    const chips = await screen.findByRole("list", { name: "Tools Monitoring may use" });
+    expect(within(chips).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["web.search", "web.read"]);
+    expect(screen.getByText("Tools it may use (read only)")).toBeInTheDocument();
   });
 
   it("sets the workspace's monthly cap in dollars, sent as cents", async () => {
@@ -207,7 +260,7 @@ describe("the Agents tab", () => {
     await userEvent.type(await screen.findByLabelText("Monthly cap for Eva (USD)"), "25.50");
     const [save] = screen.getAllByRole("button", { name: "Save cap" });
     await userEvent.click(save as HTMLElement);
-    expect(await screen.findByText(/Monthly cap \$25\.50/)).toBeInTheDocument();
+    expect(await screen.findByText("$25.50")).toBeInTheDocument();
     expect(posts(fetch)[0]).toEqual({ path: "/api/workspaces/eva/settings", body: { enabled: false, cap_minor: 2550 } });
   });
 });

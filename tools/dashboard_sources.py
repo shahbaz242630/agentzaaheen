@@ -15,6 +15,8 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api import Portfolio, SamplePortfolio
+from agentzaaheen.core.api.clients import CARD_ID as CLIENTS_CARD
+from agentzaaheen.core.api.clients import clients_card
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.code import code_card, failed_code_card
 from agentzaaheen.core.api.overlay import CardMaker, OverlayPortfolio
@@ -99,6 +101,21 @@ def paddle_card(batch: RevenueBatch, read_at: datetime, clock: Clock = utc_now) 
     return make
 
 
+def paddle_clients_card(batch: RevenueBatch, read_at: datetime, clock: Clock = utc_now) -> CardMaker:
+    """Builds the Zaaheen Clients card from the same read as Revenue (every subscription, any status)."""
+
+    def make() -> Card:
+        return clients_card(
+            batch.subscriptions,
+            read_at=read_at,
+            now=clock(),
+            schedule=PADDLE_SCHEDULE,
+            source_label="Paddle (live)",
+        )
+
+    return make
+
+
 def live_portfolio(
     key_env: str,
     environ: Mapping[str, str],
@@ -107,7 +124,7 @@ def live_portfolio(
     transport: httpx.AsyncBaseTransport | None = None,
     reads: list[Reread] | None = None,
 ) -> Portfolio | None:
-    """Sample data with the real Zaaheen Paddle card, or ``None`` (after saying why) if the read failed.
+    """Sample data with Zaaheen's real Revenue and Clients cards, or ``None`` (after saying why) if not read.
 
     Given ``reads``, its hourly re-read is added there.
     """
@@ -149,7 +166,14 @@ def live_portfolio(
     def newest() -> Card:  # built from ``latest`` on every request, never from the read at start
         return paddle_card(*latest.value, clock)()
 
-    return OverlayPortfolio(SamplePortfolio(read_at), {("zaaheen", "paddle"): newest})
+    def newest_clients() -> Card:  # the same read as Revenue, so both cards always agree on its age
+        return paddle_clients_card(*latest.value, clock)()
+
+    makers: dict[tuple[str, str], CardMaker] = {
+        ("zaaheen", "paddle"): newest,
+        ("zaaheen", CLIENTS_CARD): newest_clients,
+    }
+    return OverlayPortfolio(SamplePortfolio(read_at), makers)
 
 
 def usable_secret(raw: str) -> bool:
