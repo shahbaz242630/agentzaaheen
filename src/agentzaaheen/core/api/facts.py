@@ -79,6 +79,11 @@ def _card(card: Card) -> list[str]:
     return lines
 
 
+def card_facts(card: Card) -> str:
+    """One card as plain text, exactly as the chat model would see it (an agent's connector read, F15)."""
+    return "\n".join(_card(card))
+
+
 def _project_line(project: ProjectSummary) -> str:
     tag = "; some SAMPLE data" if project.sample else ""
     return (

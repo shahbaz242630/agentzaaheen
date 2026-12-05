@@ -483,6 +483,18 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Its role's job card names web.search (ADR-SEC-014); the search leaves from our server, never "
         "this laptop, and the words searched are never logged.",
     ),
+    "connector_tool_read": LogEvent(
+        "info",
+        what="An agent read {project}'s live numbers with {tool} (data {status}).",
+        why="Its role's job card names {tool} (F15); it gets the same card the Chairman sees, already read "
+        "by the dashboard every hour, so no key or network is touched.",
+    ),
+    "connector_tool_not_connected": LogEvent(
+        "info",
+        what="An agent asked {tool} for {project}, but that connector is not live for this project.",
+        why="Only real numbers are handed to agents; it was told the connector is not connected, never "
+        "given the sample numbers.",
+    ),
     "web_search_failed": LogEvent(
         "warning",
         what="An agent's web search did not get results (http {status}).",
@@ -943,6 +955,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The folder is set to Our server (signed with Windows Hello), so the chat may send short "
         "passages of matching files with a question; each is recorded under What left this laptop and "
         "none is kept there.",
+    ),
+    "workspace_tools_source_failed": LogEvent(
+        "warning",
+        what="One source of workspace {workspace}'s own tools could not be read ({code}).",
+        why="Its tools are left out of this run; the workspace's other tools (such as its connector reads) "
+        "still work.",
+        next="Usually the laptop database was busy; the next run tries again.",
     ),
     "workspace_tools_unreadable": LogEvent(
         "warning",

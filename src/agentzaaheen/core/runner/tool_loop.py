@@ -33,8 +33,9 @@ Rules held in code, not by asking nicely:
 - A tool must be one of the door's, by its exact name; ``args`` must be one
   JSON object. Anything else is refused before it reaches the door.
 - **No invented sources.** Every link in ``sources`` must have appeared, word
-  for word, in a tool answer during this run. "none" is allowed (then the
-  finding says it rests on no source).
+  for word, in a tool answer during this run. "none" is allowed: then the
+  finding says it rests on what the run's tools answered (each named in its
+  evidence, e.g. ``tool:github.read``), or on no source if none answered.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
     from agentzaaheen.core.runner.agent import RunTicket
 
 MAX_CALLS = 6
+MAX_TOOL_EVIDENCE = MAX_CALLS  # the tools a finding names as what it read (each at most once)
 MAX_TASK_CHARS = 2_000
 MAX_PACK_CHARS = 6_000
 STEP_TOKENS = 1_200
@@ -406,6 +408,7 @@ class ToolLoopWork:
         specs = {t.name: t for t in ticket.door.tools}
         talk = messages_for(ticket.pack, tuple(specs.values()), self.task, ticket.board, ticket.seat)
         seen, calls = "", 0
+        read: list[str] = []  # the tools that answered, in order: evidence when there is no address
         while True:
             step = await ticket.model.answer(
                 talk,
@@ -415,7 +418,7 @@ class ToolLoopWork:
             )
             if isinstance(step, Answer):
                 posts = (step.board,) if step.board is not None else ()
-                return AgentResult(findings=(self._finding(ticket, step),), messages=posts)
+                return AgentResult(findings=(self._finding(ticket, step, read),), messages=posts)
             calls += 1
             spec = specs[step.tool]
             target = (
@@ -424,16 +427,22 @@ class ToolLoopWork:
             said = await ticket.door.use(step.tool, step.args, target=target)
             if said.allowed and said.proposal_id is None:
                 seen += "\n" + said.text
+                read.append(step.tool)
             reply = (
                 said.text if said.allowed else f"The call was refused ({said.reason}). Do not try it again."
             )
             asked = f"```tool\nname: {step.tool}\nargs: {json.dumps(step.args, ensure_ascii=False)}\n```"
             talk += [{"role": "assistant", "content": asked}, {"role": "user", "content": reply}]
 
-    def _finding(self, ticket: RunTicket, answer: Answer) -> FindingDraft:
+    def _finding(self, ticket: RunTicket, answer: Answer, read: Sequence[str] = ()) -> FindingDraft:
         evidence = [Evidence(url=s) for s in answer.sources[:10]]
         evidence.append(Evidence(metric_id=f"agent_run:{ticket.run_id}"))
-        body = answer.body if answer.sources else f"{answer.body}\n\n(This answer rests on no source.)"
+        tools = list(dict.fromkeys(read))[:MAX_TOOL_EVIDENCE]  # each tool once, e.g. github.read
+        evidence += [Evidence(metric_id=f"tool:{name}") for name in tools]
+        body = answer.body
+        if not answer.sources:
+            rests = f"what {', '.join(tools)} answered in this run" if tools else "no source"
+            body = f"{body}\n\n(This answer rests on {rests}.)"
         return FindingDraft(
             kind=FindingKind.INFO,
             severity=Severity.P3,

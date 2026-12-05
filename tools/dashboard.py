@@ -88,6 +88,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 import uvicorn
@@ -96,6 +97,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api import LOCAL_HOSTS, ChatBackend, Portfolio, SamplePortfolio, create_app
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
+from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.registry import RegistryPage, registry_page, uses_from_cards
@@ -117,12 +119,13 @@ from agentzaaheen.core.net import (
     check_ping_url,
 )
 from agentzaaheen.core.net.model import SearchResult
-from agentzaaheen.core.policy import Standing
+from agentzaaheen.core.policy import RunTools, Standing
+from agentzaaheen.core.policy.agent_mcp_tools import McpToolRun
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import WorkspaceTools
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
-from agentzaaheen.core.sdk import SiteRule, span
+from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
 from agentzaaheen.core.store import ScoutRun, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFile, LogFolder
 from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
@@ -573,7 +576,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             enrol_code=code,
             library=library,
             keyring=vault_key.load_keyring(ns.vault_key),
-            tools={**MONITORING_TOOLS, **web_tools(search=search is not None)},
+            tools=agent_tools(search=search is not None),
             tool_runs=web_runs(searcher=None if search is None else search.search),
             names=_name_printer(ns.names_key),
         )
@@ -610,12 +613,16 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and ns.folders and _our_server(ns.model_url)
         else None
     )
+    # An asked agent reads its own project's live GitHub, Paddle and Supabase cards (F15 slice 4).
+    connector_reads = ConnectorReads(lambda: chosen, directory.by_id)
     asking = _asking(
         ns.model_url,
         switches,
         library=library,
         transport=transport,
-        workspace_tools=None if folder_passages is None else folder_passages.tools_for,
+        workspace_tools=_workspace_tools(
+            connector_reads.tools_for, *(() if folder_passages is None else (folder_passages.tools_for,))
+        ),
     )
     chat: ChatBackend | None = None
     if ns.model_url:
@@ -1126,6 +1133,35 @@ class OurSearch:
             self._url, allowed_hosts=hosts, access=access, transport=self._transport
         ) as client:
             return await client.search(words)
+
+
+def agent_tools(*, search: bool) -> dict[str, ToolSpec]:
+    """Every tool an agent run may name here; each agent gets only those its frozen job card names (F15)."""
+    return {**MONITORING_TOOLS, **web_tools(search=search), **CONNECTOR_TOOLS}
+
+
+def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
+    """Every source's tools for one workspace, together (connector reads, Our server folders).
+
+    A source that fails is left out on its own: it never hides the others' tools.
+    """
+    log = get_logger("agentzaaheen.dashboard")
+
+    async def tools_for(workspace_id: UUID) -> RunTools:
+        specs: dict[str, ToolSpec] = {}
+        runs: dict[str, McpToolRun] = {}
+        for source in sources:
+            try:
+                found = await source(workspace_id)
+            except Exception as exc:  # noqa: BLE001  # one source failing must not take the others away
+                say(log, "workspace_tools_source_failed", workspace=str(workspace_id),
+                    code=f"dashboard.workspace_tools.{type(exc).__name__.lower()}"[:60])  # fmt: skip
+                continue
+            specs |= found.specs
+            runs |= found.runs
+        return RunTools(specs, runs)
+
+    return tools_for
 
 
 def _our_server(model_url: str | None) -> bool:
