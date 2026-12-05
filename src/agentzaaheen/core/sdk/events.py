@@ -663,6 +663,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A passkey step ({action}) ended as {verdict}.",
         why="The Chairman used Windows Hello on the Customize page; the audit log keeps the same decision.",
     ),
+    "identity_owner_linked": LogEvent(
+        "info",
+        what="The owner who was called user:chairman is now {actor}; the audit log says so once.",
+        why="People are now users with their own ids (ADR-042); past entries keep user:chairman, so their "
+        "hashes still check, and this one entry links the two.",
+    ),
     "passkey_first_run_set_up": LogEvent(
         "warning",
         what="The first passkey was set up on this computer's sign-in page, with no code.",

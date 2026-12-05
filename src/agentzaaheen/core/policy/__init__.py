@@ -98,6 +98,7 @@ from agentzaaheen.core.policy.gate import (
     audit_draft,
     decide,
 )
+from agentzaaheen.core.policy.identity import link_owner
 from agentzaaheen.core.policy.ledger import Ledger, load_kill_switches
 from agentzaaheen.core.policy.model_key import (
     ModelKeyControl,
@@ -246,6 +247,7 @@ __all__ = [
     "give_purpose",
     "import_purpose",
     "key_problem",
+    "link_owner",
     "load_kill_switches",
     "model_key_problem",
     "settings_problem",

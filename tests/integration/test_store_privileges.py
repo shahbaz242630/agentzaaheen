@@ -153,6 +153,10 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # grants); never deleted by the app, a removed one stays as history.
         "workspace_connectors": read_add,
         "tenant_settings": mirror,  # the tenant's own settings: saved and changed, never deleted (A3)
+        # People and their roles (ADR-042): disabled and revoked, never deleted; plus UPDATE on the name and
+        # disabled_at of a user, and revoked_at of a membership, only (column grants).
+        "users": read_add,
+        "memberships": read_add,
     }
 
 

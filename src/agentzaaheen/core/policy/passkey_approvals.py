@@ -32,6 +32,7 @@ from agentzaaheen.core.auth import (
     SIGN_IN,
     Challenges,
     KnownPasskey,
+    NewPasskey,
     PasskeyError,
     SignInWait,
     Site,
@@ -95,6 +96,12 @@ class PasskeyApprovals:
         # process cannot flood the audit log: at most 5 audited refusals before each minute's wait.
         self._first_wait = SignInWait(clock)
 
+    def _row(self, made: NewPasskey, now: datetime) -> PasskeyRow:
+        """The row to keep for a new passkey, with the host name it was made at (ADR-042)."""
+        return PasskeyRow(
+            made.credential_id, made.public_key, made.sign_count, CHAIRMAN, now, rp_id=self._site.rp_id
+        )
+
     async def _known(self) -> list[KnownPasskey]:
         row = await self._rows.active()
         return [] if row is None else [KnownPasskey(row.credential_id, row.public_key, row.sign_count)]
@@ -136,7 +143,7 @@ class PasskeyApprovals:
         try:
             self._check_code(code)
             made = verify_enrol(self._site, self._challenges.take(ENROL), answer)
-            row = PasskeyRow(made.credential_id, made.public_key, made.sign_count, CHAIRMAN, now)
+            row = self._row(made, now)
             replacing = await self._rows.active() is not None
             done = await (self._rows.replace if replacing else self._rows.add_first)(row)
             if not done:
@@ -179,8 +186,7 @@ class PasskeyApprovals:
                 if not self._first_run or await self._rows.active() is not None:
                     raise PasskeyError(FIRST_RUN_CLOSED)
                 made = verify_enrol(self._site, self._challenges.take(FIRST_RUN), answer)
-                row = PasskeyRow(made.credential_id, made.public_key, made.sign_count, CHAIRMAN, now)
-                if not await self._rows.add_first(row):  # another set-up got there first
+                if not await self._rows.add_first(self._row(made, now)):  # another set-up got there first
                     raise PasskeyError(FIRST_RUN_CLOSED)
             except PasskeyError as exc:
                 await self._first_refused(exc.code, now)
