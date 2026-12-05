@@ -13,22 +13,33 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway import prints_of
-from agentzaaheen.core.store import AllNamePrints
+from agentzaaheen.core.store import AllNamePrints, WorkspaceRows
 from agentzaaheen.core.vault import NamePrinter, load_master_key
 from tests.fixtures import paddle_world as world
-from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
+from tests.integration.conftest import ScratchDb, open_db, run
+from tests.sample_install import SAMPLE_WORKSPACES
 from tools import name_prints
-from tools.laptop_db import LAPTOP_TENANT, LAPTOP_WORKSPACES
+from tools.laptop_db import LAPTOP_TENANT
 
 FAKE_KEY = "pdl_live_apikey_" + "z" * 20  # built here, never a real key
-ZAAHEEN = next(w.workspace_id for w in LAPTOP_WORKSPACES if w.slug == "zaaheen")
+ZAAHEEN = next(w for w in SAMPLE_WORKSPACES if w.slug == "zaaheen")
+
+
+async def _add_zaaheen(url: str) -> None:
+    """The project the names are saved in, at the address the tool is given (it finds its id by that)."""
+    async with open_db(url) as db:
+        rows = WorkspaceRows(db.scoped(LAPTOP_TENANT))
+        await rows.add_tenant("Test tenant")
+        await rows.add(ZAAHEEN)
+
+
 ARGS = ["paddle", "--workspace", "zaaheen", "--key-env", "K"]
 
 
 def test_names_are_read_and_only_their_fingerprints_saved(
     test_db: ScratchDb, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run(add_workspaces(test_db.app_url, LAPTOP_TENANT, ZAAHEEN))
+    run(_add_zaaheen(test_db.app_url))
 
     async def the_test_db() -> SecretStr:
         return SecretStr(test_db.app_url)

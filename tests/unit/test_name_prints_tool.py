@@ -65,6 +65,25 @@ def test_without_the_laptop_database_it_says_how_to_start_it(
     assert "laptop_db up" in capsys.readouterr().out
 
 
+def test_a_project_the_install_does_not_have_is_refused_before_anything_is_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The projects come from the install's own database now, never from a list in the code (G4).
+    async def running() -> SecretStr:
+        return SecretStr("postgresql://unused")
+
+    async def none_there(_url: SecretStr, _slug: str) -> None:
+        return None
+
+    monkeypatch.setattr(name_prints, "prepare", running)
+    monkeypatch.setattr(name_prints, "workspace_named", none_there)
+    key_file = tmp_path / "names.key"
+    name_prints.make_key(key_file)
+    args = ["paddle", "--workspace", "shop", "--key-env", "K"]
+    assert name_prints.main(args, environ={"K": FAKE_KEY}, key_file=key_file) == 1
+    assert "there is no project at 'shop'" in capsys.readouterr().out
+
+
 def test_paddle_names_are_read_from_the_live_host_only() -> None:
     paddle = world.PaddleWorld()
     names = asyncio.run(name_prints.read_paddle_names(SecretStr(FAKE_KEY), httpx.MockTransport(paddle.serve)))

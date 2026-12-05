@@ -147,10 +147,26 @@ def test_a_missing_or_mangled_token_is_refused_before_any_request(
     assert words in capsys.readouterr().out
 
 
-def test_every_project_has_a_repository_and_a_code_card_to_fill() -> None:
+def test_every_listed_project_has_a_code_card_to_fill() -> None:
     sample = SamplePortfolio(github.NOW)
-    assert set(dashboard_sources.GITHUB_REPOS) == {p.id for p in sample.projects()}
-    for project in dashboard_sources.GITHUB_REPOS:
+    for project in REPOS:
         detail = sample.project(project)
         assert detail is not None
         assert any(card.id == "github" for card in detail.cards)
+
+
+def test_no_install_starts_with_anyones_repositories(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # White label (G4): each project's repository is saved with the project, never listed in the code.
+    assert dashboard_sources.GITHUB_REPOS == {}
+    (tmp_path / "index.html").write_text("<!doctype html>", encoding="utf-8")
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"no request may be sent: {request.url}")
+
+    code, apps = start(
+        tmp_path, ["--github-token-env", "T"], httpx.MockTransport(serve), {"T": FAKE_TOKEN}, Clock()
+    )
+    assert (code, len(apps)) == (0, 1)
+    assert "no project reads a GitHub repository yet, so GitHub was not read" in capsys.readouterr().out

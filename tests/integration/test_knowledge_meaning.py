@@ -33,6 +33,7 @@ from agentzaaheen.core.store import (
     migrate,
 )
 from agentzaaheen.core.store.migrations import MIGRATIONS
+from tests import sample_install
 from tests.integration.conftest import OWNER, Server, connect_as, drop_database, open_db, run
 from tests.integration.test_dashboard_switches import _admin, _switches, laptop_url
 from tests.integration.test_knowledge import SHA_A, PretendGitHub
@@ -44,7 +45,7 @@ __all__ = ["laptop_url"]  # the pytest fixture shared with the switches tests
 
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
 SHA_B = "b" * 40
-BY_SLUG = {w.slug: w for w in laptop_db.LAPTOP_WORKSPACES}
+BY_SLUG = {w.slug: w for w in sample_install.LAPTOP_WORKSPACES}
 ZAAHEEN = BY_SLUG["zaaheen"]
 # Topics a pretend model understands: any of these words in a text points its meaning that way.
 TOPICS = (
@@ -413,7 +414,7 @@ def test_the_project_job_adds_meanings_and_the_project_search_uses_them(laptop_u
         try:
             job = KnowledgeSync(
                 {"zaaheen": ("README.md",)},
-                lambda: laptop_db.LAPTOP_WORKSPACES,
+                lambda: sample_install.LAPTOP_WORKSPACES,
                 switches.repos_in_use,
                 switches.knowledge,
                 token=SecretStr("t" * 40),
@@ -507,7 +508,7 @@ def _project_job(
     """The project job over ``switches`` (the test closes them, so no database connection is left open)."""
     return KnowledgeSync(
         {"zaaheen": ("README.md", "site/pages/")},
-        lambda: laptop_db.LAPTOP_WORKSPACES,
+        lambda: sample_install.LAPTOP_WORKSPACES,
         switches.repos_in_use,
         switches.knowledge,
         token=SecretStr("t" * 40),

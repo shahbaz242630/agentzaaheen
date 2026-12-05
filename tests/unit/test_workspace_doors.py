@@ -33,8 +33,6 @@ DOORS = {
     "src/agentzaaheen/core/policy/summaries.py",
     # Laptop folders (F18): the workspace comes from the API door or the index job's own list.
     "src/agentzaaheen/core/policy/folders.py",
-    # The laptop set-up: its own five fixed workspaces, one at a time, to save each one's repository once.
-    "tools/laptop_db.py",
     # Name fingerprints: the customer-data check reads every workspace's, one at a time (tenant-wide).
     "src/agentzaaheen/core/store/name_prints.py",
     # Saving name fingerprints: the workspace is the one the Chairman names on the command line.
@@ -55,8 +53,8 @@ DOORS = {
     # Proposals (F20 3b-2a): the workspace comes from the API door's address; a proposal is found, decided
     # and sent only behind that workspace's wall.
     "src/agentzaaheen/core/policy/proposals.py",
-    # The knowledge test set: the laptop's own fixed workspaces, by the project each local test question
-    # names; it only searches.
+    # The knowledge test set: the install's own workspaces (from its database), by the project each local
+    # test question names; it only searches.
     "tools/knowledge_check.py",
     # The Chairman's own board messages (F14 slice 2b): the workspace comes from the API door's address;
     # an answer is looked up and kept only behind that workspace's wall.

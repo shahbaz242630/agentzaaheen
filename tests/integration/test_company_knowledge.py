@@ -25,6 +25,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.store import CompanyRows, Database, DatabaseSettings, StoreError, StoreErrorCode
 from agentzaaheen.core.store import knowledge as store_knowledge
+from tests import sample_install
 from tests.integration.conftest import connect_as, run
 from tests.integration.test_dashboard_switches import _switches, laptop_url
 from tools import laptop_db
@@ -41,7 +42,7 @@ __all__ = ["laptop_url"]  # the pytest fixture shared with the switches tests
 
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
 SHA_A, SHA_B = "a" * 40, "b" * 40
-ZAAHEEN = next(w for w in laptop_db.LAPTOP_WORKSPACES if w.slug == "zaaheen")
+ZAAHEEN = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "zaaheen")
 TOKEN = "gh" + "p_" + "x1" * 18  # looks like a GitHub key (built here so no scanner mistakes this file)
 
 

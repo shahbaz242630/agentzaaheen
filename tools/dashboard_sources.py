@@ -33,14 +33,15 @@ from agentzaaheen.plugins.connectors.paddle import (
     PaddleSource,
 )
 from tools.dashboard_reread import Latest, Reread
-from tools.laptop_db import LAPTOP_REPOS
 
 # Read at start, then again every hour (``tools.dashboard_reread``): "unknown" after two hours without a read.
 PADDLE_SCHEDULE = timedelta(hours=1)
 # Read like Paddle: "unknown" after two hours without a read.
 GITHUB_SCHEDULE = timedelta(hours=1)
-# Which repository each project's Code card reads (the laptop's five projects).
-GITHUB_REPOS: dict[str, str] = dict(LAPTOP_REPOS)
+# Which repository each project's Code card reads when there is no database. None: each project's
+# repository is saved with the project (Add a project), and with ``--switches`` the dashboard reads
+# them from there at start (``Connected.repos``). No install starts with anyone's repositories (G4).
+GITHUB_REPOS: dict[str, str] = {}
 
 Clock = Callable[[], datetime]
 
