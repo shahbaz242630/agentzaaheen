@@ -95,6 +95,7 @@ def test_an_answer_keeps_title_sources_and_body() -> None:
         "Two good status pages",
         ("https://a.example/page", "https://b.example/x"),
         "Both are open source.\nOne is hosted.",
+        notes=("These claims are not tied to their sources one by one.",),  # two links, no [n]: kept
     )
 
 

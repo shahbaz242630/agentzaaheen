@@ -27,6 +27,7 @@ from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
 from tests.integration.test_tool_loop import PAGE, SEARCH, ScriptedModel, answer, findings
 from tests.unit.test_registry_roles import pack
 from tools.dashboard_ask import AskVerdict, LaptopAsk
+from tools.dashboard_briefs import ProjectBriefs
 
 WORKSPACE = WorkspaceRow(EVA, "eva", "Eva")
 CARD = """# Research
@@ -118,6 +119,58 @@ def test_an_asked_agent_works_in_the_background_and_leaves_a_finding(
     assert rig(test_db, library, use) == ("ask.started", "ask.busy", ["Status pages"])
     assert model.seen[0][1]["content"] == "Find open-source status pages."  # trimmed
     assert "Cite what you read." in model.seen[0][0]["content"]  # its own frozen pack
+
+
+def test_an_asked_agent_reads_its_own_projects_brief_and_never_another(
+    test_db: ScratchDb, library: RoleLibrary, tmp_path: Path
+) -> None:
+    briefs_folder = tmp_path / "briefs"
+    briefs_folder.mkdir()
+    (briefs_folder / "eva.md").write_text("Eva is a test project for real failures.\n", encoding="utf-8")
+    (briefs_folder / "zaaheen.md").write_text("Zaaheen is a private memory.\n", encoding="utf-8")
+    model = ScriptedModel([SEARCH, answer()])
+    asked: list[str] = []
+    briefs = ProjectBriefs(briefs_folder)
+
+    def recorded(slug: str) -> str:
+        asked.append(slug)
+        return briefs(slug)
+
+    async def use(r: Rig) -> str:
+        agent = await research_agent(r)
+        r.server.answer = Answer(f"See {PAGE}.")
+        asking = LaptopAsk(Switches(r), model, r.library, briefs=recorded)
+        started = await asking.ask(WORKSPACE, agent, "Find competitors.")
+        await asking.wait()
+        return started
+
+    assert rig(test_db, library, use) == "ask.started"
+    assert asked == ["eva"]  # looked up by the workspace asked in, only
+    for step in model.seen:  # every step of the run: its own brief, never the other project's
+        system = step[0]["content"]
+        assert "<project_brief>\nEva is a test project for real failures.\n</project_brief>" in system
+        assert "Zaaheen is a private memory" not in " ".join(m["content"] for m in step)
+
+
+def test_without_a_brief_the_agent_works_as_before(
+    test_db: ScratchDb, library: RoleLibrary, tmp_path: Path
+) -> None:
+    with_none, without = ScriptedModel([SEARCH, answer()]), ScriptedModel([SEARCH, answer()])
+
+    async def use(r: Rig) -> None:
+        agent = await research_agent(r)
+        r.server.answer = Answer(f"See {PAGE}.")
+        empty = LaptopAsk(Switches(r), with_none, r.library, briefs=ProjectBriefs(tmp_path))
+        await empty.ask(WORKSPACE, agent, "Find competitors.")
+        await empty.wait()
+        await asyncio.sleep(0)
+        plain = LaptopAsk(Switches(r), without, r.library)
+        await plain.ask(WORKSPACE, agent, "Find competitors.")
+        await plain.wait()
+
+    rig(test_db, library, use)
+    assert with_none.seen[0] == without.seen[0]
+    assert "project_brief" not in with_none.seen[0][0]["content"]
 
 
 def test_the_runs_own_door_answers_first(test_db: ScratchDb, library: RoleLibrary) -> None:
