@@ -44,6 +44,8 @@ ALLOWED: tuple[str, ...] = (
     "apps/dashboard/vite.config.ts",
     "apps/dashboard/eslint.config.js",
     "apps/dashboard/public/*.svg",
+    # Sets light/dark before first paint; a file because the CSP blocks inline scripts. Exact path only.
+    "apps/dashboard/public/theme-boot.js",
     "apps/dashboard/src/**/*.ts",
     "apps/dashboard/src/**/*.tsx",
     "apps/dashboard/src/**/*.css",

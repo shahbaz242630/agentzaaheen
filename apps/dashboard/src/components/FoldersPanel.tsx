@@ -225,7 +225,7 @@ function PickForm({ onPick }: { onPick: (path: string, setting: FolderSetting) =
         </label>
       </fieldset>
       {setting === "our_server" && <p className="text-sm text-muted">{OUR_SERVER_MEANS}</p>}
-      <button type="submit" className="min-h-11 self-start rounded-lg bg-brand px-4 text-sm font-medium text-white">
+      <button type="submit" className="min-h-11 self-start rounded-lg bg-brand px-4 text-sm font-medium text-on-brand">
         Connect with Windows Hello
       </button>
     </form>

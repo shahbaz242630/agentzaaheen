@@ -46,7 +46,7 @@ afterEach(() => {
 
 // Open a workspace from the left column (the Board's cards carry the same names).
 async function openWorkspace(name: string) {
-  const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+  const nav = await screen.findByRole("navigation", { name: "Projects" });
   await userEvent.click(within(nav).getByRole("button", { name: new RegExp(name) }));
   return screen.findByRole("heading", { level: 1, name });
 }
@@ -60,7 +60,7 @@ describe("the dashboard", () => {
   it("opens on the Board and lists every workspace on the left", async () => {
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: "The Board" })).toBeInTheDocument();
-    const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+    const nav = await screen.findByRole("navigation", { name: "Projects" });
     const names = within(nav)
       .getAllByRole("button")
       .map((button) => button.textContent);
@@ -187,7 +187,7 @@ describe("the UI enforces the API's rules too", () => {
       path === "/api/workspaces/zaaheen" ? new Response(JSON.stringify(stale), { status: 200 }) : undefined,
     );
     render(<App />);
-    const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+    const nav = await screen.findByRole("navigation", { name: "Projects" });
     await userEvent.click(within(nav).getByRole("button", { name: /Zaaheen/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this workspace");
     expect(screen.queryByText("$1,240")).not.toBeInTheDocument();
@@ -201,7 +201,7 @@ describe("the UI enforces the API's rules too", () => {
     };
     serve((path) => (path === "/api/workspaces/eva" ? new Response(JSON.stringify(odd), { status: 200 }) : undefined));
     render(<App />);
-    const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+    const nav = await screen.findByRole("navigation", { name: "Projects" });
     await userEvent.click(within(nav).getByRole("button", { name: /Eva/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load this workspace");
   });
@@ -511,7 +511,7 @@ describe("the Board and the workspace pages (ADR-039)", () => {
     expect(screen.getByText("Only about Zaaheen")).toBeInTheDocument();
     await openWorkspace("Eva");
     expect(screen.queryByText("Only about Zaaheen")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /The Board/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Home" }));
     expect(screen.queryByText("Only about Zaaheen")).not.toBeInTheDocument();
   });
 });
@@ -542,7 +542,7 @@ describe("the chat asks at the open workspace's own address", () => {
     await screen.findByRole("option", { name: /Gemma \(local\) · default$/ });
     await userEvent.type(screen.getByLabelText("Message"), "Why red?{Enter}");
     await screen.findByText("Done.");
-    await userEvent.click(screen.getByRole("button", { name: /The Board/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Home" }));
     await screen.findByRole("option", { name: /Gemma \(local\) · default$/ });
     await userEvent.type(screen.getByLabelText("Message"), "Any news?{Enter}");
     await screen.findByText("Done.");

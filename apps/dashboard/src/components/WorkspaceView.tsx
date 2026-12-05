@@ -13,7 +13,7 @@ import { DailySummaryPanel } from "./Summaries";
 export const TABS = ["overview", "agents", "alerts", "sources", "folders"] as const;
 export type Tab = (typeof TABS)[number];
 
-const TAB_LABEL: Record<Tab, string> = {
+export const TAB_LABEL: Record<Tab, string> = {
   overview: "Overview",
   agents: "Agents",
   alerts: "Alerts",

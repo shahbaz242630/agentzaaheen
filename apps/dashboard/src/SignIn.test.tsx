@@ -150,7 +150,7 @@ describe("signing in", () => {
     render(<App />);
     await screen.findByRole("heading", { level: 1, name: "The Board" });
     state.signedIn = false; // 3 hours idle on the server
-    const nav = screen.getByRole("navigation", { name: "Workspaces" });
+    const nav = screen.getByRole("navigation", { name: "Projects" });
     await userEvent.click(within(nav).getByRole("button", { name: /Zaaheen/ }));
     expect(await screen.findByRole("button", { name: "Sign in with Windows Hello" })).toBeInTheDocument();
     expect(screen.getByText(/You were signed out/)).toBeInTheDocument();
