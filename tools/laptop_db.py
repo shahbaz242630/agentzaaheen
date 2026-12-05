@@ -21,11 +21,25 @@ Safety, the same as the dev database:
 ``agentzaaheen`` database (:func:`set_up`): an owner role that applies the migrations, and a login
 role for the dashboard that is a member of the least-privilege ``agentzaaheen_app``
 role. Their passwords are derived from the container's own password, so
-nothing new is stored anywhere. It also makes sure the laptop's one tenant
-and its five workspaces exist, one per project (ADR-039): :data:`LAPTOP_TENANT`
-and :data:`LAPTOP_WORKSPACES`. Their ids are derived from fixed names, so they
-are the same on every run. Each of the five reads its GitHub repository
-(:data:`LAPTOP_REPOS`), saved once, for a workspace that is active and has none yet.
+nothing new is stored anywhere. It also makes sure the install's one tenant
+(:data:`LAPTOP_TENANT`) and the install's own workspace (:data:`INSTALL_WORKSPACE`)
+exist (ADR-039). Their ids are derived from fixed text, so they are the same on
+every run. The same set-up serves our server (``tools.server_core``).
+
+**A fresh install starts with no projects (white label, G4, 5 Dec 2026).**
+Nothing here adds a project or a repository: the customer adds their own from
+the dashboard ("Add a project"). Our own projects were added by earlier
+versions of this set-up and stay in our laptop and server databases untouched;
+nothing deletes or renames them.
+
+**The tenant id is kept, on purpose.** Every install uses the same derived
+:data:`LAPTOP_TENANT`. It is a row key, not a secret: each install has its own
+database and its own vault master key, and row-level security walls tenants
+apart inside one database, so two installs sharing the id cannot see each
+other. It matters only if two installs' rows were ever merged into one database.
+Every saved switch, passkey, sealed key and workspace of ours is keyed by it, and
+40-odd places read it as a constant, so generating one per install means
+threading the id through the whole dashboard; that is its own slice.
 """
 
 from __future__ import annotations
@@ -36,21 +50,13 @@ import secrets
 import sys
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid5
 
 import asyncpg
 from pydantic import SecretStr
 
-from agentzaaheen.core.store import (
-    Database,
-    DatabaseSettings,
-    WorkspaceRow,
-    WorkspaceRows,
-    WorkspaceSources,
-    migrate,
-)
+from agentzaaheen.core.store import Database, DatabaseSettings, WorkspaceRow, WorkspaceRows, migrate
 from tools import dev_db
 
 NAME = "agentzaaheen-laptop-db"
@@ -68,26 +74,20 @@ _NAMESPACE = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")  # the URL namespace
 # The ids are made from fixed text that keeps the old name for good: change it and every id changes,
 # and the saved switches, passkey and workspaces would belong to a tenant no one uses.
 LAPTOP_TENANT = uuid5(_NAMESPACE, "yaqzan:laptop")
-LAPTOP_WORKSPACES = tuple(
-    WorkspaceRow(workspace_id=uuid5(_NAMESPACE, f"yaqzan:laptop:workspace:{slug}"), slug=slug, name=name)
-    for slug, name in (
-        ("zaaheen", "Zaaheen"),
-        ("sandoq-kin", "Sandoq Kin"),
-        ("agent-x", "Agent X"),
-        ("eva", "Eva"),
-        ("family-checkin", "Family Check-in"),
-        # Agent Zaaheen itself (Chairman, 25 Oct 2026): it runs 24/7 too, and holds the shared Claude key.
-        ("agentzaaheen", "Agent Zaaheen"),
-    )
+# The address of the install's own workspace; the dashboard mirrors it (apps/dashboard: INSTALL_WORKSPACE).
+INSTALL_SLUG = "agentzaaheen"
+
+
+def workspace_id(slug: str) -> UUID:
+    """The fixed id this set-up gives a workspace it makes (the dashboard gives new projects random ids)."""
+    return uuid5(_NAMESPACE, f"yaqzan:laptop:workspace:{slug}")
+
+
+# Agent Zaaheen itself, on every install: it runs all day, and the keys shared by every project (the Claude
+# key, the model key, the server token) and the Board's chat live in it. It is the only workspace made here.
+INSTALL_WORKSPACE = WorkspaceRow(
+    workspace_id=workspace_id(INSTALL_SLUG), slug=INSTALL_SLUG, name="Agent Zaaheen"
 )
-# Which repository each project reads (checked against the local clones, 20 Oct 2026).
-LAPTOP_REPOS: dict[str, str] = {
-    "zaaheen": "shahbaz242630/zaaheen",
-    "sandoq-kin": "shahbaz242630/Document-Vault",
-    "agent-x": "shahbaz242630/agent-x",
-    "eva": "shahbaz242630/AI-Agent-SAAS",
-    "family-checkin": "shahbaz242630/Family-Checkin",
-}
 
 
 def _ours(run: dev_db.Runner) -> str:
@@ -202,10 +202,10 @@ async def prepare(run: dev_db.Runner = dev_db.run_docker) -> SecretStr | None:
 
 
 async def set_up(admin: str, database: str = DATABASE) -> SecretStr:
-    """Set up the roles, ``database``, migrations and workspaces if missing; return the dashboard's URL.
+    """Set up the roles, ``database``, migrations, the tenant and its workspace; return the dashboard's URL.
 
     Safe to run every time: roles get their (derived) passwords again, and
-    migrations and workspaces already there are skipped.
+    migrations, the tenant and the workspace already there are skipped. No project is added.
     """
     admin_password = urlsplit(admin).password or ""
     owner_password = derived_password(admin_password, OWNER)
@@ -235,23 +235,10 @@ async def set_up(admin: str, database: str = DATABASE) -> SecretStr:
     try:
         workspaces = WorkspaceRows(app.scoped(LAPTOP_TENANT))
         await workspaces.add_tenant("Agent Zaaheen")
-        for workspace in LAPTOP_WORKSPACES:
-            await workspaces.add(workspace)
-        await _connect_repos(app, await workspaces.workspaces())
+        await workspaces.add(INSTALL_WORKSPACE)
     finally:
         await app.close()
     return url
-
-
-async def _connect_repos(app: Database, active: Sequence[WorkspaceRow]) -> None:
-    """Save each laptop project's repository once (an archived or removed one is left alone)."""
-    for workspace in active:
-        repo = LAPTOP_REPOS.get(workspace.slug)
-        if repo is None or workspace not in LAPTOP_WORKSPACES:
-            continue
-        sources = WorkspaceSources(app.scoped(LAPTOP_TENANT, workspace.workspace_id))
-        if await sources.github() is None:
-            await sources.connect_github(repo, by="system:laptop-setup", at=datetime.now(UTC))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

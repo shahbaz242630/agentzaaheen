@@ -26,13 +26,13 @@ from agentzaaheen.core.broker import SealedSlot
 from agentzaaheen.core.policy import claude_key, custom_mcp, model_key, server_token
 from agentzaaheen.core.store import Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError, load_master_key
-from tools.laptop_db import LAPTOP_TENANT, LAPTOP_WORKSPACES
+from tools.laptop_db import INSTALL_WORKSPACE, LAPTOP_TENANT
 from tools.name_prints import make_key
 
 KEY_ID = "vault-1"
 KEY_FILE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Agent Zaaheen" / "keys" / "vault.key"
 # The Claude key is shared by every project, so it lives in Agent Zaaheen's own workspace.
-CLAUDE_WORKSPACE = next(w.workspace_id for w in LAPTOP_WORKSPACES if w.slug == "agentzaaheen")
+CLAUDE_WORKSPACE = INSTALL_WORKSPACE.workspace_id
 
 
 def load_keyring(path: Path = KEY_FILE) -> Keyring | None:

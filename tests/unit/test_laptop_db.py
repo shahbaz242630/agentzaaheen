@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
 
@@ -156,6 +157,23 @@ def test_main_dispatches(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capture
 def test_the_laptop_ids_never_change_even_after_the_rename() -> None:
     # Made from fixed text with the old name: a new id would orphan the saved passkey and switches.
     assert str(laptop_db.LAPTOP_TENANT) == "38a6867d-7e01-5e36-b8b8-aec6144d2dbb"
-    assert {w.slug: str(w.workspace_id) for w in laptop_db.LAPTOP_WORKSPACES}["zaaheen"] == (
-        "5753fb4a-63cd-52de-8681-78d1d78d6e9f"
+    # Our projects, made by earlier set-ups, keep the ids they were made with.
+    assert str(laptop_db.workspace_id("zaaheen")) == "5753fb4a-63cd-52de-8681-78d1d78d6e9f"
+    # The install's own workspace keeps its id too: the Claude key and the Board's chat are saved in it.
+    assert laptop_db.INSTALL_WORKSPACE.workspace_id == laptop_db.workspace_id("agentzaaheen")
+
+
+def test_a_fresh_install_is_given_no_projects_and_no_repositories() -> None:
+    # White label (G4): the set-up makes only the install's own workspace; the customer adds the rest.
+    assert (laptop_db.INSTALL_WORKSPACE.slug, laptop_db.INSTALL_WORKSPACE.name) == (
+        laptop_db.INSTALL_SLUG,
+        "Agent Zaaheen",
     )
+    assert not hasattr(laptop_db, "LAPTOP_WORKSPACES")
+    assert not hasattr(laptop_db, "LAPTOP_REPOS")
+
+
+def test_our_own_names_and_repositories_are_not_in_the_set_up_code() -> None:
+    source = Path(laptop_db.__file__).read_text(encoding="utf-8")
+    for ours in ("sandoq", "agent-x", "family-checkin", "shahbaz242630", '"eva"', '"zaaheen"'):
+        assert ours not in source.lower()

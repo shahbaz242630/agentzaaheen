@@ -11,6 +11,31 @@ import { BriefingsPanel } from "./Summaries";
 // Kept for older imports: the agents line now lives with the Home screen's other figures.
 export { agentLine } from "./homeData";
 
+// The address of the install's own workspace (tools/laptop_db.py INSTALL_SLUG). Every install has it
+// from the start, so it never counts as a project the customer added.
+export const INSTALL_WORKSPACE = "agentzaaheen";
+
+// A fresh install (white label, G4): no projects yet, so Home says what Agent Zaaheen does and leads
+// straight to adding the first one. Nothing of anyone else's is shown or made up.
+function FirstProject({ onAdded }: { onAdded: (slug: string) => void }) {
+  return (
+    <section
+      aria-labelledby="first-project"
+      className="flex flex-col items-start gap-3 rounded-lg border border-line bg-panel p-5 shadow-panel"
+    >
+      <h2 id="first-project" className="text-[17px] leading-tight font-semibold text-ink">
+        Add your first project
+      </h2>
+      <p className="max-w-[62ch] text-sm text-body">
+        Agent Zaaheen looks after your projects: their code, money, uptime and the agents working on them. Start with
+        one. Give it a name and, if you like, the GitHub repository it lives in. You can connect its other services from
+        its page next.
+      </p>
+      <AddProject onAdded={onAdded} />
+    </section>
+  );
+}
+
 interface Props {
   workspaces: readonly ProjectSummary[];
   // The Customize page's waiting requests; ``null`` while unknown (not loaded, or it failed).
@@ -142,12 +167,14 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
         </p>
       )}
 
-      {workspaces.length === 0 ? (
-        <p className="text-sm text-muted">No workspaces yet.</p>
+      {workspaces.some((w) => w.id !== INSTALL_WORKSPACE) ? (
+        <>
+          <ProjectTiles workspaces={workspaces} details={details} onOpen={onOpen} />
+          <AddProject onAdded={onAdded} />
+        </>
       ) : (
-        <ProjectTiles workspaces={workspaces} details={details} onOpen={onOpen} />
+        <FirstProject onAdded={onAdded} />
       )}
-      <AddProject onAdded={onAdded} />
 
       {/* Two columns once the page itself is wide enough (the chat column takes some of the screen). */}
       <div className="@container">

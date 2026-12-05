@@ -41,7 +41,7 @@ from pydantic import SecretStr
 from agentzaaheen.core.llm_gateway import prints_of
 from agentzaaheen.core.net import JsonClient, NetPolicy
 from agentzaaheen.core.sdk import SourceError, explain
-from agentzaaheen.core.store import Database, DatabaseSettings, NamePrints
+from agentzaaheen.core.store import Database, DatabaseSettings, NamePrints, WorkspaceRows
 from agentzaaheen.core.vault import MasterKey, NamePrinter, VaultError, load_master_key
 from agentzaaheen.plugins.connectors.paddle import (
     ALLOWED_HOSTS,
@@ -49,7 +49,7 @@ from agentzaaheen.plugins.connectors.paddle import (
     LIVE_BASE_URL,
     PaddleSource,
 )
-from tools.laptop_db import LAPTOP_TENANT, LAPTOP_WORKSPACES, prepare
+from tools.laptop_db import LAPTOP_TENANT, prepare
 
 KEY_ID = "names-1"
 KEY_FILE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Agent Zaaheen" / "keys" / "names.key"
@@ -114,6 +114,29 @@ async def paddle(  # noqa: PLR0913  # where from, where to, and the key
         await db.close()
 
 
+async def workspace_named(url: SecretStr, slug: str) -> UUID | None:
+    """The id of the active project at ``slug``; ``None`` if the install has none there."""
+    db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=1))
+    try:
+        found = await WorkspaceRows(db.scoped(LAPTOP_TENANT)).workspaces()
+    finally:
+        await db.close()
+    return next((w.workspace_id for w in found if w.slug == slug), None)
+
+
+def _where(slug: str) -> tuple[SecretStr, UUID] | None:
+    """The laptop database and the project at ``slug`` in it; ``None`` after saying which is missing."""
+    url = asyncio.run(prepare())
+    if url is None:
+        print("name-prints: the laptop database is not running. Start it: python -m tools.laptop_db up")
+        return None
+    workspace = asyncio.run(workspace_named(url, slug))
+    if workspace is None:
+        print(f"name-prints: there is no project at {slug!r} in the laptop database (nothing saved).")
+        return None
+    return url, workspace
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -126,7 +149,7 @@ def main(
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("make-key")
     read = sub.add_parser("paddle")
-    read.add_argument("--workspace", required=True, choices=[w.slug for w in LAPTOP_WORKSPACES])
+    read.add_argument("--workspace", required=True, help="the project's address, as on the dashboard")
     read.add_argument("--key-env", required=True, help="name of the env var holding the live Paddle key")
     ns = parser.parse_args(argv)
     if ns.command == "make-key":
@@ -144,11 +167,10 @@ def main(
     if not raw:
         print(f"name-prints: {ns.key_env} is not set (could not run, not a pass).")
         return 1
-    url = asyncio.run(prepare())
-    if url is None:
-        print("name-prints: the laptop database is not running. Start it: python -m tools.laptop_db up")
+    where = _where(ns.workspace)
+    if where is None:
         return 1
-    workspace = next(w.workspace_id for w in LAPTOP_WORKSPACES if w.slug == ns.workspace)
+    url, workspace = where
     try:
         saved = asyncio.run(
             paddle(

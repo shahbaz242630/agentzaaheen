@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BoardMessage, Card, ProjectDetail, ProjectSummary, Proposal, WorkspaceAgents } from "../api";
-import { BoardView } from "./BoardView";
+import { BoardView, INSTALL_WORKSPACE } from "./BoardView";
 import { greeting, healthSentence, keyFigure, spendThisMonth, waitingSentence, weekMinutes } from "./homeData";
 
 // 03:00 UTC is 07:00 in Dubai.
@@ -227,5 +227,62 @@ describe("the Home screen's figures", () => {
     const agent = { ...MINUTES, author: "agent" as const };
     expect(weekMinutes([old, agent], NOW)).toBeNull();
     expect(weekMinutes([old, MINUTES], NOW)).toBe(MINUTES);
+  });
+});
+
+describe("a fresh install's Home screen", () => {
+  // What a fresh install's database holds: only Agent Zaaheen's own workspace (white label, G4).
+  const OWN: ProjectSummary = {
+    id: INSTALL_WORKSPACE,
+    name: "Agent Zaaheen",
+    summary: "No data yet",
+    health: "unknown",
+    escalations: 0,
+    sample: false,
+    live: false,
+  };
+
+  function showOnly(workspaces: ProjectSummary[]) {
+    serve({
+      ...BASE,
+      [`/api/workspaces/${INSTALL_WORKSPACE}`]: { project: OWN, cards: [] } satisfies ProjectDetail,
+      [`/api/workspaces/${INSTALL_WORKSPACE}/agents`]: NO_AGENTS,
+      [`/api/workspaces/${INSTALL_WORKSPACE}/proposals`]: { proposals: [] },
+      [`/api/workspaces/${INSTALL_WORKSPACE}/board`]: { messages: [] },
+      "/api/github/repos": { repos: [], connected: false },
+    });
+    render(
+      <BoardView
+        workspaces={workspaces}
+        registry={null}
+        onOpen={vi.fn()}
+        onCustomize={vi.fn()}
+        notice={null}
+        onChanged={vi.fn()}
+        onAdded={vi.fn()}
+        now={now}
+      />,
+    );
+  }
+
+  it.each([
+    ["only its own workspace", [OWN]],
+    ["nothing at all", []],
+  ])("welcomes you and leads to adding a first project when there is %s", async (_name, workspaces) => {
+    showOnly(workspaces);
+    const welcome = screen.getByRole("region", { name: "Add your first project" });
+    expect(welcome).toHaveTextContent("Agent Zaaheen looks after your projects");
+    // No tiles, so nothing that is not the customer's own is shown as a project.
+    expect(screen.queryByRole("region", { name: "Project health" })).not.toBeInTheDocument();
+    await userEvent.click(within(welcome).getByRole("button", { name: "Add a project" }));
+    expect(await within(welcome).findByLabelText("Project name")).toBeInTheDocument();
+  });
+
+  it("shows the tiles and no welcome once the customer has a project of their own", () => {
+    showOnly([OWN, SAGE]);
+    expect(screen.queryByRole("region", { name: "Add your first project" })).not.toBeInTheDocument();
+    const tiles = screen.getByRole("region", { name: "Project health" });
+    expect(within(tiles).getByRole("button", { name: /Sage/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add a project" })).toBeInTheDocument();
   });
 });

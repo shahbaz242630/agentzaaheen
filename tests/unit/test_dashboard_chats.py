@@ -9,9 +9,9 @@ import pytest
 
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
+from tests.sample_install import LAPTOP_WORKSPACES
 from tests.unit.test_log_door_lines import lines
 from tools.dashboard_chats import ChatSweep
-from tools.laptop_db import LAPTOP_WORKSPACES
 
 
 class Forget:

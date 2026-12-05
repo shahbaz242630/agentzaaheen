@@ -49,6 +49,7 @@ from agentzaaheen.core.policy import (
     ImportItem,
     ImportLine,
     KeyImport,
+    WorkspaceControl,
 )
 from agentzaaheen.core.registry import load_registry
 from agentzaaheen.core.store import Database, DatabaseSettings, StoreError, WorkspaceRow, WorkspaceRows
@@ -64,7 +65,6 @@ from tools.dashboard_connections import (
     probe_opener,
     usable_key,
 )
-from tools.dashboard_sources import GITHUB_REPOS
 from tools.dashboard_supabase import supabase_list
 
 PLUGINS_ROOT = Path(__file__).resolve().parent.parent / "src" / "agentzaaheen" / "plugins"
@@ -86,14 +86,19 @@ class Skipped:
     why: str
 
 
-def server_keys(creds: Mapping[str, str], config: Path, projects: Sequence[str]) -> list[FlagKey]:
-    """The keys the server's dashboard reads today, from its credentials and its Supabase list."""
+def server_keys(
+    creds: Mapping[str, str], config: Path, projects: Sequence[str], repos: Mapping[str, str]
+) -> list[FlagKey]:
+    """The keys the server's dashboard reads today, from its credentials, its Supabase list and ``repos``.
+
+    ``repos`` is the repository each project reads, as saved with the project in the database.
+    """
     supabase = config / SUPABASE_LIST
     backends = supabase_list(supabase if supabase.is_file() else None, projects)
     return flag_keys(
         paddle_env=server_core.PADDLE_KEY if creds.get(server_core.PADDLE_KEY) else None,
         github_env=server_core.GITHUB_TOKEN if creds.get(server_core.GITHUB_TOKEN) else None,
-        repos={project: repo for project, repo in GITHUB_REPOS.items() if project in projects},
+        repos={project: repo for project, repo in repos.items() if project in projects},
         backends=backends,
     )
 
@@ -157,7 +162,8 @@ async def import_keys(  # noqa: PLR0913  # the database, the vault, the keys, an
 ) -> tuple[list[ImportLine], list[Skipped]]:
     """Import every key the server reads today that is not in the vault yet."""
     workspaces = await WorkspaceRows(db.scoped(tenant)).workspaces()
-    keys = server_keys(creds, config, [workspace.slug for workspace in workspaces])
+    repos = await WorkspaceControl(db, tenant, clock).repos()  # as saved with each project
+    keys = server_keys(creds, config, [workspace.slug for workspace in workspaces], repos)
     items, skipped = plan_items(
         keys, creds, workspaces=workspaces, held=await held_keys(db, tenant), found=found, attest=attest
     )

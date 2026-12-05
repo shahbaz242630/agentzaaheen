@@ -176,7 +176,6 @@ from tools.dashboard_scout import LaptopScout
 from tools.dashboard_search import add_search_options, caps_usable, search_chain
 from tools.dashboard_settings import LaptopSettings, schedule_source
 from tools.dashboard_sources import (
-    GITHUB_REPOS,
     Clock,
     ListNotUsableError,
     github_portfolio,
@@ -188,6 +187,7 @@ from tools.dashboard_stripe import DEFAULT_CURRENCY, stripe_portfolio
 from tools.dashboard_summaries import AlertLog, LaptopSummaries
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
+    Connected,
     LaptopBoard,
     LaptopClaudeKeys,
     LaptopCustomMcp,
@@ -221,12 +221,12 @@ SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server'
 ASK_TIMEOUT_S = 300.0  # one step of an asked agent: a short answer or one tool call
 MEANING_TIMEOUT_S = 30.0  # 16 passages take about 4 s on the server; a question well under 1 s
 DEFAULT_PORT = 8765
-# Which card each connector feeds, on which projects (handoffs/CONNECTORS-CHECKLIST).
-# Uptime is added per run, for the projects on the local list.
+# Which card each connector feeds, on which projects (handoffs/CONNECTORS-CHECKLIST): the flags'
+# Paddle and Stripe keys feed one project's cards. GitHub is added per run, for the projects that
+# read a repository, and uptime and Supabase for the projects on their local lists.
 CONNECTOR_CARDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "paddle": ("paddle", ("zaaheen",)),
     "stripe": ("stripe", ("zaaheen",)),
-    "github": (CODE_CARD, tuple(GITHUB_REPOS)),
 }
 
 type UptimeRules = dict[str, tuple[SiteRule, ...]]
@@ -236,10 +236,11 @@ type SupabaseList = dict[str, SupabaseProject]
 
 
 def wiring_for(
-    uptime: UptimeRules, backends: SupabaseList | None = None
+    uptime: UptimeRules, backends: SupabaseList | None = None, repos: Mapping[str, str] | None = None
 ) -> dict[str, tuple[str, tuple[str, ...]]]:
-    """Which card each connector feeds on this run (uptime and Supabase: only the projects listed)."""
+    """Which card each connector feeds on this run (GitHub, uptime and Supabase: only the projects listed)."""
     wiring = dict(CONNECTOR_CARDS)
+    wiring["github"] = (CODE_CARD, tuple(dashboard_sources.GITHUB_REPOS if repos is None else repos))
     if uptime:
         wiring["uptime"] = (UPTIME_CARD, tuple(uptime))
     if backends:
@@ -255,27 +256,30 @@ def load_plugins(bundles: Sequence[Path] = ()) -> Registry:
     return registry
 
 
-def registry_for(
+def registry_for(  # noqa: PLR0913  # what is shown, what is on disk, and the projects each connector feeds
     portfolio: Portfolio,
     bundles: Sequence[Path] = (),
     registry: Registry | None = None,
     uptime: UptimeRules | None = None,
     backends: SupabaseList | None = None,
+    *,
+    repos: Mapping[str, str] | None = None,
 ) -> RegistryPage:
     """The Customize page: what is on disk, with each connector judged from the cards it feeds."""
     found = load_plugins(bundles) if registry is None else registry
-    return registry_page(found, uses_from_cards(portfolio.project, wiring_for(uptime or {}, backends)))
+    return registry_page(found, uses_from_cards(portfolio.project, wiring_for(uptime or {}, backends, repos)))
 
 
 def contract_sample() -> str:
     """The sample API answers as JSON, for the UI's tests to check against its zod shapes."""
     portfolio = SamplePortfolio(CONTRACT_TIME)
     projects = portfolio.projects()
+    made_up = {p.id: f"example/{p.id}" for p in projects}  # each sample project reads a made-up repository
     answers = {
         "projects": [p.model_dump(mode="json") for p in projects],
         "details": {p.id: _detail_json(portfolio, p.id) for p in projects},
         "models": portfolio.models().model_dump(mode="json"),
-        "registry": registry_for(portfolio).model_dump(mode="json"),
+        "registry": registry_for(portfolio, repos=made_up).model_dump(mode="json"),
     }
     return json.dumps(answers, indent=2, ensure_ascii=False) + "\n"
 
@@ -304,15 +308,17 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     watchers: list[UptimeLive] | None = None,
     slo: SloBook | None = None,
     vaulted: Vaulted | None = None,
+    repos: Mapping[str, str] | None = None,
 ) -> tuple[Portfolio | None, list[str]]:
     """The portfolio with every requested real source laid over the sample, and what is real.
 
     A connector in ``off`` (switched off on the Customize page) is not read at all, nor a flag's
-    key already in the vault (``vaulted``: its connection serves the card, F21).
+    key already in the vault (``vaulted``: its connection serves the card, F21). GitHub reads
+    ``repos`` (each project's saved repository; without it, ``GITHUB_REPOS``: none).
     Paddle, GitHub and Supabase are read again every hour (uptime has its own 5-minute watch).
     """
     vaulted = vaulted or Vaulted()
-    repos = vaulted.repos(dashboard_sources.GITHUB_REPOS, ns.github_token_env)
+    repos = vaulted.repos(dashboard_sources.GITHUB_REPOS if repos is None else repos, ns.github_token_env)
     backends = vaulted.backends(backends or {})
     portfolio: Portfolio | None = None
     live: list[str] = []
@@ -610,6 +616,21 @@ def _preflight(ns: argparse.Namespace, static_dir: Path) -> int | None:
     return None
 
 
+def install_projects(connected: Connected | None, clock: Clock) -> tuple[frozenset[str], dict[str, str]]:
+    """The projects the local lists may name, and the repository each one reads (white label, G4).
+
+    With the database: the install's own (every address it has used; a fresh install has none, which
+    is said). Without one: the sample's projects, which read no repository.
+    """
+    if connected is None:
+        return frozenset(p.id for p in SamplePortfolio(clock()).projects()), dict(
+            dashboard_sources.GITHUB_REPOS
+        )
+    if all(w.slug == laptop_db.INSTALL_SLUG for w in connected.workspaces):
+        print('dashboard: there are no projects yet; add your first on the Home page ("Add a project").')
+    return connected.slugs, dict(connected.repos)
+
+
 def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside world; one line per start-up part
     ns: argparse.Namespace,
     env: Mapping[str, str],
@@ -625,8 +646,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     connected = connect(registry, prepare) if ns.switches else None
     if ns.switches and connected is None:
         return 1
+    projects, repos = install_projects(connected, clock)
     try:
-        projects = {p.id for p in SamplePortfolio(clock()).projects()}
         uptime = uptime_list(ns.uptime, projects)
         backends = supabase_list(ns.supabase, projects)
         checks = healthchecks_list(ns.healthchecks, projects)
@@ -639,6 +660,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         listed_docs = knowledge_settings(ns.knowledge)
         our_docs = company_settings(ns.company_knowledge)
         off = off_connectors(connected.standing, registry) if connected else frozenset[str]()
+        if ns.github_token_env and "github" not in off and not repos:
+            print("dashboard: no project reads a GitHub repository yet, so GitHub was not read.")
         alerts = AlertLog(clock)  # the phone alerts, counted for the daily summaries
         watchers: list[UptimeLive] = []
         with span("dashboard start"):  # every start-up read in one trace
@@ -654,6 +677,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 watchers=watchers,
                 slo=slo,
                 vaulted=in_vault(connected.url if connected else None, laptop_db.LAPTOP_TENANT),
+                repos=repos,
             )
     except (_NotStartedError, ListNotUsableError):
         return 1
@@ -670,7 +694,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         switches = LaptopSwitches(
             connected.url,
             registry,
-            uses_from_cards(chosen.project, wiring_for(uptime, backends)),
+            uses_from_cards(chosen.project, wiring_for(uptime, backends, repos)),
             clock,
             site=Site(origin=f"http://localhost:{ns.port}"),
             enrol_code=code,
@@ -692,7 +716,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     github_token = (env.get(ns.github_token_env or "", "") if "github" not in off else "").strip()
     usable = SecretStr(github_token) if github_token and usable_secret(github_token) else None
     adding = LaptopAdding(switches, usable, transport) if switches is not None else None
-    profiles = LaptopProfiles(usable, _repos_of(switches), clock, transport)
+    profiles = LaptopProfiles(usable, _repos_of(switches, repos), clock, transport)
     scout = _scout(
         ns.model_url,
         switches,
@@ -703,15 +727,15 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         transport=transport,
     )
     meaning = _meaning(ns.model_url, switches, transport) if ns.meaning else None
-    # The workspaces the door knows (ADR-039): the laptop database's, or the fixed five without it.
-    known = connected.workspaces if connected else laptop_db.LAPTOP_WORKSPACES
+    # The workspaces the door knows (ADR-039): the laptop database's, or the sample's without it.
+    known = connected.workspaces if connected else sample_workspaces(chosen)
     # Read again whenever a workspace is archived or brought back.
     directory = WorkspaceDirectory(known)
     # Services connected on the Customize page (F21): Connect, live cards, their reader, the import banner.
     wiring = connections_for(
         ns, env, registry, plugins_root=PLUGINS_ROOT, laptop=switches, directory=directory, off=off,
         tenant=laptop_db.LAPTOP_TENANT, keyring=keyring, clock=clock, transport=transport,
-        repos=dashboard_sources.GITHUB_REPOS, backends=backends,
+        repos=repos, backends=backends,
     )  # fmt: skip
     flagged, chosen = chosen, wiring.board(chosen) if wiring is not None else chosen
     # Our server folders' passages go with a project's chat question (F18 3a) and to agents asked there
@@ -749,6 +773,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             fixes=fixes,
             logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
             slo=slo,
+            repos=repos,
         )
         if chat is None:
             return 1
@@ -813,7 +838,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and ns.folders
         else None
     )
-    page = registry_for(flagged, registry=registry, uptime=uptime, backends=backends)  # the flags' cards
+    page = registry_for(flagged, registry=registry, uptime=uptime, backends=backends, repos=repos)
     app = create_app(
         chosen,
         static_dir=static_dir,
@@ -1165,15 +1190,24 @@ def _briefing_ping(env: Mapping[str, str], ping_env: str | None, topic: SecretSt
     return SecretStr(raw)
 
 
-def _repos_of(switches: LaptopSwitches | None) -> Repos:
-    """Where each workspace's repository is read from: the laptop database, or the fixed list without it."""
+def _repos_of(switches: LaptopSwitches | None, repos: Mapping[str, str]) -> Repos:
+    """Where each workspace's repository is read from: the laptop database, or ``repos`` without it."""
     if switches is not None:
         return switches.repos_in_use
 
     async def fixed() -> Mapping[str, str]:
-        return laptop_db.LAPTOP_REPOS
+        return repos
 
     return fixed
+
+
+def sample_workspaces(portfolio: Portfolio) -> tuple[WorkspaceRow, ...]:
+    """The workspaces of a dashboard with no database: the sample's projects, then Agent Zaaheen itself."""
+    made = tuple(
+        WorkspaceRow(workspace_id=laptop_db.workspace_id(p.id), slug=p.id, name=p.name)
+        for p in portfolio.projects()
+    )
+    return (*made, laptop_db.INSTALL_WORKSPACE)
 
 
 def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, and the outside world
@@ -1188,16 +1222,18 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
     fixes: Mapping[str, Project],
     logs: LogFolder | None,
     slo: SloBook | None = None,
+    repos: Mapping[str, str] | None = None,
 ) -> ChatBackend | None:
     """The chat, with tools for what is on (with switches, it asks them before every question)."""
     raw = raw_token.strip()
     token = SecretStr(raw) if raw and usable_secret(raw) else None
+    repos = dashboard_sources.GITHUB_REPOS if repos is None else repos
     if switches is None:
         tools, skills = tools_for(
             registry,
             PLUGINS_ROOT,
             token,
-            GITHUB_REPOS,
+            repos,
             clock,
             transport=transport,
             fixes=fixes,
@@ -1212,7 +1248,7 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
             registry,
             PLUGINS_ROOT,
             token,
-            GITHUB_REPOS,
+            repos,
             clock,
             transport=transport,
             standing=standing,

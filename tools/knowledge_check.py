@@ -50,6 +50,7 @@ from agentzaaheen.core.store import (
     KnowledgeRows,
     Passage,
     WorkspaceRow,
+    WorkspaceRows,
 )
 from tools import laptop_db, vault_key
 from tools.dashboard import load_plugins
@@ -108,7 +109,6 @@ async def score(
 ) -> int:
     """Search every question as the chat would; print each result; the number that passed."""
     db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=2))
-    by_slug = {w.slug: w for w in laptop_db.LAPTOP_WORKSPACES}
 
     async def rows(workspace: WorkspaceRow) -> KnowledgeRows:
         return KnowledgeRows(db.scoped(laptop_db.LAPTOP_TENANT, workspace.workspace_id))
@@ -120,6 +120,8 @@ async def score(
     ours = LaptopCompanyKnowledge(board, meaning=meaning)
     passed = 0
     try:
+        # The install's own projects, as the dashboard has them (a fresh install has none).
+        by_slug = {w.slug: w for w in await WorkspaceRows(db.scoped(laptop_db.LAPTOP_TENANT)).workspaces()}
         for question in questions:
             workspace = by_slug.get(question.project)
             if question.project == BOARD:

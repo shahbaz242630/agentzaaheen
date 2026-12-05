@@ -88,12 +88,18 @@ def test_a_database_that_fails_imports_nothing(tmp_path: Path, capsys: pytest.Ca
 
 def test_the_keys_are_the_ones_the_server_reads_today(tmp_path: Path) -> None:
     creds = {server_core.PADDLE_KEY: PADDLE_KEY, server_core.GITHUB_TOKEN: GH_KEY}
-    keys = server_keys(creds, tmp_path, ["zaaheen"])  # no supabase.yaml here
+    repos = {"zaaheen": "owner/zaaheen", "gone": "owner/gone"}  # as saved with each project
+    keys = server_keys(creds, tmp_path, ["zaaheen"], repos)  # no supabase.yaml here
     assert [(k.id, k.env) for k in keys] == [
         ("zaaheen/paddle", server_core.PADDLE_KEY),
         ("zaaheen/github", server_core.GITHUB_TOKEN),
     ]
-    assert server_keys({}, tmp_path, ["zaaheen"]) == []
+    assert server_keys({}, tmp_path, ["zaaheen"], repos) == []
+
+
+def test_a_project_with_no_saved_repository_has_no_github_key_to_import(tmp_path: Path) -> None:
+    creds = {server_core.GITHUB_TOKEN: GH_KEY}
+    assert server_keys(creds, tmp_path, ["zaaheen"], {}) == []
 
 
 def test_each_key_is_tried_or_skipped_with_a_reason() -> None:

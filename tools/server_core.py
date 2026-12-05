@@ -11,7 +11,8 @@ runs (``tools.dashboard --switches``), with three differences:
   named in capitals (``PADDLE_LIVE_API_KEY_ZAAHEEN``, ``SUPABASE_READ_TOKEN_*``
   …) is handed to the dashboard under that name, as the laptop's env vars are.
 - **The database** is the server's Postgres on 127.0.0.1, set up the same way
-  as the laptop's (roles, migrations, the five workspaces).
+  as the laptop's (roles, migrations, the tenant and the install's own workspace;
+  our projects are already in it, and a fresh install starts with none).
 - **Nothing reaches the phone unless ``--send`` is given.** The laptop sends
   the alerts and the briefing until the server has proved itself; two senders
   would mean two of everything. With ``--send`` the ntfy topic and the

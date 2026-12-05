@@ -45,6 +45,7 @@ from agentzaaheen.core.store import (
     StoreError,
     StoreErrorCode,
 )
+from tests import sample_install
 from tests.fixtures.name_prints import PRINTER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import Server, connect_as, run
@@ -70,7 +71,9 @@ def laptop_url(server: Server) -> Iterator[SecretStr]:
     # Named like the conftest's scratch databases, so an interrupted run is cleaned up next session.
     name = f"e_{uuid4().hex}"
     try:
-        yield run(laptop_db.set_up(server.admin_url, name))
+        url = run(laptop_db.set_up(server.admin_url, name))
+        run(sample_install.seed(url))  # a fresh install has no projects; these tests want ours
+        yield url
     finally:
         run(
             _admin(
@@ -127,6 +130,36 @@ def test_set_up_twice_is_safe_and_the_dashboard_gets_least_privilege(
 
     with pytest.raises(asyncpg.InsufficientPrivilegeError):
         run(delete_switches())
+
+
+def test_a_fresh_set_up_has_no_projects_and_no_repositories_only_its_own_workspace(
+    ui: Path, server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # White label (G4): a customer's install starts empty and adds its own projects from the dashboard.
+    name = f"e_{uuid4().hex}"
+    try:
+        url = run(laptop_db.set_up(server.admin_url, name))
+
+        async def found() -> SecretStr:
+            return url
+
+        connected = dashboard_switches.connect(dashboard.load_plugins(), found)
+        assert connected is not None
+        assert connected.workspaces == (laptop_db.INSTALL_WORKSPACE,)
+        assert connected.slugs == frozenset({laptop_db.INSTALL_SLUG})
+        assert dict(connected.repos) == {}
+        with TestClient(start(ui, url), base_url="http://127.0.0.1") as client:
+            listed = client.get("/api/workspaces").json()
+        assert [w["id"] for w in listed] == [laptop_db.INSTALL_SLUG]
+        assert "there are no projects yet" in capsys.readouterr().out
+    finally:
+        run(
+            _admin(
+                server,
+                f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)',
+                f"DROP ROLE IF EXISTS {laptop_db.APP}, {laptop_db.OWNER}",
+            )
+        )
 
 
 def test_a_switch_turned_off_stays_off_after_a_restart(ui: Path, laptop_url: SecretStr) -> None:
@@ -546,7 +579,7 @@ NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
 # ---------------------------------------------------------------- Board inspection (ADR-039, amended 24 Oct)
 
 
-LAPTOP = WorkspaceDirectory(laptop_db.LAPTOP_WORKSPACES)
+LAPTOP = WorkspaceDirectory(sample_install.LAPTOP_WORKSPACES)
 
 
 def _switches(url: SecretStr) -> dashboard_switches.LaptopSwitches:
@@ -560,7 +593,7 @@ def _switches(url: SecretStr) -> dashboard_switches.LaptopSwitches:
 
 
 def test_a_board_inspection_is_written_to_the_audit_log(laptop_url: SecretStr) -> None:
-    eva = next(w for w in laptop_db.LAPTOP_WORKSPACES if w.slug == "eva")
+    eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
 
     async def body() -> list[AuditRow]:
         switches = _switches(laptop_url)
@@ -593,7 +626,7 @@ def test_a_look_at_an_unknown_workspace_raises_and_writes_nothing(laptop_url: Se
 
 
 def test_the_agents_tab_and_removal_reach_the_laptop_database(laptop_url: SecretStr) -> None:
-    eva = next(w for w in laptop_db.LAPTOP_WORKSPACES if w.slug == "eva")
+    eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
     on = SwitchIn(enabled=True, cap_minor=500)
 
     async def body() -> list[object]:
@@ -626,7 +659,7 @@ def test_the_agents_tab_and_removal_reach_the_laptop_database(laptop_url: Secret
         AgentVerdict.UNKNOWN_AGENT,
         AgentVerdict.NEEDS_PASSKEY,
         "registry.no_passkey",
-        len(laptop_db.LAPTOP_WORKSPACES),
+        len(sample_install.LAPTOP_WORKSPACES),
         [],
         LifecycleVerdict.NEEDS_PASSKEY,
         LifecycleVerdict.NEEDS_PASSKEY,
@@ -644,9 +677,9 @@ def test_the_daily_summaries_reach_the_laptop_database(
     ) as client:
         assert client.get("/api/summaries").json() == {"connected": True, "workspaces": {}}
         made = client.post("/api/summaries/make", json={}, headers=OURS)
-        assert made.json() == {"made": len(laptop_db.LAPTOP_WORKSPACES), "failed": 0}
+        assert made.json() == {"made": len(sample_install.LAPTOP_WORKSPACES), "failed": 0}
         lines = client.get("/api/summaries").json()["workspaces"]
-        assert set(lines) == {w.slug for w in laptop_db.LAPTOP_WORKSPACES}
+        assert set(lines) == {w.slug for w in sample_install.LAPTOP_WORKSPACES}
         (day,) = client.get("/api/workspaces/eva/summaries").json()["days"]
         assert day["summary"]["sample_left_out"]  # sample cards are named, never counted
         assert client.get("/api/briefings").json() == {"connected": True, "briefings": []}
@@ -714,7 +747,7 @@ class _NamingJob:
 
 
 def test_the_dashboards_runner_checks_findings_for_our_customers_names(laptop_url: SecretStr) -> None:
-    eva = next(w for w in laptop_db.LAPTOP_WORKSPACES if w.slug == "eva")
+    eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
 
     async def body() -> str:
         switches = dashboard_switches.LaptopSwitches(
@@ -801,7 +834,7 @@ def test_a_plugin_skill_approved_with_windows_hello_reaches_the_chat(
 
 
 def test_the_chairman_posts_on_a_projects_board_from_the_laptop(laptop_url: SecretStr) -> None:
-    eva = next(w for w in laptop_db.LAPTOP_WORKSPACES if w.slug == "eva")
+    eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
 
     async def body() -> tuple[str, list[str]]:
         switches = _switches(laptop_url)
