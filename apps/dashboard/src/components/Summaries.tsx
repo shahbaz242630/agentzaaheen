@@ -9,6 +9,7 @@ import {
   type WorkspaceSummaries,
 } from "../api";
 import { ago, capWords, explainUnknown, formatValue, money } from "../format";
+import { Panel } from "./ui/Panel";
 
 // Daily summaries and the Board's briefings (F17 slice 6). Every word of a summary was written by code
 // from what Agent Zaaheen holds; this page only lays it out. What could not be read always comes first.
@@ -290,24 +291,21 @@ export function BriefingsPanel({ onMade }: { onMade: () => void }) {
   };
   if (load.state === "off") return null; // no database: the cards already say "not set up yet"
   return (
-    <section aria-labelledby="briefings" className="rounded-2xl border border-line bg-panel p-5">
+    <Panel title="Morning briefings" meta="last 7 days">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 id="briefings" className="font-semibold text-ink">
-          Morning briefings
-        </h2>
+        <p className="min-w-0 flex-1 basis-60 text-[13px] text-muted">
+          Summaries are made at 05:00 and the briefing goes to your phone at 07:00. Making them now does not send
+          anything.
+        </p>
         <button
           type="button"
           onClick={makeNow}
           disabled={making === "busy"}
-          className="ml-auto min-h-11 rounded-lg border border-line bg-panel px-4 text-sm font-medium text-ink hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-60"
+          className="min-h-11 rounded-md border border-line-strong bg-raised px-3 text-[13px] font-medium text-ink hover:border-faint focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-45"
         >
           {making === "busy" ? "Making…" : "Make today's summaries now"}
         </button>
       </div>
-      <p className="mt-1 text-sm text-muted">
-        Summaries are made at 05:00 and the briefing goes to your phone at 07:00. Making them now does not send
-        anything.
-      </p>
       {making !== "idle" && making !== "busy" && (
         <p role="status" className="mt-2 text-sm text-ink">
           {making}
@@ -327,17 +325,17 @@ export function BriefingsPanel({ onMade }: { onMade: () => void }) {
             {load.data.map((b) => {
               const state = briefingState(b);
               return (
-                <li key={b.day} className="flex flex-col gap-1 py-3">
+                <li key={b.day} className="flex flex-col gap-1 py-3 last:pb-0">
                   <span className="flex flex-wrap items-baseline gap-x-3">
-                    <span className="font-medium text-ink">{dayWords(b.day)}</span>
-                    <span className={`text-sm ${state.tone}`}>{state.words}</span>
+                    <span className="text-[13.5px] font-medium text-ink">{dayWords(b.day)}</span>
+                    <span className={`text-[12.5px] ${state.tone}`}>{state.words}</span>
                   </span>
-                  <p className="whitespace-pre-line text-sm text-muted">{b.message}</p>
+                  <p className="text-[13px] whitespace-pre-line text-body">{b.message}</p>
                 </li>
               );
             })}
           </ul>
         ))}
-    </section>
+    </Panel>
   );
 }

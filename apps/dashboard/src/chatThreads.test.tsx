@@ -60,7 +60,7 @@ function answered(text: string): Promise<Response> {
 }
 
 async function open(name: string) {
-  const nav = await screen.findByRole("navigation", { name: "Workspaces" });
+  const nav = await screen.findByRole("navigation", { name: "Projects" });
   await userEvent.click(within(nav).getByRole("button", { name: new RegExp(name) }));
   await screen.findByRole("heading", { level: 1, name });
 }

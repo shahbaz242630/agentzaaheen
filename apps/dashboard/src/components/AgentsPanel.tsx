@@ -1,4 +1,4 @@
-import { Fingerprint, Plus, Power, X } from "lucide-react";
+import { Bot, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
 import {
@@ -17,6 +17,7 @@ import { AgentAsk } from "./AgentAsk";
 import { BoardPanel } from "./BoardPanel";
 import { ProposalsPanel } from "./ProposalsPanel";
 import { ScoutPanel } from "./ScoutPanel";
+import { BTN, BTN_PRIMARY, CHIP, FIELD, LABEL, OnOffSwitch, Sect } from "./ui/AgentsKit";
 
 export { capWords, centsFrom, money };
 
@@ -56,10 +57,22 @@ function said(failure: unknown): string {
   return (code && REASON[code]) ?? "That did not work. Please try again.";
 }
 
-const BUTTON = [
-  "inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-panel px-4 text-sm font-medium text-ink",
-  "hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50",
-].join(" ");
+// The model an agent runs on, in words. local-gemma is our own model on our server, never a cloud one.
+function modelWords(model: string): string {
+  return model === "local-gemma" ? "Gemma (our server)" : model;
+}
+
+const PERMISSION: Record<RoleChoice["permission"], string> = {
+  read: "read only",
+  draft: "reads and drafts",
+  act: "acts: only ever a proposal for you",
+};
+
+// How much of a cap is spent, for the small bar beside the figures (the figures say it in words).
+function share(spent: number, cap: number | null): number {
+  if (cap === null || cap === 0) return spent > 0 ? 100 : 0;
+  return Math.min(100, Math.round((spent / cap) * 100));
+}
 
 interface Props {
   slug: string;
@@ -185,7 +198,8 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
   if (loaded.state === "loading") return <p className="text-sm text-muted">Loading…</p>;
   if (loaded.state === "failed") {
     return (
-      <p role="alert" className="text-sm text-alert">
+      <p role="alert" className="flex items-center gap-2 text-sm text-alert">
+        <SquareX className="size-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
         Could not load the agents.
       </p>
     );
@@ -193,22 +207,65 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
   const data = loaded.data;
   if (!data.switches) {
     return (
-      <div className="rounded-2xl border border-dashed border-line bg-panel p-5">
-        <h2 className="font-semibold text-ink">No agents yet</h2>
-        <p className="mt-1 text-sm text-muted">{REASON["agents.read_only"]}</p>
+      <div className="rounded-lg border border-dashed border-line-strong bg-panel p-5">
+        <h2 className="text-[15px] font-semibold text-ink">No agents yet</h2>
+        <p className="mt-1 text-[13px] text-muted">{REASON["agents.read_only"]}</p>
       </div>
     );
   }
   const given = new Set(data.agents.map((a) => a.role_id));
   const free = roles.filter((r) => !given.has(r.id));
+  const roleOf = new Map(roles.map((r) => [r.id, r]));
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="@container flex flex-col gap-3">
       {problem !== null && (
-        <p role="alert" className="rounded-xl border border-alert bg-alert-soft px-4 py-2.5 text-sm text-ink">
+        <p role="alert" className="flex gap-2 rounded-lg border border-alert-line bg-alert-soft px-4 py-2.5 text-[13px] text-ink">
+          <SquareX className="mt-0.5 size-4 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
           {problem}
         </p>
       )}
+
+      <section
+        aria-labelledby="workspace-switch"
+        className="flex flex-wrap items-center gap-x-[18px] gap-y-3 rounded-lg border border-line bg-panel px-4 py-3 shadow-panel"
+      >
+        <h2 id="workspace-switch" className="sr-only">
+          {name}'s agents are {data.enabled ? "on" : "paused"}
+        </h2>
+        <OnOffSwitch
+          on={data.enabled}
+          label="Agents in this workspace"
+          text="Agents in this workspace"
+          words={["On", "Paused"]}
+          disabled={busy}
+          onToggle={() => void setWorkspace({ enabled: !data.enabled, cap_minor: data.cap_minor })}
+        />
+        <div className="flex flex-wrap items-center gap-2.5 text-[13px] text-body">
+          <span>
+            Monthly cap <span className="figure text-ink">{capWords(data.cap_minor)}</span>
+          </span>
+          <span aria-hidden="true" className="h-1.5 w-[120px] overflow-hidden rounded-[3px] border border-line bg-well">
+            <span
+              className="block h-full rounded-[3px] bg-brand"
+              style={{ width: `${String(share(data.spent_minor, data.cap_minor))}%` }}
+            />
+          </span>
+          <span>
+            spent <span className="figure text-ink">{money(data.spent_minor)}</span> this month
+          </span>
+        </div>
+        <CapField
+          label={`Monthly cap for ${name} (USD)`}
+          cap={data.cap_minor}
+          disabled={busy}
+          onSave={(cap) => void setWorkspace({ enabled: data.enabled, cap_minor: cap })}
+          className="sm:ml-auto"
+        />
+        {data.cap_minor === null && (
+          <p className="basis-full text-[12.5px] text-muted">Nothing can spend until you set a cap.</p>
+        )}
+      </section>
 
       <ScoutPanel
         key={slug}
@@ -221,94 +278,118 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
         askNow={askScout}
       />
 
-      <section aria-labelledby="workspace-switch" className="rounded-2xl border border-line bg-panel p-5">
-        <h2 id="workspace-switch" className="font-semibold text-ink">
-          {name}'s agents are {data.enabled ? "on" : "paused"}
-        </h2>
-        <p className="mt-1 text-sm text-muted">
-          Monthly cap {capWords(data.cap_minor)} · spent {money(data.spent_minor)} this month.
-          {data.cap_minor === null && " Nothing can spend until you set a cap."}
-        </p>
-        <div className="mt-3 flex flex-wrap items-end gap-3">
-          <button
-            type="button"
-            className={BUTTON}
-            disabled={busy}
-            onClick={() => void setWorkspace({ enabled: !data.enabled, cap_minor: data.cap_minor })}
-          >
-            {data.enabled ? <Power className="size-4" aria-hidden="true" /> : <Fingerprint className="size-4" aria-hidden="true" />}
-            {data.enabled ? `Pause ${name}` : `Switch ${name} on`}
-          </button>
-          <CapField
-            label={`Monthly cap for ${name} (USD)`}
-            cap={data.cap_minor}
-            disabled={busy}
-            onSave={(cap) => void setWorkspace({ enabled: data.enabled, cap_minor: cap })}
-          />
+      <div className="grid items-start gap-3 @4xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
+        <section aria-labelledby="agent-list" className="grid gap-3">
+          <h2 id="agent-list" className="sr-only">
+            Agents
+          </h2>
+          {data.agents.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-line-strong bg-panel px-4 py-3.5 text-[13px] text-muted">
+              No agents yet. Nothing runs until you add one, switch it on and give it a cap.
+            </p>
+          ) : (
+            <ul className="grid gap-3">
+              {data.agents.map((agent) => (
+                <li key={agent.id}>
+                  <AgentCard
+                    slug={slug}
+                    agent={agent}
+                    role={roleOf.get(agent.role_id)}
+                    choices={choices}
+                    busy={busy}
+                    onSwitch={(change) => void setAgent(agent, change)}
+                    onGive={(giving) => void giveTool(agent, giving)}
+                    onTake={(tool) => void act(() => api.takeTool(slug, agent.id, tool))}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+          <AddAgent roles={free} disabled={busy} onAdd={(id) => void act(() => api.giveAgent(slug, id))} />
+        </section>
+
+        <div className="grid gap-3">
+          <ProposalsPanel key={`proposals-${slug}`} slug={slug} name={name} />
+          <BoardPanel key={`board-${slug}`} slug={slug} name={name} />
         </div>
-      </section>
-
-      <section aria-labelledby="agent-list" className="flex flex-col gap-3">
-        <h2 id="agent-list" className="font-semibold text-ink">
-          Agents
-        </h2>
-        {data.agents.length === 0 ? (
-          <p className="text-sm text-muted">
-            No agents yet. Nothing runs until you add one, switch it on and give it a cap.
-          </p>
-        ) : (
-          <ul className="flex flex-col divide-y divide-line rounded-2xl border border-line bg-panel">
-            {data.agents.map((agent) => (
-              <li key={agent.id} className="flex flex-col gap-3 px-5 py-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="font-medium text-ink">{agent.title}</p>
-                    <p className="text-sm text-muted">
-                      {agent.enabled ? "On" : "Off"} · Model: Gemma (local) · cap {capWords(agent.cap_minor)} · spent{" "}
-                      {money(agent.spent_minor)} this month
-                    </p>
-                    {agent.newer_version && (
-                      <p className="text-sm text-muted">Its role pack changed; it keeps running the copy it was given.</p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className={BUTTON}
-                    disabled={busy}
-                    onClick={() => void setAgent(agent, { enabled: !agent.enabled, cap_minor: agent.cap_minor })}
-                  >
-                    {agent.enabled ? (
-                      <Power className="size-4" aria-hidden="true" />
-                    ) : (
-                      <Fingerprint className="size-4" aria-hidden="true" />
-                    )}
-                    {agent.enabled ? `Switch ${agent.title} off` : `Switch ${agent.title} on`}
-                  </button>
-                </div>
-                <CapField
-                  label={`Monthly cap for ${agent.title} (USD)`}
-                  cap={agent.cap_minor}
-                  disabled={busy}
-                  onSave={(cap) => void setAgent(agent, { enabled: agent.enabled, cap_minor: cap })}
-                />
-                <AgentTools
-                  agent={agent}
-                  choices={choices}
-                  disabled={busy}
-                  onGive={(giving) => void giveTool(agent, giving)}
-                  onTake={(tool) => void act(() => api.takeTool(slug, agent.id, tool))}
-                />
-                <AgentAsk slug={slug} agent={agent} />
-              </li>
-            ))}
-          </ul>
-        )}
-        <AddAgent roles={free} disabled={busy} onAdd={(id) => void act(() => api.giveAgent(slug, id))} />
-      </section>
-
-      <ProposalsPanel key={`proposals-${slug}`} slug={slug} name={name} />
-      <BoardPanel key={`board-${slug}`} slug={slug} name={name} />
+      </div>
     </div>
+  );
+}
+
+interface CardProps {
+  slug: string;
+  agent: AgentOut;
+  role: RoleChoice | undefined;
+  choices: ToolChoice[];
+  busy: boolean;
+  onSwitch: (change: SwitchChange) => void;
+  onGive: (giving: Giving) => void;
+  onTake: (tool: { server_id: string; tool: string }) => void;
+}
+
+// One agent as an A2 card: who it is and its switch, the tools it may use, its cap, asking it, its answers.
+function AgentCard({ slug, agent, role, choices, busy, onSwitch, onGive, onTake }: CardProps) {
+  const heading = useId();
+  return (
+    <article aria-labelledby={heading} className="rounded-lg border border-line bg-panel shadow-panel">
+      <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3.5">
+        <span aria-hidden="true" className="grid size-[34px] shrink-0 place-items-center rounded-[7px] bg-brand-soft text-brand">
+          <Bot className="size-[18px]" strokeWidth={1.8} />
+        </span>
+        <div className="min-w-0">
+          <h3 id={heading} className="text-[15px] font-semibold tracking-[-0.015em] text-ink">
+            {agent.title}
+          </h3>
+          <p className="flex flex-wrap gap-x-3.5 text-[12.5px] text-muted">
+            <span>Model: {modelWords(agent.model)}</span>
+            <span>
+              Cap {capWords(agent.cap_minor)} · spent {money(agent.spent_minor)} this month
+            </span>
+          </p>
+          {agent.newer_version && (
+            <p className="text-[12.5px] text-muted">Its role pack changed; it keeps running the copy it was given.</p>
+          )}
+        </div>
+        <OnOffSwitch
+          on={agent.enabled}
+          label={`${agent.title} agent`}
+          disabled={busy}
+          onToggle={() => {
+            onSwitch({ enabled: !agent.enabled, cap_minor: agent.cap_minor });
+          }}
+          className="ml-auto"
+        />
+      </div>
+      {role !== undefined && (
+        <Sect>
+          <span className={`${LABEL} mb-1.5`}>Tools it may use ({PERMISSION[role.permission]})</span>
+          {role.tools.length === 0 ? (
+            <p className="text-[13px] text-muted">None: its job card names no tools.</p>
+          ) : (
+            <ul aria-label={`Tools ${agent.title} may use`} className="flex flex-wrap gap-1.5">
+              {role.tools.map((tool) => (
+                <li key={tool} className={CHIP}>
+                  {tool}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Sect>
+      )}
+      <Sect>
+        <CapField
+          label={`Monthly cap for ${agent.title} (USD)`}
+          cap={agent.cap_minor}
+          disabled={busy}
+          onSave={(cap) => {
+            onSwitch({ enabled: agent.enabled, cap_minor: cap });
+          }}
+        />
+      </Sect>
+      <AgentTools agent={agent} choices={choices} disabled={busy} onGive={onGive} onTake={onTake} />
+      <AgentAsk slug={slug} agent={agent} />
+    </article>
   );
 }
 
@@ -317,22 +398,25 @@ interface CapProps {
   cap: number | null;
   disabled: boolean;
   onSave: (cap: number | null) => void;
+  className?: string;
 }
 
-function CapField({ label, cap, disabled, onSave }: CapProps) {
+function CapField({ label, cap, disabled, onSave, className = "" }: CapProps) {
   const id = useId();
   const [text, setText] = useState(cap === null ? "" : (cap / 100).toFixed(2));
   const parsed = centsFrom(text);
   return (
     <form
-      className="flex flex-wrap items-end gap-2"
+      className={className}
       onSubmit={(event) => {
         event.preventDefault();
         if (parsed !== "bad") onSave(parsed);
       }}
     >
-      <label htmlFor={id} className="flex flex-col gap-1 text-sm text-muted">
+      <label htmlFor={id} className={`${LABEL} mb-1.5`}>
         {label}
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
         <input
           id={id}
           inputMode="decimal"
@@ -342,12 +426,12 @@ function CapField({ label, cap, disabled, onSave }: CapProps) {
           onChange={(event) => {
             setText(event.target.value);
           }}
-          className="min-h-11 w-36 rounded-lg border border-line bg-panel px-3 text-ink"
+          className={`${FIELD} figure block min-h-9 w-28`}
         />
-      </label>
-      <button type="submit" className={BUTTON} disabled={disabled || parsed === "bad" || parsed === cap}>
-        Save cap
-      </button>
+        <button type="submit" className={BTN} disabled={disabled || parsed === "bad" || parsed === cap}>
+          Save cap
+        </button>
+      </div>
     </form>
   );
 }
@@ -374,26 +458,29 @@ function AgentTools({ agent, choices, disabled, onGive, onTake }: ToolsProps) {
   const picked = open.find((c) => key(c.server_id, c.tool) === chosen);
   if (agent.tools.length === 0 && choices.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2">
-      <p className="text-sm font-medium text-ink">
+    <Sect className="flex flex-col gap-2.5">
+      <p className={LABEL}>
         Custom tools ({String(agent.tools.length)} of {String(MAX_TOOLS)})
       </p>
       {agent.tools.length > 0 && (
-        <ul className="flex flex-col gap-1.5">
+        <ul className="flex flex-col gap-2">
           {agent.tools.map((tool) => (
-            <li key={key(tool.server_id, tool.tool)} className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-ink">
+            <li key={key(tool.server_id, tool.tool)} className="flex flex-wrap items-center gap-2 text-[13px]">
+              <span className={CHIP}>
                 {tool.server ?? "a removed server"} · {tool.tool}
               </span>
               <span className="text-muted">
                 {tool.level === "read" ? "only reads" : "acts: only ever a proposal for you"}
               </span>
               {!tool.live && (
-                <span className="text-alert">No longer counts: its server changed. Give it again to use it.</span>
+                <span className="inline-flex items-center gap-1 text-alert">
+                  <TriangleAlert className="size-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                  No longer counts: its server changed. Give it again to use it.
+                </span>
               )}
               <button
                 type="button"
-                className={BUTTON}
+                className={`${BTN} ml-auto`}
                 disabled={disabled}
                 aria-label={`Take ${tool.tool} away from ${agent.title}`}
                 onClick={() => {
@@ -417,7 +504,7 @@ function AgentTools({ agent, choices, disabled, onGive, onTake }: ToolsProps) {
             }
           }}
         >
-          <label htmlFor={id} className="flex flex-col gap-1 text-sm text-muted">
+          <label htmlFor={id} className={`${LABEL} min-w-0 flex-1`}>
             Give {agent.title} a tool from an approved MCP server
             <select
               id={id}
@@ -425,7 +512,7 @@ function AgentTools({ agent, choices, disabled, onGive, onTake }: ToolsProps) {
               onChange={(event) => {
                 setChosen(event.target.value);
               }}
-              className="min-h-11 rounded-lg border border-line bg-panel px-3 text-ink"
+              className={`${FIELD} mt-1.5 block w-full`}
             >
               <option value="">Choose a tool…</option>
               {open.map((choice) => (
@@ -435,18 +522,18 @@ function AgentTools({ agent, choices, disabled, onGive, onTake }: ToolsProps) {
               ))}
             </select>
           </label>
-          <button type="submit" className={BUTTON} disabled={disabled || picked === undefined}>
+          <button type="submit" className={BTN} disabled={disabled || picked === undefined}>
             <Fingerprint className="size-4" aria-hidden="true" />
             Give with Windows Hello
           </button>
           {picked !== undefined && (
-            <p className="basis-full text-sm text-muted">
+            <p className="basis-full text-[12.5px] text-muted">
               The server says (not checked): {picked.description || "nothing"}
             </p>
           )}
         </form>
       )}
-    </div>
+    </Sect>
   );
 }
 
@@ -456,46 +543,62 @@ interface AddProps {
   onAdd: (id: string) => void;
 }
 
+// A2's role picker: pick one role (a radio group, so arrow keys move between them), read the tools its
+// job card allows, then Add agent. The agent is made switched off, with no cap.
 function AddAgent({ roles, disabled, onAdd }: AddProps) {
-  const id = useId();
+  const heading = useId();
+  const group = useId();
   const [chosen, setChosen] = useState("");
   if (roles.length === 0) return null;
   return (
-    <form
-      className="flex flex-wrap items-end gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (chosen !== "") onAdd(chosen);
-      }}
-    >
-      <label htmlFor={id} className="flex flex-col gap-1 text-sm text-muted">
+    <section aria-labelledby={heading} className="rounded-lg border border-line bg-panel p-4 shadow-panel">
+      <h3 id={heading} className="text-[15px] font-semibold tracking-[-0.015em] text-ink">
         Add an agent from the role library
-        <select
-          id={id}
-          value={chosen}
-          onChange={(event) => {
-            setChosen(event.target.value);
-          }}
-          className="min-h-11 rounded-lg border border-line bg-panel px-3 text-ink"
-        >
-          <option value="">Choose a role…</option>
-          {roles.map((role) => (
-            <option key={role.id} value={role.id}>
-              {role.title} ({role.permission})
-            </option>
-          ))}
-        </select>
-      </label>
-      {chosen !== "" && <RoleTools role={roles.find((r) => r.id === chosen)} />}
-      <button
-        type="submit"
-        disabled={disabled || chosen === ""}
-        className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand px-4 text-sm font-medium text-on-brand hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50"
+      </h3>
+      <form
+        className="mt-2 flex flex-col gap-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (chosen !== "") onAdd(chosen);
+        }}
       >
-        <Plus className="size-4" aria-hidden="true" />
-        Add agent
-      </button>
-    </form>
+        <div role="radiogroup" aria-labelledby={heading} className="flex flex-wrap gap-2">
+          {roles.map((role) => (
+            <label key={role.id} className="cursor-pointer">
+              <input
+                type="radio"
+                name={group}
+                value={role.id}
+                checked={chosen === role.id}
+                onChange={() => {
+                  setChosen(role.id);
+                }}
+                className="peer sr-only"
+              />
+              <span
+                className={[
+                  "inline-flex min-h-9 items-center gap-2 rounded-md border border-dashed border-line-strong px-3 py-2 text-[13px] text-body",
+                  "hover:border-brand hover:text-ink",
+                  "peer-checked:border-solid peer-checked:border-brand peer-checked:bg-brand-soft peer-checked:text-ink",
+                  "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand",
+                ].join(" ")}
+              >
+                <Plus className="size-4" strokeWidth={1.8} aria-hidden="true" />
+                {role.title}
+                <span className="text-muted">({role.permission})</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        {chosen !== "" && <RoleTools role={roles.find((r) => r.id === chosen)} />}
+        <div>
+          <button type="submit" disabled={disabled || chosen === ""} className={BTN_PRIMARY}>
+            <Plus className="size-4" aria-hidden="true" />
+            Add agent
+          </button>
+        </div>
+      </form>
+    </section>
   );
 }
 
@@ -503,7 +606,7 @@ function AddAgent({ roles, disabled, onAdd }: AddProps) {
 export function RoleTools({ role }: { role: RoleChoice | undefined }) {
   if (role === undefined) return null;
   return (
-    <p className="text-sm text-muted">
+    <p className="text-[13px] text-muted">
       {role.tools.length === 0
         ? "Tools: none (its job card names no tools)."
         : `Tools it may use: ${role.tools.join(", ")}. Only these, and only those built so far.`}

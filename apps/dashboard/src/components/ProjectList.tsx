@@ -1,5 +1,10 @@
+import { Box } from "lucide-react";
+import { useId } from "react";
+
 import type { ProjectSummary } from "../api";
-import { HEALTH } from "./health";
+import { HEALTH, HEALTH_STATUS } from "./health";
+import { NAV_ITEM, NAV_LABEL } from "./navStyles";
+import { StatusChip } from "./ui/StatusChip";
 
 interface Props {
   projects: readonly ProjectSummary[];
@@ -7,11 +12,16 @@ interface Props {
   onSelect: (id: string) => void;
 }
 
+// The sidebar's Projects: each one's name, its health as an icon and words (never colour alone),
+// and how many things it has escalated to the Chairman.
 export function ProjectList({ projects, selected, onSelect }: Props) {
+  const labelId = useId();
   return (
-    <nav aria-label="Workspaces" className="flex flex-col gap-1">
-      <h2 className="px-3 pb-2 text-xs font-semibold tracking-wider text-faint uppercase">Workspaces</h2>
-      <ul className="flex flex-col gap-1">
+    <nav aria-labelledby={labelId} className="flex flex-col">
+      <h2 id={labelId} className={NAV_LABEL}>
+        Projects
+      </h2>
+      <ul className="flex flex-col gap-0.5">
         {projects.map((project) => {
           const health = HEALTH[project.health];
           const active = project.id === selected;
@@ -23,28 +33,17 @@ export function ProjectList({ projects, selected, onSelect }: Props) {
                   onSelect(project.id);
                 }}
                 aria-current={active ? "page" : undefined}
-                className={[
-                  "group flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors",
-                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
-                  active ? "bg-brand-soft" : "hover:bg-raised",
-                ].join(" ")}
+                className={`${NAV_ITEM} group items-start`}
               >
-                <span
-                  className={`mt-1.5 size-2.5 shrink-0 rounded-full ${health.dot}`}
-                  title={health.label}
-                  aria-label={health.label}
-                  role="img"
-                />
+                <Box className="mt-0.5 size-4 shrink-0 group-aria-[current=page]:text-brand" strokeWidth={1.6} aria-hidden="true" />
                 <span className="min-w-0 flex-1">
-                  <span className={`block font-medium ${active ? "text-brand-ink" : "text-ink"}`}>
-                    {project.name}
-                  </span>
-                  <span className="line-clamp-2 block text-sm text-muted">{project.summary}</span>
+                  <span className="block truncate">{project.name}</span>
+                  <StatusChip status={HEALTH_STATUS[project.health]} label={health.label} className="text-xs" />
                 </span>
                 {project.escalations > 0 && (
                   <span
-                    className="mt-0.5 rounded-full bg-alert-soft px-2 py-0.5 text-xs font-semibold text-alert tabular"
-                    title={`${project.escalations} escalated to you`}
+                    className="mt-0.5 rounded-full bg-alert-soft px-2 py-0.5 font-mono text-[11px] font-semibold text-alert tabular"
+                    title={`${String(project.escalations)} escalated to you`}
                   >
                     {project.escalations}
                     <span className="sr-only"> escalated to you</span>

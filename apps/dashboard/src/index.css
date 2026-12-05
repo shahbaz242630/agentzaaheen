@@ -1,61 +1,142 @@
 @import "tailwindcss";
 
-/* Design tokens. Light by default, dark when the system asks for it.
-   System fonts only: the CSP allows nothing from outside our server. */
+/* Fonts are bundled with the app (OFL, latin only, just the weights the design uses):
+   the CSP allows nothing from outside our server. */
+@import "@fontsource/schibsted-grotesk/latin-400.css";
+@import "@fontsource/schibsted-grotesk/latin-500.css";
+@import "@fontsource/schibsted-grotesk/latin-600.css";
+@import "@fontsource/schibsted-grotesk/latin-700.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+@import "@fontsource/ibm-plex-mono/latin-500.css";
+@import "@fontsource/ibm-plex-mono/latin-600.css";
+
+/* `dark:` follows the theme the Chairman picked, never the computer's setting. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Design tokens: design A2 "Mission Control (light)". Light is the default; dark sits on
+   html[data-theme="dark"], chosen by the Light/Dark switch and kept in localStorage ("az-theme").
+   Every text colour below passes WCAG AA (4.5:1) on canvas, panel, raised, well, hatch and the soft tints. */
 @theme {
-  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "Cascadia Code", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-sans:
+    "Schibsted Grotesk", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", "Cascadia Code", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 
-  --color-canvas: oklch(0.975 0.004 240);
-  --color-panel: oklch(1 0 0);
-  --color-raised: oklch(0.955 0.006 240);
-  --color-line: oklch(0.9 0.008 240);
-  --color-ink: oklch(0.24 0.02 250);
-  --color-muted: oklch(0.52 0.02 250);
-  --color-faint: oklch(0.68 0.015 250);
+  /* Grounds */
+  --color-canvas: #f3f5f8;
+  --color-rail: #ffffff;
+  --color-panel: #ffffff;
+  --color-raised: #eef1f5;
+  --color-well: #f6f8fa;
+  --color-topbar: rgb(255 255 255 / 0.9);
+  --color-tile-hover: #fafbfc;
+  --color-line: #dfe3ea;
+  --color-line-strong: #c3cad4;
 
-  --color-brand: oklch(0.52 0.1 185);
-  --color-brand-soft: oklch(0.95 0.035 185);
-  --color-brand-ink: oklch(0.38 0.08 185);
-  --color-on-brand: oklch(1 0 0);
+  /* Text, strongest first */
+  --color-ink: #12161c;
+  --color-body: #3d4653;
+  --color-muted: #5a6371;
+  --color-faint: #636c79;
+  --color-placeholder: #6b7480;
 
-  --color-ok: oklch(0.6 0.14 155);
-  --color-ok-soft: oklch(0.95 0.04 155);
-  --color-info: oklch(0.56 0.09 245);
-  --color-info-soft: oklch(0.95 0.025 245);
-  --color-warn: oklch(0.7 0.15 70);
-  --color-warn-soft: oklch(0.96 0.05 85);
-  --color-alert: oklch(0.58 0.2 25);
-  --color-alert-soft: oklch(0.95 0.035 25);
-  --color-unknown: oklch(0.7 0.01 250);
-  --color-unknown-soft: oklch(0.94 0.005 250);
+  /* Accent */
+  --color-brand: #3549c4;
+  --color-brand-hover: #2a3ca8;
+  --color-brand-soft: rgb(53 73 196 / 0.09);
+  --color-brand-ink: #2a3ca8;
+  --color-on-brand: #ffffff;
+  --color-mark: #eef1fb;
+
+  /* Status: text-grade colours, a soft tint and a line for each */
+  --color-ok: #12784a;
+  --color-ok-soft: rgb(18 120 74 / 0.09);
+  --color-ok-line: rgb(18 120 74 / 0.38);
+  --color-info: #3549c4;
+  --color-info-soft: rgb(53 73 196 / 0.09);
+  --color-warn: #8f5b00;
+  --color-warn-soft: rgb(143 91 0 / 0.1);
+  --color-warn-line: rgb(143 91 0 / 0.45);
+  --color-alert: #c0342a;
+  --color-alert-soft: rgb(192 52 42 / 0.06);
+  --color-alert-line: rgb(192 52 42 / 0.3);
+  --color-unknown: #636c79;
+  --color-unknown-soft: #eef1f5;
+  --color-untrusted: #6e4600;
+
+  /* Made-up numbers that show a layout: violet, dashed, on a hatch */
+  --color-sample: #7537bf;
+  --color-sample-line: rgb(117 55 191 / 0.45);
+  --color-hatch: #f1ecfa;
+
+  /* The 24-hour grid's cells (fills, not text) */
+  --color-cell-up: #2e9963;
+  --color-cell-warn: #e8a523;
+  --color-cell-down: #c4372d;
+  --color-spark: rgb(53 73 196 / 0.1);
+
+  --shadow-panel: 0 1px 2px rgb(16 24 40 / 0.04);
+  --shadow-float: 0 8px 24px rgb(16 24 40 / 0.12);
+  --shadow-thumb: 0 1px 2px rgb(16 24 40 / 0.25);
+  --ease-out-soft: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-canvas: oklch(0.17 0.012 250);
-    --color-panel: oklch(0.21 0.014 250);
-    --color-raised: oklch(0.25 0.015 250);
-    --color-line: oklch(0.3 0.015 250);
-    --color-ink: oklch(0.94 0.008 250);
-    --color-muted: oklch(0.72 0.015 250);
-    --color-faint: oklch(0.56 0.015 250);
+html[data-theme="dark"] {
+  color-scheme: dark;
 
-    --color-brand: oklch(0.72 0.11 185);
-    --color-brand-soft: oklch(0.3 0.05 185);
-    --color-brand-ink: oklch(0.85 0.08 185);
-    --color-on-brand: oklch(0.18 0.02 200);
+  --color-canvas: #08090b;
+  --color-rail: #0c0e11;
+  --color-panel: #111419;
+  --color-raised: #171b21;
+  --color-well: #0b0d10;
+  --color-topbar: rgb(8 9 11 / 0.92);
+  --color-tile-hover: #13171c;
+  --color-line: #22272f;
+  --color-line-strong: #2f3540;
 
-    --color-ok-soft: oklch(0.3 0.05 155);
-    --color-info-soft: oklch(0.3 0.04 245);
-    --color-warn-soft: oklch(0.32 0.05 75);
-    --color-alert-soft: oklch(0.3 0.06 25);
-    --color-unknown-soft: oklch(0.28 0.01 250);
-  }
+  --color-ink: #e8eaed;
+  --color-body: #a9b0bb;
+  --color-muted: #8a929e;
+  --color-faint: #878f9b;
+  --color-placeholder: #7d8591;
+
+  --color-brand: #9fb0ff;
+  --color-brand-hover: #b6c3ff;
+  --color-brand-soft: rgb(159 176 255 / 0.12);
+  --color-brand-ink: #b6c3ff;
+  --color-on-brand: #0a0d18;
+  --color-mark: #151922;
+
+  --color-ok: #4fc98d;
+  --color-ok-soft: rgb(79 201 141 / 0.12);
+  --color-ok-line: rgb(79 201 141 / 0.35);
+  --color-info: #9fb0ff;
+  --color-info-soft: rgb(159 176 255 / 0.12);
+  --color-warn: #e9b44c;
+  --color-warn-soft: rgb(233 180 76 / 0.12);
+  --color-warn-line: rgb(233 180 76 / 0.5);
+  --color-alert: #f2766b;
+  --color-alert-soft: rgb(242 118 107 / 0.08);
+  --color-alert-line: rgb(242 118 107 / 0.28);
+  --color-unknown: #878f9b;
+  --color-unknown-soft: #171b21;
+  --color-untrusted: #f0cf8a;
+
+  --color-sample: #c9a3ff;
+  --color-sample-line: rgb(201 163 255 / 0.4);
+  --color-hatch: #12141a;
+
+  --color-cell-up: rgb(79 201 141 / 0.82);
+  --color-cell-warn: #e9b44c;
+  --color-cell-down: #f2766b;
+  --color-spark: rgb(159 176 255 / 0.1);
+
+  --shadow-panel: none;
+  --shadow-float: 0 6px 20px rgb(0 0 0 / 0.45);
+  --shadow-thumb: none;
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 }
 
 html,
@@ -68,14 +149,72 @@ body {
   background: var(--color-canvas);
   color: var(--color-ink);
   font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 
+::selection {
+  background: var(--color-brand);
+  color: var(--color-on-brand);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+::placeholder {
+  color: var(--color-placeholder);
+}
+
+/* Figures line up: numbers and times use tabular digits (the mono face for big figures). */
 .tabular {
   font-variant-numeric: tabular-nums;
 }
 
+.figure {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* A card or tile showing made-up numbers wears this hatch, so it never passes for real data. */
+.sample-hatch {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-panel) 0 10px,
+    var(--color-hatch) 10px 20px
+  );
+}
+
+/* The LIVE pip's slow ring. Still when the computer asks for less motion. */
+@keyframes live-pulse {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+.live-pip::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 9999px;
+  border: 1px solid currentColor;
+  opacity: 0;
+  animation: live-pulse 2.4s var(--ease-out-soft) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .live-pip::after {
+    animation: none;
+  }
+
   *,
   *::before,
   *::after {
