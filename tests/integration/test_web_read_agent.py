@@ -8,6 +8,7 @@ the run has read a laptop folder's passages (private), the gate refuses ``web.re
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import asyncpg
@@ -95,6 +96,64 @@ SEARCH = '```tool\nname: web.search\nargs: {"q": "open source status page"}\n```
 
 async def _results(words: str) -> list[SearchResult]:
     return [SearchResult("Cachet", "https://cachethq.io/", "The open source status page.")]
+
+
+async def _three(words: str) -> list[SearchResult]:
+    return [
+        SearchResult("Cachet", "https://cachethq.io/", "The open source status page."),
+        SearchResult("Upptime", "https://upptime.js.org/", "Uptime monitor and status page on GitHub."),
+        SearchResult("Statuspage", "https://www.statuspage.io/", "Hosted status pages."),
+    ]
+
+
+def test_a_finding_ties_each_claim_to_a_link_the_run_saw_and_checks_strong(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    # The 5 Dec run, redone: several results, claims rated strong, a link pasted into the text.
+    listed = f"https://cachethq.io/, https://upptime.js.org/, {PAGE}, https://www.statuspage.io/"
+    body = (
+        "- Cachet is open source. Strong [1]\n"
+        "- Upptime runs on GitHub. Strong [2]\n"
+        "- Both are compared on one page. Strong [3]\n"
+        "- More at https://cachethq.io/ for anyone."
+    )
+    model = ScriptedModel([SEARCH, READ, answer(listed, body)])
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("research", switched_on=True)
+        runner = Runner(
+            r.db,
+            TENANT,
+            AgentControl(r.db, TENANT, r.library, r.clock),
+            web_tools(search=True),
+            r.clock,
+            model=model,
+            names=FixedNames(NAMES),
+            tool_runs=web_runs(_page, _three),
+        )
+        report = await runner.run(EVA, agent, ToolLoopWork("research", "Compare status pages."))
+        assert report.code is None
+        async with r.db.scoped(TENANT, EVA).connection() as conn:
+            return list(await conn.fetch("SELECT body, evidence FROM agentzaaheen.findings"))
+
+    (finding,) = rig(test_db, library, use)
+    evidence = (
+        json.loads(finding["evidence"]) if isinstance(finding["evidence"], str) else finding["evidence"]
+    )
+    urls = [e["url"] for e in evidence if e.get("url")]
+    assert urls == [
+        "https://cachethq.io/",
+        "https://upptime.js.org/",
+        PAGE,
+    ]  # [1], [2], [3]; statuspage left out
+    found = finding["body"]
+    assert found.startswith("- Cachet is open source. Strong [1]\n- Upptime runs on GitHub. Strong [2]\n")
+    assert "More at  for anyone." in found
+    assert "(1 link(s) written in the text were taken out: links count only as sources.)" in found
+    assert "(1 of 4 points name no source.)" in found
+    assert "(1 listed link(s) that no claim cites were left out.)" in found
+    # Claims 1 and 2 rest on one unopened site each; claim 3 on the page web.read opened.
+    assert "(2 claim(s) rated strong rest on no page opened with web.read" in found
 
 
 def test_an_agent_searches_through_our_search_reads_a_result_and_cites_it(
