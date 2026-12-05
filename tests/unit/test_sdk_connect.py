@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import pytest
@@ -10,13 +11,18 @@ from pydantic import ValidationError
 
 from agentzaaheen.core.sdk import (
     WRITE_UNVERIFIED,
+    CardRecipe,
+    ConnectorBatch,
     KeyReason,
     KeyVerdict,
+    MultiCard,
     ProbeAnswer,
     ProbeKind,
     ProbeResult,
     ProbeVerdict,
+    RevenueBatch,
     WriteRefusal,
+    card_recipes,
     fill_path,
     judge_key,
     judge_read,
@@ -410,3 +416,62 @@ def test_probes_plus_the_owners_word_needs_both() -> None:
             read=READ_OK,
             write=write_unverified(),
         )
+
+
+# --- which cards a read fills ----------------------------------------------------------------------
+
+MAIN = CardRecipe(card_id="revenue", title="Revenue", source_label="Shop (live)")
+CLIENTS = CardRecipe(card_id="clients", title="Clients", source_label="Shop (live)", kind="clients")
+BATCH = RevenueBatch(source="shop", fetched_at=datetime(2026, 12, 5, 12, 0, tzinfo=UTC))
+
+
+class OneCard:
+    """Only ``card``: every connector before cards could be several (and Stripe's, Supabase's...)."""
+
+    source = "shop"
+
+    async def read_probe(self, http: object, settings: object) -> ProbeResult:  # pragma: no cover
+        raise NotImplementedError
+
+    async def write_probe(self, http: object, settings: object) -> ProbeResult:  # pragma: no cover
+        raise NotImplementedError
+
+    async def reader(
+        self, http: object, settings: object, now: datetime
+    ) -> ConnectorBatch:  # pragma: no cover
+        raise NotImplementedError
+
+    def card(self, batch: ConnectorBatch) -> CardRecipe:
+        return MAIN
+
+
+class SeveralCards(OneCard):
+    def __init__(self, recipes: Sequence[CardRecipe]) -> None:
+        self.recipes = recipes
+
+    def cards(self, batch: ConnectorBatch) -> Sequence[CardRecipe]:
+        return self.recipes
+
+
+def test_a_recipe_builds_its_main_card_unless_it_says_clients() -> None:
+    assert MAIN.kind == "main"
+    assert CLIENTS.kind == "clients"
+    with pytest.raises(ValidationError):
+        CardRecipe(card_id="x", title="X", source_label="X", kind="who")
+
+
+def test_a_connector_with_one_card_still_fills_just_that_card() -> None:
+    assert not isinstance(OneCard(), MultiCard)
+    assert card_recipes(OneCard(), BATCH) == (MAIN,)
+
+
+def test_a_connector_with_several_cards_fills_each_in_its_order() -> None:
+    several = SeveralCards([MAIN, CLIENTS])
+    assert isinstance(several, MultiCard)
+    assert card_recipes(several, BATCH) == (MAIN, CLIENTS)
+
+
+@pytest.mark.parametrize("recipes", [[], [MAIN, MAIN]])
+def test_no_card_or_the_same_card_twice_is_refused(recipes: list[CardRecipe]) -> None:
+    with pytest.raises(ValueError, match="each card once"):
+        card_recipes(SeveralCards(recipes), BATCH)

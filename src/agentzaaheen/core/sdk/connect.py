@@ -45,7 +45,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import quote
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -74,6 +74,7 @@ REFUSAL_STATUSES = frozenset({401, 403})
 VALIDATION_STATUSES = frozenset({400, 409, 422})
 
 type ProbeMethod = Literal["GET", "POST"]
+type CardKind = Literal["main", "clients"]
 type ConnectSettings = Mapping[str, str | tuple[str, ...]]
 type ConnectorBatch = RevenueBatch | RevenueRead | BackendHealth | RepoHealth | HeartbeatReport | UptimeReport
 
@@ -198,12 +199,18 @@ class CardRecipe(_Shape):
     A connector cannot build the card itself (cards live in the core, beyond
     the SDK), so it names the card from its manifest's ``cards`` list and its
     labels; the core builds it and judges its freshness each time it is shown.
+
+    ``kind`` says which of the core's cards to build from the batch: ``main``
+    (the default) is the card the batch's own type makes (a revenue batch makes
+    the Revenue card); ``clients`` is the Clients card, counted from a revenue
+    batch's subscriptions (counts only, never who).
     """
 
     card_id: str = Field(pattern=_CARD_ID, max_length=64)
     title: str = Field(min_length=1, max_length=40)
     source_label: str = Field(min_length=1, max_length=40)
     currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")  # labels an MRR of zero
+    kind: CardKind = "main"
 
 
 class Connectable(Protocol):
@@ -236,8 +243,37 @@ class Connectable(Protocol):
         ...
 
     def card(self, batch: ConnectorBatch) -> CardRecipe:
-        """Which card ``batch`` fills."""
+        """Which card ``batch`` fills (its first, if it fills several: see :class:`MultiCard`)."""
         ...
+
+
+@runtime_checkable
+class MultiCard(Protocol):
+    """A connectable whose one read fills several cards (Paddle: Revenue and Clients).
+
+    Optional: a connector that fills one card implements only
+    :meth:`Connectable.card`. One that fills more adds ``cards``, every card it
+    fills in the order shown, the first being what ``card`` returns. Every card
+    comes from the same read, so they always agree on its age.
+    """
+
+    def cards(self, batch: ConnectorBatch) -> Sequence[CardRecipe]:
+        """Every card ``batch`` fills."""
+        ...
+
+
+def card_recipes(connectable: Connectable, batch: ConnectorBatch) -> tuple[CardRecipe, ...]:
+    """Every card ``connectable`` fills from ``batch``: its ``cards`` if it has them, else its one ``card``.
+
+    Raises ``ValueError`` if it names no card or the same card twice.
+    """
+    recipes = (
+        tuple(connectable.cards(batch)) if isinstance(connectable, MultiCard) else (connectable.card(batch),)
+    )
+    ids = [recipe.card_id for recipe in recipes]
+    if not ids or len(ids) != len(set(ids)):
+        raise ValueError("a connector must name at least one card, and each card once")
+    return recipes
 
 
 def vendor_code(body: Mapping[str, object], *path: str) -> str | None:

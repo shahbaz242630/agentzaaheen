@@ -53,6 +53,7 @@ ACME = UUID("00000000-0000-4000-8000-0000000021c1")
 BETA = UUID("00000000-0000-4000-8000-0000000021c2")
 SLUGS = {ACME: "acme", BETA: "beta"}
 RECIPE = CardRecipe(card_id="revenue", title="Revenue", source_label="Stripe (live)", currency="USD")
+CLIENTS = CardRecipe(card_id="clients", title="Clients", source_label="Stripe (live)", kind="clients")
 
 
 def _row(connector: str = "stripe", project: UUID = ACME, **changes: Any) -> ConnectionRow:
@@ -194,6 +195,13 @@ class Connector:
         return RECIPE
 
 
+class TwoCards(Connector):
+    """A connector whose one read fills two cards (as Paddle fills Revenue and Clients)."""
+
+    def cards(self, batch: ConnectorBatch) -> Sequence[CardRecipe]:
+        return (RECIPE, CLIENTS)
+
+
 class Said:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.lines: list[tuple[str, dict[str, object]]] = []
@@ -292,6 +300,30 @@ def test_reads_at_start_then_on_schedule_and_shows_the_card(monkeypatch: pytest.
 
     asyncio.run(go())
     assert said.names().count("connector_live") == 1  # said for the first read only
+
+
+def test_a_connector_that_fills_two_cards_shows_both_from_one_read_on_any_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    Said(monkeypatch)
+
+    async def go() -> None:
+        clock = Clock()
+        sleep, keys, ledger, board = Sleeper(clock, rounds=1), Keys(), Ledger(), _board(clock)
+        two = TwoCards(script=[None, SourceError(SourceErrorCode.UNAVAILABLE, "down")])
+        manager = _manager(ledger, board, keys, sleep, plugs={"stripe": Plug(two, HOUR)})
+        assert await manager.start(_row(project=BETA), "beta")
+        await _settle()
+        assert two.reads == 2  # a good read, then a failed one
+        detail = board.project("beta")
+        assert detail is not None
+        assert [card.id for card in detail.cards] == ["revenue", "clients"]  # both kept after a failed read
+        assert {card.last_success_at for card in detail.cards} == {NOW}  # the same read, the same age
+        assert board.project("acme") is not None
+        assert [card.id for card in board.project("acme").cards] == ["revenue"]  # type: ignore[union-attr]
+        await manager.close()
+
+    asyncio.run(go())
 
 
 def test_the_key_is_opened_for_each_read_and_never_kept(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -796,7 +828,7 @@ class Board:
         self,
         project_id: str,
         connector: str,
-        recipe: CardRecipe,
+        recipe: CardRecipe | Sequence[CardRecipe],
         batch: ConnectorBatch,
         *,
         read_at: datetime,

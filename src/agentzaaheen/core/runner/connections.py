@@ -60,6 +60,7 @@ from agentzaaheen.core.sdk import (
     ProbeVerdict,
     SourceError,
     SourceErrorCode,
+    card_recipes,
     get_logger,
     say,
 )
@@ -122,13 +123,13 @@ class CardBoard(Protocol):
         self,
         project_id: str,
         connector: str,
-        recipe: CardRecipe,
+        recipe: CardRecipe | Sequence[CardRecipe],
         batch: ConnectorBatch,
         *,
         read_at: datetime,
         schedule: timedelta,
     ) -> None:
-        """Show ``connector``'s newest good read on the project with slug ``project_id``."""
+        """Show ``connector``'s newest good read (one card or several) on the project ``project_id``."""
         ...
 
     def fail(self, project_id: str, connector: str, code: str) -> None:
@@ -277,13 +278,13 @@ class _Watch:
         now = self.tools.clock()
         try:
             batch = await self._read(now)
-            recipe = self.plug.connectable.card(batch)
+            recipes = card_recipes(self.plug.connectable, batch)
         except SourceError as exc:
             await self._failed(_safe_code(exc.reason_code), kind=None)
         except Exception as exc:  # noqa: BLE001  # one odd connector must never stop the manager
             await self._failed(READ_CRASHED, kind=type(exc).__name__)
         else:
-            await self._worked(recipe, batch, now)
+            await self._worked(recipes, batch, now)
 
     async def _read(self, now: datetime) -> ConnectorBatch:
         if self.plug.keyless:  # no key to open: a client made from the connection's own addresses
@@ -296,10 +297,10 @@ class _Watch:
             del key  # only the client's secret headers hold it, until the client closes after this read
             return await self.plug.connectable.reader(http, _settings(self.row), now)
 
-    async def _worked(self, recipe: CardRecipe, batch: ConnectorBatch, now: datetime) -> None:
+    async def _worked(self, recipes: tuple[CardRecipe, ...], batch: ConnectorBatch, now: datetime) -> None:
         row, tools = self.row, self.tools
         if self.slug is not None:
-            tools.board.show(self.slug, row.connector, recipe, batch, read_at=now, schedule=self.plug.reread)
+            tools.board.show(self.slug, row.connector, recipes, batch, read_at=now, schedule=self.plug.reread)
         first = row.last_read_at is None and self.failures == 0 and not self.failing
         self.failures = 0
         await self._note("record a read", tools.ledger.record_read(row, READ_OK, at=now))
