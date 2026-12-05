@@ -15,7 +15,9 @@ restart:
   signed with Windows Hello, then sealed with the vault's master key.
 - **The board.** A :class:`~agentzaaheen.core.api.live.LivePortfolio` laid over
   today's portfolio (the flags' live cards stay), adding each connected
-  service's card and "Not connected" cards where nothing is connected. Sample
+  service's cards (Paddle fills Revenue and Clients from one read; a card it
+  fills replaces the flag's card with the same id, so none is shown twice) and
+  "Not connected" cards where nothing is connected. Sample
   cards are shown only with ``--demo``.
 - **The reader.** A :class:`~agentzaaheen.core.runner.connections.ConnectorManager`
   started with the app and stopped with it: each read opens its key from the
@@ -292,7 +294,7 @@ class Vaulted:
         if not key_env or (PADDLE_PROJECT, "paddle") not in self.held:
             return bool(key_env)
         print(f"dashboard: --paddle-key-env {key_env}: Paddle for {PADDLE_PROJECT} is already in the vault,")
-        print("dashboard: ignored (its Revenue card is read with the key in the vault).")
+        print("dashboard: ignored (its Revenue and Clients cards are read with the key in the vault).")
         return False
 
     def repos(self, repos: Mapping[str, str], token_env: str | None) -> dict[str, str]:

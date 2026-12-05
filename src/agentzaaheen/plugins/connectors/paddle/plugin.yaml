@@ -43,7 +43,7 @@ connect:
   # Paddle answers 400 to any write with a bad body, whatever the key may do (tried 5 Dec 2026).
   write_probe: unavailable
   unverified_reason: "Paddle checks a request's content before its permissions"
-  cards: [paddle]
+  cards: [paddle, clients]
   reread: 1h
   recheck: 1d
   expiry: ask

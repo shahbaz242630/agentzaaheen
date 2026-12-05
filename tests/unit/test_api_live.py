@@ -36,6 +36,7 @@ HOUR = timedelta(hours=1)
 STRIPE = Offer("stripe", "Stripe", "revenue", "any")
 GITHUB = Offer("github", "GitHub", "github", ("eva",))
 RECIPE = CardRecipe(card_id="revenue", title="Revenue", source_label="Stripe (live)", currency="GBP")
+CLIENTS = CardRecipe(card_id="clients", title="Clients", source_label="Stripe (live)", kind="clients")
 
 
 class Clock:
@@ -195,6 +196,71 @@ def test_a_failed_first_read_says_why_and_a_later_failure_keeps_the_last_good_re
     assert kept is not None
     assert kept.cards[0].freshness is Freshness.FRESH
     assert kept.project.live is True
+
+
+def test_one_read_can_fill_two_cards_on_any_project_and_they_come_and_go_together() -> None:
+    clock = Clock()
+    portfolio = LivePortfolio(
+        Empty(), offers=[STRIPE], names=lambda: {"acme": "Acme", "beta": "Beta"}, clock=clock
+    )
+    portfolio.show("beta", "stripe", (RECIPE, CLIENTS), _batch(), read_at=NOW, schedule=HOUR)
+    detail = portfolio.project("beta")
+    assert detail is not None
+    revenue, clients = detail.cards
+    assert (clients.id, clients.title, clients.source, clients.sample) == (
+        "clients",
+        "Clients",
+        "Stripe (live)",
+        False,
+    )
+    assert revenue.last_success_at == clients.last_success_at == NOW  # the same read, the same age
+    assert [m.label for m in clients.metrics] == [
+        "Paying customers",
+        "Ever subscribed",
+        "New this week",
+        "Cancelled",
+    ]
+    # No subscriptions in the read: the counts are unknown, never 0.
+    assert all(m.value == NotKnown(reason="clients.no_subscriptions") for m in clients.metrics)
+    acme = portfolio.project("acme")
+    assert acme is not None
+    assert [card.id for card in acme.cards] == ["revenue"]  # only "Not connected" where nothing is
+    assert acme.cards[0].entries[0].text.startswith("Not connected")
+
+    portfolio.fail("beta", "stripe", "source.unavailable")  # a failed read keeps both cards
+    kept = portfolio.project("beta")
+    assert kept is not None
+    assert [card.id for card in kept.cards] == ["revenue", "clients"]
+
+    portfolio.show("beta", "stripe", RECIPE, _batch(), read_at=NOW, schedule=HOUR)  # one card now
+    one = portfolio.project("beta")
+    assert one is not None
+    assert [card.id for card in one.cards] == ["revenue"]
+
+    portfolio.show("beta", "stripe", [RECIPE, CLIENTS], _batch(), read_at=NOW, schedule=HOUR)
+    portfolio.hide("beta", "stripe")
+    hidden = portfolio.project("beta")
+    assert hidden is not None
+    assert [card.id for card in hidden.cards] == ["revenue"]
+    assert hidden.cards[0].entries[0].text.startswith("Not connected")
+
+
+def test_a_connected_clients_card_replaces_a_base_clients_card_and_never_doubles_it() -> None:
+    base = LivePortfolio(Empty(), names=_names, clock=Clock())  # as if an env key had set both cards
+    base.put("acme", "revenue", lambda: _real("revenue"))
+    base.put("acme", "clients", lambda: _real("clients"))
+    portfolio = LivePortfolio(base, offers=[STRIPE], clock=Clock())
+    portfolio.show("acme", "stripe", (RECIPE, CLIENTS), _batch(), read_at=NOW, schedule=HOUR)
+    detail = portfolio.project("acme")
+    assert detail is not None
+    assert [card.id for card in detail.cards] == ["revenue", "clients"]
+    assert {card.source for card in detail.cards} == {"Stripe (live)"}  # both from the connection
+
+
+def test_a_clients_card_is_counted_from_a_revenue_batch_only() -> None:
+    report = HeartbeatReport(fetched_at=NOW, checks=())
+    with pytest.raises(TypeError, match="revenue batch only"):
+        build_card(CLIENTS, report, read_at=NOW, schedule=HOUR, now=NOW)
 
 
 def test_unknown_projects_stay_unknown() -> None:
