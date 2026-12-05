@@ -1,4 +1,4 @@
-"""Connecting Paddle (F21 slice 3): live keys only, a read probe, no write probe, the same Revenue card."""
+"""Connecting Paddle (F21): live keys only, a read probe, no write probe, the Revenue and Clients cards."""
 
 from __future__ import annotations
 
@@ -18,14 +18,21 @@ from agentzaaheen.core.sdk import (
     ProbeVerdict,
     RevenueBatch,
     WriteRefusal,
+    card_recipes,
     judge_key,
     judge_write,
 )
 from agentzaaheen.plugins.connectors.paddle import ALLOWED_HOSTS, LIVE_BASE_URL
-from agentzaaheen.plugins.connectors.paddle.connect import CONNECTABLE, HEADERS, RECIPE, key_headers
+from agentzaaheen.plugins.connectors.paddle.connect import (
+    CLIENTS_RECIPE,
+    CONNECTABLE,
+    HEADERS,
+    RECIPE,
+    key_headers,
+)
 from tests.fixtures import connect_answers as answers
 from tests.fixtures import paddle_world as world
-from tools.dashboard_sources import PADDLE_SCHEDULE, paddle_card
+from tools.dashboard_sources import PADDLE_SCHEDULE, paddle_card, paddle_clients_card
 
 # Built here from parts, never a real key.
 LIVE_KEY = "pdl_" + "live_" + "apikey_" + "0" * 26 + "_" + "z" * 26
@@ -38,9 +45,9 @@ def probes(read: ProbeAnswer, write: ProbeAnswer) -> tuple[ProbeResult, ProbeRes
     )
 
 
-def test_the_manifest_names_this_connector_and_its_card() -> None:
+def test_the_manifest_names_this_connector_and_its_cards() -> None:
     assert CONNECTABLE.source == "paddle"
-    assert SPEC.cards == (RECIPE.card_id,)
+    assert SPEC.cards == (RECIPE.card_id, CLIENTS_RECIPE.card_id)
     assert SPEC.reread == PADDLE_SCHEDULE == timedelta(hours=1)
     assert SPEC.recheck == timedelta(days=1)
     assert SPEC.expiry.kind == "ask"
@@ -109,7 +116,7 @@ def test_a_key_that_cannot_read_is_refused_even_on_the_owners_word(
     assert judge_key(read, write, attested=True).reason is reason
 
 
-def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:
+def _read_world() -> RevenueBatch:
     async def read() -> RevenueBatch:
         async with JsonClient(
             LIVE_BASE_URL,
@@ -122,7 +129,27 @@ def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:
         assert isinstance(batch, RevenueBatch)
         return batch
 
-    batch = asyncio.run(read())
+    return asyncio.run(read())
+
+
+def test_one_read_fills_the_revenue_and_clients_cards_the_dashboard_shows_today() -> None:
+    batch = _read_world()
+    later = world.NOW + timedelta(minutes=20)
+    recipes = card_recipes(CONNECTABLE, batch)
+    assert recipes == (RECIPE, CLIENTS_RECIPE)
+    assert [recipe.card_id for recipe in recipes] == list(SPEC.cards)  # the manifest names both, in order
+    revenue, clients = (
+        build_card(recipe, batch, read_at=world.NOW, schedule=SPEC.reread, now=later) for recipe in recipes
+    )
+    assert revenue == paddle_card(batch, world.NOW, lambda: later)()
+    assert clients == paddle_clients_card(batch, world.NOW, lambda: later)()  # the env key's Clients card
+    assert clients.id == "clients"
+    assert clients.last_success_at == revenue.last_success_at == world.NOW  # the same read, the same age
+    assert not clients.sample
+
+
+def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:
+    batch = _read_world()
     later = world.NOW + timedelta(minutes=20)
     recipe = CONNECTABLE.card(batch)
     live = build_card(recipe, batch, read_at=world.NOW, schedule=SPEC.reread, now=later)
@@ -135,3 +162,5 @@ def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:
 def test_the_card_takes_a_revenue_batch_only() -> None:
     with pytest.raises(TypeError):
         CONNECTABLE.card(answers.HEALTHCHECKS_READ_OK)  # type: ignore[arg-type]  # the wrong kind on purpose
+    with pytest.raises(TypeError):
+        CONNECTABLE.cards(answers.HEALTHCHECKS_READ_OK)  # type: ignore[arg-type]  # the wrong kind on purpose
