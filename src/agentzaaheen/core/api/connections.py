@@ -32,7 +32,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Annotated, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Path
@@ -55,6 +55,9 @@ from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import ProbeKind, ProbeResult, ProbeVerdict, get_logger, say
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, WorkspaceRow
+
+if TYPE_CHECKING:
+    from agentzaaheen.core.api.connection_import import KeyImports
 
 CONNECTOR = r"^[a-z][a-z0-9_-]{0,63}$"
 MAX_SETTINGS = 8
@@ -458,6 +461,8 @@ class ConnectionsDesk:
     """The Connectors tab's actions: the dashboard on this laptop acts as the owner (signed in).
 
     Holds the app's one :class:`AttemptLimiter`, handed to every project's control.
+    ``importer`` (F21 slice 7) is the banner that imports the keys kept in environment
+    variables into the vault; without it the banner is not shown.
     """
 
     def __init__(
@@ -466,9 +471,11 @@ class ConnectionsDesk:
         control_for: ControlFor,
         clock: Callable[[], datetime],
         limiter: AttemptLimiter | None = None,
+        importer: KeyImports | None = None,
     ) -> None:
         self.catalogue = dict(catalogue)
         self.limiter = limiter or AttemptLimiter()
+        self.importer = importer
         self._control_for = control_for
         self._clock = clock
 
@@ -566,6 +573,19 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         if settings is None:
             return None
         return {name: value if isinstance(value, str) else tuple(value) for name, value in settings.items()}
+
+    # The import banner first: its paths must never be read as a project and a service.
+    from agentzaaheen.core.api.connection_import import import_routes  # noqa: PLC0415  # it imports this module
+
+    import_routes(
+        app,
+        None if desk is None else desk.importer,
+        catalogue={} if desk is None else desk.catalogue,
+        directory=directory,
+        page=page,
+        now=lambda: ready().now(),
+        refuse_foreign=refuse_foreign,
+    )
 
     @app.get("/api/connections")
     async def get_connections() -> ConnectionsPage:

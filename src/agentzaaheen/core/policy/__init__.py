@@ -70,6 +70,7 @@ from agentzaaheen.core.policy.claude_key import (
     ClaudeKeyVerdict,
     key_problem,
 )
+from agentzaaheen.core.policy.connection_import import ImportItem, ImportLine, KeyImport, import_purpose
 from agentzaaheen.core.policy.connections import (
     AttemptLimiter,
     ConnectorControl,
@@ -177,6 +178,9 @@ __all__ = [
     "GiveVerdict",
     "GivenView",
     "Giving",
+    "ImportItem",
+    "ImportLine",
+    "KeyImport",
     "KillSwitches",
     "Ledger",
     "LifecycleVerdict",
@@ -226,6 +230,7 @@ __all__ = [
     "connect_purpose",
     "decide",
     "give_purpose",
+    "import_purpose",
     "key_problem",
     "load_kill_switches",
     "model_key_problem",

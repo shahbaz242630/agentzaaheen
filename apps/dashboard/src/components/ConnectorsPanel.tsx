@@ -41,6 +41,7 @@ import {
 } from "../api";
 import { CONNECT_PROBLEM, WRITE_UNVERIFIED_NOTE, ago, connectProblem, writeUnverified } from "../format";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { ImportBanner } from "./ImportBanner";
 import { reason } from "./RegistrySwitch";
 import {
   BUTTON,
@@ -1071,6 +1072,14 @@ export function ConnectorsPanel({ canSign }: Props) {
           <p className="text-[13px] text-muted">Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
         )}
       </Panel>
+
+      <ImportBanner
+        canSign={canSign}
+        said={connectSaid}
+        onPage={(next) => {
+          setLoad({ state: "ready", data: next });
+        }}
+      />
 
       {problem !== null && (
         <p role="alert" className={`flex items-start gap-2 ${NOTE_ALERT}`}>

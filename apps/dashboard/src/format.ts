@@ -118,6 +118,8 @@ export const CONNECT_PROBLEM: Record<string, string> = {
     "This service can't prove a key is read-only, and the box confirming you made it with only the read permissions listed was not ticked, so the key was not saved.",
   "connect.needs_attestation":
     "This service can't prove a key is read-only. Tick the box to confirm you made the key with only the read permissions listed.",
+  "connect.nothing_to_import": "There are no keys left to import. Reload the page.",
+  "connect.too_many_to_import": "There are more than 20 keys to import at once. Connect some of them one by one.",
   "connect.write_unexpected":
     "The service gave an answer we did not expect when we checked the key cannot change things, so it was not saved. Try again in a few minutes.",
 };

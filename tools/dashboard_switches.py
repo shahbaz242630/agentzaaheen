@@ -690,6 +690,23 @@ class LaptopSwitches:
             await self._db.close()
             self._db = None
 
+    # ---- shared with parts kept in their own modules (connected services, F21: tools.dashboard_connections)
+
+    async def database(self) -> Database:
+        """The laptop database's pool (opens it on first use)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return self._db
+
+    async def step_up_options(self, purpose: str) -> dict[str, object]:
+        """Windows Hello options to sign exactly ``purpose`` (``step:...``)."""
+        return await (await self._passkeys_now()).step_up_options(purpose)
+
+    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+        """When a good signature for exactly ``purpose`` was checked (audited), or ``None``."""
+        return await (await self._passkeys_now()).step_up(purpose, answer)
+
     async def standing(self) -> Standing:
         """How every item stands now (the chat asks before every question)."""
         return await (await self._open()).standing()

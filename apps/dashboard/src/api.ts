@@ -737,6 +737,46 @@ export interface RotateInput {
   expires_at: string | null;
   attest_read_only: boolean;
 }
+// Importing the keys the dashboard's flags name into the vault (F21 slice 7): mirrors core/api/connection_import.py.
+// Only the variable's name is ever shown; the server reads the key itself, never through the page.
+export const ImportState = z.enum(["ready", "in_vault", "not_set", "not_usable"]);
+export type ImportState = z.infer<typeof ImportState>;
+export const ImportOffer = z.strictObject({
+  id: z.string(),
+  slug: item,
+  name: z.string(),
+  connector: connectorId,
+  display_name: z.string(),
+  source: z.string(),
+  state: ImportState,
+  write_proof: WriteProof,
+  unverified_reason: z.string().nullable(),
+});
+export type ImportOffer = z.infer<typeof ImportOffer>;
+export const ImportPage = z.strictObject({
+  available: z.boolean(),
+  ready: z.int().nonnegative(),
+  offers: z.array(ImportOffer),
+});
+export type ImportPage = z.infer<typeof ImportPage>;
+export const ImportLine = z.strictObject({
+  slug: item,
+  connector: connectorId,
+  display_name: z.string(),
+  source: z.string(),
+  imported: z.boolean(),
+  code,
+  says: z.string(),
+  probes: z.array(ProbeLine),
+});
+export type ImportLine = z.infer<typeof ImportLine>;
+export const ImportResult = z.strictObject({
+  imported: z.int().nonnegative(),
+  refused: z.int().nonnegative(),
+  lines: z.array(ImportLine),
+  page: ConnectionsPage,
+});
+export type ImportResult = z.infer<typeof ImportResult>;
 
 export const McpTool = z.strictObject({ name: z.string(), description: z.string() });
 export type McpTool = z.infer<typeof McpTool>;
@@ -1106,6 +1146,13 @@ export const api = {
     postJson(`${connectionPath(slug, connector)}/disconnect`, {}, ConnectionsPage),
   removeConnection: (slug: string, connector: string) =>
     postJson(`${connectionPath(slug, connector)}/remove`, {}, ConnectionsPage),
+  // The import banner (F21 slice 7): one Windows Hello touch signs the whole list; `attest` is the owner's word,
+  // per "slug/connector", for each service that allows no write probe.
+  importOffers: () => getJson("/api/connections/import", ImportPage),
+  importOptions: async (attest: string[]) =>
+    (await postJson("/api/connections/import/options", { attest }, PasskeyOptions)).options,
+  importKeys: (attest: string[], credential?: unknown) =>
+    postJson("/api/connections/import", { attest, credential }, ImportResult),
   // Custom plugins (ADR-041 slice 4a): uploaded for review only; the zip goes as base64 inside JSON.
   customPlugins: () => getJson("/api/plugins/custom", CustomPluginsPage),
   pluginReview: (name: string) => getJson(`/api/plugins/custom/${encodeURIComponent(name)}`, PluginReview),

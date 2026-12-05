@@ -92,7 +92,7 @@ class _Hello:
 
 
 @asynccontextmanager
-async def _opener(_: ConnectPlan, __: SecretStr) -> AsyncIterator[ProbeHttp]:
+async def _opener(_: ConnectPlan, __: SecretStr, ___: tuple[str, ...]) -> AsyncIterator[ProbeHttp]:
     yield _Http()
 
 

@@ -107,6 +107,13 @@ _ACTORS: Mapping[Role, str] = {
     Role.AI_OPERATOR: "system:ai-operator",
     Role.AGENT_AUDITOR: "system:agent-auditor",
 }
+# Who may import a key we already held outside the vault (F21 slice 7): the owner, after one Windows Hello
+# touch signed the whole list (``core.policy.connection_import``), or our server's one-time import from its
+# systemd credentials (the CEO's accepted exception, 5 Dec 2026). Nobody else.
+CHAIRMAN_ACTOR = "user:chairman"
+SERVER_IMPORT = "system:server-import"
+IMPORT_ACTORS = frozenset({CHAIRMAN_ACTOR, SERVER_IMPORT})
+IMPORT_ACTION = "connections.import"
 
 type SettingValue = str | Sequence[str]
 type Intent = Literal["connect", "rotate"]
@@ -474,6 +481,47 @@ class ConnectorControl:
             expires_at=expires_at, attested=attested,
         )  # fmt: skip
 
+    async def import_key(  # noqa: PLR0913  # the connection, then who, when and the owner's word
+        self,
+        connector: str,
+        settings: Mapping[str, SettingValue],
+        key: SecretStr,
+        *,
+        actor: str,
+        now: datetime,
+        attested: bool = False,
+    ) -> ConnectOutcome:
+        """Import a key we already held outside the vault (an env var or a systemd credential) (F21 slice 7).
+
+        The caller has already allowed the whole import: on the laptop one Windows Hello
+        touch signed the list (:func:`~agentzaaheen.core.policy.connection_import.import_purpose`,
+        actor ``user:chairman``); on our server it is the one-time import from systemd
+        credentials, the accepted exception, audited as ``system:server-import``. Every
+        other step is a connect's: the key's shape, the settings, both probes (or the
+        owner's word for a service with no write probe), then sealed with its connection
+        and its audit entry (``connections.import``) in one transaction. A service already
+        connected to the project is left alone (``already_connected``).
+        """
+        if actor not in IMPORT_ACTORS:
+            raise ValueError("only the owner or the server's one-time import may import a key")
+        checked = await self._checked("connect", connector, settings, key, attested=attested)
+        if isinstance(checked, _Why):
+            return await self._refused(IMPORT_ACTION, checked.verdict, actor, connector, now, why=checked.why)
+        if self._sealer is None:
+            return await self._refused(IMPORT_ACTION, ConnectVerdict.NO_VAULT, actor, connector, now)
+        plan, chosen = checked
+        say(self._log, "connector_connect_started", source=connector, project=self._project, actor=actor)
+        read, write = await self._probes(plan, chosen, key)
+        verdict = judge_key(read, write, attested=attested)
+        self._said_probes(connector, verdict)
+        if not verdict.accepted:
+            outcome = ConnectVerdict.WRITE_WENT_THROUGH if verdict.alarm else ConnectVerdict.KEY_REFUSED
+            await self._audit(IMPORT_ACTION, outcome, actor, connector, now, key=verdict)
+            return ConnectOutcome(outcome, verdict.says, verdict)
+        return await self._store(
+            "connect", plan, chosen, key, verdict, actor=actor, now=now, expires_at=None, action=IMPORT_ACTION
+        )
+
     async def disconnect(
         self, connector: str, *, role: Role, channel: Channel, now: datetime
     ) -> ConnectOutcome:
@@ -620,13 +668,14 @@ class ConnectorControl:
         actor: str,
         now: datetime,
         expires_at: datetime | None,
+        action: str | None = None,
     ) -> ConnectOutcome:
         """Seal the key, connect and audit, all in one transaction (the probes have passed)."""
         assert self._sealer is not None  # checked before the probes  # noqa: S101
         ends = verdict.read.key_expires_at or expires_at or now + timedelta(days=self._default_days(plan))
         slot = SlotKey(self._tenant, self._workspace, plan.connector, KEY_NAME, ENVIRONMENT)
         sealed = self._sealer.seal(slot, key, expires_at=ends, access="read_only")
-        action = f"connections.{intent}"
+        action = action or f"connections.{intent}"
         draft = self._draft(action, ConnectVerdict.DONE, actor, plan.connector, now, key=verdict)
         done = await self._connections.connect_sealed(
             plan.connector,

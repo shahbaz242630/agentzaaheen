@@ -1407,9 +1407,10 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "connector_import_refused": LogEvent(
         "warning",
-        what="The {source} key for {project} was not imported ({reason}): the {kind} probe answered "
+        what="The {source} key for {project} was not imported ({reason}); the probe that decided it: {kind}, "
         "http {status} ({code}).",
-        why="An imported key must pass the same proof as a pasted one: it must read and be refused a change.",
+        why="An imported key must pass the same proof as a pasted one: the right shape and settings, then it "
+        "must read and be refused a change (a probe of 'not run' means it failed before anything was sent).",
         next="Make a read-only key with the permissions the Connect guide lists and connect it on the "
         "Customize page.",
     ),
@@ -1417,13 +1418,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
 
 # Registered ahead of the code that says them (F21 slice 1), so every slice uses the same names and words.
 # A slice that starts saying one removes it from here; a test checks each is either here or said.
-NOT_YET_SAID: frozenset[str] = frozenset(
-    {
-        "connector_import_started",
-        "connector_imported",
-        "connector_import_refused",
-    }
-)
+NOT_YET_SAID: frozenset[str] = frozenset()
 
 
 def say(log: Any, name: str, /, **fields: object) -> None:  # noqa: ANN401  # structlog's bound logger

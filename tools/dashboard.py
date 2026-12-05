@@ -132,11 +132,19 @@ from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
 from agentzaaheen.core.store import ScoutRun, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFile, LogFolder
 from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
-from tools import laptop_db, name_prints, vault_key
+from tools import dashboard_sources, laptop_db, name_prints, vault_key
 from tools.chat_tools import LOCAL_MODEL_ID, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_ask import LaptopAsk
 from tools.dashboard_chats import ChatSweep
+from tools.dashboard_connections import (
+    Vaulted,
+    add_connection_options,
+    connections_for,
+    in_vault,
+    joined_close,
+    joined_start,
+)
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_folders import FolderIndex
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
@@ -278,12 +286,17 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     alerts: AlertLog | None = None,
     watchers: list[UptimeLive] | None = None,
     slo: SloBook | None = None,
+    vaulted: Vaulted | None = None,
 ) -> tuple[Portfolio | None, list[str]]:
     """The portfolio with every requested real source laid over the sample, and what is real.
 
-    A connector in ``off`` (switched off on the Customize page) is not read at all.
+    A connector in ``off`` (switched off on the Customize page) is not read at all, nor a flag's
+    key already in the vault (``vaulted``: its connection serves the card, F21).
     Paddle, GitHub and Supabase are read again every hour (uptime has its own 5-minute watch).
     """
+    vaulted = vaulted or Vaulted()
+    repos = vaulted.repos(dashboard_sources.GITHUB_REPOS, ns.github_token_env)
+    backends = vaulted.backends(backends or {})
     portfolio: Portfolio | None = None
     live: list[str] = []
     reads: list[Reread] = []
@@ -296,15 +309,15 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     for connector, asked in asked_for:
         if asked and connector in off:
             print(f"dashboard: {connector} is switched off on the Customize page, so it was not read.")
-    if ns.paddle_key_env and "paddle" not in off:
+    if ns.paddle_key_env and "paddle" not in off and vaulted.paddle(ns.paddle_key_env):
         portfolio = live_portfolio(ns.paddle_key_env, env, clock=clock, transport=transport, reads=reads)
         if portfolio is None:
             raise _NotStartedError
         live.append("Paddle for Zaaheen")
-    if ns.github_token_env and "github" not in off:
+    if ns.github_token_env and "github" not in off and repos:
         base = portfolio or SamplePortfolio(clock())
         portfolio = github_portfolio(
-            base, ns.github_token_env, env, clock=clock, transport=transport, reads=reads
+            base, ns.github_token_env, env, clock=clock, transport=transport, repos=repos, reads=reads
         )
         if portfolio is None:
             raise _NotStartedError
@@ -494,6 +507,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     add_search_options(parser)
     add_tracing_options(parser)
+    add_connection_options(parser)
     return parser
 
 
@@ -564,6 +578,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 alerts=alerts,
                 watchers=watchers,
                 slo=slo,
+                vaulted=in_vault(connected.url if connected else None, laptop_db.LAPTOP_TENANT),
             )
     except (_NotStartedError, ListNotUsableError):
         return 1
@@ -574,6 +589,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # server's address and the switches' Access token.
     ours = OurSearch(ns.model_url, transport) if _our_server(ns.model_url) else None
     search = search_chain(ns, env, None if ours is None else ours.search, clock=clock, transport=transport)
+    keyring = vault_key.load_keyring(ns.vault_key) if connected is not None else None
     if connected is not None:
         code = secrets.token_hex(4) if ns.enrol_passkey else None
         switches = LaptopSwitches(
@@ -584,7 +600,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             site=Site(origin=f"http://localhost:{ns.port}"),
             enrol_code=code,
             library=library,
-            keyring=vault_key.load_keyring(ns.vault_key),
+            keyring=keyring,
             tools=agent_tools(search=search is not None),
             tool_runs=web_runs(searcher=None if search is None else search.search),
             names=_name_printer(ns.names_key),
@@ -613,6 +629,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     known = connected.workspaces if connected else laptop_db.LAPTOP_WORKSPACES
     # Read again whenever a workspace is archived or brought back.
     directory = WorkspaceDirectory(known)
+    # Services connected on the Customize page (F21): Connect, live cards, their reader, the import banner.
+    wiring = connections_for(
+        ns, env, registry, plugins_root=PLUGINS_ROOT, laptop=switches, directory=directory, off=off,
+        tenant=laptop_db.LAPTOP_TENANT, keyring=keyring, clock=clock, transport=transport,
+        repos=dashboard_sources.GITHUB_REPOS, backends=backends,
+    )  # fmt: skip
+    flagged, chosen = chosen, wiring.board(chosen) if wiring is not None else chosen
     # Our server folders' passages go with a project's chat question (F18 3a) and to agents asked there
     # (3b), only when the model is our own server (model_reach allows no other https host): never cloud.
     folder_passages = (
@@ -711,7 +734,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and ns.folders
         else None
     )
-    page = registry_for(chosen, registry=registry, uptime=uptime, backends=backends)
+    page = registry_for(flagged, registry=registry, uptime=uptime, backends=backends)  # the flags' cards
     app = create_app(
         chosen,
         static_dir=static_dir,
@@ -733,6 +756,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         model_key=LaptopModelKeys(switches) if switches is not None else None,
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
+        connections=wiring.desk() if wiring is not None else None,
         custom_plugins=LaptopCustomPlugins(switches) if switches is not None else None,
         proposals=LaptopProposals(switches) if switches is not None else None,
         board=LaptopBoard(switches) if switches is not None else None,
@@ -745,17 +769,22 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
         if switches is not None and our_docs
         else None,
-        on_start=_starter(summaries, monitoring, sweep, docs, drift, company=company, folders=folder_index),
-        on_close=_closer(
-            switches,
-            scout,
-            summaries,
-            monitoring,
-            sweep,
-            docs=docs,
-            drift=drift,
-            company=company,
-            folders=folder_index,
+        on_start=joined_start(
+            _starter(summaries, monitoring, sweep, docs, drift, company=company, folders=folder_index), wiring
+        ),
+        on_close=joined_close(
+            wiring,
+            _closer(
+                switches,
+                scout,
+                summaries,
+                monitoring,
+                sweep,
+                docs=docs,
+                drift=drift,
+                company=company,
+                folders=folder_index,
+            ),
         ),
     )
     what = f"real numbers from {' and '.join(live)}, sample data elsewhere" if live else "sample data"

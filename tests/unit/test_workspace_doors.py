@@ -70,6 +70,10 @@ DOORS = {
     # The connector manager (F21 slice 5): each write goes to the workspace of the connection row it
     # read from the tenant-wide live list, and only behind that workspace's wall.
     "src/agentzaaheen/core/runner/connections.py",
+    # Connected services on the dashboard (F21 slice 7): which keys are in the vault is a tenant-wide read,
+    # one workspace of the database's own list at a time; a key is opened only for the workspace of the
+    # connection row the manager read.
+    "tools/dashboard_connections.py",
 }
 
 
