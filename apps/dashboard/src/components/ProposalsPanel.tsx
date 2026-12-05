@@ -1,17 +1,14 @@
-import { Check, Fingerprint, RotateCcw, X } from "lucide-react";
+import { Ban, Check, Fingerprint, RotateCcw, SquareX, TriangleAlert, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type Decided, type Proposal } from "../api";
 import { PasskeyProblem, approveProposalWithPasskey } from "../passkey";
+import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
+import { Panel } from "./ui/Panel";
 
 // What agents proposed in this workspace (F20 3b-2a/3c). Nothing an agent proposes goes out until the
 // Chairman approves it with Windows Hello; then its exact arguments are sent once. The arguments were
 // written by an agent: shown as plain text, never as markup.
-
-const BUTTON = [
-  "inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-panel px-4 text-sm font-medium text-ink",
-  "hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50",
-].join(" ");
 
 const REASON: Record<string, string> = {
   "proposals.read_only": "Proposals need the laptop database. Start the dashboard with --switches.",
@@ -120,53 +117,66 @@ export function ProposalsPanel({ slug, name }: Props) {
     }
   }
 
-  if (items === null) return <p className="text-sm text-muted">Loading proposals…</p>;
+  if (items === null) {
+    return (
+      <Panel title="Proposals">
+        <p className="text-[13px] text-muted">Loading proposals…</p>
+      </Panel>
+    );
+  }
+  const waiting = items.filter((p) => p.status === "proposed").length;
 
   return (
-    <section aria-labelledby="proposals" className="flex flex-col gap-3">
-      <h2 id="proposals" className="font-semibold text-ink">
-        Proposals
-      </h2>
-      <p className="text-sm text-muted">
-        What {name}'s agents would do. Nothing goes out until you approve it with Windows Hello; then it is sent
-        once, exactly as shown.
-      </p>
-      {problem !== null && (
-        <p role="alert" className="rounded-xl border border-alert bg-alert-soft px-4 py-2.5 text-sm text-ink">
-          {problem}
+    <Panel title="Proposals" meta={`${String(waiting)} waiting`} bodyClassName="">
+      <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
+        <p className="text-[13px] text-body">
+          What {name}'s agents would do. Nothing goes out until you approve it with Windows Hello; then it is sent
+          once, exactly as shown.
         </p>
-      )}
-      {note !== null && (
-        <p role="status" className="rounded-xl border border-line bg-raised px-4 py-2.5 text-sm text-ink">
-          {note}
-        </p>
-      )}
+        {problem !== null && (
+          <p role="alert" className="flex gap-2 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">
+            <SquareX className="mt-0.5 size-4 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
+            {problem}
+          </p>
+        )}
+        {note !== null && (
+          <p role="status" className="rounded-md border border-line bg-raised px-3 py-2 text-[13px] text-ink">
+            {note}
+          </p>
+        )}
+      </div>
       {items.length === 0 ? (
-        <p className="text-sm text-muted">No proposals yet.</p>
+        <p className="px-4 py-3.5 text-[13px] text-muted">No proposals yet.</p>
       ) : (
-        <ul className="flex flex-col divide-y divide-line rounded-2xl border border-line bg-panel">
+        <ul className="divide-y divide-line">
           {items.map((p) => (
-            <li key={p.id} className="flex flex-col gap-2 px-5 py-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="font-medium text-ink">
-                  {p.server !== null && p.server_tool !== null ? `${p.server_tool} on ${p.server}` : p.tool}
-                </p>
-                <span className="rounded-full bg-raised px-2 py-0.5 text-xs text-muted">{STATUS[p.status]}</span>
+            <li key={p.id} className="flex flex-col gap-2 px-4 py-3.5">
+              <p className="font-medium text-ink">
+                {p.server !== null && p.server_tool !== null ? `${p.server_tool} on ${p.server}` : p.tool}
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded border border-line-strong bg-well px-2 py-px text-xs text-body">
+                  {STATUS[p.status]}
+                </span>
                 {p.tainted && (
-                  <span className="rounded-full bg-warn-soft px-2 py-0.5 text-xs text-ink">
+                  <span className="inline-flex items-center gap-1 rounded border border-warn-line bg-warn-soft px-2 py-px text-xs text-ink">
+                    <TriangleAlert className="size-3 shrink-0 text-warn" strokeWidth={1.8} aria-hidden="true" />
                     Made after reading outside text
                   </span>
                 )}
                 {p.held && (
-                  <span className="rounded-full bg-alert-soft px-2 py-0.5 text-xs text-ink">Held: can never go</span>
+                  <span className="inline-flex items-center gap-1 rounded border border-alert-line bg-alert-soft px-2 py-px text-xs text-ink">
+                    <Ban className="size-3 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
+                    Held: can never go
+                  </span>
                 )}
               </div>
               <p className="text-xs text-muted">Proposed {when(p.created_at)}</p>
-              <pre className="overflow-x-auto rounded-lg bg-raised p-3 text-xs whitespace-pre-wrap text-ink">
+              <pre className="overflow-x-auto rounded-md border border-line bg-well px-3 py-2.5 font-mono text-xs whitespace-pre-wrap text-body">
                 {JSON.stringify(p.arguments, null, 2)}
               </pre>
               {(p.status === "sent" || p.status === "failed") && (
-                <p className="text-sm text-muted">
+                <p className="text-[13px] text-muted">
                   {p.outcome !== null && p.status === "failed" ? `${OUTCOME[p.outcome] ?? p.outcome} ` : ""}
                   {p.reached !== null ? REACHED[p.reached] : ""}
                 </p>
@@ -175,18 +185,18 @@ export function ProposalsPanel({ slug, name }: Props) {
                 {p.status === "proposed" && !p.held && (
                   <button
                     type="button"
-                    className={BUTTON}
+                    className={BTN_PRIMARY}
                     disabled={busy}
                     onClick={() => void decide(() => approveProposalWithPasskey(slug, p.id))}
                   >
                     <Fingerprint className="size-4" aria-hidden="true" />
-                    Approve and send with Windows Hello
+                    Approve with Windows Hello
                   </button>
                 )}
                 {p.status === "proposed" && (
                   <button
                     type="button"
-                    className={BUTTON}
+                    className={BTN}
                     disabled={busy}
                     onClick={() => void decide(() => api.rejectProposal(slug, p.id))}
                   >
@@ -197,7 +207,7 @@ export function ProposalsPanel({ slug, name }: Props) {
                 {p.status === "failed" && (
                   <button
                     type="button"
-                    className={BUTTON}
+                    className={BTN}
                     disabled={busy}
                     onClick={() => void decide(() => api.proposeAgain(slug, p.id))}
                   >
@@ -206,7 +216,7 @@ export function ProposalsPanel({ slug, name }: Props) {
                   </button>
                 )}
                 {p.status === "sent" && (
-                  <span className="inline-flex items-center gap-1 text-sm text-ok">
+                  <span className="inline-flex items-center gap-1 text-[13px] text-ok">
                     <Check className="size-4" aria-hidden="true" />
                     Sent {when(p.finished_at)}
                   </span>
@@ -216,6 +226,6 @@ export function ProposalsPanel({ slug, name }: Props) {
           ))}
         </ul>
       )}
-    </section>
+    </Panel>
   );
 }
