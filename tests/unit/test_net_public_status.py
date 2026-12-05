@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import httpx
 import pytest
@@ -120,3 +120,98 @@ def test_the_status_probe_reads_no_data() -> None:
     with pytest.raises(NetError) as caught:
         asyncio.run(body())
     assert caught.value.net_code is NetErrorCode.BLOCKED
+
+
+def test_the_status_probe_reads_no_list_either() -> None:
+    async def body() -> None:
+        async with _probe([], frozenset({"shop.example.com"})) as probe:
+            await probe.get_json_list("/", {})
+
+    with pytest.raises(NetError) as caught:
+        asyncio.run(body())
+    assert caught.value.net_code is NetErrorCode.BLOCKED
+
+
+SECOND = "93.184.216.35"  # another documentation-range public number
+TWO = resolver({"shop.example.com": [SECOND, PUBLIC, "2606:2800:220:1:248:1893:25c8:1946"]})
+
+
+def _failing(fail: Mapping[str, Exception], seen: list[str]) -> httpx.MockTransport:
+    """Each number answers 200, unless ``fail`` names it: then that error is raised on connect."""
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        number = request.url.host
+        seen.append(number)
+        if number in fail:
+            raise fail[number]
+        return httpx.Response(204)
+
+    return httpx.MockTransport(serve)
+
+
+def _status(transport: httpx.MockTransport) -> int:
+    async def body() -> int:
+        async with PublicStatusProbe(
+            frozenset({"shop.example.com"}), resolver=TWO, transport=transport
+        ) as probe:
+            return (await probe.status_of("https://shop.example.com")).status
+
+    return asyncio.run(body())
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.ConnectTimeout("slow")])
+def test_a_number_that_cannot_be_connected_to_moves_on_to_the_next(error: Exception) -> None:
+    seen: list[str] = []
+    assert _status(_failing({SECOND: error}, seen)) == 204
+    assert seen == [SECOND, PUBLIC]  # IPv4 numbers first, in the order found; the IPv6 one never needed
+
+
+def test_when_every_number_fails_to_connect_the_last_failure_is_said() -> None:
+    seen: list[str] = []
+    every = {
+        PUBLIC: httpx.ConnectError("refused"),
+        SECOND: httpx.ConnectError("refused"),
+        "2606:2800:220:1:248:1893:25c8:1946": httpx.ConnectTimeout("slow"),
+    }
+    with pytest.raises(NetError) as caught:
+        _status(_failing(every, seen))
+    assert caught.value.net_code is NetErrorCode.TIMEOUT
+    assert len(seen) == 3  # each number tried once, IPv6 last
+    assert ":" in seen[-1]
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (httpx.ReadTimeout("no answer"), NetErrorCode.TIMEOUT),
+        (httpx.RemoteProtocolError("garbled"), NetErrorCode.UNAVAILABLE),
+    ],
+)
+def test_a_failure_after_the_request_was_sent_is_not_retried_on_another_number(
+    error: Exception, code: NetErrorCode
+) -> None:
+    seen: list[str] = []
+    first = sorted([PUBLIC, SECOND])  # whichever IPv4 number is tried first fails after sending
+    with pytest.raises(NetError) as caught:
+        _status(_failing(dict.fromkeys(first, error), seen))
+    assert caught.value.net_code is code
+    assert len(seen) == 1  # something was sent: never sent again elsewhere
+
+
+def test_a_name_that_takes_too_long_to_look_up_is_a_timeout_and_nothing_is_asked() -> None:
+    seen: list[str] = []
+
+    async def slow(host: str) -> Sequence[str]:
+        await asyncio.sleep(5)
+        return [PUBLIC]
+
+    async def body() -> int:
+        async with PublicStatusProbe(
+            frozenset({"shop.example.com"}), resolver=slow, timeout_s=0.05, transport=_failing({}, seen)
+        ) as probe:
+            return (await probe.status_of("https://shop.example.com")).status
+
+    with pytest.raises(NetError) as caught:
+        asyncio.run(body())
+    assert caught.value.net_code is NetErrorCode.TIMEOUT
+    assert seen == []
