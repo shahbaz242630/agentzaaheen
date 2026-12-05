@@ -3,7 +3,8 @@
 Only GET routes exist, plus a few POSTs: the chat (F05, ADR-024), which reads
 the cards and asks a model and changes nothing, and the Customize page's
 switches (ADR-030), which can only switch an item off, ask for it to be
-switched on, withdraw that request, set up the Chairman's passkey once, and
+switched on, withdraw that request, set up the Chairman's passkey (with the
+start-up code, or the first one from this laptop's own page, ADR-SEC-015), and
 approve (with a Windows Hello signature for that one request, ADR-SEC-007)
 or refuse a request. Every POST answers only same-origin
 JSON requests that carry the ``X-AgentZaaheen-Request`` header, so another web page
@@ -33,6 +34,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID, uuid5
@@ -66,6 +68,7 @@ from agentzaaheen.core.api.proposals import WorkspaceProposals, proposal_routes
 from agentzaaheen.core.api.registry import (
     EnrolAnswer,
     EnrolCode,
+    FirstRunAnswer,
     ItemRef,
     PasskeyOptions,
     PasskeyStatus,
@@ -215,6 +218,14 @@ class RegistrySwitches(Protocol):
         """Keep the new passkey."""
         ...
 
+    async def first_run_options(self) -> dict[str, Any]:
+        """Options to make the first passkey with no code (only while none exists)."""
+        ...
+
+    async def first_run(self, credential: dict[str, Any]) -> None:
+        """Keep the first passkey made with no code."""
+        ...
+
     async def approve_options(self, request_id: UUID) -> dict[str, Any]:
         """Options to sign for one request."""
         ...
@@ -260,6 +271,24 @@ def _refuse_foreign(request: Request) -> None:
         raise HTTPException(status_code=403, detail="chat.forbidden")
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise HTTPException(status_code=415, detail="chat.json_only")
+
+
+def _local_page_only(request: Request) -> None:
+    """Only this laptop's own page at ``http://localhost``: from this computer, with the browser's Origin.
+
+    For the first passkey with no code (ADR-SEC-015), on top of :func:`_refuse_foreign`: the Origin
+    header must be there (a browser always sends it on a POST) and name localhost, and the caller must be
+    this computer. The dashboard also listens on 127.0.0.1 only and answers only local host names.
+    """
+    origin = request.headers.get("origin")
+    client = request.client.host if request.client else ""
+    try:
+        local_caller = ip_address(client).is_loopback
+    except ValueError:
+        local_caller = False
+    if origin is None or request.url.hostname != "localhost" or not local_caller:
+        say(get_logger("agentzaaheen.api"), "passkey_first_run_not_local")
+        raise HTTPException(status_code=403, detail="passkey.not_local")
 
 
 async def _stored[T](call: Awaitable[T]) -> T:
@@ -322,7 +351,8 @@ def _passkey_routes(app: FastAPI, switches: RegistrySwitches | None, session: Se
         try:
             return await _stored(call)
         except PasskeyError as exc:
-            status = 403 if exc.code in {"passkey.wrong_code", "passkey.enrol_closed"} else 409
+            closed = {"passkey.wrong_code", "passkey.enrol_closed", "passkey.first_run_closed"}
+            status = 429 if exc.code == "passkey.first_run_wait" else 403 if exc.code in closed else 409
             raise HTTPException(status_code=status, detail=exc.code) from None
 
     @app.post("/api/registry/requests/{request_id}/approve/options", dependencies=[Depends(_refuse_foreign)])
@@ -342,6 +372,21 @@ def _passkey_routes(app: FastAPI, switches: RegistrySwitches | None, session: Se
     @app.post("/api/passkey/enrol", dependencies=[Depends(_refuse_foreign)])
     async def enrol(body: EnrolAnswer, request: Request, response: Response) -> PasskeyStatus:
         await checked(_ready(switches).enrol(body.code, body.credential))
+        if session is not None:
+            await session.start(request, response)
+        return await _stored(_ready(switches).passkey())
+
+    # The first passkey on a fresh install, with no code (ADR-SEC-015): only while none exists, only from
+    # this laptop's own page. It signs in too, like a set-up with the code.
+    first_run_guards = [Depends(_refuse_foreign), Depends(_local_page_only)]
+
+    @app.post("/api/passkey/first/options", dependencies=first_run_guards)
+    async def first_run_options() -> PasskeyOptions:
+        return PasskeyOptions(options=await checked(_ready(switches).first_run_options()))
+
+    @app.post("/api/passkey/first", dependencies=first_run_guards)
+    async def first_run(body: FirstRunAnswer, request: Request, response: Response) -> PasskeyStatus:
+        await checked(_ready(switches).first_run(body.credential))
         if session is not None:
             await session.start(request, response)
         return await _stored(_ready(switches).passkey())

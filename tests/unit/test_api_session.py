@@ -271,6 +271,23 @@ def test_a_new_passkey_made_with_the_start_up_code_signs_in(tmp_path: Path) -> N
     assert client.get("/api/registry").status_code == 200
 
 
+def test_the_first_passkey_set_up_with_no_code_signs_in_and_a_refused_one_does_not(tmp_path: Path) -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    app, _ = build(tmp_path, FakeSignIns(), Clock(), switches=switches)
+    client = TestClient(app, base_url="http://localhost:8765", client=("127.0.0.1", 50000))
+    assert client.post("/api/passkey/first/options", json={}, headers=OURS).status_code == 200
+    done = client.post("/api/passkey/first", json={"credential": {"id": "n"}}, headers=OURS)
+    assert done.status_code == 200
+    assert client.get("/api/registry").status_code == 200
+
+    other = TestClient(app, base_url="http://localhost:8765", client=("127.0.0.1", 50001))
+    again = other.post("/api/passkey/first", json={"credential": {"id": "m"}}, headers=OURS)
+    assert (again.status_code, again.json()) == (403, {"detail": "passkey.first_run_closed"})
+    assert "set-cookie" not in again.headers
+    assert other.get("/api/registry").status_code == 401
+
+
 def test_a_wrong_start_up_code_signs_nobody_in(tmp_path: Path) -> None:
     switches = FakeSwitches()
     switches.passkey_error = "passkey.wrong_code"

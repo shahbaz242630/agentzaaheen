@@ -8,6 +8,7 @@ import pytest
 
 from agentzaaheen.core.auth import (
     CHALLENGE_TTL,
+    FIRST_RUN,
     SIGN_IN,
     Challenges,
     KnownPasskey,
@@ -162,6 +163,18 @@ def test_a_sign_in_challenge_is_its_own_purpose() -> None:
     with pytest.raises(PasskeyError):
         challenges.take(SIGN_IN)
     for odd in ("signin:x", "sign-in", "SIGNIN"):
+        with pytest.raises(ValueError, match="purpose"):
+            challenges.issue(odd)
+
+
+def test_a_first_run_challenge_is_not_a_code_set_up_one() -> None:
+    """ADR-SEC-015: the no-code first passkey has its own purpose, so it cannot answer a set-up with code."""
+    challenges = Challenges(Clock())
+    first = challenges.issue(FIRST_RUN)
+    with pytest.raises(PasskeyError):
+        challenges.take("enrol")  # none issued for set-up with the code
+    assert challenges.take(FIRST_RUN) == first
+    for odd in ("enrol:second", "enrol:", "first"):
         with pytest.raises(ValueError, match="purpose"):
             challenges.issue(odd)
 

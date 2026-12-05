@@ -1,8 +1,9 @@
 """Signing in to the dashboard and out again (ADR-SEC-010, F19 slice 2).
 
 With a :class:`SessionGate` every ``/api`` route needs a live session, except
-the few in :data:`OPEN_ROUTES` (passkey status and set-up, and signing in and
-out). The page files are not routes, so the sign-in screen can always load.
+the few in :data:`OPEN_ROUTES` (passkey status and set-up, the first one with
+no code included, and signing in and out). The page files are not routes, so
+the sign-in screen can always load.
 Signing in is one Windows Hello touch; the session lives in a cookie that holds
 a random token, HttpOnly and SameSite=Strict, kept here only as a hash.
 
@@ -40,6 +41,8 @@ OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/passkey"),
         ("POST", "/api/passkey/enrol/options"),
         ("POST", "/api/passkey/enrol"),
+        ("POST", "/api/passkey/first/options"),
+        ("POST", "/api/passkey/first"),
     }
 )
 BY_BUTTON = "session.by_button"
