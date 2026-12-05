@@ -339,3 +339,44 @@ def test_a_database_that_does_not_answer_is_said_plainly() -> None:
 
     answer = _client(_Down([], [])).get("/api/connections/import")
     assert (answer.status_code, answer.json()) == (503, {"detail": "connect.store_unavailable"})
+
+
+def test_a_clock_without_a_time_zone_is_refused_before_windows_hello_is_asked() -> None:
+    # The access policy only trusts aware times: a naive clock fails closed, and nothing is tried.
+    setup = _Setup()
+    importer = KeyImport(lambda _: setup.control, passkeys=setup.hello)
+    naive = NOW.replace(tzinfo=None)
+    assert run(importer.signed([_item()], SIGNED, now=naive)) is ConnectVerdict.NOT_ALLOWED
+    assert setup.hello.purposes == []
+    assert setup.http.sent == []
+    assert setup.sealer.sealed == []
+
+
+def test_a_signature_whose_time_the_policy_cannot_trust_imports_nothing() -> None:
+    class _NaiveHello(_Hello):
+        async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+            self.purposes.append(purpose)
+            return NOW.replace(tzinfo=None)  # signed, but at a time with no zone
+
+    setup = _Setup()
+    hello = _NaiveHello()
+    importer = KeyImport(lambda _: setup.control, passkeys=hello)
+    assert run(importer.signed([_item()], SIGNED, now=NOW)) is ConnectVerdict.NOT_ALLOWED
+    assert hello.purposes == [import_purpose([_item()])]  # the signature was checked, then refused
+    assert setup.http.sent == []
+    assert setup.sealer.sealed == []
+    assert setup.pool.audits() == []
+
+
+def test_a_key_refused_before_any_probe_is_logged_as_not_run(capsys: pytest.CaptureFixture[str]) -> None:
+    setup = _Setup()
+    importer = KeyImport(lambda _: setup.control, passkeys=None)
+    lines = run(importer.from_server([_item(SecretStr(WRONG_KEY))], now=NOW))
+    assert [line.outcome.verdict for line in lines] == [ConnectVerdict.BAD_KEY]
+    assert lines[0].outcome.key is None
+    assert setup.http.sent == []
+    refused = [line for line in _lines(capsys) if line["event"] == "connector_import_refused"]
+    assert len(refused) == 1
+    assert (refused[0]["kind"], refused[0]["status"], refused[0]["code"]) == ("not run", "none", "none")
+    assert refused[0]["reason"] == ConnectVerdict.BAD_KEY.value
+    assert WRONG_KEY not in str(refused[0])

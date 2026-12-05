@@ -775,3 +775,174 @@ def test_a_crashing_check_never_stops_the_reads(monkeypatch: pytest.MonkeyPatch)
     asyncio.run(go())
     codes = [fields["code"] for name, fields in said.lines if name == "connector_recheck_failed"]
     assert codes == ["check.runtimeerror"]
+
+
+# --- the less travelled paths ----------------------------------------------------------------------
+
+
+class Board:
+    """A card board that only writes down what it was asked to do."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str]] = []
+
+    def show(  # the CardBoard protocol's shape
+        self,
+        project_id: str,
+        connector: str,
+        recipe: CardRecipe,
+        batch: ConnectorBatch,
+        *,
+        read_at: datetime,
+        schedule: timedelta,
+    ) -> None:
+        self.calls.append(("show", project_id, connector))
+
+    def fail(self, project_id: str, connector: str, code: str) -> None:
+        self.calls.append(("fail", project_id, connector))
+
+    def hide(self, project_id: str, connector: str) -> None:
+        self.calls.append(("hide", project_id, connector))
+
+
+def test_utc_now_is_an_aware_time_in_utc() -> None:
+    before = datetime.now(UTC)
+    now = connections.utc_now()
+    assert now.tzinfo is UTC
+    assert before <= now <= datetime.now(UTC)
+
+
+def test_a_connection_with_no_project_slug_is_read_and_written_down_but_never_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    said = Said(monkeypatch)
+
+    async def go() -> None:
+        clock = Clock()
+        row = _row(last_probe_at=NOW - timedelta(days=1) + 2 * HOUR)  # its check falls on the third read
+        sleep, keys, ledger, board = Sleeper(clock, rounds=2), Keys(), Ledger([row]), Board()
+        checker = Checker([_write(ProbeVerdict.KEY_CAN_WRITE, 400)])
+        stripe = Connector(script=[None, SourceError(SourceErrorCode.AUTH, "no")])
+        manager = _manager(
+            ledger, board, keys, sleep, plugs={"stripe": Plug(stripe, HOUR)}, recheck=checker.bind(clock)
+        )  # no now_writes: nobody to alert, the key is still stopped
+        assert await manager.start(row, None)
+        await _settle()
+        assert ledger.reads == [("stripe", READ_OK), ("stripe", "source.auth"), ("stripe", READ_OK)]
+        assert ledger.moves == [("stripe", "refused_now_writes")]
+        assert manager.running == frozenset()
+        assert manager._watches[(ACME, "stripe")].stopped_for_writing
+        assert await manager.stop(ACME, "stripe")  # its reader already ended: nothing to cancel
+        assert board.calls == []  # no slug: nothing shown, failed or hidden on any project
+
+    asyncio.run(go())
+    assert said.names().count("connector_live") == 1
+    assert ("connector_now_writes", {"source": "stripe", "project": "unknown", "status": "400"}) in said.lines
+    projects = {fields["project"] for _, fields in said.lines if "project" in fields}
+    assert projects == {"unknown"}
+
+
+def test_a_check_due_before_the_next_read_runs_without_reading_early(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+
+    async def go() -> None:
+        clock = Clock()
+        sleep, keys, ledger, checker = Sleeper(clock, rounds=1), Keys(), Ledger(), Checker([])
+        stripe = Connector()
+        plug = Plug(stripe, HOUR, recheck=timedelta(minutes=30))
+        manager = _manager(ledger, Board(), keys, sleep, plugs={"stripe": plug}, recheck=checker.bind(clock))
+        await manager.start(_row(), "acme")
+        await _settle()
+        assert checker.calls == [NOW + timedelta(minutes=30)]
+        assert stripe.reads == 1  # the read is not due for another half hour
+        assert ledger.probes == [("stripe", (WRITE_REFUSED,))]
+        assert sleep.delays == [1800.0, 1800.0]  # woke for the check, then waits for the read
+        await manager.close()
+
+    asyncio.run(go())
+
+
+def test_a_key_that_can_now_write_is_stopped_with_no_one_to_alert(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+
+    async def go() -> None:
+        clock = Clock()
+        row = _row(last_probe_at=NOW - timedelta(days=1))
+        sleep, keys, ledger, board = Sleeper(clock), Keys(), Ledger(), Board()
+        checker = Checker([_write(ProbeVerdict.KEY_CAN_WRITE, 400)])
+        manager = _manager(
+            ledger, board, keys, sleep, plugs={"stripe": Plug(Connector(), HOUR)}, recheck=checker.bind(clock)
+        )
+        await manager.start(row, "acme")
+        await _settle()
+        assert ledger.moves == [("stripe", "refused_now_writes")]
+        assert board.calls[-1] == ("hide", "acme", "stripe")
+        assert manager.running == frozenset()
+        # Stopping a reader that already ended takes its card down once more, and cancels nothing.
+        assert await manager.stop(ACME, "stripe")
+        assert board.calls[-1] == ("hide", "acme", "stripe")
+
+    asyncio.run(go())
+
+
+def test_without_a_checker_a_recheck_does_nothing() -> None:
+    async def go() -> None:
+        clock = Clock()
+        ledger, keys = Ledger(), Keys()
+        manager = _manager(ledger, Board(), keys, Sleeper(clock), plugs={"stripe": Plug(Connector(), HOUR)})
+        await manager.start(_row(), "acme")
+        await _settle()
+        opened = len(keys.opened)
+        assert await manager._watches[(ACME, "stripe")].check_once() is False
+        assert len(keys.opened) == opened  # no key opened for a check that cannot run
+        assert ledger.probes == []
+        await manager.close()
+
+    asyncio.run(go())
+
+
+def test_a_new_slug_for_the_same_connection_moves_its_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+
+    async def go() -> None:
+        clock = Clock()
+        board, stripe = Board(), Connector()
+        manager = _manager(Ledger(), board, Keys(), Sleeper(clock), plugs={"stripe": Plug(stripe, HOUR)})
+        await manager.start(_row(), "acme")
+        await _settle()
+        assert await manager.start(_row(), "acme-renamed")  # the project was renamed
+        await _settle()
+        assert board.calls == [
+            ("show", "acme", "stripe"),
+            ("hide", "acme", "stripe"),
+            ("show", "acme-renamed", "stripe"),
+        ]
+        assert manager._watches[(ACME, "stripe")].slug == "acme-renamed"
+        assert stripe.reads == 2
+        await manager.close()
+
+    asyncio.run(go())
+
+
+def test_a_reader_that_ended_is_started_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    Said(monkeypatch)
+
+    async def go() -> None:
+        clock = Clock()
+        stripe = Connector()
+        manager = _manager(Ledger(), Board(), Keys(), Sleeper(clock), plugs={"stripe": Plug(stripe, HOUR)})
+        await manager.start(_row(), "acme")
+        await _settle()
+        old = manager._watches[(ACME, "stripe")].task
+        assert old is not None
+        old.cancel()  # it ended for a reason other than a key that can write
+        await asyncio.gather(old, return_exceptions=True)
+        assert manager.running == frozenset()
+        assert await manager.start(_row(), "acme")
+        await _settle()
+        assert manager.running == {(ACME, "stripe")}
+        assert manager._watches[(ACME, "stripe")].task is not old
+        assert stripe.reads == 2
+        await manager.close()
+
+    asyncio.run(go())
