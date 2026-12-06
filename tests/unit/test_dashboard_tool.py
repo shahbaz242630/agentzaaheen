@@ -9,8 +9,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio
+from agentzaaheen.core.policy.model_hosts import IMPORT_LABEL
 from tests.fixtures import paddle_world as world
-from tools import chat_tools, dashboard, dashboard_sources
+from tools import dashboard, dashboard_sources
+from tools.dashboard_models import flag_routes, model_reach
+
+NOW = world.NOW
 
 
 @pytest.fixture
@@ -248,19 +252,20 @@ def test_the_chat_answers_through_the_model_server(ui: Path, capsys: pytest.Capt
         transport=httpx.MockTransport(model_server),
     )
     assert code == 0
-    assert "chat connected to the local model" in capsys.readouterr().out
+    assert "chat connected to your private model host" in capsys.readouterr().out
     client = TestClient(apps[0], base_url="http://127.0.0.1")
     models = client.get("/api/models").json()["models"]
-    assert [m["id"] for m in models if m["available"]] == [chat_tools.LOCAL_MODEL_ID]
+    assert [m["id"] for m in models if m["available"]] == [IMPORT_LABEL]
     response = client.post(
         "/api/workspaces/zaaheen/chat",
-        json={"model_id": chat_tools.LOCAL_MODEL_ID, "question": "How is revenue?"},
+        json={"model_id": IMPORT_LABEL, "question": "How is revenue?"},
         headers={"X-AgentZaaheen-Request": "1"},
     )
     assert response.status_code == 200
     assert response.json()["answer"] == "MRR is USD 1240.00 (sample)."
     assert str(seen[0].url) == "http://127.0.0.1:8766/v1/chat/completions"
     assert b"How is revenue?" in seen[0].content
+    assert json.loads(seen[0].content)["model"] == "local"  # the same bytes as before (ADR-046 parity)
 
 
 def test_a_stopped_model_server_is_reported_not_hidden(ui: Path) -> None:
@@ -276,7 +281,7 @@ def test_a_stopped_model_server_is_reported_not_hidden(ui: Path) -> None:
     )
     response = TestClient(apps[0], base_url="http://127.0.0.1").post(
         "/api/chat",
-        json={"model_id": chat_tools.LOCAL_MODEL_ID, "question": "hi"},
+        json={"model_id": IMPORT_LABEL, "question": "hi"},
         headers={"X-AgentZaaheen-Request": "1"},
     )
     assert response.status_code == 502
@@ -312,10 +317,10 @@ def test_our_server_through_the_tunnel_is_allowed_and_without_a_database_sends_n
         transport=httpx.MockTransport(server),
     )
     assert code == 0
-    assert "chat connected to our server's model" in capsys.readouterr().out
+    assert "chat connected to your private model host" in capsys.readouterr().out
     response = TestClient(apps[0], base_url="http://127.0.0.1").post(
         "/api/chat",
-        json={"model_id": chat_tools.LOCAL_MODEL_ID, "question": "hi"},
+        json={"model_id": IMPORT_LABEL, "question": "hi"},
         headers={"X-AgentZaaheen-Request": "1"},
     )
     assert (response.status_code, response.json()) == (502, {"detail": "net.blocked"})  # Cloudflare's login
@@ -324,13 +329,13 @@ def test_our_server_through_the_tunnel_is_allowed_and_without_a_database_sends_n
     assert "Authorization" not in seen[0].headers
 
 
-def test_only_our_server_is_reached_over_https_and_only_it_needs_the_token_and_key() -> None:
-    assert dashboard.model_reach("http://127.0.0.1:8766", None) == (frozenset(), None, None)
-    assert dashboard.model_reach("https://llm.agentzaaheen.com", None) == (
-        frozenset({"llm.agentzaaheen.com"}),
-        None,
-        None,
-    )
+def test_only_our_server_is_reached_over_https_and_without_a_database_no_slot_is_opened() -> None:
+    laptop = flag_routes("http://127.0.0.1:8766", lambda: NOW).chat
+    ours = flag_routes("https://llm.agentzaaheen.com", lambda: NOW).chat
+    assert laptop is not None
+    assert ours is not None
+    assert model_reach(laptop, None) == (frozenset(), None, None)
+    assert model_reach(ours, None) == (frozenset({"llm.agentzaaheen.com"}), None, None)
 
 
 def test_meaning_search_uses_the_model_address_and_says_so(
@@ -352,7 +357,7 @@ def test_meaning_search_without_a_model_address_says_it_searches_by_words(
     served: list[FastAPI] = []
     assert dashboard.main(["--meaning"], static_dir=ui, serve=lambda app, _h, _p: served.append(app)) == 0
     out = capsys.readouterr().out
-    assert "--meaning needs --model-url" in out
+    assert "--meaning needs a model host (--model-url)" in out
     assert "searched by meaning" not in out
 
 
@@ -363,11 +368,14 @@ def test_the_meaning_model_is_reached_like_the_chat_model() -> None:
         seen.append(request)
         return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0] * 768}]})
 
-    meaning = dashboard._meaning("http://127.0.0.1:8766", None, httpx.MockTransport(server))
+    laptop = flag_routes("http://127.0.0.1:8766", lambda: NOW).embed
+    meaning = dashboard._meaning(laptop, None, httpx.MockTransport(server))
     assert meaning is not None
     assert asyncio.run(meaning.of_question("hi")) is not None
     assert str(seen[0].url) == "http://127.0.0.1:8766/v1/embeddings"
-    assert dashboard._meaning("https://models.example.com", None, None) is None  # refused like the chat's
+    assert json.loads(seen[0].content)["model"] == "local"
+    elsewhere = flag_routes("https://models.example.com", lambda: NOW).embed
+    assert dashboard._meaning(elsewhere, None, None) is None  # refused like the chat's
 
 
 # ---------------------------------------------------------------- the Customize page (F06)

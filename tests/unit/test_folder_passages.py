@@ -29,8 +29,9 @@ from agentzaaheen.core.api.folder_passages import (
 from agentzaaheen.core.api.knowledge import Documents
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.llm_gateway.chat import build_messages
+from agentzaaheen.core.policy import data_allowed
 from agentzaaheen.core.store import Passage, WorkspaceRow
-from tools import dashboard
+from tools.dashboard_models import flag_routes
 
 NOW = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -182,20 +183,22 @@ def test_the_boards_chat_never_gets_folder_passages() -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "ours"),
+    ("url", "allowed"),
     [
         ("https://llm.agentzaaheen.com", True),
-        ("https://llm.agentzaaheen.com/v1", True),
+        ("https://llm.agentzaaheen.com/v1", False),  # refused by the model client, so no chat at all
         ("http://llm.agentzaaheen.com", False),
         ("https://api.anthropic.com", False),
         ("https://llm.agentzaaheen.com.evil.example", False),
-        ("http://127.0.0.1:8766", False),
+        ("http://127.0.0.1:8766", True),  # the laptop's own model: private by nature (ADR-046)
         ("", False),
         (None, False),
     ],
 )
-def test_passages_exist_only_when_the_chats_model_is_our_own_server(url: str | None, ours: bool) -> None:
-    assert dashboard._our_server(url) is ours  # the one rule that guards where passages go
+def test_passages_go_only_to_a_private_chat_host(url: str | None, allowed: bool) -> None:
+    now = datetime(2026, 12, 6, tzinfo=UTC)
+    chat = flag_routes(url, lambda: now).chat  # with no model hosts saved: what --model-url means
+    assert data_allowed(chat, "customer_data", now=now) is allowed  # the one rule for where passages go
 
 
 # ---- review findings

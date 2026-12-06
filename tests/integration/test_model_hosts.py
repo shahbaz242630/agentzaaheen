@@ -2,7 +2,8 @@
 
 - The one-time import writes today's ``--model-url`` as the tenant's first host, its jobs and one audit
   entry (``system:model-import``), together; a second start, or a tenant with any host, writes nothing.
-- It names today's vault slots when they hold something, and never opens or copies them.
+- Over https it names today's two vault slots, saved yet or not (the dashboard opens both for every https
+  call, as before), and never opens or copies them; over plain http it names none.
 - The read view shows hosts that are not removed, with their jobs and last test; never an address.
 - The database keeps its own rules: walls between tenants, shapes, one live host per label, a removed
   host never changes, nothing is deleted, and what a host is never changes in place.
@@ -21,7 +22,6 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from agentzaaheen.core.net import SERVER_MODEL_HOST
 from agentzaaheen.core.policy import Ledger, ModelHosts, first_host, import_model_host
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.model_hosts import ACCESS_REF, IMPORTED, IMPORTER, KEY_REF
@@ -29,6 +29,7 @@ from agentzaaheen.core.store import Database, ModelHostRows, SealedRow, SealedSe
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_dashboard_switches import laptop_url, start, ui
 from tools import laptop_db
+from tools.dashboard_models import OUR_MODEL_HOST as SERVER_MODEL_HOST
 
 __all__ = ["laptop_url", "ui"]  # fixtures used by name
 
@@ -86,7 +87,7 @@ def _audit(test_db: ScratchDb, tenant: UUID = TENANT) -> list[asyncpg.Record]:
 def _import(test_db: ScratchDb, base: str = OUR_SERVER, *, private: bool = True, search: bool = True) -> bool:
     return within(
         test_db,
-        lambda db: import_model_host(db, TENANT, WORKSPACE, base, private=private, search=search, now=NOW),
+        lambda db: import_model_host(db, TENANT, base, private=private, search=search, now=NOW),
     )
 
 
@@ -124,11 +125,11 @@ def test_our_server_is_imported_once_with_its_jobs_slots_and_one_audit_entry(tes
     assert report.ok
 
 
-def test_only_the_key_saved_means_bearer_and_nothing_saved_means_none(test_db: ScratchDb) -> None:
-    within(test_db, lambda db: _seal(db, "server_model", "api_key"))
+def test_over_https_both_slots_are_named_even_with_nothing_saved_yet(test_db: ScratchDb) -> None:
+    """Before slice 2 every https call opened both slots, saved or not (net.auth until both were)."""
     assert _import(test_db)
     (host,) = within(test_db, lambda db: ModelHostRows(db.scoped(TENANT)).hosts())
-    assert (host.auth, host.key_ref, host.access_ref) == ("bearer", KEY_REF, None)
+    assert (host.auth, host.key_ref, host.access_ref) == ("bearer_access", KEY_REF, ACCESS_REF)
 
 
 def test_the_laptop_s_own_model_carries_no_key_even_when_one_is_saved(test_db: ScratchDb) -> None:
@@ -141,32 +142,11 @@ def test_the_laptop_s_own_model_carries_no_key_even_when_one_is_saved(test_db: S
     assert set(jobs) == {"level2", "level2b", "embed"}
 
 
-def test_a_slot_in_another_workspace_does_not_count(test_db: ScratchDb) -> None:
-    elsewhere = uuid4()
-    run(add_workspaces(test_db.app_url, TENANT, elsewhere))
-
-    async def seal_elsewhere(db: Database) -> None:
-        await SealedSecrets(db.scoped(TENANT, elsewhere)).put(
-            SealedRow(
-                slot=SlotKey(TENANT, elsewhere, "server_model", "api_key", "production"),
-                format_version=1,
-                master_key_id="k1",
-                wrapped_dek=b"d" * 60,
-                ciphertext=b"c" * 29,
-            )
-        )
-
-    within(test_db, seal_elsewhere)
-    assert _import(test_db)
-    (host,) = within(test_db, lambda db: ModelHostRows(db.scoped(TENANT)).hosts())
-    assert host.auth == "none"
-
-
 def test_each_tenant_imports_once_for_itself_and_never_sees_the_other_s(test_db: ScratchDb) -> None:
     assert _import(test_db)
 
     async def other(db: Database) -> tuple[bool, list[str]]:
-        written = await import_model_host(db, OTHER, uuid4(), LAPTOP, private=True, search=False, now=NOW)
+        written = await import_model_host(db, OTHER, LAPTOP, private=True, search=False, now=NOW)
         return written, [h.base_url for h in await ModelHostRows(db.scoped(OTHER)).hosts()]
 
     written, addresses = within(test_db, other)
@@ -381,9 +361,7 @@ def test_a_row_cannot_be_written_for_another_tenant(test_db: ScratchDb) -> None:
 
 
 def test_the_import_and_its_audit_entry_land_together_or_not_at_all(test_db: ScratchDb) -> None:
-    row, jobs = first_host(
-        OUR_SERVER, private=True, search=True, key_saved=False, access_saved=False, now=NOW
-    )
+    row, jobs = first_host(OUR_SERVER, private=True, search=True, now=NOW)
     draft = AuditDraft(
         at=NOW,
         actor=IMPORTER,

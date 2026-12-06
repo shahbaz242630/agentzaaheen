@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -16,7 +17,6 @@ from pydantic import SecretStr
 from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.net.model import (
     MAX_SEARCH_RESULTS,
-    SERVER_MODEL_HOST,
     ModelClient,
     SearchResult,
     search_results,
@@ -30,6 +30,7 @@ from tools.dashboard_web import (
     web_tools,
 )
 
+SERVER_MODEL_HOST = "models.example.com"  # a private model host that searches (the core names none)
 BASE = f"https://{SERVER_MODEL_HOST}"
 
 
@@ -62,6 +63,7 @@ def _search(transport: httpx.MockTransport, words: str, *, with_key: bool = Fals
     async def body() -> list[SearchResult]:
         client = ModelClient(
             BASE,
+            model="local",
             allowed_hosts=frozenset({SERVER_MODEL_HOST}),
             access=_token,
             model_key=_key if with_key else None,
@@ -166,13 +168,16 @@ def test_results_are_json_never_html() -> None:
 
 def test_our_search_waits_for_the_switches_then_uses_their_token() -> None:
     from tools.dashboard import OurSearch  # noqa: PLC0415  # the dashboard is heavy to import
+    from tools.dashboard_models import flag_routes  # noqa: PLC0415  # beside the dashboard
 
     class Switches:
         server_token = staticmethod(_token)
         model_key = staticmethod(_key)
 
     transport = _answer([RESULT])
-    search = OurSearch(BASE, transport)
+    ours = flag_routes("https://llm.agentzaaheen.com", lambda: datetime(2026, 12, 6, tzinfo=UTC)).search
+    assert ours is not None  # our own server searches, as before
+    search = OurSearch(ours, transport)
     with pytest.raises(NetError) as caught:
         asyncio.run(search.search("status pages"))
     assert caught.value.net_code is NetErrorCode.AUTH
@@ -181,7 +186,9 @@ def test_our_search_waits_for_the_switches_then_uses_their_token() -> None:
         SearchResult("Cachet", "https://cachethq.io/", "The open source status page.")
     ]
     (asked,) = transport.sent  # type: ignore[attr-defined]
+    assert (asked.url.host, asked.url.path) == ("llm.agentzaaheen.com", "/search")
     assert asked.headers["CF-Access-Client-Id"] == "abc.access"
+    assert "authorization" not in {k.lower() for k in asked.headers}  # the model's key never goes to search
 
 
 @pytest.mark.parametrize(

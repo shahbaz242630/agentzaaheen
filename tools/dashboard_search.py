@@ -5,7 +5,8 @@ SearXNG on the server, whose results are weak:
 
 1. **Exa** (``--exa-key-env NAME``),
 2. **Tavily** (``--tavily-key-env NAME``),
-3. **our own SearXNG**, through the tunnel, when the chat's model is our server (as before).
+3. **our own SearXNG**, through the tunnel, on the search job's model host, only when ``data_allowed``
+   says the host may have the words (ADR-046; our own server, as before).
 
 A service with no key is passed over, so without keys nothing changes. A service that fails (too slow,
 down, rate-limited, refused, an odd answer) is passed over for that one search and the next is tried; if
@@ -153,7 +154,7 @@ class Service:
     name: str
     search: Search | None
     allowance: int | None  # ``None``: no monthly count (our own SearXNG)
-    off_reason: str  # why it is not set up, in the log line: ``no_key`` or ``not_our_server``
+    off_reason: str  # why it is not set up, in the log line: ``no_key`` or ``no_private_search_host``
 
 
 class SearchChain:
@@ -260,7 +261,7 @@ def search_chain(
 
 
 def _chain(services: list[Service], ours: Search | None, usage: Path, clock: Clock) -> SearchChain | None:
-    services = [*services, Service(SEARXNG, ours, None, "not_our_server")]
+    services = [*services, Service(SEARXNG, ours, None, "no_private_search_host")]
     if all(s.search is None for s in services):
         return None
     on = [s.name for s in services if s.search is not None]

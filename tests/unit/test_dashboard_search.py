@@ -73,7 +73,7 @@ def _chain(
         [
             Service("exa", None if exa is None else exa.search, caps[0], "no_key"),
             Service("tavily", None if tavily is None else tavily.search, caps[1], "no_key"),
-            Service("searxng", None if ours is None else ours.search, None, "not_our_server"),
+            Service("searxng", None if ours is None else ours.search, None, "no_private_search_host"),
         ],
         usage,
     )

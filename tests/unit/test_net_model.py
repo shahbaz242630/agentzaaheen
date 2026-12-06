@@ -31,9 +31,9 @@ def answer(text: str) -> Handler:
     )
 
 
-def ask(handler: Handler, base: str = LOCAL, **kw: object) -> str:
+def ask(handler: Handler, base: str = LOCAL, model: str = "local", **kw: object) -> str:
     async def body() -> str:
-        async with ModelClient(base, transport=httpx.MockTransport(handler), **kw) as c:  # type: ignore[arg-type]  # test helper passes known kwargs
+        async with ModelClient(base, model=model, transport=httpx.MockTransport(handler), **kw) as c:  # type: ignore[arg-type]  # test helper passes known kwargs
             return await c.chat(QUESTION, max_tokens=64, temperature=0.2)
 
     return asyncio.run(body())
@@ -78,7 +78,7 @@ def test_only_role_and_content_are_sent() -> None:
         return answer("ok")(request)
 
     async def body() -> None:
-        async with ModelClient(LOCAL, transport=httpx.MockTransport(handler)) as c:
+        async with ModelClient(LOCAL, model="local", transport=httpx.MockTransport(handler)) as c:
             await c.chat([{"role": "user", "content": "hi", "name": "x"}], max_tokens=8, temperature=0.0)
 
     asyncio.run(body())
@@ -138,7 +138,7 @@ def test_refused_urls(url: str) -> None:
 
 def test_a_key_is_never_sent_over_plain_http() -> None:
     with pytest.raises(NetError) as caught:
-        ModelClient(LOCAL, api_key=SecretStr(FAKE_KEY))
+        ModelClient(LOCAL, model="local", api_key=SecretStr(FAKE_KEY))
     assert caught.value.net_code is NetErrorCode.BLOCKED
     assert FAKE_KEY not in str(caught.value)
 
@@ -357,6 +357,7 @@ def test_the_server_token_is_opened_for_each_call_and_sent_as_cloudflares_two_he
     async def body() -> None:
         async with ModelClient(
             f"https://{SERVER}",
+            model="local",
             allowed_hosts=frozenset({SERVER}),
             access=source,
             transport=httpx.MockTransport(handler),
@@ -401,7 +402,7 @@ def test_a_token_that_cannot_be_opened_sends_nothing_and_is_an_auth_error() -> N
 def test_the_server_token_is_never_sent_over_plain_http() -> None:
     source, opened = tokens(TOKEN_SECRET)
     with pytest.raises(NetError) as caught:
-        ModelClient(LOCAL, access=source)
+        ModelClient(LOCAL, model="local", access=source)
     assert caught.value.net_code is NetErrorCode.BLOCKED
     assert opened == []
 
@@ -446,6 +447,7 @@ def test_the_model_key_and_the_token_are_opened_for_each_call_and_both_sent() ->
     async def body() -> None:
         async with ModelClient(
             f"https://{SERVER}",
+            model="local",
             allowed_hosts=frozenset({SERVER}),
             access=token,
             model_key=key,
@@ -482,7 +484,7 @@ def test_a_model_key_that_cannot_be_opened_sends_nothing_and_is_an_auth_error() 
 def test_the_model_key_is_never_sent_over_plain_http() -> None:
     key, opened = model_keys(MODEL_KEY)
     with pytest.raises(NetError) as caught:
-        ModelClient(LOCAL, model_key=key)
+        ModelClient(LOCAL, model="local", model_key=key)
     assert caught.value.net_code is NetErrorCode.BLOCKED
     assert opened == []
 
@@ -491,7 +493,11 @@ def test_the_model_key_comes_from_one_place_only() -> None:
     key, _ = model_keys(MODEL_KEY)
     with pytest.raises(NetError) as caught:
         ModelClient(
-            f"https://{SERVER}", allowed_hosts=frozenset({SERVER}), api_key=SecretStr(FAKE_KEY), model_key=key
+            f"https://{SERVER}",
+            model="local",
+            allowed_hosts=frozenset({SERVER}),
+            api_key=SecretStr(FAKE_KEY),
+            model_key=key,
         )
     assert caught.value.net_code is NetErrorCode.BLOCKED
 
@@ -521,9 +527,11 @@ def meanings(*vectors: object, order: list[int] | None = None) -> Handler:
     return lambda request: httpx.Response(200, json={"object": "list", "data": items})
 
 
-def embed(handler: Handler, texts: list[str], base: str = LOCAL, **kw: object) -> list[list[float]]:
+def embed(
+    handler: Handler, texts: list[str], base: str = LOCAL, model: str = "local", **kw: object
+) -> list[list[float]]:
     async def body() -> list[list[float]]:
-        async with ModelClient(base, transport=httpx.MockTransport(handler), **kw) as c:  # type: ignore[arg-type]  # test helper passes known kwargs
+        async with ModelClient(base, model=model, transport=httpx.MockTransport(handler), **kw) as c:  # type: ignore[arg-type]  # test helper passes known kwargs
             return await c.embed(texts)
 
     return asyncio.run(body())
@@ -547,6 +555,34 @@ def test_meanings_are_asked_in_one_plain_post_and_come_back_in_the_order_asked()
     assert str(seen[0].url) == "http://127.0.0.1:8766/v1/embeddings"
     assert json.loads(seen[0].content) == {"model": "local", "input": ["first", "second"]}
     assert "stream" not in json.loads(seen[0].content)
+
+
+# ---------------------------------------------------------------- the host's own model name (ADR-046)
+
+
+@pytest.mark.parametrize("name", ["qwen3:8b", "Qwen/Qwen3-8B", "local", "x" * 200])
+def test_chat_and_meaning_send_the_host_s_own_model_name(name: str) -> None:
+    bodies: list[dict[str, object]] = []
+
+    def chat(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return answer("ok")(request)
+
+    def meaning(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return meanings([1.0])(request)
+
+    assert ask(chat, model=name) == "ok"
+    assert embed(meaning, ["a"], model=name) == [[1.0]]
+    assert [b["model"] for b in bodies] == [name, name]
+
+
+@pytest.mark.parametrize("bad", ["", "x" * 201, "bad\nname", "tab\tname", "nul\x00"])
+def test_a_model_name_that_is_empty_too_long_or_has_control_characters_is_refused(bad: str) -> None:
+    with pytest.raises(NetError) as caught:
+        ModelClient(LOCAL, model=bad)
+    assert caught.value.net_code is NetErrorCode.BLOCKED
+    assert bad not in str(caught.value) or bad == ""
 
 
 def test_meanings_carry_the_server_token_and_the_model_key_like_a_chat() -> None:

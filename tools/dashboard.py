@@ -32,7 +32,11 @@ cards on screen, using the model server at that address (the local model
 trial, F05: ``uv run python -m tools.local_model`` serves it on
 http://127.0.0.1:8766). Without it the chat says it is not connected. The
 connected chat may open skills and, with ``--github-token-env``, read a
-failed build's log (``tools.chat_tools``, ADR-029).
+failed build's log (``tools.chat_tools``, ADR-029). With the laptop database
+the first such start writes the address as the tenant's first model host, and
+from then on the tenant's model hosts say which host does chat, meaning and
+search, and whether customer data may go to it (``tools.dashboard_models``,
+ADR-046).
 
 The Customize page lists every connector, skill and plugin found on disk
 (read once at start). ``--bundles DIR`` also shows the plugin bundles under
@@ -104,7 +108,6 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -126,9 +129,6 @@ from agentzaaheen.core.llm_gateway import Tool
 from agentzaaheen.core.llm_gateway.meaning import Meaning
 from agentzaaheen.core.net import (
     HEALTHCHECKS_PING_HOST,
-    SERVER_MODEL_HOST,
-    AccessSource,
-    KeySource,
     ModelClient,
     NetError,
     NetErrorCode,
@@ -136,7 +136,7 @@ from agentzaaheen.core.net import (
     check_ping_url,
 )
 from agentzaaheen.core.net.model import SearchResult
-from agentzaaheen.core.policy import RunTools, Standing
+from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, data_allowed
 from agentzaaheen.core.policy.agent_mcp_tools import McpToolRun
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
@@ -148,7 +148,7 @@ from agentzaaheen.core.telemetry import LogFile, LogFolder
 from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import dashboard_sources, laptop_db, name_prints, vault_key
-from tools.chat_tools import LOCAL_MODEL_ID, Switched, model_chat, tools_for
+from tools.chat_tools import Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_ask import LaptopAsk
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
@@ -173,7 +173,14 @@ from tools.dashboard_knowledge import (
     knowledge_settings,
 )
 from tools.dashboard_mcp import McpDriftCheck
-from tools.dashboard_models import LaptopModelHosts, import_model_url
+from tools.dashboard_models import (
+    CHAT_TIMEOUT_S,
+    LaptopModelHosts,
+    import_model_url,
+    model_client,
+    model_reach,
+    resolve_model_hosts,
+)
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
 from tools.dashboard_passkeys import LaptopPasskeys
 from tools.dashboard_profile import LaptopProfiles, Repos
@@ -692,14 +699,11 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     connected = connect(registry, prepare) if ns.switches else None
     if ns.switches and connected is None:
         return 1
-    import_model_url(  # once, with the database: today's address as the first model host (ADR-046)
-        connected.url if connected else None,
-        laptop_db.LAPTOP_TENANT,
-        laptop_db.INSTALL_WORKSPACE.workspace_id,  # where today's model key and token are kept
-        ns.model_url,
-        our_server=_our_server(ns.model_url),
-        clock=clock,
-    )
+    db_url = connected.url if connected else None
+    # Once, with the database: today's address as the first model host; then the tenant's hosts decide
+    # which host does each job (ADR-046 slice 2), or --model-url as before when there are none.
+    import_model_url(db_url, laptop_db.LAPTOP_TENANT, ns.model_url, clock=clock)
+    routes = resolve_model_hosts(db_url, laptop_db.LAPTOP_TENANT, ns.model_url, clock=clock)
     projects, repos = install_projects(connected, clock)
     try:
         uptime = uptime_list(ns.uptime, projects)
@@ -738,9 +742,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     chosen = portfolio or SamplePortfolio(clock())
     switches = None
     library = _library(ns.roles)
-    # web.search (F15): Exa, then Tavily (each with its key), then our own SearXNG, which needs our
-    # server's address and the switches' Access token.
-    ours = OurSearch(ns.model_url, transport) if _our_server(ns.model_url) else None
+    # web.search (F15): Exa, then Tavily (each with its key), then our own SearXNG on the search job's
+    # host, only when that host may have the words (data_allowed), with the switches' Access token.
+    ours = (
+        OurSearch(routes.search, transport)
+        if routes.search is not None and data_allowed(routes.search, "search_words", now=clock())
+        else None
+    )
     search = search_chain(ns, env, None if ours is None else ours.search, clock=clock, transport=transport)
     keyring = vault_key.load_keyring(ns.vault_key) if connected is not None else None
     if connected is not None:
@@ -780,7 +788,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     adding = LaptopAdding(switches, usable, transport) if switches is not None else None
     profiles = LaptopProfiles(usable, _repos_of(switches, repos), clock, transport)
     scout = _scout(
-        ns.model_url,
+        routes.chat,
         switches,
         token=usable,
         library=library,
@@ -788,7 +796,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         clock=clock,
         transport=transport,
     )
-    meaning = _meaning(ns.model_url, switches, transport) if ns.meaning else None
+    meaning = _meaning(routes.embed, switches, transport) if ns.meaning else None
     # The workspaces the door knows (ADR-039): the laptop database's, or the sample's without it.
     known = connected.workspaces if connected else sample_workspaces(chosen)
     # Read again whenever a workspace is archived or brought back.
@@ -801,18 +809,18 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )  # fmt: skip
     flagged, chosen = chosen, wiring.board(chosen) if wiring is not None else chosen
     # Our server folders' passages go with a project's chat question (F18 3a) and to agents asked there
-    # (3b), only when the model is our own server (model_reach allows no other https host): never cloud.
+    # (3b): both use the chat's host, so only when data_allowed says customer data may go to it.
     folder_passages = (
         FolderPassages(
             switches.folder_control, home=Path.home(), env=env, clock=clock, workspace_of=directory.by_id
         )
-        if switches is not None and ns.folders and _our_server(ns.model_url)
+        if switches is not None and ns.folders and data_allowed(routes.chat, "customer_data", now=clock())
         else None
     )
     # An asked agent reads its own project's live GitHub, Paddle and Supabase cards (F15 slice 4).
     connector_reads = ConnectorReads(lambda: chosen, directory.by_id)
     asking = _asking(
-        ns.model_url,
+        routes.chat,
         switches,
         library=library,
         transport=transport,
@@ -822,10 +830,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         briefs=project_briefs(ns.briefs) if switches is not None else None,
     )
     chat: ChatBackend | None = None
-    if ns.model_url:
+    if routes.chat is not None:
         token = env.get(ns.github_token_env or "", "")
         chat = _chat(
-            ns.model_url,
+            routes.chat,
             token,
             registry=registry,
             switches=switches,
@@ -959,8 +967,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )
     what = f"real numbers from {' and '.join(live)}, sample data elsewhere" if live else "sample data"
     if chat is not None:
-        server = urlsplit(ns.model_url).scheme == "https"
-        what += "; chat connected to our server's model" if server else "; chat connected to the local model"
+        what += _chat_wording(routes, clock())
     if meaning is not None:
         what += "; documents searched by meaning and words"
     if switches is not None:
@@ -975,8 +982,19 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     return 0
 
 
+def _chat_wording(routes: ModelRoutes, now: datetime) -> str:
+    """The start line's words for the chat's host: its label and whether customer data may go to it."""
+    host = routes.chat
+    if host is None:  # pragma: no cover  # only called once the chat is built, which needs a host
+        return ""
+    # Only a fixed wording: nothing from the host row (it also names vault slots) goes into a printed line.
+    if data_allowed(host, "customer_data", now=now):
+        return "; chat connected to your private model host"
+    return "; chat connected to a model host that gets no customer data"
+
+
 def _asking(  # noqa: PLR0913  # the model, the database, the roles and what each run is given
-    model_url: str | None,
+    host: ModelHost | None,
     switches: LaptopSwitches | None,
     *,
     library: RoleLibrary,
@@ -988,49 +1006,33 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
     if switches is None:
         return None
     model = None
-    if model_url:
+    if host is not None:
         try:
-            hosts, access, key = model_reach(model_url, switches)
-            model = ModelClient(
-                model_url,
-                allowed_hosts=hosts,
-                access=access,
-                model_key=key,
-                timeout_s=ASK_TIMEOUT_S,
-                transport=transport,
-            )
+            model = model_client(host, switches, timeout_s=ASK_TIMEOUT_S, transport=transport)
         except NetError:
             model = None  # the chat says why the address was refused
     return LaptopAsk(switches, model, library, workspace_tools=workspace_tools, briefs=briefs)
 
 
 def _meaning(
-    model_url: str | None, switches: LaptopSwitches | None, transport: httpx.AsyncBaseTransport | None
+    host: ModelHost | None, switches: LaptopSwitches | None, transport: httpx.AsyncBaseTransport | None
 ) -> Meaning | None:
-    """Meaning search's model (F12 slice 3): the meaning model behind ``--model-url``, if it can be reached.
+    """Meaning search's model (F12 slice 3): the meaning job's host, if it can be reached.
 
-    On our server the tunnel sends ``/v1/embeddings`` to it, with the same token and key as the chat.
+    Behind our tunnel ``/v1/embeddings`` goes to the meaning model, with the host's own token and key.
     """
-    if not model_url:
-        print("dashboard: --meaning needs --model-url; documents are searched by words only.")
+    if host is None:
+        print("dashboard: --meaning needs a model host (--model-url); documents are searched by words only.")
         return None
     try:
-        hosts, access, key = model_reach(model_url, switches)
-        model = ModelClient(
-            model_url,
-            allowed_hosts=hosts,
-            access=access,
-            model_key=key,
-            timeout_s=MEANING_TIMEOUT_S,
-            transport=transport,
-        )
+        model = model_client(host, switches, timeout_s=MEANING_TIMEOUT_S, transport=transport)
     except NetError:
         return None  # the chat says why the address was refused
     return Meaning(model)
 
 
 def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more facts, the outside world
-    model_url: str | None,
+    host: ModelHost | None,
     switches: LaptopSwitches | None,
     *,
     token: SecretStr | None,
@@ -1040,18 +1042,10 @@ def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more
     transport: httpx.AsyncBaseTransport | None,
 ) -> LaptopScout | None:
     """The scout, if there is a database and a model (it needs both to save and to think)."""
-    if switches is None or not model_url:
+    if switches is None or host is None:
         return None
     try:
-        hosts, access, key = model_reach(model_url, switches)
-        model = ModelClient(
-            model_url,
-            allowed_hosts=hosts,
-            access=access,
-            model_key=key,
-            timeout_s=SCOUT_TIMEOUT_S,
-            transport=transport,
-        )
+        model = model_client(host, switches, timeout_s=SCOUT_TIMEOUT_S, transport=transport)
     except NetError:
         return None  # the chat says why the address was refused
     return LaptopScout(
@@ -1060,7 +1054,7 @@ def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more
         repos=switches.repos_in_use,
         token=token,
         model=model,
-        model_id=LOCAL_MODEL_ID,
+        model_id=host.label,
         library=library,
         clock=clock,
         profiles=profiles,
@@ -1276,7 +1270,7 @@ def sample_workspaces(portfolio: Portfolio) -> tuple[WorkspaceRow, ...]:
 
 
 def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, and the outside world
-    model_url: str,
+    host: ModelHost,
     raw_token: str,
     *,
     registry: Registry,
@@ -1293,6 +1287,10 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
     raw = raw_token.strip()
     token = SecretStr(raw) if raw and usable_secret(raw) else None
     repos = dashboard_sources.GITHUB_REPOS if repos is None else repos
+
+    def connect() -> ModelClient:
+        return model_client(host, switches, timeout_s=CHAT_TIMEOUT_S, transport=transport)
+
     if switches is None:
         tools, skills = tools_for(
             registry,
@@ -1305,8 +1303,7 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
             logs=logs,
             slo=slo,
         )
-        hosts, _, _ = model_reach(model_url, None)
-        return model_chat(model_url, transport, tools, skills, allowed_hosts=hosts)
+        return model_chat(connect, host.label, tools, skills)
 
     def build(standing: Standing) -> tuple[list[Tool], str]:
         return tools_for(
@@ -1323,23 +1320,19 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
         )
 
     # Board inspection needs the audit log (the laptop database), so it exists only with switches.
-    hosts, access, key = model_reach(model_url, switches)
     return model_chat(
-        model_url,
-        transport,
+        connect,
+        host.label,
         switched=Switched(build=build, standing=switches.standing, plugin_skills=switches.plugin_skills),
         inspect=switches.recorder(workspaces),
-        allowed_hosts=hosts,
-        access=access,
-        model_key=key,
     )
 
 
 class OurSearch:
-    """``web.search`` through our server's own search, with the Access token the switches keep (F15 3)."""
+    """``web.search`` through the search job's host (our own SearXNG), with its Access token (F15 3)."""
 
-    def __init__(self, model_url: str, transport: httpx.AsyncBaseTransport | None) -> None:
-        self._url = model_url
+    def __init__(self, host: ModelHost, transport: httpx.AsyncBaseTransport | None) -> None:
+        self._host = host
         self._transport = transport
         self._switches: LaptopSwitches | None = None
 
@@ -1351,9 +1344,13 @@ class OurSearch:
         """Up to 8 results for ``words``; refused until the switches are connected."""
         if self._switches is None:
             raise NetError(NetErrorCode.AUTH, "our search needs the laptop's server token")
-        hosts, access, _ = model_reach(self._url, self._switches)
+        hosts, access, _ = model_reach(self._host, self._switches)  # the Access token only, never the key
         async with ModelClient(
-            self._url, allowed_hosts=hosts, access=access, transport=self._transport
+            self._host.base_url,
+            model=self._host.upstream_model,
+            allowed_hosts=hosts,
+            access=access,
+            transport=self._transport,
         ) as client:
             return await client.search(words)
 
@@ -1385,31 +1382,6 @@ def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
         return RunTools(specs, runs)
 
     return tools_for
-
-
-def _our_server(model_url: str | None) -> bool:
-    """Whether the chat's model is our own server's, through the tunnel (https to its one host)."""
-    if not model_url:
-        return False
-    parts = urlsplit(model_url)
-    return parts.scheme == "https" and parts.hostname == SERVER_MODEL_HOST
-
-
-def model_reach(
-    model_url: str, switches: LaptopSwitches | None
-) -> tuple[frozenset[str], AccessSource | None, KeySource | None]:
-    """The host, token and key a model address needs: our server's model through the tunnel needs all three.
-
-    Over https only our own server may be reached, with the service token (for Cloudflare) and the
-    model's own key (for llama-server) saved on the Customize page, each opened for each call; none
-    without a database, so the call is refused. The laptop's own model (plain http to 127.0.0.1) needs
-    none of them.
-    """
-    if urlsplit(model_url).scheme != "https":
-        return frozenset(), None, None
-    if switches is None:
-        return frozenset({SERVER_MODEL_HOST}), None, None
-    return frozenset({SERVER_MODEL_HOST}), switches.server_token, switches.model_key
 
 
 def _name_printer(path: Path) -> NamePrinter | None:

@@ -159,7 +159,7 @@ def test_the_model_logs_how_long_it_took(capsys: pytest.CaptureFixture[str]) -> 
     async def ask() -> str:
         reply = {"choices": [{"message": {"content": "hi"}}]}
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
-        async with ModelClient("http://127.0.0.1:8766", transport=transport) as model:
+        async with ModelClient("http://127.0.0.1:8766", model="local", transport=transport) as model:
             return await model.chat([{"role": "user", "content": "q"}], max_tokens=5, temperature=0)
 
     assert asyncio.run(ask()) == "hi"

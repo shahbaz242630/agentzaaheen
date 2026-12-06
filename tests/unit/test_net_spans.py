@@ -198,7 +198,7 @@ def test_a_model_call_is_one_span_without_the_question(spans: Recorded) -> None:
     transport = httpx.MockTransport(lambda _r: httpx.Response(200, content=json.dumps(answer).encode()))
 
     async def go() -> str:
-        async with ModelClient("http://127.0.0.1:8766", transport=transport) as model:
+        async with ModelClient("http://127.0.0.1:8766", model="local", transport=transport) as model:
             return await model.chat(
                 [{"role": "user", "content": "private question"}], max_tokens=5, temperature=0
             )
@@ -213,7 +213,7 @@ def test_a_failed_model_call_is_a_failed_span(spans: Recorded) -> None:
     transport = httpx.MockTransport(lambda _r: httpx.Response(200, json={"choices": []}))
 
     async def go() -> str:
-        async with ModelClient("http://127.0.0.1:8766", transport=transport) as model:
+        async with ModelClient("http://127.0.0.1:8766", model="local", transport=transport) as model:
             return await model.chat([{"role": "user", "content": "q"}], max_tokens=5, temperature=0)
 
     with pytest.raises(NetError):
