@@ -707,6 +707,43 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Check --model-url (http://127.0.0.1 with a port, or https to our server) and the laptop "
         "database; the import is tried again at the next start.",
     ),
+    "model_host_test_started": LogEvent(
+        "info",
+        what="The model host {model} at {host} is being tested ({source}).",
+        why="The Test (ADR-046) checks the address, then sends a few fixed requests: the models list, the "
+        "context length, a five-word completion, one word's meaning and a test search, as the host's jobs "
+        "need. It never sends customer data.",
+    ),
+    "model_host_test_passed": LogEvent(
+        "info",
+        what="The model host {model} at {host} passed its test ({source}) in {duration_ms} ms.",
+        why="Every step the host's jobs need answered as it should; the result is kept with the host, and "
+        "a passed test counts for 7 days.",
+    ),
+    "model_host_test_refused": LogEvent(
+        "warning",
+        what="The model host {model} at {host} did not pass its test ({source}): {reason} at the {stage} "
+        "step ({code}, http {http_status}).",
+        why="The Test refuses an address outside the rules, a host that does not answer or answers in the "
+        "wrong shape, a context under 8,192 tokens, or a meaning longer than 2,000 numbers; the answer "
+        "itself is never kept or shown.",
+        next="Check the host is running and its address, key and model name; run "
+        "python -m tools.model_check to test it again. A host that could not be reached keeps its last "
+        "result until it is 7 days old.",
+    ),
+    "model_host_test_drifted": LogEvent(
+        "warning",
+        what="The model host {model} at {host} answered its test with a different model than last time.",
+        why="The daily re-test reads which model answered; a change means the host swapped its model, "
+        "which can change answers and their quality.",
+        next="If nobody changed the model on purpose, check the host before trusting its answers.",
+    ),
+    "model_hosts_retest_failed": LogEvent(
+        "warning",
+        what="The daily re-test of the model hosts could not run ({kind}).",
+        why="A failed round must never stop the dashboard; it is tried again in an hour.",
+        next="Check the laptop database if it keeps happening.",
+    ),
     "identity_recovered": LogEvent(
         "warning",
         what="An owner was recovered with the start-up code: {actor} has a new passkey.",

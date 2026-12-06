@@ -93,6 +93,7 @@ from agentzaaheen.core.store.model_call_misses import MissRow, ModelCallMisses
 from agentzaaheen.core.store.model_calls import CallRow, CallTokens, ModelCalls
 from agentzaaheen.core.store.model_hosts import (
     HostAuth,
+    HostFindings,
     HostKind,
     HostTrust,
     HostUse,
@@ -212,6 +213,7 @@ __all__ = [
     "FolderRow",
     "GivenMcpTool",
     "HostAuth",
+    "HostFindings",
     "HostKind",
     "HostTrust",
     "HostUse",

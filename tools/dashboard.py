@@ -106,6 +106,7 @@ import sys
 import zoneinfo
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -176,10 +177,12 @@ from tools.dashboard_mcp import McpDriftCheck
 from tools.dashboard_models import (
     CHAT_TIMEOUT_S,
     LaptopModelHosts,
+    ModelRetest,
     import_model_url,
     model_client,
     model_reach,
     resolve_model_hosts,
+    retest_model_hosts,
 )
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
 from tools.dashboard_passkeys import LaptopPasskeys
@@ -882,6 +885,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     sweep = ChatSweep(switches.forget_old_chats, directory) if switches is not None else None
     # Approved custom MCP servers re-checked at start, then hourly: changed tools switch one off (ADR-041).
     drift = McpDriftCheck(switches.check_mcp_drift) if switches is not None else None
+    # Each model host re-tested once a day (ADR-046 slice 3): a round 5 minutes after start, then hourly.
+    retest = (
+        ModelRetest(partial(retest_model_hosts, switches, clock=clock, transport=transport))
+        if switches is not None
+        else None
+    )
     # Each project's listed product documents, read at start and every 6 hours, for its chat (F12).
     docs = (
         KnowledgeSync(
@@ -948,7 +957,17 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and our_docs
         else None,
         on_start=joined_start(
-            _starter(summaries, monitoring, sweep, docs, drift, company=company, folders=folder_index), wiring
+            _starter(
+                summaries,
+                monitoring,
+                sweep,
+                docs,
+                drift,
+                company=company,
+                folders=folder_index,
+                retest=retest,
+            ),
+            wiring,
         ),
         on_close=joined_close(
             wiring,
@@ -962,6 +981,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 drift=drift,
                 company=company,
                 folders=folder_index,
+                retest=retest,
             ),
         ),
     )
@@ -1078,9 +1098,11 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     *,
     company: CompanySync | None = None,
     folders: FolderIndex | None = None,
+    retest: ModelRetest | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
-    """What to start once the server is up: the morning job, Monitoring, clean-up, documents, MCP check."""
-    jobs = [job for job in (summaries, monitoring, sweep, docs, drift, company, folders) if job is not None]
+    """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks."""
+    every = (summaries, monitoring, sweep, docs, drift, company, folders, retest)
+    jobs = [job for job in every if job is not None]
     if not jobs:
         return None
 
@@ -1102,12 +1124,15 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     drift: McpDriftCheck | None = None,
     company: CompanySync | None = None,
     folders: FolderIndex | None = None,
+    retest: ModelRetest | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
+        if retest is not None:
+            await retest.close()
         if folders is not None:
             await folders.close()
         if company is not None:

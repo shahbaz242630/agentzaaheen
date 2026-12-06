@@ -94,6 +94,21 @@ def _sealed(client_id: str, client_secret: SecretStr) -> SecretStr:
     return SecretStr(client_id + _SEPARATOR + client_secret.get_secret_value())
 
 
+def token_source(slot: KeySlot) -> Callable[[], Awaitable[ServiceToken]]:
+    """A token source for ``slot``: the sealed token, opened for one call (fails closed).
+
+    Also used where no passkey can be asked (``tools.model_check`` on a server), which only opens.
+    """
+
+    async def opened() -> ServiceToken:
+        client_id, _, client_secret = (await slot.open()).get_secret_value().partition(_SEPARATOR)
+        if token_problem(client_id, client_secret) is not None:
+            raise SourceError(SourceErrorCode.BAD_RESPONSE, "the sealed server token is not a token")
+        return ServiceToken(client_id, SecretStr(client_secret))
+
+    return opened
+
+
 @dataclass(frozen=True)
 class ServerTokenStatus:
     """What the Customize page shows: never the token, only whether and when it was saved."""
@@ -167,14 +182,7 @@ class ServerTokenControl:
 
     def token_source(self) -> Callable[[], Awaitable[ServiceToken]]:
         """The model client's token source: the sealed token, opened for one call (fails closed)."""
-
-        async def opened() -> ServiceToken:
-            client_id, _, client_secret = (await self._slot.open()).get_secret_value().partition(_SEPARATOR)
-            if token_problem(client_id, client_secret) is not None:
-                raise SourceError(SourceErrorCode.BAD_RESPONSE, "the sealed server token is not a token")
-            return ServiceToken(client_id, SecretStr(client_secret))
-
-        return opened
+        return token_source(self._slot)
 
     async def _decided(
         self, verdict: ServerTokenVerdict, now: datetime, principal: Principal

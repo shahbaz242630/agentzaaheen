@@ -385,13 +385,13 @@ def test_slots_come_from_the_row_and_plain_http_carries_none() -> None:
     switches = Switches()
     laptop = flag_routes(LAPTOP, lambda: NOW).chat
     assert laptop is not None
-    assert model_reach(laptop, switches) == (frozenset(), None, None)  # type: ignore[arg-type]
+    assert model_reach(laptop, switches) == (frozenset(), None, None)
     no_slots = _routes(_imported(auth="none", key_ref=None, access_ref=None)).chat
     assert no_slots is not None
-    assert model_reach(no_slots, switches) == (frozenset({OUR_MODEL_HOST}), None, None)  # type: ignore[arg-type]
+    assert model_reach(no_slots, switches) == (frozenset({OUR_MODEL_HOST}), None, None)
     key_only = _routes(_imported(auth="bearer", access_ref=None)).chat
     assert key_only is not None
-    hosts, access, key = model_reach(key_only, switches)  # type: ignore[arg-type]
+    hosts, access, key = model_reach(key_only, switches)
     assert (hosts, access, key) == (frozenset({OUR_MODEL_HOST}), None, switches.model_key)
 
 
@@ -399,7 +399,7 @@ def test_a_slot_this_laptop_cannot_open_yet_stops_each_call_before_anything_is_s
     row = _imported(key_ref="model:office/api_key", access_ref="model:office/access_secret")
     host = _routes(row).chat
     assert host is not None
-    _, access, key = model_reach(host, Switches())  # type: ignore[arg-type]
+    _, access, key = model_reach(host, Switches())
     assert access is not None
     assert key is not None
     for source in (access, key):
@@ -427,7 +427,7 @@ def test_another_https_host_is_still_refused_this_slice() -> None:
     host = _routes(_imported(base_url="https://gpu.example.com", upstream_model="qwen3:8b")).chat
     assert host is not None
     with pytest.raises(NetError) as caught:
-        model_client(host, Switches(), timeout_s=5.0, transport=None)  # type: ignore[arg-type]
+        model_client(host, Switches(), timeout_s=5.0, transport=None)
     assert caught.value.net_code is NetErrorCode.BLOCKED
 
 

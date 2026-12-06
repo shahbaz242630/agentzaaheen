@@ -29,10 +29,14 @@ What it does:
     each, and nothing else. :class:`PublicStatusProbe` is the uptime probe for
     addresses a customer typed in: public numbers only, pinned;
     :func:`public_url_problem` says why such an address may not be watched.
+    :class:`ModelProbe` is the model host Test's probe (ADR-046): the address
+    checked (``check_public`` or ``check_private``) and pinned, then only a
+    few fixed requests, never customer data, never a body in an error.
 
 Public interface:
     ``JsonClient``, ``NetPolicy``, ``DownloadPolicy``, ``NetError``, ``NetErrorCode``,
     ``check_base_url``, ``check_path``, ``check_read_query``, ``ModelClient``, ``check_model_url``,
+    ``ModelProbe``,
     ``StatusProbe``, ``check_probe_url``, ``PushClient``, ``NTFY_HOST``,
     ``OtlpSender``, ``check_otlp_endpoint``, ``HeartbeatClient``,
     ``HEALTHCHECKS_PING_HOST``, ``check_ping_url``, ``ClaudeClient``, ``ClaudeReply``,
@@ -84,6 +88,7 @@ from agentzaaheen.core.net.model import (
     ModelClient,
     check_model_url,
 )
+from agentzaaheen.core.net.model_probe import ModelProbe
 from agentzaaheen.core.net.otlp import OtlpSender, check_otlp_endpoint
 from agentzaaheen.core.net.probe import PublicStatusProbe, StatusProbe, check_probe_url
 from agentzaaheen.core.net.public import public_url_problem
@@ -106,6 +111,7 @@ __all__ = [
     "McpReply",
     "McpTool",
     "ModelClient",
+    "ModelProbe",
     "NetError",
     "NetErrorCode",
     "NetPolicy",

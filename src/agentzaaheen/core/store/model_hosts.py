@@ -7,10 +7,11 @@ there, and which vault slots hold its key and token (by name: the store never
 sees a secret). Hosts are removed, never deleted. An assignment says which
 host does one job.
 
-Slice 1 only records them: nothing routes a call by these rows yet. The one
-writer is :meth:`ModelHostRows.import_first`, which writes a tenant's first
-host, its jobs and the audit entry together, and only while the tenant has no
-host at all, so a second start writes nothing.
+The first writer is :meth:`ModelHostRows.import_first`, which writes a
+tenant's first host, its jobs and the audit entry together, and only while the
+tenant has no host at all, so a second start writes nothing. The Test (slice
+3) writes its findings with :meth:`ModelHostRows.record_test`: the only
+columns the app may change on a host (0037, 0043).
 """
 
 from __future__ import annotations
@@ -35,9 +36,16 @@ AuditBuild = Callable[[AuditRow | None], AuditRow]  # the policy layer's chain s
 
 _HOSTS = """
 SELECT host_id, label, kind, base_url, upstream_model, for_chat, for_embed, for_search, trust, auth,
-    key_ref, access_ref, context_tokens, embed_dims, verdict, tested_at, changed_by, changed_at, step_up_at,
-    created_at, removed_at
+    key_ref, access_ref, context_tokens, embed_dims, verdict, tested_at, answered_model, changed_by,
+    changed_at, step_up_at, created_at, removed_at
 FROM agentzaaheen.model_hosts WHERE tenant_id = $1 ORDER BY created_at, host_id
+"""
+# The test's findings: the only columns the app may change on a host that is not removed (0037, 0043).
+_RECORD_TEST = """
+UPDATE agentzaaheen.model_hosts
+SET context_tokens = $3, embed_dims = $4, verdict = $5, tested_at = $6, answered_model = $7
+WHERE tenant_id = $1 AND host_id = $2 AND removed_at IS NULL
+RETURNING host_id
 """
 _ASSIGNMENTS = "SELECT job, host_id FROM agentzaaheen.model_assignments WHERE tenant_id = $1 ORDER BY job"
 _ANY = "SELECT EXISTS (SELECT 1 FROM agentzaaheen.model_hosts WHERE tenant_id = $1)"
@@ -82,8 +90,24 @@ class ModelHostRow:
     embed_dims: int | None = None
     verdict: str | None = None
     tested_at: datetime | None = None
+    answered_model: str | None = None
     step_up_at: datetime | None = None
     removed_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class HostFindings:
+    """What one test of a host found: written over the last test's findings, all together.
+
+    ``verdict`` is ``model_host.passed`` or ``model_host.refused_<reason>``; ``answered_model`` is the
+    name the host gave the model that answered (its own words, never logged).
+    """
+
+    verdict: str
+    tested_at: datetime
+    context_tokens: int | None = None
+    embed_dims: int | None = None
+    answered_model: str | None = None
 
 
 def _host(record: asyncpg.Record) -> ModelHostRow:
@@ -149,3 +173,20 @@ class ModelHostRows:
                 await conn.execute(_ASSIGN, self._tenant, job, host.host_id, host.changed_by, host.changed_at)
             await append_in(conn, self._tenant, audit)
             return True
+
+    async def record_test(self, host_id: UUID, found: HostFindings) -> bool:
+        """Write one test's findings onto a host that is not removed; False if there is no such host."""
+        require_aware(found.tested_at)
+        async with self._scope.write("a model host's test") as conn:
+            return written(
+                await conn.fetchval(
+                    _RECORD_TEST,
+                    self._tenant,
+                    host_id,
+                    found.context_tokens,
+                    found.embed_dims,
+                    found.verdict,
+                    found.tested_at,
+                    found.answered_model,
+                )
+            )
