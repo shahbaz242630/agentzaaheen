@@ -27,6 +27,7 @@ Must never:
 from agentzaaheen.core.policy.access import (
     ACCESS,
     INCREASES_RISK,
+    MEMBER_OPS,
     PEOPLE,
     REDUCES_RISK,
     STEP_UP_MAX_AGE,
@@ -159,6 +160,7 @@ __all__ = [
     "GENESIS_HASH",
     "INCREASES_RISK",
     "MAX_TOOLS_PER_AGENT",
+    "MEMBER_OPS",
     "OTHER_USER",
     "OUTSIDE_KINDS",
     "PEOPLE",

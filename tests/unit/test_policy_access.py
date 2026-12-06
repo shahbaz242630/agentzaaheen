@@ -11,6 +11,7 @@ import pytest
 from agentzaaheen.core.policy import (
     ACCESS,
     INCREASES_RISK,
+    MEMBER_OPS,
     PEOPLE,
     REDUCES_RISK,
     STEP_UP_MAX_AGE,
@@ -18,6 +19,7 @@ from agentzaaheen.core.policy import (
     Operation,
     Principal,
     Role,
+    Rule,
     authorize,
     is_person,
     may_on_dashboard,
@@ -42,8 +44,10 @@ def test_the_table_lists_every_operation_and_a_step_up_exactly_for_the_risky_one
     assert ACCESS[Operation.VIEW].lowest is Role.VIEWER
     assert ACCESS[Operation.STOP_ALL].lowest is Role.ADMIN  # the whole tenant stops
     assert {op for op, rule in ACCESS.items() if rule.lowest is Role.OWNER} == OWNER_ONLY
-    others = REDUCES_RISK - {Operation.VIEW, Operation.STOP_ALL}
-    assert all(ACCESS[op].lowest is Role.MEMBER for op in others)
+    assert {op for op, rule in ACCESS.items() if rule.lowest is Role.MEMBER} == MEMBER_OPS
+    assert MEMBER_OPS < REDUCES_RISK
+    admin_reducing = REDUCES_RISK - MEMBER_OPS - {Operation.VIEW}
+    assert all(ACCESS[op] == Rule(Role.ADMIN, step_up=False) for op in admin_reducing)
     assert all(ACCESS[op].lowest is Role.ADMIN for op in INCREASES_RISK - OWNER_ONLY)
 
 
@@ -72,7 +76,14 @@ def test_agent_auditor_can_only_pause(operation: Operation) -> None:
     ).allowed
 
 
-@pytest.mark.parametrize("operation", sorted(REDUCES_RISK - {Operation.STOP_ALL}))
+@pytest.mark.parametrize("operation", sorted(REDUCES_RISK - MEMBER_OPS - {Operation.VIEW}))
+def test_a_member_may_not_run_the_place_even_where_it_reduces_risk(operation: Operation) -> None:
+    refused = authorize(Role.MEMBER, operation, Channel.DASHBOARD, step_up_at=None, now=NOW)
+    assert (refused.allowed, refused.reason) == (False, "access.needs_admin")
+    assert authorize(Role.ADMIN, operation, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
+
+
+@pytest.mark.parametrize("operation", sorted(MEMBER_OPS | {Operation.VIEW}))
 def test_a_member_may_pull_the_brake_but_not_stop_everything_or_approve(operation: Operation) -> None:
     assert authorize(Role.MEMBER, operation, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
     stop = authorize(Role.MEMBER, Operation.STOP_ALL, Channel.DASHBOARD, step_up_at=None, now=NOW)

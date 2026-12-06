@@ -3,9 +3,10 @@
 One table, :data:`ACCESS`, names for each operation the lowest role that may
 do it and whether it needs a passkey step-up. Roles rank owner > admin >
 member > viewer. The rule follows the *direction of risk*:
-    * operations that reduce risk (reject, snooze, pause, freeze, switch off)
-      are open to a member and up; STOP ALL (the whole tenant) to an admin and
-      up; a viewer may only read;
+    * a member may read, ask, post, request and pull the brake (snooze, pause,
+      freeze, switch off); every other risk-reducing change (reject, refuse,
+      remove, add a project or an agent) and STOP ALL (the whole tenant) need
+      an admin or owner; a viewer may only read;
     * operations that increase risk (approve, resume, raise a cap, connect a
       key, give a tool) need an admin or owner, the dashboard **and** that
       person's own passkey step-up no older than 15 minutes. Erasing a
@@ -166,9 +167,28 @@ class Rule:
     step_up: bool
 
 
+# What a member may do (ADR-042 §2): read, ask, post, *request*, and pull the brake in a workspace.
+# Every other risk-reducing change (adding a project or an agent, removing a connector, a server or a
+# plugin, refusing a request) is an admin's: it reduces risk but it is still running the place.
+MEMBER_OPS = frozenset(
+    {
+        Operation.SNOOZE,
+        Operation.PAUSE_AGENT,
+        Operation.FREEZE_PROJECT,
+        Operation.SWITCH_OFF,
+        Operation.REQUEST_ON,
+        Operation.WITHDRAW_REQUEST,
+        Operation.ASK_SCOUT,
+        Operation.POST_MESSAGE,
+        Operation.PROPOSE_AGAIN,
+    }
+)
+
+
 def _rules() -> dict[Operation, Rule]:
-    """The table: risk-reducing at member level, risk-raising at admin with a step-up (ADR-042)."""
-    rules = {op: Rule(Role.MEMBER, step_up=False) for op in REDUCES_RISK}
+    """The table: members ask and brake, admins run and approve (with a step-up to raise risk) (ADR-042)."""
+    rules = {op: Rule(Role.ADMIN, step_up=False) for op in REDUCES_RISK}
+    rules |= {op: Rule(Role.MEMBER, step_up=False) for op in MEMBER_OPS}
     rules |= {op: Rule(Role.ADMIN, step_up=True) for op in INCREASES_RISK}
     rules[Operation.VIEW] = Rule(Role.VIEWER, step_up=False)
     rules[Operation.STOP_ALL] = Rule(Role.ADMIN, step_up=False)  # the whole tenant stops
