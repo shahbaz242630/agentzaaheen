@@ -27,12 +27,13 @@ ALTER TABLE agentzaaheen.email_messages
     DROP CONSTRAINT email_messages_provider_message_id_check,
     DROP CONSTRAINT email_messages_provider_thread_id_check,
     ADD CONSTRAINT email_messages_provider_message_id_check
-        CHECK (provider_message_id ~ '^[A-Za-z0-9_-]{1,256}={0,2}$'),
+        CHECK (char_length(rtrim(provider_message_id, '=')) <= 256 AND provider_message_id ~ '^[A-Za-z0-9_-]+={0,2}$'),
     ADD CONSTRAINT email_messages_provider_thread_id_check
-        CHECK (provider_thread_id ~ '^[A-Za-z0-9_-]{1,256}={0,2}$');
+        CHECK (char_length(rtrim(provider_thread_id, '=')) <= 256 AND provider_thread_id ~ '^[A-Za-z0-9_-]+={0,2}$');
 
 ALTER TABLE agentzaaheen.email_mailboxes
-    ADD COLUMN sync_cursor text CHECK (sync_cursor ~ '^(delta|skip):[A-Za-z0-9._~=+/-]{1,4000}$');
+    ADD COLUMN sync_cursor text CHECK (char_length(sync_cursor) <= 4006
+        AND sync_cursor ~ '^(delta|skip):[A-Za-z0-9._~=+/-]+$');
 
 GRANT UPDATE (sync_cursor) ON agentzaaheen.email_mailboxes TO agentzaaheen_app;
 """
