@@ -987,8 +987,10 @@ def _chat_wording(routes: ModelRoutes, now: datetime) -> str:
     host = routes.chat
     if host is None:  # pragma: no cover  # only called once the chat is built, which needs a host
         return ""
-    trusted = "private" if data_allowed(host, "customer_data", now=now) else "no customer data goes to it"
-    return f"; chat connected to the model host {host.label} ({trusted})"
+    # Only a fixed wording: nothing from the host row (it also names vault slots) goes into a printed line.
+    if data_allowed(host, "customer_data", now=now):
+        return "; chat connected to your private model host"
+    return "; chat connected to a model host that gets no customer data"
 
 
 def _asking(  # noqa: PLR0913  # the model, the database, the roles and what each run is given

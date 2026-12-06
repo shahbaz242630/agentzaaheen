@@ -447,7 +447,7 @@ def test_the_upstream_name_is_sent_and_the_label_is_what_records_name(
         [], static_dir=ui, serve=lambda app, _h, _p: apps.append(app), transport=httpx.MockTransport(server)
     )
     assert code == 0  # no --model-url: the saved host connects the chat
-    assert "chat connected to the model host office-gpu (private)" in capsys.readouterr().out
+    assert "chat connected to your private model host" in capsys.readouterr().out
     client = TestClient(apps[0], base_url="http://127.0.0.1")
     response = client.post(
         "/api/chat",
@@ -465,10 +465,7 @@ def test_a_cloud_chat_host_is_named_as_one_at_start(
     monkeypatch.setattr(dashboard, "resolve_model_hosts", lambda *_a, **_k: cloud)
     apps: list[FastAPI] = []
     assert dashboard.main([], static_dir=ui, serve=lambda app, _h, _p: apps.append(app)) == 0
-    assert (
-        "chat connected to the model host local-gemma (no customer data goes to it)"
-        in capsys.readouterr().out
-    )
+    assert "chat connected to a model host that gets no customer data" in capsys.readouterr().out
 
 
 @pytest.fixture

@@ -152,7 +152,7 @@ def test_once_imported_the_rows_connect_the_chat_even_without_model_url(
     capsys.readouterr()
     app = start(ui, laptop_url, transport=httpx.MockTransport(laptop_model))  # no --model-url now
     captured = capsys.readouterr()
-    assert "chat connected to the model host local-gemma (private)" in captured.out
+    assert "chat connected to your private model host" in captured.out
     (line,) = _events(captured.err, "model_hosts_resolved")
     assert (line["model"], line["host"], line["kind"]) == (IMPORT_LABEL, "127.0.0.1", "private")
     with TestClient(app, base_url="http://127.0.0.1") as client:
