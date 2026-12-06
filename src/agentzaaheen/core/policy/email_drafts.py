@@ -56,6 +56,16 @@ EMAIL_DRAFT_SPEC = ToolSpec(
 EMAIL_DRAFT_TOOLS: Mapping[str, ToolSpec] = {EMAIL_DRAFT: EMAIL_DRAFT_SPEC}
 
 _LINK = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\"']{1,2000}")
+# A bare address with no scheme ("evil.example/x", "pay-here.io"): a name, a dot and a top-level name that
+# is any two letters (country codes) or a common generic one. Fails closed: a stray "file.co" is refused
+# too, and the agent can write it differently; a file name like "invoice.pdf" is not a top-level name.
+_GENERIC_TLDS = (
+    "com|net|org|info|biz|io|ai|app|dev|xyz|online|site|shop|store|link|click|top|club|live|life|world"
+    "|email|support|help|page|website|tech|cloud|digital|money|pay|finance|bank|gov|edu|mil|int|name|pro"
+)
+_BARE = re.compile(
+    rf"(?i)(?<![@\w.-])(?:[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.)+(?:[a-z]{{2}}|{_GENERIC_TLDS})\b(?![@\w-])"
+)
 _MARKUP = re.compile(r"<[A-Za-z/!?]")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -79,12 +89,15 @@ def body_problem(body: object, link_hosts: Collection[str] = ()) -> str | None:
         return TOO_LONG
     if _CONTROL.search(body) is not None or _MARKUP.search(body) is not None:
         return NOT_PLAIN_TEXT
+    return None if _links_allowed(body, link_hosts) else LINK_NOT_ALLOWED
+
+
+def _links_allowed(body: str, link_hosts: Collection[str]) -> bool:
+    """Whether every link in ``body``, with or without a scheme, names an allowed host exactly."""
     allowed = {h.lower() for h in link_hosts}
-    for link in _LINK.findall(body):
-        host = _host(link)
-        if not host or host not in allowed:  # the host exactly: never a part of a name
-            return LINK_NOT_ALLOWED
-    return None
+    hosts = [_host(link) for link in _LINK.findall(body)]
+    hosts += [bare.group(0).lower() for bare in _BARE.finditer(_LINK.sub(" ", body))]
+    return all(host and host in allowed for host in hosts)  # the host exactly: never a part of a name
 
 
 def args_problem(args: Mapping[str, object], link_hosts: Collection[str] = ()) -> str | None:

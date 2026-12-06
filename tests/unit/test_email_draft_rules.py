@@ -74,6 +74,38 @@ def test_a_link_passes_only_for_a_host_on_the_allowlist_named_exactly() -> None:
     assert body_problem("See https://xhelp.example.com/a", hosts) == LINK_NOT_ALLOWED
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Pay at pay-here.io/now please",
+        "Visit evil.example.com for help",
+        "Go to login.example.co.uk today.",
+        "Our site: shop.example.ae",
+        "See HELP.EXAMPLE.ORG",
+    ],
+)
+def test_a_bare_address_with_no_scheme_is_a_link_too(body: str) -> None:
+    assert body_problem(body) == LINK_NOT_ALLOWED
+
+
+def test_a_bare_address_passes_only_when_its_host_is_on_the_allowlist() -> None:
+    assert body_problem("See help.example.com for more", ("help.example.com",)) is None
+    assert body_problem("See help.example.com.evil.io", ("help.example.com",)) == LINK_NOT_ALLOWED
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Thanks, e.g. the invoice.pdf you sent; i.e. we will check it at 10 a.m.",
+        "Reply to jane.doe@example.com any time.",  # an address is the leak check's, not a link
+        "Version 1.2.3 is out. Regards,\nThe team",
+        "U.S. orders ship today.",
+    ],
+)
+def test_ordinary_text_is_not_mistaken_for_a_link(body: str) -> None:
+    assert body_problem(body) is None
+
+
 def test_the_arguments_are_only_the_body_after_the_email_moved_into_the_target() -> None:
     assert args_problem({"body": "Thanks."}) is None
     assert args_problem({"body": "Thanks.", "cc": "boss@example.com"}) == "email.bad_draft_shape"
