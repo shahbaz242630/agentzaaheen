@@ -20,7 +20,6 @@ subject or a body.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -189,10 +188,8 @@ class EmailMessages:
         return added
 
     def _row(self, connector: str, message: MailMessage, at: datetime) -> tuple[object, ...]:
-        attachments = json.dumps(
-            [{"name": a.name, "type": a.mime_type, "size": a.size} for a in message.attachments],
-            ensure_ascii=False,
-        )
+        # The pool's jsonb codec encodes it: passing a JSON string here would store a JSON *string*.
+        attachments = [{"name": a.name, "type": a.mime_type, "size": a.size} for a in message.attachments]
         return (
             uuid4(),
             *self._key,
