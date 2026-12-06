@@ -74,6 +74,7 @@ class _Store:
     live_fails: bool = False
     said: list[tuple[str, object]] = field(default_factory=list)
     saved: list[tuple[list[str], str | None, int]] = field(default_factory=list)
+    rotation_kept: bool = True
 
     async def live(self) -> Sequence[ConnectionRow]:
         if self.live_fails:
@@ -99,16 +100,24 @@ class _Store:
     async def polled(self, row: ConnectionRow, code: str, at: datetime) -> None:
         self.said.append(("polled", code))
 
-    async def save(
+    async def save(  # as MailStore.save
         self,
         row: ConnectionRow,
         messages: Sequence[MailMessage],
         history_id: str | None,
         at: datetime,
         skipped: int,
+        *,
+        cursor: str | None = None,
     ) -> int:
-        self.saved.append(([m.message_id for m in messages], history_id, skipped))
+        self.saved.append(
+            ([m.message_id for m in messages], history_id if cursor is None else cursor, skipped)
+        )
         return len(messages)
+
+    async def rotated(self, row: ConnectionRow, token: SecretStr, at: datetime) -> bool:
+        self.said.append(("rotated", token.get_secret_value()))
+        return self.rotation_kept
 
     async def reconnect_needed(self, row: ConnectionRow, at: datetime, failures: int) -> None:
         self.said.append(("reconnect", failures))

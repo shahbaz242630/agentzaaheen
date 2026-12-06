@@ -1,4 +1,4 @@
-"""Reading a customer's own mailbox (ADR-045 slice E1): the shapes, and the OAuth scope proof.
+"""Reading a customer's own mailbox (ADR-045 slices E1-E2): the shapes, and the OAuth scope proof.
 
 A customer connects their mailbox with their **own** OAuth app (ADR-045
 decision 1). What may be stored is decided here, in pure code:
@@ -7,6 +7,13 @@ decision 1). What may be stored is decided here, in pure code:
   for **exactly** (ADR-SEC-016 amendment b). One more scope (a wider grant the
   customer ticked) is the worst finding; one fewer means the reader cannot work.
   Either way nothing is stored. Checked at connect and at every refresh.
+- :func:`judge_grant`: the same proof per provider. Google's scopes are
+  compared as they are; Microsoft's first pass :func:`graph_scopes` (E2), which
+  only drops Graph's resource prefix and letter case and the sign-in scopes
+  that grant no mail access (:data:`MICROSOFT_SIGN_IN`).
+- :func:`microsoft_tenant`: the directory a customer typed for their own Entra
+  app (``common``, ``organizations``, ``consumers``, a GUID or a domain), or
+  ``None``.
 - :class:`TokenGrant` / :class:`TokenRefused`: what a token endpoint answered.
   The tokens are ``SecretStr`` and never printed; a refusal keeps only the
   status and the provider's short error code.
@@ -28,6 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Literal
+from urllib.parse import unquote_plus
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
@@ -38,8 +46,14 @@ MAX_ATTACHMENTS = 50
 MAX_SUBJECT_CHARS = 998  # the longest line a mail header may be (RFC 5322)
 MAX_ADDRESS_CHARS = 320
 MAX_HEADER_CHARS = 200
-PROVIDER_ID = r"^[A-Za-z0-9_-]{1,128}$"
+PROVIDER_ID = r"^[A-Za-z0-9_-]{1,128}$"  # Gmail's ids
+# Any provider's message and thread ids as kept: Gmail's, and Microsoft Graph's longer url-safe base64 ones
+# (``AAMkAG...AAA=``), which may end in padding. Never a '/', '?' or '.', so an id is always one path segment.
+MESSAGE_ID = r"^[A-Za-z0-9_-]{1,256}={0,2}$"
 HISTORY_ID = r"^[0-9]{1,20}$"
+# Where a Graph delta read goes on from (ADR-045 E2): only the state token Microsoft gave, never its link,
+# marked ``skip:`` (the round has more pages) or ``delta:`` (the round is done). The address is code's own.
+SYNC_CURSOR = r"^(delta|skip):[A-Za-z0-9._~=+/-]{1,4000}$"
 OAUTH_CODE = r"^[a-z0-9][a-z0-9_.\-]{0,63}$"
 _OAUTH_CODE = re.compile(OAUTH_CODE)
 # Control characters: C0, DEL and C1, and the line and paragraph separators. The database refuses a
@@ -49,6 +63,14 @@ _SEPARATORS = chr(0x2028) + chr(0x2029)  # the Unicode line and paragraph separa
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f" + _SEPARATORS + "]")
 _HEADER_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f" + _SEPARATORS + "]")
 _ADDRESS = re.compile(r"^[^@\s<>]{1,64}@[^@\s<>]{1,255}$")
+# Microsoft Graph, the one resource an Outlook reader's scopes may name (written in full or as a short name).
+GRAPH_RESOURCE = "https://graph.microsoft.com/"
+# Scopes Microsoft may echo or add on its own that open no mail: the refresh token (asked for, proven by the
+# refresh token itself) and the OpenID sign-in scopes. Left out of both sides before the exact comparison.
+MICROSOFT_SIGN_IN: frozenset[str] = frozenset({"offline_access", "openid", "profile", "email"})
+MICROSOFT_TENANTS: frozenset[str] = frozenset({"common", "organizations", "consumers"})
+_GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_DOMAIN = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 type AuthResult = Literal["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror", "unknown"]
 AUTH_RESULTS: frozenset[str] = frozenset(
@@ -71,6 +93,50 @@ def judge_scopes(asked: frozenset[str], granted: frozenset[str]) -> ScopeVerdict
     if asked - granted:
         return ScopeVerdict.MISSING
     return ScopeVerdict.EXACT
+
+
+def graph_scopes(scopes: frozenset[str]) -> frozenset[str]:
+    """Microsoft scopes as compared (ADR-045 E2): Graph's prefix and case dropped, sign-in ones left out.
+
+    Microsoft treats ``https://graph.microsoft.com/Mail.Read``, ``Mail.Read`` and ``mail.read`` as one
+    scope (a short name means Graph), may percent-encode the list, and may echo ``offline_access`` or add
+    the OpenID sign-in scopes (:data:`MICROSOFT_SIGN_IN`), which open no mail. Nothing else is changed: a
+    scope of another resource (``https://outlook.office.com/...``, Graph's app id form) or ``.default``
+    keeps its whole name, so it can only ever count as one more scope, and is refused.
+    """
+    out: set[str] = set()
+    for scope in scopes:
+        for part in unquote_plus(scope).split():
+            name = part.lower()
+            if name.startswith(GRAPH_RESOURCE) and len(name) > len(GRAPH_RESOURCE):
+                name = name[len(GRAPH_RESOURCE) :]
+            if name not in MICROSOFT_SIGN_IN:
+                out.add(name)
+    return frozenset(out)
+
+
+def compared_scopes(provider: str, scopes: frozenset[str]) -> frozenset[str]:
+    """``scopes`` as :func:`judge_grant` compares them for ``provider`` (Google's unchanged)."""
+    return graph_scopes(scopes) if provider == "microsoft" else scopes
+
+
+def judge_grant(provider: str, asked: frozenset[str], granted: frozenset[str]) -> ScopeVerdict:
+    """:func:`judge_scopes` for one provider: both sides as :func:`compared_scopes` gives them."""
+    return judge_scopes(compared_scopes(provider, asked), compared_scopes(provider, granted))
+
+
+def microsoft_tenant(value: object) -> str | None:
+    """The directory of a customer's own Entra app, lowercased, or ``None`` if it cannot be one.
+
+    ``common``, ``organizations`` or ``consumers``, a directory GUID, or a verified domain
+    (``contoso.onmicrosoft.com``). It becomes one segment of the sign-in address's path: nothing else passes.
+    """
+    if not isinstance(value, str):
+        return None
+    tenant = value.strip().lower()
+    if tenant in MICROSOFT_TENANTS or _GUID.fullmatch(tenant) or _DOMAIN.fullmatch(tenant):
+        return tenant
+    return None
 
 
 def scope_set(text: object) -> frozenset[str]:
@@ -156,8 +222,8 @@ class Attachment(_Shape):
 class MailMessage(_Shape):
     """One email as kept: cut down by code, ``customer-pii`` and untrusted (ADR-045 decision 2)."""
 
-    message_id: str = Field(pattern=PROVIDER_ID)
-    thread_id: str = Field(pattern=PROVIDER_ID)
+    message_id: str = Field(pattern=MESSAGE_ID)
+    thread_id: str = Field(pattern=MESSAGE_ID)
     received_at: AwareDatetime
     sender: str = Field(min_length=3, max_length=MAX_ADDRESS_CHARS)
     subject: str = Field(max_length=MAX_SUBJECT_CHARS)
@@ -203,6 +269,9 @@ __all__ = [
     "BODY_KEPT",
     "HISTORY_ID",
     "MAX_BODY_BYTES",
+    "MESSAGE_ID",
+    "MICROSOFT_SIGN_IN",
+    "SYNC_CURSOR",
     "Attachment",
     "AuthResult",
     "MailMessage",
@@ -211,7 +280,11 @@ __all__ = [
     "TokenGrant",
     "TokenRefused",
     "capped_body",
+    "compared_scopes",
+    "graph_scopes",
+    "judge_grant",
     "judge_scopes",
+    "microsoft_tenant",
     "oauth_code",
     "one_line",
     "plain_address",

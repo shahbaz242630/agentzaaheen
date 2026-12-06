@@ -2,12 +2,14 @@
 
 ``POST /api/connections/{slug}/{connector}/oauth/options`` gives Windows Hello
 options that sign exactly this client for this connector and project; the
-same body plus the signed answer to ``.../oauth/start`` returns Google's
+same body plus the signed answer to ``.../oauth/start`` returns the provider's
 sign-in page for the browser (authorization code with PKCE; the state is kept
 here, bound to the project, the person and this browser's session, 10 minutes,
-single use).
+single use). For Outlook (E2) the body also names the Microsoft app's
+directory (``tenant``), signed with the client.
 
-Google sends the browser back to ``GET /api/oauth/callback``, an open route
+The provider (Google, or Microsoft for Outlook) sends the browser back to
+``GET /api/oauth/callback``, an open route
 (the session cookie is ``SameSite=Strict``, so it does not travel on a
 redirect from another site). It does nothing but move ``state`` and ``code``
 into the page's fragment (``/#oauth=...``), which never reaches a server log
@@ -100,6 +102,8 @@ class OAuthClientIn(_View):
 
     client_id: str = Field(max_length=200)
     client_secret: SecretStr = Field(max_length=200)
+    # A Microsoft app's directory (Outlook, E2): common, organizations, consumers, a GUID or a domain.
+    tenant: str | None = Field(default=None, max_length=253)
 
 
 class SignedOAuthClientIn(OAuthClientIn):
@@ -144,9 +148,9 @@ class ProjectOAuth(Protocol):
         ...
 
     async def start_options(
-        self, connector: str, client_id: str, client_secret: SecretStr
+        self, connector: str, client_id: str, client_secret: SecretStr, *, tenant: str | None = None
     ) -> dict[str, object]:
-        """Windows Hello options to start a sign-in with exactly this client."""
+        """Windows Hello options to start a sign-in with exactly this client (in this directory)."""
         ...
 
     async def start(  # noqa: PLR0913  # as OAuthControl.start
@@ -161,6 +165,7 @@ class ProjectOAuth(Protocol):
         now: datetime,
         redirect_uri: str,
         binding: str,
+        tenant: str | None = None,
     ) -> OAuthOutcome:
         """Start a sign-in once signed."""
         ...
@@ -208,6 +213,11 @@ class OAuthDesk:
     def control(self, workspace: WorkspaceRow, limiter: AttemptLimiter) -> ProjectOAuth:
         """One project's sign-in control, with the app's shared limiter."""
         return self._control_for(workspace, limiter)
+
+
+def _tenant(body: OAuthClientIn) -> str | None:
+    """The directory as typed, trimmed; ``None`` when none was given (the policy checks it strictly)."""
+    return (body.tenant or "").strip() or None
 
 
 def oauth_detail(outcome: OAuthOutcome) -> str:
@@ -258,7 +268,9 @@ def oauth_routes(  # noqa: PLR0913  # the app, then each part the routes need
         offered(here, workspace, connector)
         control = here.control(workspace, limiter())
         found = await guarded(
-            lambda: control.start_options(connector, body.client_id.strip(), body.client_secret)
+            lambda: control.start_options(
+                connector, body.client_id.strip(), body.client_secret, tenant=_tenant(body)
+            )
         )
         return StepUpOptions(options=dict(found))
 
@@ -274,7 +286,7 @@ def oauth_routes(  # noqa: PLR0913  # the app, then each part the routes need
             lambda: control.start(
                 connector, body.client_id.strip(), body.client_secret, body.credential, principal=acting(),
                 channel=Channel.DASHBOARD, now=now(), redirect_uri=redirect_uri,
-                binding=session_binding(request.cookies.get(COOKIE)),
+                binding=session_binding(request.cookies.get(COOKIE)), tenant=_tenant(body),
             )
         )  # fmt: skip
         if outcome.verdict is not OAuthVerdict.STARTED or outcome.url is None:

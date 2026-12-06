@@ -1,0 +1,357 @@
+"""Reading an Outlook mailbox through Microsoft Graph with a ``Mail.Read`` token, cut down (ADR-045 slice E2).
+
+:class:`OutlookClient` makes GETs only, to :data:`~agentzaaheen.core.net.microsoft.GRAPH_HOST`
+only, through :class:`~agentzaaheen.core.net.microsoft.MicrosoftHttp` (pinned
+public https, no redirects, size caps). The access token is handed in for each
+call and never kept.
+
+- :meth:`OutlookClient.profile`: the signed-in mailbox's address (``/me``, the
+  read-only profile ``User.Read`` allows). Graph has no history id: a delta read
+  starts from the connect time instead.
+- :meth:`OutlookClient.any_message`: lists at most one Inbox message id (the
+  second half of the read probe).
+- :meth:`OutlookClient.delta`: one page of Inbox messages **created** since the
+  last read (Graph's delta query with ``changeType=created``), from a saved state
+  token, or from a time on the first read; ``None`` when Microsoft no longer knows
+  the token. Only the state token is kept (:data:`~agentzaaheen.core.sdk.email.SYNC_CURSOR`),
+  checked to come from Graph's own delta address; the next address is rebuilt
+  here, so a link in an answer is never followed.
+- :meth:`OutlookClient.message`: one email as a
+  :class:`~agentzaaheen.core.sdk.email.MailMessage`. Only what ADR-045 keeps:
+  ids, arrival time, the sender's bare address, the subject, a plain-text body
+  (asked for as text; HTML is turned to text in code by the ``web.read``
+  converter) of at most 100 KB, attachment names, types and sizes (listed, never
+  downloaded), the SPF/DKIM/DMARC verdicts Microsoft's own receiving servers
+  wrote, and the loop headers.
+
+An email's words are someone else's: they are never logged here, and only
+counts leave this module in log lines.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from urllib.parse import parse_qsl, urlsplit
+
+from pydantic import SecretStr, ValidationError
+
+from agentzaaheen.core.net.errors import NetError, NetErrorCode
+from agentzaaheen.core.net.microsoft import GRAPH_HOST, MicrosoftHttp
+from agentzaaheen.core.net.oauth_http import HttpAnswer
+from agentzaaheen.core.net.web_read import MAX_PARSED, page_text
+from agentzaaheen.core.sdk.email import (
+    AUTH_RESULTS,
+    MAX_ATTACHMENTS,
+    MESSAGE_ID,
+    SYNC_CURSOR,
+    Attachment,
+    AuthResult,
+    MailMessage,
+    capped_body,
+    one_line,
+    plain_address,
+)
+
+ME = "/v1.0/me"
+INBOX_MESSAGES = "/v1.0/me/mailFolders/inbox/messages"
+DELTA = "/v1.0/me/mailFolders/inbox/messages/delta"
+MESSAGES = "/v1.0/me/messages"
+PAGE = 50  # messages one delta page asks for (Graph's page size is a hint: at most MAX_PAGE are read)
+MAX_PAGE = 200
+MAX_LIST_BYTES = 1024 * 1024
+MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+MAX_ATTACHMENT_LIST_BYTES = 256 * 1024
+MESSAGE_FIELDS = "id,conversationId,receivedDateTime,from,subject,body,hasAttachments,internetMessageHeaders"
+ATTACHMENT_FIELDS = "name,contentType,size"
+PREFER_TEXT = 'outlook.body-content-type="text"'
+PREFER_PAGE = f"odata.maxpagesize={PAGE}"
+# Graph's own delta address, as its links write it: the folder by name or id, the function plain or qualified.
+_DELTA_PATH = re.compile(
+    r"^/v1\.0/me/mailFolders(?:/[A-Za-z0-9_=-]{1,256}|\('[A-Za-z0-9_=-]{1,256}'\))"
+    r"/messages/(?:microsoft\.graph\.)?delta(?:\(\))?$"
+)
+_TOKEN = re.compile(r"^[A-Za-z0-9._~=+/-]{1,4000}$")
+_CURSOR = re.compile(SYNC_CURSOR)
+_ID = re.compile(MESSAGE_ID)
+_VERDICT = re.compile(r"\b(spf|dkim|dmarc)=([a-z]+)", re.IGNORECASE)
+_LOST_TOKEN = frozenset({"syncstatenotfound", "syncstateinvalid", "resyncrequired"})
+_GONE = 410
+_BAD_REQUEST = 400
+_NOT_FOUND = 404
+_OK = 200
+
+
+@dataclass(frozen=True)
+class Mailbox:
+    """The connected mailbox: its address. Graph keeps no history id (reads go on from a state token)."""
+
+    address: str
+    history_id: str | None = None
+
+
+@dataclass(frozen=True)
+class DeltaPage:
+    """One delta page: Inbox message ids to read, the cursor to go on from, and whether more are waiting."""
+
+    ids: tuple[str, ...]
+    cursor: str
+    more: bool = False
+    over: int = 0  # ids beyond what one page reads (counted as skipped, never silently lost)
+
+
+def _checked(answer: HttpAnswer) -> Mapping[str, object]:
+    """The body of a 200; otherwise a ``NetError`` with our own words (never Microsoft's)."""
+    status = answer.status
+    if status == _OK:
+        return answer.body
+    if status in {401, 403}:
+        raise NetError(NetErrorCode.AUTH, "Microsoft Graph refused the token", status=status)
+    if status == 429:
+        raise NetError(NetErrorCode.RATE_LIMITED, "Microsoft Graph asked us to slow down", status=status)
+    if status >= 500:
+        raise NetError(NetErrorCode.SERVER_ERROR, "Microsoft Graph had an error", status=status)
+    raise NetError(NetErrorCode.CLIENT_ERROR, "Microsoft Graph refused the request", status=status)
+
+
+def _error_code(body: Mapping[str, object]) -> str:
+    found = body.get("error")
+    code = found.get("code") if isinstance(found, dict) else None
+    return code.lower() if isinstance(code, str) else ""
+
+
+def cursor_from(link: object, kind: str) -> str | None:
+    """The state token of Graph's own ``nextLink`` (``skip``) or ``deltaLink`` (``delta``), as a cursor.
+
+    ``None`` unless the link is https to :data:`GRAPH_HOST` exactly, on Graph's Inbox delta address, holding a
+    plain ``$skiptoken`` (or ``$deltatoken``). Nothing else of the link is kept, so it is never followed.
+    """
+    if not isinstance(link, str) or len(link) > MAX_PARSED:
+        return None
+    try:
+        parts = urlsplit(link)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or parts.hostname != GRAPH_HOST or port is not None or parts.username:
+        return None
+    if not _DELTA_PATH.fullmatch(parts.path) or parts.fragment:
+        return None
+    name = "$skiptoken" if kind == "skip" else "$deltatoken"
+    tokens = [value for key, value in parse_qsl(parts.query, keep_blank_values=True) if key == name]
+    if len(tokens) != 1 or not _TOKEN.fullmatch(tokens[0]):
+        return None
+    return f"{kind}:{tokens[0]}"
+
+
+def _ids(items: object) -> list[str]:
+    """The usable ids of the messages in a delta page, in order, each once (removals are left out)."""
+    out: list[str] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or "@removed" in item:
+            continue
+        found = item.get("id")
+        if isinstance(found, str) and _ID.fullmatch(found) and found not in out:
+            out.append(found)
+    return out
+
+
+class OutlookClient:
+    """GETs to Microsoft Graph with a read-only token handed in for each call; nothing kept."""
+
+    def __init__(self, http: MicrosoftHttp) -> None:
+        self._http = http
+
+    async def _get(
+        self, path: str, token: SecretStr, params: Mapping[str, str], limit: int, prefer: str | None = None
+    ) -> HttpAnswer:
+        return await self._http.get_json(GRAPH_HOST, path, params=params, bearer=token, limit=limit,
+                                         prefer=prefer)  # fmt: skip
+
+    async def profile(self, token: SecretStr) -> Mailbox:
+        """The signed-in mailbox's address; ``NetError`` if Graph refuses or answers oddly."""
+        body = _checked(await self._get(ME, token, {"$select": "mail,userPrincipalName"}, MAX_LIST_BYTES))
+        mail, name = body.get("mail"), body.get("userPrincipalName")
+        address = plain_address(mail) if isinstance(mail, str) else None
+        if address is None and isinstance(name, str):
+            address = plain_address(name)
+        if address is None:
+            raise NetError(NetErrorCode.BAD_RESPONSE, "Microsoft Graph's profile had no usable address")
+        return Mailbox(address=address)
+
+    async def any_message(self, token: SecretStr) -> int:
+        """How many Inbox message ids one listing of at most one gives (0 or 1): the token can list mail."""
+        params = {"$top": "1", "$select": "id"}
+        body = _checked(await self._get(INBOX_MESSAGES, token, params, MAX_LIST_BYTES))
+        return len(_ids(body.get("value")))
+
+    async def delta(self, token: SecretStr, cursor: str | None, since: datetime) -> DeltaPage | None:
+        """One page of Inbox messages created since ``cursor`` (or ``since``); ``None`` if it is lost."""
+        if cursor is None:
+            when = since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            params = {"changeType": "created", "$select": "id,receivedDateTime",
+                      "$filter": f"receivedDateTime ge {when}"}  # fmt: skip
+        elif _CURSOR.fullmatch(cursor):
+            kind, value = cursor.split(":", 1)
+            params = {"$skiptoken" if kind == "skip" else "$deltatoken": value}
+        else:
+            raise NetError(NetErrorCode.BLOCKED, "not a Graph delta cursor")
+        answer = await self._get(DELTA, token, params, MAX_LIST_BYTES, PREFER_PAGE)
+        if answer.status == _GONE or (
+            answer.status == _BAD_REQUEST and _error_code(answer.body) in _LOST_TOKEN
+        ):
+            return None
+        body = _checked(answer)
+        ids = _ids(body.get("value"))
+        following = cursor_from(body.get("@odata.nextLink"), "skip")
+        finished = cursor_from(body.get("@odata.deltaLink"), "delta")
+        found = following or finished
+        if found is None:
+            raise NetError(NetErrorCode.BAD_RESPONSE, "Microsoft Graph's delta page had no usable next step")
+        return DeltaPage(ids=tuple(ids[:MAX_PAGE]), cursor=found, more=following is not None,
+                         over=max(0, len(ids) - MAX_PAGE))  # fmt: skip
+
+    async def message(self, token: SecretStr, message_id: str) -> MailMessage | None:
+        """One email, cut down; ``None`` if gone or not kept. Attachments are listed, never downloaded."""
+        if not _ID.fullmatch(message_id):
+            raise NetError(NetErrorCode.BLOCKED, "not a Graph message id")
+        path = f"{MESSAGES}/{message_id}"
+        answer = await self._get(path, token, {"$select": MESSAGE_FIELDS}, MAX_MESSAGE_BYTES, PREFER_TEXT)
+        if answer.status == _NOT_FOUND:
+            return None
+        body = _checked(answer)
+        attachments: list[Attachment] = []
+        if body.get("hasAttachments") is True:
+            params = {"$select": ATTACHMENT_FIELDS, "$top": str(MAX_ATTACHMENTS)}
+            listed = await self._get(f"{path}/attachments", token, params, MAX_ATTACHMENT_LIST_BYTES)
+            attachments = attachment_facts(_checked(listed).get("value"))
+        return await cut_down(body, attachments)
+
+
+def attachment_facts(items: object) -> list[Attachment]:
+    """Each attachment's name, type and size: one plain line each and a number, never its content."""
+    out: list[Attachment] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or len(out) >= MAX_ATTACHMENTS:
+            continue
+        name, kind, size = item.get("name"), item.get("contentType"), item.get("size")
+        out.append(
+            Attachment(
+                name=one_line(name if isinstance(name, str) else "", 255) or "(no name)",
+                mime_type=one_line(kind.lower() if isinstance(kind, str) else "", 127),
+                size=size if isinstance(size, int) and not isinstance(size, bool) and size >= 0 else 0,
+            )
+        )
+    return out
+
+
+async def cut_down(body: Mapping[str, object], attachments: Sequence[Attachment] = ()) -> MailMessage | None:
+    """Only what ADR-045 keeps from one Graph message; ``None`` if a needed part is missing or odd."""
+    message_id, thread_id = body.get("id"), body.get("conversationId")
+    received = _received(body.get("receivedDateTime"))
+    sender = _sender(body.get("from"))
+    if not isinstance(message_id, str) or not isinstance(thread_id, str):
+        return None
+    if received is None or sender is None:
+        return None
+    kept, cut = capped_body(await _text(body.get("body")))
+    headers = _headers(body.get("internetMessageHeaders"))
+    verdicts = auth_verdicts(headers.get("authentication-results", []))
+    subject = body.get("subject")
+    try:
+        return MailMessage(
+            message_id=message_id,
+            thread_id=thread_id,
+            received_at=received,
+            sender=sender,
+            subject=one_line(subject if isinstance(subject, str) else "", 998),
+            body=kept,
+            body_cut=cut,
+            attachments=tuple(attachments[:MAX_ATTACHMENTS]),
+            spf=verdicts["spf"],
+            dkim=verdicts["dkim"],
+            dmarc=verdicts["dmarc"],
+            auto_submitted=_line(headers, "auto-submitted"),
+            list_id=_line(headers, "list-id"),
+            precedence=_line(headers, "precedence"),
+        )
+    except ValidationError:
+        return None
+
+
+def _received(value: object) -> datetime | None:
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when.astimezone(UTC) if when.tzinfo is not None else None
+
+
+def _sender(value: object) -> str | None:
+    found = value.get("emailAddress") if isinstance(value, dict) else None
+    address = found.get("address") if isinstance(found, dict) else None
+    return plain_address(address) if isinstance(address, str) else None
+
+
+async def _text(value: object) -> str:
+    """The body as plain text: text as it is; HTML parsed off the event loop, at most MAX_PARSED chars."""
+    if not isinstance(value, dict) or not isinstance(value.get("content"), str):
+        return ""
+    content = str(value["content"])
+    if str(value.get("contentType") or "").lower() == "html":
+        return (await asyncio.to_thread(page_text, content[:MAX_PARSED]))[1]
+    return content
+
+
+def _headers(found: object) -> dict[str, list[str]]:
+    """The message's headers by lowercase name, each name's values in order (top first)."""
+    out: dict[str, list[str]] = {}
+    for header in found if isinstance(found, list) else []:
+        if (
+            isinstance(header, dict)
+            and isinstance(header.get("name"), str)
+            and isinstance(header.get("value"), str)
+        ):
+            out.setdefault(str(header["name"]).lower(), []).append(str(header["value"]))
+    return out
+
+
+def _line(headers: Mapping[str, Sequence[str]], name: str) -> str | None:
+    values = headers.get(name)
+    return None if not values else one_line(values[0], 200) or None
+
+
+def auth_verdicts(values: Sequence[str]) -> dict[str, AuthResult]:
+    """SPF, DKIM and DMARC as Microsoft's own receiving servers judged them; ``unknown`` if they did not say.
+
+    Exchange Online writes its verdict as the **topmost** ``Authentication-Results`` header, in its own
+    form with no server name first (``spf=pass (...) smtp.mailfrom=...; dkim=pass ...; dmarc=pass ...``).
+    Only that header counts: one lower down, or one naming a server, is a sender's own and is ignored.
+    """
+    verdicts: dict[str, AuthResult] = {"spf": "unknown", "dkim": "unknown", "dmarc": "unknown"}
+    if not values or "=" not in values[0].split(";", 1)[0]:
+        return verdicts
+    seen: set[str] = set()
+    for method, result in _VERDICT.findall(values[0]):
+        kind, said = method.lower(), result.lower()
+        if kind in seen:
+            continue
+        seen.add(kind)
+        verdicts[kind] = said if said in AUTH_RESULTS else "unknown"  # one of AUTH_RESULTS, checked
+    return verdicts
+
+
+__all__ = [
+    "DeltaPage",
+    "Mailbox",
+    "OutlookClient",
+    "attachment_facts",
+    "auth_verdicts",
+    "cursor_from",
+    "cut_down",
+]

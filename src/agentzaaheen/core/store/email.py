@@ -1,4 +1,8 @@
-"""Connected mailboxes and the emails read from them (migration 0039, ADR-045 slice E1).
+"""Connected mailboxes and the emails read from them (migrations 0039 and 0041, ADR-045 slices E1-E2).
+
+Outlook (E2) uses the same tables: its Graph ids are longer and its delta reads go on from a state token kept
+in ``sync_cursor`` (0041); Microsoft rotates its refresh tokens, and :meth:`Mailboxes.rotate_token` swaps the
+new one in.
 
 - :class:`Mailboxes` keeps one row per connected mailbox of the workspace of its
   handle: its address, since when mail is read, the provider's history id the
@@ -28,13 +32,16 @@ from uuid import uuid4
 
 import asyncpg
 
-from agentzaaheen.core.sdk.email import MailMessage
+from agentzaaheen.core.sdk.email import SYNC_CURSOR, MailMessage
 from agentzaaheen.core.store.audit import append_in
 from agentzaaheen.core.store.connections import AuditBuild, check_code, check_connector
 from agentzaaheen.core.store.db import Connection, Scoped, require_aware, written
+from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
+from agentzaaheen.core.store.sealed import SealedRow
 from agentzaaheen.core.store.workspaces import WorkspaceRows
 
 _HISTORY = re.compile(r"^[0-9]{1,20}$")
+_CURSOR = re.compile(SYNC_CURSOR)
 MAX_BATCH = 200
 
 
@@ -49,25 +56,37 @@ class MailboxRow:
     last_poll_at: datetime | None
     last_poll_code: str | None
     refresh_failures: int
+    sync_cursor: str | None = None  # Graph's delta state token (Outlook, migration 0041); None for Gmail
 
 
 _MAILBOX = """
-SELECT connector, address, since, history_id, last_poll_at, last_poll_code, refresh_failures
+SELECT connector, address, since, history_id, last_poll_at, last_poll_code, refresh_failures, sync_cursor
 FROM agentzaaheen.email_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
 """
-# Connecting (again) starts the mailbox afresh: read from now on, from this history id.
+# Connecting (again) starts the mailbox afresh: read from now on, from this history id (or no delta token).
 _START = """
 INSERT INTO agentzaaheen.email_mailboxes AS m (tenant_id, project_id, connector, address, since, history_id)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (tenant_id, project_id, connector) DO UPDATE SET address = EXCLUDED.address,
-    since = EXCLUDED.since, history_id = EXCLUDED.history_id, last_poll_at = NULL, last_poll_code = NULL,
-    refresh_failures = 0, updated_at = now()
+    since = EXCLUDED.since, history_id = EXCLUDED.history_id, sync_cursor = NULL, last_poll_at = NULL,
+    last_poll_code = NULL, refresh_failures = 0, updated_at = now()
 """
 _POLLED = """
-UPDATE agentzaaheen.email_mailboxes SET history_id = COALESCE($4, history_id), last_poll_at = $5,
-    last_poll_code = $6, updated_at = now()
+UPDATE agentzaaheen.email_mailboxes SET history_id = COALESCE($4, history_id),
+    sync_cursor = COALESCE($7, sync_cursor), last_poll_at = $5, last_poll_code = $6, updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
 RETURNING connector
+"""
+# Microsoft rotates refresh tokens (E2): the new ciphertext replaces the old in its slot, in one statement.
+# Only a slot that is still there, of a connection that is still live: a disconnect that deleted it wins, and
+# a rotation never brings a deleted token back.
+_ROTATE = """
+UPDATE agentzaaheen.sealed_secrets AS s SET format_version = $6, master_key_id = $7, wrapped_dek = $8,
+    ciphertext = $9, expires_at = $10, access = $11, updated_at = now()
+WHERE s.tenant_id = $1 AND s.project_id = $2 AND s.connector = $3 AND s.name = $4 AND s.environment = $5
+    AND EXISTS (SELECT 1 FROM agentzaaheen.workspace_connectors AS c WHERE c.tenant_id = $1
+        AND c.project_id = $2 AND c.connector = $3 AND c.status = 'live')
+RETURNING s.name
 """
 _REFUSED = """
 UPDATE agentzaaheen.email_mailboxes SET refresh_failures = refresh_failures + 1, last_poll_at = $4,
@@ -102,6 +121,12 @@ def _history(history_id: str | None) -> str | None:
     if history_id is not None and not _HISTORY.fullmatch(history_id):
         raise ValueError("a history id is a number of at most 20 digits")
     return history_id
+
+
+def _cursor(cursor: str | None) -> str | None:
+    if cursor is not None and not _CURSOR.fullmatch(cursor):
+        raise ValueError("a sync cursor is 'skip:' or 'delta:' and a plain state token")
+    return cursor
 
 
 def _mailbox(record: asyncpg.Record) -> MailboxRow:
@@ -144,12 +169,30 @@ class Mailboxes:
         async with self._scope.write("a mailbox's refresh") as conn:
             return written(await conn.fetchval(_REFRESHED, *self._key, check_connector(connector)))
 
+    async def rotate_token(self, connector: str, sealed: SealedRow) -> bool:
+        """Put a rotated refresh token in place of the old one and restart the refused count: one transaction.
+
+        Only into a slot that is still there of a live connection (never one a disconnect deleted). False, and
+        nothing written, otherwise. ``sealed`` must be this connector's slot in this workspace.
+        """
+        slot = sealed.slot
+        name = check_connector(connector)
+        if (slot.tenant_id, slot.project_id) != self._key or slot.connector != name:
+            raise StoreError(StoreErrorCode.DENIED, "a key slot of another workspace or connector")
+        values = (sealed.format_version, sealed.master_key_id, sealed.wrapped_dek, sealed.ciphertext,
+                  sealed.expires_at, sealed.access)  # fmt: skip
+        async with self._scope.write("a mailbox's rotated token") as conn:
+            if not written(await conn.fetchval(_ROTATE, *slot.params(), *values)):
+                return False
+            await conn.fetchval(_REFRESHED, *self._key, name)
+        return True
+
     async def polled(self, connector: str, code: str, *, at: datetime) -> bool:
         """Write down a poll that read nothing new (or failed): how it ended. False if no mailbox."""
         require_aware(at)
         async with self._scope.write("a mailbox's poll") as conn:
             return written(await conn.fetchval(_POLLED, *self._key, check_connector(connector), None, at,
-                                               check_code(code)))  # fmt: skip
+                                               check_code(code), None))  # fmt: skip
 
 
 class EmailMessages:
@@ -168,16 +211,18 @@ class EmailMessages:
         code: str,
         at: datetime,
         audit: AuditBuild | None,
+        cursor: str | None = None,
     ) -> int:
         """Add the emails a poll read, move the history id and audit, in one transaction; how many were new.
 
         A message already kept is left as it is. ``audit`` (the poll's counts) is written only when given.
+        ``cursor`` is where a Graph delta read goes on from (Outlook), kept like the history id.
         """
         require_aware(at)
         if len(messages) > MAX_BATCH:
             raise ValueError(f"a poll saves at most {MAX_BATCH} emails")
         name = check_connector(connector)
-        values = (_history(history_id), at, check_code(code))
+        values = (_history(history_id), at, check_code(code), _cursor(cursor))
         added = 0
         async with self._scope.write("a mailbox's new emails") as conn:
             for message in messages:

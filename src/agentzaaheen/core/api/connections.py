@@ -151,6 +151,8 @@ class ServiceView(_View):
     write_proof: WriteProof = "probe"
     needs_key: bool = True  # False: connected with settings alone (no key, no "new key")
     mailbox: MailboxView | None = None  # a connected mailbox's card facts (sign-in services only)
+    # Where a sign-in service signs in (``google``, ``microsoft``), so its card names the right one (ADR-045).
+    provider: str | None = None
 
 
 class ProjectConnectionsView(_View):
@@ -402,6 +404,7 @@ def services_view(
         display = spec.display_name if spec is not None else connector
         proof: WriteProof = write_proof(spec)[0] if spec is not None else "probe"
         needs_key = spec is None or not (spec.keyless or spec.uses_oauth)
+        provider = None if spec is None or spec.oauth is None else spec.oauth.provider
         row = by_connector.get(connector)
         if row is None or row.status == "removed":
             out.append(
@@ -411,6 +414,7 @@ def services_view(
                     status="not_connected",
                     write_proof=proof,
                     needs_key=needs_key,
+                    provider=provider,
                 )
             )
             continue
@@ -431,6 +435,7 @@ def services_view(
                 write_proof=proof,
                 needs_key=needs_key,
                 mailbox=mailbox_view(mail[connector], row) if mail and connector in mail else None,
+                provider=provider,
             )
         )
     return tuple(out)

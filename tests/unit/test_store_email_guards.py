@@ -11,7 +11,7 @@ import pytest
 
 from agentzaaheen.core.sdk.email import MailMessage
 from agentzaaheen.core.store.db import Scoped
-from agentzaaheen.core.store.email import MAX_BATCH, EmailMessages, _history
+from agentzaaheen.core.store.email import MAX_BATCH, EmailMessages, _cursor, _history
 
 AT = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
 
@@ -31,6 +31,30 @@ def test_a_history_id_is_digits_only_or_nothing() -> None:
     for bad in ("", "12a", "1" * 21, "-1"):
         with pytest.raises(ValueError, match="history id"):
             _history(bad)
+
+
+def test_a_sync_cursor_is_a_marked_plain_token_or_nothing() -> None:
+    assert _cursor(None) is None
+    assert _cursor("delta:abc-_.~=+/") == "delta:abc-_.~=+/"
+    assert _cursor("skip:x") == "skip:x"
+    for bad in (
+        "",
+        "abc",
+        "next:abc",
+        "delta:",
+        "delta:a b",
+        "delta:" + "x" * 4001,
+        "https://evil.example.com",
+    ):
+        with pytest.raises(ValueError, match="sync cursor"):
+            _cursor(bad)
+
+
+def test_a_bad_cursor_is_refused_before_touching_the_database() -> None:
+    store = EmailMessages(cast(Scoped, _Scope()))
+    with pytest.raises(ValueError, match="sync cursor"):
+        asyncio.run(store.save_poll("outlook", [], history_id=None, code="email.read_ok", at=AT, audit=None,
+                                    cursor="https://evil.example.com/"))  # fmt: skip
 
 
 def test_a_poll_saves_at_most_one_batch_before_touching_the_database() -> None:

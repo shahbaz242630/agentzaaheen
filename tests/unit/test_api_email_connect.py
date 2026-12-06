@@ -189,6 +189,12 @@ def test_the_grid_offers_the_mailbox_with_no_key() -> None:
     assert (gmail["status"], gmail["needs_key"], gmail["mailbox"]) == ("not_connected", False, None)
 
 
+def test_the_grid_names_who_a_sign_in_service_signs_in_at() -> None:
+    page = _World(rows=[_connection()]).client.get("/api/connections").json()
+    by_connector = {s["connector"]: s for s in page["projects"][0]["services"]}
+    assert (by_connector["gmail"]["provider"], by_connector["acme"]["provider"]) == ("google", None)
+
+
 def test_a_connected_mailbox_shows_its_address_and_counts_only() -> None:
     page = _World(rows=[_connection()]).client.get("/api/connections").json()
     [gmail] = [s for s in page["projects"][0]["services"] if s["connector"] == "gmail"]
@@ -257,6 +263,22 @@ def test_a_store_failure_is_a_503() -> None:
     refused = world.post("/api/connections/zaaheen/gmail/oauth/options",
                          {"client_id": CLIENT_ID, "client_secret": SECRET.get_secret_value()})  # fmt: skip
     assert (refused.status_code, refused.json()["detail"]) == (503, "connect.store_unavailable")
+
+
+def test_a_directory_reaches_the_policy_trimmed_and_a_blank_one_is_none() -> None:
+    world = _World()
+    body = {"client_id": CLIENT_ID, "client_secret": SECRET.get_secret_value()}
+    blank = world.post("/api/connections/zaaheen/gmail/oauth/options", {**body, "tenant": "   "})
+    assert blank.status_code == 200  # nothing typed: Google takes no directory
+    stray = world.post("/api/connections/zaaheen/gmail/oauth/options", {**body, "tenant": " common "})
+    assert (stray.status_code, stray.json()["detail"]) == (
+        409,
+        "connect.oauth_bad_client",
+    )  # refused, not ignored
+    started = world.post("/api/connections/zaaheen/gmail/oauth/start",
+                         {**body, "tenant": "common", "credential": {"id": "c"}})  # fmt: skip
+    assert (started.status_code, started.json()["detail"]) == (422, "connect.oauth_bad_client")
+    assert world.google.urls == []
 
 
 # ---- Google's way back, and finishing ----------------------------------------------------------------

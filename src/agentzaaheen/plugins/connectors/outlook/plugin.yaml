@@ -1,0 +1,57 @@
+id: outlook
+type: connector
+version: 0.1.0
+sdk: ">=1.17,<2"
+permissions: [read]
+# Reads only, delegated (never application permissions). The sign-in and token addresses
+# (login.microsoftonline.com/{your directory}/oauth2/v2.0/...) are fixed in the core's code
+# (core/net/microsoft.py), never taken from here.
+egress: [graph.microsoft.com]
+endpoints:
+  - GET /v1.0/me
+  - GET /v1.0/me/mailFolders/inbox/messages
+  - GET /v1.0/me/mailFolders/inbox/messages/delta
+  - GET /v1.0/me/messages/{id}
+  - GET /v1.0/me/messages/{id}/attachments
+credentials:
+  - name: oauth_reader
+    scope_hint: "refresh token for Mail.Read, User.Read and offline_access only, made by the Connect wizard's sign-in"
+    verify: true
+  - name: oauth_client_secret
+    scope_hint: "the customer's own client secret, from their app in Microsoft Entra"
+    verify: true
+data_class: customer-pii
+interface:
+  display_name: Outlook
+  category: Email
+  description: "Reads an Outlook or Microsoft 365 mailbox's Inbox with read-only access: emails are kept 30 days, counts only on screen."
+connect:
+  display_name: Outlook
+  applies_to: any
+  # No pasted key: the customer signs in with their own Entra app (ADR-045 E2). The proof is the grant: its scopes
+  # must equal reader_scopes exactly (Graph's prefix and letter case aside), at connect and at every refresh.
+  key_format: oauth
+  oauth:
+    provider: microsoft
+    reader_scopes:
+      - "https://graph.microsoft.com/Mail.Read"
+      - "https://graph.microsoft.com/User.Read"
+      - "offline_access"
+  guide:
+    steps:
+      - "In the Microsoft Entra admin center (entra.microsoft.com), open App registrations and choose New registration."
+      - "Name it Agent Zaaheen. Under Supported account types pick who signs in: your organisation only, any organisation, or personal Microsoft accounts too."
+      - "Under Redirect URI choose Web and paste the address shown below, exactly. Then Register. (Microsoft accepts http only for localhost; elsewhere the address must be https.)"
+      - "Open API permissions. Add a permission, Microsoft Graph, Delegated permissions, and tick only Mail.Read, User.Read and offline_access. Remove any other permission: a wider grant is refused."
+      - "Never add Application permissions: they would open every mailbox in your organisation."
+      - "Open Certificates & secrets, New client secret, and copy its Value (not its Secret ID). From Overview copy the Application (client) ID and the Directory (tenant) ID."
+      - "Paste the client ID, the secret and the directory here: your Directory (tenant) ID for one organisation, or common, organizations or consumers."
+      - "Confirm with Windows Hello. Microsoft then asks you to allow read-only access."
+      - "If your organisation requires an admin to approve apps, ask them to grant consent for these three permissions only."
+    deep_link: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+  required_read_permissions:
+    - "Graph, delegated: Mail.Read (read your mail)"
+    - "Graph, delegated: User.Read (your own profile: the mailbox's address)"
+    - "Graph, delegated: offline_access (keep reading while you are away)"
+  cards: [email]
+  reread: 5m

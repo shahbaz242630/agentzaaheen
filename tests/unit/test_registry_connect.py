@@ -641,3 +641,58 @@ def test_the_gmail_connector_we_ship_asks_for_read_only_and_nothing_else() -> No
     assert gmail.oauth.provider == "google"
     assert gmail.oauth.scopes == {READ_SCOPE}
     assert read_connector(PLUGINS / "connectors" / "gmail").hosts == ("gmail.googleapis.com",)
+
+
+# --- an Outlook sign-in connector (provider microsoft, ADR-045 E2) ----------------------------------------
+
+GRAPH_READ = [
+    "https://graph.microsoft.com/Mail.Read",
+    "https://graph.microsoft.com/User.Read",
+    "offline_access",
+]
+
+
+def outlook_manifest(scopes: list[str], **changes: object) -> dict[str, object]:
+    block = signin(oauth={"provider": "microsoft", "reader_scopes": scopes})
+    return mail_manifest(
+        block, **{"egress": ["graph.microsoft.com"], "endpoints": ["GET /v1.0/me"], **changes}
+    )
+
+
+def test_a_microsoft_reader_asks_for_graphs_read_scopes(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, outlook_manifest(GRAPH_READ)))
+    assert spec is not None
+    assert spec.oauth is not None
+    assert spec.oauth.provider == "microsoft"
+    assert spec.oauth.scopes == set(GRAPH_READ)
+
+
+@pytest.mark.parametrize(
+    "scopes",
+    [
+        [*GRAPH_READ, "https://graph.microsoft.com/Mail.ReadWrite"],
+        [*GRAPH_READ, "https://graph.microsoft.com/Mail.Send"],
+        [*GRAPH_READ, "https://graph.microsoft.com/Mail.Read.Shared"],
+        ["https://graph.microsoft.com/.default"],
+        ["Mail.Read"],  # a short name is not how a manifest writes it
+    ],
+)
+def test_a_microsoft_reader_may_not_ask_for_more(tmp_path: Path, scopes: list[str]) -> None:
+    assert refused(tmp_path, outlook_manifest(scopes)).code == "registry.bad_manifest"
+
+
+def test_a_microsoft_reader_reads_only_from_graph(tmp_path: Path) -> None:
+    error = refused(
+        tmp_path, outlook_manifest(GRAPH_READ, egress=["graph.microsoft.com", "evil.example.com"])
+    )
+    assert error.code == "registry.bad_manifest"
+    assert error.message.endswith("a microsoft reader's egress is ['graph.microsoft.com']")
+
+
+def test_the_outlook_connector_we_ship_asks_for_read_only_and_nothing_else() -> None:
+    outlook = read_connect(PLUGINS / "connectors" / "outlook")
+    assert outlook is not None
+    assert outlook.oauth is not None
+    assert outlook.oauth.provider == "microsoft"
+    assert outlook.oauth.scopes == set(GRAPH_READ)
+    assert read_connector(PLUGINS / "connectors" / "outlook").hosts == ("graph.microsoft.com",)
