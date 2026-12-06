@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -18,7 +19,9 @@ from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.registry import registry_page
 from agentzaaheen.core.api.session import ACTIVE_HEADER, COOKIE, OPEN_ROUTES, SessionGate
 from agentzaaheen.core.auth import IDLE_AFTER, LONGEST, PasskeyError
+from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.store import StoreError, StoreErrorCode
+from tests.fixtures.principals import OWNER, OWNER_ID
 from tests.unit.test_api_switches import REGISTRY, FakeSwitches
 
 NOW = datetime(2026, 10, 29, 9, 0, tzinfo=UTC)
@@ -40,23 +43,32 @@ class FakeSignIns:
 
     def __init__(self) -> None:
         self.audits: list[str] = []
+        self.who: list[UUID | None] = []  # whose session each audited end was
         self.no_passkey = False
         self.broken = False
+        self.gone = False  # the person was disabled, or lost their role, since signing in
+        self.unreadable = False  # who they are cannot be read (the database is down)
 
     async def sign_in_options(self) -> dict[str, Any]:
         if self.no_passkey:
             raise PasskeyError("registry.no_passkey")
         return {"challenge": "c"}
 
-    async def sign_in(self, credential: dict[str, Any]) -> bool:
+    async def sign_in(self, credential: dict[str, Any]) -> UUID | None:
         if self.broken:
             raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
-        return credential == GOOD
+        return OWNER_ID if credential == GOOD else None
 
-    async def signed_out(self, reason: str) -> None:
+    async def signed_out(self, reason: str, user_id: UUID | None = None) -> None:
         if self.broken:
             raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
         self.audits.append(reason)
+        self.who.append(user_id)
+
+    async def principal(self, user_id: UUID) -> Principal | None:
+        if self.unreadable:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        return None if self.gone or user_id != OWNER_ID else OWNER
 
 
 class FreshChats:

@@ -19,13 +19,21 @@ import asyncpg
 import pytest
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy import Channel, CustomPluginControl, Ledger, PluginSkill, PluginVerdict, Role
+from agentzaaheen.core.policy import (
+    Channel,
+    CustomPluginControl,
+    Ledger,
+    PluginSkill,
+    PluginVerdict,
+    Principal,
+)
 from agentzaaheen.core.registry import Invocation
+from tests.fixtures.principals import MEMBER, OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 
 TENANT = uuid4()
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
-ME = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+ME = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
 
 
 def skill(name: str, body: str, *, manual: bool = False) -> str:
@@ -60,7 +68,7 @@ class FakeHello:
         self.asked.append(purpose)
         return {"challenge": purpose}
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
         return NOW if answer.get("signed") == purpose else None
 
 
@@ -86,9 +94,14 @@ async def approve(
 ) -> PluginVerdict:
     """Ask, have Windows Hello sign what was asked for, send it signed."""
     print_ = await fingerprint_of(control, name)
-    assert await control.approve(name, print_, skills, None, now=NOW) is PluginVerdict.NEEDS_PASSKEY
+    assert (
+        await control.approve(name, print_, skills, None, now=NOW, principal=OWNER)
+        is PluginVerdict.NEEDS_PASSKEY
+    )
     options = await control.approve_options(name, print_, skills)
-    return await control.approve(name, print_, skills, {"signed": options["challenge"]}, now=NOW)
+    return await control.approve(
+        name, print_, skills, {"signed": options["challenge"]}, now=NOW, principal=OWNER
+    )
 
 
 def test_approving_signs_exactly_the_ticked_skills_and_the_chat_gets_their_text(test_db: ScratchDb) -> None:
@@ -114,7 +127,12 @@ def test_a_signature_for_other_skills_approves_nothing(test_db: ScratchDb) -> No
         print_ = await fingerprint_of(control)
         only_tidy = await control.approve_options("note-tools", print_, ["tidy"])
         both = await control.approve(
-            "note-tools", print_, ["tidy", "sum-up"], {"signed": only_tidy["challenge"]}, now=NOW
+            "note-tools",
+            print_,
+            ["tidy", "sum-up"],
+            {"signed": only_tidy["challenge"]},
+            now=NOW,
+            principal=OWNER,
         )
         return [both, await control.skills_on(), [p.status for p in await control.plugins()]]
 
@@ -154,7 +172,10 @@ def test_only_usable_skills_of_this_upload_can_be_ticked(
         print_ = await fingerprint_of(control)
         with pytest.raises(PasskeyError) as refused:
             await control.approve_options("note-tools", print_, skills)
-        return [refused.value.code, await control.approve("note-tools", print_, skills, {"x": 1}, now=NOW)]
+        return [
+            refused.value.code,
+            await control.approve("note-tools", print_, skills, {"x": 1}, now=NOW, principal=OWNER),
+        ]
 
     assert with_control(test_db, use) == [verdict.value, verdict]
 
@@ -165,7 +186,9 @@ def test_a_skill_too_long_to_show_cannot_be_approved_unread(test_db: ScratchDb) 
     async def use(control: CustomPluginControl, hello: FakeHello) -> object:
         data = plugin_zip(**{"skills/huge/SKILL.md": skill("huge", long_body)})
         await control.upload(data, **ME)  # type: ignore[arg-type]
-        return await control.approve("note-tools", await fingerprint_of(control), ["huge"], None, now=NOW)
+        return await control.approve(
+            "note-tools", await fingerprint_of(control), ["huge"], None, now=NOW, principal=OWNER
+        )
 
     assert with_control(test_db, use) is PluginVerdict.UNKNOWN_SKILL
 
@@ -173,9 +196,9 @@ def test_a_skill_too_long_to_show_cannot_be_approved_unread(test_db: ScratchDb) 
 def test_the_upload_seen_must_be_the_one_kept(test_db: ScratchDb) -> None:
     async def use(control: CustomPluginControl, hello: FakeHello) -> list[object]:
         await control.upload(plugin_zip(), **ME)  # type: ignore[arg-type]
-        stale = await control.approve("note-tools", "0" * 64, ["tidy"], None, now=NOW)
-        unknown = await control.approve("other-tools", "0" * 64, ["tidy"], None, now=NOW)
-        odd = await control.approve("Odd Name", "0" * 64, ["tidy"], None, now=NOW)
+        stale = await control.approve("note-tools", "0" * 64, ["tidy"], None, now=NOW, principal=OWNER)
+        unknown = await control.approve("other-tools", "0" * 64, ["tidy"], None, now=NOW, principal=OWNER)
+        odd = await control.approve("Odd Name", "0" * 64, ["tidy"], None, now=NOW, principal=OWNER)
         return [stale, unknown, odd]
 
     assert with_control(test_db, use) == [
@@ -189,7 +212,9 @@ def test_switching_off_takes_the_skills_away_at_once_without_a_passkey(test_db: 
     async def use(control: CustomPluginControl, hello: FakeHello) -> list[object]:
         await control.upload(plugin_zip(), **ME)  # type: ignore[arg-type]
         await approve(control, hello, ["tidy"])
-        again = await control.approve("note-tools", await fingerprint_of(control), ["tidy"], None, now=NOW)
+        again = await control.approve(
+            "note-tools", await fingerprint_of(control), ["tidy"], None, now=NOW, principal=OWNER
+        )
         off = await control.switch_off("note-tools", **ME)  # type: ignore[arg-type]
         twice = await control.switch_off("note-tools", **ME)  # type: ignore[arg-type]
         nowhere = await control.switch_off("other-tools", **ME)  # type: ignore[arg-type]
@@ -218,7 +243,7 @@ def test_removing_an_approved_plugin_takes_its_skills_away(test_db: ScratchDb) -
 
 
 def test_only_the_chairman_may_switch_off_and_every_step_is_audited(test_db: ScratchDb) -> None:
-    viewer = {"role": Role.VIEWER, "channel": Channel.DASHBOARD, "now": NOW}
+    viewer = {"principal": VIEWER, "channel": Channel.DASHBOARD, "now": NOW}
 
     async def use(control: CustomPluginControl, hello: FakeHello) -> list[object]:
         await control.upload(plugin_zip(), **ME)  # type: ignore[arg-type]
@@ -256,7 +281,11 @@ def test_without_windows_hello_nothing_can_be_approved(test_db: ScratchDb) -> No
             print_ = await fingerprint_of(control)
             with pytest.raises(PasskeyError):
                 await control.approve_options("note-tools", print_, ["tidy"])
-            return [await control.approve("note-tools", print_, ["tidy"], {"signed": "x"}, now=NOW)]
+            return [
+                await control.approve(
+                    "note-tools", print_, ["tidy"], {"signed": "x"}, now=NOW, principal=OWNER
+                )
+            ]
 
     assert run(body()) == [PluginVerdict.NOT_ALLOWED]
 
@@ -306,3 +335,14 @@ def test_the_database_refuses_approvals_of_skills_the_upload_does_not_have(test_
         return refused
 
     assert "ALLOWED" not in run(tamper())
+
+
+def test_a_member_may_not_approve_skills(test_db: ScratchDb) -> None:
+    async def use(control: CustomPluginControl, hello: FakeHello) -> object:
+        await control.upload(plugin_zip(), **ME)  # type: ignore[arg-type]
+        (row,) = await control.plugins()
+        return await control.approve(
+            "note-tools", row.fingerprint, ["tidy"], {"id": "x"}, now=NOW, principal=MEMBER
+        )
+
+    assert with_control(test_db, use) is PluginVerdict.NOT_ALLOWED  # an admin or the owner approves (ADR-042)

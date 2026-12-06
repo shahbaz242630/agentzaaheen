@@ -40,12 +40,13 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallVerdict
 from agentzaaheen.core.policy.gate import MAX_TOOLS_PER_AGENT, Target
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import (
     DataClass,
     SourceError,
@@ -68,7 +69,6 @@ from agentzaaheen.core.store import (
 
 TARGET_KIND = "custom_mcp"  # an acting custom tool's target: the tool's own gate name
 _GATE_NAME = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
-_CHAIRMAN = "user:chairman"
 _HASH_CHARS = 32
 
 # Runs one read tool for one run: (its arguments, its target) -> its answer. Fails as ``SourceError``.
@@ -249,31 +249,42 @@ class AgentMcpTools:
         return await self._passkeys.step_up_options(giving.purpose)
 
     async def give(
-        self, workspace_id: UUID, giving: Giving, credential: dict[str, object] | None
+        self,
+        workspace_id: UUID,
+        giving: Giving,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
     ) -> GiveVerdict:
-        """Give the agent one tool, once Windows Hello signed exactly this."""
+        """Give the agent one tool, once ``principal`` signed exactly this with their own passkey."""
         now = self._clock()
         server = next((s for s in await self._servers.live() if s.id == giving.server_id), None)
         verdict, level, replacing = await self._givable(workspace_id, giving, server)
         if verdict is None and level is not None:
-            verdict = await self._signed(workspace_id, giving, level, credential, replacing=replacing)
+            verdict = await self._signed(
+                workspace_id, giving, level, credential, principal=principal, replacing=replacing
+            )
         verdict = verdict or GiveVerdict.NOT_ALLOWED
-        await self._audit("agent_tools.give", verdict, workspace_id, giving, server, now=now)
+        await self._audit(
+            "agent_tools.give", verdict, workspace_id, giving, server, actor=principal.actor, now=now
+        )
         return verdict
 
-    async def take(self, workspace_id: UUID, giving: Giving) -> GiveVerdict:
+    async def take(self, workspace_id: UUID, giving: Giving, *, principal: Principal) -> GiveVerdict:
         """Take a tool away from an agent at once (no passkey: it only takes power away)."""
         now = self._clock()
         allowed = authorize(
-            Role.CHAIRMAN, Operation.TAKE_MCP_TOOL, Channel.DASHBOARD, step_up_at=None, now=now
+            principal.role, Operation.TAKE_MCP_TOOL, Channel.DASHBOARD, step_up_at=None, now=now
         ).allowed
         verdict = GiveVerdict.NOT_GIVEN
-        if not allowed:  # pragma: no cover  # taking away always reduces risk
+        if not allowed:
             verdict = GiveVerdict.NOT_ALLOWED
         elif await self._rows(workspace_id).take(giving.agent_id, giving.server_id, giving.tool):
             verdict = GiveVerdict.DONE
         server = next((s for s in await self._servers.live() if s.id == giving.server_id), None)
-        await self._audit("agent_tools.take", verdict, workspace_id, giving, server, now=now)
+        await self._audit(
+            "agent_tools.take", verdict, workspace_id, giving, server, actor=principal.actor, now=now
+        )
         return verdict
 
     async def for_run(
@@ -363,27 +374,26 @@ class AgentMcpTools:
                 return GiveVerdict.NAME_CLASH, None, False
         return None, level, same is not None
 
-    async def _signed(
+    async def _signed(  # noqa: PLR0913  # where, what, its level, the signature, who, and if it replaces
         self,
         workspace_id: UUID,
         giving: Giving,
         level: str,
         credential: dict[str, object] | None,
         *,
+        principal: Principal,
         replacing: bool,
     ) -> GiveVerdict:
-        if self._passkeys is None:
+        # Would a fresh signature let this person give it from the dashboard? If not, nothing is signed.
+        now = self._clock()
+        if self._passkeys is None or not _may_give(principal, now):
             return GiveVerdict.NOT_ALLOWED
         if credential is None:
             return GiveVerdict.NEEDS_PASSKEY
-        signed = await self._passkeys.step_up(giving.purpose, credential)
+        signed = await self._passkeys.step_up(giving.purpose, credential, by=principal)
         if signed is None:
             return GiveVerdict.PASSKEY_FAILED
-        # Judged at the moment the signature was checked.
-        allowed = authorize(
-            Role.CHAIRMAN, Operation.GIVE_MCP_TOOL, Channel.DASHBOARD, step_up_at=signed, now=signed
-        ).allowed
-        if not allowed:  # pragma: no cover  # a fresh signature on the dashboard is enough
+        if not _may_give(principal, signed):  # pragma: no cover  # judged again when signed: same role
             return GiveVerdict.NOT_ALLOWED
         row = GivenMcpTool(
             agent_id=giving.agent_id,
@@ -391,7 +401,7 @@ class AgentMcpTools:
             tool=giving.tool,
             level="read" if level == "read" else "act",
             fingerprint=giving.fingerprint,
-            given_by=_CHAIRMAN,
+            given_by=principal.actor,
             given_at=self._clock(),
             step_up_at=signed,
         )
@@ -406,6 +416,7 @@ class AgentMcpTools:
         giving: Giving,
         server: CustomMcpRow | None,
         *,
+        actor: str,
         now: datetime,
     ) -> None:
         tool = giving.tool
@@ -414,7 +425,7 @@ class AgentMcpTools:
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=_CHAIRMAN,
+                actor=actor,
                 action=action,
                 outcome=AuditOutcome.ALLOW if verdict is GiveVerdict.DONE else AuditOutcome.DENY,
                 reason_code=verdict.value,
@@ -428,6 +439,13 @@ class AgentMcpTools:
                 },
             )
         )
+
+
+def _may_give(principal: Principal, signed_at: datetime) -> bool:
+    """Whether ``principal`` may give a tool on the dashboard with a passkey signed at ``signed_at``."""
+    return authorize(
+        principal.role, Operation.GIVE_MCP_TOOL, Channel.DASHBOARD, step_up_at=signed_at, now=signed_at
+    ).allowed
 
 
 def _spec(name: str, server: str, given: GivenMcpTool) -> ToolSpec:

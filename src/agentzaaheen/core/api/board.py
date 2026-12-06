@@ -26,13 +26,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.store import (
-    CHAIRMAN,
     MAX_MESSAGE_CHARS,
     SECRETARY,
     BoardChannel,
     BoardKind,
     BoardMessage,
     StoreError,
+    by_person,
 )
 
 SHOWN = 50  # newest messages on the page
@@ -91,16 +91,21 @@ class WorkspaceBoard(Protocol):
         ...
 
 
-_AUTHORS: dict[str, Literal["agent", "chairman", "secretary"]] = {
-    CHAIRMAN: "chairman",
-    SECRETARY: "secretary",
-}
+def _author(author: str) -> Literal["agent", "chairman", "secretary"]:
+    """How the page names a message's author.
+
+    A person, by ``user:<uuid>`` or the old ``user:chairman``, shows as the owner ("You") until the
+    Members page names each person (ADR-042 slice 4).
+    """
+    if by_person(author):
+        return "chairman"
+    return "secretary" if author == SECRETARY else "agent"
 
 
 def _out(message: BoardMessage) -> BoardMessageOut:
     return BoardMessageOut(
         id=message.id,
-        author=_AUTHORS.get(message.author, "agent"),
+        author=_author(message.author),
         role=message.role,
         kind=message.kind.value,
         body=message.body,
@@ -114,7 +119,7 @@ def _out(message: BoardMessage) -> BoardMessageOut:
 
 
 POSTED = "board.posted"
-_REFUSED = {"board.held_back": 422, "board.no_such_message": 404}
+_REFUSED = {"board.held_back": 422, "board.no_such_message": 404, "board.not_allowed": 403}
 
 
 def board_routes(app: FastAPI, board: WorkspaceBoard | None, refuse_foreign: Callable[..., Any]) -> None:

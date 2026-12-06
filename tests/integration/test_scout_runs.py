@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from agentzaaheen.core.policy import STALE_AFTER, Role, ScoutControl, ScoutVerdict, WorkspaceControl
+from agentzaaheen.core.policy import STALE_AFTER, ScoutControl, ScoutVerdict, WorkspaceControl
 from agentzaaheen.core.policy.access import Channel
 from agentzaaheen.core.store import (
     INTERRUPTED,
@@ -26,6 +26,7 @@ from agentzaaheen.core.store import (
     StoreErrorCode,
     WorkspaceRow,
 )
+from tests.fixtures.principals import OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_policy_agents import ME
 
@@ -62,7 +63,7 @@ def test_a_run_moves_through_its_stages_and_ends_with_its_advice(test_db: Scratc
             first = await scout(db).latest(SHOP)
             assert first is not None
             assert (first.state, first.stage, first.branch, first.started_by) == (
-                "running", "reading", None, "user:chairman",
+                "running", "reading", None, OWNER.actor,
             )  # fmt: skip
             await scout(db).stage(SHOP, run_id, "thinking", branch="main")
             await scout(db).stage(SHOP, run_id, "checking")
@@ -203,7 +204,7 @@ def test_every_ask_is_audited_first_hand_and_a_viewer_may_not_ask(test_db: Scrat
         async with open_db(test_db.app_url) as db:
             await ask(db)
             await ask(db, at=NOW + timedelta(minutes=1))
-            viewer = await scout(db).start(SHOP, repo="owner/shop", model="local-gemma", role=Role.VIEWER,
+            viewer = await scout(db).start(SHOP, repo="owner/shop", model="local-gemma", principal=VIEWER,
                                            channel=Channel.DASHBOARD)  # fmt: skip
             assert viewer == (ScoutVerdict.NOT_ALLOWED, None)
             audit = await AuditRows(db.scoped(TENANT)).all_rows()

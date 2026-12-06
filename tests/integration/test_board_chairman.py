@@ -14,7 +14,6 @@ import pytest
 from agentzaaheen.core.llm_gateway import KnownNames
 from agentzaaheen.core.runner.chairman_board import ChairmanBoard, PostVerdict
 from agentzaaheen.core.store import (
-    CHAIRMAN,
     AuditRows,
     Board,
     BoardChannel,
@@ -22,12 +21,14 @@ from agentzaaheen.core.store import (
     BoardMessage,
     Database,
 )
+from tests.fixtures.principals import OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, open_db, run
 from tests.integration.test_board_channels import _raw, _thread
 from tests.integration.test_runner import EVA, NOW, TENANT, ZAAHEEN, Clock
 from tests.integration.test_runner import _workspaces as _workspaces  # noqa: PLC0414  # the same projects
 
 TOKEN = "ghp_" + "Q" * 36  # the shape of a GitHub token, never a real one
+CHAIRMAN = OWNER.actor  # the person who posts, by id (ADR-042)
 
 
 class Names:
@@ -57,7 +58,11 @@ def test_the_chairman_starts_a_conversation_in_any_channel(test_db: ScratchDb) -
     async def body() -> tuple[object, list[BoardMessage], list[tuple[str, str, str]]]:
         async with open_db(test_db.app_url) as db:
             done = await _chairman(db).post(
-                EVA, channel=BoardChannel.BOARD, kind=BoardKind.REQUEST, body="Heads: a weekly number?"
+                EVA,
+                channel=BoardChannel.BOARD,
+                kind=BoardKind.REQUEST,
+                body="Heads: a weekly number?",
+                principal=OWNER,
             )
             return done, await _all(db), await _audit(db)
 
@@ -70,7 +75,7 @@ def test_the_chairman_starts_a_conversation_in_any_channel(test_db: ScratchDb) -
         BoardKind.REQUEST,
     )
     assert (kept.is_answer, kept.customer_side) == (False, False)
-    assert ("user:chairman", "board.message_posted", "board.posted") in audit
+    assert (CHAIRMAN, "board.message_posted", "board.posted") in audit
 
 
 @pytest.mark.parametrize(
@@ -80,14 +85,14 @@ def test_the_chairmans_private_words_are_never_kept(test_db: ScratchDb, words: s
     async def body() -> tuple[object, list[BoardMessage], list[tuple[str, str, str]]]:
         async with open_db(test_db.app_url) as db:
             done = await _chairman(db).post(
-                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body=words
+                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body=words, principal=OWNER
             )
             return done, await _all(db), await _audit(db)
 
     done, kept, audit = run(body())
     assert done.verdict is PostVerdict.HELD_BACK  # type: ignore[attr-defined]
     assert kept == []
-    assert ("user:chairman", "board.message_held_back", "board.held_back") in audit
+    assert (CHAIRMAN, "board.message_held_back", "board.held_back") in audit
 
 
 def test_an_unreadable_name_list_still_checks_secrets(test_db: ScratchDb) -> None:
@@ -95,10 +100,14 @@ def test_an_unreadable_name_list_still_checks_secrets(test_db: ScratchDb) -> Non
         async with open_db(test_db.app_url) as db:
             chairman = _chairman(db, names=Names(broken=True))
             secret = await chairman.post(
-                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body=f"key {TOKEN}"
+                EVA,
+                channel=BoardChannel.PROJECT,
+                kind=BoardKind.DISCUSSION,
+                body=f"key {TOKEN}",
+                principal=OWNER,
             )
             fine = await chairman.post(
-                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body="Hi."
+                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body="Hi.", principal=OWNER
             )
             return secret, fine
 
@@ -112,13 +121,18 @@ def test_without_a_name_list_secrets_and_customer_details_are_still_checked(test
         async with open_db(test_db.app_url) as db:
             chairman = ChairmanBoard(db, TENANT, Clock())  # the laptop has no name key today
             email = await chairman.post(
-                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body="mail fatima@example.com"
+                EVA,
+                channel=BoardChannel.PROJECT,
+                kind=BoardKind.DISCUSSION,
+                body="mail fatima@example.com",
+                principal=OWNER,
             )
             named = await chairman.post(
                 EVA,
                 channel=BoardChannel.PROJECT,
                 kind=BoardKind.DISCUSSION,
                 body="Fatima Al Mansoori called.",
+                principal=OWNER,
             )
             return email, named
 
@@ -133,7 +147,12 @@ def test_the_chairmans_answer_stays_in_its_conversation_and_reopens_it(test_db: 
     async def body() -> tuple[object, list[BoardMessage]]:
         async with open_db(test_db.app_url) as db:
             done = await _chairman(db, Clock()).post(
-                EVA, channel=BoardChannel.HELP, kind=BoardKind.DISCUSSION, body="Carry on.", reply_to=root
+                EVA,
+                channel=BoardChannel.HELP,
+                kind=BoardKind.DISCUSSION,
+                body="Carry on.",
+                reply_to=root,
+                principal=OWNER,
             )
             return done, await _all(db)
 
@@ -151,7 +170,12 @@ def test_an_answer_takes_its_conversations_customer_side_mark(test_db: ScratchDb
     async def body() -> list[BoardMessage]:
         async with open_db(test_db.app_url) as db:
             await _chairman(db).post(
-                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body="Thanks.", reply_to=root
+                EVA,
+                channel=BoardChannel.PROJECT,
+                kind=BoardKind.DISCUSSION,
+                body="Thanks.",
+                reply_to=root,
+                principal=OWNER,
             )
             return await _all(db)
 
@@ -166,7 +190,12 @@ def test_an_answer_to_a_message_not_in_this_project_is_refused(test_db: ScratchD
     async def body() -> tuple[object, list[BoardMessage]]:
         async with open_db(test_db.app_url) as db:
             done = await _chairman(db).post(
-                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body="Hi.", reply_to=other
+                EVA,
+                channel=BoardChannel.PROJECT,
+                kind=BoardKind.DISCUSSION,
+                body="Hi.",
+                reply_to=other,
+                principal=OWNER,
             )
             return done, await _all(db)
 
@@ -195,10 +224,24 @@ def test_the_store_keeps_only_the_chairmans_own_messages_here(test_db: ScratchDb
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
             board = Board(db.scoped(TENANT, EVA))
-            with pytest.raises(ValueError, match="only the Chairman"):
+            with pytest.raises(ValueError, match="only a person's own"):
                 await board.add(made(**agent))
             with pytest.raises(ValueError, match="own workspace"):
                 await board.add(made(project_id=ZAAHEEN))
             await board.add(made())
 
     run(body())
+
+
+def test_a_viewer_may_not_post(test_db: ScratchDb) -> None:
+    async def body() -> tuple[object, list[BoardMessage], list[tuple[str, str, str]]]:
+        async with open_db(test_db.app_url) as db:
+            done = await _chairman(db).post(
+                EVA, channel=BoardChannel.PROJECT, kind=BoardKind.DISCUSSION, body="Hi.", principal=VIEWER
+            )
+            return done, await _all(db), await _audit(db)
+
+    done, kept, audit = run(body())
+    assert done.verdict is PostVerdict.NOT_ALLOWED  # type: ignore[attr-defined]
+    assert kept == []
+    assert (VIEWER.actor, "board.message_held_back", "board.not_allowed") in audit

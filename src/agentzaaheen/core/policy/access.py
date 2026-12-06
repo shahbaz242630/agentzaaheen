@@ -1,18 +1,26 @@
-"""Who may do what, from which channel (SECURITY §7, threats AU-2 and AG-7).
+"""Who may do what, from which channel (SECURITY §7, threats AU-2 and AG-7; ADR-042).
 
-The rule is about the *direction of risk*:
-    * operations that reduce risk (reject, snooze, pause, freeze, stop) may come
-      from any channel the Chairman uses, including Telegram and voice;
-    * operations that increase risk (approve, resume, promote knowledge, change
-      policy, grant access to personal data) need the dashboard **and** a
-      passkey step-up no older than 15 minutes.
+One table, :data:`ACCESS`, names for each operation the lowest role that may
+do it and whether it needs a passkey step-up. Roles rank owner > admin >
+member > viewer. The rule follows the *direction of risk*:
+    * a member may read, ask, post, request and pull the brake (snooze, pause,
+      freeze, switch off); every other risk-reducing change (reject, refuse,
+      remove, add a project or an agent) and STOP ALL (the whole tenant) need
+      an admin or owner; a viewer may only read;
+    * operations that increase risk (approve, resume, raise a cap, connect a
+      key, give a tool) need an admin or owner, the dashboard **and** that
+      person's own passkey step-up no older than 15 minutes. Erasing a
+      workspace and the tenant's settings are the owner's alone.
 
-Claude (``ai-operator``) may only read, and only over MCP. It can never
-approve, resume, promote or edit policy. Anything not listed here is denied.
+Telegram, voice and ntfy are the owner's only, until a later ADR binds those
+channels to people. Claude (``ai-operator``) may only read, and only over MCP;
+the agent auditor may only pause, from the system. Anything not listed is denied.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
@@ -22,12 +30,18 @@ STEP_UP_MAX_AGE = timedelta(minutes=15)
 
 
 class Role(StrEnum):
-    """Who is asking."""
+    """Who is asking: a person's role in the tenant, or one of the two system actors."""
 
-    CHAIRMAN = "chairman"
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
     VIEWER = "viewer"
     AI_OPERATOR = "ai-operator"
     AGENT_AUDITOR = "agent-auditor"
+
+
+# People's roles, lowest first: a higher role may do everything a lower one may.
+PEOPLE: tuple[Role, ...] = (Role.VIEWER, Role.MEMBER, Role.ADMIN, Role.OWNER)
 
 
 class Channel(StrEnum):
@@ -95,6 +109,12 @@ class Operation(StrEnum):
     ROTATE_CONNECTOR_KEY = "rotate_connector_key"
     DISCONNECT_CONNECTOR = "disconnect_connector"
     REMOVE_CONNECTOR = "remove_connector"
+    # ADR-042 slice 2: changes that used to check only the passkey now name their operation too.
+    SAVE_KEY = "save_key"  # the Claude key, our server's token or its model key, into the vault
+    EDIT_TENANT_SETTINGS = "edit_tenant_settings"  # the tenant's own names, time zone and briefing times
+    REMOVE_FOLDER = "remove_folder"  # forget a laptop folder, or switch it off: less access
+    POST_MESSAGE = "post_message"  # a person's own message on a workspace's board
+    PROPOSE_AGAIN = "propose_again"  # copy a failed proposal into a new one, still to be approved
 
 
 REDUCES_RISK = frozenset(
@@ -129,11 +149,60 @@ REDUCES_RISK = frozenset(
         Operation.SWITCH_OFF_CUSTOM_PLUGIN,
         Operation.DISCONNECT_CONNECTOR,
         Operation.REMOVE_CONNECTOR,
+        Operation.REMOVE_FOLDER,
+        # A message is words on the board, after the leak check: it switches nothing on (ADR-038).
+        Operation.POST_MESSAGE,
+        # Proposing changes nothing: only an approval with a passkey does (ADR-SEC-011).
+        Operation.PROPOSE_AGAIN,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
 
-_CHAIRMAN_CHANNELS = frozenset({Channel.DASHBOARD, Channel.TELEGRAM, Channel.VOICE, Channel.NTFY})
+
+@dataclass(frozen=True)
+class Rule:
+    """The lowest role that may do an operation, and whether it needs that person's fresh passkey."""
+
+    lowest: Role
+    step_up: bool
+
+
+# What a member may do (ADR-042 §2): read, ask, post, *request*, and pull the brake in a workspace.
+# Every other risk-reducing change (adding a project or an agent, removing a connector, a server or a
+# plugin, refusing a request) is an admin's: it reduces risk but it is still running the place.
+MEMBER_OPS = frozenset(
+    {
+        Operation.SNOOZE,
+        Operation.PAUSE_AGENT,
+        Operation.FREEZE_PROJECT,
+        Operation.SWITCH_OFF,
+        Operation.REMOVE_FOLDER,  # switching a laptop folder off or forgetting it is a brake too
+        Operation.REQUEST_ON,
+        Operation.WITHDRAW_REQUEST,
+        Operation.ASK_SCOUT,
+        Operation.POST_MESSAGE,
+        Operation.PROPOSE_AGAIN,
+    }
+)
+
+
+def _rules() -> dict[Operation, Rule]:
+    """The table: members ask and brake, admins run and approve (with a step-up to raise risk) (ADR-042)."""
+    rules = {op: Rule(Role.ADMIN, step_up=False) for op in REDUCES_RISK}
+    rules |= {op: Rule(Role.MEMBER, step_up=False) for op in MEMBER_OPS}
+    rules |= {op: Rule(Role.ADMIN, step_up=True) for op in INCREASES_RISK}
+    rules[Operation.VIEW] = Rule(Role.VIEWER, step_up=False)
+    rules[Operation.STOP_ALL] = Rule(Role.ADMIN, step_up=False)  # the whole tenant stops
+    # The owner's alone (ADR-042 §2): what cannot be undone, and how the tenant itself is run.
+    for op in (Operation.ERASE_WORKSPACE, Operation.EDIT_TENANT_SETTINGS, Operation.EDIT_POLICY):
+        rules[op] = Rule(Role.OWNER, step_up=True)
+    return rules
+
+
+ACCESS: Mapping[Operation, Rule] = _rules()
+
+# Where people may ask from. Only the dashboard is high-assurance; the others are the owner's only.
+_PEOPLE_CHANNELS = frozenset({Channel.DASHBOARD, Channel.TELEGRAM, Channel.VOICE, Channel.NTFY})
 
 
 class AccessDecision(BaseModel):
@@ -156,7 +225,11 @@ def _step_up_fresh(step_up_at: datetime | None, now: datetime) -> bool:
     return timedelta(0) <= age <= STEP_UP_MAX_AGE
 
 
-def authorize(  # noqa: PLR0911  # one return per role, read top to bottom
+def _rank(role: Role) -> int:
+    return PEOPLE.index(role)
+
+
+def authorize(
     role: Role,
     operation: Operation,
     channel: Channel,
@@ -164,30 +237,36 @@ def authorize(  # noqa: PLR0911  # one return per role, read top to bottom
     step_up_at: datetime | None,
     now: datetime,
 ) -> AccessDecision:
-    """Decide whether ``role`` may perform ``operation`` arriving on ``channel``."""
+    """Decide whether ``role`` may perform ``operation`` arriving on ``channel``.
+
+    A raw value that is not a :class:`Role` (from a database or a token) fails closed.
+    """
+    if not isinstance(role, Role):
+        return _deny("unknown_role")
     if role is Role.AI_OPERATOR:
         if operation is Operation.VIEW and channel is Channel.MCP:
             return AccessDecision(allowed=True, reason="access.ai_operator_read")
         return _deny("ai_operator_read_only")
-    if role is Role.VIEWER:
-        if operation is Operation.VIEW and channel is Channel.DASHBOARD:
-            return AccessDecision(allowed=True, reason="access.viewer_read")
-        return _deny("viewer_read_only")
     if role is Role.AGENT_AUDITOR:
         if operation is Operation.PAUSE_AGENT and channel is Channel.SYSTEM:
             return AccessDecision(allowed=True, reason="access.auditor_pause")
         return _deny("auditor_pause_only")
-    if role is not Role.CHAIRMAN:
-        return _deny("unknown_role")
-    return _authorize_chairman(operation, channel, step_up_at, now)
+    return _authorize_person(role, operation, channel, step_up_at, now)
 
 
-def _authorize_chairman(
-    operation: Operation, channel: Channel, step_up_at: datetime | None, now: datetime
+def _authorize_person(  # noqa: PLR0911  # one return per rule, read top to bottom
+    role: Role, operation: Operation, channel: Channel, step_up_at: datetime | None, now: datetime
 ) -> AccessDecision:
-    if channel not in _CHAIRMAN_CHANNELS:
-        return _deny("channel_not_for_chairman")
-    if operation in REDUCES_RISK:
+    if channel not in _PEOPLE_CHANNELS:
+        return _deny("channel_not_for_people")
+    rule = ACCESS.get(operation)
+    if rule is None:
+        return _deny("not_listed")
+    if channel is not Channel.DASHBOARD and role is not Role.OWNER:
+        return _deny("channel_owner_only")
+    if _rank(role) < _rank(rule.lowest):
+        return _deny("viewer_read_only" if role is Role.VIEWER else f"needs_{rule.lowest.value}")
+    if not rule.step_up:
         return AccessDecision(allowed=True, reason="access.reduces_risk")
     if channel is not Channel.DASHBOARD:
         return _deny("needs_dashboard")

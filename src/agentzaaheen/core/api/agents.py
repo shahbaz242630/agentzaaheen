@@ -25,6 +25,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import (
@@ -35,7 +36,6 @@ from agentzaaheen.core.policy import (
     GiveVerdict,
     Giving,
     PasskeyApprovals,
-    Role,
     RunsReport,
 )
 from agentzaaheen.core.registry.roles import RoleLibrary
@@ -212,7 +212,7 @@ def _giving(agent_id: UUID, giving: GiveToolIn) -> Giving:
 
 
 class DashboardAgents:
-    """The Agents tab on this laptop: the dashboard acts as the Chairman (no login yet)."""
+    """The Agents tab on this laptop, changed by the person the request acts for (ADR-042)."""
 
     def __init__(
         self,
@@ -287,7 +287,7 @@ class DashboardAgents:
     async def give(self, workspace: WorkspaceRow, role_id: str) -> AgentVerdict:
         """Give the workspace an agent for ``role_id``."""
         return await self._control.give(
-            workspace.workspace_id, role_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD
+            workspace.workspace_id, role_id, principal=acting(), channel=Channel.DASHBOARD
         )
 
     async def set_agent(
@@ -296,7 +296,7 @@ class DashboardAgents:
         """Change one agent; a signed answer must be for exactly this change."""
         step = None
         if credential is not None:
-            step = await self._passkeys.step_up(purpose("agent", agent_id, change), credential)
+            step = await self._passkeys.step_up(purpose("agent", agent_id, change), credential, by=acting())
             if step is None:
                 return AgentVerdict.PASSKEY_FAILED
         return await self._control.set_agent(
@@ -304,7 +304,7 @@ class DashboardAgents:
             agent_id,
             enabled=change.enabled,
             cap_minor=change.cap_minor,
-            role=Role.CHAIRMAN,
+            principal=acting(),
             channel=Channel.DASHBOARD,
             step_up_at=step,
         )
@@ -316,7 +316,7 @@ class DashboardAgents:
         step = None
         if credential is not None:
             step = await self._passkeys.step_up(
-                purpose("workspace", workspace.workspace_id, change), credential
+                purpose("workspace", workspace.workspace_id, change), credential, by=acting()
             )
             if step is None:
                 return AgentVerdict.PASSKEY_FAILED
@@ -324,7 +324,7 @@ class DashboardAgents:
             workspace.workspace_id,
             enabled=change.enabled,
             cap_minor=change.cap_minor,
-            role=Role.CHAIRMAN,
+            principal=acting(),
             channel=Channel.DASHBOARD,
             step_up_at=step,
         )
@@ -362,14 +362,16 @@ class DashboardAgents:
         """Give an agent one custom tool, once Windows Hello signed exactly this."""
         if self._tools is None:
             return GiveVerdict.NOT_ALLOWED
-        return await self._tools.give(workspace.workspace_id, _giving(agent_id, giving), credential)
+        return await self._tools.give(
+            workspace.workspace_id, _giving(agent_id, giving), credential, principal=acting()
+        )
 
     async def take_tool(self, workspace: WorkspaceRow, agent_id: UUID, tool: ToolIn) -> GiveVerdict:
         """Take a custom tool away from an agent at once."""
         if self._tools is None:
             return GiveVerdict.NOT_ALLOWED
         taken = Giving(agent_id, tool.server_id, tool.tool, "")
-        return await self._tools.take(workspace.workspace_id, taken)
+        return await self._tools.take(workspace.workspace_id, taken, principal=acting())
 
 
 def agent_routes(app: FastAPI, agents: AgentSwitches | None, refuse_foreign: Callable[..., Any]) -> None:

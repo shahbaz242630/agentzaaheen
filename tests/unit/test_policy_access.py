@@ -1,24 +1,34 @@
 """Who may do what, from where (test IDs ``mcp/ai_operator_cannot_approve``,
-``notify/cannot_approve``, ``auth/stepup_required``)."""
+``notify/cannot_approve``, ``auth/stepup_required``; ADR-042's access table)."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 
 from agentzaaheen.core.policy import (
+    ACCESS,
     INCREASES_RISK,
+    MEMBER_OPS,
+    PEOPLE,
     REDUCES_RISK,
     STEP_UP_MAX_AGE,
     Channel,
     Operation,
+    Principal,
     Role,
+    Rule,
     authorize,
+    is_person,
+    may_on_dashboard,
 )
 
 NOW = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
 FRESH = NOW - timedelta(minutes=5)
+PHONE = [Channel.TELEGRAM, Channel.VOICE, Channel.NTFY]
+OWNER_ONLY = {Operation.ERASE_WORKSPACE, Operation.EDIT_TENANT_SETTINGS, Operation.EDIT_POLICY}
 
 
 def test_risk_sets_cover_every_operation_exactly_once() -> None:
@@ -26,6 +36,19 @@ def test_risk_sets_cover_every_operation_exactly_once() -> None:
     assert not REDUCES_RISK & INCREASES_RISK
     assert Operation.APPROVE_ACTION in INCREASES_RISK
     assert Operation.STOP_ALL in REDUCES_RISK
+
+
+def test_the_table_lists_every_operation_and_a_step_up_exactly_for_the_risky_ones() -> None:
+    assert set(ACCESS) == set(Operation)
+    assert {op for op, rule in ACCESS.items() if rule.step_up} == INCREASES_RISK
+    assert ACCESS[Operation.VIEW].lowest is Role.VIEWER
+    assert ACCESS[Operation.STOP_ALL].lowest is Role.ADMIN  # the whole tenant stops
+    assert {op for op, rule in ACCESS.items() if rule.lowest is Role.OWNER} == OWNER_ONLY
+    assert {op for op, rule in ACCESS.items() if rule.lowest is Role.MEMBER} == MEMBER_OPS
+    assert MEMBER_OPS < REDUCES_RISK
+    admin_reducing = REDUCES_RISK - MEMBER_OPS - {Operation.VIEW}
+    assert all(ACCESS[op] == Rule(Role.ADMIN, step_up=False) for op in admin_reducing)
+    assert all(ACCESS[op].lowest is Role.ADMIN for op in INCREASES_RISK - OWNER_ONLY)
 
 
 @pytest.mark.parametrize("operation", list(Operation))
@@ -39,6 +62,8 @@ def test_ai_operator_only_ever_reads_over_mcp(operation: Operation, channel: Cha
 def test_viewer_only_reads_on_the_dashboard(operation: Operation) -> None:
     decision = authorize(Role.VIEWER, operation, Channel.DASHBOARD, step_up_at=FRESH, now=NOW)
     assert decision.allowed == (operation is Operation.VIEW)
+    if operation is not Operation.VIEW:
+        assert decision.reason == "access.viewer_read_only"
     assert not authorize(Role.VIEWER, Operation.VIEW, Channel.TELEGRAM, step_up_at=None, now=NOW).allowed
 
 
@@ -51,28 +76,63 @@ def test_agent_auditor_can_only_pause(operation: Operation) -> None:
     ).allowed
 
 
-@pytest.mark.parametrize("operation", sorted(REDUCES_RISK))
-@pytest.mark.parametrize("channel", [Channel.DASHBOARD, Channel.TELEGRAM, Channel.VOICE, Channel.NTFY])
-def test_chairman_can_reduce_risk_from_any_channel(operation: Operation, channel: Channel) -> None:
-    assert authorize(Role.CHAIRMAN, operation, channel, step_up_at=None, now=NOW).allowed
+@pytest.mark.parametrize("operation", sorted(REDUCES_RISK - MEMBER_OPS - {Operation.VIEW}))
+def test_a_member_may_not_run_the_place_even_where_it_reduces_risk(operation: Operation) -> None:
+    refused = authorize(Role.MEMBER, operation, Channel.DASHBOARD, step_up_at=None, now=NOW)
+    assert (refused.allowed, refused.reason) == (False, "access.needs_admin")
+    assert authorize(Role.ADMIN, operation, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
+
+
+@pytest.mark.parametrize("operation", sorted(MEMBER_OPS | {Operation.VIEW}))
+def test_a_member_may_pull_the_brake_but_not_stop_everything_or_approve(operation: Operation) -> None:
+    assert authorize(Role.MEMBER, operation, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
+    stop = authorize(Role.MEMBER, Operation.STOP_ALL, Channel.DASHBOARD, step_up_at=None, now=NOW)
+    assert (stop.allowed, stop.reason) == (False, "access.needs_admin")
+    approve = authorize(Role.MEMBER, Operation.APPROVE_ACTION, Channel.DASHBOARD, step_up_at=FRESH, now=NOW)
+    assert (approve.allowed, approve.reason) == (False, "access.needs_admin")
 
 
 @pytest.mark.parametrize("operation", sorted(INCREASES_RISK))
-@pytest.mark.parametrize("channel", [Channel.TELEGRAM, Channel.VOICE, Channel.NTFY])
+@pytest.mark.parametrize("role", [Role.ADMIN, Role.OWNER])
+def test_an_admin_approves_with_a_fresh_passkey_and_only_the_owner_erases(
+    operation: Operation, role: Role
+) -> None:
+    decision = authorize(role, operation, Channel.DASHBOARD, step_up_at=FRESH, now=NOW)
+    if role is Role.ADMIN and operation in OWNER_ONLY:
+        assert (decision.allowed, decision.reason) == (False, "access.needs_owner")
+    else:
+        assert (decision.allowed, decision.reason) == (True, "access.step_up_ok")
+
+
+@pytest.mark.parametrize("operation", sorted(REDUCES_RISK))
+@pytest.mark.parametrize("channel", [Channel.DASHBOARD, *PHONE])
+def test_the_owner_can_reduce_risk_from_any_channel(operation: Operation, channel: Channel) -> None:
+    assert authorize(Role.OWNER, operation, channel, step_up_at=None, now=NOW).allowed
+
+
+@pytest.mark.parametrize("channel", PHONE)
+@pytest.mark.parametrize("role", [Role.ADMIN, Role.MEMBER])
+def test_phone_and_voice_stay_the_owners_only(channel: Channel, role: Role) -> None:
+    decision = authorize(role, Operation.PAUSE_AGENT, channel, step_up_at=None, now=NOW)
+    assert (decision.allowed, decision.reason) == (False, "access.channel_owner_only")
+
+
+@pytest.mark.parametrize("operation", sorted(INCREASES_RISK))
+@pytest.mark.parametrize("channel", PHONE)
 def test_nothing_risky_from_phone_or_voice_even_with_a_passkey(
     operation: Operation, channel: Channel
 ) -> None:
-    decision = authorize(Role.CHAIRMAN, operation, channel, step_up_at=FRESH, now=NOW)
+    decision = authorize(Role.OWNER, operation, channel, step_up_at=FRESH, now=NOW)
     assert not decision.allowed
     assert decision.reason == "access.needs_dashboard"
 
 
 @pytest.mark.parametrize("operation", sorted(INCREASES_RISK))
 def test_risky_operations_need_a_fresh_passkey(operation: Operation) -> None:
-    assert authorize(Role.CHAIRMAN, operation, Channel.DASHBOARD, step_up_at=FRESH, now=NOW).allowed
+    assert authorize(Role.OWNER, operation, Channel.DASHBOARD, step_up_at=FRESH, now=NOW).allowed
     stale = NOW - STEP_UP_MAX_AGE - timedelta(seconds=1)
     for step_up in (None, stale, NOW + timedelta(seconds=1)):
-        decision = authorize(Role.CHAIRMAN, operation, Channel.DASHBOARD, step_up_at=step_up, now=NOW)
+        decision = authorize(Role.OWNER, operation, Channel.DASHBOARD, step_up_at=step_up, now=NOW)
         assert not decision.allowed
         assert decision.reason == "access.needs_fresh_passkey"
 
@@ -80,24 +140,25 @@ def test_risky_operations_need_a_fresh_passkey(operation: Operation) -> None:
 def test_step_up_exactly_at_the_limit_still_counts() -> None:
     edge = NOW - STEP_UP_MAX_AGE
     assert authorize(
-        Role.CHAIRMAN, Operation.APPROVE_ACTION, Channel.DASHBOARD, step_up_at=edge, now=NOW
+        Role.OWNER, Operation.APPROVE_ACTION, Channel.DASHBOARD, step_up_at=edge, now=NOW
     ).allowed
 
 
 def test_naive_times_never_count_as_a_step_up() -> None:
     naive = datetime(2026, 10, 17, 8, 59)  # noqa: DTZ001  # proving naive times are refused
     assert not authorize(
-        Role.CHAIRMAN, Operation.APPROVE_ACTION, Channel.DASHBOARD, step_up_at=naive, now=NOW
+        Role.OWNER, Operation.APPROVE_ACTION, Channel.DASHBOARD, step_up_at=naive, now=NOW
     ).allowed
 
 
 @pytest.mark.parametrize("channel", [Channel.MCP, Channel.SYSTEM])
-def test_chairman_does_not_act_through_machine_channels(channel: Channel) -> None:
-    decision = authorize(Role.CHAIRMAN, Operation.STOP_ALL, channel, step_up_at=FRESH, now=NOW)
-    assert not decision.allowed
+@pytest.mark.parametrize("role", PEOPLE)
+def test_people_do_not_act_through_machine_channels(channel: Channel, role: Role) -> None:
+    decision = authorize(role, Operation.VIEW, channel, step_up_at=FRESH, now=NOW)
+    assert (decision.allowed, decision.reason) == (False, "access.channel_not_for_people")
 
 
-@pytest.mark.parametrize("role", ["viewer", "chairman", "admin", None])
+@pytest.mark.parametrize("role", ["viewer", "chairman", "admin", "owner", None])
 def test_anything_that_is_not_a_real_role_is_denied(role: object) -> None:
     decision = authorize(
         role,  # type: ignore[arg-type]  # proving raw values from a DB or token fail closed
@@ -108,3 +169,48 @@ def test_anything_that_is_not_a_real_role_is_denied(role: object) -> None:
     )
     assert not decision.allowed
     assert decision.reason == "access.unknown_role"
+
+
+def test_an_operation_that_is_not_listed_is_denied() -> None:
+    decision = authorize(
+        Role.OWNER,
+        "delete_everything",  # type: ignore[arg-type]  # proving an unknown operation fails closed
+        Channel.DASHBOARD,
+        step_up_at=FRESH,
+        now=NOW,
+    )
+    assert (decision.allowed, decision.reason) == (False, "access.not_listed")
+
+
+def test_a_principal_names_a_person_by_id_and_a_system_actor_by_role() -> None:
+    user = uuid4()
+    person = Principal(role=Role.ADMIN, user_id=user)
+    assert person.actor == f"user:{user}"
+    assert is_person(person.actor)
+    assert person.signed_by(user)
+    assert not person.signed_by(uuid4())
+    assert not person.signed_by(None)
+    operator = Principal.system(Role.AI_OPERATOR)
+    assert (operator.actor, Principal.system(Role.AGENT_AUDITOR).actor) == (
+        "system:ai-operator",
+        "system:agent-auditor",
+    )
+    assert not operator.signed_by(None)  # a system actor never signs a step-up
+    assert not is_person("user:chairman")  # read on old rows, never written again
+    assert not is_person(operator.actor)
+
+
+@pytest.mark.parametrize(
+    ("role", "user"),
+    [(Role.OWNER, None), (Role.VIEWER, None), (Role.AI_OPERATOR, uuid4()), (Role.AGENT_AUDITOR, uuid4())],
+)
+def test_a_person_needs_an_id_and_a_system_actor_has_none(role: Role, user: object) -> None:
+    with pytest.raises(ValueError, match="user id"):
+        Principal(role=role, user_id=user)
+
+
+def test_may_on_dashboard_asks_as_if_signed_just_now() -> None:
+    assert may_on_dashboard(Role.ADMIN, Operation.CONNECT_CONNECTOR, NOW)
+    assert not may_on_dashboard(Role.MEMBER, Operation.CONNECT_CONNECTOR, NOW)
+    assert not may_on_dashboard(Role.ADMIN, Operation.EDIT_TENANT_SETTINGS, NOW)
+    assert may_on_dashboard(Role.OWNER, Operation.EDIT_TENANT_SETTINGS, NOW)

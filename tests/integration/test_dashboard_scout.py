@@ -36,9 +36,12 @@ from agentzaaheen.core.store import (
     SwitchScope,
     WorkspaceRow,
 )
+from tests.fixtures.principals import as_owner
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db
 from tools.dashboard_profile import LaptopProfiles
 from tools.dashboard_scout import CRASHED, LaptopScout
+
+pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
 REPO = "owner/shop"
@@ -122,7 +125,7 @@ class Control:
         self.fail_store = False
 
     async def start(
-        self, workspace: WorkspaceRow, *, repo: str, model: str, role: object, channel: object
+        self, workspace: WorkspaceRow, *, repo: str, model: str, principal: object, channel: object
     ) -> Any:
         if self.verdict is not None:
             return self.verdict, None
@@ -339,7 +342,9 @@ def test_it_is_connected_only_with_a_token_a_model_and_roles() -> None:
 
 def client(lab: Lab | None) -> TestClient:
     laptop = lab.laptop if lab is not None else None
-    return TestClient(create_app(SamplePortfolio(NOW), scout=laptop), base_url="http://127.0.0.1")
+    return TestClient(
+        create_app(SamplePortfolio(NOW), scout=laptop, owner=as_owner), base_url="http://127.0.0.1"
+    )
 
 
 def test_ask_answers_at_once_and_get_shows_the_advice_later() -> None:

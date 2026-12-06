@@ -21,9 +21,10 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.registry import (
     Kind,
     Registry,
@@ -40,12 +41,6 @@ from agentzaaheen.core.store import Database, RegistrySwitchRows, RequestRow, Re
 
 # Plugin bundles come from outside folders (e.g. Claude's plugin cache): listed, never used (ADR-027).
 OUTSIDE_KINDS = frozenset({Kind.PLUGIN})
-_ACTORS: Mapping[Role, str] = {
-    Role.CHAIRMAN: "user:chairman",
-    Role.VIEWER: "user:viewer",
-    Role.AI_OPERATOR: "operator:claude",
-    Role.AGENT_AUDITOR: "system:agent-auditor",
-}
 
 
 class Verdict(StrEnum):
@@ -132,28 +127,32 @@ class RegistryControl:
         return state_of(kind, item_id, self._items[key], stored, outside=kind in OUTSIDE_KINDS)
 
     async def switch_off(
-        self, kind: Kind, item_id: str, *, role: Role, channel: Channel, now: datetime
+        self, kind: Kind, item_id: str, *, principal: Principal, channel: Channel, now: datetime
     ) -> Verdict:
         """Switch one item off at once (it only takes power away)."""
         target = f"{kind.value}:{item_id}"
-        verdict = await self._check(Operation.SWITCH_OFF, kind, item_id, role=role, channel=channel, now=now)
+        verdict = await self._check(
+            Operation.SWITCH_OFF, kind, item_id, principal=principal, channel=channel, now=now
+        )
         if verdict is None:
             state = (await self.standing()).states[(kind, item_id)]
             verdict = Verdict.DONE if may_switch_off(state) else self._wrong_state(state, Verdict.NOT_ON)
         if verdict is Verdict.DONE:
             fingerprint = self._items[(kind, item_id)]
             await self._rows.switch_off(
-                kind.value, item_id, fingerprint, changed_by=_ACTORS[role], changed_at=now
+                kind.value, item_id, fingerprint, changed_by=principal.actor, changed_at=now
             )
-        await self._audit("registry.switch_off", verdict, role, now=now, target=target)
+        await self._audit("registry.switch_off", verdict, principal, now=now, target=target)
         return verdict
 
     async def request_on(
-        self, kind: Kind, item_id: str, *, role: Role, channel: Channel, now: datetime
+        self, kind: Kind, item_id: str, *, principal: Principal, channel: Channel, now: datetime
     ) -> Verdict:
         """File a request to switch one item on. Nothing is switched on here."""
         target = f"{kind.value}:{item_id}"
-        verdict = await self._check(Operation.REQUEST_ON, kind, item_id, role=role, channel=channel, now=now)
+        verdict = await self._check(
+            Operation.REQUEST_ON, kind, item_id, principal=principal, channel=channel, now=now
+        )
         if verdict is None:
             state = (await self.standing()).states[(kind, item_id)]
             verdict = Verdict.DONE if may_request(state) else self._wrong_state(state, Verdict.NOT_OFF)
@@ -166,23 +165,34 @@ class RegistryControl:
                 item_id=item_id,
                 fingerprint=self._items[(kind, item_id)],
                 status=RequestStatus.PENDING,
-                requested_by=_ACTORS[role],
+                requested_by=principal.actor,
                 requested_at=now,
             )
             if not await self._rows.add_request(filed):
                 verdict, request_id = Verdict.ALREADY_ASKED, None
-        await self._audit("registry.request_on", verdict, role, now=now, target=target, request_id=request_id)
+        await self._audit(
+            "registry.request_on", verdict, principal, now=now, target=target, request_id=request_id
+        )
         return verdict
 
-    async def withdraw(self, request_id: UUID, *, role: Role, channel: Channel, now: datetime) -> Verdict:
+    async def withdraw(
+        self, request_id: UUID, *, principal: Principal, channel: Channel, now: datetime
+    ) -> Verdict:
         """Withdraw a pending request."""
         verdict = Verdict.DONE
-        if not authorize(role, Operation.WITHDRAW_REQUEST, channel, step_up_at=None, now=now).allowed:
+        if not authorize(
+            principal.role, Operation.WITHDRAW_REQUEST, channel, step_up_at=None, now=now
+        ).allowed:
             verdict = Verdict.NOT_ALLOWED
-        elif not await self._rows.withdraw(request_id, by=_ACTORS[role], at=now):
+        elif not await self._rows.withdraw(request_id, by=principal.actor, at=now):
             verdict = Verdict.UNKNOWN_REQUEST
         await self._audit(
-            "registry.withdraw", verdict, role, now=now, target=f"request:{request_id}", request_id=request_id
+            "registry.withdraw",
+            verdict,
+            principal,
+            now=now,
+            target=f"request:{request_id}",
+            request_id=request_id,
         )
         return verdict
 
@@ -199,41 +209,68 @@ class RegistryControl:
         return Verdict.DONE
 
     async def approve(
-        self, request_id: UUID, *, role: Role, channel: Channel, step_up_at: datetime | None, now: datetime
+        self,
+        request_id: UUID,
+        *,
+        principal: Principal,
+        channel: Channel,
+        step_up_at: datetime | None,
+        now: datetime,
     ) -> Verdict:
         """Approve a request and switch its item on; ``step_up_at`` is when the passkey was verified."""
-        allowed = authorize(role, Operation.APPROVE_REGISTRY, channel, step_up_at=step_up_at, now=now).allowed
+        allowed = authorize(
+            principal.role, Operation.APPROVE_REGISTRY, channel, step_up_at=step_up_at, now=now
+        ).allowed
         if step_up_at is None or not allowed:
             verdict = Verdict.NOT_ALLOWED
         else:
             verdict = await self.approvable(request_id)
             approved = verdict is Verdict.DONE and await self._rows.approve(
-                request_id, by=_ACTORS[role], at=now, step_up_at=step_up_at
+                request_id, by=principal.actor, at=now, step_up_at=step_up_at
             )
             if verdict is Verdict.DONE and not approved:  # decided by someone else in between
                 verdict = Verdict.UNKNOWN_REQUEST
         await self._audit(
-            "registry.approve", verdict, role, now=now, target=f"request:{request_id}", request_id=request_id
+            "registry.approve",
+            verdict,
+            principal,
+            now=now,
+            target=f"request:{request_id}",
+            request_id=request_id,
         )
         return verdict
 
-    async def refuse(self, request_id: UUID, *, role: Role, channel: Channel, now: datetime) -> Verdict:
+    async def refuse(
+        self, request_id: UUID, *, principal: Principal, channel: Channel, now: datetime
+    ) -> Verdict:
         """Refuse a pending request (no passkey needed: it only says no)."""
         verdict = Verdict.DONE
-        if not authorize(role, Operation.REFUSE_REQUEST, channel, step_up_at=None, now=now).allowed:
+        if not authorize(principal.role, Operation.REFUSE_REQUEST, channel, step_up_at=None, now=now).allowed:
             verdict = Verdict.NOT_ALLOWED
-        elif not await self._rows.refuse(request_id, by=_ACTORS[role], at=now):
+        elif not await self._rows.refuse(request_id, by=principal.actor, at=now):
             verdict = Verdict.UNKNOWN_REQUEST
         await self._audit(
-            "registry.refuse", verdict, role, now=now, target=f"request:{request_id}", request_id=request_id
+            "registry.refuse",
+            verdict,
+            principal,
+            now=now,
+            target=f"request:{request_id}",
+            request_id=request_id,
         )
         return verdict
 
     async def _check(  # noqa: PLR0913  # the attempt, and who made it from where
-        self, operation: Operation, kind: Kind, item_id: str, *, role: Role, channel: Channel, now: datetime
+        self,
+        operation: Operation,
+        kind: Kind,
+        item_id: str,
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
     ) -> Verdict | None:
         """A refusal that does not depend on the stored state, or ``None`` to go on."""
-        if not authorize(role, operation, channel, step_up_at=None, now=now).allowed:
+        if not authorize(principal.role, operation, channel, step_up_at=None, now=now).allowed:
             return Verdict.NOT_ALLOWED
         if (kind, item_id) not in self._items:
             return Verdict.UNKNOWN_ITEM
@@ -249,7 +286,7 @@ class RegistryControl:
         self,
         action: str,
         verdict: Verdict,
-        role: Role,
+        principal: Principal,
         *,
         now: datetime,
         target: str,
@@ -259,7 +296,7 @@ class RegistryControl:
             get_logger("agentzaaheen.registry"),
             "registry_decided",
             action=action,
-            actor=_ACTORS[role],
+            actor=principal.actor,
             verdict=verdict.value,
         )
         details: dict[str, str | int | bool | None] = {"verdict": verdict.value}
@@ -268,7 +305,7 @@ class RegistryControl:
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=_ACTORS[role],
+                actor=principal.actor,
                 action=action,
                 outcome=AuditOutcome.ALLOW if verdict is Verdict.DONE else AuditOutcome.DENY,
                 reason_code=verdict.value,

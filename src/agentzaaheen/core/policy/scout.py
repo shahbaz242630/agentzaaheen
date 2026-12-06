@@ -21,16 +21,15 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, ScoutRun, ScoutRuns, WorkspaceRow
 from agentzaaheen.core.store.scout import Stage
 
 STALE_AFTER = timedelta(minutes=30)  # a CPU scout run takes about 5 minutes; 30 means it stopped
-_ACTOR = {Role.CHAIRMAN: "user:chairman", Role.VIEWER: "user:viewer", Role.AI_OPERATOR: "system:ai-operator",
-          Role.AGENT_AUDITOR: "system:agent-auditor"}  # fmt: skip
 
 
 class ScoutVerdict(StrEnum):
@@ -55,21 +54,21 @@ class ScoutControl:
         return ScoutRuns(self._db.scoped(self._tenant, workspace.workspace_id))
 
     async def start(  # the workspace, what is read, with what, by whom
-        self, workspace: WorkspaceRow, *, repo: str, model: str, role: Role, channel: Channel
+        self, workspace: WorkspaceRow, *, repo: str, model: str, principal: Principal, channel: Channel
     ) -> tuple[ScoutVerdict, UUID | None]:
         """Start a run (audited first-hand). The run's id, or ``None`` with why not."""
         now = self._clock()
         run_id = uuid4()
-        if not authorize(role, Operation.ASK_SCOUT, channel, step_up_at=None, now=now).allowed:
+        if not authorize(principal.role, Operation.ASK_SCOUT, channel, step_up_at=None, now=now).allowed:
             verdict = ScoutVerdict.NOT_ALLOWED
         elif await self._runs(workspace).start(
-            run_id, repo=repo, model=model, by=_ACTOR[role], at=now, stale_before=now - STALE_AFTER
+            run_id, repo=repo, model=model, by=principal.actor, at=now, stale_before=now - STALE_AFTER
         ):
             verdict = ScoutVerdict.STARTED
         else:
             verdict = ScoutVerdict.BUSY
         await self._audit(
-            workspace, verdict, role, now, {"repo": repo, "model": model, "run_id": str(run_id)}
+            workspace, verdict, principal, now, {"repo": repo, "model": model, "run_id": str(run_id)}
         )
         return verdict, run_id if verdict is ScoutVerdict.STARTED else None
 
@@ -95,7 +94,7 @@ class ScoutControl:
         self,
         workspace: WorkspaceRow,
         verdict: ScoutVerdict,
-        role: Role,
+        principal: Principal,
         now: datetime,
         details: dict[str, Any],
     ) -> None:
@@ -103,7 +102,7 @@ class ScoutControl:
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=_ACTOR[role],
+                actor=principal.actor,
                 action="workspaces.scout",
                 outcome=AuditOutcome.ALLOW if verdict is ScoutVerdict.STARTED else AuditOutcome.DENY,
                 reason_code=verdict.value,

@@ -52,6 +52,8 @@ from tests.integration.conftest import Server, connect_as, run
 from tests.unit.test_log_door_lines import lines
 from tools import chat_tools, dashboard, dashboard_switches, laptop_db, vault_key
 
+pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
+
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
 SKILL = {"kind": "skill", "id": "triage-failing-build"}
 GITHUB = {"kind": "connector", "id": "github"}

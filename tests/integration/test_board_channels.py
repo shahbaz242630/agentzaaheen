@@ -20,7 +20,6 @@ from agentzaaheen.core.runner import AgentResult, Runner, RunReport, RunTicket
 from agentzaaheen.core.runner.agent import MessageDraft
 from agentzaaheen.core.sdk import RunOutcome
 from agentzaaheen.core.store import (
-    CHAIRMAN,
     MIGRATIONS,
     Board,
     BoardChannel,
@@ -30,6 +29,7 @@ from agentzaaheen.core.store import (
     Records,
     migrate,
 )
+from tests.fixtures.principals import OWNER
 from tests.integration.conftest import (
     ScratchDb,
     Server,
@@ -56,6 +56,7 @@ from tests.integration.test_runner import (
 from tests.unit.test_registry_roles import TEST_TOOLS
 
 NL = chr(10)
+CHAIRMAN = OWNER.actor  # the person who posts, by id (ADR-042)
 
 
 def _write_pack(root: Path, role: str, reports_to: str, model: str) -> None:

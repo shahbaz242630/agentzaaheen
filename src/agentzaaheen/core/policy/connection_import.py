@@ -33,9 +33,8 @@ from datetime import datetime
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.connections import (
-    CHAIRMAN_ACTOR,
     SERVER_IMPORT,
     ConnectorControl,
     ConnectOutcome,
@@ -44,6 +43,7 @@ from agentzaaheen.core.policy.connections import (
     connect_purpose,
 )
 from agentzaaheen.core.policy.custom_mcp import StepUp
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import KeyReason, KeyVerdict, get_logger, say
 from agentzaaheen.core.store import WorkspaceRow
 
@@ -113,22 +113,30 @@ class KeyImport:
         return await self._passkeys.step_up_options(import_purpose(items))
 
     async def signed(
-        self, items: Sequence[ImportItem], credential: dict[str, object] | None, *, now: datetime
+        self,
+        items: Sequence[ImportItem],
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        now: datetime,
     ) -> list[ImportLine] | ConnectVerdict:
-        """Import ``items`` once Windows Hello signed exactly this list; else why not (nothing stored)."""
+        """Import ``items`` once ``principal`` signed exactly this list with Windows Hello; else why not.
+
+        Nothing is stored when it is refused.
+        """
         _check_size(items)
-        if not _owner_may(now):
+        if not _may_connect(principal, now):
             return ConnectVerdict.NOT_ALLOWED
         if credential is None:
             return ConnectVerdict.NEEDS_PASSKEY
         if self._passkeys is None:
             return ConnectVerdict.NO_VAULT
-        at = await self._passkeys.step_up(import_purpose(items), credential)
+        at = await self._passkeys.step_up(import_purpose(items), credential, by=principal)
         if at is None:
             return ConnectVerdict.PASSKEY_FAILED
-        if not _owner_may(at):
+        if not _may_connect(principal, at):
             return ConnectVerdict.NOT_ALLOWED
-        return await self._run(items, actor=CHAIRMAN_ACTOR, kind="environment variables", now=now)
+        return await self._run(items, actor=principal.actor, kind="environment variables", now=now)
 
     async def from_server(self, items: Sequence[ImportItem], *, now: datetime) -> list[ImportLine]:
         """Our server's one-time import from its systemd credentials (no passkey: the accepted exception)."""
@@ -159,10 +167,10 @@ class KeyImport:
             reason=outcome.verdict.value, kind=kind, status=status, code=code)  # fmt: skip
 
 
-def _owner_may(signed_at: datetime) -> bool:
-    """Whether the owner, on the dashboard, may connect with a passkey signed at ``signed_at``."""
+def _may_connect(principal: Principal, signed_at: datetime) -> bool:
+    """Whether ``principal``, on the dashboard, may connect with a passkey signed at ``signed_at``."""
     decision = authorize(
-        Role.CHAIRMAN, Operation.CONNECT_CONNECTOR, Channel.DASHBOARD, step_up_at=signed_at, now=signed_at
+        principal.role, Operation.CONNECT_CONNECTOR, Channel.DASHBOARD, step_up_at=signed_at, now=signed_at
     )
     return decision.allowed
 

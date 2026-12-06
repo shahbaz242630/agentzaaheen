@@ -36,6 +36,7 @@ from agentzaaheen.core.api.agents import (
 from agentzaaheen.core.api.board import PostIn
 from agentzaaheen.core.api.custom_mcp import DashboardCustomMcp
 from agentzaaheen.core.api.custom_plugins import DashboardCustomPlugins
+from agentzaaheen.core.api.principal import acting, current
 from agentzaaheen.core.api.registry import DashboardSwitches, PasskeyStatus, RegistryPage, Use
 from agentzaaheen.core.api.removal import DashboardRemoval
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
@@ -79,12 +80,12 @@ from agentzaaheen.core.policy import (
     PasskeyApprovals,
     PluginSkill,
     PluginVerdict,
+    Principal,
     Proposals,
     ProposalView,
     Refusal,
     RegistryControl,
     Removal,
-    Role,
     RunsReport,
     ScoutControl,
     ServerTokenControl,
@@ -95,6 +96,8 @@ from agentzaaheen.core.policy import (
     SummaryControl,
     Verdict,
     WorkspaceControl,
+    owner_made,
+    owner_of,
 )
 from agentzaaheen.core.policy.folders import FolderControl
 from agentzaaheen.core.policy.tenant_settings import TenantSettingsControl
@@ -132,6 +135,7 @@ from tools import laptop_db
 from tools.vault_key import CLAUDE_WORKSPACE, claude_slot, mcp_key_slot, model_key_slot, server_token_slot
 
 LAPTOP_TENANT = laptop_db.LAPTOP_TENANT
+INSPECTOR = "system:board-inspection"  # who looked when no person is known (a fresh install with no owner)
 START_LAPTOP_DB = "uv run python -m tools.laptop_db up"
 
 Prepare = Callable[[], Awaitable[SecretStr | None]]
@@ -620,7 +624,7 @@ class LaptopSwitches:
         return await Board(self._db.scoped(LAPTOP_TENANT, workspace_id)).newest(limit)
 
     async def post_to_board(self, workspace_id: UUID, posted: PostIn) -> ChairmanPost:
-        """Keep the Chairman's own message on a project's board, after the leak check (F14 slice 2b)."""
+        """Keep the acting person's own message on a project's board, after the leak check (F14 slice 2b)."""
         await self._open()
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
@@ -628,7 +632,12 @@ class LaptopSwitches:
         names = StoreNames(prints, self._names) if self._names is not None else None
         chairman = ChairmanBoard(self._db, LAPTOP_TENANT, self._clock, names=names)
         return await chairman.post(
-            workspace_id, channel=posted.channel, kind=posted.kind, body=posted.body, reply_to=posted.reply_to
+            workspace_id,
+            channel=posted.channel,
+            kind=posted.kind,
+            body=posted.body,
+            principal=acting(),
+            reply_to=posted.reply_to,
         )
 
     async def check_mcp_drift(self) -> int:
@@ -648,7 +657,7 @@ class LaptopSwitches:
         notices = await SpendLedger(StoreBook(ModelCalls(board)), clock=lambda: now).notices()
         return claude_lines(misses, notices)
 
-    # ---- adding a project (ADR-039, F17 slice 5a): the dashboard acts as the Chairman (no login yet)
+    # ---- adding a project (ADR-039, F17 slice 5a): as the person this request acts for (ADR-042)
 
     async def _workspaces_now(self) -> WorkspaceControl:
         await self._open()
@@ -659,7 +668,7 @@ class LaptopSwitches:
     async def add_workspace(self, name: str, repo: str | None) -> Added:
         """Add a project, reading ``repo`` if given (no step-up: nothing in it runs or spends)."""
         return await (await self._workspaces_now()).add(
-            name, github=repo, role=Role.CHAIRMAN, channel=Channel.DASHBOARD
+            name, github=repo, principal=acting(), channel=Channel.DASHBOARD
         )
 
     async def knowledge(self, workspace: WorkspaceRow) -> KnowledgeRows:
@@ -711,10 +720,11 @@ class LaptopSwitches:
             await self._open()
             if self._ledger is None:  # pragma: no cover  # _open always sets it
                 raise RuntimeError("the laptop database is not open")
+            who = current() or await owner_of(await self.database(), LAPTOP_TENANT)
             await self._ledger.record(
                 AuditDraft(
                     at=self._clock(),
-                    actor="user:chairman",
+                    actor=INSPECTOR if who is None else who.actor,
                     action="board.inspection",
                     outcome=AuditOutcome.INFO,
                     reason_code="board.inspection",
@@ -746,9 +756,9 @@ class LaptopSwitches:
         """Windows Hello options to sign exactly ``purpose`` (``step:...``)."""
         return await (await self._passkeys_now()).step_up_options(purpose)
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
-        """When a good signature for exactly ``purpose`` was checked (audited), or ``None``."""
-        return await (await self._passkeys_now()).step_up(purpose, answer)
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
+        """When a good signature by ``by`` for exactly ``purpose`` was checked (audited), or ``None``."""
+        return await (await self._passkeys_now()).step_up(purpose, answer, by=by)
 
     async def standing(self) -> Standing:
         """How every item stands now (the chat asks before every question)."""
@@ -776,7 +786,7 @@ class LaptopSwitches:
 
     async def approve(self, request_id: UUID, credential: dict[str, Any]) -> Verdict:
         """Approve with a Windows Hello signature for this one request."""
-        return await (await self._open()).approve(request_id, credential)
+        return await (await self._open()).approve(request_id, credential)  # as the person acting
 
     async def approve_options(self, request_id: UUID) -> dict[str, Any]:
         """Options for Windows Hello to sign for this one request."""
@@ -802,25 +812,33 @@ class LaptopSwitches:
         """Options for Windows Hello to sign in."""
         return await (await self._passkeys_now()).sign_in_options()
 
-    async def sign_in(self, credential: dict[str, Any]) -> bool:
-        """Whether the signed sign-in answer holds (audited)."""
+    async def sign_in(self, credential: dict[str, Any]) -> UUID | None:
+        """Who signed the sign-in answer (their user id), or None if it does not hold (audited)."""
         return await (await self._passkeys_now()).sign_in(credential)
 
-    async def signed_out(self, reason: str) -> None:
+    async def signed_out(self, reason: str, user_id: UUID | None = None) -> None:
         """Audit a session's end."""
-        await (await self._passkeys_now()).signed_out(reason)
+        await (await self._passkeys_now()).signed_out(reason, user_id)
 
-    async def enrol(self, code: str, credential: dict[str, Any]) -> None:
-        """Keep the new passkey's public half."""
-        await (await self._open()).enrol(code, credential)
+    async def principal(self, user_id: UUID) -> Principal | None:
+        """The signed-in person with their role now, or None if they have none here (ADR-042)."""
+        return await (await self._passkeys_now()).principal(user_id)
+
+    async def owner(self) -> Principal | None:
+        """The tenant's owner (made if none yet): who the dashboard acts for when started without sign-in."""
+        return await owner_made(await self.database(), LAPTOP_TENANT, at=self._clock())
+
+    async def enrol(self, code: str, credential: dict[str, Any]) -> UUID:
+        """Keep the new passkey's public half; whose it is."""
+        return await (await self._open()).enrol(code, credential)
 
     async def first_run_options(self) -> dict[str, Any]:
         """Options to make the first passkey with no code (only while none exists)."""
         return await (await self._open()).first_run_options()
 
-    async def first_run(self, credential: dict[str, Any]) -> None:
-        """Keep the first passkey made with no code (refused once any passkey exists)."""
-        await (await self._open()).first_run(credential)
+    async def first_run(self, credential: dict[str, Any]) -> UUID:
+        """Keep the first passkey made with no code (refused once any passkey exists); the owner it made."""
+        return await (await self._open()).first_run(credential)
 
 
 class LaptopClaudeKeys:
@@ -839,7 +857,7 @@ class LaptopClaudeKeys:
 
     async def save(self, key: SecretStr, credential: dict[str, Any] | None) -> ClaudeKeyVerdict:
         """Seal the key once this exact save is signed."""
-        return await (await self._switches.claude_key_control()).save(key, credential)
+        return await (await self._switches.claude_key_control()).save(key, credential, principal=acting())
 
 
 class LaptopServerTokens:
@@ -860,7 +878,9 @@ class LaptopServerTokens:
         self, client_id: str, client_secret: SecretStr, credential: dict[str, Any] | None
     ) -> ServerTokenVerdict:
         """Seal the token once this exact save is signed."""
-        return await (await self._switches.server_token_control()).save(client_id, client_secret, credential)
+        return await (await self._switches.server_token_control()).save(
+            client_id, client_secret, credential, principal=acting()
+        )
 
 
 class LaptopModelKeys:
@@ -879,7 +899,7 @@ class LaptopModelKeys:
 
     async def save(self, key: SecretStr, credential: dict[str, Any] | None) -> ModelKeyVerdict:
         """Seal the key once this exact save is signed."""
-        return await (await self._switches.model_key_control()).save(key, credential)
+        return await (await self._switches.model_key_control()).save(key, credential, principal=acting())
 
 
 class LaptopBoard:
@@ -893,7 +913,7 @@ class LaptopBoard:
         return await self._switches.board(workspace_id, limit)
 
     async def post(self, workspace_id: UUID, posted: PostIn) -> tuple[str, BoardMessage | None]:
-        """Keep the Chairman's message: its verdict, and the message when kept."""
+        """Keep the acting person's message: its verdict, and the message when kept."""
         done = await self._switches.post_to_board(workspace_id, posted)
         return done.verdict.value, done.message
 
@@ -920,15 +940,17 @@ class LaptopProposals:
         self, workspace_id: UUID, action_id: UUID, credential: dict[str, object] | None
     ) -> Decided:
         """Approve once signed, then send once."""
-        return await (await self._switches.proposals()).approve(workspace_id, action_id, credential)
+        return await (await self._switches.proposals()).approve(
+            workspace_id, action_id, credential, principal=acting()
+        )
 
     async def reject(self, workspace_id: UUID, action_id: UUID) -> Decided:
         """Reject at once."""
-        return await (await self._switches.proposals()).reject(workspace_id, action_id)
+        return await (await self._switches.proposals()).reject(workspace_id, action_id, principal=acting())
 
     async def again(self, workspace_id: UUID, action_id: UUID) -> Decided:
         """Propose a failed one again, once."""
-        return await (await self._switches.proposals()).again(workspace_id, action_id)
+        return await (await self._switches.proposals()).again(workspace_id, action_id, principal=acting())
 
 
 class LaptopCustomMcp:

@@ -13,8 +13,9 @@ now has its own:
 Reading needs nothing. Changing needs the owner's passkey to sign exactly this
 change: the challenge's purpose names the tenant and a short hash of the new
 values, so a signature for one set of values cannot save another. Every save
-and every refusal is audited. The owner keeps the actor ``user:chairman``:
-renaming the owner on the page changes no identity (that is a later phase).
+and every refusal is audited. Only an owner may change them (ADR-042), with
+their own passkey; rows and audit entries name them ``user:<uuid>``. Renaming
+the owner on the page changes no identity.
 """
 
 from __future__ import annotations
@@ -33,9 +34,11 @@ from uuid import UUID, uuid4
 from zoneinfo import available_timezones
 
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy.access import Operation
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
-from agentzaaheen.core.policy.passkey_approvals import CHAIRMAN, PasskeyApprovals
+from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals
+from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
 from agentzaaheen.core.scheduler import BRIEF_AT, DEFAULT_ZONE, GATHER_AT, MEETING_DAY, WEEKDAYS
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, SettingsRow, TenantSettingsRows
@@ -55,6 +58,7 @@ class SettingsVerdict(StrEnum):
     SAVED = "settings.saved"
     NEEDS_PASSKEY = "settings.needs_passkey"  # sign this exact change with Windows Hello, then send it again
     PASSKEY_FAILED = "settings.passkey_failed"
+    NOT_ALLOWED = "settings.not_allowed"  # this person's role may not make this change
     BAD_ZONE = "settings.bad_zone"  # not a time zone this computer knows
     BAD_TIME = "settings.bad_time"  # not HH:MM, 24-hour
     BAD_ORDER = "settings.bad_order"  # the summaries must be gathered before the briefing goes
@@ -192,18 +196,22 @@ class TenantSettingsControl:
             raise PasskeyError(problem.value)
         return await self._passkeys.step_up_options(purpose(self._tenant_id, values))
 
-    async def save(self, wanted: TenantSettings, credential: dict[str, Any] | None) -> SettingsVerdict:
+    async def save(
+        self, wanted: TenantSettings, credential: dict[str, Any] | None, *, principal: Principal
+    ) -> SettingsVerdict:
         """Save ``wanted`` once Windows Hello has signed this exact change; audited either way."""
         now = self._clock()
         values = cleaned(wanted)
         problem = settings_problem(values)
         if problem is not None:
-            return await self._decided(problem, now)
+            return await self._decided(problem, now, principal)
+        if not may_on_dashboard(principal.role, Operation.EDIT_TENANT_SETTINGS, now):
+            return await self._decided(SettingsVerdict.NOT_ALLOWED, now, principal)
         if credential is None:
             return SettingsVerdict.NEEDS_PASSKEY
-        signed_at = await self._passkeys.step_up(purpose(self._tenant_id, values), credential)
+        signed_at = await self._passkeys.step_up(purpose(self._tenant_id, values), credential, by=principal)
         if signed_at is None:
-            return await self._decided(SettingsVerdict.PASSKEY_FAILED, now)
+            return await self._decided(SettingsVerdict.PASSKEY_FAILED, now, principal)
         row = SettingsRow(
             time_zone=values.time_zone,
             briefing_gather_time=_time_of(values.briefing_gather_time),
@@ -211,18 +219,20 @@ class TenantSettingsControl:
             weekly_meeting_day=values.weekly_meeting_day,
             owner_display_name=values.owner_display_name,
             product_name=values.product_name,
-            changed_by=CHAIRMAN,
+            changed_by=principal.actor,
             changed_at=now,
         )
         await self._rows.put(row, step_up_at=signed_at)
-        return await self._decided(SettingsVerdict.SAVED, now)
+        return await self._decided(SettingsVerdict.SAVED, now, principal)
 
-    async def _decided(self, verdict: SettingsVerdict, now: datetime) -> SettingsVerdict:
+    async def _decided(
+        self, verdict: SettingsVerdict, now: datetime, principal: Principal
+    ) -> SettingsVerdict:
         say(get_logger("agentzaaheen.settings"), "tenant_settings_decided", verdict=verdict.value)
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=CHAIRMAN,
+                actor=principal.actor,
                 action="settings.save",
                 outcome=AuditOutcome.ALLOW if verdict is SettingsVerdict.SAVED else AuditOutcome.DENY,
                 reason_code=verdict.value,

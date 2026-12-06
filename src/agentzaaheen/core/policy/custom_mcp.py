@@ -45,10 +45,11 @@ from uuid import UUID, uuid4
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.claude_key import KeySlot
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import SourceError, get_logger, say
 from agentzaaheen.core.store import (
     AllSealedSecrets,
@@ -70,12 +71,6 @@ RESERVED_NAMES = frozenset(
         "zaaheen",
     }
 )  # fmt: skip
-_ACTORS: Mapping[Role, str] = {
-    Role.CHAIRMAN: "user:chairman",
-    Role.VIEWER: "user:viewer",
-    Role.AI_OPERATOR: "operator:claude",
-    Role.AGENT_AUDITOR: "system:agent-auditor",
-}
 DRIFT_CHECK = "system:mcp-drift-check"
 # What a failed test says, from the network layer's reason code.
 _OUTCOMES: Mapping[str, str] = {
@@ -173,8 +168,8 @@ class StepUp(Protocol):
         """Options to sign exactly ``purpose``."""
         ...
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
-        """When a good signature for exactly ``purpose`` was checked, or ``None``."""
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
+        """When ``by``'s good signature (their own passkey) for exactly ``purpose`` was checked, or None."""
         ...
 
 
@@ -259,35 +254,35 @@ class CustomMcpControl:
         }
 
     async def add(  # the server, then who asked from where
-        self, name: str, url: str, *, role: Role, channel: Channel, now: datetime
+        self, name: str, url: str, *, principal: Principal, channel: Channel, now: datetime
     ) -> tuple[McpVerdict, str | None]:
         """Add a server as a request (nothing calls it). With BAD_ADDRESS, also why, in plain words."""
         why: str | None = None
         address = ""
-        verdict = self._judge(Operation.ADD_CUSTOM_MCP, role, channel, now) or self._name_problem(name)
+        verdict = self._judge(Operation.ADD_CUSTOM_MCP, principal, channel, now) or self._name_problem(name)
         if verdict is None:
             try:
                 address = self._check_address(url)
             except SourceError as exc:
                 verdict, why = McpVerdict.BAD_ADDRESS, getattr(exc, "plain", None)
         if verdict is None:
-            added = await self._rows.add(uuid4(), name, address, added_by=_ACTORS[role], added_at=now)
+            added = await self._rows.add(uuid4(), name, address, added_by=principal.actor, added_at=now)
             verdict = McpVerdict.DONE if added else McpVerdict.NAME_TAKEN
-        await self._audit("custom_mcp.add", verdict, _ACTORS[role], now=now, name=name)
+        await self._audit("custom_mcp.add", verdict, principal.actor, now=now, name=name)
         return verdict, why
 
-    async def test(self, name: str, *, role: Role, channel: Channel, now: datetime) -> McpVerdict:
+    async def test(self, name: str, *, principal: Principal, channel: Channel, now: datetime) -> McpVerdict:
         """List the server's tools and keep what was found. DONE means the test ran, whatever it found."""
         outcome: str | None = None
-        verdict = self._judge(Operation.TEST_CUSTOM_MCP, role, channel, now)
+        verdict = self._judge(Operation.TEST_CUSTOM_MCP, principal, channel, now)
         if verdict is None:
             server = await self._rows.get(name)
             if server is None:
                 verdict = McpVerdict.UNKNOWN_SERVER
             else:
-                outcome, status = await self._tested(server, now, _ACTORS[role])
+                outcome, status = await self._tested(server, now, principal.actor)
                 verdict = McpVerdict.DONE if status is not None else McpVerdict.UNKNOWN_SERVER
-        await self._audit("custom_mcp.test", verdict, _ACTORS[role], now=now, name=name, outcome=outcome)
+        await self._audit("custom_mcp.test", verdict, principal.actor, now=now, name=name, outcome=outcome)
         return verdict
 
     async def check_drift(self, now: datetime) -> int:
@@ -308,20 +303,30 @@ class CustomMcpControl:
             raise PasskeyError((verdict or McpVerdict.NO_VAULT).value)
         return await self._passkeys.step_up_options(key_purpose(server.id, key))
 
-    async def save_key(  # the server, the key, the signature, then when
-        self, name: str, key: SecretStr, credential: dict[str, object] | None, *, now: datetime
+    async def save_key(  # the server, the key, the signature, then who and when
+        self,
+        name: str,
+        key: SecretStr,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        now: datetime,
     ) -> McpVerdict:
-        """Seal ``key`` for ``name`` once Windows Hello signed this exact save; audited (never the key)."""
+        """Seal ``key`` for ``name`` once ``principal`` signed this exact save; audited (never the key)."""
         server, verdict = await self._for_key(name, key)
         if server is not None and self._passkeys is not None and self._keys is not None:
-            if credential is None:
-                return McpVerdict.NEEDS_PASSKEY
-            signed = await self._passkeys.step_up(key_purpose(server.id, key), credential)
-            verdict = self._signed(Operation.SAVE_CUSTOM_MCP_KEY, signed)
+            verdict = self._judge(
+                Operation.SAVE_CUSTOM_MCP_KEY, principal, Channel.DASHBOARD, now, step_up_at=now
+            )
+            if verdict is None:
+                if credential is None:
+                    return McpVerdict.NEEDS_PASSKEY
+                signed = await self._passkeys.step_up(key_purpose(server.id, key), credential, by=principal)
+                verdict = self._signed(Operation.SAVE_CUSTOM_MCP_KEY, principal, signed)
             if verdict is None:
                 await self._keys(server.id).save(key)
                 verdict = McpVerdict.DONE
-        await self._audit("custom_mcp.save_key", verdict or McpVerdict.NO_VAULT, _ACTORS[Role.CHAIRMAN],
+        await self._audit("custom_mcp.save_key", verdict or McpVerdict.NO_VAULT, principal.actor,
                           now=now, name=name)  # fmt: skip
         return verdict or McpVerdict.NO_VAULT
 
@@ -334,27 +339,32 @@ class CustomMcpControl:
             raise PasskeyError((verdict or McpVerdict.NOT_ALLOWED).value)
         return await self._passkeys.step_up_options(approve_purpose(server.id, fingerprint, read_only))
 
-    async def approve(  # the server, what was seen and ticked, the signature, when
+    async def approve(  # noqa: PLR0913  # the server, what was seen and ticked, the signature, who, when
         self,
         name: str,
         fingerprint: str,
         read_only: Sequence[str],
         credential: dict[str, object] | None,
         *,
+        principal: Principal,
         now: datetime,
     ) -> McpVerdict:
-        """Approve its listed tools, ``read_only`` ticked "only reads", once Windows Hello signed it."""
+        """Approve its listed tools, ``read_only`` ticked "only reads", once ``principal`` signed it."""
         server, verdict = await self._approvable(name, fingerprint, read_only)
         if server is not None and self._passkeys is not None:
-            if credential is None:
-                return McpVerdict.NEEDS_PASSKEY
-            purpose = approve_purpose(server.id, fingerprint, read_only)
-            signed = await self._passkeys.step_up(purpose, credential)
-            verdict = self._signed(Operation.APPROVE_CUSTOM_MCP, signed)
+            verdict = self._judge(
+                Operation.APPROVE_CUSTOM_MCP, principal, Channel.DASHBOARD, now, step_up_at=now
+            )
+            if verdict is None:
+                if credential is None:
+                    return McpVerdict.NEEDS_PASSKEY
+                purpose = approve_purpose(server.id, fingerprint, read_only)
+                signed = await self._passkeys.step_up(purpose, credential, by=principal)
+                verdict = self._signed(Operation.APPROVE_CUSTOM_MCP, principal, signed)
             if verdict is None:
                 ticks = tuple(sorted(set(read_only)))
                 done = await self._rows.approve(
-                    server.id, fingerprint=fingerprint, read_only=ticks, by=_ACTORS[Role.CHAIRMAN], at=now
+                    server.id, fingerprint=fingerprint, read_only=ticks, by=principal.actor, at=now
                 )
                 verdict = McpVerdict.DONE if done else McpVerdict.LIST_CHANGED  # changed under us
         verdict = verdict or McpVerdict.NOT_ALLOWED
@@ -363,34 +373,36 @@ class CustomMcpControl:
             if server is None or server.test is None or server.test.tools is None
             else len(server.test.tools)
         )
-        await self._audit("custom_mcp.approve", verdict, _ACTORS[Role.CHAIRMAN], now=now, name=name,
+        await self._audit("custom_mcp.approve", verdict, principal.actor, now=now, name=name,
                           extra={"tools": tools, "read_only": len(set(read_only))})  # fmt: skip
         return verdict
 
-    async def switch_off(self, name: str, *, role: Role, channel: Channel, now: datetime) -> McpVerdict:
+    async def switch_off(
+        self, name: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> McpVerdict:
         """Back to a request at once: the approval is cleared (no passkey: it only takes power away)."""
-        verdict = self._judge(Operation.SWITCH_OFF_CUSTOM_MCP, role, channel, now)
+        verdict = self._judge(Operation.SWITCH_OFF_CUSTOM_MCP, principal, channel, now)
         if verdict is None:
             if await self._rows.get(name) is None:
                 verdict = McpVerdict.UNKNOWN_SERVER
             else:
                 verdict = McpVerdict.DONE if await self._rows.switch_off(name) else McpVerdict.NOT_ON
-        await self._audit("custom_mcp.switch_off", verdict, _ACTORS[role], now=now, name=name)
+        await self._audit("custom_mcp.switch_off", verdict, principal.actor, now=now, name=name)
         return verdict
 
-    async def remove(self, name: str, *, role: Role, channel: Channel, now: datetime) -> McpVerdict:
+    async def remove(self, name: str, *, principal: Principal, channel: Channel, now: datetime) -> McpVerdict:
         """Remove a server (its row is kept as a record) and delete its key."""
-        verdict = self._judge(Operation.REMOVE_CUSTOM_MCP, role, channel, now)
+        verdict = self._judge(Operation.REMOVE_CUSTOM_MCP, principal, channel, now)
         if verdict is None:
             server = await self._rows.get(name)
-            removed = server is not None and await self._rows.remove(name, by=_ACTORS[role], at=now)
+            removed = server is not None and await self._rows.remove(name, by=principal.actor, at=now)
             verdict = McpVerdict.DONE if removed else McpVerdict.UNKNOWN_SERVER
             if removed and server is not None and self._keys is not None:
                 try:
                     await self._keys(server.id).forget()
                 except StoreError as exc:  # unusable anyway: the slot is named after a removed row
                     say(self._log, "custom_mcp_key_not_deleted", server=name, code=exc.code.value)
-        await self._audit("custom_mcp.remove", verdict, _ACTORS[role], now=now, name=name)
+        await self._audit("custom_mcp.remove", verdict, principal.actor, now=now, name=name)
         return verdict
 
     async def _for_key(self, name: str, key: SecretStr) -> tuple[CustomMcpRow | None, McpVerdict | None]:
@@ -463,22 +475,24 @@ class CustomMcpControl:
     @staticmethod
     def _judge(
         operation: Operation,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
         *,
         step_up_at: datetime | None = None,
     ) -> McpVerdict | None:
-        if not authorize(role, operation, channel, step_up_at=step_up_at, now=now).allowed:
+        if not authorize(principal.role, operation, channel, step_up_at=step_up_at, now=now).allowed:
             return McpVerdict.NOT_ALLOWED
         return None
 
     @classmethod
-    def _signed(cls, operation: Operation, signed: datetime | None) -> McpVerdict | None:
-        """Judged at the moment Windows Hello's signature was checked; no signature, no change."""
+    def _signed(
+        cls, operation: Operation, principal: Principal, signed: datetime | None
+    ) -> McpVerdict | None:
+        """Judged at the moment ``principal``'s signature was checked; no signature, no change."""
         if signed is None:
             return McpVerdict.PASSKEY_FAILED
-        return cls._judge(operation, Role.CHAIRMAN, Channel.DASHBOARD, signed, step_up_at=signed)
+        return cls._judge(operation, principal, Channel.DASHBOARD, signed, step_up_at=signed)
 
     def _name_problem(self, name: str) -> McpVerdict | None:
         if not NAME_RULE.match(name):

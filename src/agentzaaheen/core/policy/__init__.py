@@ -25,13 +25,17 @@ Must never:
 """
 
 from agentzaaheen.core.policy.access import (
+    ACCESS,
     INCREASES_RISK,
+    MEMBER_OPS,
+    PEOPLE,
     REDUCES_RISK,
     STEP_UP_MAX_AGE,
     AccessDecision,
     Channel,
     Operation,
     Role,
+    Rule,
     authorize,
 )
 from agentzaaheen.core.policy.agent_mcp_tools import (
@@ -107,8 +111,17 @@ from agentzaaheen.core.policy.model_key import (
     model_key_problem,
 )
 from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals, PasskeyOverview
+from agentzaaheen.core.policy.principal import (
+    OTHER_USER,
+    Principal,
+    display_names,
+    is_person,
+    may_on_dashboard,
+    owner_made,
+    owner_of,
+    principal_of,
+)
 from agentzaaheen.core.policy.proposals import (
-    CHAIRMAN_ID,
     Decided,
     DecideVerdict,
     Proposals,
@@ -142,12 +155,15 @@ from agentzaaheen.core.policy.tenant_settings import (
 from agentzaaheen.core.policy.workspaces import Added, LifecycleVerdict, Removal, WorkspaceControl, slug_of
 
 __all__ = [
-    "CHAIRMAN_ID",
+    "ACCESS",
     "DEFAULT_SETTINGS",
     "GENESIS_HASH",
     "INCREASES_RISK",
     "MAX_TOOLS_PER_AGENT",
+    "MEMBER_OPS",
+    "OTHER_USER",
     "OUTSIDE_KINDS",
+    "PEOPLE",
     "REDUCES_RISK",
     "RESERVED_NAMES",
     "SKIPPED_REASONS",
@@ -208,6 +224,7 @@ __all__ = [
     "Pending",
     "PluginSkill",
     "PluginVerdict",
+    "Principal",
     "ProjectPolicy",
     "ProposalView",
     "Proposals",
@@ -215,6 +232,7 @@ __all__ = [
     "RegistryControl",
     "Removal",
     "Role",
+    "Rule",
     "RunPermit",
     "RunRefusal",
     "RunState",
@@ -244,12 +262,18 @@ __all__ = [
     "authorize",
     "connect_purpose",
     "decide",
+    "display_names",
     "give_purpose",
     "import_purpose",
+    "is_person",
     "key_problem",
     "link_owner",
     "load_kill_switches",
+    "may_on_dashboard",
     "model_key_problem",
+    "owner_made",
+    "owner_of",
+    "principal_of",
     "settings_problem",
     "slug_of",
     "token_problem",

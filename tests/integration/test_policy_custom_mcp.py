@@ -18,13 +18,14 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.net import NetError, NetErrorCode, check_mcp_url
-from agentzaaheen.core.policy import Channel, CustomMcpControl, Ledger, McpVerdict, Role
+from agentzaaheen.core.policy import Channel, CustomMcpControl, Ledger, McpVerdict, Principal
 from agentzaaheen.core.store import CustomMcpRow
+from tests.fixtures.principals import AI_OPERATOR, AUDITOR, OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 
 TENANT = uuid4()
 NOW = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)
-ME = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+ME = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
 URL = "https://mcp.example.com/mcp"
 PRINT = "c" * 64
 
@@ -102,7 +103,7 @@ def test_adding_files_a_request_with_a_clean_address_and_calls_nothing(test_db: 
     assert added == (McpVerdict.DONE, None)
     (server,) = servers
     assert (server.name, server.url, server.status, server.test) == ("web-search", URL, "requested", None)
-    assert (server.added_by, server.added_at) == ("user:chairman", NOW)
+    assert (server.added_by, server.added_at) == (OWNER.actor, NOW)
     assert tester.asked == []  # adding never contacts the server
     assert audit(test_db) == [("custom_mcp.add", "allow", "mcp.done", "custom_mcp:web-search")]
 
@@ -234,17 +235,19 @@ def test_unknown_servers_are_not_tested(test_db: ScratchDb) -> None:
 
 
 @pytest.mark.parametrize(
-    ("role", "channel"),
+    ("principal", "channel"),
     [
-        (Role.VIEWER, Channel.DASHBOARD),
-        (Role.AI_OPERATOR, Channel.MCP),
-        (Role.AGENT_AUDITOR, Channel.SYSTEM),
-        (Role.CHAIRMAN, Channel.MCP),
+        (VIEWER, Channel.DASHBOARD),
+        (AI_OPERATOR, Channel.MCP),
+        (AUDITOR, Channel.SYSTEM),
+        (OWNER, Channel.MCP),
     ],
 )
-def test_only_the_chairman_may_add_test_or_remove(test_db: ScratchDb, role: Role, channel: Channel) -> None:
+def test_only_the_chairman_may_add_test_or_remove(
+    test_db: ScratchDb, principal: Principal, channel: Channel
+) -> None:
     tester = FakeTester()
-    them = {"role": role, "channel": channel, "now": NOW}
+    them = {"principal": principal, "channel": channel, "now": NOW}
 
     async def use(control: CustomMcpControl) -> list[object]:
         await control.add("web", URL, **ME)  # type: ignore[arg-type]

@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -23,6 +24,8 @@ from tests.integration.test_dashboard_switches import OURS, _switches, laptop_ur
 from tools import laptop_db
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_switches import LaptopSwitches
+
+pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
 
 __all__ = ["laptop_url", "ui"]  # pytest fixtures shared with the switches tests
 

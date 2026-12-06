@@ -25,11 +25,19 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api import SamplePortfolio
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
-from agentzaaheen.core.policy import Channel, ConnectOutcome, ConnectVerdict, ImportItem, ImportLine, Role
+from agentzaaheen.core.policy import (
+    Channel,
+    ConnectOutcome,
+    ConnectVerdict,
+    ImportItem,
+    ImportLine,
+    Principal,
+)
 from agentzaaheen.core.registry import load_registry
 from agentzaaheen.core.sdk import ProbeKind, ProbeVerdict, UptimeReport
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.core.vault import Keyring, MasterKey
+from tests.fixtures.principals import OWNER, acting_as
 from tests.unit.test_policy_connections import _Pool
 from tools import dashboard
 from tools.dashboard_connections import (
@@ -324,8 +332,14 @@ class _Importer:
         return {"challenge": "c"}
 
     async def signed(
-        self, items: Sequence[ImportItem], credential: dict[str, object] | None, *, now: datetime
+        self,
+        items: Sequence[ImportItem],
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        now: datetime,
     ) -> list[ImportLine] | ConnectVerdict:
+        assert principal == OWNER  # the person the request acts for
         self.items.append(list(items))
         return self.done
 
@@ -399,10 +413,10 @@ def test_a_good_import_starts_the_readers_at_once(found: Connectables) -> None:
 
     line = ImportLine("zaaheen", "github", "GITHUB_TEST", ConnectOutcome(ConnectVerdict.DONE, "Done."))
     imports = _import(found, {"GITHUB_TEST": GH_KEY}, importer=_Importer([line]), changed=changed)
-    assert run(imports.run(frozenset(), {"id": "c"}, NOW)) == [line]
+    assert run(acting_as(OWNER, imports.run(frozenset(), {"id": "c"}, NOW))) == [line]
     assert told == ["changed"]
     refused = _import(found, {"GITHUB_TEST": GH_KEY}, importer=_Importer(ConnectVerdict.PASSKEY_FAILED))
-    assert run(refused.run(frozenset(), None, NOW)) is ConnectVerdict.PASSKEY_FAILED
+    assert run(acting_as(OWNER, refused.run(frozenset(), None, NOW))) is ConnectVerdict.PASSKEY_FAILED
 
 
 # ---- the wiring ---------------------------------------------------------------------------------
@@ -422,7 +436,7 @@ class _Laptop:
         self.purposes.append(purpose)
         return {"challenge": "c"}
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
         return NOW
 
 
@@ -533,7 +547,7 @@ def test_a_change_that_took_tells_the_reader_and_a_refused_one_does_not() -> Non
 
         return _Later(made, changed)
 
-    me: dict[str, Any] = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+    me: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
     run(later(ConnectVerdict.NOT_CONNECTED).disconnect("github", **me))
     assert told == []
     run(later(ConnectVerdict.DONE).disconnect("github", **me))

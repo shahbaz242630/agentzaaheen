@@ -35,6 +35,7 @@ from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import ProbeAnswer, ProbeHttp, judge_read, judge_write, probe_failed
 from agentzaaheen.core.sdk.connect import ProbeKind, WriteRefusal
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, StoreErrorCode, WorkspaceRow
+from tests.fixtures.principals import as_owner
 from tests.unit.test_policy_connections import (
     KEY,
     KEYLESS,
@@ -138,7 +139,7 @@ class _World:
             return make(workspace, limiter)
 
         self.desk = ConnectionsDesk({"acme": spec, "zonly": ONLY_ZAAHEEN}, recorded, lambda: NOW)
-        self.app = create_app(SamplePortfolio(NOW), connections=self.desk)
+        self.app = create_app(SamplePortfolio(NOW), connections=self.desk, owner=as_owner)
         self.client = TestClient(self.app, base_url="http://127.0.0.1")
 
     def workspace(self, slug: str) -> WorkspaceRow:
@@ -516,7 +517,9 @@ class _Broken:
 
 def _broken(error: Exception) -> TestClient:
     desk = ConnectionsDesk({"acme": SPEC}, lambda _w, _l: _Broken(error), lambda: NOW)
-    return TestClient(create_app(SamplePortfolio(NOW), connections=desk), base_url="http://127.0.0.1")
+    return TestClient(
+        create_app(SamplePortfolio(NOW), connections=desk, owner=as_owner), base_url="http://127.0.0.1"
+    )
 
 
 def test_a_database_that_does_not_answer_is_said_plainly(capsys: pytest.CaptureFixture[str]) -> None:
@@ -543,7 +546,9 @@ def test_every_project_gets_its_own_control_and_the_one_limiter() -> None:
         return _Broken(StoreError(StoreErrorCode.UNAVAILABLE, "down"))
 
     desk = ConnectionsDesk({"acme": SPEC}, make, lambda: NOW, limiter=limiter)
-    c = TestClient(create_app(SamplePortfolio(NOW), connections=desk), base_url="http://127.0.0.1")
+    c = TestClient(
+        create_app(SamplePortfolio(NOW), connections=desk, owner=as_owner), base_url="http://127.0.0.1"
+    )
     c.post("/api/connections/zaaheen/acme/disconnect", json={}, headers=OURS)
     c.post("/api/connections/eva/acme/disconnect", json={}, headers=OURS)
     assert [slug for slug, _ in seen] == ["zaaheen", "eva"]

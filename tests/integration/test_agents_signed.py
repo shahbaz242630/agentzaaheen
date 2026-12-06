@@ -23,6 +23,8 @@ from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, op
 from tests.integration.test_passkey_approvals import CODE, SITE, Clock, enrol, registry
 from tests.unit.test_registry_roles import pack
 
+pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
+
 TENANT = UUID("00000000-0000-4000-8000-0000000000d1")
 EVA = WorkspaceRow(UUID("00000000-0000-4000-8000-0000000000d2"), "eva", "Eva")
 ON = SwitchIn(enabled=True, cap_minor=500)

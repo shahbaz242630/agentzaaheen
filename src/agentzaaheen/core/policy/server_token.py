@@ -7,7 +7,7 @@ Claude key, it lives in the Agent Zaaheen workspace, in the slot
 ``cloudflare_access`` / ``service_token``, and never in a file or an
 environment variable.
 
-Saving needs the Chairman's passkey to sign exactly this save: the challenge's
+Saving needs an admin or the owner, with their own passkey, to sign exactly this save: the challenge's
 purpose names the workspace and a short hash of both parts, so a signature made
 for one token cannot save another. Both parts are sealed together, so one can
 never be replaced without the other. They are never logged, audited or shown
@@ -31,10 +31,12 @@ from uuid import UUID, uuid4
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy.access import Operation
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.claude_key import KeySlot
 from agentzaaheen.core.policy.ledger import Ledger
-from agentzaaheen.core.policy.passkey_approvals import CHAIRMAN, PasskeyApprovals
+from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals
+from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
 from agentzaaheen.core.store import AllSealedSecrets, Database
 
@@ -53,6 +55,7 @@ class ServerTokenVerdict(StrEnum):
     SAVED = "server_token.saved"
     NEEDS_PASSKEY = "server_token.needs_passkey"  # sign this save with Windows Hello, then send it again
     PASSKEY_FAILED = "server_token.passkey_failed"
+    NOT_ALLOWED = "server_token.not_allowed"  # this person's role may not make this change
     BAD_TOKEN = "server_token.bad_token"  # noqa: S105  # nosec B105  # a verdict code, not a secret
     NO_VAULT = "server_token.no_vault"  # the vault's master key file was not found at start
 
@@ -101,7 +104,7 @@ class ServerTokenStatus:
 
 
 class ServerTokenControl:
-    """Save the service token (with a passkey step-up) and open it for one call. Acts as the Chairman."""
+    """Save the service token (with a passkey step-up) and open it for one call. As the person acting."""
 
     def __init__(  # noqa: PLR0913  # the database, whose token, its slot, the passkey, the time
         self,
@@ -139,21 +142,28 @@ class ServerTokenControl:
         return await self._passkeys.step_up_options(purpose(self._workspace, client_id, client_secret))
 
     async def save(
-        self, client_id: str, client_secret: SecretStr, credential: dict[str, Any] | None
+        self,
+        client_id: str,
+        client_secret: SecretStr,
+        credential: dict[str, Any] | None,
+        *,
+        principal: Principal,
     ) -> ServerTokenVerdict:
         """Seal the token once Windows Hello has signed this exact save; audited either way (never it)."""
         now = self._clock()
         if not self._slot.ready:
-            return await self._decided(ServerTokenVerdict.NO_VAULT, now)
+            return await self._decided(ServerTokenVerdict.NO_VAULT, now, principal)
         if token_problem(client_id, client_secret.get_secret_value()) is not None:
-            return await self._decided(ServerTokenVerdict.BAD_TOKEN, now)
+            return await self._decided(ServerTokenVerdict.BAD_TOKEN, now, principal)
+        if not may_on_dashboard(principal.role, Operation.SAVE_KEY, now):
+            return await self._decided(ServerTokenVerdict.NOT_ALLOWED, now, principal)
         if credential is None:
             return ServerTokenVerdict.NEEDS_PASSKEY
         signed = purpose(self._workspace, client_id, client_secret)
-        if await self._passkeys.step_up(signed, credential) is None:
-            return await self._decided(ServerTokenVerdict.PASSKEY_FAILED, now)
+        if await self._passkeys.step_up(signed, credential, by=principal) is None:
+            return await self._decided(ServerTokenVerdict.PASSKEY_FAILED, now, principal)
         await self._slot.save(_sealed(client_id, client_secret))
-        return await self._decided(ServerTokenVerdict.SAVED, now)
+        return await self._decided(ServerTokenVerdict.SAVED, now, principal)
 
     def token_source(self) -> Callable[[], Awaitable[ServiceToken]]:
         """The model client's token source: the sealed token, opened for one call (fails closed)."""
@@ -166,12 +176,14 @@ class ServerTokenControl:
 
         return opened
 
-    async def _decided(self, verdict: ServerTokenVerdict, now: datetime) -> ServerTokenVerdict:
+    async def _decided(
+        self, verdict: ServerTokenVerdict, now: datetime, principal: Principal
+    ) -> ServerTokenVerdict:
         say(get_logger("agentzaaheen.server_token"), "server_token_decided", verdict=verdict.value)
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=CHAIRMAN,
+                actor=principal.actor,
                 action="server_token.save",
                 outcome=AuditOutcome.ALLOW if verdict is ServerTokenVerdict.SAVED else AuditOutcome.DENY,
                 reason_code=verdict.value,

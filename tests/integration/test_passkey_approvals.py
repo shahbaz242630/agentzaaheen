@@ -21,12 +21,14 @@ from agentzaaheen.core.policy import (
     Channel,
     PasskeyApprovals,
     PasskeyOverview,
+    Principal,
     RegistryControl,
     Role,
     Verdict,
 )
 from agentzaaheen.core.registry import Invocation, Kind, Registry, Skill, State
-from agentzaaheen.core.store import PasskeyRow, PasskeyRows
+from agentzaaheen.core.store import PasskeyRow, PasskeyRows, UserRows, WorkspaceRows
+from tests.fixtures.principals import ADMIN, AI_OPERATOR, OWNER, OWNER_ID
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.unit.test_log_door_lines import lines
@@ -36,7 +38,7 @@ NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 CODE = "0a1b2c3d"
 SITE = Site(origin="http://localhost:8765")
 FILES = "a" * 64
-ME = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD}
+ME = {"principal": OWNER, "channel": Channel.DASHBOARD}
 SKILL = "triage-failing-build"
 
 
@@ -73,8 +75,18 @@ def session[T](
     return run(body())
 
 
-async def enrol(passkeys: PasskeyApprovals, device: SoftAuthenticator) -> None:
-    await passkeys.enrol(CODE, device.register(await passkeys.enrol_options(CODE)))
+async def enrol(passkeys: PasskeyApprovals, device: SoftAuthenticator) -> Principal:
+    """Set up ``device`` as the passkey of the tenant's owner; that owner, as the person who acts.
+
+    A tenant with no owner yet gets the made-up ``OWNER`` first, so the passkey is ``OWNER``'s and the
+    tests that sign with it act as ``OWNER`` (a fresh install's own random owner is tested on its own).
+    """
+    db, tenant = passkeys._db, passkeys._tenant
+    if not await UserRows(db.scoped(tenant)).owners():
+        await WorkspaceRows(db.scoped(tenant)).add_tenant("Test tenant")
+        await UserRows(db.scoped(tenant)).add_owner(OWNER_ID, "Chairman", by="system:identity", at=NOW)
+    owner = await passkeys.enrol(CODE, device.register(await passkeys.enrol_options(CODE)))
+    return Principal(role=Role.OWNER, user_id=owner)
 
 
 async def asked(control: RegistryControl) -> UUID:
@@ -146,10 +158,10 @@ def test_a_good_signature_approves_and_switches_on(test_db: ScratchDb) -> None:
     device = SoftAuthenticator()
 
     async def use(passkeys: PasskeyApprovals, control: RegistryControl) -> tuple[Verdict, State]:
-        await enrol(passkeys, device)
+        me = await enrol(passkeys, device)
         request_id = await asked(control)
         options = await passkeys.approve_options(request_id)
-        verdict = await passkeys.approve(request_id, device.sign(options))
+        verdict = await passkeys.approve(request_id, device.sign(options), by=me)
         return verdict, (await control.standing()).states[(Kind.SKILL, SKILL)]
 
     async def counter() -> int:
@@ -167,12 +179,12 @@ def test_a_signature_for_one_request_cannot_approve_another_or_be_replayed(test_
     device = SoftAuthenticator()
 
     async def use(passkeys: PasskeyApprovals, control: RegistryControl) -> tuple[Verdict, Verdict, State]:
-        await enrol(passkeys, device)
+        me = await enrol(passkeys, device)
         request_id = await asked(control)
         signed = device.sign(await passkeys.approve_options(request_id))
-        other = await passkeys.approve(uuid4(), signed)  # no challenge was issued for it
-        await passkeys.approve(request_id, signed)
-        replay = await passkeys.approve(request_id, signed)  # the challenge is used up
+        other = await passkeys.approve(uuid4(), signed, by=me)  # no challenge was issued for it
+        await passkeys.approve(request_id, signed, by=me)
+        replay = await passkeys.approve(request_id, signed, by=me)  # the challenge is used up
         return other, replay, (await control.standing()).states[(Kind.SKILL, SKILL)]
 
     other, replay, state = session(test_db, use)
@@ -193,10 +205,10 @@ def test_a_bad_signature_switches_nothing_on_and_is_audited(test_db: ScratchDb, 
     device = SoftAuthenticator()
 
     async def use(passkeys: PasskeyApprovals, control: RegistryControl) -> tuple[Verdict, State, int]:
-        await enrol(passkeys, device)
+        me = await enrol(passkeys, device)
         request_id = await asked(control)
         options = await passkeys.approve_options(request_id)
-        verdict = await passkeys.approve(request_id, answer(device, options))  # type: ignore[operator]
+        verdict = await passkeys.approve(request_id, answer(device, options), by=me)  # type: ignore[operator]
         standing = await control.standing()
         return verdict, standing.states[(Kind.SKILL, SKILL)], len(standing.pending)
 
@@ -209,11 +221,11 @@ def test_an_expired_challenge_is_refused(test_db: ScratchDb) -> None:
     clock = Clock()
 
     async def use(passkeys: PasskeyApprovals, control: RegistryControl) -> Verdict:
-        await enrol(passkeys, device)
+        me = await enrol(passkeys, device)
         request_id = await asked(control)
         options = await passkeys.approve_options(request_id)
         clock.now = NOW + timedelta(minutes=3)
-        return await passkeys.approve(request_id, device.sign(options))
+        return await passkeys.approve(request_id, device.sign(options), by=me)
 
     assert session(test_db, use, clock=clock) is Verdict.PASSKEY_FAILED
     assert audit(test_db)[-1] == ("registry.approve", "deny", "passkey.challenge_expired")
@@ -254,7 +266,7 @@ def test_approve_itself_needs_a_fresh_step_up_and_a_person(test_db: ScratchDb) -
             await control.approve(request_id, step_up_at=None, now=NOW, **ME),  # type: ignore[arg-type]
             await control.approve(request_id, step_up_at=old, now=NOW, **ME),  # type: ignore[arg-type]
             await control.approve(
-                request_id, role=Role.AI_OPERATOR, channel=Channel.MCP, step_up_at=NOW, now=NOW
+                request_id, principal=AI_OPERATOR, channel=Channel.MCP, step_up_at=NOW, now=NOW
             ),
             await control.approve(request_id, step_up_at=NOW, now=NOW, **ME),  # type: ignore[arg-type]
         ]
@@ -306,10 +318,10 @@ def test_a_lost_passkey_is_replaced_with_a_new_start_up_code(test_db: ScratchDb)
 
     async def recover(passkeys: PasskeyApprovals, control: RegistryControl) -> tuple[object, ...]:
         before = await passkeys.status()
-        await enrol(passkeys, new)  # the next start printed a new code
+        me = await enrol(passkeys, new)  # the next start printed a new code: the same owner, a new passkey
         old_sig = lost.sign(await passkeys.approve_options(request_id))
-        old = await passkeys.approve(request_id, old_sig)
-        good = await passkeys.approve(request_id, new.sign(await passkeys.approve_options(request_id)))
+        old = await passkeys.approve(request_id, old_sig, by=me)
+        good = await passkeys.approve(request_id, new.sign(await passkeys.approve_options(request_id)), by=me)
         return before, old, good, (await control.standing()).states[(Kind.SKILL, SKILL)]
 
     before, old, good, state = session(test_db, recover)
@@ -405,7 +417,7 @@ def test_a_counter_that_cannot_move_forward_fails_the_approval(test_db: ScratchD
     device = SoftAuthenticator()
 
     async def use(passkeys: PasskeyApprovals, control: RegistryControl) -> tuple[Verdict, State]:
-        await enrol(passkeys, device)
+        me = await enrol(passkeys, device)
         request_id = await asked(control)
         options = await passkeys.approve_options(request_id)
 
@@ -413,7 +425,7 @@ def test_a_counter_that_cannot_move_forward_fails_the_approval(test_db: ScratchD
             return False
 
         passkeys._rows.record_use = raced  # type: ignore[method-assign,assignment]
-        verdict = await passkeys.approve(request_id, device.sign(options))
+        verdict = await passkeys.approve(request_id, device.sign(options), by=me)
         return verdict, (await control.standing()).states[(Kind.SKILL, SKILL)]
 
     assert session(test_db, use) == (Verdict.PASSKEY_FAILED, State.OFF)
@@ -439,7 +451,7 @@ def test_a_request_decided_in_between_is_not_approved(test_db: ScratchDb) -> Non
 def test_only_the_chairman_may_refuse(test_db: ScratchDb) -> None:
     async def use(_p: PasskeyApprovals, control: RegistryControl) -> tuple[Verdict, int]:
         request_id = await asked(control)
-        verdict = await control.refuse(request_id, role=Role.AI_OPERATOR, channel=Channel.MCP, now=NOW)
+        verdict = await control.refuse(request_id, principal=AI_OPERATOR, channel=Channel.MCP, now=NOW)
         return verdict, len((await control.standing()).pending)
 
     assert session(test_db, use) == (Verdict.NOT_ALLOWED, 1)
@@ -488,16 +500,16 @@ def test_signing_in_needs_a_good_signature_for_the_sign_in_challenge_and_is_audi
     device = SoftAuthenticator()
 
     async def use(passkeys: PasskeyApprovals, _c: RegistryControl) -> list[bool]:
-        await enrol(passkeys, device)
+        me = await enrol(passkeys, device)
         options = await passkeys.sign_in_options()
         good = device.sign(options)
-        first = await passkeys.sign_in(good)
+        first = await passkeys.sign_in(good)  # says who signed in: the passkey's owner
         replayed = await passkeys.sign_in(good)  # the challenge was used: never twice
         stranger = await passkeys.sign_in(SoftAuthenticator().sign(await passkeys.sign_in_options()))
-        await passkeys.signed_out("session.by_button")
-        return [first, replayed, stranger]
+        await passkeys.signed_out("session.by_button", first)
+        return [first == me.user_id, replayed is None, stranger is None]
 
-    assert session(test_db, use) == [True, False, False]
+    assert session(test_db, use) == [True, True, True]
     assert audit(test_db)[-4:] == [
         ("session.sign_in", "allow", "session.signed_in"),
         ("session.sign_in", "deny", "passkey.no_challenge"),
@@ -526,7 +538,7 @@ def test_a_counter_that_cannot_move_forward_fails_the_sign_in(test_db: ScratchDb
             return False
 
         passkeys._rows.record_use = raced  # type: ignore[method-assign,assignment]
-        return await passkeys.sign_in(device.sign(options))
+        return await passkeys.sign_in(device.sign(options)) is not None
 
     assert session(test_db, use) is False
     assert audit(test_db)[-1] == ("session.sign_in", "deny", "passkey.counter_went_back")
@@ -562,7 +574,7 @@ def test_with_no_passkey_the_first_is_set_up_with_no_code_then_the_window_closes
     assert (after.enrolled, after.first_run_open, after.set_up_at) == (True, False, NOW)
     assert closed == "passkey.first_run_closed"
     assert active is not None
-    assert active.created_by == "user:chairman"
+    assert active.created_by == f"user:{active.user_id}"  # added by the owner it belongs to (ADR-042)
     assert audit(test_db) == [
         ("passkey.first_run", "allow", "passkey.enrolled_first_run"),
         ("passkey.first_run", "deny", "passkey.first_run_closed"),
@@ -600,8 +612,8 @@ def test_two_first_run_set_ups_at_once_cannot_both_win(test_db: ScratchDb) -> No
         return list(results), int(count)
 
     results, count = run(body())
-    assert results.count(None) == 1
-    (refused,) = [r for r in results if r is not None]
+    assert sum(isinstance(r, UUID) for r in results) == 1  # the one that won says whose passkey it is
+    (refused,) = [r for r in results if not isinstance(r, UUID)]
     assert isinstance(refused, PasskeyError)
     assert refused.code == "passkey.first_run_closed"
     assert count == 1
@@ -691,3 +703,51 @@ def test_refused_first_run_tries_are_audited_at_most_five_before_a_minutes_wait(
         ("passkey.first_run", "deny", closed)
     ] * 6  # five, the wait (nothing written), then one more after the minute
     assert len(lines(capsys, "passkey_first_run_waiting")) == 1
+
+
+# ---- who signed (ADR-042 slice 2): a step-up counts only when the person acting signed it
+
+
+def test_a_step_up_signed_by_someone_other_than_the_person_acting_is_refused(test_db: ScratchDb) -> None:
+    device = SoftAuthenticator()
+
+    async def use(passkeys: PasskeyApprovals, _c: RegistryControl) -> tuple[object, object]:
+        me = await enrol(passkeys, device)
+        other = await passkeys.step_up(
+            "step:x", device.sign(await passkeys.step_up_options("step:x")), by=ADMIN
+        )
+        mine = await passkeys.step_up("step:x", device.sign(await passkeys.step_up_options("step:x")), by=me)
+        return other, mine
+
+    other, mine = session(test_db, use)
+    assert (other, mine) == (None, NOW)
+    assert audit(test_db)[-2:] == [
+        ("passkey.step_up", "deny", "step_up.other_user"),
+        ("passkey.step_up", "allow", "passkey.step_up_ok"),
+    ]
+
+
+def test_an_approval_signed_by_someone_else_switches_nothing_on(test_db: ScratchDb) -> None:
+    device = SoftAuthenticator()
+
+    async def use(passkeys: PasskeyApprovals, control: RegistryControl) -> tuple[Verdict, State]:
+        await enrol(passkeys, device)
+        request_id = await asked(control)
+        signed = device.sign(await passkeys.approve_options(request_id))
+        verdict = await passkeys.approve(request_id, signed, by=ADMIN)
+        return verdict, (await control.standing()).states[(Kind.SKILL, SKILL)]
+
+    assert session(test_db, use) == (Verdict.PASSKEY_FAILED, State.OFF)
+    assert audit(test_db)[-1] == ("registry.approve", "deny", "step_up.other_user")
+
+
+def test_the_passkeys_owner_is_found_with_their_role_and_nobody_else_is(test_db: ScratchDb) -> None:
+    device = SoftAuthenticator()
+
+    async def use(passkeys: PasskeyApprovals, _c: RegistryControl) -> tuple[object, object, object]:
+        owner = await passkeys.first_run(device.register(await passkeys.first_run_options()))
+        return owner, await passkeys.principal(owner), await passkeys.principal(uuid4())
+
+    owner, found, nobody = session(test_db, use, code=None, first_run=True)
+    assert found == Principal(role=Role.OWNER, user_id=owner)
+    assert nobody is None

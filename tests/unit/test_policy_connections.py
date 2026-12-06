@@ -23,7 +23,8 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy.access import Channel, Role
+from agentzaaheen.core.policy import Principal
+from agentzaaheen.core.policy.access import Channel
 from agentzaaheen.core.policy.connections import (
     KEYLESS_SAYS,
     MAX_ATTEMPTS,
@@ -58,6 +59,7 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.sdk.connect import ConnectSettings, ProbeMethod
 from agentzaaheen.core.store import Access, Database, SealedRow, SlotKey
+from tests.fixtures.principals import OWNER, VIEWER
 
 TENANT = UUID("00000000-0000-4000-8000-0000000021c1")
 WORKSPACE = UUID("00000000-0000-4000-8000-0000000021d1")
@@ -259,7 +261,7 @@ class _Hello:
         self.purposes.append(purpose)
         return {"challenge": "x"}
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
         self.purposes.append(purpose)
         return NOW if self.good else None
 
@@ -323,14 +325,14 @@ class _Setup:
     def connect(
         self, key: SecretStr = KEY, settings: Mapping[str, Any] | None = None, **kw: Any
     ) -> ConnectOutcome:
-        values: dict[str, Any] = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+        values: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
         values.update(kw)
         credential = values.pop("credential", SIGNED)
         given = SETTINGS if settings is None else settings
         return run(self.control.connect("acme", given, key, credential, **values))
 
     def rotate(self, key: SecretStr = NEW_KEY, **kw: Any) -> ConnectOutcome:
-        values: dict[str, Any] = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+        values: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
         values.update(kw)
         credential = values.pop("credential", SIGNED)
         return run(self.control.rotate("acme", key, credential, **values))
@@ -583,7 +585,7 @@ def test_a_probe_client_that_cannot_be_made_proves_nothing() -> None:
         ({"settings": {"account": "acme", "repos": ["ghp_" + "b" * 36]}}, ConnectVerdict.SECRET_IN_SETTINGS),
         ({"settings": {}}, ConnectVerdict.BAD_SETTINGS),
         ({"expires_at": NOW - timedelta(days=1)}, ConnectVerdict.BAD_EXPIRY),
-        ({"role": Role.VIEWER}, ConnectVerdict.NOT_ALLOWED),
+        ({"principal": VIEWER}, ConnectVerdict.NOT_ALLOWED),
         ({"channel": Channel.TELEGRAM}, ConnectVerdict.NOT_ALLOWED),
     ],
 )
@@ -603,7 +605,7 @@ def test_a_refusal_before_the_probes_sends_nothing_and_stores_nothing(
 
 def test_an_unknown_connector_or_one_not_offered_to_this_project_is_refused() -> None:
     setup = _Setup()
-    outcome = run(setup.control.connect("nope", SETTINGS, KEY, SIGNED, role=Role.CHAIRMAN,
+    outcome = run(setup.control.connect("nope", SETTINGS, KEY, SIGNED, principal=OWNER,
                                         channel=Channel.DASHBOARD, now=NOW))  # fmt: skip
     assert outcome.verdict is ConnectVerdict.UNKNOWN_CONNECTOR
     only_shop = SPEC.model_copy(update={"applies_to": ("other-project",)})
@@ -746,7 +748,7 @@ def test_taking_away_needs_no_passkey_and_deletes_the_key_with_the_status(
 ) -> None:
     setup = _Setup(row=_row("live"))
     call: Callable[..., Coroutine[Any, Any, ConnectOutcome]] = getattr(setup.control, method)
-    outcome = run(call("acme", role=Role.CHAIRMAN, channel=Channel.TELEGRAM, now=NOW))
+    outcome = run(call("acme", principal=OWNER, channel=Channel.TELEGRAM, now=NOW))
     assert outcome.verdict is ConnectVerdict.DONE
     assert setup.hello.purposes == []
     statements = setup.pool.statements()
@@ -762,18 +764,18 @@ def test_taking_away_needs_no_passkey_and_deletes_the_key_with_the_status(
 
 def test_taking_away_what_is_not_there_changes_nothing() -> None:
     setup = _Setup(row=None)
-    outcome = run(setup.control.disconnect("acme", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW))
+    outcome = run(setup.control.disconnect("acme", principal=OWNER, channel=Channel.DASHBOARD, now=NOW))
     assert outcome.verdict is ConnectVerdict.NOT_CONNECTED
     assert setup.pool.touching("sealed_secrets") == []
     (audit,) = setup.pool.audits()
     assert audit[5] == "deny"
-    bad = run(setup.control.remove("Not An Id", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW))
+    bad = run(setup.control.remove("Not An Id", principal=OWNER, channel=Channel.DASHBOARD, now=NOW))
     assert bad.verdict is ConnectVerdict.NOT_CONNECTED
 
 
 def test_a_viewer_cannot_take_away() -> None:
     setup = _Setup(row=_row("live"))
-    outcome = run(setup.control.remove("acme", role=Role.VIEWER, channel=Channel.DASHBOARD, now=NOW))
+    outcome = run(setup.control.remove("acme", principal=VIEWER, channel=Channel.DASHBOARD, now=NOW))
     assert outcome.verdict is ConnectVerdict.NOT_ALLOWED
     assert setup.pool.touching("sealed_secrets") == []
 
@@ -1082,7 +1084,7 @@ def test_a_service_with_no_key_has_no_new_key() -> None:
 
 def test_a_service_with_no_key_disconnects_without_windows_hello() -> None:
     setup, _ = _keyless(row=_row("live", settings=dict(WATCH)))
-    outcome = run(setup.control.disconnect("acme", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW))
+    outcome = run(setup.control.disconnect("acme", principal=OWNER, channel=Channel.DASHBOARD, now=NOW))
     assert outcome.verdict is ConnectVerdict.DONE
     assert setup.hello.purposes == []
 
@@ -1154,7 +1156,7 @@ def test_a_key_refused_on_every_write_route_is_accepted() -> None:
     setup.http = _RouteHttp({})
     outcome = run(
         setup.control.connect(
-            "acme", SETTINGS, KEY, SIGNED, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW
+            "acme", SETTINGS, KEY, SIGNED, principal=OWNER, channel=Channel.DASHBOARD, now=NOW
         )
     )
     assert outcome.verdict is ConnectVerdict.DONE
@@ -1168,7 +1170,7 @@ def test_a_key_refused_on_all_but_one_write_route_is_refused() -> None:
     setup.http = _RouteHttp({"/v1/refunds": ProbeAnswer(400)})
     outcome = run(
         setup.control.connect(
-            "acme", SETTINGS, KEY, SIGNED, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW
+            "acme", SETTINGS, KEY, SIGNED, principal=OWNER, channel=Channel.DASHBOARD, now=NOW
         )
     )
     assert outcome.verdict is ConnectVerdict.KEY_REFUSED

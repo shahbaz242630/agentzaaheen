@@ -19,14 +19,22 @@ from uuid import uuid4
 import asyncpg
 import pytest
 
-from agentzaaheen.core.policy import Channel, CustomPluginControl, Ledger, PluginVerdict, Refusal, Role
+from agentzaaheen.core.policy import (
+    Channel,
+    CustomPluginControl,
+    Ledger,
+    PluginVerdict,
+    Principal,
+    Refusal,
+)
 from agentzaaheen.core.registry import FileKind, McpKind, PluginUpload
 from agentzaaheen.core.store import CustomPluginRow
+from tests.fixtures.principals import AI_OPERATOR, AUDITOR, OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 
 TENANT = uuid4()
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
-ME = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+ME = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
 type Decided = tuple[PluginVerdict, Refusal | None]
 SKILL = "---\nname: tidy-notes\ndescription: Tidy a set of notes.\n---\n# Tidy\n\nSteps.\n"
 
@@ -101,7 +109,7 @@ def test_an_upload_is_kept_for_review_with_everything_it_brings(test_db: Scratch
         "note-tools",
         "claude",
         "requested",
-        "user:chairman",
+        OWNER.actor,
         NOW,
     )
     # The list never carries the files' text; the review does.
@@ -205,16 +213,18 @@ def test_unusable_names_are_never_looked_up(test_db: ScratchDb) -> None:
 
 
 @pytest.mark.parametrize(
-    ("role", "channel"),
+    ("principal", "channel"),
     [
-        (Role.VIEWER, Channel.DASHBOARD),
-        (Role.AI_OPERATOR, Channel.MCP),
-        (Role.AGENT_AUDITOR, Channel.SYSTEM),
-        (Role.CHAIRMAN, Channel.MCP),
+        (VIEWER, Channel.DASHBOARD),
+        (AI_OPERATOR, Channel.MCP),
+        (AUDITOR, Channel.SYSTEM),
+        (OWNER, Channel.MCP),
     ],
 )
-def test_only_the_chairman_may_upload_or_remove(test_db: ScratchDb, role: Role, channel: Channel) -> None:
-    them = {"role": role, "channel": channel, "now": NOW}
+def test_only_the_chairman_may_upload_or_remove(
+    test_db: ScratchDb, principal: Principal, channel: Channel
+) -> None:
+    them = {"principal": principal, "channel": channel, "now": NOW}
 
     async def use(control: CustomPluginControl) -> list[object]:
         await control.upload(plugin_zip(), **ME)  # type: ignore[arg-type]

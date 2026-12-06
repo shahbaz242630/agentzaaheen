@@ -23,13 +23,15 @@ from agentzaaheen.core.api import folder_passages
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders, PickIn, Setting, SignedPickIn, SignedSettingIn
 from agentzaaheen.core.api.knowledge import Documents
-from agentzaaheen.core.policy.folders import FolderControl
+from agentzaaheen.core.policy.folders import BY_SETTING, FolderControl
 from agentzaaheen.core.store import Database, LeftLaptop, StoreError, StoreErrorCode, WorkspaceRow
 from tests.integration.conftest import ScratchDb, open_db, run
 from tests.integration.test_folders import EVA_ROW, KEY, ZAAHEEN_ROW, Hello, _folder
 from tests.integration.test_runner import TENANT, Clock
 from tests.integration.test_runner import _workspaces as _workspaces  # noqa: PLC0414  # the same projects
 from tools.dashboard_folders import FolderIndex
+
+pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
 
 QUESTION = "When is the orchid launch plan?"
 
@@ -149,7 +151,7 @@ def test_a_question_gets_passages_from_our_server_folders_only_and_each_is_recor
     for never in (".env", "leak.md", "old.bak", "ghp_", str(tmp_path)):
         assert never not in found.text
     assert found.labels == ("Folder file: notes.md", "Folder file: docs/guide.txt")
-    assert left == [("passage", "our_server", "chat.question", "user:chairman", "clean")] * 2
+    assert left == [("passage", "our_server", "chat.question", BY_SETTING, "clean")] * 2
     assert theirs_left == []
     assert all(isinstance(r, tuple) and "notes" not in str(r) for r in left)
 

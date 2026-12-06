@@ -22,6 +22,7 @@ from agentzaaheen.core.policy.model_key import CONNECTOR, NAME
 from agentzaaheen.core.sdk import SourceError
 from agentzaaheen.core.store import Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring
+from tests.fixtures.principals import MEMBER, OWNER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_claude_key import HOME, RING, TENANT, audit, stored
@@ -70,13 +71,13 @@ async def signed_save(
     control: ModelKeyControl, device: SoftAuthenticator, clock: Clock, key: SecretStr
 ) -> ModelKeyVerdict:
     clock.now += timedelta(seconds=1)
-    return await control.save(key, device.sign(await control.options(key)))
+    return await control.save(key, device.sign(await control.options(key)), principal=OWNER)
 
 
 def test_a_signed_save_seals_the_key_and_each_call_opens_it(test_db: ScratchDb) -> None:
     async def use(control: ModelKeyControl, device: SoftAuthenticator, clock: Clock) -> list[object]:
         before = await control.status()
-        unsigned = await control.save(KEY, None)
+        unsigned = await control.save(KEY, None, principal=OWNER)
         done = await signed_save(control, device, clock, KEY)
         after = await control.status()
         return [
@@ -109,10 +110,12 @@ def test_a_signature_for_one_key_cannot_save_another(test_db: ScratchDb) -> None
     async def use(control: ModelKeyControl, device: SoftAuthenticator, clock: Clock) -> list[object]:
         clock.now += timedelta(seconds=1)
         signed = device.sign(await control.options(KEY))
-        other = await control.save(OTHER, signed)
+        other = await control.save(OTHER, signed, principal=OWNER)
         saved_after_swap = (await control.status()).saved
-        meant = await control.save(KEY, signed)  # the key it was signed for still saves, once
-        again = await control.save(KEY, signed)
+        meant = await control.save(
+            KEY, signed, principal=OWNER
+        )  # the key it was signed for still saves, once
+        again = await control.save(KEY, signed, principal=OWNER)
         return [other, saved_after_swap, meant, again]
 
     assert keys(test_db, use) == [
@@ -148,7 +151,7 @@ def test_something_that_is_not_the_key_is_refused_before_windows_hello(test_db: 
     async def use(control: ModelKeyControl, _: SoftAuthenticator, __: Clock) -> list[object]:
         with pytest.raises(PasskeyError) as asked:
             await control.options(SecretStr(raw))
-        return [asked.value.code, await control.save(SecretStr(raw), {"id": "x"})]
+        return [asked.value.code, await control.save(SecretStr(raw), {"id": "x"}, principal=OWNER)]
 
     assert keys(test_db, use) == ["model_key.bad_key", ModelKeyVerdict.BAD_KEY]
     assert audit(test_db)[-1][:3] == ("model_key.save", "deny", "model_key.bad_key")
@@ -164,7 +167,7 @@ def test_without_the_vault_nothing_is_saved_and_opening_fails_closed(test_db: Sc
         return [
             (await control.status()).vault,
             asked.value.code,
-            await control.save(KEY, {"id": "x"}),
+            await control.save(KEY, {"id": "x"}, principal=OWNER),
             opened.value.reason_code,
         ]
 
@@ -195,3 +198,10 @@ def test_something_sealed_in_the_slot_that_is_not_a_key_does_not_open(test_db: S
         return opened.value.code.value
 
     assert keys(test_db, use) == "source.bad_response"
+
+
+def test_a_member_may_not_save_the_key_and_is_refused_before_windows_hello(test_db: ScratchDb) -> None:
+    async def use(control: ModelKeyControl, _d: SoftAuthenticator, _c: Clock) -> ModelKeyVerdict:
+        return await control.save(KEY, None, principal=MEMBER)
+
+    assert keys(test_db, use) is ModelKeyVerdict.NOT_ALLOWED  # an admin or the owner saves keys (ADR-042)

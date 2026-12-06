@@ -17,6 +17,7 @@ from agentzaaheen.core.policy import Pending, Standing, Verdict
 from agentzaaheen.core.registry import Kind, Layout, Plugin, Registry, Skill, State
 from agentzaaheen.core.registry.models import Invocation
 from agentzaaheen.core.store import StoreError, StoreErrorCode
+from tests.fixtures.principals import OWNER_ID
 
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -98,11 +99,12 @@ class FakeSwitches:
             raise PasskeyError(self.passkey_error)
         return {"challenge": "xyz"}
 
-    async def enrol(self, code: str, credential: dict[str, Any]) -> None:
+    async def enrol(self, code: str, credential: dict[str, Any]) -> UUID:
         self.calls.append(("enrol", (code, credential)))
         if self.passkey_error:
             raise PasskeyError(self.passkey_error)
         self.enrolled = True
+        return OWNER_ID
 
     async def first_run_options(self) -> dict[str, Any]:
         self.calls.append(("first_run_options", None))
@@ -112,11 +114,12 @@ class FakeSwitches:
             raise PasskeyError("passkey.first_run_closed")
         return {"challenge": "first"}
 
-    async def first_run(self, credential: dict[str, Any]) -> None:
+    async def first_run(self, credential: dict[str, Any]) -> UUID:
         self.calls.append(("first_run", credential))
         if self.enrolled or not self.first_run_open:
             raise PasskeyError("passkey.first_run_closed")
         self.enrolled = True
+        return OWNER_ID
 
 
 def client(switches: FakeSwitches | None) -> TestClient:

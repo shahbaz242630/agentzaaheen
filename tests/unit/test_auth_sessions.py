@@ -3,10 +3,26 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from agentzaaheen.core.auth import IDLE_AFTER, LONGEST, MAX_LIVE, SessionCheck, Sessions, SignInWait
 
 START = datetime(2026, 10, 29, 9, 0, tzinfo=UTC)
+USER = UUID("0f0f0f0f-0000-4000-8000-0000000000aa")  # made up: who signed in
+
+
+def test_a_session_says_who_signed_in_even_once_it_has_lapsed() -> None:
+    clock = Clock()
+    sessions = Sessions(clock)
+    other = UUID("0f0f0f0f-0000-4000-8000-0000000000bb")
+    mine, theirs = sessions.start(USER).token, sessions.start(other).token
+    assert (sessions.who(mine), sessions.who(theirs)) == (USER, other)
+    assert sessions.who(None) is None
+    assert sessions.who(mine + "x") is None
+    clock.now += IDLE_AFTER
+    assert sessions.who(mine) == USER  # asked before check() ends it, so its end can say whose it was
+    assert sessions.check(mine, active=False) is SessionCheck.IDLE
+    assert sessions.who(mine) is None
 
 
 class Clock:
@@ -19,7 +35,7 @@ class Clock:
 
 def test_a_new_session_is_live_and_an_unknown_or_missing_token_is_not() -> None:
     sessions = Sessions(Clock())
-    token = sessions.start().token
+    token = sessions.start(USER).token
     assert sessions.check(token, active=False) is SessionCheck.LIVE
     assert sessions.check(token + "x", active=False) is SessionCheck.NONE
     assert sessions.check(None, active=False) is SessionCheck.NONE
@@ -28,7 +44,7 @@ def test_a_new_session_is_live_and_an_unknown_or_missing_token_is_not() -> None:
 
 def test_only_a_hash_of_the_token_is_kept() -> None:
     sessions = Sessions(Clock())
-    token = sessions.start().token
+    token = sessions.start(USER).token
     assert len(token) >= 40  # 32 random bytes
     assert token not in repr(vars(sessions))
 
@@ -36,7 +52,7 @@ def test_only_a_hash_of_the_token_is_kept() -> None:
 def test_idle_for_3_hours_ends_it_and_it_stays_ended() -> None:
     clock = Clock()
     sessions = Sessions(clock)
-    token = sessions.start().token
+    token = sessions.start(USER).token
     clock.now += IDLE_AFTER - timedelta(seconds=1)
     assert sessions.check(token, active=False) is SessionCheck.LIVE
     clock.now += timedelta(seconds=1)
@@ -47,13 +63,13 @@ def test_idle_for_3_hours_ends_it_and_it_stays_ended() -> None:
 def test_only_a_persons_action_restarts_the_idle_hours() -> None:
     clock = Clock()
     sessions = Sessions(clock)
-    token = sessions.start().token
+    token = sessions.start(USER).token
     clock.now += timedelta(hours=2)
     assert sessions.check(token, active=False) is SessionCheck.LIVE  # an automatic call: no restart
     clock.now += timedelta(hours=1)
     assert sessions.check(token, active=True) is SessionCheck.IDLE
 
-    token = sessions.start().token
+    token = sessions.start(USER).token
     clock.now += timedelta(hours=2)
     assert sessions.check(token, active=True) is SessionCheck.LIVE  # a click: 3 more hours from here
     clock.now += timedelta(hours=2)
@@ -63,7 +79,7 @@ def test_only_a_persons_action_restarts_the_idle_hours() -> None:
 def test_12_hours_ends_it_however_busy() -> None:
     clock = Clock()
     sessions = Sessions(clock)
-    token = sessions.start().token
+    token = sessions.start(USER).token
     while clock.now - START < LONGEST - timedelta(hours=1):
         clock.now += timedelta(hours=1)
         assert sessions.check(token, active=True) is SessionCheck.LIVE
@@ -76,11 +92,11 @@ def test_a_fourth_session_ends_the_oldest() -> None:
     sessions = Sessions(clock)
     tokens = []
     for _ in range(MAX_LIVE):
-        started = sessions.start()
+        started = sessions.start(USER)
         assert not started.ended_oldest
         tokens.append(started.token)
         clock.now += timedelta(minutes=1)
-    newest = sessions.start()
+    newest = sessions.start(USER)
     assert newest.ended_oldest
     assert sessions.check(tokens[0], active=False) is SessionCheck.NONE
     assert all(sessions.check(t, active=False) is SessionCheck.LIVE for t in [*tokens[1:], newest.token])
@@ -89,7 +105,7 @@ def test_a_fourth_session_ends_the_oldest() -> None:
 
 def test_signing_out_ends_only_that_session() -> None:
     sessions = Sessions(Clock())
-    one, two = sessions.start().token, sessions.start().token
+    one, two = sessions.start(USER).token, sessions.start(USER).token
     assert sessions.end(one)
     assert not sessions.end(one)
     assert not sessions.end(None)
@@ -99,7 +115,7 @@ def test_signing_out_ends_only_that_session() -> None:
 
 def test_each_token_is_new() -> None:
     sessions = Sessions(Clock())
-    assert len({sessions.start().token for _ in range(MAX_LIVE)}) == MAX_LIVE
+    assert len({sessions.start(USER).token for _ in range(MAX_LIVE)}) == MAX_LIVE
 
 
 def test_five_failures_in_10_minutes_make_sign_in_wait_1_minute() -> None:

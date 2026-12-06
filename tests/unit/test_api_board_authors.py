@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from agentzaaheen.core.api.board import _out
-from agentzaaheen.core.store import CHAIRMAN, SECRETARY, BoardChannel, BoardKind, BoardMessage
+from agentzaaheen.core.store import LEGACY_PERSON, SECRETARY, BoardChannel, BoardKind, BoardMessage
+from tests.fixtures.principals import OWNER
 
 AT = datetime(2026, 10, 26, 1, 0, tzinfo=UTC)
 
@@ -30,6 +31,7 @@ def _message(author: str, **more: object) -> BoardMessage:
 def test_each_author_is_named_for_the_page() -> None:
     agent = _message(f"agent:{uuid4()}", role="cpo", run_id=uuid4())
     assert _out(agent).author == "agent"
-    assert _out(_message(CHAIRMAN)).author == "chairman"
+    assert _out(_message(OWNER.actor)).author == "chairman"  # a person by id (ADR-042)
+    assert _out(_message(LEGACY_PERSON)).author == "chairman"  # an old row keeps user:chairman
     minutes = _out(_message(SECRETARY))
     assert (minutes.author, minutes.role, minutes.answers) == ("secretary", None, False)

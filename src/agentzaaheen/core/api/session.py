@@ -13,6 +13,11 @@ leaves the mark off, so an open page never keeps itself signed in.
 
 Without a gate (our server's copy, tests) nothing is asked and
 ``GET /api/session`` says sign-in is not needed here.
+
+A session says **who** signed in (the passkey's user, ADR-042). Every closed
+route looks that person's role up again and makes them the request's
+:class:`~agentzaaheen.core.policy.Principal` (``api.principal.acting``); a
+person since disabled, or with no tenant role any more, is signed out.
 """
 
 from __future__ import annotations
@@ -20,12 +25,15 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, Protocol
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.api.principal import act_as
 from agentzaaheen.core.auth import LONGEST, PasskeyError, SessionCheck, Sessions, SignInWait
+from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import StoreError
 
@@ -47,6 +55,7 @@ OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
 )
 BY_BUTTON = "session.by_button"
 REPLACED = "session.replaced"
+NO_ACCESS = "session.no_access"  # the person was disabled, or lost their tenant role, since signing in
 
 
 class SignIns(Protocol):
@@ -56,12 +65,16 @@ class SignIns(Protocol):
         """Options for Windows Hello to sign in."""
         ...
 
-    async def sign_in(self, credential: dict[str, Any]) -> bool:
-        """Whether the signed answer holds (audited)."""
+    async def sign_in(self, credential: dict[str, Any]) -> UUID | None:
+        """Who signed the answer (their user id), or None if it does not hold (audited)."""
         ...
 
-    async def signed_out(self, reason: str) -> None:
-        """Audit a session's end."""
+    async def signed_out(self, reason: str, user_id: UUID | None = None) -> None:
+        """Audit a session's end (``user_id``: whose it was, when known)."""
+        ...
+
+    async def principal(self, user_id: UUID) -> Principal | None:
+        """The person ``user_id`` with their role now, or None if they have none here."""
         ...
 
 
@@ -99,17 +112,37 @@ class SessionGate:
         self._wait = SignInWait(clock)
 
     async def require(self, request: Request) -> None:
-        """Let the request through only with a live session (or to an open route); else 401."""
+        """Let the request through only with a live session (or to an open route); else 401.
+
+        With a live session, the person who signed in, with their role now, is who the request acts for.
+        """
+        act_as(None)
         route = getattr(request.scope.get("route"), "path", None)
         if (request.method, route) in OPEN_ROUTES:
             return
-        active = request.headers.get(ACTIVE_HEADER) == "1"
-        checked = self._sessions.check(request.cookies.get(COOKIE), active=active)
-        if checked is SessionCheck.LIVE:
+        token = request.cookies.get(COOKIE)
+        user = self._sessions.who(token)
+        checked = self._sessions.check(token, active=request.headers.get(ACTIVE_HEADER) == "1")
+        if checked is SessionCheck.LIVE and user is not None:
+            act_as(await self._principal(token, user))
             return
         if checked is not SessionCheck.NONE:
-            await self._ended(checked.value)
+            await self._ended(checked.value, user)
         raise HTTPException(status_code=401, detail="session.needed")
+
+    async def _principal(self, token: str | None, user: UUID) -> Principal:
+        """The signed-in person with their role now; signed out (401) if they no longer have one."""
+        try:
+            principal = await self._sign_ins.principal(user)
+        except StoreError as exc:
+            say(get_logger("agentzaaheen.session"), "principal_unreadable", code=exc.code.value)
+            raise HTTPException(status_code=503, detail="session.store_unavailable") from None
+        if principal is None:
+            self._sessions.end(token)
+            say(get_logger("agentzaaheen.session"), "session_no_access", actor=f"user:{user}")
+            await self._ended(NO_ACCESS, user)
+            raise HTTPException(status_code=401, detail="session.needed")
+        return principal
 
     def signed_in(self, request: Request) -> bool:
         """Whether this request carries a live session (does not count as a person's action)."""
@@ -131,23 +164,23 @@ class SessionGate:
         if self._wait.waiting():
             raise HTTPException(status_code=429, detail="session.wait")
         try:
-            good = await self._sign_ins.sign_in(credential)
+            who = await self._sign_ins.sign_in(credential)
         except StoreError:
             raise HTTPException(status_code=503, detail="session.store_unavailable") from None
-        if not good:
+        if who is None:
             log = get_logger("agentzaaheen.session")
             say(log, "sign_in_failed")
             if self._wait.failed():
                 say(log, "sign_in_waiting")
             raise HTTPException(status_code=403, detail="session.sign_in_failed")
         self._wait.succeeded()
-        await self.start(request, response)
+        await self.start(request, response, who)
 
-    async def start(self, request: Request, response: Response) -> None:
-        """Start a session for a Chairman just proven by Windows Hello (sign-in or a new passkey)."""
+    async def start(self, request: Request, response: Response, user_id: UUID) -> None:
+        """Start a session for ``user_id``, just proven by Windows Hello (sign-in or a new passkey)."""
         self.end_cookie(request)  # a browser holds one session at most
-        started = self._sessions.start()
-        say(get_logger("agentzaaheen.session"), "session_started")
+        started = self._sessions.start(user_id)
+        say(get_logger("agentzaaheen.session"), "session_started", actor=f"user:{user_id}")
         if started.ended_oldest:
             await self._ended(REPLACED)
         else:
@@ -168,15 +201,16 @@ class SessionGate:
 
     async def sign_out(self, request: Request, response: Response) -> None:
         """End this browser's session (audited if one was live) and clear its cookie."""
+        user = self._sessions.who(request.cookies.get(COOKIE))
         if self.end_cookie(request):
-            await self._ended(BY_BUTTON)
+            await self._ended(BY_BUTTON, user)
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict")
 
-    async def _ended(self, reason: str) -> None:
+    async def _ended(self, reason: str, user_id: UUID | None = None) -> None:
         log = get_logger("agentzaaheen.session")
         say(log, "session_ended", reason=reason)
         try:
-            await self._sign_ins.signed_out(reason)
+            await self._sign_ins.signed_out(reason, user_id)
         except StoreError as exc:  # the line above already says it ended; the audit row is what failed
             say(log, "session_audit_failed", code=exc.code.value)
         await self._end_chats()

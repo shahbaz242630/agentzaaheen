@@ -21,7 +21,7 @@ import asyncpg
 import pytest
 from pydantic import SecretStr
 
-from agentzaaheen.core.policy import CHAIRMAN_ID, Ledger, link_owner
+from agentzaaheen.core.policy import Ledger, link_owner
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.store import (
     IDENTITY,
@@ -103,7 +103,7 @@ async def _legacy_owner(url: str, tenant: UUID) -> None:
 
 
 def test_the_legacy_owner_id_is_the_one_past_approvals_hold() -> None:
-    assert LEGACY_OWNER_ID == CHAIRMAN_ID == uuid5(NAMESPACE_URL, "agentzaaheen:user:chairman")
+    assert uuid5(NAMESPACE_URL, "agentzaaheen:user:chairman") == LEGACY_OWNER_ID
     assert str(LEGACY_OWNER_ID) in m0035_users.SQL  # the literal in the migration is the same id
 
 
@@ -167,7 +167,7 @@ def test_the_migration_makes_one_owner_per_tenant_and_gives_them_every_passkey(t
             await conn.close()
 
         async with open_db(owner_url) as db:
-            assert await migrate(db) == [35]
+            assert await migrate(db, MIGRATIONS[:35]) == [35]
 
         conn = await asyncpg.connect(owner_url)
         try:

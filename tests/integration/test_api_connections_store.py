@@ -19,12 +19,13 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api.connections import ConnectionsDesk, control_maker, services_view
 from agentzaaheen.core.broker import KeySealer
-from agentzaaheen.core.policy import Channel, ConnectPlan, ConnectVerdict, Role
+from agentzaaheen.core.policy import Channel, ConnectPlan, ConnectVerdict, Principal
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import ProbeAnswer, ProbeHttp, ProbeResult, WriteRefusal, judge_read, judge_write
 from agentzaaheen.core.sdk.connect import ConnectSettings, ProbeMethod
 from agentzaaheen.core.store import WorkspaceRow
 from agentzaaheen.core.vault import Keyring, MasterKey
+from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 
 TENANT = uuid4()
@@ -33,7 +34,7 @@ NOW = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
 RING = Keyring([MasterKey.generate("laptop-test")], "laptop-test")
 KEY = SecretStr("zk_live_" + "Q7" * 12)  # never a real key
 SETTINGS = {"account": "acme-shop"}
-ME: dict[str, Any] = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+ME: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
 WORKSPACE = WorkspaceRow(workspace_id=PROJECT, slug=f"w-{PROJECT.hex}", name="Shop")
 
 SPEC = ConnectSpec.model_validate(
@@ -87,7 +88,7 @@ class _Hello:
     async def step_up_options(self, purpose: str) -> dict[str, object]:
         return {"purpose": purpose}
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
         return NOW
 
 

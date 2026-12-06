@@ -7,7 +7,7 @@ both: Cloudflare's token gets it through the tunnel, this key gets it answered.
 Like the Claude key, it lives in the Agent Zaaheen workspace, in its own slot
 ``server_model`` / ``api_key``, and never in a file or an environment variable.
 
-Saving needs the Chairman's passkey to sign exactly this save: the challenge's
+Saving needs an admin or the owner, with their own passkey, to sign exactly this save: the challenge's
 purpose names the workspace and a short hash of the key, so a signature made for
 one key cannot save another. The key is never logged, audited or shown again;
 every save and every refusal is audited (never the key).
@@ -30,11 +30,13 @@ from uuid import UUID, uuid4
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy.access import Operation
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.claude_key import KEY_PREFIX as CLAUDE_KEY_PREFIX
 from agentzaaheen.core.policy.claude_key import KeySlot
 from agentzaaheen.core.policy.ledger import Ledger
-from agentzaaheen.core.policy.passkey_approvals import CHAIRMAN, PasskeyApprovals
+from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals
+from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
 from agentzaaheen.core.store import AllSealedSecrets, Database
 
@@ -52,6 +54,7 @@ class ModelKeyVerdict(StrEnum):
     SAVED = "model_key.saved"
     NEEDS_PASSKEY = "model_key.needs_passkey"  # sign this exact save with Windows Hello, then send it again
     PASSKEY_FAILED = "model_key.passkey_failed"
+    NOT_ALLOWED = "model_key.not_allowed"  # this person's role may not make this change
     BAD_KEY = "model_key.bad_key"
     NO_VAULT = "model_key.no_vault"  # the vault's master key file was not found at start
 
@@ -87,7 +90,7 @@ class ModelKeyStatus:
 
 
 class ModelKeyControl:
-    """Save the server model's key (with a passkey step-up) and open it for one call. Acts as the Chairman."""
+    """Save the server model's key (with a passkey step-up) and open it for one call. As the person acting."""
 
     def __init__(  # noqa: PLR0913  # the database, whose key, its slot, the passkey, the time
         self,
@@ -124,19 +127,23 @@ class ModelKeyControl:
             raise PasskeyError(ModelKeyVerdict.BAD_KEY.value)
         return await self._passkeys.step_up_options(purpose(self._workspace, key))
 
-    async def save(self, key: SecretStr, credential: dict[str, Any] | None) -> ModelKeyVerdict:
+    async def save(
+        self, key: SecretStr, credential: dict[str, Any] | None, *, principal: Principal
+    ) -> ModelKeyVerdict:
         """Seal ``key`` once Windows Hello has signed this exact save; audited either way (never the key)."""
         now = self._clock()
         if not self._slot.ready:
-            return await self._decided(ModelKeyVerdict.NO_VAULT, now)
+            return await self._decided(ModelKeyVerdict.NO_VAULT, now, principal)
         if model_key_problem(key.get_secret_value()) is not None:
-            return await self._decided(ModelKeyVerdict.BAD_KEY, now)
+            return await self._decided(ModelKeyVerdict.BAD_KEY, now, principal)
+        if not may_on_dashboard(principal.role, Operation.SAVE_KEY, now):
+            return await self._decided(ModelKeyVerdict.NOT_ALLOWED, now, principal)
         if credential is None:
             return ModelKeyVerdict.NEEDS_PASSKEY
-        if await self._passkeys.step_up(purpose(self._workspace, key), credential) is None:
-            return await self._decided(ModelKeyVerdict.PASSKEY_FAILED, now)
+        if await self._passkeys.step_up(purpose(self._workspace, key), credential, by=principal) is None:
+            return await self._decided(ModelKeyVerdict.PASSKEY_FAILED, now, principal)
         await self._slot.save(key)
-        return await self._decided(ModelKeyVerdict.SAVED, now)
+        return await self._decided(ModelKeyVerdict.SAVED, now, principal)
 
     def key_source(self) -> Callable[[], Awaitable[SecretStr]]:
         """The model client's key source: the sealed key, opened for one call (fails closed)."""
@@ -149,12 +156,14 @@ class ModelKeyControl:
 
         return opened
 
-    async def _decided(self, verdict: ModelKeyVerdict, now: datetime) -> ModelKeyVerdict:
+    async def _decided(
+        self, verdict: ModelKeyVerdict, now: datetime, principal: Principal
+    ) -> ModelKeyVerdict:
         say(get_logger("agentzaaheen.model_key"), "model_key_decided", verdict=verdict.value)
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=CHAIRMAN,
+                actor=principal.actor,
                 action="model_key.save",
                 outcome=AuditOutcome.ALLOW if verdict is ModelKeyVerdict.SAVED else AuditOutcome.DENY,
                 reason_code=verdict.value,

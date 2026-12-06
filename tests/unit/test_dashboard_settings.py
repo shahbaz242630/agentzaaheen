@@ -12,8 +12,15 @@ from datetime import time
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from agentzaaheen.core.policy import DEFAULT_SETTINGS, SavedSettings, SettingsVerdict, TenantSettings
+from agentzaaheen.core.policy import (
+    DEFAULT_SETTINGS,
+    Principal,
+    SavedSettings,
+    SettingsVerdict,
+    TenantSettings,
+)
 from agentzaaheen.core.scheduler import Schedule
+from tests.fixtures.principals import OWNER, acting_as
 from tools.dashboard_settings import LaptopSettings, schedule_source
 from tools.dashboard_switches import LaptopSwitches
 
@@ -30,7 +37,9 @@ class FakeControl:
         self.calls.append(("options", wanted))
         return {"challenge": "c"}
 
-    async def save(self, wanted: TenantSettings, credential: dict[str, Any] | None) -> SettingsVerdict:
+    async def save(
+        self, wanted: TenantSettings, credential: dict[str, Any] | None, *, principal: Principal
+    ) -> SettingsVerdict:
         self.calls.append(("save", credential))
         return SettingsVerdict.SAVED
 
@@ -56,7 +65,7 @@ def test_the_routes_reach_the_settings_control() -> None:
         return [
             (await settings.read()).settings,
             await settings.options(DEFAULT_SETTINGS),
-            await settings.save(DEFAULT_SETTINGS, {"id": "cred"}),
+            await acting_as(OWNER, settings.save(DEFAULT_SETTINGS, {"id": "cred"})),
         ]
 
     assert asyncio.run(body()) == [DEFAULT_SETTINGS, {"challenge": "c"}, SettingsVerdict.SAVED]
