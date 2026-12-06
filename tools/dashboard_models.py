@@ -19,7 +19,7 @@ Split from ``tools.dashboard`` so it stays wiring only (ADR-046).
 
 Slice 4 (Customize → Models):
 
-- A host added on the page names its own vault slots (``model:<host id>``);
+- A host added on the page names its own vault slots (``model-<host id>``);
   :func:`host_slots` opens them for each call, and the chat may reach such a
   host over https by its own name (:func:`model_reach`).
 - The Test's probe applies the strict address rules to a known cloud and a
@@ -282,7 +282,7 @@ class ModelSlots(Protocol):
         ...
 
     async def model_host_secret(self, host_id: UUID, name: str) -> SecretStr:
-        """A host's own sealed secret (``model:<host id>`` / ``name``); raises ``SourceError`` if unopened."""
+        """A host's own sealed secret (``model-<host id>`` / ``name``); raises ``SourceError`` if unopened."""
         ...
 
 

@@ -263,11 +263,11 @@ def test_the_fingerprint_and_purposes_name_exactly_these_values() -> None:
 
 
 def test_a_hosts_own_slots_are_named_by_its_id() -> None:
-    assert slot_connector(HOST_ID) == f"model:{HOST_ID}"
+    assert slot_connector(HOST_ID) == f"model-{HOST_ID}"
     assert slot_of(slot_ref(HOST_ID, "api_key")) == (HOST_ID, "api_key")
     assert slot_of(slot_ref(HOST_ID, "access_token")) == (HOST_ID, "access_token")
-    for ref in (None, "server_model/api_key", "model:office/api_key", f"model:{HOST_ID}/other",
-                f"model:{str(HOST_ID).upper()}/api_key"):  # fmt: skip
+    for ref in (None, "server_model/api_key", "model-office/api_key", f"model-{HOST_ID}/other",
+                f"model-{str(HOST_ID).upper()}/api_key"):  # fmt: skip
         assert slot_of(ref) is None
 
 
@@ -309,6 +309,6 @@ def test_a_summary_never_holds_an_address_or_a_slot_and_says_what_may_go_now() -
         False,
         False,
     )
-    assert "model:" not in repr(shown)
+    assert "model-" not in repr(shown)
     stale = summary(_row(tested_at=NOW - timedelta(days=8)), {}, NOW)
     assert (stale.data_allowed, stale.jobs) == (False, ())

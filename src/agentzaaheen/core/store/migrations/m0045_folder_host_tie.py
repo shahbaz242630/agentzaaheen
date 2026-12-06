@@ -29,6 +29,12 @@ Never edit this file once merged: fix forward with a new migration.
 NAME = "folder_host_tie"
 
 _COLUMNS = r"""
+-- Adding the foreign key checks every folder row against the hosts; that check reads both tables, so their
+-- walls are lifted for it (inside this one transaction) and put back straight after.
+ALTER TABLE agentzaaheen.local_folders NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE agentzaaheen.local_folders DISABLE ROW LEVEL SECURITY;
+ALTER TABLE agentzaaheen.model_hosts NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE agentzaaheen.model_hosts DISABLE ROW LEVEL SECURITY;
 ALTER TABLE agentzaaheen.local_folders
     ADD COLUMN approved_host uuid,
     ADD COLUMN approved_host_hash text CHECK (approved_host_hash ~ '^[0-9a-f]{64}$'),
@@ -36,6 +42,10 @@ ALTER TABLE agentzaaheen.local_folders
     ADD CONSTRAINT local_folders_host_our_server CHECK (approved_host IS NULL OR setting = 'our_server'),
     ADD CONSTRAINT local_folders_host_fk FOREIGN KEY (tenant_id, approved_host)
         REFERENCES agentzaaheen.model_hosts (tenant_id, host_id);
+ALTER TABLE agentzaaheen.local_folders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agentzaaheen.local_folders FORCE ROW LEVEL SECURITY;
+ALTER TABLE agentzaaheen.model_hosts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agentzaaheen.model_hosts FORCE ROW LEVEL SECURITY;
 """
 
 # Its own part so a test can run it again (it touches only folders not linked yet).

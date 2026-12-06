@@ -2,7 +2,7 @@
 
 - Values must pass a Test (exactly those values, key included, within 10 minutes) before they are added;
   adding needs an admin's or the owner's own passkey for exactly those values; a host starts ``cloud``.
-- A key is sealed under the host's own vault slot (``model:<host id>``); the row names the slot, the
+- A key is sealed under the host's own vault slot (``model-<host id>``); the row names the slot, the
   audit never holds the key, and removing the host deletes it (never an imported host's shared slot).
 - Only the owner marks a host private: a fresh passed test, not a known cloud, the attestation ticked,
   and a passkey for that host's id, address hash and model. It is a new row with a new id; the old one is
@@ -220,7 +220,7 @@ async def imported(r: Rig) -> None:
     await import_model_host(r.db, TENANT, OUR_SERVER, private=True, search=True, now=NOW)
 
 
-async def tested_and_added(r: Rig, draft: HostDraft) -> HostVerdict:
+async def added_after_a_test(r: Rig, draft: HostDraft) -> HostVerdict:
     verdict, report = await r.control.test(draft, principal=ADMIN)
     assert verdict is HostVerdict.DONE
     assert report is not None
@@ -340,11 +340,11 @@ def test_a_bad_draft_is_refused_before_anything_is_sent(test_db: ScratchDb) -> N
 
 def test_a_label_already_live_is_refused_and_leaves_no_sealed_key_behind(test_db: ScratchDb) -> None:
     async def use(r: Rig) -> tuple[HostVerdict, int]:
-        assert await tested_and_added(r, DRAFT) is HostVerdict.DONE
+        assert await added_after_a_test(r, DRAFT) is HostVerdict.DONE
         r.clock.now += timedelta(seconds=1)
         again = replace(DRAFT, secrets=HostSecrets(api_key=SecretStr(OTHER_KEY)))
-        verdict = await tested_and_added(r, again)
-        return verdict, len([s for s in await r.slots() if s[0].startswith("model:")])
+        verdict = await added_after_a_test(r, again)
+        return verdict, len([s for s in await r.slots() if s[0].startswith("model-")])
 
     assert rig(test_db, use) == (HostVerdict.LABEL_TAKEN, 1)
 
@@ -355,7 +355,7 @@ def test_without_the_vault_a_host_with_a_key_cannot_be_added_but_one_without_can
         with pytest.raises(PasskeyError, match=r"model_hosts\.no_vault"):
             await r.control.add_options(DRAFT)
         no_vault = await r.control.add(DRAFT, {"signs": "x"}, principal=ADMIN)
-        return [no_vault, await tested_and_added(r, LAN)]
+        return [no_vault, await added_after_a_test(r, LAN)]
 
     assert rig(test_db, use, keyring=None) == [HostVerdict.NO_VAULT, HostVerdict.DONE]
 
@@ -367,7 +367,7 @@ def test_only_the_owner_marks_a_host_private_with_the_attestation_a_fresh_test_a
     test_db: ScratchDb,
 ) -> None:
     async def use(r: Rig) -> None:
-        assert await tested_and_added(r, LAN) is HostVerdict.DONE
+        assert await added_after_a_test(r, LAN) is HostVerdict.DONE
         old = await r.live("lan-ollama")
         assert await r.control.trust("lan-ollama", attested=True, credential=None, principal=ADMIN) is (
             HostVerdict.NOT_ALLOWED
@@ -416,7 +416,7 @@ def test_only_the_owner_marks_a_host_private_with_the_attestation_a_fresh_test_a
 
 def test_a_known_cloud_is_never_marked_private(test_db: ScratchDb) -> None:
     async def use(r: Rig) -> tuple[HostVerdict, bool]:
-        assert await tested_and_added(r, CLOUDY) is HostVerdict.DONE
+        assert await added_after_a_test(r, CLOUDY) is HostVerdict.DONE
         verdict = await r.control.trust("cloudy", attested=True, credential={"signs": "x"}, principal=OWNER)
         (shown,) = await r.control.hosts()
         return verdict, shown.known_cloud
@@ -428,7 +428,7 @@ def test_taking_trust_away_is_a_new_cloud_row_and_pauses_folders_approved_for_th
     test_db: ScratchDb,
 ) -> None:
     async def use(r: Rig) -> None:
-        await tested_and_added(r, LAN)
+        await added_after_a_test(r, LAN)
         options = await r.control.trust_options("lan-ollama", attested=True)
         await r.control.trust("lan-ollama", attested=True, credential=signs(options), principal=OWNER)
         private = await r.live("lan-ollama")
@@ -451,7 +451,7 @@ def test_taking_trust_away_is_a_new_cloud_row_and_pauses_folders_approved_for_th
 def test_a_job_moves_only_to_a_host_used_for_it_whose_test_passed_with_a_passkey(test_db: ScratchDb) -> None:
     async def use(r: Rig) -> None:
         await imported(r)
-        await tested_and_added(r, LAN)
+        await added_after_a_test(r, LAN)
         lan = await r.live("lan-ollama")
         move = r.control.assign
         assert await move("embed", "lan-ollama", None, principal=ADMIN) is HostVerdict.WRONG_USE
@@ -480,7 +480,7 @@ def test_a_host_doing_a_job_is_never_removed_and_removing_deletes_only_its_own_s
 ) -> None:
     async def use(r: Rig) -> None:
         await imported(r)
-        await tested_and_added(r, DRAFT)
+        await added_after_a_test(r, DRAFT)
         added = await r.live("office-gpu")
         assert await r.control.remove("local-gemma", principal=ADMIN) is HostVerdict.STILL_ASSIGNED
         assert await r.control.remove("office-gpu", principal=MEMBER) is HostVerdict.NOT_ALLOWED
@@ -499,7 +499,7 @@ def test_a_host_doing_a_job_is_never_removed_and_removing_deletes_only_its_own_s
 def test_the_page_lists_live_hosts_with_their_jobs_and_never_a_slot(test_db: ScratchDb) -> None:
     async def use(r: Rig) -> None:
         await imported(r)
-        await tested_and_added(r, DRAFT)
+        await added_after_a_test(r, DRAFT)
         ours, gpu = await r.control.hosts()
         assert (ours.label, ours.imported, ours.data_allowed, ours.jobs) == (
             "local-gemma",
@@ -514,7 +514,7 @@ def test_the_page_lists_live_hosts_with_their_jobs_and_never_a_slot(test_db: Scr
             (),
             False,
         )
-        assert "model:" not in repr((ours, gpu))
+        assert "model-" not in repr((ours, gpu))
         assert FAKE_KEY not in repr((ours, gpu))
 
     rig(test_db, use)

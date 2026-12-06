@@ -101,7 +101,7 @@ def model_key_slot(db: Database, keyring: Keyring | None) -> SealedSlot:
 
 
 def model_host_slot(db: Database, keyring: Keyring | None, host_id: UUID, name: str) -> SealedSlot:
-    """One model host's own sealed slot (``model:<host id>`` / ``api_key`` or ``access_token``, ADR-046)."""
+    """One model host's own sealed slot (``model-<host id>`` / ``api_key`` or ``access_token``, ADR-046)."""
     slot = CredentialSlot(
         tenant_id=LAPTOP_TENANT,
         project_id=CLAUDE_WORKSPACE,

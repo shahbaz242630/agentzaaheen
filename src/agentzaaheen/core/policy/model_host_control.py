@@ -9,7 +9,7 @@ Each change follows the direction of risk (ADR-042's access table):
   until the owner says otherwise. Its values must have **passed a Test** in the
   last 10 minutes, exactly as given (key included); the passkey signs those
   exact values. A key or Cloudflare token is sealed in the vault under the
-  connector ``model:<host id>`` (``api_key``, ``access_token``); the row names
+  connector ``model-<host id>`` (``api_key``, ``access_token``); the row names
   the slots, never the secret, and the page never gets it back.
 - **Mark private** (the owner alone, with their passkey): Decision 3. The host's
   last test passed within the hour, it is no cloud door and not on the
@@ -93,7 +93,7 @@ KEY_NAME = "api_key"
 ACCESS_NAME = "access_token"  # a slot's name, not a secret
 SLOT_NAMES = frozenset({KEY_NAME, ACCESS_NAME})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-_SLOT_PREFIX = "model:"
+_SLOT_PREFIX = "model-"  # a vault connector name has no colon
 
 
 class HostVerdict(StrEnum):
@@ -178,12 +178,12 @@ def slot_connector(host_id: UUID) -> str:
 
 
 def slot_ref(host_id: UUID, name: str) -> str:
-    """A row's ``key_ref`` / ``access_ref``: ``model:<host id>/<name>``."""
+    """A row's ``key_ref`` / ``access_ref``: ``model-<host id>/<name>``."""
     return f"{slot_connector(host_id)}/{name}"
 
 
 def slot_of(ref: str | None) -> tuple[UUID, str] | None:
-    """The host id and slot name a ``model:<host id>/<name>`` reference names; ``None`` for anything else."""
+    """The host id and slot name a ``model-<host id>/<name>`` reference names; ``None`` for anything else."""
     if ref is None or not ref.startswith(_SLOT_PREFIX):
         return None
     connector, _, name = ref.partition("/")
@@ -700,7 +700,7 @@ class ModelHostControl:
         return HostVerdict.DONE
 
     async def _forget_slots(self, row: ModelHostRow, *, others: list[ModelHostRow] | tuple[()]) -> None:
-        """Delete the host's own sealed secrets (``model:<id>`` slots no live host still names)."""
+        """Delete the host's own sealed secrets (``model-<id>`` slots no live host still names)."""
         if self._slots is None:
             return
         still = {ref for other in others for ref in (other.key_ref, other.access_ref) if ref is not None}
