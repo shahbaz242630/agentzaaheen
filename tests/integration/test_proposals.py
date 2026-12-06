@@ -35,7 +35,7 @@ from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import RunTicket
 from agentzaaheen.core.sdk import ActionLevel, ActionStatus
 from agentzaaheen.core.store import Records, StoreError, StoreErrorCode
-from tests.fixtures.principals import MEMBER, OWNER, OWNER_ID, VIEWER
+from tests.fixtures.principals import ADMIN, MEMBER, OWNER, OWNER_ID, VIEWER
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_agent_mcp_tools import Rig, audited, rig, runner
 from tests.integration.test_custom_mcp_approval import PRINT
@@ -705,7 +705,7 @@ def test_a_copy_keeps_the_taint_and_a_held_one_is_never_copied_as_passed(
     assert rig(test_db, library, use) == (True, False)
 
 
-def test_a_viewer_decides_nothing_and_a_member_may_reject_but_not_approve(
+def test_a_viewer_and_a_member_decide_nothing_and_an_admin_may_reject(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
     async def use(r: Rig) -> tuple[list[DecideVerdict], int]:
@@ -717,12 +717,14 @@ def test_a_viewer_decides_nothing_and_a_member_may_reject_but_not_approve(
             (await p.reject(EVA, action, principal=VIEWER)).verdict,
             (await p.again(EVA, action, principal=VIEWER)).verdict,
             (await p.approve(EVA, action, signed, principal=MEMBER)).verdict,  # refused before the signature
-            (await p.reject(EVA, action, principal=MEMBER)).verdict,
+            (await p.reject(EVA, action, principal=MEMBER)).verdict,  # members propose; admins decide
+            (await p.reject(EVA, action, principal=ADMIN)).verdict,
         ]
         return verdicts, len(sends(r))
 
     verdicts, sent = rig(test_db, library, use)
     assert verdicts == [
+        DecideVerdict.NOT_ALLOWED,
         DecideVerdict.NOT_ALLOWED,
         DecideVerdict.NOT_ALLOWED,
         DecideVerdict.NOT_ALLOWED,

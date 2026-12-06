@@ -176,6 +176,7 @@ MEMBER_OPS = frozenset(
         Operation.PAUSE_AGENT,
         Operation.FREEZE_PROJECT,
         Operation.SWITCH_OFF,
+        Operation.REMOVE_FOLDER,  # switching a laptop folder off or forgetting it is a brake too
         Operation.REQUEST_ON,
         Operation.WITHDRAW_REQUEST,
         Operation.ASK_SCOUT,
