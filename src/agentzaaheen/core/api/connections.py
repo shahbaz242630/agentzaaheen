@@ -123,6 +123,8 @@ class MailboxView(_View):
     last_poll_at: AwareDatetime | None = None
     last_poll_code: str | None = None
     needs_reconnecting: bool = False
+    # Today's emails by class on the escalation ladder, L0 to L4 (ADR-045 E3): counts only. None: not counted.
+    classes: dict[str, int] | None = None
 
 
 class OAuthGuideView(_View):
@@ -371,6 +373,7 @@ def mailbox_view(status: MailStatus, row: ConnectionRow) -> MailboxView:
         last_poll_at=status.last_poll_at,
         last_poll_code=status.last_poll_code,
         needs_reconnecting=row.status == "failing" and row.last_read_code == RECONNECT_CODE,
+        classes=dict(status.classes) if status.classes else None,
     )
 
 

@@ -100,6 +100,7 @@ from agentzaaheen.core.runner.connections import (
     Plug,
     StoreLedger,
 )
+from agentzaaheen.core.runner.email_triage import Classifier
 from agentzaaheen.core.sdk import JsonReader, ProbeKind, ProbeResult, get_logger, probe_failed, say
 from agentzaaheen.core.store import (
     ConnectionRow,
@@ -815,10 +816,16 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
     transport: httpx.AsyncBaseTransport | None,
     repos: Mapping[str, str],
     backends: Mapping[str, SupabaseEntry],
+    classifier: Classifier | None = None,
 ) -> ConnectionsWiring | None:
-    """The wiring for this run: only with ``--switches`` (the laptop database); otherwise ``None``."""
+    """The wiring for this run: only with ``--switches`` (the laptop database); otherwise ``None``.
+
+    ``classifier`` sorts new emails with the chat's model; the caller gives one only when that model may
+    have customer data (``data_allowed``), else emails are sorted by code rules alone (ADR-045 E3).
+    """
     if laptop is None:
         return None
+    topic = ntfy_topic(env, ns.ntfy_topic_env) if ns.ntfy_topic_env else None
     found = connect_plans(registry, plugins_root, off=off)
     keys = flag_keys(
         paddle_env=ns.paddle_key_env,
@@ -835,6 +842,8 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         keyring=keyring,
         clock=clock,
         transport=transport,
+        classifier=classifier,
+        topic=topic,
     )
     return ConnectionsWiring(
         found,
@@ -844,7 +853,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         keyring=keyring,
         clock=clock,
         transport=transport,
-        topic=ntfy_topic(env, ns.ntfy_topic_env) if ns.ntfy_topic_env else None,
+        topic=topic,
         demo=ns.demo,
         keys=keys,
         env=env,

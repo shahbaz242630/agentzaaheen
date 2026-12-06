@@ -9,7 +9,7 @@
 | **Reports to** | Head of Operations |
 | **Manages** | Nobody |
 | **Highest permission** | Draft |
-| **Tools** | folder.search |
+| **Tools** | email.read, folder.search |
 | **Wakes on** | When new customer messages arrive, and daily |
 
 ## Mission

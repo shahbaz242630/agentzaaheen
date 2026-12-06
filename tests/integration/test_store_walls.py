@@ -73,6 +73,7 @@ from agentzaaheen.core.store import (
 )
 from agentzaaheen.core.store.db import _SET_SCOPE as SET_SCOPE  # the exact statement the store runs
 from agentzaaheen.core.store.email import EmailMessages, start_in
+from agentzaaheen.core.store.email_triage import Classification, EmailTriageRows
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_email_store import message as walled_email
 from tests.integration.test_policy_ledger import draft
@@ -224,6 +225,18 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await EmailMessages(here).save_poll(  # and one email read from it
             "gmail", [walled_email()], history_id="2", code="email.read_ok", at=NOW, audit=None
         )
+        [waiting] = await EmailTriageRows(here).waiting("gmail")  # and its class on the ladder (E3)
+        walled_class = Classification(
+            waiting.id,
+            "L4",
+            "attachment",
+            ("severe.attachment",),
+            "rules-only",
+            "triage.rules_only",
+            None,
+            NOW,
+        )
+        await EmailTriageRows(here).save(walled_class)
         host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
             "http://127.0.0.1:8766", private=True, search=False, now=NOW
         )

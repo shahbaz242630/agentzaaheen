@@ -119,6 +119,7 @@ from pydantic import SecretStr
 from agentzaaheen.core.api import LOCAL_HOSTS, ChatBackend, Portfolio, SamplePortfolio, create_app
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
+from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.registry import RegistryPage, registry_page, uses_from_cards
@@ -142,6 +143,7 @@ from agentzaaheen.core.policy.agent_mcp_tools import McpToolRun
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import WorkspaceTools
+from agentzaaheen.core.runner.email_triage import ModelClassifier
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
 from agentzaaheen.core.store import ScoutRun, WorkspaceRow
@@ -200,7 +202,7 @@ from tools.dashboard_sources import (
     utc_now,
 )
 from tools.dashboard_stripe import DEFAULT_CURRENCY, stripe_portfolio
-from tools.dashboard_summaries import AlertLog, LaptopSummaries
+from tools.dashboard_summaries import AlertLog, Inbox, LaptopSummaries
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
     Connected,
@@ -235,6 +237,7 @@ CONTRACT_TIME = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 HOST = "127.0.0.1"
 SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server's CPU
 ASK_TIMEOUT_S = 300.0  # one step of an asked agent: a short answer or one tool call
+TRIAGE_TIMEOUT_S = 90.0  # one email's class from the private model (longer: the email is L3)
 MEANING_TIMEOUT_S = 30.0  # 16 passages take about 4 s on the server; a question well under 1 s
 DEFAULT_PORT = 8765
 # Which card each connector feeds, on which projects (handoffs/CONNECTORS-CHECKLIST): the flags'
@@ -804,12 +807,22 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     known = connected.workspaces if connected else sample_workspaces(chosen)
     # Read again whenever a workspace is archived or brought back.
     directory = WorkspaceDirectory(known)
+    # Emails are customer data (ADR-045): the chat's host sorts them and agents read them only when
+    # data_allowed says customer data may go to it; otherwise code rules sort them alone (fail closed).
+    private_chat = switches is not None and data_allowed(routes.chat, "customer_data", now=clock())
     # Services connected on the Customize page (F21): Connect, live cards, their reader, the import banner.
     wiring = connections_for(
         ns, env, registry, plugins_root=PLUGINS_ROOT, laptop=switches, directory=directory, off=off,
         tenant=laptop_db.LAPTOP_TENANT, keyring=keyring, clock=clock, transport=transport,
         repos=repos, backends=backends,
+        classifier=_classifier(routes.chat, switches, transport) if private_chat else None,
     )  # fmt: skip
+    email = wiring.email if wiring is not None else None
+    email_reads = (
+        EmailReads(switches.database, laptop_db.LAPTOP_TENANT, directory.by_id)
+        if switches is not None and private_chat and email is not None
+        else None
+    )
     flagged, chosen = chosen, wiring.board(chosen) if wiring is not None else chosen
     # Our server folders' passages go with a project's chat question (F18 3a) and to agents asked there
     # (3b): both use the chat's host, so only when data_allowed says customer data may go to it.
@@ -828,7 +841,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         library=library,
         transport=transport,
         workspace_tools=_workspace_tools(
-            connector_reads.tools_for, *(() if folder_passages is None else (folder_passages.tools_for,))
+            connector_reads.tools_for,
+            *(() if folder_passages is None else (folder_passages.tools_for,)),
+            *(() if email_reads is None else (email_reads.tools_for,)),  # email.read (ADR-045 E3)
         ),
         briefs=project_briefs(ns.briefs) if switches is not None else None,
     )
@@ -861,6 +876,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         key_dates=key_dates,
         clock=clock,
         transport=transport,
+        inbox=email.inbox_fact if email is not None else None,
     )
     monitoring = _monitoring(
         switches,
@@ -1032,6 +1048,19 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
         except NetError:
             model = None  # the chat says why the address was refused
     return LaptopAsk(switches, model, library, workspace_tools=workspace_tools, briefs=briefs)
+
+
+def _classifier(
+    host: ModelHost | None, switches: LaptopSwitches | None, transport: httpx.AsyncBaseTransport | None
+) -> ModelClassifier | None:
+    """Email triage's model (ADR-045 E3): the chat's host. Called only once data_allowed said yes."""
+    if host is None:  # pragma: no cover  # data_allowed says no without a host
+        return None
+    try:
+        model = model_client(host, switches, timeout_s=TRIAGE_TIMEOUT_S, transport=transport)
+    except NetError:
+        return None  # the chat says why the address was refused; emails are sorted by rules alone
+    return ModelClassifier(model, host.label, timeout_s=TRIAGE_TIMEOUT_S)
 
 
 def _meaning(
@@ -1223,6 +1252,7 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
     key_dates: Sequence[KeyDate] = (),
     clock: Clock,
     transport: httpx.AsyncBaseTransport | None,
+    inbox: Inbox | None = None,
 ) -> LaptopSummaries | None:
     """The daily summaries and the morning briefing, if there is a database to keep them in."""
     if switches is None:
@@ -1253,6 +1283,7 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
         ping=_briefing_ping(env, ns.briefing_ping_env, topic),
         transport=transport,
         board=True,  # Mondays: the board's week and the Secretary's minutes (F14 slice 3)
+        inbox=inbox,  # a connected mailbox's emails by class (ADR-045 E3)
     )
 
 
@@ -1382,7 +1413,7 @@ class OurSearch:
 
 def agent_tools(*, search: bool) -> dict[str, ToolSpec]:
     """Every tool an agent run may name here; each agent gets only those its frozen job card names (F15)."""
-    return {**MONITORING_TOOLS, **web_tools(search=search), **CONNECTOR_TOOLS}
+    return {**MONITORING_TOOLS, **web_tools(search=search), **CONNECTOR_TOOLS, **EMAIL_TOOLS}
 
 
 def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:

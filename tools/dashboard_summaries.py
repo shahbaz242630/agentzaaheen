@@ -44,6 +44,7 @@ from agentzaaheen.core.api.summary import (
     BoardWeekFact,
     DailySummary,
     HeadNote,
+    InboxFact,
     MissedFact,
     ScoutFact,
     SkippedFact,
@@ -102,6 +103,8 @@ Scout = Callable[[WorkspaceRow], Awaitable[ScoutRun | None]]
 ClaudeLines = Callable[[datetime], Awaitable[tuple[str, ...]]]
 # The tenant's schedule now: zone, times and meeting day from its settings (white label A3).
 ScheduleSource = Callable[[], Awaitable[Schedule]]
+# A workspace's emails by class since a time (ADR-045 E3): counts only; None when none was classified.
+Inbox = Callable[[WorkspaceRow, datetime], Awaitable[InboxFact | None]]
 
 
 class AlertLog:
@@ -157,6 +160,7 @@ class LaptopSummaries:
         transport: httpx.AsyncBaseTransport | None = None,
         check_every_s: float = CHECK_EVERY_S,
         board: bool = False,
+        inbox: Inbox | None = None,
     ) -> None:
         self._control = control
         self._portfolio = portfolio
@@ -178,6 +182,7 @@ class LaptopSummaries:
         self._transport = transport
         self._check_every_s = check_every_s
         self._board = board
+        self._inbox = inbox
         self._gathered: date | None = None
         self._next_try: datetime | None = None
         self._task: asyncio.Task[None] | None = None
@@ -300,6 +305,7 @@ class LaptopSummaries:
         agents = await self._agents_fact(workspace, start, not_read)
         scout = await self._scout_fact(workspace, not_read)
         board = await self._board_fact(workspace, day, not_read)
+        inbox = await self._inbox_fact(workspace, start, not_read)
         alerts = (
             self._alerts.count(workspace.slug, start)
             if self._alerts is not None and workspace.slug in self._watched
@@ -318,7 +324,20 @@ class LaptopSummaries:
             board=board,
             not_read=not_read,
             previous=read_summary(previous.facts) if previous is not None else None,
+            inbox=inbox,
         )
+
+    async def _inbox_fact(
+        self, workspace: WorkspaceRow, start: datetime, not_read: list[Unread]
+    ) -> InboxFact | None:
+        """The workspace's emails by class since the window began; never "none" when it could not be read."""
+        if self._inbox is None:
+            return None
+        try:
+            return await self._inbox(workspace, start)
+        except StoreError as exc:
+            not_read.append(Unread(title="Inbox", reason=exc.code.value))
+            return None
 
     async def _agents_fact(
         self, workspace: WorkspaceRow, start: datetime, not_read: list[Unread]

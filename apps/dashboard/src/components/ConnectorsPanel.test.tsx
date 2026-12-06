@@ -810,6 +810,31 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     expect(within(zed).getAllByRole("button", { name: "Connect Gmail on Zed" })[0]).toBeEnabled();
   });
 
+  it("counts today's emails by class only: severe and high priority first, never an email's words", async () => {
+    const flagged = { ...MAIL_LIVE, mailbox: { ...MAILBOX, classes: { L0: 2, L1: 0, L2: 1, L3: 2, L4: 1 } } };
+    const calm = {
+      ...MAIL_LIVE,
+      connector: "gmail2",
+      mailbox: { ...MAILBOX, address: "help@example.com", classes: { L0: 1, L1: 0, L2: 3, L3: 0, L4: 0 } },
+    };
+    const high = {
+      ...MAIL_LIVE,
+      connector: "gmail3",
+      mailbox: { ...MAILBOX, address: "sales@example.com", classes: { L0: 0, L1: 0, L2: 0, L3: 1, L4: 0 } },
+    };
+    serve({ "GET /api/connections": [[200, page(flagged, calm, high)]] });
+    render(<ConnectorsPanel canSign />);
+    const [first, second, third] = await screen.findAllByLabelText("Inbox today by class");
+    expect(first).toHaveTextContent("1 severe");
+    expect(first).toHaveTextContent("2 high priority");
+    expect(first).toHaveTextContent("3 other");
+    expect(second).toHaveTextContent("Nothing escalated today (4 sorted)");
+    expect(second).not.toHaveTextContent("severe");
+    expect(third).toHaveTextContent("1 high priority");
+    expect(third).toHaveTextContent("0 other");
+    expect(third).not.toHaveTextContent("severe");
+  });
+
   it("says a mailbox waiting for its first check, one email, and a failing one without a reason", async () => {
     const first = { ...MAIL_LIVE, mailbox: { ...MAILBOX, read_today: 1, last_poll_at: null } };
     const failing = { ...MAIL_LIVE, connector: "gmail2", status: "failing" as const };

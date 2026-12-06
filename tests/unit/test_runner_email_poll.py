@@ -352,6 +352,43 @@ def test_one_mailbox_crashing_never_stops_the_round() -> None:
     assert any(s[0] == "blank" for s in store.said)
 
 
+# ---- triage after each poll (ADR-045 E3) ---------------------------------------------------------------
+
+
+@dataclass
+class _Triage:
+    fails: bool = False
+    seen: list[tuple[str, str]] = field(default_factory=list)
+
+    async def round(self, row: ConnectionRow, project: str) -> int:
+        self.seen.append((row.connector, project))
+        if self.fails:
+            raise RuntimeError("bug")
+        return 1
+
+
+def test_each_mailbox_is_triaged_right_after_its_poll_even_when_the_poll_failed() -> None:
+    triage = _Triage()
+    store = _Store(rows=[row(), row("unknown")])
+    run(poller(store, triage=triage).round())
+    assert triage.seen == [("gmail", "shop")]  # a connector with no reader is neither read nor triaged
+    assert store.saved
+    broken = _Store()
+    broken.box = None  # the poll fails (no mailbox row): emails kept earlier are still triaged
+    again = _Triage()
+    run(poller(broken, triage=again).round())
+    assert again.seen == [("gmail", "shop")]
+
+
+def test_triage_failing_never_stops_reading(capsys: pytest.CaptureFixture[str]) -> None:
+    store = _Store(rows=[row(), row()])
+    triage = _Triage(fails=True)
+    run(poller(store, triage=triage).round())
+    assert len(triage.seen) == 2
+    assert len(store.saved) == 2
+    assert "classify one mailbox" in capsys.readouterr().err
+
+
 # ---- the 30-day blanking and the loop --------------------------------------------------------------
 
 

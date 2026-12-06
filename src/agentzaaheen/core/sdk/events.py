@@ -1713,6 +1713,37 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Something unexpected went wrong; the reader carries on and tries again in a few minutes.",
         next=_SEE_DASHBOARD,
     ),
+    # ---- email triage: the escalation ladder L0-L4 (ADR-045 E3); counts and codes, never an email's words
+    "email_triaged": LogEvent(
+        "info",
+        what="Triage put {count} new email(s) of the {source} mailbox of {project} on the escalation ladder; "
+        "{entries} escalated (L3 or L4); the model ({model}) failed or was unsure on {failing}.",
+        why="After each poll, code rules and (only when it may read customer data) the customer's own "
+        "private model give each email a class; the model can only raise a class, and anything unclear "
+        "becomes L3.",
+    ),
+    "email_severe_alerted": LogEvent(
+        "info",
+        what="The owner was told on their phone that a severe (L4) email is waiting in the {source} mailbox "
+        "of {project}.",
+        why="A severe email (money, legal, complaint, security, an attachment, text addressed to the AI or a "
+        "failed sender check) is told at once, with no words of the email in the alert.",
+    ),
+    "email_severe_not_alerted": LogEvent(
+        "warning",
+        what="A severe (L4) email in the {source} mailbox of {project} could not be told to the owner's "
+        "phone ({code}).",
+        why="No ntfy topic is set, or ntfy refused or did not answer; the alert is not tried again, but the "
+        "email is still counted on the Connectors card and in the morning briefing.",
+        next="Set the ntfy topic (--ntfy-topic-env) so severe emails reach the phone, and check the "
+        "Connectors tab for waiting emails.",
+    ),
+    "email_tool_read": LogEvent(
+        "info",
+        what="An agent in {project} read {count} stored email(s) with {tool}.",
+        why="An agent whose job card lists email.read reads its own project's stored emails, fenced as "
+        "untrusted; after that its run can no longer use any tool that reaches outside.",
+    ),
 }
 
 # Registered ahead of the code that says them (F21 slice 1), so every slice uses the same names and words.

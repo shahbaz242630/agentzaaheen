@@ -19,7 +19,14 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api import SamplePortfolio
 from agentzaaheen.core.api.agents import AgentOut, WorkspaceAgentsOut
-from agentzaaheen.core.api.summary import AgentsFact, MissedFact, ScoutFact, SkippedFact, read_summary
+from agentzaaheen.core.api.summary import (
+    AgentsFact,
+    InboxFact,
+    MissedFact,
+    ScoutFact,
+    SkippedFact,
+    read_summary,
+)
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.notify import Alert
 from agentzaaheen.core.policy import RunsReport, SkippedRun, SummaryControl
@@ -330,3 +337,25 @@ def test_settings_that_cannot_be_read_keep_the_last_schedule_known() -> None:
     assert asyncio.run(summaries.schedule()) == later  # the read failed: the last one known is kept
     never = job(Store(), schedule=settings_source(down))
     assert asyncio.run(never.schedule()) == Schedule(zone=DUBAI)  # never read: the start-up zone's defaults
+
+
+# ---- a connected mailbox's emails by class (ADR-045 E3) -------------------------------------------------
+
+
+def test_the_inbox_counts_reach_the_summary_and_a_failed_read_is_listed() -> None:
+    seen: list[datetime] = []
+
+    async def counts(_w: WorkspaceRow, since: datetime) -> InboxFact | None:
+        seen.append(since)
+        return InboxFact(severe=1, high=2, other=3)
+
+    async def down(_w: WorkspaceRow, _since: datetime) -> InboxFact | None:
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+
+    summary = run_(Store(), inbox=counts)
+    assert summary.inbox == InboxFact(severe=1, high=2, other=3)
+    assert seen == [summary.window_start]
+    failed = run_(Store(), inbox=down)
+    assert failed.inbox is None
+    assert ("Inbox", "store.unavailable") in [(u.title, u.reason) for u in failed.unread]
+    assert run_(Store()).inbox is None  # no mailbox wiring: no inbox line

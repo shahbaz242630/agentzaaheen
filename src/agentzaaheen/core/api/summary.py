@@ -169,6 +169,24 @@ class BoardWeekFact(_View):
     minutes: bool = False
 
 
+class InboxFact(_View):
+    """The workspace's emails put on the escalation ladder in the window (ADR-045 E3): counts by class only.
+
+    ``severe`` is L4, ``high`` is L3, ``other`` is L0 to L2. Never a subject, a sender or a body.
+    """
+
+    severe: int = Field(ge=0)
+    high: int = Field(ge=0)
+    other: int = Field(ge=0)
+
+
+def inbox_fact(classes: dict[str, int]) -> InboxFact | None:
+    """Counts by class (``L0``-``L4``) as a summary fact; ``None`` when no email was classified."""
+    severe, high = classes.get("L4", 0), classes.get("L3", 0)
+    other = sum(classes.get(c, 0) for c in ("L0", "L1", "L2"))
+    return InboxFact(severe=severe, high=high, other=other) if severe + high + other else None
+
+
 class DailySummary(_View):
     """One workspace's day, as saved (``daily_summaries.facts``) and shown."""
 
@@ -188,6 +206,7 @@ class DailySummary(_View):
     agents: AgentsFact | None = None
     scout: ScoutFact | None = None
     board: BoardWeekFact | None = None  # Mondays only
+    inbox: InboxFact | None = None  # a connected mailbox's emails by class (ADR-045 E3)
 
     @property
     def nothing_to_report(self) -> bool:
@@ -198,7 +217,13 @@ class DailySummary(_View):
             and self.agents is None
             and self.scout is None
             and self.board is None
+            and self.inbox is None
         )
+
+    @property
+    def emails_waiting(self) -> bool:
+        """A severe (L4) or high-priority (L3) email came in during the window."""
+        return self.inbox is not None and bool(self.inbox.severe or self.inbox.high)
 
 
 def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact, then the window
@@ -215,6 +240,7 @@ def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact
     board: BoardWeekFact | None = None,
     not_read: Sequence[Unread] = (),
     previous: DailySummary | None = None,
+    inbox: InboxFact | None = None,
 ) -> DailySummary:
     """The workspace's summary for ``day``, from facts code already holds."""
     unread: list[Unread] = []
@@ -247,6 +273,7 @@ def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact
         agents=agents,
         scout=scout,
         board=board,
+        inbox=inbox,
     )
 
 
@@ -338,7 +365,18 @@ def first_line(summary: DailySummary) -> str:
         parts.append(f"scout recommends {_count(len(summary.scout.recommended), 'role')}")
     if summary.board is not None:
         parts.append(_board_week(summary.board))
+    if summary.inbox is not None:
+        parts.append(_inbox(summary.inbox))
     return "; ".join(parts) + "."
+
+
+def _inbox(inbox: InboxFact) -> str:
+    """The emails' line: severe and high-priority counts first, never an email's words."""
+    flagged = [f"{inbox.severe} severe"] if inbox.severe else []
+    flagged += [f"{inbox.high} high priority"] if inbox.high else []
+    if not flagged:
+        return f"{_count(inbox.other, 'email')} sorted, none escalated"
+    return f"{_count(inbox.severe + inbox.high + inbox.other, 'email')} ({', '.join(flagged)})"
 
 
 def _board_week(week: BoardWeekFact) -> str:
@@ -406,7 +444,9 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
         lines.append(f"Made late, at {local_time}: the dashboard was not running at the usual time.")
     if summaries:
         needs = [
-            s for s in summaries if s.health in {Health.ALERT, Health.WARN} or s.unread or _any_missed(s)
+            s
+            for s in summaries
+            if s.health in {Health.ALERT, Health.WARN} or s.unread or _any_missed(s) or s.emails_waiting
         ]
         lines.append(f"{_count(len(summaries), 'project')}; {len(needs)} need a look.")
     else:
