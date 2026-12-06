@@ -496,6 +496,8 @@ def test_a_failing_drafter_proposes_nothing_and_unreadable_grants_give_nothing(
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("broken")
+        if calls["n"] == 3:
+            return "email.no_reply_class"  # a drafter that refuses names why, and nothing is proposed
         return DraftPlan(payload={"body": "Plain words."})  # no recipient: the ordinary leak check
 
     async def tools(_workspace: UUID) -> RunTools:
@@ -512,13 +514,14 @@ def test_a_failing_drafter_proposes_nothing_and_unreadable_grants_give_nothing(
             support = await _agent(db, library)
             control = AgentControl(db, TENANT, library, lambda: NOW)
             target = Target(kind=EMAIL_THREAD, ref=str(uuid4()))
-            agent = Drafting(steps=(({"body": "a"}, target), ({"body": "b"}, target)))
+            agent = Drafting(steps=tuple(({"body": word}, target) for word in ("a", "b", "c")))
             ok = Runner(db, TENANT, control, EMAIL_TOOLS, lambda: NOW, names=NAMES, workspace_tools=tools,
                         grants=granted)  # fmt: skip
             assert (await ok.run(SHOP, support, agent)).outcome is RunOutcome.OK
-            failed, plain = agent.answers
+            failed, plain, refused = agent.answers
             assert (failed.allowed, failed.reason) == (False, "door.draft_failed")
             assert plain.proposal_id is not None
+            assert (refused.allowed, refused.reason) == (False, "email.no_reply_class")
             broken = Runner(db, TENANT, control, EMAIL_TOOLS, lambda: NOW, names=NAMES, workspace_tools=tools,
                             grants=unreadable)  # fmt: skip
             denied = await broken.run(SHOP, support, Drafting())
