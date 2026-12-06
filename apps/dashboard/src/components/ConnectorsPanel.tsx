@@ -39,6 +39,7 @@ import {
   type ConnectionStatus,
   type ConnectionsPage,
   type MailboxView,
+  type OAuthClientInput,
   type OAuthResult,
   type OAuthReturn,
   type ProjectConnections,
@@ -92,28 +93,72 @@ const STEPS: { step: Step; label: string }[] = [
 ];
 // The same steps for a service with no key: nothing to make, only settings to fill in.
 const KEYLESS_LABELS: Partial<Record<Step, string>> = { guide: "What it watches", key: "Settings" };
-// And for a service you sign in to with your own OAuth app (Gmail, ADR-045): no key at all.
-const OAUTH_LABELS: Partial<Record<Step, string>> = {
-  guide: "Make the OAuth app",
-  key: "Client ID and secret",
-  result: "Sign in at Google",
-};
+// And for a service you sign in to with your own OAuth app (Gmail, Outlook; ADR-045): no key at all.
+function oauthLabels(words: ProviderWords): Partial<Record<Step, string>> {
+  return { guide: "Make the OAuth app", key: "Client ID and secret", result: `Sign in at ${words.name}` };
+}
 const GOOGLE_CLIENT_ID = /^[0-9]{1,30}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$/;
+const MICROSOFT_CLIENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A Microsoft app's directory, as the server checks it: a fixed word, a directory GUID, or a domain.
+const DIRECTORY_WORDS = new Set(["common", "organizations", "consumers"]);
+const DIRECTORY_DOMAIN = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const MIN_SECRET = 10;
 const MAX_SECRET = 200;
 
+// The words that name where a sign-in service signs in (Google for Gmail, Microsoft for Outlook).
+export interface ProviderWords {
+  name: string;
+  console: string;
+  clientHint: string;
+  clientWrong: string;
+  stopped: string;
+  cancelled: string;
+}
+const PROVIDERS: { google: ProviderWords; microsoft: ProviderWords } = {
+  google: {
+    name: "Google",
+    console: "Google Cloud",
+    clientHint: "….apps.googleusercontent.com",
+    clientWrong: "The client ID should end .apps.googleusercontent.com: copy it again from Google Cloud.",
+    stopped: "it was cancelled, the password changed, or a test app ran past 7 days",
+    cancelled: "(and cancelled at Google where it answered)",
+  },
+  microsoft: {
+    name: "Microsoft",
+    console: "Microsoft Entra",
+    clientHint: "00000000-0000-0000-0000-000000000000",
+    clientWrong: "The client ID should be the app's Application (client) ID, a GUID: copy it again from Microsoft Entra.",
+    stopped: "it was cancelled, the password changed, or an admin removed the app's access",
+    cancelled: "(Microsoft lets no app cancel its own access: remove it under your account's apps too)",
+  },
+};
+
+// The words for a provider; Google's when the service does not say (a Gmail card from before Outlook).
+export function providerWords(provider: string | null | undefined): ProviderWords {
+  return provider === "microsoft" ? PROVIDERS.microsoft : PROVIDERS.google;
+}
+
 // Why a pasted OAuth client id or secret can't be right (never quoting them), or null (the server checks again).
-export function clientProblem(clientId: string, secret: string): string | null {
-  if (clientId !== "" && !GOOGLE_CLIENT_ID.test(clientId)) {
-    return "The client ID should end .apps.googleusercontent.com: copy it again from Google Cloud.";
-  }
+export function clientProblem(clientId: string, secret: string, provider = "google"): string | null {
+  const words = providerWords(provider);
+  const shape = provider === "microsoft" ? MICROSOFT_CLIENT_ID : GOOGLE_CLIENT_ID;
+  if (clientId !== "" && !shape.test(clientId)) return words.clientWrong;
   if (secret !== "" && (secret.length < MIN_SECRET || secret.length > MAX_SECRET || /\s/.test(secret))) {
-    return "The client secret should be one line with no spaces: copy it again from Google Cloud.";
+    return `The client secret should be one line with no spaces: copy it again from ${words.console}.`;
   }
   return null;
 }
 
-// What Google sent back, moved by the server into the fragment (`#oauth=state=...&code=...`); null otherwise.
+// Why a typed Microsoft directory can't be right, or null (empty means "common"; the server checks again).
+export function directoryProblem(directory: string): string | null {
+  const typed = directory.trim().toLowerCase();
+  if (typed === "" || DIRECTORY_WORDS.has(typed) || MICROSOFT_CLIENT_ID.test(typed) || DIRECTORY_DOMAIN.test(typed)) {
+    return null;
+  }
+  return "The directory is common, organizations, consumers, your Directory (tenant) ID or your domain.";
+}
+
+// What the provider sent back, moved by the server into the fragment (`#oauth=state=...&code=...`); null otherwise.
 // (A stand-in window may have no fragment at all.)
 export function readOAuthReturn(hash: string | undefined): OAuthReturn | null {
   if (hash?.startsWith("#oauth=") !== true) return null;
@@ -123,7 +168,7 @@ export function readOAuthReturn(hash: string | undefined): OAuthReturn | null {
   return { state, code: values.get("code"), error: values.get("error") };
 }
 
-// The redirect address the customer registers at Google: this dashboard's own, as the browser reaches it.
+// The redirect address the customer registers with their OAuth app: this dashboard's own, as the browser reaches it.
 export function callbackAddress(origin: string, guide: ConnectGuide): string | null {
   return guide.oauth == null ? null : `${origin}${guide.oauth.callback_path}`;
 }
@@ -258,6 +303,7 @@ function MailboxLine({ mailbox }: { mailbox: MailboxView }) {
 function ServiceLine({ service }: { service: ConnectService }) {
   const name = service.display_name;
   const signedIn = service.write_proof === "scopes";
+  const words = providerWords(service.provider);
   if (signedIn && service.status === "live" && service.mailbox != null) {
     return <MailboxLine mailbox={service.mailbox} />;
   }
@@ -265,7 +311,7 @@ function ServiceLine({ service }: { service: ConnectService }) {
     return (
       <p className="text-xs text-ink">
         {service.mailbox?.needs_reconnecting === true
-          ? `Needs reconnecting: Google no longer accepts its access (it was cancelled, the password changed, or a test app ran past 7 days). Connect it again.`
+          ? `Needs reconnecting: ${words.name} no longer accepts its access (${words.stopped}). Connect it again.`
           : `Its last reads failed. Connect it again if this goes on.`}
       </p>
     );
@@ -308,7 +354,7 @@ function ServiceLine({ service }: { service: ConnectService }) {
         <p className="text-xs text-muted">
           Disconnected{service.status_at !== null ? ` ${ago(service.status_at)}` : ""}.
           {signedIn
-            ? " Its access was deleted here (and cancelled at Google where it answered); Connect to read it again."
+            ? ` Its access was deleted here ${words.cancelled}; Connect to read it again.`
             : needsKey(service)
               ? " Its key was deleted; Connect to use it again."
               : " Connect to watch it again."}
@@ -318,7 +364,7 @@ function ServiceLine({ service }: { service: ConnectService }) {
       return (
         <p className="text-xs text-muted">
           {signedIn
-            ? "Not connected. Connect it by signing in with your own Google OAuth app: read-only access."
+            ? `Not connected. Connect it by signing in with your own ${words.name} OAuth app: read-only access.`
             : needsKey(service)
               ? "Not connected. Connect it with a read-only key."
               : "Not connected. Connect it by typing the addresses to watch: no key needed."}
@@ -570,9 +616,11 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
   const [result, setResult] = useState<ConnectResult | null>(null);
   const [loading, setLoading] = useState(preset);
   const [attested, setAttested] = useState(false);
-  // A sign-in service (ADR-045): the customer's own OAuth client, and Google's page once a sign-in started.
+  // A sign-in service (ADR-045): the customer's own OAuth client (and, for Microsoft, its directory), and the
+  // provider's page once a sign-in started.
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
+  const [directory, setDirectory] = useState("common");
   const [signInUrl, setSignInUrl] = useState<string | null>(null);
   const intent = start.intent;
 
@@ -637,10 +685,14 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
   // A service with no key (uptime): settings only, confirmed with Windows Hello; nothing to paste or test.
   const keyless = guide !== null && !needsKey(guide);
   const oauth = guide?.oauth ?? null;
+  const words = providerWords(oauth?.provider);
+  const microsoft = oauth?.provider === "microsoft";
   const callback = guide === null ? null : callbackAddress(window.location.origin, guide);
   const cleanClientId = clientId.trim();
   const cleanSecret = clientSecret.trim();
-  const clientWrong = clientProblem(cleanClientId, cleanSecret);
+  const cleanDirectory = directory.trim().toLowerCase() || "common";
+  const clientWrong =
+    clientProblem(cleanClientId, cleanSecret, oauth?.provider) ?? (microsoft ? directoryProblem(directory) : null);
   const clientReady = cleanClientId !== "" && cleanSecret !== "" && clientWrong === null;
   const settingsReady = Object.values(settingProblems).every((p) => p === null);
   const ready =
@@ -649,11 +701,13 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
     (keyless ||
       ((!needsWord || attested) && cleanedKey !== "" && keyWrong === null && endsWrong === null));
 
-  // A sign-in: Windows Hello signs this client, then the browser goes to Google. Nothing is kept until it comes
-  // back and the server proves the grant (exact read-only scope, a read). The secret box empties when sent.
+  // A sign-in: Windows Hello signs this client, then the browser goes to the provider. Nothing is kept until it
+  // comes back and the server proves the grant (exact read-only scopes, a read). The secret box empties when sent.
   function signIn() {
     if (!clientReady || slug === null || connector === null) return;
-    const input = { client_id: cleanClientId, client_secret: cleanSecret };
+    const input: OAuthClientInput = microsoft
+      ? { client_id: cleanClientId, client_secret: cleanSecret, tenant: cleanDirectory }
+      : { client_id: cleanClientId, client_secret: cleanSecret };
     setClientSecret("");
     setProblem(null);
     setStep("checking");
@@ -719,7 +773,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
     );
   }
 
-  const labels = oauth !== null ? OAUTH_LABELS : keyless ? KEYLESS_LABELS : {};
+  const labels = oauth !== null ? oauthLabels(words) : keyless ? KEYLESS_LABELS : {};
   const shownSteps = STEPS.filter(({ step: s }) => !preset || (s !== "project" && s !== "service")).map((one) => ({
     ...one,
     label: labels[one.step] ?? one.label,
@@ -923,9 +977,9 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
                 </div>
               )}
               <p className="mt-2 text-xs text-muted">
-                It is your own app: nobody else's app ever sees your mail. After you sign in we check Google gave exactly
-                read-only access and that the mailbox can be read; anything wider is refused and cancelled, and nothing is
-                saved. Emails are read by code every few minutes; only counts are shown.
+                It is your own app: nobody else's app ever sees your mail. After you sign in we check {words.name} gave
+                exactly read-only access and that the mailbox can be read; anything wider is refused and nothing is saved.
+                Emails are read by code every few minutes; only counts are shown.
               </p>
             </div>
           ) : keyless ? (
@@ -1002,11 +1056,33 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
               }}
               autoComplete="off"
               spellCheck={false}
-              placeholder="….apps.googleusercontent.com"
+              placeholder={words.clientHint}
               className={FIELD_MONO}
             />
             <p className="mt-1 text-xs text-muted">Not secret: kept with the connection.</p>
           </div>
+          {microsoft && (
+            <div>
+              <label htmlFor={`${ids}-directory`} className={LABEL}>
+                Directory
+              </label>
+              <input
+                id={`${ids}-directory`}
+                value={directory}
+                onChange={(event) => {
+                  setDirectory(event.target.value);
+                }}
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={253}
+                className={FIELD_MONO}
+              />
+              <p className="mt-1 text-xs text-muted">
+                Your Directory (tenant) ID for one organisation; common for any work or personal account; organizations
+                for work accounts only; consumers for personal accounts only. Not secret: kept with the connection.
+              </p>
+            </div>
+          )}
           <div>
             <label htmlFor={`${ids}-client-secret`} className={LABEL}>
               Client secret
@@ -1233,7 +1309,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
       {step === "checking" && (
         <p ref={heading} tabIndex={-1} role="status" className="text-[13px] text-body outline-none">
           {oauth !== null
-            ? `Confirm with Windows Hello, then Google asks you to allow read-only access to ${name}. Nothing is saved until you come back and the access is proven read-only.`
+            ? `Confirm with Windows Hello, then ${words.name} asks you to allow read-only access to ${name}. Nothing is saved until you come back and the access is proven read-only.`
             : keyless
               ? `Confirm with Windows Hello to let ${name} watch these addresses. Nothing is saved or asked until you do.`
               : `Confirm with Windows Hello, then we test the key with ${name}: one read it must be allowed, and one change it must be refused. Nothing is saved unless both go as they should.`}
@@ -1242,9 +1318,9 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
 
       {step === "result" && signInUrl !== null && (
         <p ref={heading} tabIndex={-1} role="status" className="text-[13px] text-body outline-none">
-          Taking you to Google to sign in. If nothing happens,{" "}
+          Taking you to {words.name} to sign in. If nothing happens,{" "}
           <a href={signInUrl} className="underline">
-            open Google's sign-in page
+            open {words.name}'s sign-in page
           </a>
           .
         </p>
@@ -1333,7 +1409,8 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
   );
 }
 
-// Back from Google (ADR-045): the page sends what came back, signed in, from its own origin, and says how it went.
+// Back from the provider (ADR-045): the page sends what came back, signed in, from its own origin, and says how
+// it went.
 // Shown wherever the dashboard opens; the values were already taken out of the address bar.
 export function OAuthReturnNote({ back, onOpen }: { back: OAuthReturn; onOpen: () => void }) {
   const [answer, setAnswer] = useState<{ result: OAuthResult } | { problem: string } | null>(null);
@@ -1353,7 +1430,7 @@ export function OAuthReturnNote({ back, onOpen }: { back: OAuthReturn; onOpen: (
   if (answer === null) {
     return (
       <p role="status" className={NOTE_PLAIN}>
-        Checking the access Google gave…
+        Checking the access you allowed…
       </p>
     );
   }

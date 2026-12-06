@@ -768,6 +768,8 @@ export const ConnectService = z.strictObject({
   needs_key: z.boolean().optional(),
   // A connected mailbox's card facts (sign-in services only).
   mailbox: MailboxView.nullable().optional(),
+  // Who a sign-in service signs in at ("google", "microsoft"), so the card names the right one.
+  provider: z.string().nullable().optional(),
 });
 export type ConnectService = z.infer<typeof ConnectService>;
 export const ProjectConnections = z.strictObject({ slug: item, name: z.string(), services: z.array(ConnectService) });
@@ -841,8 +843,10 @@ export type OAuthResult = z.infer<typeof OAuthResult>;
 export interface OAuthClientInput {
   client_id: string;
   client_secret: string;
+  // A Microsoft app's directory (Outlook): common, organizations, consumers, its GUID or its domain.
+  tenant?: string;
 }
-// What came back from Google, moved by the server from the address into the page's fragment.
+// What came back from the provider, moved by the server from the address into the page's fragment.
 export interface OAuthReturn {
   state: string;
   code: string | null;

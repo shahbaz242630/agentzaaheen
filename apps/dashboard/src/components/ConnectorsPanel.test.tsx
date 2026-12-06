@@ -12,7 +12,9 @@ import {
   callbackAddress,
   canReconnect,
   clientProblem,
+  directoryProblem,
   keyProblem,
+  providerWords,
   readOAuthReturn,
   settingProblem,
 } from "./ConnectorsPanel";
@@ -901,7 +903,7 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     const onOpen = vi.fn();
     const back = { state: "s".repeat(43), code: "fake-code-1", error: null };
     const { rerender } = render(<OAuthReturnNote back={back} onOpen={onOpen} />);
-    expect(screen.getByRole("status")).toHaveTextContent("Checking the access Google gave");
+    expect(screen.getByRole("status")).toHaveTextContent("Checking the access you allowed");
     expect(await screen.findByText("Mailbox connected. Connected.")).toBeInTheDocument();
     rerender(<OAuthReturnNote back={back} onOpen={onOpen} />);
     await userEvent.click(screen.getByRole("button", { name: "Open Connectors" }));
@@ -940,5 +942,114 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       "oauth_token_refused", "oauth_scopes_extra", "oauth_scopes_missing", "oauth_no_refresh_token", "oauth_read_failed"]) {
       expect(CONNECT_PROBLEM[`connect.${code}`]).toMatch(/\.$/);
     }
+  });
+});
+
+describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)", () => {
+  // Made up at run time: GUID-shaped but all repeated digits, never a real app or directory.
+  const CLIENT_ID = "0000aaaa-11bb-4cc2-8dd3-" + "e".repeat(6) + "4".repeat(6);
+  const DIRECTORY = "00000000-1111-4111-8111-" + "1".repeat(12);
+  const SECRET = "fake~entra." + "s".repeat(30);
+  const SCOPES = ["https://graph.microsoft.com/Mail.Read", "https://graph.microsoft.com/User.Read", "offline_access"];
+  const SIGN_IN = `https://login.microsoftonline.com/${DIRECTORY}/oauth2/v2.0/authorize?state=` + "s".repeat(43);
+  const OUTLOOK_GUIDE: ConnectGuide = {
+    connector: "outlook",
+    display_name: "Outlook",
+    steps: ["Register an app in Microsoft Entra.", "Add the redirect address below."],
+    deep_link: "https://entra.microsoft.com/",
+    required_read_permissions: ["Graph, delegated: Mail.Read (read your mail)"],
+    settings: [],
+    key_label: null,
+    key_format: "oauth",
+    key_prefix: null,
+    expiry: "none",
+    default_days: null,
+    write_proof: "scopes",
+    unverified_reason: null,
+    needs_key: false,
+    key_refusals: [],
+    attest_required: false,
+    oauth: { provider: "microsoft", scopes: SCOPES, callback_path: "/api/oauth/callback" },
+  };
+  const OUTLOOK_OFF: ConnectService = {
+    ...NOT_CONNECTED,
+    connector: "outlook",
+    display_name: "Outlook",
+    write_proof: "scopes",
+    needs_key: false,
+    mailbox: null,
+    provider: "microsoft",
+  };
+  const page = (...services: ConnectService[]): ConnectionsPage => ({
+    available: true,
+    projects: [{ slug: "eva", name: "Eva", services }],
+  });
+
+  it("names Microsoft on the card, and says its access cannot be cancelled by the app", async () => {
+    const reconnect = {
+      ...OUTLOOK_OFF,
+      status: "failing" as const,
+      mailbox: { address: "support@example.com", read_today: 0, last_poll_at: null, last_poll_code: null, needs_reconnecting: true },
+    };
+    const gone = { ...OUTLOOK_OFF, connector: "outlook2", status: "disconnected" as const };
+    serve({ "GET /api/connections": [[200, page(reconnect, gone, { ...OUTLOOK_OFF, connector: "outlook3" })]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText(/Needs reconnecting: Microsoft no longer accepts its access/)).toBeInTheDocument();
+    expect(screen.getByText(/Microsoft lets no app cancel its own access/)).toBeInTheDocument();
+    expect(screen.getByText(/signing in with your own Microsoft OAuth app/)).toBeInTheDocument();
+  });
+
+  it("asks for the directory too, checks it, and sends it with the client to be signed", async () => {
+    const credentials = windowsHello();
+    vi.stubGlobal("navigator", { credentials, clipboard: { writeText: vi.fn(() => Promise.resolve()) } });
+    vi.stubGlobal("location", { hostname: "localhost", port: "8765", origin: "http://localhost:8765" });
+    const navigate = vi.fn();
+    const fetch = serve({
+      "GET /api/connections": [[200, page(OUTLOOK_OFF)]],
+      "GET /api/connections/eva/outlook/guide": [[200, OUTLOOK_GUIDE]],
+      "POST /api/connections/eva/outlook/oauth/start": [NEEDS, [200, { url: SIGN_IN }]],
+      "POST /api/connections/eva/outlook/oauth/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign navigate={navigate} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect Outlook on Eva" }));
+    expect(await screen.findByRole("heading", { name: "Make your own OAuth app for Outlook" })).toBeInTheDocument();
+    expect(screen.getByText(/we check Microsoft gave/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "I have the client ID" }));
+    expect(screen.getByLabelText("Client ID")).toHaveAttribute("placeholder", "00000000-0000-0000-0000-000000000000");
+    expect(screen.getByLabelText("Directory")).toHaveValue("common");
+
+    const go = screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" });
+    await userEvent.type(screen.getByLabelText("Client ID"), "1234-abc.apps.googleusercontent.com");
+    expect(screen.getByText(/Application \(client\) ID, a GUID/)).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("Client ID"));
+    await userEvent.type(screen.getByLabelText("Client ID"), CLIENT_ID);
+    await userEvent.type(screen.getByLabelText("Client secret"), SECRET);
+    await userEvent.clear(screen.getByLabelText("Directory"));
+    await userEvent.type(screen.getByLabelText("Directory"), "evil.example.com/x");
+    expect(screen.getByText(/The directory is common, organizations, consumers/)).toBeInTheDocument();
+    expect(go).toBeDisabled();
+    await userEvent.clear(screen.getByLabelText("Directory"));
+    await userEvent.type(screen.getByLabelText("Directory"), ` ${DIRECTORY.toUpperCase()} `);
+    await userEvent.click(go);
+
+    expect(await screen.findByText(/Taking you to Microsoft/)).toBeInTheDocument();
+    expect(navigate).toHaveBeenCalledWith(SIGN_IN);
+    const posts = sent(fetch);
+    expect(posts[2]?.body).toEqual({ client_id: CLIENT_ID, client_secret: SECRET, tenant: DIRECTORY, credential: SIGNED });
+    expect(document.body.innerHTML).not.toContain(SECRET);
+  });
+
+  it("the small checks", () => {
+    expect(clientProblem(CLIENT_ID, SECRET, "microsoft")).toBeNull();
+    expect(clientProblem(CLIENT_ID, "has a space in it", "microsoft")).toMatch(/Microsoft Entra/);
+    expect(clientProblem(CLIENT_ID.toUpperCase(), SECRET, "microsoft")).toMatch(/GUID/);
+    expect(directoryProblem("")).toBeNull();
+    expect(directoryProblem("Organizations")).toBeNull();
+    expect(directoryProblem("contoso.onmicrosoft.com")).toBeNull();
+    expect(directoryProblem(DIRECTORY)).toBeNull();
+    expect(directoryProblem("../common")).toMatch(/Directory \(tenant\) ID/);
+    expect(providerWords(null).name).toBe("Google");
+    expect(providerWords("microsoft").name).toBe("Microsoft");
+    expect(providerWords("other").name).toBe("Google");
   });
 });
