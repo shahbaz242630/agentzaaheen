@@ -669,6 +669,21 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="People are now users with their own ids (ADR-042); past entries keep user:chairman, so their "
         "hashes still check, and this one entry links the two.",
     ),
+    "model_host_imported": LogEvent(
+        "info",
+        what="The model address given at start is now the model host {model} at {host}, trusted as {kind}; "
+        "the audit log says so once.",
+        why="Model hosts now live in the tenant's own settings (ADR-046); the first start with --model-url "
+        "writes the same host there, and nothing uses that row to route a call yet.",
+    ),
+    "model_host_import_skipped": LogEvent(
+        "warning",
+        what="The model address given at start was not written as a model host: {reason}.",
+        why="The one-time import only writes an address the model client accepts today, into a database "
+        "that answers; chat, meaning and search still use the address as before.",
+        next="Check --model-url (http://127.0.0.1 with a port, or https to our server) and the laptop "
+        "database; the import is tried again at the next start.",
+    ),
     "passkey_first_run_set_up": LogEvent(
         "warning",
         what="The first passkey was set up on this computer's sign-in page, with no code.",

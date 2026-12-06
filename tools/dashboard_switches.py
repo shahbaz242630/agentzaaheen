@@ -70,10 +70,12 @@ from agentzaaheen.core.policy import (
     Decided,
     DecideVerdict,
     GiveVerdict,
+    HostSummary,
     Ledger,
     LifecycleVerdict,
     McpCaller,
     McpVerdict,
+    ModelHosts,
     ModelKeyControl,
     ModelKeyStatus,
     ModelKeyVerdict,
@@ -585,6 +587,15 @@ class LaptopSwitches:
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return await read_schedule(self._db.scoped(LAPTOP_TENANT), zone=zone)
+
+    # ---- the tenant's model hosts (ADR-046 slice 1): read only; nothing routes a call by them yet
+
+    async def model_hosts(self) -> list[HostSummary]:
+        """The model hosts that are not removed, for the Customize page (opens the database on first use)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await ModelHosts(self._db, LAPTOP_TENANT).read()
 
     # ---- custom MCP servers (ADR-041): added as requests, tested, keyed and approved; given to no agent yet
 

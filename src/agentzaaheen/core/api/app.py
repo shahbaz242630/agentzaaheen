@@ -62,6 +62,7 @@ from agentzaaheen.core.api.knowledge import (
     KnowledgeSearch,
 )
 from agentzaaheen.core.api.logs import LogReader, log_routes
+from agentzaaheen.core.api.model_hosts import ModelHostsApi, model_host_routes
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
 from agentzaaheen.core.api.principal import Owner, owner_dependency
 from agentzaaheen.core.api.profile import WorkspaceProfiles, profile_routes
@@ -504,6 +505,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folder_passages: FolderSearch | None = None,
     company: CompanySearch | None = None,
     settings: TenantSettingsApi | None = None,
+    model_hosts: ModelHostsApi | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
@@ -538,6 +540,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``company`` finds our own documents for the Board's chat only (F12 slice 2).
     ``settings`` keeps the tenant's own time zone, briefing times, meeting day and names (with a
     database, white label A3); without it the defaults are shown read-only.
+    ``model_hosts`` lists the tenant's model hosts, read only (with a database, ADR-046 slice 1);
+    without it the list is empty.
     ``folder_passages`` finds passages in a workspace's Our server folders for its chat (F18 slice 3a);
     given only when the chat's model is our own server, so a passage can never reach a cloud model.
     ``on_start`` runs once the server is up, inside its event loop (the morning job starts there);
@@ -626,6 +630,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
     settings_routes(app, settings, _refuse_foreign)
+    model_host_routes(app, model_hosts)
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:
         """The conversation going on in this chat, read from the records (never from the page)."""

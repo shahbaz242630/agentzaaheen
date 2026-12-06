@@ -28,6 +28,7 @@ import { ConnectorsPanel } from "./ConnectorsPanel";
 import { CustomPluginsPanel } from "./CustomPluginsPanel";
 import { McpPanel, mcpProblem } from "./McpPanel";
 import { ServerTokenPanel } from "./ServerTokenPanel";
+import { ModelHostsPanel } from "./ModelHostsPanel";
 import { ModelKeyPanel } from "./ModelKeyPanel";
 import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
 import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
@@ -458,13 +459,14 @@ export function CustomizeView({ page, projectName, onChange, onSettings }: Props
       )}
 
       {tab === "settings" ? (
-        settings !== null ? (
-          <div className="max-w-[760px]">
+        <div className="flex max-w-[760px] flex-col gap-4">
+          {settings !== null ? (
             <SettingsPanel settings={settings} canSign={canSign} busy={busy} onSave={saveSettings} />
-          </div>
-        ) : (
-          <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
-        )
+          ) : (
+            <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
+          )}
+          <ModelHostsPanel />
+        </div>
       ) : tab === "mcp" ? (
         mcp !== null ? (
           <McpPanel
