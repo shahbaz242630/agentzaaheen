@@ -694,7 +694,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "session_started": LogEvent(
         "info",
-        what="The Chairman signed in to the dashboard.",
+        what="A person signed in to the dashboard ({actor}).",
         why="Windows Hello signed the sign-in challenge (or set up a new passkey); "
         "the audit log keeps the same.",
     ),
@@ -720,6 +720,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "warning",
         what="A sign-out could not be written to the audit log ({code}).",
         why="The database did not take the record; the sign-out itself still happened.",
+        next="Check the laptop database is running.",
+    ),
+    "session_no_access": LogEvent(
+        "warning",
+        what="A signed-in session was ended: {actor} no longer has a role in this tenant.",
+        why="The person was disabled or their tenant-wide membership was revoked since they signed in "
+        "(ADR-042); every request looks their role up again.",
+        next="If this person should still have access, give them a role again; else nothing to do.",
+    ),
+    "principal_unreadable": LogEvent(
+        "error",
+        what="Who is acting could not be read from the database ({code}), so the request was refused.",
+        why="The users and memberships tables could not be read; nothing is done for an unknown person.",
         next="Check the laptop database is running.",
     ),
     "claude_key_decided": LogEvent(

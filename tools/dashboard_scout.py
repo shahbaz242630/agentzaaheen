@@ -31,6 +31,7 @@ from uuid import UUID
 import httpx
 from pydantic import SecretStr
 
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.scout import Asked
 from agentzaaheen.core.llm_gateway import ChatModel
 from agentzaaheen.core.llm_gateway.scout import (
@@ -44,7 +45,7 @@ from agentzaaheen.core.llm_gateway.scout import (
     check_answer,
     scout_messages,
 )
-from agentzaaheen.core.policy import Budget, Channel, Role, ScoutControl, ScoutVerdict
+from agentzaaheen.core.policy import Budget, Channel, ScoutControl, ScoutVerdict
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import (
     MAX_RETRIES,
@@ -109,7 +110,7 @@ class LaptopScout:
             return "scout.no_repo"
         control = await self._control()
         verdict, run_id = await control.start(
-            workspace, repo=repo, model=self._model_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD
+            workspace, repo=repo, model=self._model_id, principal=acting(), channel=Channel.DASHBOARD
         )
         if verdict is ScoutVerdict.STARTED and run_id is not None:
             task = asyncio.create_task(self._work(control, workspace, run_id, repo))

@@ -28,8 +28,9 @@ from fastapi import Depends, FastAPI, HTTPException, Path
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy import Channel, CustomMcpControl, McpVerdict, Role
+from agentzaaheen.core.policy import Channel, CustomMcpControl, McpVerdict
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import CustomMcpRow, StoreError
 
@@ -215,7 +216,7 @@ class CustomMcp(Protocol):
 
 
 class DashboardCustomMcp:
-    """The MCP tab's actions: the dashboard on this laptop acts as the Chairman (no login yet)."""
+    """The MCP tab's actions, by the person the request acts for (ADR-042)."""
 
     def __init__(self, control: CustomMcpControl, clock: Callable[[], datetime]) -> None:
         self._control = control
@@ -235,7 +236,7 @@ class DashboardCustomMcp:
 
     async def save_key(self, name: str, key: SecretStr, credential: dict[str, Any] | None) -> McpVerdict:
         """Seal the key once this exact save is signed."""
-        return await self._control.save_key(name, key, credential, now=self._clock())
+        return await self._control.save_key(name, key, credential, principal=acting(), now=self._clock())
 
     async def approve_options(
         self, name: str, fingerprint: str, read_only: tuple[str, ...]
@@ -247,30 +248,32 @@ class DashboardCustomMcp:
         self, name: str, fingerprint: str, read_only: tuple[str, ...], credential: dict[str, Any] | None
     ) -> McpVerdict:
         """Approve once this exact approval is signed."""
-        return await self._control.approve(name, fingerprint, read_only, credential, now=self._clock())
+        return await self._control.approve(
+            name, fingerprint, read_only, credential, principal=acting(), now=self._clock()
+        )
 
     async def switch_off(self, name: str) -> McpVerdict:
         """Switch a server off at once."""
         return await self._control.switch_off(
-            name, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            name, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
     async def add(self, name: str, url: str) -> tuple[McpVerdict, str | None]:
         """Add a server as a request."""
         return await self._control.add(
-            name, url, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            name, url, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
     async def test(self, name: str) -> McpVerdict:
         """List one server's tools and keep what was found."""
         return await self._control.test(
-            name, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            name, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
     async def remove(self, name: str) -> McpVerdict:
         """Remove one server."""
         return await self._control.remove(
-            name, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            name, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
 

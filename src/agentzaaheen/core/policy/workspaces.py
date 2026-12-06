@@ -1,12 +1,12 @@
 """Adding a project (F17 slice 5a); removing one: archive, bring back, delete for good (slice 4).
 
-Adding needs the Chairman but no step-up (ADR-039 amended 24 Oct): a new
+Adding needs a member or higher but no step-up (ADR-039 amended 24 Oct; ADR-042): a new
 workspace has no agents, is switched off and has no cap, so nothing in it
 can run or spend until a passkey says so. Its address comes from its name
 and is never reused (archived and deleted workspaces keep theirs), and a
 GitHub repository belongs to at most one workspace.
 
-The other three need the Chairman on the dashboard with a fresh passkey step-up:
+The other three need an admin (deleting: the owner) on the dashboard with their own fresh passkey step-up:
 archiving deletes the saved keys, which cannot be undone; bringing back opens
 the workspace to new rows again; deleting erases its history. The database
 keeps the same rules underneath (migration 0008), and only an archived
@@ -24,9 +24,10 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import REPO_PATTERN, get_logger, say
 from agentzaaheen.core.store import (
     Archived,
@@ -42,13 +43,6 @@ from agentzaaheen.core.store import (
 
 MAX_NAME = 80
 MAX_SLUG = 40
-
-_ACTORS = {
-    Role.CHAIRMAN: "user:chairman",
-    Role.VIEWER: "user:viewer",
-    Role.AI_OPERATOR: "system:ai-operator",
-    Role.AGENT_AUDITOR: "system:agent-auditor",
-}
 
 
 class LifecycleVerdict(StrEnum):
@@ -116,7 +110,7 @@ class WorkspaceControl:
         """The archived workspaces, which can be brought back or deleted for good."""
         return await WorkspaceRows(self._db.scoped(self._tenant)).archived()
 
-    async def add(self, name: str, *, github: str | None, role: Role, channel: Channel) -> Added:
+    async def add(self, name: str, *, github: str | None, principal: Principal, channel: Channel) -> Added:
         """Add a workspace named ``name``, reading ``github`` (``owner/name``) if given."""
         now = self._clock()
         clean = " ".join(name.split())
@@ -124,7 +118,7 @@ class WorkspaceControl:
         # A name with no Latin letters or digits (an Arabic name) still gets an address.
         slug = slug_of(clean) or (f"project-{new_id.hex[:8]}" if clean else "")
         added = None
-        if not _may(Operation.ADD_WORKSPACE, role, channel, None, now):
+        if not _may(Operation.ADD_WORKSPACE, principal, channel, None, now):
             verdict = LifecycleVerdict.NOT_ALLOWED
         elif not slug or len(clean) > MAX_NAME or not clean.isprintable():
             verdict = LifecycleVerdict.BAD_NAME
@@ -136,11 +130,11 @@ class WorkspaceControl:
             verdict = LifecycleVerdict.REPO_TAKEN
         else:
             added = WorkspaceRow(workspace_id=new_id, slug=slug, name=clean)
-            verdict = await self._create(added, github, _ACTORS[role], now)
+            verdict = await self._create(added, github, principal.actor, now)
         done = added if verdict is LifecycleVerdict.DONE else None
         details: dict[str, Any] = {"verdict": verdict.value, "slug": slug, "repo": github}
         await self._audit(
-            "workspaces.add", verdict, role, done.workspace_id if done else None, now, details=details
+            "workspaces.add", verdict, principal, done.workspace_id if done else None, now, details=details
         )
         return Added(verdict, done)
 
@@ -170,18 +164,18 @@ class WorkspaceControl:
         return found
 
     async def archive(
-        self, workspace_id: UUID, *, role: Role, channel: Channel, step_up_at: datetime | None
+        self, workspace_id: UUID, *, principal: Principal, channel: Channel, step_up_at: datetime | None
     ) -> Removal:
         """Switch everything off, delete the saved keys, and keep the history."""
         now = self._clock()
         archived = None
         if step_up_at is None:
             verdict = LifecycleVerdict.NEEDS_PASSKEY
-        elif not _may(Operation.ARCHIVE_WORKSPACE, role, channel, step_up_at, now):
+        elif not _may(Operation.ARCHIVE_WORKSPACE, principal, channel, step_up_at, now):
             verdict = LifecycleVerdict.NOT_ALLOWED
         else:
             archived = await self._lifecycle(workspace_id).archive(
-                StateChange(_ACTORS[role], now, step_up_at)
+                StateChange(principal.actor, now, step_up_at)
             )
             verdict = LifecycleVerdict.DONE if archived else LifecycleVerdict.NOT_ACTIVE
         details: dict[str, Any] = {"verdict": verdict.value}
@@ -191,44 +185,44 @@ class WorkspaceControl:
                 "keys_deleted": archived.keys_deleted,
                 "connections_disconnected": archived.connections_disconnected,
             }
-        await self._audit("workspaces.archive", verdict, role, workspace_id, now, details=details)
+        await self._audit("workspaces.archive", verdict, principal, workspace_id, now, details=details)
         return Removal(verdict, archived)
 
     async def restore(
-        self, workspace_id: UUID, *, role: Role, channel: Channel, step_up_at: datetime | None
+        self, workspace_id: UUID, *, principal: Principal, channel: Channel, step_up_at: datetime | None
     ) -> LifecycleVerdict:
         """Bring an archived workspace back. Its agents stay off and its keys must be added again."""
         now = self._clock()
         if step_up_at is None:
             verdict = LifecycleVerdict.NEEDS_PASSKEY
-        elif not _may(Operation.RESTORE_WORKSPACE, role, channel, step_up_at, now):
+        elif not _may(Operation.RESTORE_WORKSPACE, principal, channel, step_up_at, now):
             verdict = LifecycleVerdict.NOT_ALLOWED
         else:
             restored = await self._lifecycle(workspace_id).restore(
-                StateChange(_ACTORS[role], now, step_up_at)
+                StateChange(principal.actor, now, step_up_at)
             )
             verdict = LifecycleVerdict.DONE if restored else LifecycleVerdict.NOT_ARCHIVED
         await self._audit(
-            "workspaces.restore", verdict, role, workspace_id, now, details={"verdict": verdict.value}
+            "workspaces.restore", verdict, principal, workspace_id, now, details={"verdict": verdict.value}
         )
         return verdict
 
     async def erase(
-        self, workspace_id: UUID, *, role: Role, channel: Channel, step_up_at: datetime | None
+        self, workspace_id: UUID, *, principal: Principal, channel: Channel, step_up_at: datetime | None
     ) -> LifecycleVerdict:
         """Delete an archived workspace's data for good. The audit log keeps the record."""
         now = self._clock()
         if step_up_at is None:
             verdict = LifecycleVerdict.NEEDS_PASSKEY
-        elif not _may(Operation.ERASE_WORKSPACE, role, channel, step_up_at, now):
+        elif not _may(Operation.ERASE_WORKSPACE, principal, channel, step_up_at, now):
             verdict = LifecycleVerdict.NOT_ALLOWED
         elif workspace_id not in {w.workspace_id for w in await self.archived()}:
             verdict = LifecycleVerdict.NOT_ARCHIVED
         else:
-            await self._lifecycle(workspace_id).erase(StateChange(_ACTORS[role], now, step_up_at))
+            await self._lifecycle(workspace_id).erase(StateChange(principal.actor, now, step_up_at))
             verdict = LifecycleVerdict.DONE
         await self._audit(
-            "workspaces.erase", verdict, role, workspace_id, now, details={"verdict": verdict.value}
+            "workspaces.erase", verdict, principal, workspace_id, now, details={"verdict": verdict.value}
         )
         return verdict
 
@@ -236,7 +230,7 @@ class WorkspaceControl:
         self,
         action: str,
         verdict: LifecycleVerdict,
-        role: Role,
+        principal: Principal,
         workspace_id: UUID | None,
         now: datetime,
         *,
@@ -246,13 +240,13 @@ class WorkspaceControl:
             get_logger("agentzaaheen.workspaces"),
             "workspace_lifecycle_decided",
             action=action,
-            actor=_ACTORS[role],
+            actor=principal.actor,
             verdict=verdict.value,
         )
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=_ACTORS[role],
+                actor=principal.actor,
                 action=action,
                 outcome=AuditOutcome.ALLOW if verdict is LifecycleVerdict.DONE else AuditOutcome.DENY,
                 reason_code=verdict.value,
@@ -269,6 +263,6 @@ def _is_repo(repo: str) -> bool:
 
 
 def _may(
-    operation: Operation, role: Role, channel: Channel, step_up_at: datetime | None, now: datetime
+    operation: Operation, principal: Principal, channel: Channel, step_up_at: datetime | None, now: datetime
 ) -> bool:
-    return authorize(role, operation, channel, step_up_at=step_up_at, now=now).allowed
+    return authorize(principal.role, operation, channel, step_up_at=step_up_at, now=now).allowed

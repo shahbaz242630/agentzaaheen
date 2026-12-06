@@ -24,6 +24,7 @@ from agentzaaheen.core.policy import RunTools
 from agentzaaheen.core.policy.folders import FolderControl, pick_purpose
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.store import Board, LeftLaptop, WorkspaceRow
+from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb
 from tests.integration.test_agent_mcp_tools import Rig, rig
 from tests.integration.test_custom_mcp_calls import Answer
@@ -64,7 +65,7 @@ async def _connected(r: Rig, tmp_path: Path, setting: str) -> FolderPassages:
     root = FolderRoot.pick(str(_folder(tmp_path)), home=home, refused=())
     assert isinstance(root, FolderRoot)
     signs = {"signs": pick_purpose(WORKSPACE, root.path, setting)}
-    verdict, _ = await control.pick(WORKSPACE, root.path, setting, signs)
+    verdict, _ = await control.pick(WORKSPACE, root.path, setting, signs, principal=OWNER)
     assert verdict.value == "folders.done"
     index = FolderIndex(opened, _Directory(WORKSPACE), home=home, env={}, clock=Clock())  # type: ignore[arg-type]
     await index.index_all()

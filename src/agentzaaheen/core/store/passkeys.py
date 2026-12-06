@@ -49,6 +49,7 @@ class PasskeyRow:
     """One stored passkey (public data only).
 
     ``rp_id`` is the host name it was made at; ``user_id`` whose it is, filled in by the store when saved.
+    ``created_by`` left empty means the person it belongs to added it: the store writes ``user:<their id>``.
     """
 
     credential_id: bytes
@@ -81,7 +82,7 @@ class PasskeyRows:
             row.credential_id,
             row.public_key,
             row.sign_count,
-            row.created_by,
+            row.created_by or f"user:{user_id}",  # empty: the person it belongs to added it
             row.created_at,
             row.rp_id,
             user_id,

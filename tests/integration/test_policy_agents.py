@@ -17,9 +17,17 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from agentzaaheen.core.policy import AgentControl, AgentVerdict, Channel, Role, RunRefusal, WorkspaceAgents
+from agentzaaheen.core.policy import (
+    AgentControl,
+    AgentVerdict,
+    Channel,
+    Principal,
+    RunRefusal,
+    WorkspaceAgents,
+)
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.store import AgentRows, AuditRows, Records, RoleVersionRows
+from tests.fixtures.principals import OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_store_records import run_record
 from tests.unit.test_registry_roles import pack
@@ -36,11 +44,11 @@ def _hello(n: int) -> datetime:
 
 
 class _Me(TypedDict):
-    role: Role
+    principal: Principal
     channel: Channel
 
 
-ME: _Me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD}
+ME: _Me = {"principal": OWNER, "channel": Channel.DASHBOARD}
 
 
 @pytest.fixture(autouse=True)
@@ -163,8 +171,8 @@ def test_only_the_chairman_on_the_dashboard_may_switch_on(test_db: ScratchDb, li
             rules = control(db, library)
             on = {"enabled": True, "cap_minor": 5, "step_up_at": NOW}
             return [
-                await rules.set_agent(EVA, agent, **on, role=Role.VIEWER, channel=Channel.DASHBOARD),  # type: ignore[arg-type]
-                await rules.set_agent(EVA, agent, **on, role=Role.CHAIRMAN, channel=Channel.TELEGRAM),  # type: ignore[arg-type]
+                await rules.set_agent(EVA, agent, **on, principal=VIEWER, channel=Channel.DASHBOARD),  # type: ignore[arg-type]
+                await rules.set_agent(EVA, agent, **on, principal=OWNER, channel=Channel.TELEGRAM),  # type: ignore[arg-type]
             ]
 
     assert run(body()) == [AgentVerdict.NOT_ALLOWED, AgentVerdict.NOT_ALLOWED]
@@ -363,7 +371,7 @@ def test_odd_or_unallowed_changes_are_refused_before_anything_changes(
         _, agent = await _given(test_db.app_url, library)
         async with open_db(test_db.app_url) as db:
             rules = control(db, library)
-            viewer = {"role": Role.VIEWER, "channel": Channel.DASHBOARD}
+            viewer = {"principal": VIEWER, "channel": Channel.DASHBOARD}
             return [
                 await rules.give(EVA, "sales", **viewer),  # type: ignore[arg-type]
                 await rules.set_agent(EVA, agent, enabled=False, cap_minor=-1, **ME),

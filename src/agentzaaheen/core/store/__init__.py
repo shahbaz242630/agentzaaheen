@@ -55,7 +55,7 @@ from agentzaaheen.core.store.agents import (
 )
 from agentzaaheen.core.store.audit import AuditRow, AuditRows
 from agentzaaheen.core.store.board import (
-    CHAIRMAN,
+    LEGACY_PERSON,
     MAX_MESSAGE_CHARS,
     SECRETARY,
     THREAD_CLOSED,
@@ -65,6 +65,7 @@ from agentzaaheen.core.store.board import (
     BoardKind,
     BoardMessage,
     BoardWeek,
+    by_person,
 )
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, Bookmarks
 from agentzaaheen.core.store.chats import MAX_TURNS, ChatRows, ChatThread, KeptTurn, SealedTurn, Sealer
@@ -139,13 +140,13 @@ from agentzaaheen.core.store.workspaces import (
 )
 
 __all__ = [
-    "CHAIRMAN",
     "COMPANY",
     "IDENTITY",
     "INTERRUPTED",
     "LATEST_VERSION",
     "LEGACY_ACTOR",
     "LEGACY_OWNER_ID",
+    "LEGACY_PERSON",
     "MAX_BOOKMARKS",
     "MAX_MESSAGE_CHARS",
     "MAX_PAGE",
@@ -260,6 +261,7 @@ __all__ = [
     "WorkspaceRows",
     "WorkspaceSettings",
     "WorkspaceSources",
+    "by_person",
     "check_schema",
     "migrate",
 ]

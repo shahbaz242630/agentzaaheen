@@ -8,9 +8,9 @@ UI checks these shapes with the same rules in zod.
 Each item carries its ``state`` (ADR-030). With a database, the page also
 carries the requests waiting for approval and ``switches: true``, and
 :class:`DashboardSwitches` lets the dashboard switch an item off, ask for it
-to be switched on, or withdraw that request, always as the Chairman on the
-dashboard channel (there is no login yet; it serves this laptop only). It
-also sets up the Chairman's passkey once and approves or refuses requests;
+to be switched on, or withdraw that request, always as the person the request
+acts for (ADR-042), on the dashboard channel. It also sets up the owner's
+passkey once and approves or refuses requests;
 approving needs a Windows Hello signature for that one request
 (``policy.PasskeyApprovals``, ADR-SEC-007).
 """
@@ -25,6 +25,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.views import ProjectDetail
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.policy import (
@@ -32,7 +33,6 @@ from agentzaaheen.core.policy import (
     Channel,
     PasskeyApprovals,
     RegistryControl,
-    Role,
     Standing,
     Verdict,
 )
@@ -232,7 +232,7 @@ def registry_page(
 
 
 class DashboardSwitches:
-    """The Customize page's switches: the dashboard on this laptop acts as the Chairman (no login yet)."""
+    """The Customize page's switches, changed by the person this request acts for (ADR-042)."""
 
     def __init__(
         self,
@@ -259,19 +259,19 @@ class DashboardSwitches:
     async def switch_off(self, kind: Kind, item_id: str) -> Verdict:
         """Switch one item off."""
         return await self._control.switch_off(
-            kind, item_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            kind, item_id, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
     async def request_on(self, kind: Kind, item_id: str) -> Verdict:
         """Ask for one item to be switched on (approval comes later, with a passkey)."""
         return await self._control.request_on(
-            kind, item_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            kind, item_id, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
     async def withdraw(self, request_id: UUID) -> Verdict:
         """Withdraw a waiting request."""
         return await self._control.withdraw(
-            request_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            request_id, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
     async def passkey(self) -> PasskeyStatus:
@@ -288,17 +288,17 @@ class DashboardSwitches:
         """Options to make the passkey (needs the start-up code)."""
         return await self._passkeys.enrol_options(code)
 
-    async def enrol(self, code: str, credential: dict[str, Any]) -> None:
-        """Keep the new passkey's public half."""
-        await self._passkeys.enrol(code, credential)
+    async def enrol(self, code: str, credential: dict[str, Any]) -> UUID:
+        """Keep the new passkey's public half; whose it is."""
+        return await self._passkeys.enrol(code, credential)
 
     async def first_run_options(self) -> dict[str, Any]:
         """Options to make the first passkey with no code (only while none exists)."""
         return await self._passkeys.first_run_options()
 
-    async def first_run(self, credential: dict[str, Any]) -> None:
-        """Keep the first passkey made with no code (refused once any passkey exists)."""
-        await self._passkeys.first_run(credential)
+    async def first_run(self, credential: dict[str, Any]) -> UUID:
+        """Keep the first passkey made with no code (refused once any passkey exists); the owner it made."""
+        return await self._passkeys.first_run(credential)
 
     async def approve_options(self, request_id: UUID) -> dict[str, Any]:
         """Options for Windows Hello to sign for this one request."""
@@ -306,12 +306,12 @@ class DashboardSwitches:
 
     async def approve(self, request_id: UUID, credential: dict[str, Any]) -> Verdict:
         """Approve with a signed answer; the item switches on if it holds."""
-        return await self._passkeys.approve(request_id, credential)
+        return await self._passkeys.approve(request_id, credential, by=acting())
 
     async def refuse(self, request_id: UUID) -> Verdict:
         """Refuse a waiting request."""
         return await self._control.refuse(
-            request_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            request_id, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
 

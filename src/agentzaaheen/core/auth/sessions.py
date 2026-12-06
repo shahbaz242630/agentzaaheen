@@ -5,6 +5,10 @@ memory, so a restart signs everyone out and nothing is stored that could be
 stolen. A session ends after ``IDLE_AFTER`` with nothing done by a person, after
 ``LONGEST`` whatever happens, or when signed out. At most ``MAX_LIVE`` live at once;
 a new one beyond that ends the oldest.
+
+Each session knows who signed in: the user id of the passkey that signed it
+(ADR-042). A session cannot be started without one, and sessions are never
+kept across a restart, so there is no session that does not say who it is.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from uuid import UUID
 
 IDLE_AFTER = timedelta(hours=3)
 LONGEST = timedelta(hours=12)
@@ -38,6 +43,7 @@ class SessionCheck(StrEnum):
 class _Live:
     started: datetime
     last_active: datetime
+    user_id: UUID
 
 
 @dataclass(frozen=True)
@@ -59,8 +65,8 @@ class Sessions:
         self._clock = clock
         self._live: dict[str, _Live] = {}
 
-    def start(self) -> Started:
-        """A new session from now; the oldest is ended if ``MAX_LIVE`` are already live."""
+    def start(self, user_id: UUID) -> Started:
+        """A new session for ``user_id`` from now; the oldest is ended if ``MAX_LIVE`` are already live."""
         now = self._clock()
         ended_oldest = False
         if len(self._live) >= MAX_LIVE:
@@ -68,8 +74,16 @@ class Sessions:
             del self._live[oldest]
             ended_oldest = True
         token = secrets.token_urlsafe(TOKEN_BYTES)
-        self._live[_key(token)] = _Live(started=now, last_active=now)
+        self._live[_key(token)] = _Live(started=now, last_active=now, user_id=user_id)
         return Started(token=token, ended_oldest=ended_oldest)
+
+    def who(self, token: str | None) -> UUID | None:
+        """Who signed in with ``token`` (its user id), whether or not it has lapsed; None if unknown.
+
+        Ask :meth:`check` whether it is still live.
+        """
+        live = self._live.get(_key(token)) if token else None
+        return None if live is None else live.user_id
 
     def check(self, token: str | None, *, active: bool) -> SessionCheck:
         """Whether ``token`` is live now; ``active`` (a person did something) restarts the idle time."""

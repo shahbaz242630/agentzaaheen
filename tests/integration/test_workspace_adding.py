@@ -15,7 +15,7 @@ from uuid import UUID
 import asyncpg
 import pytest
 
-from agentzaaheen.core.policy import Channel, LifecycleVerdict, Role, WorkspaceControl, slug_of
+from agentzaaheen.core.policy import Channel, LifecycleVerdict, Principal, WorkspaceControl, slug_of
 from agentzaaheen.core.store import (
     AgentRows,
     AuditRows,
@@ -26,6 +26,7 @@ from agentzaaheen.core.store import (
     WorkspaceRows,
     WorkspaceSources,
 )
+from tests.fixtures.principals import AI_OPERATOR, OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_policy_agents import ME
 
@@ -51,7 +52,7 @@ def test_a_new_project_gets_its_workspace_and_repository_and_nothing_switched_on
             added = await rules(db).add(
                 "  Sandoq   Kin ",
                 github="shahbaz242630/Document-Vault",
-                role=Role.CHAIRMAN,
+                principal=OWNER,
                 channel=Channel.DASHBOARD,
             )
             assert added.verdict is LifecycleVerdict.DONE
@@ -144,13 +145,15 @@ def test_a_name_or_repository_that_breaks_a_rule_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("role", "channel"),
-    [(Role.VIEWER, Channel.DASHBOARD), (Role.AI_OPERATOR, Channel.MCP), (Role.CHAIRMAN, Channel.SYSTEM)],
+    ("principal", "channel"),
+    [(VIEWER, Channel.DASHBOARD), (AI_OPERATOR, Channel.MCP), (OWNER, Channel.SYSTEM)],
 )
-def test_only_the_chairman_adds_a_project(test_db: ScratchDb, role: Role, channel: Channel) -> None:
+def test_only_the_chairman_adds_a_project(test_db: ScratchDb, principal: Principal, channel: Channel) -> None:
     async def body() -> tuple[LifecycleVerdict, int]:
         async with open_db(test_db.app_url) as db:
-            verdict = (await rules(db).add("Shop", github="owner/shop", role=role, channel=channel)).verdict
+            verdict = (
+                await rules(db).add("Shop", github="owner/shop", principal=principal, channel=channel)
+            ).verdict
             return verdict, len(await rules(db).active())
 
     assert run(body()) == (LifecycleVerdict.NOT_ALLOWED, 1)

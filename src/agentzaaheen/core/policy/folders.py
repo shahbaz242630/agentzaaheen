@@ -1,10 +1,11 @@
 """Connecting folders on the laptop to a workspace, with Windows Hello (ADR-040, ADR-SEC-012, F18 slice 1b).
 
-The Chairman picks a folder for a workspace, changes its setting, unblocks one
-file, or removes it. Each change that gives more access is signed with Windows
-Hello for **exactly** that change: the purpose names the workspace or folder and
-a hash of the path or file name, so a signature fits nothing else. Removing a
-folder gives less access, so it needs no signature.
+A person picks a folder for a workspace, changes its setting, unblocks one
+file, or removes it. Each change that gives more access needs an admin or the
+owner and is signed with their own Windows Hello for **exactly** that change:
+the purpose names the workspace or folder and a hash of the path or file name,
+so a signature fits nothing else. Removing a folder or switching it off gives
+less access, so a member may do it and it needs no signature (ADR-042).
 
 This module never touches a file (the Folder Bridge does, from the API's folder
 routes and the laptop's index job). It keeps the rows, checks the signature and
@@ -21,13 +22,16 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
+from agentzaaheen.core.policy.access import Operation
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal, display_names, may_on_dashboard, owner_of
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, FolderRow, LeftLaptop, LeftRow, LocalFolders, WorkspaceRow
 from agentzaaheen.core.store.folders import FolderSettingName
 
-CHAIRMAN = "user:chairman"
+# Who approved what left the laptop when the tenant has no owner to name (never, once a folder is picked).
+BY_SETTING = "system:folder-setting"
 # The built settings (ADR-040); the database agrees. Cloud comes with its own slice.
 SETTINGS: frozenset[str] = frozenset({"off", "local_only", "our_server"})
 
@@ -36,6 +40,7 @@ class FolderVerdict(StrEnum):
     """What happened to one change. Safe to log, audit and show."""
 
     DONE = "folders.done"
+    NOT_ALLOWED = "folders.not_allowed"  # this person's role may not make this change
     NEEDS_PASSKEY = "folders.needs_passkey"  # sign this exact change with Windows Hello
     PASSKEY_FAILED = "folders.passkey_failed"
     NO_SUCH_FOLDER = "folders.no_such_folder"
@@ -50,8 +55,8 @@ class StepUps(Protocol):
         """Options for Windows Hello to sign exactly ``purpose``."""
         ...
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
-        """The time of a good signature for exactly ``purpose``, or ``None``."""
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
+        """The time of a good signature by ``by`` (their own passkey) for exactly ``purpose``, or ``None``."""
         ...
 
 
@@ -76,7 +81,7 @@ def unblock_purpose(folder_id: UUID, name: str) -> str:
 
 
 class FolderControl:
-    """A tenant's laptop folders, one workspace at a time. Acts as the Chairman (the laptop's dashboard)."""
+    """A tenant's laptop folders, one workspace at a time, changed by the person acting."""
 
     def __init__(self, db: Database, tenant: UUID, passkeys: StepUps, clock: Callable[[], datetime]) -> None:
         self._db = db
@@ -106,25 +111,47 @@ class FolderControl:
         """What about the workspace's folders left the laptop, newest first."""
         return await self.left_rows(workspace).newest()
 
+    async def names(self) -> dict[str, str]:
+        """Each person's actor → their name, for showing who approved (old ``user:chairman`` rows too)."""
+        return await display_names(self._db, self._tenant)
+
+    async def approver(self) -> str:
+        """Who approved what leaves the laptop under a folder's Our server setting: the tenant's owner.
+
+        A folder is picked only with a passkey, and the first passkey makes the owner, so one exists.
+        """
+        owner = await owner_of(self._db, self._tenant)
+        return BY_SETTING if owner is None else owner.actor
+
     async def options(self, purpose: str) -> dict[str, object]:
         """Windows Hello options for exactly ``purpose``."""
         return await self._passkeys.step_up_options(purpose)
 
-    async def _signed(self, purpose: str, credential: dict[str, Any] | None) -> datetime | FolderVerdict:
+    async def _signed(
+        self, purpose: str, credential: dict[str, Any] | None, principal: Principal
+    ) -> datetime | FolderVerdict:
+        if not may_on_dashboard(principal.role, Operation.GRANT_PII_ACCESS, self._clock()):
+            return FolderVerdict.NOT_ALLOWED
         if credential is None:
             return FolderVerdict.NEEDS_PASSKEY
-        signed = await self._passkeys.step_up(purpose, credential)
+        signed = await self._passkeys.step_up(purpose, credential, by=principal)
         return FolderVerdict.PASSKEY_FAILED if signed is None else signed
 
-    async def pick(
-        self, workspace: WorkspaceRow, path: str, setting: str, credential: dict[str, Any] | None
+    async def pick(  # where, which folder, its setting, the signature, and who
+        self,
+        workspace: WorkspaceRow,
+        path: str,
+        setting: str,
+        credential: dict[str, Any] | None,
+        *,
+        principal: Principal,
     ) -> tuple[FolderVerdict, FolderRow | None]:
         """Connect the folder at ``path`` (its real path, checked by the bridge) to ``workspace``."""
         if setting not in SETTINGS:
             return FolderVerdict.MODE_NOT_BUILT, None
-        signed = await self._signed(pick_purpose(workspace, path, setting), credential)
+        signed = await self._signed(pick_purpose(workspace, path, setting), credential, principal)
         if isinstance(signed, FolderVerdict):
-            await self._failed(workspace, "folder.pick", signed, None)
+            await self._failed(workspace, "folder.pick", signed, None, principal)
             return signed, None
         folder_id = uuid4()
         short = folder_id.hex[:8]
@@ -140,11 +167,17 @@ class FolderControl:
         if not kept:
             return FolderVerdict.ALREADY_PICKED, None
         say(self._log, "folder_picked", workspace=workspace.slug, folder=short, setting=setting)
-        await self._audit(workspace, "folder.picked", short, signed, {"setting": setting})
+        await self._audit(workspace, "folder.picked", short, signed, {"setting": setting}, principal)
         return FolderVerdict.DONE, await rows.get(folder_id)
 
-    async def set_setting(
-        self, workspace: WorkspaceRow, folder_id: UUID, setting: str, credential: dict[str, Any] | None
+    async def set_setting(  # where, which folder, its new setting, the signature, and who
+        self,
+        workspace: WorkspaceRow,
+        folder_id: UUID,
+        setting: str,
+        credential: dict[str, Any] | None,
+        *,
+        principal: Principal,
     ) -> FolderVerdict:
         """Change a folder's setting (Off needs no signature: it gives less access)."""
         if setting not in SETTINGS:
@@ -152,12 +185,15 @@ class FolderControl:
         found = await self.folder(workspace, folder_id)
         if found is None:
             return FolderVerdict.NO_SUCH_FOLDER
-        if setting == "off":
-            signed: datetime | FolderVerdict = self._clock()
+        signed: datetime | FolderVerdict
+        if setting != "off":
+            signed = await self._signed(setting_purpose(folder_id, setting), credential, principal)
+        elif may_on_dashboard(principal.role, Operation.REMOVE_FOLDER, self._clock()):
+            signed = self._clock()
         else:
-            signed = await self._signed(setting_purpose(folder_id, setting), credential)
+            signed = FolderVerdict.NOT_ALLOWED
         if isinstance(signed, FolderVerdict):
-            await self._failed(workspace, "folder.setting", signed, found.short_id)
+            await self._failed(workspace, "folder.setting", signed, found.short_id, principal)
             return signed
         if not await self.rows(workspace).set_setting(
             folder_id, _setting(setting), at=self._clock(), signed_at=signed
@@ -170,54 +206,81 @@ class FolderControl:
             folder=found.short_id,
             setting=setting,
         )
-        await self._audit(workspace, "folder.setting_changed", found.short_id, signed, {"setting": setting})
+        await self._audit(
+            workspace, "folder.setting_changed", found.short_id, signed, {"setting": setting}, principal
+        )
         return FolderVerdict.DONE
 
-    async def unblock(
-        self, workspace: WorkspaceRow, folder_id: UUID, name: str, credential: dict[str, Any] | None
+    async def unblock(  # where, which folder, which file, the signature, and who
+        self,
+        workspace: WorkspaceRow,
+        folder_id: UUID,
+        name: str,
+        credential: dict[str, Any] | None,
+        *,
+        principal: Principal,
     ) -> FolderVerdict:
         """Unblock one file, by its long name (the API has checked with the bridge that it is a file)."""
         found = await self.folder(workspace, folder_id)
         if found is None:
             return FolderVerdict.NO_SUCH_FOLDER
-        signed = await self._signed(unblock_purpose(folder_id, name), credential)
+        signed = await self._signed(unblock_purpose(folder_id, name), credential, principal)
         if isinstance(signed, FolderVerdict):
-            await self._failed(workspace, "folder.unblock", signed, found.short_id)
+            await self._failed(workspace, "folder.unblock", signed, found.short_id, principal)
             return signed
         await self.rows(workspace).unblock(folder_id, name, signed_at=signed)
         say(self._log, "folder_unblocked", workspace=workspace.slug, folder=found.short_id)
-        await self._audit(workspace, "folder.unblocked", found.short_id, signed, {"name_hash": digest(name)})
+        await self._audit(
+            workspace, "folder.unblocked", found.short_id, signed, {"name_hash": digest(name)}, principal
+        )
         return FolderVerdict.DONE
 
-    async def remove(self, workspace: WorkspaceRow, folder_id: UUID) -> FolderVerdict:
+    async def remove(
+        self, workspace: WorkspaceRow, folder_id: UUID, *, principal: Principal
+    ) -> FolderVerdict:
         """Forget a folder, its words and its unblocked files (less access: no signature)."""
         found = await self.folder(workspace, folder_id)
-        if found is None or not await self.rows(workspace).remove(folder_id):
+        if found is None:
+            return FolderVerdict.NO_SUCH_FOLDER
+        if not may_on_dashboard(principal.role, Operation.REMOVE_FOLDER, self._clock()):
+            await self._failed(
+                workspace, "folder.remove", FolderVerdict.NOT_ALLOWED, found.short_id, principal
+            )
+            return FolderVerdict.NOT_ALLOWED
+        if not await self.rows(workspace).remove(folder_id):
             return FolderVerdict.NO_SUCH_FOLDER
         say(self._log, "folder_removed", workspace=workspace.slug, folder=found.short_id)
-        await self._audit(workspace, "folder.removed", found.short_id, None, {})
+        await self._audit(workspace, "folder.removed", found.short_id, None, {}, principal)
         return FolderVerdict.DONE
 
-    async def _failed(
-        self, workspace: WorkspaceRow, action: str, verdict: FolderVerdict, short: str | None
+    async def _failed(  # where, what, why, which folder, and who
+        self,
+        workspace: WorkspaceRow,
+        action: str,
+        verdict: FolderVerdict,
+        short: str | None,
+        principal: Principal,
     ) -> None:
-        if verdict is FolderVerdict.PASSKEY_FAILED:
-            await self._audit(workspace, f"{action}_refused", short, None, {}, refused=verdict.value)
+        if verdict in {FolderVerdict.PASSKEY_FAILED, FolderVerdict.NOT_ALLOWED}:
+            await self._audit(
+                workspace, f"{action}_refused", short, None, {}, principal, refused=verdict.value
+            )
 
-    async def _audit(  # noqa: PLR0913  # what, which folder, the signature, the details, and if refused
+    async def _audit(  # noqa: PLR0913, PLR0917  # what, which folder, the signature, the details, who
         self,
         workspace: WorkspaceRow,
         action: str,
         short: str | None,
         signed: datetime | None,
         details: dict[str, Any],
+        principal: Principal,
         *,
         refused: str | None = None,
     ) -> None:
         await self._ledger.record(
             AuditDraft(
                 at=self._clock(),
-                actor=CHAIRMAN,
+                actor=principal.actor,
                 action=action,
                 outcome=AuditOutcome.DENY if refused else AuditOutcome.ALLOW,
                 reason_code=refused or FolderVerdict.DONE.value,

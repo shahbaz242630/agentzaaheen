@@ -24,8 +24,9 @@ from agentzaaheen.core.policy.board import (
 from agentzaaheen.core.runner.agent import MessageDraft
 from agentzaaheen.core.runner.shape import ShapeRefusal
 from agentzaaheen.core.runner.tool_loop import MAX_CALLS, Answer, StepShape, board_text, messages_for
-from agentzaaheen.core.store import CHAIRMAN, Board, BoardChannel, BoardKind, BoardMessage
+from agentzaaheen.core.store import Board, BoardChannel, BoardKind, BoardMessage
 from agentzaaheen.core.store.board import MAX_READ
+from tests.fixtures.principals import OWNER
 
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
 TENANT = UUID("00000000-0000-4000-8000-0000000000e1")
@@ -34,6 +35,7 @@ AGENT = UUID("00000000-0000-4000-8000-0000000000e4")
 RUN = UUID("00000000-0000-4000-8000-0000000000e3")
 NL = chr(10)
 FENCE = "```"
+CHAIRMAN = OWNER.actor  # the person who posts, by id (ADR-042)
 
 
 def card(reports_to: str, model: str) -> dict[str, str]:

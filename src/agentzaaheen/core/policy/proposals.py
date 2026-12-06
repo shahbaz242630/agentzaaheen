@@ -1,7 +1,8 @@
-"""The Chairman decides a proposal; an approved one is sent once, as proposed (ADR-SEC-011, F20 3b-2a).
+"""A person decides a proposal; an approved one is sent once, as proposed (ADR-SEC-011, F20 3b-2a).
 
 An agent never acts by itself: an acting tool only ever becomes a proposal
-(the golden rule). This is where the Chairman decides one.
+(the golden rule). This is where a person decides one (ADR-042: admins and owners approve, with
+their own passkey; a member may reject).
 
 **Approving** is signed with Windows Hello for that one proposal
 (``step:action:<id>``). A proposal's tool, arguments and target can never
@@ -29,16 +30,16 @@ never sent again by itself (at most once, never twice).
 
 **Proposing again** (F20 3c): a *failed* proposal can be copied, once, into a
 new proposal with exactly the same tool, arguments and target. It is only a
-proposal: the Chairman approves it with Windows Hello like any other, and
+proposal: an admin or the owner approves it with Windows Hello like any other, and
 every rule runs again when it is sent. A failed send is never retried by
-itself; this is the Chairman's own, deliberate retry.
+itself; this is a person's own, deliberate retry.
 
 What the page says about a failed send: whether it **reached** the server
 (``yes``: it answered, even with an error; ``maybe``: it went out and then
 failed, e.g. a timeout, so it may have acted; ``no``: refused before it left).
 
 Tainted proposals (from a run that read outside text) are approved the same
-way, by the Chairman's own signature only; the page says they are tainted.
+way, by the approver's own signature only; the page says they are tainted.
 No rule ever approves anything by itself.
 """
 
@@ -48,20 +49,18 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND, AgentMcpTools, gate_name
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallVerdict
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import Action, ActionLevel, ActionStatus, get_logger, say
 from agentzaaheen.core.store import Database, Records
 
-# The one approver (``user:chairman``) as the id the actions table keeps.
-CHAIRMAN_ID = uuid5(NAMESPACE_URL, "agentzaaheen:user:chairman")
-_CHAIRMAN = "user:chairman"
 SHOWN_STATUSES = (
     ActionStatus.PROPOSED,
     ActionStatus.APPROVED,
@@ -200,29 +199,37 @@ class Proposals:
         return await self._passkeys.step_up_options(action_purpose(action_id))
 
     async def approve(
-        self, workspace_id: UUID, action_id: UUID, credential: dict[str, object] | None
+        self,
+        workspace_id: UUID,
+        action_id: UUID,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
     ) -> Decided:
-        """Approve the proposal once Windows Hello signed exactly it, then send it once."""
+        """Approve once ``principal`` signed exactly this proposal with their own passkey; send it once.
+
+        The actions table keeps who approved by their user id (``approved_by``).
+        """
         now = self._clock()
         records = self._records(workspace_id)
         action = await records.get_action(action_id)
         problem, found = await self._checked(workspace_id, action)
         decided = Decided(problem) if problem is not None else None
         if decided is None and action is not None and found is not None:
-            decided = await self._signed_and_sent(records, action, found, credential)
+            decided = await self._signed_and_sent(records, action, found, credential, principal)
         decided = decided or Decided(DecideVerdict.NOT_ALLOWED)
-        await self._audit("proposal.approve", decided, workspace_id, action_id, action, now=now)
+        await self._audit("proposal.approve", decided, workspace_id, action_id, action, principal, now=now)
         return decided
 
-    async def reject(self, workspace_id: UUID, action_id: UUID) -> Decided:
+    async def reject(self, workspace_id: UUID, action_id: UUID, *, principal: Principal) -> Decided:
         """Reject a proposal at once (no passkey: it only takes a possibility away)."""
         now = self._clock()
         allowed = authorize(
-            Role.CHAIRMAN, Operation.REJECT_ACTION, Channel.DASHBOARD, step_up_at=None, now=now
+            principal.role, Operation.REJECT_ACTION, Channel.DASHBOARD, step_up_at=None, now=now
         ).allowed
         records = self._records(workspace_id)
         action = await records.get_action(action_id)
-        if not allowed:  # pragma: no cover  # rejecting always reduces risk
+        if not allowed:
             decided = Decided(DecideVerdict.NOT_ALLOWED)
         elif action is None:
             decided = Decided(DecideVerdict.UNKNOWN)
@@ -230,15 +237,20 @@ class Proposals:
             decided = Decided(DecideVerdict.ALREADY_DECIDED)
         else:
             decided = Decided(DecideVerdict.REJECTED)
-        await self._audit("proposal.reject", decided, workspace_id, action_id, action, now=now)
+        await self._audit("proposal.reject", decided, workspace_id, action_id, action, principal, now=now)
         return decided
 
-    async def again(self, workspace_id: UUID, action_id: UUID) -> Decided:
+    async def again(self, workspace_id: UUID, action_id: UUID, *, principal: Principal) -> Decided:
         """Copy a failed proposal, once, into a new one with the same arguments (still to be approved)."""
         now = self._clock()
+        allowed = authorize(
+            principal.role, Operation.PROPOSE_AGAIN, Channel.DASHBOARD, step_up_at=None, now=now
+        ).allowed
         records = self._records(workspace_id)
         action = await records.get_action(action_id)
-        if action is None:
+        if not allowed:
+            decided = Decided(DecideVerdict.NOT_ALLOWED)
+        elif action is None:
             decided = Decided(DecideVerdict.UNKNOWN)
         elif action.status is not ActionStatus.FAILED:
             decided = Decided(DecideVerdict.NOT_FAILED)
@@ -257,7 +269,7 @@ class Proposals:
             )
             kept = await records.add_action(Action.model_validate(copy.model_dump()))
             decided = Decided(DecideVerdict.PROPOSED_AGAIN if kept else DecideVerdict.ALREADY_DECIDED)
-        await self._audit("proposal.again", decided, workspace_id, action_id, action, now=now)
+        await self._audit("proposal.again", decided, workspace_id, action_id, action, principal, now=now)
         return decided
 
     async def _checked(
@@ -304,27 +316,27 @@ class Proposals:
             return None
         return tools.get((agent_id, action.tool))
 
-    async def _signed_and_sent(
+    async def _signed_and_sent(  # noqa: PLR0911  # one return per reason; the decision
         self,
         records: Records,
         action: Action,
         found: tuple[str, str],
         credential: dict[str, object] | None,
+        principal: Principal,
     ) -> Decided:
-        if self._passkeys is None or self._caller is None:
+        # Would a fresh signature let this person approve from the dashboard? If not, nothing is signed.
+        if self._passkeys is None or self._caller is None or principal.user_id is None:
+            return Decided(DecideVerdict.NOT_ALLOWED)
+        if not _may_approve(principal, self._clock()):
             return Decided(DecideVerdict.NOT_ALLOWED)
         if credential is None:
             return Decided(DecideVerdict.NEEDS_PASSKEY)
-        signed = await self._passkeys.step_up(action_purpose(action.id), credential)
+        signed = await self._passkeys.step_up(action_purpose(action.id), credential, by=principal)
         if signed is None:
             return Decided(DecideVerdict.PASSKEY_FAILED)
-        # Judged at the moment the signature was checked.
-        allowed = authorize(
-            Role.CHAIRMAN, Operation.APPROVE_ACTION, Channel.DASHBOARD, step_up_at=signed, now=signed
-        ).allowed
-        if not allowed:  # pragma: no cover  # a fresh signature on the dashboard is enough
+        if not _may_approve(principal, signed):  # pragma: no cover  # judged again when signed: same role
             return Decided(DecideVerdict.NOT_ALLOWED)
-        if await records.approve_action(action.id, by=CHAIRMAN_ID, at=signed) is None:
+        if await records.approve_action(action.id, by=principal.user_id, at=signed) is None:
             return Decided(DecideVerdict.ALREADY_DECIDED)  # decided by someone else in the meantime
         server, tool = found
         result = await self._caller.send_approved(server, tool, action.payload, action_id=action.id)
@@ -341,13 +353,14 @@ class Proposals:
             say(self._log, "proposal_send_failed", tool=action.tool, outcome=outcome)
         return Decided(DecideVerdict.SENT if sent else DecideVerdict.SEND_FAILED, outcome)
 
-    async def _audit(  # noqa: PLR0913  # each is a separate audit field
+    async def _audit(  # noqa: PLR0913, PLR0917  # each is a separate audit field
         self,
         what: str,
         decided: Decided,
         workspace_id: UUID,
         action_id: UUID,
         action: Action | None,
+        principal: Principal,
         *,
         now: datetime,
     ) -> None:
@@ -357,7 +370,7 @@ class Proposals:
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=_CHAIRMAN,
+                actor=principal.actor,
                 action=what,
                 outcome=AuditOutcome.ALLOW if good else AuditOutcome.DENY,
                 reason_code=decided.verdict.value,
@@ -372,3 +385,10 @@ class Proposals:
                 },
             )
         )
+
+
+def _may_approve(principal: Principal, signed_at: datetime) -> bool:
+    """Whether ``principal`` may approve a proposal on the dashboard with a passkey signed then."""
+    return authorize(
+        principal.role, Operation.APPROVE_ACTION, Channel.DASHBOARD, step_up_at=signed_at, now=signed_at
+    ).allowed

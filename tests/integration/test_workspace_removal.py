@@ -23,7 +23,6 @@ from agentzaaheen.core.policy import (
     AgentVerdict,
     Channel,
     LifecycleVerdict,
-    Role,
     WorkspaceControl,
 )
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
@@ -44,6 +43,7 @@ from agentzaaheen.core.store import (
     WorkspaceRows,
     WorkspaceSources,
 )
+from tests.fixtures.principals import OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_policy_agents import ME, TENANT
 from tests.integration.test_store_records import finding, run_record
@@ -261,11 +261,9 @@ def test_every_move_needs_the_chairman_with_a_fresh_passkey(test_db: ScratchDb) 
                 (await rules.archive(EVA, **ME, step_up_at=None)).verdict,
                 (await rules.archive(EVA, **ME, step_up_at=NOW - timedelta(hours=1))).verdict,
                 (
-                    await rules.archive(EVA, role=Role.VIEWER, channel=Channel.DASHBOARD, step_up_at=NOW)
+                    await rules.archive(EVA, principal=VIEWER, channel=Channel.DASHBOARD, step_up_at=NOW)
                 ).verdict,
-                (
-                    await rules.archive(EVA, role=Role.CHAIRMAN, channel=Channel.TELEGRAM, step_up_at=NOW)
-                ).verdict,
+                (await rules.archive(EVA, principal=OWNER, channel=Channel.TELEGRAM, step_up_at=NOW)).verdict,
                 await rules.erase(EVA, **ME, step_up_at=None),
                 await rules.restore(EVA, **ME, step_up_at=None),
                 await rules.erase(EVA, **ME, step_up_at=NOW - timedelta(hours=1)),

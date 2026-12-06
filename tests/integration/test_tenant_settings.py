@@ -34,6 +34,7 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.scheduler import Schedule, read_schedule
 from agentzaaheen.core.store import SettingsRow, StoreError, TenantSettingsRows
+from tests.fixtures.principals import ADMIN, OWNER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_dashboard_switches import OURS, laptop_url, start, ui
@@ -125,9 +126,9 @@ def test_no_row_means_todays_defaults_for_the_page_and_the_morning_job(test_db: 
 
 def test_a_signed_change_is_saved_and_the_morning_job_follows_it(test_db: ScratchDb) -> None:
     async def use(control: TenantSettingsControl, device: SoftAuthenticator, clock: Clock) -> list[object]:
-        unsigned = await control.save(WANTED, None)
+        unsigned = await control.save(WANTED, None, principal=OWNER)
         clock.now += timedelta(seconds=1)
-        done = await control.save(WANTED, device.sign(await control.options(WANTED)))
+        done = await control.save(WANTED, device.sign(await control.options(WANTED)), principal=OWNER)
         saved = await control.read()
         return [unsigned, done, saved.settings, saved.changed_at is not None]
 
@@ -147,10 +148,10 @@ def test_a_signature_for_some_values_cannot_save_others_and_works_once(test_db: 
     async def use(control: TenantSettingsControl, device: SoftAuthenticator, clock: Clock) -> list[object]:
         clock.now += timedelta(seconds=1)
         signed = device.sign(await control.options(WANTED))
-        swapped = await control.save(replace(WANTED, product_name="Someone Else"), signed)
+        swapped = await control.save(replace(WANTED, product_name="Someone Else"), signed, principal=OWNER)
         after_swap = (await control.read()).changed_at
-        meant = await control.save(WANTED, signed)
-        again = await control.save(WANTED, signed)
+        meant = await control.save(WANTED, signed, principal=OWNER)
+        again = await control.save(WANTED, signed, principal=OWNER)
         return [swapped, after_swap, meant, again]
 
     assert settings(test_db, use) == [
@@ -169,9 +170,9 @@ def test_a_signature_for_some_values_cannot_save_others_and_works_once(test_db: 
 def test_bad_values_are_refused_and_audited_before_any_signature(test_db: ScratchDb) -> None:
     async def use(control: TenantSettingsControl, _d: SoftAuthenticator, _c: Clock) -> list[object]:
         return [
-            await control.save(replace(WANTED, time_zone="Mars/Olympus"), None),
-            await control.save(replace(WANTED, briefing_send_time="25:00"), None),
-            await control.save(replace(WANTED, briefing_gather_time="09:00"), None),
+            await control.save(replace(WANTED, time_zone="Mars/Olympus"), None, principal=OWNER),
+            await control.save(replace(WANTED, briefing_send_time="25:00"), None, principal=OWNER),
+            await control.save(replace(WANTED, briefing_gather_time="09:00"), None, principal=OWNER),
             (await control.read()).changed_at,
         ]
 
@@ -313,3 +314,11 @@ def test_the_dashboard_shows_the_defaults_and_asks_windows_hello_to_change_them(
             return await TenantSettingsRows(db.scoped(laptop_db.LAPTOP_TENANT)).get()
 
     assert run(saved()) is None  # nothing was saved without Windows Hello
+
+
+def test_only_the_owner_changes_the_tenants_settings(test_db: ScratchDb) -> None:
+    async def use(control: TenantSettingsControl, _d: SoftAuthenticator, _c: Clock) -> SettingsVerdict:
+        return await control.save(WANTED, None, principal=ADMIN)
+
+    assert settings(test_db, use) is SettingsVerdict.NOT_ALLOWED  # the owner's alone (ADR-042)
+    assert ("settings.save", "deny", "settings.not_allowed") in audit(test_db)

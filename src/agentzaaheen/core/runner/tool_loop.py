@@ -96,12 +96,12 @@ from agentzaaheen.core.sdk import (
     max_data_class,
 )
 from agentzaaheen.core.store import (
-    CHAIRMAN,
     MAX_MESSAGE_CHARS,
     SECRETARY,
     BoardChannel,
     BoardKind,
     BoardMessage,
+    by_person,
 )
 
 if TYPE_CHECKING:
@@ -403,7 +403,7 @@ def catalogue(tools: Sequence[ToolSpec]) -> str:
 
 
 def _author(message: BoardMessage) -> str:
-    if message.author == CHAIRMAN:
+    if by_person(message.author):
         return "the Chairman"
     if message.author == SECRETARY:
         return "the Board Secretary (weekly minutes, written by code)"

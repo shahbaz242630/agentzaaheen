@@ -29,11 +29,13 @@ from agentzaaheen.core.policy import (
     ImportItem,
     ImportLine,
     KeyImport,
+    Principal,
     import_purpose,
 )
 from agentzaaheen.core.policy.connections import IMPORT_ACTION, SERVER_IMPORT, connect_purpose
 from agentzaaheen.core.sdk import KeyReason, KeyVerdict, ProbeAnswer, judge_key, judge_read, write_unverified
 from agentzaaheen.core.store import ConnectionRow, StoreError, StoreErrorCode, WorkspaceRow
+from tests.fixtures.principals import MEMBER, OWNER, as_owner
 from tests.unit.test_api_connections import OURS
 from tests.unit.test_policy_connections import (
     KEY,
@@ -64,7 +66,7 @@ def _item(key: SecretStr = KEY, **changes: Any) -> ImportItem:
 
 def _actors_and_actions(setup: _Setup) -> list[tuple[object, ...]]:
     return [
-        tuple(a for a in args if isinstance(a, str) and a in {SERVER_IMPORT, "user:chairman", IMPORT_ACTION})
+        tuple(a for a in args if isinstance(a, str) and a in {SERVER_IMPORT, OWNER.actor, IMPORT_ACTION})
         for args in setup.pool.audits()
     ]
 
@@ -84,11 +86,11 @@ def test_an_imported_key_is_proven_then_sealed_with_its_connection_and_audited_a
 
 def test_a_key_that_can_write_is_not_imported_and_nothing_is_stored() -> None:
     setup = _Setup(write=ProbeAnswer(400))
-    outcome = run(setup.control.import_key("acme", SETTINGS, KEY, actor="user:chairman", now=NOW))
+    outcome = run(setup.control.import_key("acme", SETTINGS, KEY, actor=OWNER.actor, now=NOW))
     assert outcome.verdict is ConnectVerdict.KEY_REFUSED
     assert outcome.key is not None
     assert setup.sealer.sealed == []
-    assert _actors_and_actions(setup) == [("user:chairman", IMPORT_ACTION)]
+    assert _actors_and_actions(setup) == [(OWNER.actor, IMPORT_ACTION)]
 
 
 @pytest.mark.parametrize(
@@ -127,10 +129,11 @@ def test_a_service_with_no_write_probe_needs_the_owners_word() -> None:
     assert worded.http.sent == [("GET", "/v1/items")]  # no write is sent to such a service
 
 
-def test_only_the_owner_or_the_servers_import_may_import() -> None:
+@pytest.mark.parametrize("actor", ["system:ai-operator", "user:chairman", "user:viewer"])
+def test_only_a_person_by_id_or_the_servers_import_may_import(actor: str) -> None:
     setup = _Setup()
-    with pytest.raises(ValueError, match="only the owner"):
-        run(setup.control.import_key("acme", SETTINGS, KEY, actor="system:ai-operator", now=NOW))
+    with pytest.raises(ValueError, match="only a person"):
+        run(setup.control.import_key("acme", SETTINGS, KEY, actor=actor, now=NOW))
 
 
 # ---- the list's one signature ---------------------------------------------------------------------
@@ -153,11 +156,11 @@ def test_the_owner_signs_the_list_once_and_every_key_is_imported(capsys: pytest.
     importer = KeyImport(lambda _: setup.control, passkeys=setup.hello)
     options = run(importer.options([_item()]))
     assert options == {"challenge": "x"}
-    lines = run(importer.signed([_item()], SIGNED, now=NOW))
+    lines = run(importer.signed([_item()], SIGNED, now=NOW, principal=OWNER))
     assert isinstance(lines, list)
     assert [(line.project, line.connector, line.imported) for line in lines] == [("shop", "acme", True)]
     assert setup.hello.purposes == [import_purpose([_item()])] * 2  # one challenge, one signature
-    assert _actors_and_actions(setup) == [("user:chairman", IMPORT_ACTION)]
+    assert _actors_and_actions(setup) == [(OWNER.actor, IMPORT_ACTION)]
     events = [line["event"] for line in _lines(capsys)]
     assert "connector_import_started" in events
     assert "connector_imported" in events
@@ -166,11 +169,11 @@ def test_the_owner_signs_the_list_once_and_every_key_is_imported(capsys: pytest.
 def test_without_a_signature_nothing_is_tried() -> None:
     setup = _Setup()
     importer = KeyImport(lambda _: setup.control, passkeys=setup.hello)
-    assert run(importer.signed([_item()], None, now=NOW)) is ConnectVerdict.NEEDS_PASSKEY
+    assert run(importer.signed([_item()], None, now=NOW, principal=OWNER)) is ConnectVerdict.NEEDS_PASSKEY
     failed = KeyImport(lambda _: setup.control, passkeys=_Hello(good=False))
-    assert run(failed.signed([_item()], SIGNED, now=NOW)) is ConnectVerdict.PASSKEY_FAILED
+    assert run(failed.signed([_item()], SIGNED, now=NOW, principal=OWNER)) is ConnectVerdict.PASSKEY_FAILED
     none = KeyImport(lambda _: setup.control, passkeys=None)
-    assert run(none.signed([_item()], SIGNED, now=NOW)) is ConnectVerdict.NO_VAULT
+    assert run(none.signed([_item()], SIGNED, now=NOW, principal=OWNER)) is ConnectVerdict.NO_VAULT
     assert setup.http.sent == []
 
 
@@ -247,7 +250,7 @@ def _client(imports: _Imports | None) -> TestClient:
         lambda: NOW,
         importer=imports,
     )
-    app = create_app(SamplePortfolio(NOW), connections=desk)
+    app = create_app(SamplePortfolio(NOW), connections=desk, owner=as_owner)
     return TestClient(app, base_url="http://127.0.0.1")
 
 
@@ -346,7 +349,7 @@ def test_a_clock_without_a_time_zone_is_refused_before_windows_hello_is_asked() 
     setup = _Setup()
     importer = KeyImport(lambda _: setup.control, passkeys=setup.hello)
     naive = NOW.replace(tzinfo=None)
-    assert run(importer.signed([_item()], SIGNED, now=naive)) is ConnectVerdict.NOT_ALLOWED
+    assert run(importer.signed([_item()], SIGNED, now=naive, principal=OWNER)) is ConnectVerdict.NOT_ALLOWED
     assert setup.hello.purposes == []
     assert setup.http.sent == []
     assert setup.sealer.sealed == []
@@ -354,14 +357,14 @@ def test_a_clock_without_a_time_zone_is_refused_before_windows_hello_is_asked() 
 
 def test_a_signature_whose_time_the_policy_cannot_trust_imports_nothing() -> None:
     class _NaiveHello(_Hello):
-        async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+        async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
             self.purposes.append(purpose)
             return NOW.replace(tzinfo=None)  # signed, but at a time with no zone
 
     setup = _Setup()
     hello = _NaiveHello()
     importer = KeyImport(lambda _: setup.control, passkeys=hello)
-    assert run(importer.signed([_item()], SIGNED, now=NOW)) is ConnectVerdict.NOT_ALLOWED
+    assert run(importer.signed([_item()], SIGNED, now=NOW, principal=OWNER)) is ConnectVerdict.NOT_ALLOWED
     assert hello.purposes == [import_purpose([_item()])]  # the signature was checked, then refused
     assert setup.http.sent == []
     assert setup.sealer.sealed == []
@@ -380,3 +383,10 @@ def test_a_key_refused_before_any_probe_is_logged_as_not_run(capsys: pytest.Capt
     assert (refused[0]["kind"], refused[0]["status"], refused[0]["code"]) == ("not run", "none", "none")
     assert refused[0]["reason"] == ConnectVerdict.BAD_KEY.value
     assert WRONG_KEY not in str(refused[0])
+
+
+def test_a_member_may_not_import_keys_and_nothing_is_signed() -> None:
+    setup = _Setup()
+    importer = KeyImport(lambda _: setup.control, passkeys=setup.hello)
+    assert run(importer.signed([_item()], SIGNED, now=NOW, principal=MEMBER)) is ConnectVerdict.NOT_ALLOWED
+    assert (setup.hello.purposes, setup.http.sent) == ([], [])

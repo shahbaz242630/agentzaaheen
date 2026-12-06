@@ -32,7 +32,7 @@ from agentzaaheen.core.policy import (
     ConnectPlan,
     ConnectVerdict,
     Ledger,
-    Role,
+    Principal,
 )
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import entry_from_row
@@ -41,6 +41,7 @@ from agentzaaheen.core.sdk import ProbeAnswer, ProbeHttp, ProbeResult, WriteRefu
 from agentzaaheen.core.sdk.connect import ConnectSettings, ProbeMethod
 from agentzaaheen.core.store import AuditRow, AuditRows, Connections, Database, SealedRow, SlotKey
 from agentzaaheen.core.vault import CredentialSlot, Keyring, MasterKey
+from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 
 TENANT = uuid4()
@@ -50,7 +51,7 @@ RING = Keyring([MasterKey.generate("laptop-test")], "laptop-test")
 KEY = SecretStr("zk_live_" + "Q7" * 12)  # never a real key
 NEW_KEY = SecretStr("zk_live_" + "W3" * 12)
 SETTINGS = {"account": "acme-shop"}
-ME: dict[str, Any] = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+ME: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
 SLOT = CredentialSlot(
     tenant_id=TENANT, project_id=PROJECT, connector="acme", name="api_key", environment="production"
 )
@@ -109,7 +110,7 @@ class _Hello:
     async def step_up_options(self, purpose: str) -> dict[str, object]:
         return {"purpose": purpose}
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
         return NOW
 
 
@@ -224,7 +225,7 @@ def test_taking_away_deletes_the_key_with_the_status(test_db: ScratchDb, method:
             await _connect(db)
             control = _control(db)
             outcome = await getattr(control, method)(
-                "acme", role=Role.CHAIRMAN, channel=Channel.TELEGRAM, now=NOW
+                "acme", principal=OWNER, channel=Channel.TELEGRAM, now=NOW
             )
             assert outcome.verdict is ConnectVerdict.DONE
             rows = await Connections(db.scoped(TENANT, PROJECT)).list_for_workspace(include_removed=True)
@@ -382,7 +383,7 @@ def test_taking_away_a_service_with_no_key_needs_no_sealed_slot(
         async with open_db(test_db.app_url) as db:
             await _connect_keyless(db)
             outcome = await getattr(_keyless_control(db), method)(
-                "watch", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW
+                "watch", principal=OWNER, channel=Channel.DASHBOARD, now=NOW
             )
             assert outcome.verdict is ConnectVerdict.DONE
             rows = await Connections(db.scoped(TENANT, PROJECT)).list_for_workspace(include_removed=True)
@@ -400,7 +401,7 @@ def test_a_disconnected_service_with_no_key_connects_again(test_db: ScratchDb) -
         async with open_db(test_db.app_url) as db:
             await _connect_keyless(db)
             control = _keyless_control(db)
-            await control.disconnect("watch", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=NOW)
+            await control.disconnect("watch", principal=OWNER, channel=Channel.DASHBOARD, now=NOW)
             again = await control.connect("watch", WATCH, SecretStr(""), {"id": "c"}, **ME)
             assert again.verdict is ConnectVerdict.DONE
             row = await Connections(db.scoped(TENANT, PROJECT)).get("watch")

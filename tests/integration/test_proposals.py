@@ -20,14 +20,13 @@ import pytest
 
 from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.policy import (
-    CHAIRMAN_ID,
     Channel,
     DecideVerdict,
     GiveVerdict,
     Giving,
     McpCallVerdict,
+    Principal,
     Proposals,
-    Role,
     Target,
     action_purpose,
 )
@@ -36,6 +35,7 @@ from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import RunTicket
 from agentzaaheen.core.sdk import ActionLevel, ActionStatus
 from agentzaaheen.core.store import Records, StoreError, StoreErrorCode
+from tests.fixtures.principals import MEMBER, OWNER, OWNER_ID, VIEWER
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_agent_mcp_tools import Rig, audited, rig, runner
 from tests.integration.test_custom_mcp_approval import PRINT
@@ -104,7 +104,7 @@ async def approve(r: Rig, action_id: UUID, *, sign: bool = True, workspace: UUID
     p = proposals(r)
     r.clock.now += timedelta(seconds=1)
     signed = r.device.sign(await p.options(action_id)) if sign else None
-    return (await p.approve(workspace, action_id, signed)).verdict
+    return (await p.approve(workspace, action_id, signed, principal=OWNER)).verdict
 
 
 async def row(r: Rig, action_id: UUID) -> asyncpg.Record:
@@ -136,7 +136,7 @@ def test_approved_is_sent_once_exactly_as_proposed(test_db: ScratchDb, library: 
     verdicts, sent, found = rig(test_db, library, use)
     assert verdicts == [DecideVerdict.SENT, DecideVerdict.ALREADY_DECIDED]
     assert sent == [("send", ARGS)]  # the server's own tool name, the exact arguments, once
-    assert (found["status"], found["approved_by"], found["outcome"]) == ("sent", CHAIRMAN_ID, "mcp_call.done")
+    assert (found["status"], found["approved_by"], found["outcome"]) == ("sent", OWNER_ID, "mcp_call.done")
     assert found["approved_at"] is not None
     assert found["finished_at"] is not None
     assert found["tainted"] is False
@@ -150,7 +150,7 @@ def test_without_its_own_signature_nothing_is_approved(test_db: ScratchDb, libra
         p = proposals(r)
         unsigned = await approve(r, action, sign=False)
         other = r.device.sign(await r.tools._passkeys.step_up_options(action_purpose(uuid4())))  # type: ignore[union-attr]
-        elsewhere = (await p.approve(EVA, action, other)).verdict
+        elsewhere = (await p.approve(EVA, action, other, principal=OWNER)).verdict
         return [unsigned, elsewhere], (await row(r, action))["status"]
 
     verdicts, status = rig(test_db, library, use)
@@ -162,8 +162,8 @@ def test_a_rejected_proposal_can_never_be_approved(test_db: ScratchDb, library: 
     async def use(r: Rig) -> tuple[list[DecideVerdict], asyncpg.Record, int]:
         _agent, action = await proposed(r)
         p = proposals(r)
-        rejected = (await p.reject(EVA, action)).verdict
-        twice = (await p.reject(EVA, action)).verdict
+        rejected = (await p.reject(EVA, action, principal=OWNER)).verdict
+        twice = (await p.reject(EVA, action, principal=OWNER)).verdict
         later = await approve(r, action)
         return [rejected, twice, later], await row(r, action), len(sends(r))
 
@@ -184,7 +184,7 @@ def test_a_tool_taken_away_or_re_approved_cannot_be_sent(test_db: ScratchDb, lib
         p = proposals(r)
         before = await p.approvable(EVA, action)
         server = next(s.id for s in await r.mcp.servers() if s.name == "example")
-        await r.tools.take(EVA, Giving(agent, server, "send", "a" * 64))
+        await r.tools.take(EVA, Giving(agent, server, "send", "a" * 64), principal=OWNER)
         after = await p.approvable(EVA, action)
         return [before, after, await approve(r, action)]
 
@@ -197,7 +197,7 @@ def test_only_the_proposing_agents_own_tool_counts(test_db: ScratchDb, library: 
         server = next(s.id for s in await r.mcp.servers() if s.name == "example")
         other = await r.agent("support")
         assert await r.give(other, server, "send") is GiveVerdict.DONE  # another agent has the same tool
-        await r.tools.take(EVA, Giving(agent, server, "send", PRINT))
+        await r.tools.take(EVA, Giving(agent, server, "send", PRINT), principal=OWNER)
         return await approve(r, action)
 
     assert rig(test_db, library, use) is DecideVerdict.NOT_GIVEN
@@ -206,7 +206,7 @@ def test_only_the_proposing_agents_own_tool_counts(test_db: ScratchDb, library: 
 def test_a_switched_off_server_no_longer_sends(test_db: ScratchDb, library: RoleLibrary) -> None:
     async def use(r: Rig) -> DecideVerdict:
         _agent, action = await proposed(r)
-        await r.mcp.switch_off("example", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=r.clock())
+        await r.mcp.switch_off("example", principal=OWNER, channel=Channel.DASHBOARD, now=r.clock())
         return await approve(r, action)
 
     assert rig(test_db, library, use) is DecideVerdict.NOT_GIVEN
@@ -229,7 +229,7 @@ def test_another_workspace_cannot_see_or_decide_it(test_db: ScratchDb, library: 
         return (
             len(mine),
             len(theirs),
-            (await p.reject(ZAAHEEN, action)).verdict,
+            (await p.reject(ZAAHEEN, action, principal=OWNER)).verdict,
             await approve(r, action, workspace=ZAAHEEN),
         )
 
@@ -410,7 +410,7 @@ def test_a_proposal_is_never_written_already_approved(test_db: ScratchDb, librar
                     "id": uuid4(),
                     "idempotency_key": "born-approved",
                     "status": ActionStatus.APPROVED,
-                    "approved_by": CHAIRMAN_ID,
+                    "approved_by": OWNER_ID,
                     "approved_at": r.clock(),
                 }
             )
@@ -428,8 +428,8 @@ def test_store_moves_only_from_the_state_they_must_be_in(test_db: ScratchDb, lib
         early = await records.finish_action(
             action, sent=True, outcome="mcp_call.done", at=now
         )  # not approved
-        approved = await records.approve_action(action, by=CHAIRMAN_ID, at=now)
-        twice = await records.approve_action(action, by=CHAIRMAN_ID, at=now)
+        approved = await records.approve_action(action, by=OWNER_ID, at=now)
+        twice = await records.approve_action(action, by=OWNER_ID, at=now)
         rejected = await records.reject_action(action, at=now)
         done = await records.finish_action(action, sent=False, outcome="mcp_call.failed", at=now)
         listed = await records.actions([ActionStatus.FAILED], limit=5)
@@ -462,7 +462,7 @@ def test_a_decided_proposal_gets_no_challenge(test_db: ScratchDb, library: RoleL
         _agent, action = await proposed(r)
         await approve(r, action)
         rejected = await propose_in_a_run(r, _agent, {"to": "ops"})
-        await proposals(r).reject(EVA, rejected)
+        await proposals(r).reject(EVA, rejected, principal=OWNER)
         return [await proposals(r).approvable(EVA, a) for a in (action, rejected)]
 
     assert rig(test_db, library, use) == [DecideVerdict.ALREADY_DECIDED, DecideVerdict.ALREADY_DECIDED]
@@ -473,12 +473,12 @@ def test_a_tool_given_again_as_read_only_does_not_send_an_old_act_proposal(
 ) -> None:
     async def use(r: Rig) -> tuple[GiveVerdict, DecideVerdict, int]:
         agent, action = await proposed(r)
-        me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD}
+        me = {"principal": OWNER, "channel": Channel.DASHBOARD}
         await r.mcp.switch_off("example", **me, now=r.clock())  # type: ignore[arg-type]
         both = ("search", "send")  # "send" now ticked "only reads"
         r.clock.now += timedelta(seconds=1)
         signed = r.device.sign(await r.mcp.approve_options("example", PRINT, both))
-        await r.mcp.approve("example", PRINT, both, signed, now=r.clock())
+        await r.mcp.approve("example", PRINT, both, signed, now=r.clock(), principal=OWNER)
         server = next(s.id for s in await r.mcp.servers() if s.name == "example")
         given = await r.give(agent, server, "send")  # given again, as a read tool
         return given, await approve(r, action), len(sends(r))
@@ -497,8 +497,8 @@ class RejectedWhileSigning:
     async def step_up_options(self, purpose: str) -> dict[str, object]:
         return await self._real.step_up_options(purpose)  # type: ignore[union-attr]
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
-        signed = await self._real.step_up(purpose, answer)  # type: ignore[union-attr]
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
+        signed = await self._real.step_up(purpose, answer, by=OWNER)  # type: ignore[union-attr]
         action = UUID(purpose.rsplit(":", 1)[1])
         await Records(self._r.db.scoped(TENANT, EVA)).reject_action(action, at=self._r.clock())
         return signed
@@ -517,7 +517,7 @@ def test_a_proposal_decided_while_signing_is_never_sent(test_db: ScratchDb, libr
         )
         r.clock.now += timedelta(seconds=1)
         signed = r.device.sign(await p.options(action))
-        verdict = (await p.approve(EVA, action, signed)).verdict
+        verdict = (await p.approve(EVA, action, signed, principal=OWNER)).verdict
         return verdict, (await row(r, action))["status"], len(sends(r))
 
     assert rig(test_db, library, use) == (DecideVerdict.ALREADY_DECIDED, "rejected", 0)
@@ -557,7 +557,7 @@ def test_an_approved_proposal_moves_only_to_a_full_end(
 ) -> None:
     async def use(r: Rig) -> None:
         _agent, action = await proposed(r)
-        await Records(r.db.scoped(TENANT, EVA)).approve_action(action, by=CHAIRMAN_ID, at=r.clock())
+        await Records(r.db.scoped(TENANT, EVA)).approve_action(action, by=OWNER_ID, at=r.clock())
         async with r.db.scoped(TENANT, EVA).connection() as conn:
             args = [action, uuid4()] if "$2" in statement else [action]
             await conn.execute(statement, *args)
@@ -573,7 +573,7 @@ def test_the_store_never_approves_a_held_proposal_and_lists_by_state(
         agent, held = await proposed(r, {"to": "Grace Hopper"})
         fine = await propose_in_a_run(r, agent, {"to": "ops"})
         records = Records(r.db.scoped(TENANT, EVA))
-        approved = await records.approve_action(held, by=CHAIRMAN_ID, at=r.clock())
+        approved = await records.approve_action(held, by=OWNER_ID, at=r.clock())
         await records.reject_action(fine, at=r.clock())
         proposed_now = [a.id for a in await records.actions([ActionStatus.PROPOSED])]
         rejected_now = [a.id for a in await records.actions([ActionStatus.REJECTED])]
@@ -591,7 +591,7 @@ def test_without_a_passkey_set_up_nothing_is_approved(test_db: ScratchDb, librar
         p = Proposals(r.db, TENANT, passkeys=None, tools=r.tools, caller=r.caller, clock=r.clock)
         return (
             await p.options(action),
-            (await p.approve(EVA, action, {"id": "x"})).verdict,
+            (await p.approve(EVA, action, {"id": "x"}, principal=OWNER)).verdict,
             (await row(r, action))["status"],
         )
 
@@ -653,7 +653,10 @@ def test_a_failed_proposal_can_be_proposed_again_once(test_db: ScratchDb, librar
         await approve(r, action)
         r.server.answer = Answer("ok")
         p = proposals(r)
-        verdicts = [(await p.again(EVA, action)).verdict, (await p.again(EVA, action)).verdict]
+        verdicts = [
+            (await p.again(EVA, action, principal=OWNER)).verdict,
+            (await p.again(EVA, action, principal=OWNER)).verdict,
+        ]
         views = await p.listed(EVA)
         fresh = next(v for v in views if v.id != action)
         sent = await approve(r, fresh.id)  # still needs his signature; sent once
@@ -675,10 +678,10 @@ def test_only_a_failed_proposal_is_proposed_again(test_db: ScratchDb, library: R
         agent, sent = await proposed(r)
         waiting = await propose_in_a_run(r, agent, {"to": "x"})
         rejected = await propose_in_a_run(r, agent, {"to": "y"})
-        await proposals(r).reject(EVA, rejected)
+        await proposals(r).reject(EVA, rejected, principal=OWNER)
         await approve(r, sent)
         p = proposals(r)
-        return [(await p.again(EVA, a)).verdict for a in (sent, waiting, rejected, uuid4())]
+        return [(await p.again(EVA, a, principal=OWNER)).verdict for a in (sent, waiting, rejected, uuid4())]
 
     assert rig(test_db, library, use) == [
         DecideVerdict.NOT_FAILED,
@@ -695,8 +698,34 @@ def test_a_copy_keeps_the_taint_and_a_held_one_is_never_copied_as_passed(
         _agent, action = await proposed(r, read_first=True)
         r.server.answer = NetError(NetErrorCode.TIMEOUT, "slow")
         await approve(r, action)
-        await proposals(r).again(EVA, action)
+        await proposals(r).again(EVA, action, principal=OWNER)
         fresh = next(v for v in await proposals(r).listed(EVA) if v.id != action)
         return fresh.tainted, fresh.held
 
     assert rig(test_db, library, use) == (True, False)
+
+
+def test_a_viewer_decides_nothing_and_a_member_may_reject_but_not_approve(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> tuple[list[DecideVerdict], int]:
+        _agent, action = await proposed(r)
+        p = proposals(r)
+        r.clock.now += timedelta(seconds=1)
+        signed = r.device.sign(await p.options(action))
+        verdicts = [
+            (await p.reject(EVA, action, principal=VIEWER)).verdict,
+            (await p.again(EVA, action, principal=VIEWER)).verdict,
+            (await p.approve(EVA, action, signed, principal=MEMBER)).verdict,  # refused before the signature
+            (await p.reject(EVA, action, principal=MEMBER)).verdict,
+        ]
+        return verdicts, len(sends(r))
+
+    verdicts, sent = rig(test_db, library, use)
+    assert verdicts == [
+        DecideVerdict.NOT_ALLOWED,
+        DecideVerdict.NOT_ALLOWED,
+        DecideVerdict.NOT_ALLOWED,
+        DecideVerdict.REJECTED,
+    ]
+    assert sent == 0

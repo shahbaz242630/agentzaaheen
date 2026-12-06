@@ -6,8 +6,8 @@ None) or in one workspace; ``owner`` is tenant-wide only. Memberships are
 revoked, never deleted. The database keeps at least one active owner once a
 tenant has had one (checked at commit).
 
-Slice 1 changes no behaviour: the code still acts as ``user:chairman``. The
-owner made by the migration keeps that old actor in ``legacy_actor`` and the
+Since slice 2 the code acts as the signed-in person, ``user:<uuid>``. The
+owner made by the migration keeps the old actor ``user:chairman`` in ``legacy_actor`` and the
 id past approvals already hold (:data:`LEGACY_OWNER_ID`). A fresh install has
 no user until its first passkey: :func:`owner_in` makes the owner then, in
 the passkey's own transaction.
@@ -33,8 +33,8 @@ Role = Literal["owner", "admin", "member", "viewer"]
 AuditBuild = Callable[[AuditRow | None], AuditRow]  # the policy layer's chain step (``Ledger.chained``)
 
 # The person who was ``user:chairman`` before users existed:
-# uuid5(NAMESPACE_URL, "agentzaaheen:user:chairman"). The store may not import the policy layer,
-# so a test checks it equals ``proposals.CHAIRMAN_ID``.
+# uuid5(NAMESPACE_URL, "agentzaaheen:user:chairman"), the id past ``actions.approved_by`` holds
+# (a test checks the two agree).
 LEGACY_OWNER_ID = UUID("b9e69b9c-33c1-5d78-b573-eb769e1cd17f")
 LEGACY_ACTOR = "user:chairman"
 IDENTITY = "system:identity"  # who made the owner: the migration, or the first passkey's set-up
@@ -174,6 +174,11 @@ class UserRows:
         async with self._scope.connection() as conn:
             rows = await conn.fetch(_MEMBERSHIPS, self._tenant, user_id)
         return [MembershipRow(**dict(r)) for r in rows]
+
+    async def owner(self, at: datetime) -> UUID:
+        """The tenant's owner, made now if it has none (as a fresh install's first passkey would)."""
+        async with self._scope.write("the tenant's owner") as conn:
+            return await owner_in(conn, self._tenant, at)
 
     async def add_owner(self, user_id: UUID, display_name: str, *, by: str, at: datetime) -> None:
         """Add a user who owns the whole tenant: the user and the membership, both or neither."""

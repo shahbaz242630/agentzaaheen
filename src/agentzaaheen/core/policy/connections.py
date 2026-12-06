@@ -5,7 +5,7 @@ one of their projects. :class:`ConnectorControl` decides, for one workspace,
 whether it may be stored, and stores it only once it is proven read-only
 (ADR-SEC-015 draft):
 
-1. **Who and how often.** The Chairman, on the dashboard; at most
+1. **Who and how often.** An admin or the owner, on the dashboard, with their own passkey; at most
    :data:`MAX_ATTEMPTS` connects or key changes per tenant in
    :data:`ATTEMPT_WINDOW` (counted when the signed attempt arrives).
 2. **Shape first, nothing sent.** The key must match the connector's
@@ -67,10 +67,11 @@ from uuid import UUID, uuid4
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal, is_person
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import (
     WRITE_UNVERIFIED,
@@ -115,18 +116,11 @@ MAX_LIST_ITEMS = 20
 _HASH_CHARS = 16  # 64 bits of SHA-256: enough to tell apart, far too little to learn anything
 _READ_REASONS = frozenset({KeyReason.READ_REFUSED, KeyReason.READ_FAILED})
 _WORKING = frozenset({"live", "failing", "refused_now_writes"})  # a connection with a key in use
-_ACTORS: Mapping[Role, str] = {
-    Role.CHAIRMAN: "user:chairman",
-    Role.VIEWER: "user:viewer",
-    Role.AI_OPERATOR: "system:ai-operator",
-    Role.AGENT_AUDITOR: "system:agent-auditor",
-}
-# Who may import a key we already held outside the vault (F21 slice 7): the owner, after one Windows Hello
-# touch signed the whole list (``core.policy.connection_import``), or our server's one-time import from its
-# systemd credentials (the CEO's accepted exception, 5 Dec 2026). Nobody else.
-CHAIRMAN_ACTOR = "user:chairman"
+# Who may import a key we already held outside the vault (F21 slice 7): a person (``user:<uuid>``)
+# the import allowed after their one Windows Hello touch signed the whole list
+# (``core.policy.connection_import``), or our server's one-time import from its systemd credentials
+# (the CEO's accepted exception, 5 Dec 2026). Nobody else.
 SERVER_IMPORT = "system:server-import"
-IMPORT_ACTORS = frozenset({CHAIRMAN_ACTOR, SERVER_IMPORT})
 IMPORT_ACTION = "connections.import"
 
 type SettingValue = str | Sequence[str]
@@ -548,7 +542,7 @@ class ConnectorControl:
         key: SecretStr,
         credential: dict[str, object] | None,
         *,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
         expires_at: datetime | None = None,
@@ -560,7 +554,7 @@ class ConnectorControl:
         only counted) for a service that allows no write probe (``write_probe: unavailable``).
         """
         return await self._attempt(
-            "connect", connector, settings, key, credential, role=role, channel=channel, now=now,
+            "connect", connector, settings, key, credential, principal=principal, channel=channel, now=now,
             expires_at=expires_at, attested=attested,
         )  # fmt: skip
 
@@ -570,7 +564,7 @@ class ConnectorControl:
         key: SecretStr,
         credential: dict[str, object] | None,
         *,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
         settings: Mapping[str, SettingValue] | None = None,
@@ -579,7 +573,7 @@ class ConnectorControl:
     ) -> ConnectOutcome:
         """Give a connection a new key; the old one serves until the new one passed (None: settings kept)."""
         return await self._attempt(
-            "rotate", connector, settings, key, credential, role=role, channel=channel, now=now,
+            "rotate", connector, settings, key, credential, principal=principal, channel=channel, now=now,
             expires_at=expires_at, attested=attested,
         )  # fmt: skip
 
@@ -597,15 +591,17 @@ class ConnectorControl:
 
         The caller has already allowed the whole import: on the laptop one Windows Hello
         touch signed the list (:func:`~agentzaaheen.core.policy.connection_import.import_purpose`,
-        actor ``user:chairman``); on our server it is the one-time import from systemd
+        actor ``user:<uuid>``); on our server it is the one-time import from systemd
         credentials, the accepted exception, audited as ``system:server-import``. Every
         other step is a connect's: the key's shape, the settings, both probes (or the
         owner's word for a service with no write probe), then sealed with its connection
         and its audit entry (``connections.import``) in one transaction. A service already
         connected to the project is left alone (``already_connected``).
         """
-        if actor not in IMPORT_ACTORS:
-            raise ValueError("only the owner or the server's one-time import may import a key")
+        if actor != SERVER_IMPORT and not is_person(actor):
+            raise ValueError(
+                "only a person allowed by the import or the server's one-time import may import a key"
+            )
         checked = await self._checked("connect", connector, settings, key, attested=attested)
         if isinstance(checked, _Why):
             return await self._refused(IMPORT_ACTION, checked.verdict, actor, connector, now, why=checked.why)
@@ -625,14 +621,16 @@ class ConnectorControl:
         )
 
     async def disconnect(
-        self, connector: str, *, role: Role, channel: Channel, now: datetime
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
     ) -> ConnectOutcome:
         """Stop reading: delete the sealed key, keep the settings. No passkey (it only takes power away)."""
-        return await self._take_away(connector, "disconnected", role=role, channel=channel, now=now)
+        return await self._take_away(connector, "disconnected", principal=principal, channel=channel, now=now)
 
-    async def remove(self, connector: str, *, role: Role, channel: Channel, now: datetime) -> ConnectOutcome:
+    async def remove(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> ConnectOutcome:
         """End the connection for good: delete the sealed key; its row stays as history. No passkey."""
-        return await self._take_away(connector, "removed", role=role, channel=channel, now=now)
+        return await self._take_away(connector, "removed", principal=principal, channel=channel, now=now)
 
     # ---- the steps ------------------------------------------------------------------------------
 
@@ -670,17 +668,17 @@ class ConnectorControl:
         key: SecretStr,
         credential: dict[str, object] | None,
         *,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
         expires_at: datetime | None,
         attested: bool,
     ) -> ConnectOutcome:
         operation = Operation.CONNECT_CONNECTOR if intent == "connect" else Operation.ROTATE_CONNECTOR_KEY
-        actor = _ACTORS[role]
+        actor = principal.actor
         action = f"connections.{intent}"
         # Would a fresh passkey let this role do it from here? If not, nothing else is looked at.
-        if not authorize(role, operation, channel, step_up_at=now, now=now).allowed:
+        if not authorize(principal.role, operation, channel, step_up_at=now, now=now).allowed:
             return await self._refused(action, ConnectVerdict.NOT_ALLOWED, actor, connector, now)
         if credential is None:
             return ConnectOutcome(ConnectVerdict.NEEDS_PASSKEY, _SAYS[ConnectVerdict.NEEDS_PASSKEY])
@@ -695,10 +693,10 @@ class ConnectorControl:
         if self._passkeys is None or (self._sealer is None and not plan.spec.keyless):
             return await self._refused(action, ConnectVerdict.NO_VAULT, actor, connector, now)
         purpose = self._purpose(plan, chosen, key, attested=attested)
-        signed = await self._passkeys.step_up(purpose, credential)
+        signed = await self._passkeys.step_up(purpose, credential, by=principal)
         if signed is None:
             return await self._refused(action, ConnectVerdict.PASSKEY_FAILED, actor, connector, now)
-        if not authorize(role, operation, channel, step_up_at=signed, now=signed).allowed:
+        if not authorize(principal.role, operation, channel, step_up_at=signed, now=signed).allowed:
             return await self._refused(action, ConnectVerdict.NOT_ALLOWED, actor, connector, now)
         if plan.spec.keyless:  # nothing to prove and nothing to seal: the signed settings are the change
             return await self._store_keyless(plan, chosen, actor=actor, now=now)
@@ -844,14 +842,14 @@ class ConnectorControl:
         connector: str,
         status: Literal["disconnected", "removed"],
         *,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
     ) -> ConnectOutcome:
         operation = Operation.DISCONNECT_CONNECTOR if status == "disconnected" else Operation.REMOVE_CONNECTOR
         action = "connections.disconnect" if status == "disconnected" else "connections.remove"
-        actor = _ACTORS[role]
-        if not authorize(role, operation, channel, step_up_at=None, now=now).allowed:
+        actor = principal.actor
+        if not authorize(principal.role, operation, channel, step_up_at=None, now=now).allowed:
             return await self._refused(action, ConnectVerdict.NOT_ALLOWED, actor, connector, now)
         if _shown(connector) != connector:
             return await self._refused(action, ConnectVerdict.NOT_CONNECTED, actor, connector, now)

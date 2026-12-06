@@ -872,6 +872,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         board=LaptopBoard(switches) if switches is not None else None,
         folders=laptop_folders,
         session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
+        owner=switches.owner if switches is not None else None,  # who acts when nobody signs in
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
         if switches is not None and listed_docs
         else None,

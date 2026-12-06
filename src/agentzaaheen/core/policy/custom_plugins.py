@@ -27,7 +27,7 @@ rules below, and written to the audit log, refusals included.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -35,10 +35,11 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import RESERVED_NAMES
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.registry import Invocation, ItemError, PluginUpload, read_upload
 from agentzaaheen.core.registry.bundles import MAX_NAME, PLUGIN_NAME
 from agentzaaheen.core.registry.files import split_frontmatter
@@ -47,12 +48,6 @@ from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import CustomPluginRow, CustomPluginRows, Database, NewPlugin
 
 _HASH_CHARS = 16  # 64 bits of SHA-256: enough to tell apart
-_ACTORS: Mapping[Role, str] = {
-    Role.CHAIRMAN: "user:chairman",
-    Role.VIEWER: "user:viewer",
-    Role.AI_OPERATOR: "operator:claude",
-    Role.AGENT_AUDITOR: "system:agent-auditor",
-}
 
 
 class PluginVerdict(StrEnum):
@@ -109,8 +104,8 @@ class StepUp(Protocol):
         """Options to sign exactly ``purpose``."""
         ...
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
-        """When a good signature for exactly ``purpose`` was checked, or ``None``."""
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
+        """When ``by``'s good signature (their own passkey) for exactly ``purpose`` was checked, or None."""
         ...
 
 
@@ -145,12 +140,12 @@ class CustomPluginControl:
         return None if row is None else PluginUpload.model_validate(row.review)
 
     async def upload(  # the zip, then who sent it from where
-        self, data: bytes, *, role: Role, channel: Channel, now: datetime
+        self, data: bytes, *, principal: Principal, channel: Channel, now: datetime
     ) -> tuple[PluginVerdict, Refusal | None]:
         """Keep the plugin in ``data`` for review (nothing in it runs). With REFUSED, also why."""
         refusal: Refusal | None = None
         name: str | None = None
-        verdict = self._judge(Operation.UPLOAD_CUSTOM_PLUGIN, role, channel, now)
+        verdict = self._judge(Operation.UPLOAD_CUSTOM_PLUGIN, principal, channel, now)
         if verdict is None:
             try:
                 found = read_upload(data)
@@ -169,9 +164,9 @@ class CustomPluginControl:
                         size=found.size,
                         review=found.model_dump(mode="json"),
                     )
-                    added = await self._rows.add(plugin, added_by=_ACTORS[role], added_at=now)
+                    added = await self._rows.add(plugin, added_by=principal.actor, added_at=now)
                     verdict = PluginVerdict.DONE if added else PluginVerdict.NAME_TAKEN
-        await self._audit("custom_plugin.upload", verdict, _ACTORS[role], now=now, name=name,
+        await self._audit("custom_plugin.upload", verdict, principal.actor, now=now, name=name,
                           code=refusal.code if refusal else None, size=len(data))  # fmt: skip
         return verdict, refusal
 
@@ -182,47 +177,54 @@ class CustomPluginControl:
             raise PasskeyError((verdict or PluginVerdict.NOT_ALLOWED).value)
         return await self._passkeys.step_up_options(approve_purpose(row.id, fingerprint, picked))
 
-    async def approve(  # the plugin, what was seen and ticked, the signature, when
+    async def approve(  # noqa: PLR0913  # the plugin, what was seen and ticked, the signature, who, when
         self,
         name: str,
         fingerprint: str,
         skills: Sequence[str],
         credential: dict[str, object] | None,
         *,
+        principal: Principal,
         now: datetime,
     ) -> PluginVerdict:
-        """Approve the ticked skills of this upload, once Windows Hello signed exactly that."""
+        """Approve the ticked skills of this upload, once ``principal`` signed exactly that."""
         row, picked, verdict = await self._approvable(name, fingerprint, skills)
         if row is not None and self._passkeys is not None:
-            if credential is None:
-                return PluginVerdict.NEEDS_PASSKEY
-            signed = await self._passkeys.step_up(approve_purpose(row.id, fingerprint, picked), credential)
-            verdict = self._signed(signed)
+            verdict = self._signed(principal, now)
+            if verdict is None:
+                if credential is None:
+                    return PluginVerdict.NEEDS_PASSKEY
+                purpose = approve_purpose(row.id, fingerprint, picked)
+                verdict = self._signed(
+                    principal, await self._passkeys.step_up(purpose, credential, by=principal)
+                )
             if verdict is None:
                 done = await self._rows.approve(
-                    row.id, fingerprint=fingerprint, skills=picked, by=_ACTORS[Role.CHAIRMAN], at=now
+                    row.id, fingerprint=fingerprint, skills=picked, by=principal.actor, at=now
                 )
                 verdict = PluginVerdict.DONE if done else PluginVerdict.CHANGED  # changed under us
         verdict = verdict or PluginVerdict.NOT_ALLOWED
         await self._audit(
             "custom_plugin.approve",
             verdict,
-            _ACTORS[Role.CHAIRMAN],
+            principal.actor,
             now=now,
             name=name,
             skills=len(set(skills)),
         )
         return verdict
 
-    async def switch_off(self, name: str, *, role: Role, channel: Channel, now: datetime) -> PluginVerdict:
+    async def switch_off(
+        self, name: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> PluginVerdict:
         """Back to waiting for review at once: the approval is cleared (no passkey: it only takes away)."""
-        verdict = self._judge(Operation.SWITCH_OFF_CUSTOM_PLUGIN, role, channel, now)
+        verdict = self._judge(Operation.SWITCH_OFF_CUSTOM_PLUGIN, principal, channel, now)
         if verdict is None:
             if not _usable(name) or await self._rows.get(name) is None:
                 verdict = PluginVerdict.UNKNOWN_PLUGIN
             else:
                 verdict = PluginVerdict.DONE if await self._rows.switch_off(name) else PluginVerdict.NOT_ON
-        await self._audit("custom_plugin.switch_off", verdict, _ACTORS[role], now=now, name=name)
+        await self._audit("custom_plugin.switch_off", verdict, principal.actor, now=now, name=name)
         return verdict
 
     async def skills_on(self) -> list[PluginSkill]:
@@ -268,27 +270,31 @@ class CustomPluginControl:
         return row, tuple(picked), None
 
     @staticmethod
-    def _signed(signed: datetime | None) -> PluginVerdict | None:
-        """Judged at the moment Windows Hello's signature was checked; no signature, no change."""
+    def _signed(principal: Principal, signed: datetime | None) -> PluginVerdict | None:
+        """Judged when ``principal``'s signature was checked (or would be); no signature, no change."""
         if signed is None:
             return PluginVerdict.PASSKEY_FAILED
         decision = authorize(
-            Role.CHAIRMAN, Operation.APPROVE_CUSTOM_PLUGIN, Channel.DASHBOARD, step_up_at=signed, now=signed
+            principal.role, Operation.APPROVE_CUSTOM_PLUGIN, Channel.DASHBOARD, step_up_at=signed, now=signed
         )
         return None if decision.allowed else PluginVerdict.NOT_ALLOWED
 
-    async def remove(self, name: str, *, role: Role, channel: Channel, now: datetime) -> PluginVerdict:
+    async def remove(
+        self, name: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> PluginVerdict:
         """Remove an uploaded plugin (its row is kept as a record)."""
-        verdict = self._judge(Operation.REMOVE_CUSTOM_PLUGIN, role, channel, now)
+        verdict = self._judge(Operation.REMOVE_CUSTOM_PLUGIN, principal, channel, now)
         if verdict is None:
-            removed = _usable(name) and await self._rows.remove(name, by=_ACTORS[role], at=now)
+            removed = _usable(name) and await self._rows.remove(name, by=principal.actor, at=now)
             verdict = PluginVerdict.DONE if removed else PluginVerdict.UNKNOWN_PLUGIN
-        await self._audit("custom_plugin.remove", verdict, _ACTORS[role], now=now, name=name)
+        await self._audit("custom_plugin.remove", verdict, principal.actor, now=now, name=name)
         return verdict
 
     @staticmethod
-    def _judge(operation: Operation, role: Role, channel: Channel, now: datetime) -> PluginVerdict | None:
-        if not authorize(role, operation, channel, step_up_at=None, now=now).allowed:
+    def _judge(
+        operation: Operation, principal: Principal, channel: Channel, now: datetime
+    ) -> PluginVerdict | None:
+        if not authorize(principal.role, operation, channel, step_up_at=None, now=now).allowed:
             return PluginVerdict.NOT_ALLOWED
         return None
 

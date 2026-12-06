@@ -29,6 +29,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.bridge import (
@@ -233,7 +234,7 @@ class LaptopFolders:
         _built(picked.setting)
         root = await asyncio.to_thread(self._root, picked.path)
         verdict, row = await (await self._control()).pick(
-            workspace, root.path, picked.setting, picked.credential
+            workspace, root.path, picked.setting, picked.credential, principal=acting()
         )
         _answer(verdict)
         if row is None:  # pragma: no cover  # DONE always comes with the row
@@ -254,7 +255,11 @@ class LaptopFolders:
         """Change the folder's setting (Off needs no signature)."""
         _built(change.setting)
         control = await self._control()
-        _answer(await control.set_setting(workspace, folder_id, change.setting, change.credential))
+        _answer(
+            await control.set_setting(
+                workspace, folder_id, change.setting, change.credential, principal=acting()
+            )
+        )
         return await self.listed(workspace)
 
     async def _file_name(
@@ -280,12 +285,12 @@ class LaptopFolders:
     async def unblock(self, workspace: WorkspaceRow, folder_id: UUID, wanted: SignedUnblockIn) -> FoldersOut:
         """Unblock one file, once its signature holds."""
         control, name = await self._file_name(workspace, folder_id, wanted.name)
-        _answer(await control.unblock(workspace, folder_id, name, wanted.credential))
+        _answer(await control.unblock(workspace, folder_id, name, wanted.credential, principal=acting()))
         return await self.listed(workspace)
 
     async def remove(self, workspace: WorkspaceRow, folder_id: UUID) -> FoldersOut:
         """Disconnect the folder (no signature: it gives less access)."""
-        _answer(await (await self._control()).remove(workspace, folder_id))
+        _answer(await (await self._control()).remove(workspace, folder_id, principal=acting()))
         return await self.listed(workspace)
 
     def _said(self, workspace: WorkspaceRow, found: FolderRow, action: str, refusal: Refusal | None) -> None:
@@ -344,8 +349,13 @@ class LaptopFolders:
         return SearchOut(hits=tuple(hits[:MAX_HITS]), cut=len(hits) > MAX_HITS)
 
     async def left(self, workspace: WorkspaceRow) -> LeftLaptopOut:
-        """What about the workspace's folders left the laptop."""
-        rows = await (await self._control()).left(workspace)
+        """What about the workspace's folders left the laptop, each approval shown under the person's name.
+
+        Old rows keep ``user:chairman`` for good; it shows as the owner's name, like ``user:<uuid>`` rows.
+        """
+        control = await self._control()
+        rows = await control.left(workspace)
+        names = await control.names() if rows else {}
         return LeftLaptopOut(
             here=True,
             records=tuple(
@@ -354,7 +364,7 @@ class LaptopFolders:
                     kind=r.kind,
                     destination=r.destination,
                     why=r.why,
-                    approved_by=r.approved_by,
+                    approved_by=names.get(r.approved_by, r.approved_by),
                     scan=r.scan,
                     at=r.at,
                 )

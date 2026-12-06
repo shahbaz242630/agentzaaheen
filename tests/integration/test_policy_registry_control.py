@@ -13,17 +13,18 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from agentzaaheen.core.policy import Channel, Ledger, RegistryControl, Role, Standing, Verdict
+from agentzaaheen.core.policy import Channel, Ledger, Principal, RegistryControl, Standing, Verdict
 from agentzaaheen.core.registry import Connector, Kind, Layout, Plugin, Registry, Skill, State
 from agentzaaheen.core.registry.models import Invocation
 from agentzaaheen.core.sdk import ToolLevel
+from tests.fixtures.principals import AI_OPERATOR, OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 
 TENANT = uuid4()
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 FILES = "a" * 64
 CHANGED = "b" * 64
-ME = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW}
+ME = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
 
 
 def registry(skill_files: str = FILES) -> Registry:
@@ -177,17 +178,17 @@ def test_unknown_items_and_outside_bundles_are_refused(
 
 
 @pytest.mark.parametrize(
-    ("role", "channel"),
+    ("principal", "channel"),
     [
-        (Role.AI_OPERATOR, Channel.MCP),  # Claude may only read
-        (Role.VIEWER, Channel.DASHBOARD),
-        (Role.CHAIRMAN, Channel.MCP),  # not a channel the Chairman uses
+        (AI_OPERATOR, Channel.MCP),  # Claude may only read
+        (VIEWER, Channel.DASHBOARD),
+        (OWNER, Channel.MCP),  # not a channel the Chairman uses
     ],
 )
 def test_only_the_chairman_may_switch_ask_or_withdraw(
-    test_db: ScratchDb, role: Role, channel: Channel
+    test_db: ScratchDb, principal: Principal, channel: Channel
 ) -> None:
-    who = {"role": role, "channel": channel, "now": NOW}
+    who = {"principal": principal, "channel": channel, "now": NOW}
     request_id: list[UUID] = []
 
     async def use(control: RegistryControl) -> tuple[Verdict, Verdict, Verdict, Standing]:

@@ -29,11 +29,11 @@ from agentzaaheen.core.policy import (
     McpVerdict,
     PasskeyApprovals,
     RegistryControl,
-    Role,
 )
 from agentzaaheen.core.policy.custom_mcp import KEY_NAME, key_connector
 from agentzaaheen.core.store import CustomMcpRow, Database, StoreError, StoreErrorCode
 from agentzaaheen.core.vault import CredentialSlot, Keyring
+from tests.fixtures.principals import MEMBER, OWNER, VIEWER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_claude_key import HOME, RING, TENANT, audit, stored
@@ -92,7 +92,7 @@ class Bench:
 
     @property
     def me(self) -> dict[str, object]:
-        return {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": self.clock()}
+        return {"principal": OWNER, "channel": Channel.DASHBOARD, "now": self.clock()}
 
     async def added(self, name: str = "example") -> CustomMcpRow:
         await self.control.add(name, URL, **self.me)  # type: ignore[arg-type]
@@ -110,7 +110,9 @@ class Bench:
     ) -> McpVerdict:
         self.clock.now += timedelta(seconds=1)
         options = await self.control.key_options(name, signed or key)
-        return await self.control.save_key(name, key, self.device.sign(options), now=self.clock())
+        return await self.control.save_key(
+            name, key, self.device.sign(options), now=self.clock(), principal=OWNER
+        )
 
     async def approve(
         self,
@@ -122,7 +124,7 @@ class Bench:
         self.clock.now += timedelta(seconds=1)
         options = await self.control.approve_options(name, fingerprint, signed_ticks or ticks)
         return await self.control.approve(
-            name, fingerprint, ticks, self.device.sign(options), now=self.clock()
+            name, fingerprint, ticks, self.device.sign(options), now=self.clock(), principal=OWNER
         )
 
 
@@ -169,7 +171,7 @@ def test_a_signed_key_is_sealed_and_only_that_server_gets_it(test_db: ScratchDb)
     async def use(b: Bench) -> list[object]:
         server = await b.added()
         await b.test()  # before any key: none sent
-        unsigned = await b.control.save_key("example", KEY, None, now=b.clock())
+        unsigned = await b.control.save_key("example", KEY, None, now=b.clock(), principal=OWNER)
         nothing = await b.control.keys_saved()
         done = await b.save_key()
         saved = await b.control.keys_saved()
@@ -204,7 +206,7 @@ def test_a_signature_for_one_server_cannot_save_the_other_servers_key(test_db: S
         await b.added("two")
         b.clock.now += timedelta(seconds=1)
         options = await b.control.key_options("one", KEY)
-        verdict = await b.control.save_key("two", KEY, b.device.sign(options), now=b.clock())
+        verdict = await b.control.save_key("two", KEY, b.device.sign(options), now=b.clock(), principal=OWNER)
         return verdict, await b.control.keys_saved()
 
     assert bench(test_db, use) == (McpVerdict.PASSKEY_FAILED, {})
@@ -288,7 +290,9 @@ def test_approving_needs_a_listing_the_same_list_and_ticks_that_name_listed_tool
             with pytest.raises(PasskeyError) as caught:
                 await b.control.approve_options("example", fingerprint, picked)
             codes.append(caught.value.code)
-        unsigned = await b.control.approve("example", PRINT, ("search",), None, now=b.clock())
+        unsigned = await b.control.approve(
+            "example", PRINT, ("search",), None, now=b.clock(), principal=OWNER
+        )
         return [*codes, unsigned.value]
 
     assert bench(test_db, use) == [
@@ -305,7 +309,7 @@ def test_a_signed_approval_keeps_the_list_and_the_ticks(test_db: ScratchDb) -> N
         await b.added()
         await b.test()
         done = await b.approve(ticks=("search",))
-        again = await b.control.approve("example", PRINT, ("search",), None, now=b.clock())
+        again = await b.control.approve("example", PRINT, ("search",), None, now=b.clock(), principal=OWNER)
         return done, again, await b.row()
 
     done, again, row = bench(test_db, use)
@@ -313,7 +317,7 @@ def test_a_signed_approval_keeps_the_list_and_the_ticks(test_db: ScratchDb) -> N
     assert row.status == "approved"
     assert row.approval is not None
     assert (row.approval.by, row.approval.fingerprint, row.approval.read_only) == (
-        "user:chairman",
+        OWNER.actor,
         PRINT,
         ("search",),
     )
@@ -339,7 +343,9 @@ def test_a_list_that_changed_after_the_page_was_shown_is_refused(test_db: Scratc
         options = await b.control.approve_options("example", PRINT, ())
         b.tester.answer = Found(fingerprint=NEW_PRINT)
         await b.test()  # the server's tools changed meanwhile
-        verdict = await b.control.approve("example", PRINT, (), b.device.sign(options), now=b.clock())
+        verdict = await b.control.approve(
+            "example", PRINT, (), b.device.sign(options), now=b.clock(), principal=OWNER
+        )
         return verdict, (await b.row()).status
 
     assert bench(test_db, use) == (McpVerdict.LIST_CHANGED, "requested")
@@ -428,7 +434,7 @@ def test_only_the_chairman_may_switch_off(test_db: ScratchDb) -> None:
     async def use(b: Bench) -> McpVerdict:
         await b.added()
         return await b.control.switch_off(
-            "example", role=Role.VIEWER, channel=Channel.DASHBOARD, now=b.clock()
+            "example", principal=VIEWER, channel=Channel.DASHBOARD, now=b.clock()
         )
 
     assert bench(test_db, use) == McpVerdict.NOT_ALLOWED
@@ -528,7 +534,9 @@ def test_a_signature_for_one_list_cannot_approve_the_list_that_replaced_it(test_
         old = await b.control.approve_options("example", PRINT, ())  # signed for the first list
         b.tester.answer = Found(fingerprint=NEW_PRINT)
         await b.test()  # the list changed; the page now sends the new one with the old signature
-        verdict = await b.control.approve("example", NEW_PRINT, (), b.device.sign(old), now=b.clock())
+        verdict = await b.control.approve(
+            "example", NEW_PRINT, (), b.device.sign(old), now=b.clock(), principal=OWNER
+        )
         return verdict, (await b.row()).status
 
     assert bench(test_db, use) == (McpVerdict.PASSKEY_FAILED, "requested")
@@ -580,7 +588,7 @@ def test_without_a_vault_or_passkey_keys_and_approval_are_refused_plainly(test_d
             control = CustomMcpControl(
                 db, TENANT, taken=(), check_address=check_mcp_url, tester=tester
             )  # no keys, no passkey
-            me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW_}
+            me = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW_}
             await control.add("example", URL, **me)  # type: ignore[arg-type]
             await control.test("example", **me)  # type: ignore[arg-type]
             codes: list[object] = [await control.keys_saved()]
@@ -589,8 +597,10 @@ def test_without_a_vault_or_passkey_keys_and_approval_are_refused_plainly(test_d
             with pytest.raises(PasskeyError) as no_approval:
                 await control.approve_options("example", PRINT, ())
             codes += [no_key.value.code, no_approval.value.code]
-            codes.append(await control.save_key("example", KEY, {"any": "thing"}, now=NOW_))
-            codes.append(await control.approve("example", PRINT, (), {"any": "thing"}, now=NOW_))
+            codes.append(await control.save_key("example", KEY, {"any": "thing"}, now=NOW_, principal=OWNER))
+            codes.append(
+                await control.approve("example", PRINT, (), {"any": "thing"}, now=NOW_, principal=OWNER)
+            )
             codes.append(await control.remove("example", **me))  # type: ignore[arg-type]
             return codes
 
@@ -634,7 +644,7 @@ def test_a_key_that_cannot_be_deleted_never_stops_a_removal(
                 keys=lambda _server: UndeletableSlot(),
                 key_workspace=HOME,
             )
-            me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": NOW_}
+            me = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW_}
             await control.add("example", URL, **me)  # type: ignore[arg-type]
             return await control.remove("example", **me)  # type: ignore[arg-type]
 
@@ -657,3 +667,19 @@ def test_each_server_keeps_its_own_key(test_db: ScratchDb) -> None:
     assert asked == [(URL, KEY.get_secret_value()), (URL, OTHER.get_secret_value())]
     assert saved == both
     assert len(stored(test_db)) == 2
+
+
+def test_a_member_may_not_approve_a_server_or_save_its_key(test_db: ScratchDb) -> None:
+    async def use(b: Bench) -> list[McpVerdict]:
+        await b.added()
+        await b.test()
+        return [
+            await b.control.approve(
+                "example", PRINT, ("search",), {"id": "x"}, now=b.clock(), principal=MEMBER
+            ),
+            await b.control.save_key(
+                "example", SecretStr("k" * 20), {"id": "x"}, now=b.clock(), principal=MEMBER
+            ),
+        ]
+
+    assert bench(test_db, use) == [McpVerdict.NOT_ALLOWED, McpVerdict.NOT_ALLOWED]

@@ -29,13 +29,17 @@ from agentzaaheen.core.api.folders import (
     UnblockIn,
 )
 from agentzaaheen.core.bridge import BridgeCode
+from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.folders import FolderControl, FolderVerdict
 from agentzaaheen.core.store import AuditRows, Database, LeftLaptop, LocalFolders, WorkspaceRow
+from tests.fixtures.principals import MEMBER, OWNER, VIEWER
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.integration.test_runner import EVA, NOW, TENANT, ZAAHEEN, Clock
 from tests.integration.test_runner import _workspaces as _workspaces  # noqa: PLC0414  # the same projects
 from tools import dashboard_folders
 from tools.dashboard_folders import FolderIndex
+
+pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
 
 EVA_ROW = WorkspaceRow(workspace_id=EVA, slug="eva", name="Eva")
 ZAAHEEN_ROW = WorkspaceRow(workspace_id=ZAAHEEN, slug="zaaheen", name="Zaaheen")
@@ -52,7 +56,7 @@ class Hello:
         self.asked.append(purpose)
         return {"challenge": purpose}
 
-    async def step_up(self, purpose: str, answer: dict[str, object]) -> datetime | None:
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
         return NOW if answer.get("signs") == purpose else None
 
 
@@ -601,11 +605,11 @@ def test_the_control_refuses_what_is_not_there_or_not_built(test_db: ScratchDb, 
             laptop, control = _laptop(db, tmp_path, hello)
             folder = await _signed_pick(laptop, hello, root)
             return [
-                (await control.pick(EVA_ROW, str(root), "cloud", {"signs": "x"}))[0].value,
-                (await control.set_setting(EVA_ROW, folder, "cloud", None)).value,
-                (await control.set_setting(EVA_ROW, nowhere, "off", None)).value,
-                (await control.unblock(EVA_ROW, nowhere, ".env", None)).value,
-                (await control.remove(EVA_ROW, nowhere)).value,
+                (await control.pick(EVA_ROW, str(root), "cloud", {"signs": "x"}, principal=OWNER))[0].value,
+                (await control.set_setting(EVA_ROW, folder, "cloud", None, principal=OWNER)).value,
+                (await control.set_setting(EVA_ROW, nowhere, "off", None, principal=OWNER)).value,
+                (await control.unblock(EVA_ROW, nowhere, ".env", None, principal=OWNER)).value,
+                (await control.remove(EVA_ROW, nowhere, principal=OWNER)).value,
             ]
 
     assert run(body()) == [
@@ -650,3 +654,37 @@ def test_the_store_checks_its_limits(test_db: ScratchDb) -> None:
             return said
 
     assert run(body()) == ["[]", "find", "read"]
+
+
+def test_a_member_may_switch_off_or_remove_but_not_give_access_and_a_viewer_may_do_neither(
+    test_db: ScratchDb, tmp_path: Path
+) -> None:
+    root = _folder(tmp_path)
+    hello = Hello()
+
+    async def body() -> tuple[list[str], list[str]]:
+        async with open_db(test_db.app_url) as db:
+            laptop, control = _laptop(db, tmp_path, hello)
+            folder = await _signed_pick(laptop, hello, root)
+            signs = {"signs": "anything"}
+            verdicts = [
+                (await control.pick(EVA_ROW, str(root), "local_only", signs, principal=MEMBER))[0].value,
+                (await control.set_setting(EVA_ROW, folder, "local_only", signs, principal=MEMBER)).value,
+                (await control.unblock(EVA_ROW, folder, ".env", signs, principal=MEMBER)).value,
+                (await control.set_setting(EVA_ROW, folder, "off", None, principal=VIEWER)).value,
+                (await control.remove(EVA_ROW, folder, principal=VIEWER)).value,
+                (await control.set_setting(EVA_ROW, folder, "off", None, principal=MEMBER)).value,
+                (await control.remove(EVA_ROW, folder, principal=MEMBER)).value,
+            ]
+            refused = [a for a, code, _t, _d in await _audit(db) if code == "folders.not_allowed"]
+            return verdicts, refused
+
+    verdicts, refused = run(body())
+    assert verdicts == ["folders.not_allowed"] * 5 + ["folders.done"] * 2
+    assert refused == [
+        "folder.pick_refused",
+        "folder.setting_refused",
+        "folder.unblock_refused",
+        "folder.setting_refused",
+        "folder.remove_refused",
+    ]

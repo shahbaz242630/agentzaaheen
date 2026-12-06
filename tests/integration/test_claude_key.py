@@ -21,6 +21,7 @@ from agentzaaheen.core.policy.claude_key import CONNECTOR, NAME
 from agentzaaheen.core.sdk import SourceError
 from agentzaaheen.core.store import Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring, MasterKey
+from tests.fixtures.principals import MEMBER, OWNER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_passkey_approvals import CODE, SITE, Clock, enrol, registry
@@ -71,7 +72,7 @@ async def signed_save(
     control: ClaudeKeyControl, device: SoftAuthenticator, clock: Clock, key: SecretStr
 ) -> ClaudeKeyVerdict:
     clock.now += timedelta(seconds=1)
-    return await control.save(key, device.sign(await control.options(key)))
+    return await control.save(key, device.sign(await control.options(key)), principal=OWNER)
 
 
 def stored(test_db: ScratchDb) -> list[bytes]:
@@ -105,7 +106,7 @@ def audit(test_db: ScratchDb) -> list[tuple[str, str, str, str]]:
 def test_a_signed_save_seals_the_key_and_each_call_opens_it(test_db: ScratchDb) -> None:
     async def use(control: ClaudeKeyControl, device: SoftAuthenticator, clock: Clock) -> list[object]:
         before = await control.status()
-        unsigned = await control.save(KEY, None)
+        unsigned = await control.save(KEY, None, principal=OWNER)
         done = await signed_save(control, device, clock, KEY)
         after = await control.status()
         opened = await control.key_source()()
@@ -139,10 +140,12 @@ def test_a_signature_for_one_key_cannot_save_another(test_db: ScratchDb) -> None
     async def use(control: ClaudeKeyControl, device: SoftAuthenticator, clock: Clock) -> list[object]:
         clock.now += timedelta(seconds=1)
         signed = device.sign(await control.options(KEY))
-        swapped = await control.save(OTHER, signed)
+        swapped = await control.save(OTHER, signed, principal=OWNER)
         saved_after_swap = (await control.status()).saved
-        meant = await control.save(KEY, signed)  # the key it was signed for still saves, once
-        again = await control.save(KEY, signed)
+        meant = await control.save(
+            KEY, signed, principal=OWNER
+        )  # the key it was signed for still saves, once
+        again = await control.save(KEY, signed, principal=OWNER)
         return [swapped, saved_after_swap, meant, again, (await control.key_source()()).get_secret_value()]
 
     assert keys(test_db, use) == [
@@ -169,7 +172,10 @@ def test_something_that_is_not_a_claude_key_is_refused_before_windows_hello(test
     async def use(control: ClaudeKeyControl, _: SoftAuthenticator, __: Clock) -> list[object]:
         with pytest.raises(PasskeyError) as asked:
             await control.options(SecretStr("sk-proj-not-claude"))
-        return [asked.value.code, await control.save(SecretStr("sk-ant- spaced"), {"id": "x"})]
+        return [
+            asked.value.code,
+            await control.save(SecretStr("sk-ant- spaced"), {"id": "x"}, principal=OWNER),
+        ]
 
     assert keys(test_db, use) == ["claude_key.bad_key", ClaudeKeyVerdict.BAD_KEY]
     assert audit(test_db)[-1][:3] == ("claude_key.save", "deny", "claude_key.bad_key")
@@ -185,7 +191,7 @@ def test_without_the_vault_nothing_is_saved_and_opening_fails_closed(test_db: Sc
         return [
             (await control.status()).vault,
             asked.value.code,
-            await control.save(KEY, {"id": "x"}),
+            await control.save(KEY, {"id": "x"}, principal=OWNER),
             opened.value.reason_code,
         ]
 
@@ -222,3 +228,11 @@ def test_a_key_sealed_under_another_master_key_does_not_open(test_db: ScratchDb)
         return opened.value.reason_code
 
     assert run(body()) == "vault.unknown_key"
+
+
+def test_a_member_may_not_save_the_key_and_is_refused_before_windows_hello(test_db: ScratchDb) -> None:
+    async def use(control: ClaudeKeyControl, _d: SoftAuthenticator, _c: Clock) -> ClaudeKeyVerdict:
+        return await control.save(KEY, None, principal=MEMBER)
+
+    assert keys(test_db, use) is ClaudeKeyVerdict.NOT_ALLOWED  # an admin or the owner saves keys (ADR-042)
+    assert stored(test_db) == []

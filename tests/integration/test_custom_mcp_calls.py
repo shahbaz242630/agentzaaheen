@@ -29,13 +29,13 @@ from agentzaaheen.core.policy import (
     McpCallVerdict,
     PasskeyApprovals,
     RegistryControl,
-    Role,
 )
 from agentzaaheen.core.policy import custom_mcp_calls as calls_module
 from agentzaaheen.core.policy.custom_mcp import KEY_NAME, key_connector
 from agentzaaheen.core.store import CustomMcpRow, Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring
 from tests.fixtures.name_prints import PRINTER
+from tests.fixtures.principals import OWNER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_claude_key import HOME, RING, TENANT
@@ -119,7 +119,7 @@ class Rig:
 
     @property
     def me(self) -> dict[str, object]:
-        return {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": self.clock()}
+        return {"principal": OWNER, "channel": Channel.DASHBOARD, "now": self.clock()}
 
     async def approved(self, *, read_only: Sequence[str] = ("search",), key: SecretStr | None = None) -> None:
         await self.control.add("example", URL, **self.me)  # type: ignore[arg-type]
@@ -127,10 +127,14 @@ class Rig:
         if key is not None:
             self.clock.now += timedelta(seconds=1)
             options = await self.control.key_options("example", key)
-            await self.control.save_key("example", key, self.device.sign(options), now=self.clock())
+            await self.control.save_key(
+                "example", key, self.device.sign(options), now=self.clock(), principal=OWNER
+            )
         self.clock.now += timedelta(seconds=1)
         options = await self.control.approve_options("example", PRINT, read_only)
-        await self.control.approve("example", PRINT, read_only, self.device.sign(options), now=self.clock())
+        await self.control.approve(
+            "example", PRINT, read_only, self.device.sign(options), now=self.clock(), principal=OWNER
+        )
 
     async def row(self) -> CustomMcpRow:
         return next(r for r in await self.control.servers() if r.name == "example")

@@ -9,7 +9,7 @@ only add and read: a message is never changed or removed (deleting a workspace f
 removes its messages with everything else).
 
 A message starts a thread or answers one in the same channel. The database closes a
-thread to agents after 10 messages or 24 hours; the Chairman's message reopens it.
+thread to agents after 10 messages or 24 hours; a person's message reopens it.
 
 On Mondays the Board Secretary (code) writes each project's weekly minutes into ``board``
 from :meth:`Board.week`'s counts (slice 3): never any message's words.
@@ -18,6 +18,7 @@ from :meth:`Board.week`'s counts (slice 3): never any message's words.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Collection
 from datetime import datetime
 from enum import StrEnum
@@ -31,9 +32,18 @@ from agentzaaheen.core.store.db import Scoped, require_aware
 MAX_MESSAGE_CHARS = 1000
 MAX_READ = 50  # newest messages one read returns at most
 THREAD_TURNS = 10  # messages a thread holds before it closes to agents (the database's own number)
-CHAIRMAN = "user:chairman"
+# A person's message: ``user:<uuid>`` (ADR-042), or ``user:chairman`` on messages kept before people had
+# ids (read and shown for good, never written again).
+PERSON_AUTHOR = r"user:(chairman|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
 SECRETARY = "system:board-secretary"  # the weekly minutes (slice 3): code, never a model
 THREAD_CLOSED = "board_thread_open"  # the database's name for "this thread is closed"
+LEGACY_PERSON = "user:chairman"  # the owner on messages kept before people had ids
+_PERSON = re.compile(rf"^{PERSON_AUTHOR}$")
+
+
+def by_person(author: str) -> bool:
+    """Whether a message was written by a person: ``user:<uuid>``, or ``user:chairman`` from before."""
+    return _PERSON.fullmatch(author) is not None
 
 
 class BoardKind(StrEnum):
@@ -69,7 +79,7 @@ class BoardMessage(BaseModel):
     id: UUID
     tenant_id: UUID
     project_id: UUID
-    author: str = Field(pattern=r"^(agent:[0-9a-f-]{36}|user:chairman|system:board-secretary)$")
+    author: str = Field(pattern=rf"^(agent:[0-9a-f-]{{36}}|{PERSON_AUTHOR}|system:board-secretary)$")
     role: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     run_id: UUID | None = None
     kind: BoardKind
@@ -176,7 +186,7 @@ SELECT
         WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.thread_id = t.thread_id AND m.posted_at < $4
     ) >= $5) AS full,
     (SELECT count(DISTINCT thread_id) FROM week WHERE customer_side) AS customer_side,
-    (SELECT count(*) FROM week WHERE author = 'user:chairman') AS chairman,
+    (SELECT count(*) FROM week WHERE author LIKE 'user:%') AS chairman,
     (SELECT COALESCE(jsonb_object_agg(role, n), '{}'::jsonb) FROM (
         SELECT role, count(*) AS n FROM week WHERE channel = 'board' AND author LIKE 'agent:%'
         GROUP BY role) notes) AS board_notes
@@ -231,9 +241,9 @@ class Board:
         return None if row is None else BoardMessage.model_validate(dict(row))
 
     async def add(self, message: BoardMessage) -> None:
-        """Keep the Chairman's own message (F14 slice 2b); agents' messages come with their run's end."""
-        if message.author != CHAIRMAN or message.run_id is not None:
-            raise ValueError("only the Chairman's own messages are kept here")
+        """Keep a person's own message (F14 slice 2b); agents' messages come with their run's end."""
+        if not by_person(message.author) or message.author == LEGACY_PERSON or message.run_id is not None:
+            raise ValueError("only a person's own messages are kept here")
         if (message.tenant_id, message.project_id) != self._key:
             raise ValueError("a message belongs to the handle's own workspace")
         async with self._scope.write("a message on the board") as conn:

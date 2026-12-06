@@ -36,7 +36,6 @@ from agentzaaheen.core.policy import (
     McpCallVerdict,
     PasskeyApprovals,
     RegistryControl,
-    Role,
     Target,
 )
 from agentzaaheen.core.policy import custom_mcp_calls as calls_module
@@ -59,6 +58,7 @@ from agentzaaheen.core.store import (
 )
 from agentzaaheen.core.vault import CredentialSlot
 from tests.fixtures.name_prints import PRINTER
+from tests.fixtures.principals import MEMBER, OWNER, VIEWER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_claude_key import RING
@@ -68,6 +68,8 @@ from tests.integration.test_passkey_approvals import CODE, SITE, enrol, registry
 from tests.integration.test_policy_agents import ME
 from tests.integration.test_runner import EVA, NOW, TENANT, ZAAHEEN, Clock, FakeAgent, _hello
 from tests.unit.test_registry_roles import pack
+
+pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
 
 OTHER_PRINT = "e" * 64
 SEVEN = tuple(Tool(f"tool{i}", f"Tool {i}.") for i in range(7))
@@ -106,13 +108,13 @@ class Rig:
         """Add, test and approve a server (by default: search reads, send acts). Its id."""
         found = found or Found()
         self.tester.answer = found
-        me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": self.clock()}
+        me = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": self.clock()}
         await self.mcp.add(name, URL, **me)  # type: ignore[arg-type]
         await self.mcp.test(name, **me)  # type: ignore[arg-type]
         self.clock.now += timedelta(seconds=1)
         options = await self.mcp.approve_options(name, found.fingerprint, read_only)
         signed = self.device.sign(options)
-        await self.mcp.approve(name, found.fingerprint, read_only, signed, now=self.clock())
+        await self.mcp.approve(name, found.fingerprint, read_only, signed, now=self.clock(), principal=OWNER)
         return next(s.id for s in await self.mcp.servers() if s.name == name)
 
     async def agent(self, role: str = "monitoring", *, switched_on: bool = False) -> UUID:
@@ -132,7 +134,7 @@ class Rig:
         giving = Giving(agent, server, tool, fingerprint)
         self.clock.now += timedelta(seconds=1)
         signed = self.device.sign(await self.tools.give_options(giving)) if sign else None
-        return await self.tools.give(EVA, giving, signed)
+        return await self.tools.give(EVA, giving, signed, principal=OWNER)
 
 
 def rig[T](test_db: ScratchDb, library: RoleLibrary, use: Callable[[Rig], Awaitable[T]]) -> T:
@@ -199,7 +201,9 @@ def test_a_read_tool_is_given_once_signed_for_exactly_it(test_db: ScratchDb, lib
         agent = await r.agent()
         unsigned = await r.give(agent, server, sign=False)
         signed_for_send = r.device.sign(await r.tools.give_options(Giving(agent, server, "send", PRINT)))
-        wrong = await r.tools.give(EVA, Giving(agent, server, "search", PRINT), signed_for_send)
+        wrong = await r.tools.give(
+            EVA, Giving(agent, server, "search", PRINT), signed_for_send, principal=OWNER
+        )
         done = await r.give(agent, server)
         again = await r.give(agent, server)
         (seen,) = await r.tools.given(EVA)
@@ -230,9 +234,9 @@ def test_a_signature_is_good_once(test_db: ScratchDb, library: RoleLibrary) -> N
         agent = await r.agent()
         giving = Giving(agent, server, "search", PRINT)
         signed = r.device.sign(await r.tools.give_options(giving))
-        first = await r.tools.give(EVA, giving, signed)
-        await r.tools.take(EVA, giving)
-        return [first, await r.tools.give(EVA, giving, signed)]
+        first = await r.tools.give(EVA, giving, signed, principal=OWNER)
+        await r.tools.take(EVA, giving, principal=OWNER)
+        return [first, await r.tools.give(EVA, giving, signed, principal=OWNER)]
 
     assert rig(test_db, library, use) == [GiveVerdict.DONE, GiveVerdict.PASSKEY_FAILED]
 
@@ -254,7 +258,7 @@ def test_only_a_tool_of_an_approved_list_can_be_given(test_db: ScratchDb, librar
         unknown_tool = await r.give(agent, server, "delete_everything")
         unknown_server = await r.give(agent, uuid4())
         unknown_agent = await r.give(uuid4(), server)
-        await r.mcp.switch_off("example", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=r.clock())
+        await r.mcp.switch_off("example", principal=OWNER, channel=Channel.DASHBOARD, now=r.clock())
         switched_off = await r.give(agent, server)
         return [stale, unknown_tool, unknown_server, unknown_agent, switched_off]
 
@@ -300,7 +304,11 @@ def test_taking_a_tool_away_needs_no_passkey(test_db: ScratchDb, library: RoleLi
         agent = await r.agent()
         await r.give(agent, server)
         giving = Giving(agent, server, "search", "")
-        return [await r.tools.take(EVA, giving), await r.tools.take(EVA, giving), await r.tools.given(EVA)]
+        return [
+            await r.tools.take(EVA, giving, principal=OWNER),
+            await r.tools.take(EVA, giving, principal=OWNER),
+            await r.tools.given(EVA),
+        ]
 
     assert rig(test_db, library, use) == [GiveVerdict.DONE, GiveVerdict.NOT_GIVEN, []]
     assert [code for _, code, _ in audited(test_db, "agent_tools.take")] == [
@@ -314,11 +322,11 @@ def test_approving_again_means_giving_again(test_db: ScratchDb, library: RoleLib
         server = await r.approve()
         agent = await r.agent()
         await r.give(agent, server)
-        me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": r.clock()}
+        me = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": r.clock()}
         await r.mcp.switch_off("example", **me)  # type: ignore[arg-type]
         r.clock.now += timedelta(seconds=1)
         options = await r.mcp.approve_options("example", PRINT, ())  # search now acts
-        await r.mcp.approve("example", PRINT, (), r.device.sign(options), now=r.clock())
+        await r.mcp.approve("example", PRINT, (), r.device.sign(options), now=r.clock(), principal=OWNER)
         (lapsed,) = await r.tools.given(EVA)
         refused = await r.give(agent, server)  # a read-only role cannot take the acting tool
         return [lapsed.live, refused]
@@ -331,13 +339,15 @@ def test_a_lapsed_tool_is_replaced_when_given_again(test_db: ScratchDb, library:
         server = await r.approve()
         agent = await r.agent()
         await r.give(agent, server)
-        me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": r.clock()}
+        me = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": r.clock()}
         await r.mcp.switch_off("example", **me)  # type: ignore[arg-type]
         r.tester.answer = Found(fingerprint=OTHER_PRINT)  # the same names, other words: a new list
         await r.mcp.test("example", **me)  # type: ignore[arg-type]
         r.clock.now += timedelta(seconds=1)
         options = await r.mcp.approve_options("example", OTHER_PRINT, ("search",))
-        await r.mcp.approve("example", OTHER_PRINT, ("search",), r.device.sign(options), now=r.clock())
+        await r.mcp.approve(
+            "example", OTHER_PRINT, ("search",), r.device.sign(options), now=r.clock(), principal=OWNER
+        )
         lapsed = [g.live for g in await r.tools.given(EVA)]
         again = await r.give(agent, server, fingerprint=OTHER_PRINT)
         return [lapsed, again, [g.live for g in await r.tools.given(EVA)]]
@@ -350,7 +360,7 @@ def test_a_removed_server_shows_as_gone(test_db: ScratchDb, library: RoleLibrary
         server = await r.approve()
         agent = await r.agent()
         await r.give(agent, server)
-        await r.mcp.remove("example", role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=r.clock())
+        await r.mcp.remove("example", principal=OWNER, channel=Channel.DASHBOARD, now=r.clock())
         (gone,) = await r.tools.given(EVA)
         return gone.server, gone.live
 
@@ -362,7 +372,7 @@ def test_the_choices_are_every_tool_of_every_approved_server(
 ) -> None:
     async def use(r: Rig) -> list[tuple[str, str, str, str | None]]:
         await r.approve()
-        me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": r.clock()}
+        me = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": r.clock()}
         await r.mcp.add("only-asked", URL, **me)  # type: ignore[arg-type]
         return [(c.server, c.tool, c.level, c.gate_name) for c in await r.tools.choices()]
 
@@ -482,7 +492,7 @@ def test_a_run_gets_only_live_tools_at_or_under_its_permission(
         acting = await r.tools.for_run(EVA, agent, uuid4(), ceiling=ToolLevel.ACT, room=6)
         reading = await r.tools.for_run(EVA, agent, uuid4(), ceiling=ToolLevel.READ, room=6)
         squeezed = await r.tools.for_run(EVA, agent, uuid4(), ceiling=ToolLevel.ACT, room=1)
-        me = {"role": Role.CHAIRMAN, "channel": Channel.DASHBOARD, "now": r.clock()}
+        me = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": r.clock()}
         await r.mcp.switch_off("example", **me)  # type: ignore[arg-type]
         off = await r.tools.for_run(EVA, agent, uuid4(), ceiling=ToolLevel.ACT, room=6)
         return [sorted(acting.specs), sorted(reading.specs), len(squeezed.specs), off.specs]
@@ -865,3 +875,20 @@ def test_the_agents_tab_shows_each_agent_only_its_own_tools(test_db: ScratchDb, 
         return [tuple(t.tool for t in a.tools) for a in (await tab.view(WORKSPACE)).agents]
 
     assert rig(test_db, library, use) == [("search",), ("send",)]
+
+
+def test_a_member_may_not_give_a_tool_and_a_viewer_may_not_take_one(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> list[GiveVerdict]:
+        server = await r.approve()
+        agent = await r.agent()
+        giving = Giving(agent, server, "search", PRINT)
+        r.clock.now += timedelta(seconds=1)
+        signed = r.device.sign(await r.tools.give_options(giving))
+        return [
+            await r.tools.give(EVA, giving, signed, principal=MEMBER),
+            await r.tools.take(EVA, giving, principal=VIEWER),
+        ]
+
+    assert rig(test_db, library, use) == [GiveVerdict.NOT_ALLOWED, GiveVerdict.NOT_ALLOWED]

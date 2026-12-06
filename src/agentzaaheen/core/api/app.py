@@ -63,6 +63,7 @@ from agentzaaheen.core.api.knowledge import (
 )
 from agentzaaheen.core.api.logs import LogReader, log_routes
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
+from agentzaaheen.core.api.principal import Owner, owner_dependency
 from agentzaaheen.core.api.profile import WorkspaceProfiles, profile_routes
 from agentzaaheen.core.api.proposals import WorkspaceProposals, proposal_routes
 from agentzaaheen.core.api.registry import (
@@ -215,16 +216,16 @@ class RegistrySwitches(Protocol):
         """Options to make the passkey."""
         ...
 
-    async def enrol(self, code: str, credential: dict[str, Any]) -> None:
-        """Keep the new passkey."""
+    async def enrol(self, code: str, credential: dict[str, Any]) -> UUID:
+        """Keep the new passkey; whose it is (a session starts for them)."""
         ...
 
     async def first_run_options(self) -> dict[str, Any]:
         """Options to make the first passkey with no code (only while none exists)."""
         ...
 
-    async def first_run(self, credential: dict[str, Any]) -> None:
-        """Keep the first passkey made with no code."""
+    async def first_run(self, credential: dict[str, Any]) -> UUID:
+        """Keep the first passkey made with no code; whose it is (the owner it made)."""
         ...
 
     async def approve_options(self, request_id: UUID) -> dict[str, Any]:
@@ -372,9 +373,9 @@ def _passkey_routes(app: FastAPI, switches: RegistrySwitches | None, session: Se
 
     @app.post("/api/passkey/enrol", dependencies=[Depends(_refuse_foreign)])
     async def enrol(body: EnrolAnswer, request: Request, response: Response) -> PasskeyStatus:
-        await checked(_ready(switches).enrol(body.code, body.credential))
+        owner = await checked(_ready(switches).enrol(body.code, body.credential))
         if session is not None:
-            await session.start(request, response)
+            await session.start(request, response, owner)
         return await _stored(_ready(switches).passkey())
 
     # The first passkey on a fresh install, with no code (ADR-SEC-015): only while none exists, only from
@@ -387,9 +388,9 @@ def _passkey_routes(app: FastAPI, switches: RegistrySwitches | None, session: Se
 
     @app.post("/api/passkey/first", dependencies=first_run_guards)
     async def first_run(body: FirstRunAnswer, request: Request, response: Response) -> PasskeyStatus:
-        await checked(_ready(switches).first_run(body.credential))
+        owner = await checked(_ready(switches).first_run(body.credential))
         if session is not None:
-            await session.start(request, response)
+            await session.start(request, response, owner)
         return await _stored(_ready(switches).passkey())
 
 
@@ -498,6 +499,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folders: LaptopFolders | None = None,
     asking: AgentAsk | None = None,
     session: SessionGate | None = None,
+    owner: Owner | None = None,
     knowledge: KnowledgeSearch | None = None,
     folder_passages: FolderSearch | None = None,
     company: CompanySearch | None = None,
@@ -529,7 +531,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``connections`` is the Connectors tab's Connect (with a database, F21): a service connected to a
     project with a read-only key proven by its probes; without it the tab says it cannot connect here.
     ``session`` asks for a Windows Hello sign-in before any ``/api`` route answers (ADR-SEC-010);
-    without it (our server's copy, tests) nothing is asked.
+    without it (our server's copy, tests) nothing is asked, and each request acts for the tenant's owner
+    that ``owner`` reads (ADR-042); with neither, nothing can be changed (401).
     ``knowledge`` finds a workspace's product documents for its chat (F12); without it the chat has
     only the dashboard's numbers.
     ``company`` finds our own documents for the Board's chat only (F12 slice 2).
@@ -569,7 +572,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         redoc_url=None,
         openapi_url=None,
         lifespan=lifespan,
-        dependencies=[] if session is None else [Depends(session.require)],
+        dependencies=[Depends(owner_dependency(owner) if session is None else session.require)],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
 

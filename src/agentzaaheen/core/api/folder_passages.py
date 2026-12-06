@@ -38,7 +38,7 @@ from uuid import UUID
 from agentzaaheen.core.api.knowledge import MAX_LABEL, Documents
 from agentzaaheen.core.bridge import DenyList, FolderRoot, Refusal, read_text, system_places
 from agentzaaheen.core.policy import RunTools, Target
-from agentzaaheen.core.policy.folders import CHAIRMAN, FolderControl
+from agentzaaheen.core.policy.folders import FolderControl
 from agentzaaheen.core.sdk import (
     DataClass,
     SourceError,
@@ -196,7 +196,7 @@ class FolderPassages:
                 kind="passage",
                 destination="our_server",
                 why=why,
-                approved_by=CHAIRMAN,
+                approved_by=await control.approver(),
                 at=self._clock(),
             )
         except StoreError as exc:

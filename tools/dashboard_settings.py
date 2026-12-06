@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.policy import SavedSettings, SettingsVerdict, TenantSettings
 from agentzaaheen.core.scheduler import Schedule
 from tools.dashboard_switches import LaptopSwitches
@@ -34,7 +35,7 @@ class LaptopSettings:
 
     async def save(self, wanted: TenantSettings, credential: dict[str, Any] | None) -> SettingsVerdict:
         """Save once this exact change is signed."""
-        return await (await self._switches.settings_control()).save(wanted, credential)
+        return await (await self._switches.settings_control()).save(wanted, credential, principal=acting())
 
 
 def schedule_source(switches: LaptopSwitches, zone: str | None) -> Callable[[], Awaitable[Schedule]]:

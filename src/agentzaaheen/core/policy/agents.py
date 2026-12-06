@@ -3,7 +3,7 @@
 Who may do what follows ``access.authorize``: giving a workspace an agent,
 switching one off, pausing a workspace and lowering or removing a cap reduce
 risk and need nothing more; switching on, resuming and raising (or first
-setting) a cap need the Chairman's fresh passkey step-up. The database keeps
+setting) a cap need an admin's own fresh passkey step-up. The database keeps
 the same rules underneath (migration 0007). Every decision is audited.
 
 :meth:`AgentControl.may_run` is the job's door: before any run, it opens the
@@ -28,9 +28,10 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import (
@@ -50,12 +51,6 @@ from agentzaaheen.core.store import (
 )
 
 DEFAULT_MODEL = "local-gemma"  # the only choice until the model map (F10)
-_ACTORS = {
-    Role.CHAIRMAN: "user:chairman",
-    Role.VIEWER: "user:viewer",
-    Role.AI_OPERATOR: "system:ai-operator",
-    Role.AGENT_AUDITOR: "system:agent-auditor",
-}
 
 
 class AgentVerdict(StrEnum):
@@ -200,11 +195,13 @@ class AgentControl:
             agents=tuple(views),
         )
 
-    async def give(self, workspace_id: UUID, role_id: str, *, role: Role, channel: Channel) -> AgentVerdict:
+    async def give(
+        self, workspace_id: UUID, role_id: str, *, principal: Principal, channel: Channel
+    ) -> AgentVerdict:
         """Give the workspace an agent for ``role_id``: a frozen copy of the pack, switched off, no cap."""
         now = self._clock()
         pack = self._library.get(role_id)
-        if not authorize(role, Operation.ASSIGN_AGENT, channel, step_up_at=None, now=now).allowed:
+        if not authorize(principal.role, Operation.ASSIGN_AGENT, channel, step_up_at=None, now=now).allowed:
             verdict = AgentVerdict.NOT_ALLOWED
         elif pack is None:
             verdict = AgentVerdict.UNKNOWN_ROLE
@@ -213,10 +210,10 @@ class AgentControl:
                 RoleVersion(pack.id, pack.version, pack.files, pack.permission, now)
             )
             added = await self._rows(workspace_id).add(
-                NewAgent(uuid4(), pack.id, pack.version, DEFAULT_MODEL, by=_ACTORS[role], at=now)
+                NewAgent(uuid4(), pack.id, pack.version, DEFAULT_MODEL, by=principal.actor, at=now)
             )
             verdict = AgentVerdict.DONE if added else AgentVerdict.ALREADY_GIVEN
-        await self._audit("agents.give", verdict, role, workspace_id, now, target=f"role:{role_id}")
+        await self._audit("agents.give", verdict, principal, workspace_id, now, target=f"role:{role_id}")
         return verdict
 
     async def set_agent(  # noqa: PLR0913  # which agent, its new switch and cap, who, from where, the step-up
@@ -226,7 +223,7 @@ class AgentControl:
         *,
         enabled: bool,
         cap_minor: int | None,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         step_up_at: datetime | None = None,
     ) -> AgentVerdict:
@@ -244,15 +241,15 @@ class AgentControl:
             # One Windows Hello approval covers one change: a reused one asks again.
             if riskier and (step is None or step == agent.step_up_at):
                 verdict = AgentVerdict.NEEDS_PASSKEY
-            elif not authorize(role, operation, channel, step_up_at=step, now=now).allowed:
+            elif not authorize(principal.role, operation, channel, step_up_at=step, now=now).allowed:
                 verdict = AgentVerdict.NOT_ALLOWED
             else:
                 change = AgentChange(
-                    enabled, cap_minor, _ACTORS[role], now, step if riskier else agent.step_up_at
+                    enabled, cap_minor, principal.actor, now, step if riskier else agent.step_up_at
                 )
                 changed = await rows.change(agent_id, change)
                 verdict = AgentVerdict.DONE if changed else AgentVerdict.UNKNOWN_AGENT
-        await self._audit("agents.set", verdict, role, workspace_id, now, target=f"agent:{agent_id}")
+        await self._audit("agents.set", verdict, principal, workspace_id, now, target=f"agent:{agent_id}")
         return verdict
 
     async def set_workspace(  # noqa: PLR0913  # which workspace, its new switch and cap, who, from where, step-up
@@ -261,7 +258,7 @@ class AgentControl:
         *,
         enabled: bool,
         cap_minor: int | None,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         step_up_at: datetime | None = None,
     ) -> AgentVerdict:
@@ -278,16 +275,16 @@ class AgentControl:
             step = step_up_at if riskier else None
             if riskier and (step is None or step == kept):
                 verdict = AgentVerdict.NEEDS_PASSKEY
-            elif not authorize(role, operation, channel, step_up_at=step, now=now).allowed:
+            elif not authorize(principal.role, operation, channel, step_up_at=step, now=now).allowed:
                 verdict = AgentVerdict.NOT_ALLOWED
             else:
                 settings = WorkspaceSettings(
-                    enabled, cap_minor, _ACTORS[role], now, step if riskier else kept
+                    enabled, cap_minor, principal.actor, now, step if riskier else kept
                 )
                 await rows.put_settings(settings)
                 verdict = AgentVerdict.DONE
         await self._audit(
-            "agents.workspace", verdict, role, workspace_id, now, target=f"workspace:{workspace_id}"
+            "agents.workspace", verdict, principal, workspace_id, now, target=f"workspace:{workspace_id}"
         )
         return verdict
 
@@ -356,7 +353,7 @@ class AgentControl:
         self,
         action: str,
         verdict: AgentVerdict,
-        role: Role,
+        principal: Principal,
         workspace_id: UUID,
         now: datetime,
         *,
@@ -366,13 +363,13 @@ class AgentControl:
             get_logger("agentzaaheen.agents"),
             "agents_decided",
             action=action,
-            actor=_ACTORS[role],
+            actor=principal.actor,
             verdict=verdict.value,
         )
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=_ACTORS[role],
+                actor=principal.actor,
                 action=action,
                 outcome=AuditOutcome.ALLOW if verdict is AgentVerdict.DONE else AuditOutcome.DENY,
                 reason_code=verdict.value,

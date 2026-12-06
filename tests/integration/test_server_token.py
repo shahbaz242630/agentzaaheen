@@ -27,6 +27,7 @@ from agentzaaheen.core.policy.server_token import CONNECTOR, NAME
 from agentzaaheen.core.sdk import SourceError
 from agentzaaheen.core.store import Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring
+from tests.fixtures.principals import MEMBER, OWNER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_claude_key import HOME, RING, TENANT, audit, stored
@@ -77,7 +78,9 @@ async def signed_save(
     control: ServerTokenControl, device: SoftAuthenticator, clock: Clock, client_id: str, secret: SecretStr
 ) -> ServerTokenVerdict:
     clock.now += timedelta(seconds=1)
-    return await control.save(client_id, secret, device.sign(await control.options(client_id, secret)))
+    return await control.save(
+        client_id, secret, device.sign(await control.options(client_id, secret)), principal=OWNER
+    )
 
 
 def parts(token: ServiceToken) -> tuple[str, str]:
@@ -87,7 +90,7 @@ def parts(token: ServiceToken) -> tuple[str, str]:
 def test_a_signed_save_seals_both_parts_and_each_call_opens_them(test_db: ScratchDb) -> None:
     async def use(control: ServerTokenControl, device: SoftAuthenticator, clock: Clock) -> list[object]:
         before = await control.status()
-        unsigned = await control.save(ID, SECRET, None)
+        unsigned = await control.save(ID, SECRET, None, principal=OWNER)
         done = await signed_save(control, device, clock, ID, SECRET)
         after = await control.status()
         return [
@@ -126,11 +129,13 @@ def test_a_signature_for_one_token_cannot_save_another(test_db: ScratchDb) -> No
     async def use(control: ServerTokenControl, device: SoftAuthenticator, clock: Clock) -> list[object]:
         clock.now += timedelta(seconds=1)
         signed = device.sign(await control.options(ID, SECRET))
-        other_secret = await control.save(ID, OTHER, signed)
-        other_id = await control.save(OTHER_ID, SECRET, signed)
+        other_secret = await control.save(ID, OTHER, signed, principal=OWNER)
+        other_id = await control.save(OTHER_ID, SECRET, signed, principal=OWNER)
         saved_after_swaps = (await control.status()).saved
-        meant = await control.save(ID, SECRET, signed)  # the token it was signed for still saves, once
-        again = await control.save(ID, SECRET, signed)
+        meant = await control.save(
+            ID, SECRET, signed, principal=OWNER
+        )  # the token it was signed for still saves, once
+        again = await control.save(ID, SECRET, signed, principal=OWNER)
         return [other_secret, other_id, saved_after_swaps, meant, again]
 
     assert tokens(test_db, use) == [
@@ -169,7 +174,10 @@ def test_something_that_is_not_a_token_is_refused_before_windows_hello(
     async def use(control: ServerTokenControl, _: SoftAuthenticator, __: Clock) -> list[object]:
         with pytest.raises(PasskeyError) as asked:
             await control.options(client_id, SecretStr(secret))
-        return [asked.value.code, await control.save(client_id, SecretStr(secret), {"id": "x"})]
+        return [
+            asked.value.code,
+            await control.save(client_id, SecretStr(secret), {"id": "x"}, principal=OWNER),
+        ]
 
     assert tokens(test_db, use) == ["server_token.bad_token", ServerTokenVerdict.BAD_TOKEN]
     assert audit(test_db)[-1][:3] == ("server_token.save", "deny", "server_token.bad_token")
@@ -185,7 +193,7 @@ def test_without_the_vault_nothing_is_saved_and_opening_fails_closed(test_db: Sc
         return [
             (await control.status()).vault,
             asked.value.code,
-            await control.save(ID, SECRET, {"id": "x"}),
+            await control.save(ID, SECRET, {"id": "x"}, principal=OWNER),
             opened.value.reason_code,
         ]
 
@@ -216,3 +224,10 @@ def test_something_sealed_in_the_slot_that_is_not_a_token_does_not_open(test_db:
         return opened.value.code.value
 
     assert tokens(test_db, use) == "source.bad_response"
+
+
+def test_a_member_may_not_save_the_token_and_is_refused_before_windows_hello(test_db: ScratchDb) -> None:
+    async def use(control: ServerTokenControl, _d: SoftAuthenticator, _c: Clock) -> ServerTokenVerdict:
+        return await control.save(ID, SECRET, None, principal=MEMBER)
+
+    assert tokens(test_db, use) is ServerTokenVerdict.NOT_ALLOWED  # admins and the owner only (ADR-042)

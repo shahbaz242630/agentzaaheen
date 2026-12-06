@@ -39,6 +39,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace, WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import (
@@ -48,7 +49,7 @@ from agentzaaheen.core.policy import (
     ConnectOutcome,
     ConnectPlan,
     ConnectVerdict,
-    Role,
+    Principal,
 )
 from agentzaaheen.core.policy.connections import ProbeOpener, Sealer
 from agentzaaheen.core.policy.custom_mcp import StepUp
@@ -425,7 +426,7 @@ class ProjectConnections(Protocol):
         key: SecretStr,
         credential: dict[str, object] | None,
         *,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
         expires_at: datetime | None = None,
@@ -440,7 +441,7 @@ class ProjectConnections(Protocol):
         key: SecretStr,
         credential: dict[str, object] | None,
         *,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
         settings: Mapping[str, str | Sequence[str]] | None = None,
@@ -451,12 +452,14 @@ class ProjectConnections(Protocol):
         ...
 
     async def disconnect(
-        self, connector: str, *, role: Role, channel: Channel, now: datetime
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
     ) -> ConnectOutcome:
         """Stop reading and delete the key."""
         ...
 
-    async def remove(self, connector: str, *, role: Role, channel: Channel, now: datetime) -> ConnectOutcome:
+    async def remove(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> ConnectOutcome:
         """End the connection for good."""
         ...
 
@@ -674,7 +677,7 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
                 chosen(body.settings) or {},
                 body.key,
                 body.credential,
-                role=Role.CHAIRMAN,
+                principal=acting(),
                 channel=Channel.DASHBOARD,
                 now=here.now(),
                 expires_at=body.expires_at,
@@ -695,7 +698,7 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
                 connector,
                 body.key,
                 body.credential,
-                role=Role.CHAIRMAN,
+                principal=acting(),
                 channel=Channel.DASHBOARD,
                 now=here.now(),
                 settings=chosen(body.settings),
@@ -711,7 +714,7 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         control = here.control(workspace)
         outcome = await guarded(
             lambda: control.disconnect(
-                connector, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=here.now()
+                connector, principal=acting(), channel=Channel.DASHBOARD, now=here.now()
             )
         )
         return await taken(outcome)
@@ -721,6 +724,6 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         here = ready()
         control = here.control(workspace)
         outcome = await guarded(
-            lambda: control.remove(connector, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=here.now())
+            lambda: control.remove(connector, principal=acting(), channel=Channel.DASHBOARD, now=here.now())
         )
         return await taken(outcome)

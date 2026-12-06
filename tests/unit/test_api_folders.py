@@ -21,6 +21,7 @@ from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.folders import LaptopFolders, RefusedError
 from agentzaaheen.core.bridge import BridgeCode
 from agentzaaheen.core.store import StoreError, StoreErrorCode
+from tests.fixtures.principals import as_owner
 
 NOW = datetime(2026, 12, 4, 5, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -29,7 +30,9 @@ BASE = f"/api/workspaces/{SLUG}"
 
 
 def _client(folders: LaptopFolders | None) -> TestClient:
-    return TestClient(create_app(SamplePortfolio(NOW), folders=folders), base_url="http://127.0.0.1")
+    return TestClient(
+        create_app(SamplePortfolio(NOW), folders=folders, owner=as_owner), base_url="http://127.0.0.1"
+    )
 
 
 class Failing(LaptopFolders):

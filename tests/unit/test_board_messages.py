@@ -23,7 +23,6 @@ from agentzaaheen.core.runner.leak import check_messages
 from agentzaaheen.core.runner.shape import ShapeRefusal
 from agentzaaheen.core.runner.tool_loop import MAX_CALLS, Answer, StepShape, board_text, messages_for
 from agentzaaheen.core.store import (
-    CHAIRMAN,
     MAX_MESSAGE_CHARS,
     BoardChannel,
     BoardKind,
@@ -31,6 +30,7 @@ from agentzaaheen.core.store import (
     StoreError,
     StoreErrorCode,
 )
+from tests.fixtures.principals import OWNER
 
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
 TENANT = UUID("00000000-0000-4000-8000-0000000000d1")
@@ -41,6 +41,7 @@ TOKEN = "ghp_" + "Q" * 36  # built here: the shape of a GitHub token, never a re
 NAMES = KnownNames.of(["Fatima Al Mansoori"], lambda text: text.encode())
 NL = chr(10)
 FENCE = "```"
+CHAIRMAN = OWNER.actor  # the person who posts, by id (ADR-042)
 
 
 def answer(*lines: str) -> str:

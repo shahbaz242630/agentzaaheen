@@ -55,6 +55,7 @@ from agentzaaheen.core.api import Portfolio
 from agentzaaheen.core.api.connection_import import ImportOffer, OfferState
 from agentzaaheen.core.api.connections import ConnectionsDesk, ProjectConnections, control_maker
 from agentzaaheen.core.api.live import LivePortfolio, Offer
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.broker import KeySealer, open_credential
 from agentzaaheen.core.net import (
@@ -76,7 +77,7 @@ from agentzaaheen.core.policy import (
     ImportItem,
     ImportLine,
     KeyImport,
-    Role,
+    Principal,
 )
 from agentzaaheen.core.policy.connections import (
     ENVIRONMENT,
@@ -441,7 +442,7 @@ class LaptopImport:
     ) -> list[ImportLine] | ConnectVerdict:
         """Import the ready keys once Windows Hello signed exactly that list."""
         items = await self._items(attested)
-        done = await (await self._importer()).signed(items, credential, now=now)
+        done = await (await self._importer()).signed(items, credential, principal=acting(), now=now)
         if not isinstance(done, ConnectVerdict) and any(line.imported for line in done) and self._changed:
             await self._changed()
         return done
@@ -539,7 +540,7 @@ class _Later:
         key: SecretStr,
         credential: dict[str, object] | None,
         *,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
         expires_at: datetime | None = None,
@@ -547,8 +548,8 @@ class _Later:
     ) -> ConnectOutcome:
         control = await self._made()
         return await self._after(await control.connect(
-            connector, settings, key, credential, role=role, channel=channel, now=now, expires_at=expires_at,
-            attested=attested,
+            connector, settings, key, credential, principal=principal, channel=channel, now=now,
+            expires_at=expires_at, attested=attested,
         ))  # fmt: skip
 
     async def rotate(  # noqa: PLR0913  # as ConnectorControl.rotate
@@ -557,7 +558,7 @@ class _Later:
         key: SecretStr,
         credential: dict[str, object] | None,
         *,
-        role: Role,
+        principal: Principal,
         channel: Channel,
         now: datetime,
         settings: Mapping[str, str | Sequence[str]] | None = None,
@@ -566,19 +567,25 @@ class _Later:
     ) -> ConnectOutcome:
         control = await self._made()
         return await self._after(await control.rotate(
-            connector, key, credential, role=role, channel=channel, now=now, settings=settings,
+            connector, key, credential, principal=principal, channel=channel, now=now, settings=settings,
             expires_at=expires_at, attested=attested,
         ))  # fmt: skip
 
     async def disconnect(
-        self, connector: str, *, role: Role, channel: Channel, now: datetime
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
     ) -> ConnectOutcome:
         control = await self._made()
-        return await self._after(await control.disconnect(connector, role=role, channel=channel, now=now))
+        return await self._after(
+            await control.disconnect(connector, principal=principal, channel=channel, now=now)
+        )
 
-    async def remove(self, connector: str, *, role: Role, channel: Channel, now: datetime) -> ConnectOutcome:
+    async def remove(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> ConnectOutcome:
         control = await self._made()
-        return await self._after(await control.remove(connector, role=role, channel=channel, now=now))
+        return await self._after(
+            await control.remove(connector, principal=principal, channel=channel, now=now)
+        )
 
 
 class ConnectionsWiring:

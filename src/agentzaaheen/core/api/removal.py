@@ -23,6 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import SCOPE_KEY, SLUG, InWorkspace, WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import (
@@ -30,7 +31,6 @@ from agentzaaheen.core.policy import (
     LifecycleVerdict,
     PasskeyApprovals,
     Removal,
-    Role,
     WorkspaceControl,
 )
 from agentzaaheen.core.store import StoreError, WorkspaceRow
@@ -104,7 +104,7 @@ class WorkspaceRemoval(Protocol):
 
 
 class DashboardRemoval:
-    """Removing projects on this laptop: the dashboard acts as the Chairman (no login yet)."""
+    """Removing projects on this laptop, by the person the request acts for (ADR-042)."""
 
     def __init__(self, control: WorkspaceControl, passkeys: PasskeyApprovals) -> None:
         self._control = control
@@ -124,7 +124,7 @@ class DashboardRemoval:
         if step is False:
             return Removal(LifecycleVerdict.PASSKEY_FAILED)
         return await self._control.archive(
-            workspace.workspace_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, step_up_at=step
+            workspace.workspace_id, principal=acting(), channel=Channel.DASHBOARD, step_up_at=step
         )
 
     async def restore(self, workspace: WorkspaceRow, credential: dict[str, Any] | None) -> LifecycleVerdict:
@@ -133,7 +133,7 @@ class DashboardRemoval:
         if step is False:
             return LifecycleVerdict.PASSKEY_FAILED
         return await self._control.restore(
-            workspace.workspace_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, step_up_at=step
+            workspace.workspace_id, principal=acting(), channel=Channel.DASHBOARD, step_up_at=step
         )
 
     async def erase(self, workspace: WorkspaceRow, credential: dict[str, Any] | None) -> LifecycleVerdict:
@@ -142,7 +142,7 @@ class DashboardRemoval:
         if step is False:
             return LifecycleVerdict.PASSKEY_FAILED
         return await self._control.erase(
-            workspace.workspace_id, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, step_up_at=step
+            workspace.workspace_id, principal=acting(), channel=Channel.DASHBOARD, step_up_at=step
         )
 
     async def options(self, step: str) -> dict[str, Any]:
@@ -155,7 +155,7 @@ class DashboardRemoval:
         """``None`` when unsigned (the control then asks for it), the step-up time, or False if it failed."""
         if credential is None:
             return None
-        signed = await self._passkeys.step_up(purpose(step, workspace), credential)
+        signed = await self._passkeys.step_up(purpose(step, workspace), credential, by=acting())
         return False if signed is None else signed
 
 

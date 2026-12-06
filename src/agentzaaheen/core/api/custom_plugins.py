@@ -28,8 +28,9 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy import Channel, CustomPluginControl, PluginVerdict, Refusal, Role
+from agentzaaheen.core.policy import Channel, CustomPluginControl, PluginVerdict, Refusal
 from agentzaaheen.core.registry import Layout, McpKind, PluginUpload
 from agentzaaheen.core.registry.upload import MAX_ZIP_BYTES
 from agentzaaheen.core.sdk import get_logger, say
@@ -186,13 +187,13 @@ class DashboardCustomPlugins:
     async def upload(self, data: bytes) -> tuple[PluginVerdict, Refusal | None]:
         """Keep an uploaded zip for review."""
         return await self._control.upload(
-            data, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            data, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
     async def remove(self, name: str) -> PluginVerdict:
         """Remove one plugin."""
         return await self._control.remove(
-            name, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            name, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
     async def approve_options(self, name: str, fingerprint: str, skills: tuple[str, ...]) -> dict[str, Any]:
@@ -203,12 +204,14 @@ class DashboardCustomPlugins:
         self, name: str, fingerprint: str, skills: tuple[str, ...], credential: dict[str, Any] | None
     ) -> PluginVerdict:
         """Approve once this exact approval is signed."""
-        return await self._control.approve(name, fingerprint, skills, credential, now=self._clock())
+        return await self._control.approve(
+            name, fingerprint, skills, credential, principal=acting(), now=self._clock()
+        )
 
     async def switch_off(self, name: str) -> PluginVerdict:
         """Switch a plugin off at once."""
         return await self._control.switch_off(
-            name, role=Role.CHAIRMAN, channel=Channel.DASHBOARD, now=self._clock()
+            name, principal=acting(), channel=Channel.DASHBOARD, now=self._clock()
         )
 
 

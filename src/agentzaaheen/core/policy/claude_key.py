@@ -4,7 +4,7 @@ The key lives in the Agent Zaaheen workspace (the harness's own project; the
 Chairman's choice, 25 Oct 2026) in the slot ``claude`` / ``api_key``. It is never
 kept in a file or an environment variable.
 
-Saving needs the Chairman's passkey to sign exactly this save: the challenge's
+Saving needs an admin or the owner, with their own passkey, to sign exactly this save: the challenge's
 purpose names the workspace and a short hash of the key, so a signature made for
 one key cannot save another. The database keeps only the vault's ciphertext; the
 key is never logged, audited or shown again. Every save and every refusal is
@@ -30,9 +30,11 @@ from uuid import UUID, uuid4
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy.access import Operation
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
-from agentzaaheen.core.policy.passkey_approvals import CHAIRMAN, PasskeyApprovals
+from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals
+from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import AllSealedSecrets, Database
 
@@ -49,6 +51,7 @@ class ClaudeKeyVerdict(StrEnum):
     SAVED = "claude_key.saved"
     NEEDS_PASSKEY = "claude_key.needs_passkey"  # sign this exact save with Windows Hello, then send it again
     PASSKEY_FAILED = "claude_key.passkey_failed"
+    NOT_ALLOWED = "claude_key.not_allowed"  # this person's role may not make this change
     BAD_KEY = "claude_key.bad_key"
     NO_VAULT = "claude_key.no_vault"  # the vault's master key file was not found at start
 
@@ -99,7 +102,7 @@ class ClaudeKeyStatus:
 
 
 class ClaudeKeyControl:
-    """Save the Claude key (with a passkey step-up) and open it for one call. Acts as the Chairman."""
+    """Save the Claude key (with a passkey step-up) and open it for one call. As the person acting."""
 
     def __init__(  # noqa: PLR0913  # the database, whose key, its slot, the passkey, the time
         self,
@@ -136,30 +139,36 @@ class ClaudeKeyControl:
             raise PasskeyError(ClaudeKeyVerdict.BAD_KEY.value)
         return await self._passkeys.step_up_options(purpose(self._workspace, key))
 
-    async def save(self, key: SecretStr, credential: dict[str, Any] | None) -> ClaudeKeyVerdict:
+    async def save(
+        self, key: SecretStr, credential: dict[str, Any] | None, *, principal: Principal
+    ) -> ClaudeKeyVerdict:
         """Seal ``key`` once Windows Hello has signed this exact save; audited either way (never the key)."""
         now = self._clock()
         if not self._slot.ready:
-            return await self._decided(ClaudeKeyVerdict.NO_VAULT, now)
+            return await self._decided(ClaudeKeyVerdict.NO_VAULT, now, principal)
         if key_problem(key.get_secret_value()) is not None:
-            return await self._decided(ClaudeKeyVerdict.BAD_KEY, now)
+            return await self._decided(ClaudeKeyVerdict.BAD_KEY, now, principal)
+        if not may_on_dashboard(principal.role, Operation.SAVE_KEY, now):
+            return await self._decided(ClaudeKeyVerdict.NOT_ALLOWED, now, principal)
         if credential is None:
             return ClaudeKeyVerdict.NEEDS_PASSKEY
-        if await self._passkeys.step_up(purpose(self._workspace, key), credential) is None:
-            return await self._decided(ClaudeKeyVerdict.PASSKEY_FAILED, now)
+        if await self._passkeys.step_up(purpose(self._workspace, key), credential, by=principal) is None:
+            return await self._decided(ClaudeKeyVerdict.PASSKEY_FAILED, now, principal)
         await self._slot.save(key)
-        return await self._decided(ClaudeKeyVerdict.SAVED, now)
+        return await self._decided(ClaudeKeyVerdict.SAVED, now, principal)
 
     def key_source(self) -> Callable[[], Awaitable[SecretStr]]:
         """The Claude door's key source: the sealed key, opened for one call (fails closed)."""
         return self._slot.open
 
-    async def _decided(self, verdict: ClaudeKeyVerdict, now: datetime) -> ClaudeKeyVerdict:
+    async def _decided(
+        self, verdict: ClaudeKeyVerdict, now: datetime, principal: Principal
+    ) -> ClaudeKeyVerdict:
         say(get_logger("agentzaaheen.claude_key"), "claude_key_decided", verdict=verdict.value)
         await self._ledger.record(
             AuditDraft(
                 at=now,
-                actor=CHAIRMAN,
+                actor=principal.actor,
                 action="claude_key.save",
                 outcome=AuditOutcome.ALLOW if verdict is ClaudeKeyVerdict.SAVED else AuditOutcome.DENY,
                 reason_code=verdict.value,
