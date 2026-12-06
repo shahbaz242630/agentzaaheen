@@ -1,0 +1,50 @@
+id: gmail
+type: connector
+version: 0.1.0
+sdk: ">=1.17,<2"
+permissions: [read]
+# Reads only. The sign-in (accounts.google.com), token and revoke addresses (oauth2.googleapis.com) are fixed
+# in the core's code (core/net/google.py), never taken from here.
+egress: [gmail.googleapis.com]
+endpoints:
+  - GET /gmail/v1/users/me/profile
+  - GET /gmail/v1/users/me/messages
+  - GET /gmail/v1/users/me/history
+  - GET /gmail/v1/users/me/messages/{id}
+credentials:
+  - name: oauth_reader
+    scope_hint: "refresh token for gmail.readonly only, made by the Connect wizard's sign-in"
+    verify: true
+  - name: oauth_client_secret
+    scope_hint: "the customer's own OAuth client secret, from their Google Cloud project"
+    verify: true
+data_class: customer-pii
+interface:
+  display_name: Gmail
+  category: Email
+  description: "Reads a mailbox's Inbox with read-only access: emails are kept 30 days, counts only on screen."
+connect:
+  display_name: Gmail
+  applies_to: any
+  # No pasted key: the customer signs in with their own OAuth app (ADR-045). The proof is the grant: its scopes
+  # must equal reader_scopes exactly, at connect and at every refresh, or nothing is kept.
+  key_format: oauth
+  oauth:
+    provider: google
+    reader_scopes:
+      - "https://www.googleapis.com/auth/gmail.readonly"
+  guide:
+    steps:
+      - "In Google Cloud, create a project for Agent Zaaheen (or pick one your company owns)."
+      - "Open APIs & Services, then Library, and enable the Gmail API."
+      - "Open OAuth consent screen. For a Google Workspace mailbox choose Internal (recommended). A personal Gmail must choose External."
+      - "Under Data access add only the scope gmail.readonly. Add no other scope: a wider grant is refused."
+      - "Open Credentials, Create credentials, OAuth client ID, type Web application."
+      - "Under Authorised redirect URIs add the address shown below, exactly. Create, then copy the client ID and client secret."
+      - "Paste both here and confirm with Windows Hello. Google then asks you to allow read-only access."
+      - "A personal Gmail in Testing mode signs out after 7 days: the card then says it needs reconnecting."
+    deep_link: "https://console.cloud.google.com/apis/credentials"
+  required_read_permissions:
+    - "Gmail: read only (gmail.readonly)"
+  cards: [email]
+  reread: 5m

@@ -72,7 +72,9 @@ from agentzaaheen.core.store import (
     WorkspaceSources,
 )
 from agentzaaheen.core.store.db import _SET_SCOPE as SET_SCOPE  # the exact statement the store runs
+from agentzaaheen.core.store.email import EmailMessages, start_in
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
+from tests.integration.test_email_store import message as walled_email
 from tests.integration.test_policy_ledger import draft
 from tests.integration.test_store_board import board_post
 from tests.integration.test_store_records import NOW, PROJECT, TENANT, action, event, finding, run_record
@@ -216,6 +218,11 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await folders.unblock(folder_id, ".env", signed_at=NOW)
         await Connections(here).upsert(  # a connector the workspace connected itself (F21)
             "stripe", settings={}, probe_codes=["probe.read_ok"], probed_at=NOW, by=CHAIRMAN, at=NOW
+        )
+        async with here.connection() as inside:  # a connected mailbox (ADR-045 E1)
+            await start_in(inside, here, "gmail", address="support@example.com", since=NOW, history_id="1")
+        await EmailMessages(here).save_poll(  # and one email read from it
+            "gmail", [walled_email()], history_id="2", code="email.read_ok", at=NOW, audit=None
         )
         host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
             "http://127.0.0.1:8766", private=True, search=False, key_saved=False, access_saved=False, now=NOW

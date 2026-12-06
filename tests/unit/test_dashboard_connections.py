@@ -34,17 +34,20 @@ from agentzaaheen.core.policy import (
     Principal,
 )
 from agentzaaheen.core.registry import load_registry
+from agentzaaheen.core.runner.connections import StoreLedger
 from agentzaaheen.core.sdk import ProbeKind, ProbeVerdict, UptimeReport
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.core.vault import Keyring, MasterKey
 from tests.fixtures.principals import OWNER, acting_as
 from tests.unit.test_policy_connections import _Pool
+from tests.unit.test_runner_email_poll import row as connection_row
 from tools import dashboard
 from tools.dashboard_connections import (
     PADDLE_PROJECT,
     Connectables,
     ConnectionsWiring,
     FlagKey,
+    KeyedLedger,
     LaptopImport,
     Vaulted,
     _Later,
@@ -60,6 +63,7 @@ from tools.dashboard_connections import (
     reader_client,
     settings_of,
 )
+from tools.dashboard_email import EmailWiring, oauth_specs
 from tools.dashboard_sources import GITHUB_REPOS
 
 ROOT = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
@@ -642,3 +646,50 @@ def test_no_key_reaches_the_console(found: Connectables, capsys: pytest.CaptureF
     for key in (PADDLE_KEY, GH_KEY, HC_KEY):
         assert key not in printed.out + printed.err
     assert json.dumps({}) == "{}"
+
+
+# ---- mailboxes (ADR-045 E1) ------------------------------------------------------------------------
+
+
+def _email(laptop: _Laptop, keyring: Keyring | None = None) -> EmailWiring:
+    return EmailWiring(oauth_specs(REGISTRY, ROOT), laptop.database, laptop, TENANT, keyring=keyring,
+                       clock=lambda: NOW)  # fmt: skip
+
+
+def test_mailboxes_join_the_desk_and_their_reader_starts_and_stops_with_the_wiring(
+    found: Connectables, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wiring = _wiring(found, email=_email(_Laptop()))
+    desk = wiring.desk()
+    assert "gmail" in desk.catalogue
+    assert desk.oauth is not None
+    wiring.board(SamplePortfolio(NOW))
+    run(wiring.start())
+    run(wiring.close())
+    assert "connected mailboxes are not read" in capsys.readouterr().out  # this one had no master key
+
+
+def test_with_no_sign_in_connector_there_is_no_mailbox_part(found: Connectables) -> None:
+    empty = EmailWiring({}, _Laptop().database, _Laptop(), TENANT, keyring=RING, clock=lambda: NOW)
+    assert _wiring(found, email=empty).email is None
+
+
+def test_connections_for_wires_the_mailboxes_too() -> None:
+    ns = dashboard._parser().parse_args([])
+    wired = connections_for(
+        ns, {}, REGISTRY, plugins_root=ROOT, laptop=_Laptop(), directory=WorkspaceDirectory([ZAAHEEN]),
+        tenant=TENANT, off=frozenset(), keyring=RING, clock=lambda: NOW, transport=None, repos={},
+        backends={},
+    )  # fmt: skip
+    assert wired is not None
+    assert wired.email is not None
+    assert set(wired.email.plans) == {"gmail"}
+
+
+def test_the_key_reader_never_lists_a_sign_in_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def live(_: StoreLedger) -> list[ConnectionRow]:
+        return [connection_row("stripe"), connection_row("gmail")]
+
+    monkeypatch.setattr(StoreLedger, "live", live)
+    ledger = KeyedLedger(Database(_Pool()).scoped(TENANT), frozenset({"stripe"}))  # type: ignore[arg-type]
+    assert [row.connector for row in run(ledger.live())] == ["stripe"]

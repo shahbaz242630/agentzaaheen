@@ -29,6 +29,7 @@ def test_the_real_plugins_folder_loads_without_problems() -> None:
         "availability",
         "expiry",
         "github",
+        "gmail",
         "healthchecks",
         "paddle",
         "stripe",

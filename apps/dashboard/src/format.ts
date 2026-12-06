@@ -131,6 +131,24 @@ export const CONNECT_PROBLEM: Record<string, string> = {
   "connect.keyless": "Connected. This service needs no key: it only asks the addresses you gave whether they answer.",
   "connect.no_key_to_replace":
     "This service has no key to replace. To watch other addresses, disconnect it, then connect it again with the new ones.",
+  // Signing in with the customer's own OAuth app (ADR-045): a mailbox.
+  "connect.oauth_started": "Sign in at Google and allow read-only access. You come back here afterwards.",
+  "connect.oauth_bad_client":
+    "That client ID or secret does not look right. Copy both again from Google Cloud's Credentials page (the client ID ends .apps.googleusercontent.com).",
+  "connect.oauth_busy": "Too many sign-ins are waiting. Try again in a few minutes.",
+  "connect.oauth_bad_state":
+    "This sign-in is not one this page started, was already used, or took longer than 10 minutes, so nothing was saved. Start again from Connect.",
+  "connect.oauth_declined": "Google did not give access (the sign-in was cancelled or refused), so nothing was saved.",
+  "connect.oauth_token_refused":
+    "Google refused to finish the sign-in, so nothing was saved. Check the client secret and that the redirect address in Google Cloud matches the one shown, then start again.",
+  "connect.oauth_scopes_extra":
+    "Google gave more access than read-only (another scope was ticked), so nothing was saved and that access was cancelled at Google. Allow only gmail.readonly, then connect again.",
+  "connect.oauth_scopes_missing":
+    "Google did not give read access to the mailbox (the box was unticked), so nothing was saved. Connect again and allow reading your email.",
+  "connect.oauth_no_refresh_token":
+    "Google gave no lasting access, so nothing was saved. Remove Agent Zaaheen under your Google account's third-party access, then connect again.",
+  "connect.oauth_read_failed":
+    "The mailbox could not be read with this access (is the Gmail API enabled in your project?), so nothing was saved and the access was cancelled at Google.",
 };
 
 // The refusals where the server's own reason (never the key) says more than our general words.

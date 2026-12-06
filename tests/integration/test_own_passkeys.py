@@ -127,6 +127,8 @@ def test_a_person_adds_a_second_passkey_and_either_signs_in(test_db: ScratchDb) 
         await owner_with(db, passkeys, laptop)
         own = OwnPasskeys(db, TENANT, passkeys=passkeys, clock=clock)
         assert (await own.listed(ME)).add_a_second  # a sole owner with one passkey is nagged
+        # Later than the first: the list is in the order they were added (same instant = credential order).
+        clock.now += timedelta(minutes=1)
         assert await added(own, ME, laptop, phone) is PasskeyVerdict.DONE
         sign_in = await passkeys.sign_in_options()
         assert sign_in["allowCredentials"] == []  # discoverable: the device offers its own passkeys

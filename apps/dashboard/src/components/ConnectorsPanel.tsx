@@ -11,6 +11,7 @@ import {
   CircleCheck,
   CircleMinus,
   CircleX,
+  Copy,
   ExternalLink,
   KeyRound,
   Plug,
@@ -37,6 +38,9 @@ import {
   type ConnectSetting,
   type ConnectionStatus,
   type ConnectionsPage,
+  type MailboxView,
+  type OAuthResult,
+  type OAuthReturn,
   type ProjectConnections,
 } from "../api";
 import { CONNECT_PROBLEM, WRITE_UNVERIFIED_NOTE, ago, connectProblem, writeUnverified } from "../format";
@@ -88,6 +92,46 @@ const STEPS: { step: Step; label: string }[] = [
 ];
 // The same steps for a service with no key: nothing to make, only settings to fill in.
 const KEYLESS_LABELS: Partial<Record<Step, string>> = { guide: "What it watches", key: "Settings" };
+// And for a service you sign in to with your own OAuth app (Gmail, ADR-045): no key at all.
+const OAUTH_LABELS: Partial<Record<Step, string>> = {
+  guide: "Make the OAuth app",
+  key: "Client ID and secret",
+  result: "Sign in at Google",
+};
+const GOOGLE_CLIENT_ID = /^[0-9]{1,30}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$/;
+const MIN_SECRET = 10;
+const MAX_SECRET = 200;
+
+// Why a pasted OAuth client id or secret can't be right (never quoting them), or null (the server checks again).
+export function clientProblem(clientId: string, secret: string): string | null {
+  if (clientId !== "" && !GOOGLE_CLIENT_ID.test(clientId)) {
+    return "The client ID should end .apps.googleusercontent.com: copy it again from Google Cloud.";
+  }
+  if (secret !== "" && (secret.length < MIN_SECRET || secret.length > MAX_SECRET || /\s/.test(secret))) {
+    return "The client secret should be one line with no spaces: copy it again from Google Cloud.";
+  }
+  return null;
+}
+
+// What Google sent back, moved by the server into the fragment (`#oauth=state=...&code=...`); null otherwise.
+// (A stand-in window may have no fragment at all.)
+export function readOAuthReturn(hash: string | undefined): OAuthReturn | null {
+  if (hash?.startsWith("#oauth=") !== true) return null;
+  const values = new URLSearchParams(hash.slice("#oauth=".length));
+  const state = values.get("state");
+  if (state === null || state === "") return null;
+  return { state, code: values.get("code"), error: values.get("error") };
+}
+
+// The redirect address the customer registers at Google: this dashboard's own, as the browser reaches it.
+export function callbackAddress(origin: string, guide: ConnectGuide): string | null {
+  return guide.oauth == null ? null : `${origin}${guide.oauth.callback_path}`;
+}
+
+// A sign-in service that stopped (Google refused its access, or the grant widened) is connected again with Connect.
+export function canReconnect(service: ConnectService): boolean {
+  return service.write_proof === "scopes" && (service.status === "failing" || service.status === "refused_now_writes");
+}
 
 type Intent = "connect" | "rotate";
 interface Start {
@@ -197,8 +241,43 @@ function KeyEnds({ iso }: { iso: string }) {
   return <span>Key ends {day(iso)}</span>;
 }
 
+// A connected mailbox: its address and counts only, never an email's words (ADR-045).
+function MailboxLine({ mailbox }: { mailbox: MailboxView }) {
+  const read = mailbox.read_today;
+  return (
+    <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
+      {mailbox.address !== null && <span className="text-body">{mailbox.address}</span>}
+      <span>
+        {read} email{read === 1 ? "" : "s"} read today
+      </span>
+      <span>{mailbox.last_poll_at !== null ? `Checked ${ago(mailbox.last_poll_at)}` : "Waiting for its first check"}</span>
+    </p>
+  );
+}
+
 function ServiceLine({ service }: { service: ConnectService }) {
   const name = service.display_name;
+  const signedIn = service.write_proof === "scopes";
+  if (signedIn && service.status === "live" && service.mailbox != null) {
+    return <MailboxLine mailbox={service.mailbox} />;
+  }
+  if (signedIn && service.status === "failing") {
+    return (
+      <p className="text-xs text-ink">
+        {service.mailbox?.needs_reconnecting === true
+          ? `Needs reconnecting: Google no longer accepts its access (it was cancelled, the password changed, or a test app ran past 7 days). Connect it again.`
+          : `Its last reads failed. Connect it again if this goes on.`}
+      </p>
+    );
+  }
+  if (signedIn && service.status === "refused_now_writes") {
+    return (
+      <p className="text-xs text-ink">
+        Its access at {name} became wider than read-only, so reading stopped and the access was cancelled. Connect it
+        again allowing only read access.
+      </p>
+    );
+  }
   switch (service.status) {
     case "live":
       return (
@@ -228,15 +307,21 @@ function ServiceLine({ service }: { service: ConnectService }) {
       return (
         <p className="text-xs text-muted">
           Disconnected{service.status_at !== null ? ` ${ago(service.status_at)}` : ""}.
-          {needsKey(service) ? " Its key was deleted; Connect to use it again." : " Connect to watch it again."}
+          {signedIn
+            ? " Its access was deleted here (and cancelled at Google where it answered); Connect to read it again."
+            : needsKey(service)
+              ? " Its key was deleted; Connect to use it again."
+              : " Connect to watch it again."}
         </p>
       );
     case "not_connected":
       return (
         <p className="text-xs text-muted">
-          {needsKey(service)
-            ? "Not connected. Connect it with a read-only key."
-            : "Not connected. Connect it by typing the addresses to watch: no key needed."}
+          {signedIn
+            ? "Not connected. Connect it by signing in with your own Google OAuth app: read-only access."
+            : needsKey(service)
+              ? "Not connected. Connect it with a read-only key."
+              : "Not connected. Connect it by typing the addresses to watch: no key needed."}
         </p>
       );
   }
@@ -342,7 +427,7 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProp
                     </div>
                     <ServiceLine service={service} />
                     <div className="flex flex-wrap gap-2">
-                      {OPEN.has(service.status) && (
+                      {(OPEN.has(service.status) || canReconnect(service)) && (
                         <button
                           type="button"
                           disabled={busy || !canSign}
@@ -461,10 +546,16 @@ interface WizardProps {
   canSign: boolean;
   onPage: (page: ConnectionsPage) => void;
   onClose: () => void;
+  // Where the browser goes for a sign-in (Google's page); the real window by default, a stand-in in tests.
+  navigate?: ((url: string) => void) | undefined;
+}
+
+function leaveFor(url: string): void {
+  window.location.assign(url);
 }
 
 // The Connect wizard. The key lives only in its own box until it is sent, then the box is emptied.
-export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardProps) {
+export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate = leaveFor }: WizardProps) {
   const ids = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const preset = start.slug !== null && start.connector !== null;
@@ -479,6 +570,10 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
   const [result, setResult] = useState<ConnectResult | null>(null);
   const [loading, setLoading] = useState(preset);
   const [attested, setAttested] = useState(false);
+  // A sign-in service (ADR-045): the customer's own OAuth client, and Google's page once a sign-in started.
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [signInUrl, setSignInUrl] = useState<string | null>(null);
   const intent = start.intent;
 
   const project = page.projects.find((p) => p.slug === slug) ?? null;
@@ -541,6 +636,12 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
   const needsWord = unprovable || partlyProvable;
   // A service with no key (uptime): settings only, confirmed with Windows Hello; nothing to paste or test.
   const keyless = guide !== null && !needsKey(guide);
+  const oauth = guide?.oauth ?? null;
+  const callback = guide === null ? null : callbackAddress(window.location.origin, guide);
+  const cleanClientId = clientId.trim();
+  const cleanSecret = clientSecret.trim();
+  const clientWrong = clientProblem(cleanClientId, cleanSecret);
+  const clientReady = cleanClientId !== "" && cleanSecret !== "" && clientWrong === null;
   const settingsReady = Object.values(settingProblems).every((p) => p === null);
   const ready =
     guide !== null &&
@@ -548,7 +649,36 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
     (keyless ||
       ((!needsWord || attested) && cleanedKey !== "" && keyWrong === null && endsWrong === null));
 
+  // A sign-in: Windows Hello signs this client, then the browser goes to Google. Nothing is kept until it comes
+  // back and the server proves the grant (exact read-only scope, a read). The secret box empties when sent.
+  function signIn() {
+    if (!clientReady || slug === null || connector === null) return;
+    const input = { client_id: cleanClientId, client_secret: cleanSecret };
+    setClientSecret("");
+    setProblem(null);
+    setStep("checking");
+    withPasskeyIfNeeded(
+      () => api.oauthStart(slug, connector, input),
+      () => api.oauthOptions(slug, connector, input),
+      (credential) => api.oauthStart(slug, connector, input, credential),
+    ).then(
+      (url) => {
+        setSignInUrl(url);
+        setStep("result");
+        navigate(url);
+      },
+      (failure: unknown) => {
+        setProblem(connectSaid(failure));
+        setStep("key");
+      },
+    );
+  }
+
   function send() {
+    if (oauth !== null) {
+      signIn();
+      return;
+    }
     if (!ready || slug === null || connector === null) return;
     const sentKey = keyless ? "" : cleanedKey;
     setKey(""); // never kept on the page once it is sent
@@ -589,9 +719,11 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
     );
   }
 
-  const shownSteps = STEPS.filter(({ step: s }) => !preset || (s !== "project" && s !== "service")).map((one) =>
-    keyless ? { ...one, label: KEYLESS_LABELS[one.step] ?? one.label } : one,
-  );
+  const labels = oauth !== null ? OAUTH_LABELS : keyless ? KEYLESS_LABELS : {};
+  const shownSteps = STEPS.filter(({ step: s }) => !preset || (s !== "project" && s !== "service")).map((one) => ({
+    ...one,
+    label: labels[one.step] ?? one.label,
+  }));
   const title =
     intent === "rotate" ? `New key for ${name}${project ? ` on ${project.name}` : ""}` : "Connect a service";
 
@@ -739,7 +871,11 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
       {step === "guide" && guide !== null && (
         <div className="flex flex-col gap-4">
           <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
-            {keyless ? `What ${guide.display_name} watches` : `Make a read-only key at ${guide.display_name}`}
+            {oauth !== null
+              ? `Make your own OAuth app for ${guide.display_name}`
+              : keyless
+                ? `What ${guide.display_name} watches`
+                : `Make a read-only key at ${guide.display_name}`}
           </h3>
           <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-[13px] text-body">
             {guide.steps.map((text) => (
@@ -755,7 +891,44 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
               </a>
             </div>
           )}
-          {keyless ? (
+          {oauth !== null ? (
+            <div className={NOTE_PLAIN}>
+              <p className="font-medium">Allow exactly this access, and nothing else:</p>
+              <ul aria-label="Access to allow" className="mt-1.5 flex flex-col gap-1">
+                {oauth.scopes.map((scope) => (
+                  <li key={scope} className="flex items-start gap-1.5">
+                    <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
+                    <code className="break-all text-xs">{scope}</code>
+                  </li>
+                ))}
+              </ul>
+              {callback !== null && (
+                <div className="mt-2">
+                  <p className="font-medium">Authorised redirect URI to add, exactly:</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <code aria-label="Redirect URI" className="break-all text-xs">
+                      {callback}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(callback);
+                      }}
+                      className={BUTTON_GHOST}
+                    >
+                      <Copy className="size-3.5" aria-hidden="true" />
+                      Copy
+                    </button>
+                  </div>
+                </div>
+              )}
+              <p className="mt-2 text-xs text-muted">
+                It is your own app: nobody else's app ever sees your mail. After you sign in we check Google gave exactly
+                read-only access and that the mailbox can be read; anything wider is refused and cancelled, and nothing is
+                saved. Emails are read by code every few minutes; only counts are shown.
+              </p>
+            </div>
+          ) : keyless ? (
             <div className={NOTE_PLAIN}>
               <p className="font-medium">No key is needed.</p>
               <p className="mt-1.5 text-xs text-muted">
@@ -800,13 +973,88 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
               }}
               className={BUTTON_PRIMARY}
             >
-              {keyless ? "Next" : "I have the key"}
+              {oauth !== null ? "I have the client ID" : keyless ? "Next" : "I have the key"}
             </button>
           </div>
         </div>
       )}
 
-      {step === "key" && guide !== null && (
+      {step === "key" && guide !== null && oauth !== null && (
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            send();
+          }}
+        >
+          <h3 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
+            Your OAuth client
+          </h3>
+          <div>
+            <label htmlFor={`${ids}-client-id`} className={LABEL}>
+              Client ID
+            </label>
+            <input
+              id={`${ids}-client-id`}
+              value={clientId}
+              onChange={(event) => {
+                setClientId(event.target.value);
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="….apps.googleusercontent.com"
+              className={FIELD_MONO}
+            />
+            <p className="mt-1 text-xs text-muted">Not secret: kept with the connection.</p>
+          </div>
+          <div>
+            <label htmlFor={`${ids}-client-secret`} className={LABEL}>
+              Client secret
+            </label>
+            <input
+              id={`${ids}-client-secret`}
+              type="password"
+              value={clientSecret}
+              onChange={(event) => {
+                setClientSecret(event.target.value);
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={MAX_SECRET}
+              aria-describedby={`${ids}-client-check`}
+              className={FIELD_MONO}
+            />
+            <p id={`${ids}-client-check`} aria-live="polite" className="mt-1 text-xs text-muted">
+              {clientWrong !== null ? (
+                <span className="text-ink">{clientWrong}</span>
+              ) : (
+                "Sent once, locked in the vault, never shown again."
+              )}
+            </p>
+          </div>
+          {!canSign && (
+            <p className={NOTE_WARN}>Set up your passkey first (Passkeys tab): connections are saved with Windows Hello.</p>
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setStep("guide");
+              }}
+              className={BUTTON}
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              Back
+            </button>
+            <button type="submit" disabled={!clientReady || !canSign} className={BUTTON_PRIMARY}>
+              <ScanFace className="size-4" aria-hidden="true" />
+              Confirm with Windows Hello and sign in
+            </button>
+          </div>
+        </form>
+      )}
+
+      {step === "key" && guide !== null && oauth === null && (
         <form
           className="flex flex-col gap-4"
           onSubmit={(event) => {
@@ -984,9 +1232,21 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
 
       {step === "checking" && (
         <p ref={heading} tabIndex={-1} role="status" className="text-[13px] text-body outline-none">
-          {keyless
-            ? `Confirm with Windows Hello to let ${name} watch these addresses. Nothing is saved or asked until you do.`
-            : `Confirm with Windows Hello, then we test the key with ${name}: one read it must be allowed, and one change it must be refused. Nothing is saved unless both go as they should.`}
+          {oauth !== null
+            ? `Confirm with Windows Hello, then Google asks you to allow read-only access to ${name}. Nothing is saved until you come back and the access is proven read-only.`
+            : keyless
+              ? `Confirm with Windows Hello to let ${name} watch these addresses. Nothing is saved or asked until you do.`
+              : `Confirm with Windows Hello, then we test the key with ${name}: one read it must be allowed, and one change it must be refused. Nothing is saved unless both go as they should.`}
+        </p>
+      )}
+
+      {step === "result" && signInUrl !== null && (
+        <p ref={heading} tabIndex={-1} role="status" className="text-[13px] text-body outline-none">
+          Taking you to Google to sign in. If nothing happens,{" "}
+          <a href={signInUrl} className="underline">
+            open Google's sign-in page
+          </a>
+          .
         </p>
       )}
 
@@ -1073,12 +1333,54 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose }: WizardP
   );
 }
 
+// Back from Google (ADR-045): the page sends what came back, signed in, from its own origin, and says how it went.
+// Shown wherever the dashboard opens; the values were already taken out of the address bar.
+export function OAuthReturnNote({ back, onOpen }: { back: OAuthReturn; onOpen: () => void }) {
+  const [answer, setAnswer] = useState<{ result: OAuthResult } | { problem: string } | null>(null);
+  const sent = useRef(false);
+  useEffect(() => {
+    if (sent.current) return; // a sign-in's state works once: never sent twice
+    sent.current = true;
+    api.oauthFinish(back).then(
+      (result) => {
+        setAnswer({ result });
+      },
+      (failure: unknown) => {
+        setAnswer({ problem: connectSaid(failure) });
+      },
+    );
+  }, [back]);
+  if (answer === null) {
+    return (
+      <p role="status" className={NOTE_PLAIN}>
+        Checking the access Google gave…
+      </p>
+    );
+  }
+  const good = "result" in answer && answer.result.accepted;
+  const says = "result" in answer ? answer.result.says : answer.problem;
+  return (
+    <div role={good ? "status" : "alert"} className={`flex flex-wrap items-center gap-3 ${good ? NOTE_PLAIN : NOTE_ALERT}`}>
+      {good ? (
+        <CircleCheck className="size-4 shrink-0 text-ok" aria-hidden="true" />
+      ) : (
+        <CircleX className="size-4 shrink-0 text-alert" aria-hidden="true" />
+      )}
+      <p className="max-w-[70ch] flex-1">{good ? `Mailbox connected. ${says}` : `Not connected: ${says}`}</p>
+      <button type="button" onClick={onOpen} className={BUTTON}>
+        Open Connectors
+      </button>
+    </div>
+  );
+}
+
 interface Props {
   canSign: boolean;
+  navigate?: ((url: string) => void) | undefined;
 }
 
 // The Connectors tab's own part: the grid of each project's services, and the Connect wizard.
-export function ConnectorsPanel({ canSign }: Props) {
+export function ConnectorsPanel({ canSign, navigate }: Props) {
   const [load, setLoad] = useState<Load<ConnectionsPage>>({ state: "loading" });
   const [start, setStart] = useState<Start | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1180,6 +1482,7 @@ export function ConnectorsPanel({ canSign }: Props) {
           page={page}
           start={start}
           canSign={canSign}
+          navigate={navigate}
           onPage={(next) => {
             setLoad({ state: "ready", data: next });
           }}

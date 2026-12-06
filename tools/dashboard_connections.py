@@ -31,6 +31,9 @@ restart:
   the vault with one Windows Hello touch (``core.policy.connection_import``); the
   server process reads each variable itself. Once a key is in the vault its flag
   is ignored for that card (said at start), and the connection serves it.
+- **Mailboxes.** A connector with ``key_format: oauth`` (Gmail, ADR-045) is not a
+  plan here: the customer signs in with their own OAuth app and the mailbox reader
+  polls it (``tools.dashboard_email``); its manifest joins the Connectors grid.
 """
 
 from __future__ import annotations
@@ -103,11 +106,13 @@ from agentzaaheen.core.store import (
     Connections,
     Database,
     DatabaseSettings,
+    Scoped,
     StoreError,
     WorkspaceRow,
     WorkspaceRows,
 )
 from agentzaaheen.core.vault import CredentialSlot, Keyring
+from tools.dashboard_email import EmailWiring, oauth_specs
 from tools.dashboard_uptime import ntfy_topic
 
 type Held = frozenset[tuple[str, str]]  # (project slug, connector) pairs whose key is in the vault
@@ -168,7 +173,7 @@ def connect_plans(
             spec = read_connect(folder) if folder.is_dir() else None
         except ItemError:  # the registry said why when it loaded
             continue
-        if spec is None:
+        if spec is None or spec.uses_oauth:  # a sign-in connector runs no plugin code (tools.dashboard_email)
             continue
         if connector.id in off:
             print(f"dashboard: {spec.display_name} is switched off on the Customize page: not connectable.")
@@ -481,6 +486,22 @@ class LaptopImport:
 # ---- the wiring -----------------------------------------------------------------------------------------
 
 
+class KeyedLedger(StoreLedger):
+    """The manager's ledger, limited to the connectors it reads with a key or none (never a sign-in one).
+
+    A mailbox connected by signing in (ADR-045) is read by the mailbox reader (``tools.dashboard_email``);
+    left in, the manager would say every minute that it is not installed.
+    """
+
+    def __init__(self, scope: Scoped, connectors: frozenset[str]) -> None:
+        super().__init__(scope)
+        self._connectors = connectors
+
+    async def live(self) -> Sequence[ConnectionRow]:
+        """Every live connection of a connector this manager reads."""
+        return [row for row in await super().live() if row.connector in self._connectors]
+
+
 class Laptop(StepUp, Protocol):
     """What the wiring needs of the laptop's switches: the database and Windows Hello (``LaptopSwitches``)."""
 
@@ -606,8 +627,10 @@ class ConnectionsWiring:
         keys: Sequence[FlagKey] = (),
         env: Mapping[str, str] | None = None,
         resolver: Resolver = resolve,
+        email: EmailWiring | None = None,
     ) -> None:
         self.found = found
+        self.email = email if email else None
         self._resolver = resolver
         self._laptop = laptop
         self._tenant = tenant
@@ -652,12 +675,20 @@ class ConnectionsWiring:
 
     def desk(self) -> ConnectionsDesk:
         """The Connectors tab's Connect, with the import banner when the flags name keys."""
-        return ConnectionsDesk(self.found.catalogue, self._control_for, self._clock, importer=self.importer)
+        return ConnectionsDesk(
+            self.found.catalogue,
+            self._control_for,
+            self._clock,
+            importer=self.importer,
+            oauth=None if self.email is None else self.email.desk(),
+        )
 
     # ---- started and stopped with the app
 
     async def start(self) -> None:
         """Start reading every live connection (needs the vault's master key to open their keys)."""
+        if self.email is not None:
+            await self.email.start()
         if self._board is None or not self.found.plans:
             return
         if self._keyring is None:
@@ -671,7 +702,7 @@ class ConnectionsWiring:
             )
             return
         self._manager = ConnectorManager(
-            StoreLedger(db.scoped(self._tenant)),
+            KeyedLedger(db.scoped(self._tenant), frozenset(self.found.plans)),
             {c: Plug.from_spec(plan.connectable, plan.spec) for c, plan in self.found.plans.items()},
             self._board,
             open_key=self._open_key,
@@ -687,6 +718,8 @@ class ConnectionsWiring:
 
     async def close(self) -> None:
         """Stop every reader."""
+        if self.email is not None:
+            await self.email.close()
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
@@ -794,6 +827,15 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         backends=backends,
         stripe_env=getattr(ns, "stripe_key_env", None),
     )
+    email = EmailWiring(
+        oauth_specs(registry, plugins_root, off=off),
+        laptop.database,
+        laptop,
+        tenant,
+        keyring=keyring,
+        clock=clock,
+        transport=transport,
+    )
     return ConnectionsWiring(
         found,
         laptop,
@@ -806,6 +848,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         demo=ns.demo,
         keys=keys,
         env=env,
+        email=email,
     )
 
 

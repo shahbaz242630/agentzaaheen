@@ -1,0 +1,235 @@
+"""Mailboxes connected from the dashboard, wired into it (ADR-045 slice E1). Only with ``--switches``.
+
+``tools.dashboard_connections`` calls in here so a customer can connect their own
+Gmail to a project from the Connectors tab, signing in with their own OAuth app:
+
+- **The plans.** Each connector whose ``plugin.yaml`` says ``key_format: oauth``
+  becomes an :class:`~agentzaaheen.core.policy.email_connect.OAuthPlan` with Google's
+  fixed sign-in and token calls (:class:`~agentzaaheen.core.net.google.GoogleOAuth`)
+  and Gmail's read probe (:class:`~agentzaaheen.core.net.gmail.GmailClient`), both
+  through pinned public https to Google's fixed hosts only. No plugin code runs.
+- **Connect.** :class:`~agentzaaheen.core.api.email_connect.OAuthDesk` over one
+  :class:`~agentzaaheen.core.policy.email_connect.OAuthControl` per project, sharing
+  one set of sign-ins in flight (10 minutes, single use) and the Connect flow's limiter.
+- **The reader.** A :class:`~agentzaaheen.core.runner.email_poll.MailPoller` started
+  with the app and stopped with it: every five minutes, each live mailbox's tokens are
+  opened from the vault for that round only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
+from uuid import UUID
+
+import httpx
+from pydantic import SecretStr
+
+from agentzaaheen.core.api.email_connect import OAuthDesk, ProjectOAuth
+from agentzaaheen.core.broker import BrokerError, KeySealer, open_credential
+from agentzaaheen.core.net.gmail import GmailClient
+from agentzaaheen.core.net.google import GoogleHttp, GoogleOAuth
+from agentzaaheen.core.net.public import Resolver, resolve
+from agentzaaheen.core.policy import AttemptLimiter, Channel, Ledger, Principal
+from agentzaaheen.core.policy.custom_mcp import StepUp
+from agentzaaheen.core.policy.email_connect import (
+    MailStatus,
+    OAuthControl,
+    OAuthOutcome,
+    OAuthPlan,
+    OAuthStates,
+)
+from agentzaaheen.core.registry import Registry
+from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
+from agentzaaheen.core.registry.files import ItemError
+from agentzaaheen.core.runner.email_poll import MailPoller, Reader, StoreMail
+from agentzaaheen.core.store import ConnectionRow, Database, SlotKey, StoreError, WorkspaceRow
+from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError
+
+Clock = Callable[[], datetime]
+
+
+def oauth_specs(
+    registry: Registry, plugins_root: Path, *, off: frozenset[str] = frozenset()
+) -> dict[str, ConnectSpec]:
+    """Each connector connected by signing in (``key_format: oauth``), by id; switched-off ones left out."""
+    specs: dict[str, ConnectSpec] = {}
+    for connector in registry.connectors:
+        folder = plugins_root / "connectors" / connector.id
+        try:
+            spec = read_connect(folder) if folder.is_dir() else None
+        except ItemError:  # the registry said why when it loaded
+            continue
+        if spec is None or spec.oauth is None or connector.id in off:
+            continue
+        specs[connector.id] = spec
+    return specs
+
+
+class _Later:
+    """One project's sign-in control, made once the database is open (the first request opens it)."""
+
+    def __init__(self, workspace: WorkspaceRow, made: Callable[[], Awaitable[OAuthControl]]) -> None:
+        self._workspace = workspace
+        self._made = made
+
+    async def _control(self) -> OAuthControl:
+        return await self._made()
+
+    @property
+    def workspace_id(self) -> UUID:
+        return self._workspace.workspace_id
+
+    async def mail_status(self, rows: Sequence[ConnectionRow], since: datetime) -> dict[str, MailStatus]:
+        return await (await self._control()).mail_status(rows, since)
+
+    async def start_options(
+        self, connector: str, client_id: str, client_secret: SecretStr
+    ) -> dict[str, object]:
+        return await (await self._control()).start_options(connector, client_id, client_secret)
+
+    async def start(  # noqa: PLR0913  # as OAuthControl.start
+        self,
+        connector: str,
+        client_id: str,
+        client_secret: SecretStr,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
+        redirect_uri: str,
+        binding: str,
+    ) -> OAuthOutcome:
+        control = await self._control()
+        return await control.start(
+            connector, client_id, client_secret, credential, principal=principal, channel=channel, now=now,
+            redirect_uri=redirect_uri, binding=binding,
+        )  # fmt: skip
+
+    async def finish(  # noqa: PLR0913  # as OAuthControl.finish
+        self,
+        state: str,
+        code: SecretStr | None,
+        error: str | None,
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
+        binding: str,
+    ) -> OAuthOutcome:
+        control = await self._control()
+        return await control.finish(state, code, error, principal=principal, channel=channel, now=now,
+                                    binding=binding)  # fmt: skip
+
+    async def disconnect(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> OAuthOutcome:
+        return await (await self._control()).disconnect(
+            connector, principal=principal, channel=channel, now=now
+        )
+
+    async def remove(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> OAuthOutcome:
+        return await (await self._control()).remove(connector, principal=principal, channel=channel, now=now)
+
+
+class EmailWiring:
+    """Connect a mailbox and read it, for a dashboard run with ``--switches``."""
+
+    def __init__(  # noqa: PLR0913  # what can be connected, where, the vault and the outside world
+        self,
+        specs: Mapping[str, ConnectSpec],
+        database: Callable[[], Awaitable[Database]],
+        passkeys: StepUp,
+        tenant: UUID,
+        *,
+        keyring: Keyring | None,
+        clock: Clock,
+        transport: httpx.AsyncBaseTransport | None = None,
+        resolver: Resolver = resolve,
+    ) -> None:
+        http = GoogleHttp(resolver=resolver, transport=transport)
+        oauth, gmail = GoogleOAuth(http), GmailClient(http)
+        self.plans = {
+            c: OAuthPlan(c, spec, oauth, gmail) for c, spec in specs.items() if spec.oauth is not None
+        }
+        self.readers = {c: Reader(c, plan.scopes, oauth, gmail) for c, plan in self.plans.items()}
+        self.states = OAuthStates()
+        self._database = database
+        self._passkeys = passkeys
+        self._tenant = tenant
+        self._keyring = keyring
+        self._clock = clock
+        self._sealer = KeySealer(keyring) if keyring is not None else None
+        self._task: asyncio.Task[None] | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.plans)
+
+    def desk(self) -> OAuthDesk:
+        """The Connectors tab's sign-in part."""
+        return OAuthDesk({c: plan.spec for c, plan in self.plans.items()}, self._control_for, self.states)
+
+    async def start(self) -> None:
+        """Start reading every live mailbox (needs the vault's master key to open their tokens)."""
+        if not self.plans:
+            return
+        if self._keyring is None:
+            print("dashboard: no vault master key, so connected mailboxes are not read.")
+            return
+        try:
+            db = await self._db()
+        except StoreError as exc:
+            print(
+                f"dashboard: connected mailboxes are not read: the laptop database failed ({exc.code.value})."
+            )
+            return
+        store = StoreMail(
+            db.scoped(self._tenant), Ledger(db, self._tenant), self.open_secret, frozenset(self.plans)
+        )
+        poller = MailPoller(store, self.readers, clock=self._clock)
+        self._task = asyncio.create_task(poller.run(), name="mailbox-reader")
+        print("dashboard: mailboxes connected on the Customize page are read every five minutes.")
+
+    async def close(self) -> None:
+        """Stop the reader."""
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def open_secret(self, slot: SlotKey) -> SecretStr | None:
+        """One vault slot opened for one use; ``None`` when it is missing or will not open."""
+        if self._keyring is None:
+            return None
+        db = await self._db()
+        credential = CredentialSlot(
+            tenant_id=slot.tenant_id, project_id=slot.project_id, connector=slot.connector, name=slot.name,
+            environment=slot.environment,
+        )  # fmt: skip
+        try:
+            return await open_credential(
+                db.scoped(slot.tenant_id, slot.project_id), self._keyring, credential
+            )
+        except (BrokerError, VaultError):
+            return None
+
+    async def _db(self) -> Database:
+        return await self._database()
+
+    def _control_for(self, workspace: WorkspaceRow, limiter: AttemptLimiter) -> ProjectOAuth:
+        async def made() -> OAuthControl:
+            return OAuthControl(
+                await self._db(), self._tenant, workspace.workspace_id, project=workspace.slug,
+                plans=self.plans.get, states=self.states, limiter=limiter, sealer=self._sealer,
+                passkeys=self._passkeys, opener=self.open_secret,
+            )  # fmt: skip
+
+        return _Later(workspace, made)
+
+
+__all__ = ["EmailWiring", "oauth_specs"]

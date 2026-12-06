@@ -1,0 +1,729 @@
+"""Connecting a mailbox with the customer's own OAuth app (ADR-045 slice E1, ADR-SEC-016 amendment b).
+
+The customer pastes **their own** OAuth client id and secret (from their Google
+Cloud project); no shared app exists (ADR-045 decision 1). :class:`OAuthControl`
+does, for one workspace:
+
+1. **Who.** An admin or the owner, on the dashboard, with their own passkey
+   (``Operation.CONNECT_CONNECTOR``); at most five connects or sign-ins per tenant
+   in ten minutes (the Connect flow's shared limiter).
+2. **Shape first.** The client id must look like a Google one; the secret must be
+   one plain line. Nothing is sent before Windows Hello signs exactly this change:
+   ``step:conn:{workspace}:{connector}:{client id hash}:{secret hash}:oauth``.
+3. **The sign-in.** Authorization code with **PKCE (S256)**. The ``state`` is 32
+   random bytes; the server keeps it (only its hash), bound to this workspace, the
+   connector, the person who signed and their browser session, for **10 minutes**,
+   **single use**, with the verifier, the client secret and the redirect address,
+   all in memory only (:class:`OAuthStates`).
+4. **Proof before storing.** Back from Google, the state must match all of that.
+   The code is swapped for tokens; the granted scopes must equal the manifest's
+   reader scopes **exactly** (:func:`~agentzaaheen.core.sdk.email.judge_scopes`):
+   any extra scope (or a missing one) refuses it, nothing is stored and the grant
+   is revoked at Google. Then the read probe: the mailbox's profile and a listing of
+   one message must work. Only then are the refresh token and the client secret
+   sealed in the vault (per tenant, workspace, connector: ``oauth_reader`` and
+   ``oauth_client_secret``), and the connection, its mailbox row and the audit entry
+   written, in one transaction.
+5. **Disconnect and remove** need no passkey: the grant is revoked at Google where
+   possible, and both vault slots are deleted with the status change and the audit.
+
+Access tokens live in memory for one call and are never logged; the policy layer
+never talks to the network or the vault itself (all handed in).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import re
+import secrets
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from enum import StrEnum
+from functools import partial
+from typing import Literal, Protocol
+from uuid import UUID, uuid4
+
+from pydantic import SecretStr
+
+from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
+from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
+from agentzaaheen.core.policy.connections import ENVIRONMENT, AttemptLimiter, Sealer
+from agentzaaheen.core.policy.custom_mcp import StepUp
+from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
+from agentzaaheen.core.registry.connectors import OAUTH_SLOTS, ConnectSpec
+from agentzaaheen.core.sdk import SourceError, get_logger, say
+from agentzaaheen.core.sdk.email import ScopeVerdict, TokenAnswer, TokenGrant, judge_scopes
+from agentzaaheen.core.store import ConnectionRow, Connections, Database, SlotKey
+from agentzaaheen.core.store.db import Connection
+from agentzaaheen.core.store.email import EmailMessages, Mailboxes, MailboxRow, start_in
+
+STATE_TTL = timedelta(minutes=10)
+MAX_PENDING = 32
+REFRESH_SLOT, SECRET_SLOT = OAUTH_SLOTS
+# A refresh token does not end while it is used; the date is a yearly "check this connection" reminder.
+TOKEN_DAYS = 365
+CALLBACK_PATH = "/api/oauth/callback"
+GOOGLE_CLIENT_ID = re.compile(r"^[0-9]{1,30}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$")
+MIN_SECRET, MAX_SECRET = 10, 200
+_HASH_CHARS = 16
+_VERIFIER_BYTES = 64  # 86 characters: within PKCE's 43 to 128
+_STATE_BYTES = 32
+_WORKING = frozenset({"live", "failing", "refused_now_writes"})
+READ_PASSED = ("probe.read.passed", "probe.read.http_200")
+UNKNOWN = "unknown"  # the connector of a sign-in coming back that matches nothing here
+# Why the mailbox reader stopped a connection (its last read code): the card shows each in plain words.
+RECONNECT_CODE = "email.reconnect_needed"
+WIDENED_CODE = "email.scopes_widened"
+
+type Opener = Callable[[SlotKey], Awaitable[SecretStr | None]]
+
+
+class OAuthVerdict(StrEnum):
+    """What happened to one step of an OAuth connect. Safe to log, audit and show."""
+
+    DONE = "connections.done"
+    STARTED = "connections.oauth_started"
+    NOT_ALLOWED = "connections.not_allowed"
+    RATE_LIMITED = "connections.rate_limited"
+    UNKNOWN_CONNECTOR = "connections.unknown_connector"
+    NOT_FOR_PROJECT = "connections.not_for_project"
+    NO_VAULT = "connections.no_vault"
+    BAD_CLIENT = "connections.oauth_bad_client"
+    ALREADY_CONNECTED = "connections.already_connected"
+    NOT_CONNECTED = "connections.not_connected"
+    NEEDS_PASSKEY = "connections.needs_passkey"
+    PASSKEY_FAILED = "connections.passkey_failed"
+    BUSY = "connections.oauth_busy"
+    BAD_STATE = "connections.oauth_bad_state"
+    DECLINED = "connections.oauth_declined"
+    TOKEN_REFUSED = "connections.oauth_token_refused"  # noqa: S105  # nosec B105  # a code, not a secret
+    SCOPES_EXTRA = "connections.oauth_scopes_extra"
+    SCOPES_MISSING = "connections.oauth_scopes_missing"
+    NO_REFRESH_TOKEN = "connections.oauth_no_refresh_token"  # noqa: S105  # nosec B105  # a code
+    READ_FAILED = "connections.oauth_read_failed"
+
+
+SAYS: dict[OAuthVerdict, str] = {
+    OAuthVerdict.DONE: "Connected. Its first emails are read within a few minutes; only counts are shown.",
+    OAuthVerdict.STARTED: "Sign in at Google and allow read-only access. You come back here afterwards.",
+    OAuthVerdict.NOT_ALLOWED: "Only an admin or the owner, signed in on the dashboard, can do this.",
+    OAuthVerdict.RATE_LIMITED: "There were 5 tries in the last 10 minutes. Wait a few minutes, then try "
+    "again.",
+    OAuthVerdict.UNKNOWN_CONNECTOR: "That service cannot be connected from the dashboard.",
+    OAuthVerdict.NOT_FOR_PROJECT: "That service is not offered for this project.",
+    OAuthVerdict.NO_VAULT: "It cannot be saved right now: the vault or Windows Hello is not set up here.",
+    OAuthVerdict.BAD_CLIENT: "That client ID or secret does not look right. Copy both again from Google "
+    "Cloud's Credentials page (the client ID ends .apps.googleusercontent.com).",
+    OAuthVerdict.ALREADY_CONNECTED: "This mailbox is already connected to this project. Disconnect it first "
+    "to connect another.",
+    OAuthVerdict.NOT_CONNECTED: "This service is not connected to this project.",
+    OAuthVerdict.NEEDS_PASSKEY: "Confirm with Windows Hello to continue.",
+    OAuthVerdict.PASSKEY_FAILED: "Windows Hello did not confirm this exact change, so nothing was started.",
+    OAuthVerdict.BUSY: "Too many sign-ins are waiting. Try again in a few minutes.",
+    OAuthVerdict.BAD_STATE: "This sign-in is not one this page started, was already used, or took longer "
+    "than 10 minutes, so nothing was saved. Start again from Connect.",
+    OAuthVerdict.DECLINED: "Google did not give access (the sign-in was cancelled or refused), so nothing "
+    "was saved.",
+    OAuthVerdict.TOKEN_REFUSED: "Google refused to finish the sign-in, so nothing was saved. Check the "
+    "client secret and that the redirect address in Google Cloud matches the one shown, then start again.",
+    OAuthVerdict.SCOPES_EXTRA: "Google gave more access than read-only (another scope was ticked), so "
+    "nothing was saved and that access was cancelled at Google. Allow only gmail.readonly, then connect "
+    "again.",
+    OAuthVerdict.SCOPES_MISSING: "Google did not give read access to the mailbox (the box was unticked), "
+    "so nothing was saved. Connect again and allow reading your email.",
+    OAuthVerdict.NO_REFRESH_TOKEN: "Google gave no lasting access, so nothing was saved. Remove Agent "
+    "Zaaheen under your Google account's third-party access, then connect again.",
+    OAuthVerdict.READ_FAILED: "The mailbox could not be read with this access (is the Gmail API enabled in "
+    "your project?), so nothing was saved and the access was cancelled at Google.",
+}
+_SCOPE_REFUSALS = {
+    ScopeVerdict.EXTRA: OAuthVerdict.SCOPES_EXTRA,
+    ScopeVerdict.MISSING: OAuthVerdict.SCOPES_MISSING,
+}
+
+
+class OAuthProvider(Protocol):
+    """A provider's fixed sign-in and token calls (``core.net.google`` in real use)."""
+
+    def authorize_url(
+        self, *, client_id: str, redirect_uri: str, scopes: frozenset[str], state: str, challenge: str
+    ) -> str:
+        """The sign-in page for the customer's browser."""
+        ...
+
+    async def exchange(  # each part of the code exchange, named
+        self,
+        *,
+        client_id: str,
+        client_secret: SecretStr,
+        code: SecretStr,
+        verifier: SecretStr,
+        redirect_uri: str,
+    ) -> TokenAnswer:
+        """Swap the one-time code and its PKCE verifier for tokens."""
+        ...
+
+    async def refresh(
+        self, *, client_id: str, client_secret: SecretStr, refresh_token: SecretStr
+    ) -> TokenAnswer:
+        """A fresh access token from a refresh token."""
+        ...
+
+    async def revoke(self, token: SecretStr) -> bool:
+        """Revoke a token's grant at the provider; False if it said no."""
+        ...
+
+
+class MailboxFacts(Protocol):
+    """What the read probe learns: the mailbox's address and its newest history id."""
+
+    @property
+    def address(self) -> str:
+        """The mailbox's own address."""
+        ...
+
+    @property
+    def history_id(self) -> str:
+        """Where the poller starts reading."""
+        ...
+
+
+class MailboxProbe(Protocol):
+    """The read probe's two GETs with an access token (``core.net.gmail.GmailClient`` in real use)."""
+
+    async def profile(self, token: SecretStr) -> MailboxFacts:
+        """The mailbox's address and newest history id."""
+        ...
+
+    async def any_message(self, token: SecretStr) -> int:
+        """How many message ids one listing of at most one gives."""
+        ...
+
+
+@dataclass(frozen=True)
+class OAuthPlan:
+    """One sign-in connector: its manifest block, its provider's calls and its read probe."""
+
+    connector: str
+    spec: ConnectSpec
+    provider: OAuthProvider = field(repr=False)
+    mailbox: MailboxProbe = field(repr=False)
+
+    @property
+    def scopes(self) -> frozenset[str]:
+        """What a granted token must hold, exactly."""
+        if self.spec.oauth is None:  # pragma: no cover  # the wiring makes a plan only from an oauth block
+            raise ValueError("not a sign-in connector")
+        return self.spec.oauth.scopes
+
+
+type OAuthPlans = Callable[[str], OAuthPlan | None]
+
+
+def _short(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:_HASH_CHARS]
+
+
+def oauth_purpose(workspace_id: UUID, connector: str, client_id: str, client_secret: SecretStr) -> str:
+    """What Windows Hello signs to start a sign-in: this client, this connector, this project."""
+    secret = _short(client_secret.get_secret_value())
+    return f"step:conn:{workspace_id}:{connector}:{_short(client_id)}:{secret}:oauth"
+
+
+def session_binding(session_token: str | None) -> str:
+    """A browser session as a sign-in is bound to it: a hash of its cookie, never the cookie itself."""
+    return hashlib.sha256(f"oauth-binding:{session_token or ''}".encode()).hexdigest()
+
+
+def pkce_pair() -> tuple[SecretStr, str]:
+    """A fresh PKCE verifier (secret, kept until the code comes back) and its S256 challenge."""
+    verifier = secrets.token_urlsafe(_VERIFIER_BYTES)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return SecretStr(verifier), base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def client_problem(client_id: str, client_secret: SecretStr) -> str | None:
+    """Why a pasted Google client id or secret cannot be right (never quoting them), or ``None``."""
+    if not GOOGLE_CLIENT_ID.fullmatch(client_id):
+        return "the client ID should end .apps.googleusercontent.com"
+    raw = client_secret.get_secret_value()
+    if not MIN_SECRET <= len(raw) <= MAX_SECRET or not raw.isascii() or not raw.isprintable() or " " in raw:
+        return "the client secret should be one line with no spaces"
+    return None
+
+
+@dataclass(frozen=True)
+class Pending:
+    """One sign-in in flight: everything the way back must match, and the secrets it needs (memory only)."""
+
+    tenant_id: UUID
+    workspace_id: UUID
+    connector: str
+    actor: str
+    binding: str
+    client_id: str
+    client_secret: SecretStr = field(repr=False)
+    verifier: SecretStr = field(repr=False)
+    redirect_uri: str = ""
+    signed_at: datetime | None = None
+    expires_at: datetime | None = None
+
+
+class OAuthStates:
+    """The sign-ins in flight, by the hash of their state: single use, :data:`STATE_TTL` long, in memory.
+
+    Shared by every workspace's control, so the limit of sign-ins waiting is the app's.
+    """
+
+    def __init__(self, ttl: timedelta = STATE_TTL, limit: int = MAX_PENDING) -> None:
+        self._ttl = ttl
+        self._limit = limit
+        self._pending: dict[str, Pending] = {}
+
+    def _drop_old(self, now: datetime) -> None:
+        for key, pending in list(self._pending.items()):
+            if pending.expires_at is None or pending.expires_at <= now:
+                del self._pending[key]
+
+    def put(self, pending: Pending, now: datetime) -> str | None:
+        """Keep ``pending`` under a new random state; the state, or ``None`` when too many are waiting."""
+        self._drop_old(now)
+        if len(self._pending) >= self._limit:
+            return None
+        state = secrets.token_urlsafe(_STATE_BYTES)
+        self._pending[_short(state)] = replace(pending, expires_at=now + self._ttl)  # the clock starts now
+        return state
+
+    def workspace_of(self, state: str, now: datetime) -> UUID | None:
+        """Which workspace a live sign-in is for (not used up by asking), or ``None``."""
+        found = self._pending.get(_short(state))
+        if found is None or found.expires_at is None or found.expires_at <= now:
+            return None
+        return found.workspace_id
+
+    def take(self, state: str, now: datetime) -> Pending | None:
+        """The sign-in for ``state``, used up whatever happens next; ``None`` if unknown or expired."""
+        found = self._pending.pop(_short(state), None)
+        if found is None or found.expires_at is None or found.expires_at <= now:
+            return None
+        return found
+
+
+@dataclass(frozen=True)
+class OAuthOutcome:
+    """What a step came to, in plain words; ``url`` is Google's sign-in page once a sign-in started."""
+
+    verdict: OAuthVerdict
+    says: str
+    url: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class MailStatus:
+    """A connected mailbox as its card shows it: counts only, never an email's words."""
+
+    connector: str
+    address: str | None
+    read_since: int
+    last_poll_at: datetime | None
+    last_poll_code: str | None
+
+
+class OAuthControl:
+    """One workspace's sign-in connections: start, finish, disconnect, remove, and the card's counts."""
+
+    def __init__(  # noqa: PLR0913  # the store, where, and each part handed in
+        self,
+        db: Database,
+        tenant_id: UUID,
+        workspace_id: UUID,
+        *,
+        project: str,
+        plans: OAuthPlans,
+        states: OAuthStates,
+        limiter: AttemptLimiter,
+        sealer: Sealer | None,
+        passkeys: StepUp | None,
+        opener: Opener,
+    ) -> None:
+        self._scope = db.scoped(tenant_id, workspace_id)
+        self._connections = Connections(self._scope)
+        self._ledger = Ledger(db, tenant_id)
+        self._tenant = tenant_id
+        self._workspace = workspace_id
+        self._project = project
+        self._plans = plans
+        self._states = states
+        self._limiter = limiter
+        self._sealer = sealer
+        self._passkeys = passkeys
+        self._opener = opener
+        self._log = get_logger("agentzaaheen.email")
+
+    @property
+    def workspace_id(self) -> UUID:
+        """The workspace this control works in."""
+        return self._workspace
+
+    # ---- the card
+
+    async def mail_status(self, rows: Sequence[ConnectionRow], since: datetime) -> dict[str, MailStatus]:
+        """Each sign-in connection's mailbox by connector: address, emails read since ``since``, last poll."""
+        out: dict[str, MailStatus] = {}
+        for row in rows:
+            if self._plans(row.connector) is None or row.status == "removed":
+                continue
+            mailbox: MailboxRow | None = await Mailboxes(self._scope).get(row.connector)
+            count = await EmailMessages(self._scope).read_since(row.connector, since)
+            out[row.connector] = MailStatus(
+                connector=row.connector,
+                address=None if mailbox is None else mailbox.address,
+                read_since=count,
+                last_poll_at=None if mailbox is None else mailbox.last_poll_at,
+                last_poll_code=None if mailbox is None else mailbox.last_poll_code,
+            )
+        return out
+
+    # ---- start
+
+    async def start_options(
+        self, connector: str, client_id: str, client_secret: SecretStr
+    ) -> dict[str, object]:
+        """Options for Windows Hello to sign starting a sign-in with exactly this client, if allowed."""
+        checked = await self._checked(connector, client_id, client_secret)
+        if isinstance(checked, OAuthVerdict):
+            raise PasskeyError(checked.value)
+        if self._passkeys is None or self._sealer is None:
+            raise PasskeyError(OAuthVerdict.NO_VAULT.value)
+        return await self._passkeys.step_up_options(
+            oauth_purpose(self._workspace, connector, client_id, client_secret)
+        )
+
+    async def start(  # noqa: PLR0911, PLR0913  # one return per reason; the client, the signature, who, where
+        self,
+        connector: str,
+        client_id: str,
+        client_secret: SecretStr,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
+        redirect_uri: str,
+        binding: str,
+    ) -> OAuthOutcome:
+        """Start a sign-in once Windows Hello signed it: Google's page to send the browser to."""
+        action, actor = "connections.oauth_start", principal.actor
+        if not authorize(
+            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=now, now=now
+        ).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
+        if credential is None:
+            return OAuthOutcome(OAuthVerdict.NEEDS_PASSKEY, SAYS[OAuthVerdict.NEEDS_PASSKEY])
+        if not self._limiter.allow(self._tenant, now):
+            return await self._refused(action, OAuthVerdict.RATE_LIMITED, actor, connector, now)
+        plan = await self._checked(connector, client_id, client_secret)
+        if isinstance(plan, OAuthVerdict):
+            return await self._refused(action, plan, actor, connector, now)
+        if self._passkeys is None or self._sealer is None:
+            return await self._refused(action, OAuthVerdict.NO_VAULT, actor, connector, now)
+        purpose = oauth_purpose(self._workspace, connector, client_id, client_secret)
+        signed = await self._passkeys.step_up(purpose, credential, by=principal)
+        if signed is None:
+            return await self._refused(action, OAuthVerdict.PASSKEY_FAILED, actor, connector, now)
+        # The signature itself must be fresh now (a passkey service with a stale clock is refused).
+        if not authorize(
+            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=signed, now=now
+        ).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
+        verifier, challenge = pkce_pair()
+        pending = Pending(
+            tenant_id=self._tenant, workspace_id=self._workspace, connector=connector, actor=actor,
+            binding=binding, client_id=client_id, client_secret=client_secret, verifier=verifier,
+            redirect_uri=redirect_uri, signed_at=signed,
+        )  # fmt: skip
+        state = self._states.put(pending, now)
+        if state is None:
+            return await self._refused(action, OAuthVerdict.BUSY, actor, connector, now)
+        url = plan.provider.authorize_url(
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            scopes=plan.scopes,
+            state=state,
+            challenge=challenge,
+        )
+        await self._audit(action, OAuthVerdict.STARTED, actor, connector, now)
+        say(self._log, "email_oauth_started", source=connector, project=self._project, actor=actor)
+        return OAuthOutcome(OAuthVerdict.STARTED, SAYS[OAuthVerdict.STARTED], url)
+
+    async def _checked(
+        self, connector: str, client_id: str, client_secret: SecretStr
+    ) -> OAuthPlan | OAuthVerdict:
+        """The plan, or why not; all checked before anything is signed or sent."""
+        plan = self._plans(connector)
+        if plan is None or plan.connector != connector or plan.spec.oauth is None:
+            return OAuthVerdict.UNKNOWN_CONNECTOR
+        if plan.spec.applies_to != "any" and self._project not in plan.spec.applies_to:
+            return OAuthVerdict.NOT_FOR_PROJECT
+        if client_problem(client_id, client_secret) is not None:
+            return OAuthVerdict.BAD_CLIENT
+        row = await self._connections.get(connector)
+        if row is not None and row.status == "live":
+            return OAuthVerdict.ALREADY_CONNECTED
+        return plan
+
+    # ---- finish
+
+    async def finish(  # noqa: PLR0911, PLR0913  # one return per reason; what came back, who, where, when
+        self,
+        state: str,
+        code: SecretStr | None,
+        error: str | None,
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
+        binding: str,
+    ) -> OAuthOutcome:
+        """Finish a sign-in that came back from Google: prove it, then seal and connect (or refuse)."""
+        action, actor = "connections.oauth_finish", principal.actor
+        if not authorize(
+            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=now, now=now
+        ).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, UNKNOWN, now)
+        pending = self._states.take(state, now)
+        if pending is None or not self._ours(pending, actor, binding):
+            return await self._refused(action, OAuthVerdict.BAD_STATE, actor, UNKNOWN, now)
+        connector = pending.connector
+        if not authorize(
+            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=pending.signed_at, now=now
+        ).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
+        plan = self._plans(connector)
+        if plan is None or self._sealer is None:
+            return await self._refused(action, OAuthVerdict.UNKNOWN_CONNECTOR, actor, connector, now)
+        if error is not None or code is None:
+            return await self._refused(action, OAuthVerdict.DECLINED, actor, connector, now)
+        try:
+            answer = await plan.provider.exchange(
+                client_id=pending.client_id, client_secret=pending.client_secret, code=code,
+                verifier=pending.verifier, redirect_uri=pending.redirect_uri,
+            )  # fmt: skip
+        except SourceError as exc:
+            return await self._refused(
+                action, OAuthVerdict.TOKEN_REFUSED, actor, connector, now, code=exc.reason_code
+            )
+        if not isinstance(answer, TokenGrant):
+            return await self._refused(
+                action, OAuthVerdict.TOKEN_REFUSED, actor, connector, now, code=answer.code
+            )
+        return await self._proven(plan, pending, answer, actor=actor, now=now)
+
+    def _ours(self, pending: Pending, actor: str, binding: str) -> bool:
+        """Whether a sign-in coming back belongs here: this tenant and workspace, person and browser."""
+        return (
+            pending.tenant_id == self._tenant
+            and pending.workspace_id == self._workspace
+            and pending.actor == actor
+            and hmac.compare_digest(pending.binding, binding)
+        )
+
+    async def _proven(
+        self, plan: OAuthPlan, pending: Pending, grant: TokenGrant, *, actor: str, now: datetime
+    ) -> OAuthOutcome:
+        """The grant's proof: exact scopes, a lasting token, then the read probe; only then sealed."""
+        action, connector = "connections.oauth_finish", plan.connector
+        lasting = grant.refresh_token or grant.access_token
+        verdict = judge_scopes(plan.scopes, grant.scopes)
+        if verdict is not ScopeVerdict.EXACT:
+            revoked = await self._revoke(plan, lasting, connector)
+            refusal = _SCOPE_REFUSALS[verdict]
+            say(self._log, "email_scope_refused", source=connector, project=self._project,
+                reason=verdict.value, stage="connect")  # fmt: skip
+            extra, missing = len(grant.scopes - plan.scopes), len(plan.scopes - grant.scopes)
+            await self._audit("email.scope_refused", refusal, actor, connector, now, scopes=verdict.value,
+                              revoked=revoked, extra=extra, missing=missing)  # fmt: skip
+            return OAuthOutcome(refusal, SAYS[refusal])
+        if grant.refresh_token is None:
+            await self._revoke(plan, grant.access_token, connector)
+            return await self._refused(action, OAuthVerdict.NO_REFRESH_TOKEN, actor, connector, now)
+        try:
+            facts = await plan.mailbox.profile(grant.access_token)
+            await plan.mailbox.any_message(grant.access_token)
+        except SourceError as exc:
+            await self._revoke(plan, grant.refresh_token, connector)
+            return await self._refused(
+                action, OAuthVerdict.READ_FAILED, actor, connector, now, code=exc.reason_code
+            )
+        return await self._store(plan, pending, grant.refresh_token, facts, actor=actor, now=now)
+
+    async def _store(  # noqa: PLR0913  # what was proven, then who and when
+        self,
+        plan: OAuthPlan,
+        pending: Pending,
+        refresh: SecretStr,
+        facts: MailboxFacts,
+        *,
+        actor: str,
+        now: datetime,
+    ) -> OAuthOutcome:
+        """Seal both secrets, connect, start the mailbox and audit: one transaction."""
+        if self._sealer is None:  # pragma: no cover  # checked before the code was swapped
+            raise RuntimeError("the vault is not ready")
+        connector, ends = plan.connector, now + timedelta(days=TOKEN_DAYS)
+        token = self._sealer.seal(
+            self._slot(connector, REFRESH_SLOT), refresh, expires_at=ends, access="read_only"
+        )
+        secret = self._sealer.seal(
+            self._slot(connector, SECRET_SLOT), pending.client_secret, expires_at=ends, access="read_only"
+        )
+        draft = self._draft("email.connected", OAuthVerdict.DONE, actor, connector, now,
+                            scopes=ScopeVerdict.EXACT.value)  # fmt: skip
+        then = partial(self._start_mailbox, connector, facts.address, now, facts.history_id)
+        await self._connections.connect_sealed(
+            connector, key=token, more_keys=(secret,), settings={"client_id": pending.client_id},
+            probe_codes=[ScopeVerdict.EXACT.value, *READ_PASSED], probed_at=now, by=actor, at=now,
+            audit=self._ledger.chained(draft), then=then,
+        )  # fmt: skip
+        say(self._log, "email_connected", source=connector, project=self._project, actor=actor)
+        return OAuthOutcome(OAuthVerdict.DONE, SAYS[OAuthVerdict.DONE])
+
+    async def _start_mailbox(
+        self, connector: str, address: str, since: datetime, history_id: str, conn: Connection
+    ) -> None:
+        await start_in(conn, self._scope, connector, address=address, since=since, history_id=history_id)
+
+    async def _revoke(self, plan: OAuthPlan, token: SecretStr, connector: str) -> bool:
+        """Revoke a grant at the provider, best effort: a failure is logged, never raised."""
+        try:
+            revoked = await plan.provider.revoke(token)
+        except SourceError:
+            revoked = False
+        say(self._log, "email_token_revoked", source=connector, project=self._project,
+            verdict="revoked" if revoked else "not_revoked")  # fmt: skip
+        return revoked
+
+    # ---- disconnect and remove
+
+    async def disconnect(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> OAuthOutcome:
+        """Stop reading: revoke at Google where possible, delete both vault slots. No passkey."""
+        return await self._take_away(connector, "disconnected", principal=principal, channel=channel, now=now)
+
+    async def remove(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> OAuthOutcome:
+        """End the connection for good (its row stays as history), as disconnect. No passkey."""
+        return await self._take_away(connector, "removed", principal=principal, channel=channel, now=now)
+
+    async def _take_away(
+        self,
+        connector: str,
+        status: Literal["disconnected", "removed"],
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
+    ) -> OAuthOutcome:
+        operation = Operation.DISCONNECT_CONNECTOR if status == "disconnected" else Operation.REMOVE_CONNECTOR
+        action = "connections.disconnect" if status == "disconnected" else "connections.remove"
+        actor = principal.actor
+        if not authorize(principal.role, operation, channel, step_up_at=None, now=now).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
+        plan = self._plans(connector)
+        row = await self._connections.get(connector)
+        if plan is None or row is None:
+            return await self._refused(action, OAuthVerdict.NOT_CONNECTED, actor, connector, now)
+        token = await self._opener(self._slot(connector, REFRESH_SLOT)) if row.status in _WORKING else None
+        revoked = await self._revoke(plan, token, connector) if token is not None else False
+        slots = (self._slot(connector, REFRESH_SLOT), self._slot(connector, SECRET_SLOT))
+        draft = self._draft(action, OAuthVerdict.DONE, actor, connector, now, revoked=revoked)
+        changed = await self._connections.change(
+            connector, status, slots=slots, by=actor, at=now, audit=self._ledger.chained(draft)
+        )
+        if not changed:
+            return await self._refused(action, OAuthVerdict.NOT_CONNECTED, actor, connector, now)
+        say(self._log, "email_disconnected", source=connector, project=self._project, actor=actor,
+            verdict=status)  # fmt: skip
+        return OAuthOutcome(OAuthVerdict.DONE, "Done.")
+
+    # ---- what is kept and said
+
+    def _slot(self, connector: str, name: str) -> SlotKey:
+        return SlotKey(self._tenant, self._workspace, connector, name, ENVIRONMENT)
+
+    async def _refused(  # noqa: PLR0913  # each is a separate audit field
+        self,
+        action: str,
+        verdict: OAuthVerdict,
+        actor: str,
+        connector: str,
+        now: datetime,
+        *,
+        code: str | None = None,
+    ) -> OAuthOutcome:
+        """Audit and say a refusal. Nothing was stored."""
+        say(self._log, "email_oauth_refused", source=connector, project=self._project, reason=verdict.value,
+            code=code or "none")  # fmt: skip
+        await self._audit(action, verdict, actor, connector, now, code=code)
+        return OAuthOutcome(verdict, SAYS[verdict])
+
+    async def _audit(  # each is a separate audit field
+        self,
+        action: str,
+        verdict: OAuthVerdict,
+        actor: str,
+        connector: str,
+        now: datetime,
+        **details: str | int | bool | None,
+    ) -> None:
+        await self._ledger.record(self._draft(action, verdict, actor, connector, now, **details))
+
+    def _draft(  # each is a separate audit field
+        self,
+        action: str,
+        verdict: OAuthVerdict,
+        actor: str,
+        connector: str,
+        now: datetime,
+        **details: str | int | bool | None,
+    ) -> AuditDraft:
+        good = verdict in {OAuthVerdict.DONE, OAuthVerdict.STARTED}
+        return AuditDraft(
+            at=now,
+            actor=actor,
+            action=action,
+            outcome=AuditOutcome.ALLOW if good else AuditOutcome.DENY,
+            reason_code=verdict.value,
+            correlation_id=uuid4(),
+            project_id=self._workspace,
+            target_ref=f"connector:{connector}",
+            details={"verdict": verdict.value, "project": self._project, **details},
+        )
+
+
+__all__ = [
+    "CALLBACK_PATH",
+    "SAYS",
+    "MailStatus",
+    "MailboxFacts",
+    "MailboxProbe",
+    "OAuthControl",
+    "OAuthOutcome",
+    "OAuthPlan",
+    "OAuthPlans",
+    "OAuthProvider",
+    "OAuthStates",
+    "OAuthVerdict",
+    "Pending",
+    "client_problem",
+    "oauth_purpose",
+    "pkce_pair",
+    "session_binding",
+]
