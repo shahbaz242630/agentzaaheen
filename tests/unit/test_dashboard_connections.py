@@ -683,7 +683,7 @@ def test_connections_for_wires_the_mailboxes_too() -> None:
     )  # fmt: skip
     assert wired is not None
     assert wired.email is not None
-    assert set(wired.email.plans) == {"gmail"}
+    assert set(wired.email.plans) == {"gmail", "outlook"}
 
 
 def test_the_key_reader_never_lists_a_sign_in_connection(monkeypatch: pytest.MonkeyPatch) -> None:

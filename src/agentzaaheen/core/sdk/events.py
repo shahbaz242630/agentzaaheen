@@ -1602,8 +1602,9 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="A mailbox reader may hold only its read-only scope, checked at connect and at every token "
         "refresh; a wider grant could send or change mail, so it is not kept and is revoked at the provider, "
         "and a narrower one cannot read, so the mailbox needs reconnecting.",
-        next="In Google Cloud keep only the gmail.readonly scope on the OAuth app, then connect again on "
-        "the Connectors tab.",
+        next="Keep only the read-only scopes on your own OAuth app (Gmail: gmail.readonly in Google Cloud; "
+        "Outlook: Mail.Read, User.Read and offline_access in Microsoft Entra), then connect again on the "
+        "Connectors tab.",
     ),
     "email_token_revoked": LogEvent(
         "info",
@@ -1652,6 +1653,16 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "reading stopped.",
         why="The provider no longer accepts the saved access, or it is missing, so no mail can be read.",
         next="Connect the mailbox again on the Connectors tab with the same OAuth client.",
+    ),
+    "email_token_not_rotated": LogEvent(
+        "warning",
+        what="Microsoft gave the {source} mailbox of {project} a new refresh token, but it was not kept; "
+        "nothing was read this round.",
+        why="Microsoft replaces the refresh token at every renewal and the new one goes into the vault in "
+        "place of the old one; that is done only while the connection is live and the vault can seal. The "
+        "old token still works, so the next round tries again.",
+        next="If the connection was just disconnected, nothing is needed. Otherwise check that the vault's "
+        "master key is set and see the Connectors tab.",
     ),
     "email_bodies_blanked": LogEvent(
         "info",

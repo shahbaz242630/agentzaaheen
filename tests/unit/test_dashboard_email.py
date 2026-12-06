@@ -15,6 +15,8 @@ from uuid import uuid4
 import pytest
 from pydantic import SecretStr
 
+from agentzaaheen.core.net.microsoft import MicrosoftOAuth
+from agentzaaheen.core.net.outlook import OutlookClient
 from agentzaaheen.core.policy import AttemptLimiter
 from agentzaaheen.core.policy.access import Channel
 from agentzaaheen.core.policy.email_connect import OAuthVerdict
@@ -24,7 +26,7 @@ from agentzaaheen.core.vault import CredentialSlot, Keyring, MasterKey, seal
 from tests.fixtures.principals import OWNER
 from tests.unit.test_policy_email_connect import CLIENT_ID, NOW, SECRET, TENANT, _Hello, _Pool
 from tools.dashboard_connections import connect_plans
-from tools.dashboard_email import EmailWiring, oauth_specs
+from tools.dashboard_email import EmailWiring, oauth_specs, provider_plans
 
 ROOT = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
 REGISTRY = load_registry(ROOT)
@@ -81,16 +83,42 @@ def wiring(pool: _Pool | None = None, *, keyring: Keyring | None = RING, fails: 
 
 
 def test_gmail_is_a_sign_in_plan_and_never_a_key_plan() -> None:
-    assert set(oauth_specs(REGISTRY, ROOT)) == {"gmail"}
+    assert set(oauth_specs(REGISTRY, ROOT)) == {"gmail", "outlook"}
     assert "gmail" not in connect_plans(REGISTRY, ROOT).plans
     made = wiring()
     assert bool(made)
-    assert set(made.plans) == set(made.readers) == {"gmail"}
+    assert set(made.plans) == set(made.readers) == {"gmail", "outlook"}
     assert made.readers["gmail"].scopes == {"https://www.googleapis.com/auth/gmail.readonly"}
 
 
+def test_outlook_is_wired_to_microsofts_calls_for_the_customers_own_directory() -> None:
+    made = wiring()
+    plan, reader = made.plans["outlook"], made.readers["outlook"]
+    assert plan.provider_name == reader.kind == "microsoft"
+    assert isinstance(plan.provider, MicrosoftOAuth)
+    assert plan.provider.tenant == "common"
+    assert isinstance(reader.reads, OutlookClient)
+    directory = plan.provider_for("00000000-1111-4111-8111-111111111111")
+    assert isinstance(directory, MicrosoftOAuth)
+    assert directory.tenant == "00000000-1111-4111-8111-111111111111"
+    assert isinstance(reader.provider_for("contoso.onmicrosoft.com"), MicrosoftOAuth)
+    assert made.readers["gmail"].kind == "google"
+    assert made.readers["gmail"].tenants is None
+    with pytest.raises(ValueError, match="directory"):  # a bad saved directory is never put in an address
+        plan.provider_for("evil.example.com/x")
+    control = made.desk().control(WORKSPACE, AttemptLimiter())
+    client_id = "0000aaaa-11bb-4cc2-8dd3-eeeeee444444"
+    assert run(control.start_options("outlook", client_id, SECRET, tenant="common")) == {"challenge": "x"}
+
+
+def test_a_connector_with_a_pasted_key_gets_no_sign_in_plan() -> None:
+    keyed = connect_plans(REGISTRY, ROOT).plans["stripe"].spec
+    plans, readers = provider_plans({"stripe": keyed})
+    assert (plans, readers) == ({}, {})
+
+
 def test_a_switched_off_or_broken_sign_in_connector_is_left_out(tmp_path: Path) -> None:
-    assert oauth_specs(REGISTRY, ROOT, off=frozenset({"gmail"})) == {}
+    assert oauth_specs(REGISTRY, ROOT, off=frozenset({"gmail", "outlook"})) == {}
     broken = tmp_path / "connectors" / "gmail"
     broken.mkdir(parents=True)
     (broken / "plugin.yaml").write_text("id: gmail\n", encoding="utf-8")
@@ -113,7 +141,7 @@ async def _never() -> Database:  # pragma: no cover - must not be called
 def test_the_desk_offers_gmail_and_its_controls_open_the_database_on_first_use() -> None:
     made = wiring()
     desk = made.desk()
-    assert set(desk.catalogue) == {"gmail"}
+    assert set(desk.catalogue) == {"gmail", "outlook"}
     control = desk.control(WORKSPACE, AttemptLimiter())
     assert control.workspace_id == WORKSPACE.workspace_id
     assert run(control.mail_status([], NOW)) == {}

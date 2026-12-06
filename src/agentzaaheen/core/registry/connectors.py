@@ -79,9 +79,17 @@ OAUTH_SLOTS = ("oauth_reader", "oauth_client_secret")
 # Never ``mail.google.com/``, ``gmail.modify``, ``gmail.compose``, ``gmail.send``, ``gmail.insert``, settings.
 READER_SCOPES: dict[str, frozenset[str]] = {
     "google": frozenset({"https://www.googleapis.com/auth/gmail.readonly"}),
+    # Microsoft Graph, delegated only (ADR-045 E2): read mail, read the signed-in person's own profile (the
+    # mailbox's address), and a refresh token. Never Mail.ReadWrite, Mail.Send, Mail.Read.Shared or .default.
+    "microsoft": frozenset(
+        {"https://graph.microsoft.com/Mail.Read", "https://graph.microsoft.com/User.Read", "offline_access"}
+    ),
 }
 # The one host each provider's reads go to. Its sign-in and token addresses are fixed in the core's code.
-PROVIDER_EGRESS: dict[str, tuple[str, ...]] = {"google": ("gmail.googleapis.com",)}
+PROVIDER_EGRESS: dict[str, tuple[str, ...]] = {
+    "google": ("gmail.googleapis.com",),
+    "microsoft": ("graph.microsoft.com",),
+}
 
 
 def _duration(value: object) -> object:
@@ -218,10 +226,11 @@ class OAuthSpec(_Strict):
 
     ``provider`` picks the sign-in and token addresses, which are fixed in the core's code
     and never read from here. ``reader_scopes`` must be scopes that provider's reader may
-    ask for (:data:`READER_SCOPES`): for Google, ``gmail.readonly`` only.
+    ask for (:data:`READER_SCOPES`): for Google, ``gmail.readonly`` only; for Microsoft (E2), Graph's
+    delegated ``Mail.Read`` and ``User.Read`` and ``offline_access`` only.
     """
 
-    provider: Literal["google"]
+    provider: Literal["google", "microsoft"]
     reader_scopes: tuple[Annotated[str, Field(min_length=1, max_length=120)], ...] = Field(
         min_length=1, max_length=4
     )

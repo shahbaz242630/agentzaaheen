@@ -391,6 +391,7 @@ def test_the_customize_page_lists_what_is_on_disk(ui: Path) -> None:
         "github",
         "gmail",
         "healthchecks",
+        "outlook",
         "paddle",
         "stripe",
         "supabase",

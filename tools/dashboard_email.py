@@ -1,13 +1,16 @@
-"""Mailboxes connected from the dashboard, wired into it (ADR-045 slice E1). Only with ``--switches``.
+"""Mailboxes connected from the dashboard, wired into it (ADR-045 slices E1-E2). Only with ``--switches``.
 
 ``tools.dashboard_connections`` calls in here so a customer can connect their own
-Gmail to a project from the Connectors tab, signing in with their own OAuth app:
+Gmail or Outlook to a project from the Connectors tab, signing in with their own OAuth app:
 
 - **The plans.** Each connector whose ``plugin.yaml`` says ``key_format: oauth``
-  becomes an :class:`~agentzaaheen.core.policy.email_connect.OAuthPlan` with Google's
-  fixed sign-in and token calls (:class:`~agentzaaheen.core.net.google.GoogleOAuth`)
-  and Gmail's read probe (:class:`~agentzaaheen.core.net.gmail.GmailClient`), both
-  through pinned public https to Google's fixed hosts only. No plugin code runs.
+  becomes an :class:`~agentzaaheen.core.policy.email_connect.OAuthPlan` with its
+  provider's fixed sign-in and token calls and read probe: Google's
+  (:class:`~agentzaaheen.core.net.google.GoogleOAuth`,
+  :class:`~agentzaaheen.core.net.gmail.GmailClient`) or Microsoft's
+  (:class:`~agentzaaheen.core.net.microsoft.MicrosoftOAuth` for the customer's own
+  directory, :class:`~agentzaaheen.core.net.outlook.OutlookClient`), each through
+  pinned public https to its provider's fixed hosts only. No plugin code runs.
 - **Connect.** :class:`~agentzaaheen.core.api.email_connect.OAuthDesk` over one
   :class:`~agentzaaheen.core.policy.email_connect.OAuthControl` per project, sharing
   one set of sign-ins in flight (10 minutes, single use) and the Connect flow's limiter.
@@ -31,6 +34,8 @@ from agentzaaheen.core.api.email_connect import OAuthDesk, ProjectOAuth
 from agentzaaheen.core.broker import BrokerError, KeySealer, open_credential
 from agentzaaheen.core.net.gmail import GmailClient
 from agentzaaheen.core.net.google import GoogleHttp, GoogleOAuth
+from agentzaaheen.core.net.microsoft import MicrosoftHttp, MicrosoftOAuth
+from agentzaaheen.core.net.outlook import OutlookClient
 from agentzaaheen.core.net.public import Resolver, resolve
 from agentzaaheen.core.policy import AttemptLimiter, Channel, Ledger, Principal
 from agentzaaheen.core.policy.custom_mcp import StepUp
@@ -68,6 +73,41 @@ def oauth_specs(
     return specs
 
 
+def provider_plans(
+    specs: Mapping[str, ConnectSpec],
+    *,
+    resolver: Resolver = resolve,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[dict[str, OAuthPlan], dict[str, Reader]]:
+    """Each sign-in connector's connect plan and reader, with its provider's fixed calls (Gmail, or Outlook).
+
+    Google's and Microsoft's calls each go through their own pinned client to their own fixed hosts only.
+    """
+    google_http = GoogleHttp(resolver=resolver, transport=transport)
+    google, gmail = GoogleOAuth(google_http), GmailClient(google_http)
+    microsoft_http = MicrosoftHttp(resolver=resolver, transport=transport)
+    microsoft, outlook = MicrosoftOAuth(microsoft_http), OutlookClient(microsoft_http)
+
+    def directory(tenant: str) -> MicrosoftOAuth:  # the calls for one customer's directory, checked again
+        return MicrosoftOAuth(microsoft_http, tenant)
+
+    plans: dict[str, OAuthPlan] = {}
+    readers: dict[str, Reader] = {}
+    for connector, spec in specs.items():
+        if spec.oauth is None:
+            continue
+        scopes = spec.oauth.scopes
+        if spec.oauth.provider == "microsoft":
+            plans[connector] = OAuthPlan(connector, spec, microsoft, outlook, tenants=directory)
+            readers[connector] = Reader(
+                connector, scopes, microsoft, outlook, kind="microsoft", tenants=directory
+            )
+        else:
+            plans[connector] = OAuthPlan(connector, spec, google, gmail)
+            readers[connector] = Reader(connector, scopes, google, gmail)
+    return plans, readers
+
+
 class _Later:
     """One project's sign-in control, made once the database is open (the first request opens it)."""
 
@@ -86,9 +126,9 @@ class _Later:
         return await (await self._control()).mail_status(rows, since)
 
     async def start_options(
-        self, connector: str, client_id: str, client_secret: SecretStr
+        self, connector: str, client_id: str, client_secret: SecretStr, *, tenant: str | None = None
     ) -> dict[str, object]:
-        return await (await self._control()).start_options(connector, client_id, client_secret)
+        return await (await self._control()).start_options(connector, client_id, client_secret, tenant=tenant)
 
     async def start(  # noqa: PLR0913  # as OAuthControl.start
         self,
@@ -102,11 +142,12 @@ class _Later:
         now: datetime,
         redirect_uri: str,
         binding: str,
+        tenant: str | None = None,
     ) -> OAuthOutcome:
         control = await self._control()
         return await control.start(
             connector, client_id, client_secret, credential, principal=principal, channel=channel, now=now,
-            redirect_uri=redirect_uri, binding=binding,
+            redirect_uri=redirect_uri, binding=binding, tenant=tenant,
         )  # fmt: skip
 
     async def finish(  # noqa: PLR0913  # as OAuthControl.finish
@@ -152,12 +193,7 @@ class EmailWiring:
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Resolver = resolve,
     ) -> None:
-        http = GoogleHttp(resolver=resolver, transport=transport)
-        oauth, gmail = GoogleOAuth(http), GmailClient(http)
-        self.plans = {
-            c: OAuthPlan(c, spec, oauth, gmail) for c, spec in specs.items() if spec.oauth is not None
-        }
-        self.readers = {c: Reader(c, plan.scopes, oauth, gmail) for c, plan in self.plans.items()}
+        self.plans, self.readers = provider_plans(specs, resolver=resolver, transport=transport)
         self.states = OAuthStates()
         self._database = database
         self._passkeys = passkeys
@@ -189,8 +225,9 @@ class EmailWiring:
             )
             return
         store = StoreMail(
-            db.scoped(self._tenant), Ledger(db, self._tenant), self.open_secret, frozenset(self.plans)
-        )
+            db.scoped(self._tenant), Ledger(db, self._tenant), self.open_secret, frozenset(self.plans),
+            sealer=self._sealer,
+        )  # fmt: skip
         poller = MailPoller(store, self.readers, clock=self._clock)
         self._task = asyncio.create_task(poller.run(), name="mailbox-reader")
         print("dashboard: mailboxes connected on the Customize page are read every five minutes.")

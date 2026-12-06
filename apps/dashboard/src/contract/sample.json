@@ -1214,6 +1214,31 @@
         "state": "on"
       },
       {
+        "id": "outlook",
+        "name": "Outlook",
+        "category": "Email",
+        "description": "Reads an Outlook or Microsoft 365 mailbox's Inbox with read-only access: emails are kept 30 days, counts only on screen.",
+        "version": "0.1.0",
+        "level": "read",
+        "hosts": [
+          "graph.microsoft.com"
+        ],
+        "endpoints": [
+          "GET /v1.0/me",
+          "GET /v1.0/me/mailFolders/inbox/messages",
+          "GET /v1.0/me/mailFolders/inbox/messages/delta",
+          "GET /v1.0/me/messages/{id}",
+          "GET /v1.0/me/messages/{id}/attachments"
+        ],
+        "key_slots": [
+          "oauth_reader",
+          "oauth_client_secret"
+        ],
+        "fingerprint": "0e5423a9a12bc4e3ebfb428246d9b7ba24732765de927d27f9c2583679e97ca2",
+        "uses": [],
+        "state": "on"
+      },
+      {
         "id": "paddle",
         "name": "Paddle",
         "category": "Revenue",

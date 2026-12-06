@@ -21,6 +21,17 @@ Every :data:`EVERY`, for each live sign-in connection (Gmail first):
    stored with the new history id and one ``email.read_batch`` audit entry (counts
    only) in one transaction.
 
+**Outlook (E2)** reads the same way with three differences. The refresh goes to
+the token endpoint of the connection's own directory (its ``tenant`` setting).
+Microsoft **rotates** the refresh token: when a refresh answers a new one it is
+sealed into the same vault slot in place of the old one, with the refused count
+restarted, in one transaction (only while the connection is live; a failure to
+keep it is logged and the old one, still valid, stays). And new mail comes from
+Graph's delta query on the Inbox, one page per round, going on from the state
+token kept in ``sync_cursor``; when Microsoft no longer knows that token, the
+Inbox is read again from the connect time (at most :data:`BACKFILL` back) and
+emails already kept are left as they are.
+
 Once an hour every email body older than 30 days is blanked (archived
 workspaces included). Log lines and audit entries carry counts, codes and the
 project's slug: never an address, a subject or a body.
@@ -32,17 +43,23 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import uuid4
 
 from pydantic import SecretStr
 
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger
-from agentzaaheen.core.policy.connections import ENVIRONMENT
-from agentzaaheen.core.policy.email_connect import RECONNECT_CODE, WIDENED_CODE, MailboxFacts, OAuthProvider
+from agentzaaheen.core.policy.connections import ENVIRONMENT, Sealer
+from agentzaaheen.core.policy.email_connect import (
+    RECONNECT_CODE,
+    TOKEN_DAYS,
+    WIDENED_CODE,
+    MailboxFacts,
+    OAuthProvider,
+)
 from agentzaaheen.core.registry.connectors import OAUTH_SLOTS
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
-from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenGrant, judge_scopes
+from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenGrant, judge_grant
 from agentzaaheen.core.store import AllConnections, ConnectionRow, Connections, Scoped, SlotKey, WorkspaceRows
 from agentzaaheen.core.store.email import AllEmail, EmailMessages, Mailboxes, MailboxRow
 
@@ -59,6 +76,7 @@ NO_MAILBOX = "email.no_mailbox"
 _UNKNOWN = "unknown"
 # One email whose read fails like this will fail the same way every time: it is skipped and counted.
 _SKIPPABLE = frozenset({SourceErrorCode.TOO_MUCH_DATA, SourceErrorCode.BAD_RESPONSE, SourceErrorCode.REFUSED})
+ROTATING = frozenset({"microsoft"})  # providers whose refresh answers a new refresh token to keep
 
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -97,14 +115,68 @@ class MailReads(Protocol):
         ...
 
 
+class DeltaIds(Protocol):
+    """One delta page (``core.net.outlook.DeltaPage``): ids to read, where to go on from, ids over the cap."""
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        """The message ids, in order."""
+        ...
+
+    @property
+    def cursor(self) -> str:
+        """The state token to go on from (``skip:`` or ``delta:``)."""
+        ...
+
+    @property
+    def over(self) -> int:
+        """Ids beyond what one page reads (counted as skipped)."""
+        ...
+
+
+@runtime_checkable
+class DeltaReads(Protocol):
+    """A mailbox read by delta query (``core.net.outlook.OutlookClient`` in real use, E2)."""
+
+    async def delta(self, token: SecretStr, cursor: str | None, since: datetime) -> DeltaIds | None:
+        """One page of Inbox messages created since ``cursor`` (or ``since``); ``None`` if it is lost."""
+        ...
+
+    async def message(self, token: SecretStr, message_id: str) -> MailMessage | None:
+        """One email, cut down; ``None`` if gone or not kept."""
+        ...
+
+
 @dataclass(frozen=True)
 class Reader:
-    """One sign-in connector's reading tools: what its token must hold, its provider and its reads."""
+    """One sign-in connector's reading tools: what its token must hold, its provider and its reads.
+
+    ``kind`` is the provider (how scopes are compared, whether refresh tokens rotate); ``tenants`` gives a
+    provider whose addresses name the customer's directory (Microsoft) its calls for one directory.
+    """
 
     connector: str
     scopes: frozenset[str]
     provider: OAuthProvider = field(repr=False)
-    reads: MailReads = field(repr=False)
+    reads: MailReads | DeltaReads = field(repr=False)
+    kind: str = "google"
+    tenants: Callable[[str], OAuthProvider] | None = field(default=None, repr=False)
+
+    def provider_for(self, tenant: object) -> OAuthProvider:
+        """The provider's calls for one connection's directory (or the plain ones)."""
+        if self.tenants is None or not isinstance(tenant, str):
+            return self.provider
+        return self.tenants(tenant)
+
+
+@dataclass(frozen=True)
+class _Batch:
+    """What one round read: the emails, where to go on from, and how many could not be kept."""
+
+    messages: list[MailMessage]
+    history_id: str | None
+    cursor: str | None
+    skipped: int
 
 
 class MailStore(Protocol):
@@ -138,15 +210,21 @@ class MailStore(Protocol):
         """Write down how a poll ended when nothing was saved."""
         ...
 
-    async def save(  # what was read, where to go on, when, and the counts
+    async def save(  # noqa: PLR0913  # what was read, where to go on, when, and the counts
         self,
         row: ConnectionRow,
         messages: Sequence[MailMessage],
         history_id: str | None,
         at: datetime,
         skipped: int,
+        *,
+        cursor: str | None = None,
     ) -> int:
-        """Keep what a poll read, with its history id and audit; how many were new."""
+        """Keep what a poll read, with its history id (or delta cursor) and audit; how many were new."""
+        ...
+
+    async def rotated(self, row: ConnectionRow, token: SecretStr, at: datetime) -> bool:
+        """Seal a rotated refresh token in place of the old one (refused count restarted); False if not."""
         ...
 
     async def reconnect_needed(self, row: ConnectionRow, at: datetime, failures: int) -> None:
@@ -219,11 +297,15 @@ class MailPoller:
             await self._failed(row, project, NO_MAILBOX, now)
             return
         try:
-            messages, cursor, skipped = await self._new_mail(reader, token, mailbox, now)
+            batch = await self._new_mail(reader, token, mailbox, now)
         except SourceError as exc:
             await self._failed(row, project, exc.reason_code, now)
             return
-        added = await self._store.save(row, messages, cursor, now, skipped)
+        messages, skipped = batch.messages, batch.skipped
+        if batch.cursor is None:
+            added = await self._store.save(row, messages, batch.history_id, now, skipped)
+        else:
+            added = await self._store.save(row, messages, None, now, skipped, cursor=batch.cursor)
         if added or skipped:
             say(
                 self._log, "email_polled", source=row.connector, project=project, count=added, skipped=skipped
@@ -240,10 +322,9 @@ class MailPoller:
             await self._store.reconnect_needed(row, now, 0)
             say(self._log, "email_reconnect_needed", source=row.connector, project=project, count=0)
             return None
+        provider = reader.provider_for(row.settings.get("tenant"))
         try:
-            answer = await reader.provider.refresh(
-                client_id=client_id, client_secret=secret, refresh_token=refresh
-            )
+            answer = await provider.refresh(client_id=client_id, client_secret=secret, refresh_token=refresh)
         except SourceError as exc:  # no answer: not counted, tried again next round
             await self._failed(row, project, exc.reason_code, now)
             return None
@@ -257,10 +338,10 @@ class MailPoller:
                     self._log, "email_reconnect_needed", source=row.connector, project=project, count=failures
                 )
             return None
-        verdict = judge_scopes(reader.scopes, answer.scopes)
+        verdict = judge_grant(reader.kind, reader.scopes, answer.scopes)
         if verdict is ScopeVerdict.EXTRA:  # wider than read-only: stop at once, cancel it, keep nothing
             try:
-                revoked = await reader.provider.revoke(refresh)
+                revoked = await provider.revoke(refresh)
             except SourceError:
                 revoked = False
             await self._store.widened(row, now, verdict, revoked)
@@ -270,25 +351,58 @@ class MailPoller:
             say(self._log, "email_scope_refused", source=row.connector, project=project, reason=verdict.value,
                 stage="refresh")  # fmt: skip
             return None
-        await self._store.refreshed(row)
+        if not await self._keep(row, reader, refresh, answer, project=project, now=now):
+            return None
         return answer.access_token
 
-    async def _new_mail(
-        self, reader: Reader, token: SecretStr, mailbox: MailboxRow, now: datetime
-    ) -> tuple[list[MailMessage], str | None, int]:
+    async def _keep(  # noqa: PLR0913  # the connection, its reader, the old token, the answer, where and when
+        self,
+        row: ConnectionRow,
+        reader: Reader,
+        refresh: SecretStr,
+        answer: TokenGrant,
+        *,
+        project: str,
+        now: datetime,
+    ) -> bool:
+        """The refresh worked: restart the refused count, keep a rotated refresh token. False: stop here."""
+        new = answer.refresh_token
+        if reader.kind not in ROTATING or new is None or new.get_secret_value() == refresh.get_secret_value():
+            await self._store.refreshed(row)
+            return True
+        if await self._store.rotated(row, new, now):
+            return True
+        # Not kept: the connection is no longer live (disconnected meanwhile) or the vault cannot seal. The
+        # old token is still valid at Microsoft, so nothing is lost; nothing is read on a dropped connection.
+        say(self._log, "email_token_not_rotated", source=row.connector, project=project)
+        return False
+
+    async def _new_mail(self, reader: Reader, token: SecretStr, mailbox: MailboxRow, now: datetime) -> _Batch:
         """The new Inbox emails since the history id (or, if it is too old, since the connect time)."""
-        found = await reader.reads.history(token, mailbox.history_id) if mailbox.history_id else None
-        cursor: str | None
-        if found is None:
-            listed = await reader.reads.since(token, max(mailbox.since, now - BACKFILL))
-            ids, cursor = listed.ids, (await reader.reads.profile(token)).history_id
+        reads = reader.reads
+        start = max(mailbox.since, now - BACKFILL)
+        history: str | None = None
+        cursor: str | None = None
+        over = 0
+        if isinstance(reads, DeltaReads):
+            page = await reads.delta(token, mailbox.sync_cursor, start) if mailbox.sync_cursor else None
+            if page is None:  # first read, or Microsoft no longer knows the token: from the connect time
+                page = await reads.delta(token, None, start)
+            if page is None:
+                raise SourceError(SourceErrorCode.BAD_RESPONSE, "a fresh delta read was refused as lost")
+            ids, cursor, over = page.ids, page.cursor, page.over
         else:
-            ids, cursor = found.ids, found.history_id
+            found = await reads.history(token, mailbox.history_id) if mailbox.history_id else None
+            if found is None:
+                listed = await reads.since(token, start)
+                ids, history = listed.ids, (await reads.profile(token)).history_id
+            else:
+                ids, history = found.ids, found.history_id
         messages: list[MailMessage] = []
-        skipped = 0
+        skipped = over
         for message_id in ids:
             try:
-                message = await reader.reads.message(token, message_id)
+                message = await reads.message(token, message_id)
             except SourceError as exc:
                 if exc.code not in _SKIPPABLE:  # Gmail itself is failing: try the whole round again later
                     raise
@@ -299,7 +413,7 @@ class MailPoller:
                 skipped += 1
             elif message.received_at >= mailbox.since:  # never older than the connect time
                 messages.append(message)
-        return messages, cursor, skipped
+        return _Batch(messages=messages, history_id=history, cursor=cursor, skipped=skipped)
 
     async def _failed(self, row: ConnectionRow, project: str, code: str, now: datetime) -> None:
         await self._store.polled(row, code, now)
@@ -312,13 +426,19 @@ type SecretOpener = Callable[[SlotKey], Awaitable[SecretStr | None]]
 class StoreMail:
     """The reader's store: each workspace behind its own wall (ADR-039), audits in the same transaction."""
 
-    def __init__(
-        self, scope: Scoped, ledger: Ledger, opener: SecretOpener, connectors: frozenset[str]
+    def __init__(  # where, the audit chain, the vault's two ways in, and which connectors
+        self,
+        scope: Scoped,
+        ledger: Ledger,
+        opener: SecretOpener,
+        connectors: frozenset[str],
+        sealer: Sealer | None = None,
     ) -> None:
         self._scope = scope
         self._ledger = ledger
         self._opener = opener
         self._connectors = connectors
+        self._sealer = sealer  # seals a rotated refresh token (Outlook); without it a rotation is not kept
 
     async def live(self) -> Sequence[ConnectionRow]:
         """Every live sign-in connection of the tenant's active workspaces."""
@@ -356,23 +476,33 @@ class StoreMail:
         """How a poll ended when nothing was saved."""
         await Mailboxes(self._here(row)).polled(row.connector, code, at=at)
 
-    async def save(  # as MailStore.save
+    async def save(  # noqa: PLR0913  # as MailStore.save
         self,
         row: ConnectionRow,
         messages: Sequence[MailMessage],
         history_id: str | None,
         at: datetime,
         skipped: int,
+        *,
+        cursor: str | None = None,
     ) -> int:
-        """Keep a poll's emails, its history id and (when it read anything) its audit entry, in one go."""
+        """Keep a poll's emails, where to go on from and (if it read anything) its audit entry, in one go."""
         audit = None
         if messages or skipped:
             draft = self._draft(row, "email.read_batch", "email.read_ok", AuditOutcome.INFO, at,
                                 read=len(messages), skipped=skipped)  # fmt: skip
             audit = self._ledger.chained(draft)
         return await EmailMessages(self._here(row)).save_poll(
-            row.connector, messages, history_id=history_id, code=READ_OK, at=at, audit=audit
+            row.connector, messages, history_id=history_id, code=READ_OK, at=at, audit=audit, cursor=cursor
         )
+
+    async def rotated(self, row: ConnectionRow, token: SecretStr, at: datetime) -> bool:
+        """Seal the rotated refresh token into its slot in place of the old one; False if it was not kept."""
+        if self._sealer is None:
+            return False
+        ends = at + timedelta(days=TOKEN_DAYS)
+        sealed = self._sealer.seal(self._slot(row, REFRESH_SLOT), token, expires_at=ends, access="read_only")
+        return await Mailboxes(self._here(row)).rotate_token(row.connector, sealed)
 
     async def reconnect_needed(self, row: ConnectionRow, at: datetime, failures: int) -> None:
         """Stop as ``failing`` (code ``email.reconnect_needed``), audited; the dead tokens stay."""
@@ -420,4 +550,13 @@ class StoreMail:
         )
 
 
-__all__ = ["EVERY", "REFRESH_LIMIT", "MailPoller", "MailReads", "MailStore", "Reader", "StoreMail"]
+__all__ = [
+    "EVERY",
+    "REFRESH_LIMIT",
+    "DeltaReads",
+    "MailPoller",
+    "MailReads",
+    "MailStore",
+    "Reader",
+    "StoreMail",
+]

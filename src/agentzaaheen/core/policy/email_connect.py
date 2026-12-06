@@ -27,6 +27,15 @@ does, for one workspace:
 5. **Disconnect and remove** need no passkey: the grant is revoked at Google where
    possible, and both vault slots are deleted with the status change and the audit.
 
+**Outlook (E2)** goes the same way with the customer's own Microsoft Entra app: the
+client id is a GUID, and the customer also names the app's directory (``common`` by
+default; :func:`~agentzaaheen.core.sdk.email.microsoft_tenant`), which is part of
+what Windows Hello signs (``{directory}/{client id}`` is hashed in place of the
+client id) and is kept with the connection's settings for every refresh. Microsoft's
+scopes are compared after :func:`~agentzaaheen.core.sdk.email.graph_scopes`.
+Microsoft offers no revoke call to an app, so a refused or disconnected Outlook grant
+is deleted here and the words say where the customer removes the app's access.
+
 Access tokens live in memory for one call and are never logged; the policy layer
 never talks to the network or the vault itself (all handed in).
 """
@@ -57,7 +66,14 @@ from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.registry.connectors import OAUTH_SLOTS, ConnectSpec
 from agentzaaheen.core.sdk import SourceError, get_logger, say
-from agentzaaheen.core.sdk.email import ScopeVerdict, TokenAnswer, TokenGrant, judge_scopes
+from agentzaaheen.core.sdk.email import (
+    ScopeVerdict,
+    TokenAnswer,
+    TokenGrant,
+    compared_scopes,
+    judge_grant,
+    microsoft_tenant,
+)
 from agentzaaheen.core.store import ConnectionRow, Connections, Database, SlotKey
 from agentzaaheen.core.store.db import Connection
 from agentzaaheen.core.store.email import EmailMessages, Mailboxes, MailboxRow, start_in
@@ -69,6 +85,10 @@ REFRESH_SLOT, SECRET_SLOT = OAUTH_SLOTS
 TOKEN_DAYS = 365
 CALLBACK_PATH = "/api/oauth/callback"
 GOOGLE_CLIENT_ID = re.compile(r"^[0-9]{1,30}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$")
+# A Microsoft Entra app's "Application (client) ID": a GUID.
+MICROSOFT_CLIENT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+MICROSOFT = "microsoft"
+DEFAULT_TENANT = "common"
 MIN_SECRET, MAX_SECRET = 10, 200
 _HASH_CHARS = 16
 _VERIFIER_BYTES = 64  # 86 characters: within PKCE's 43 to 128
@@ -145,6 +165,38 @@ _SCOPE_REFUSALS = {
     ScopeVerdict.EXTRA: OAuthVerdict.SCOPES_EXTRA,
     ScopeVerdict.MISSING: OAuthVerdict.SCOPES_MISSING,
 }
+# Where the words differ for Microsoft (Outlook, E2): every other verdict says the same for both.
+_REMOVE_ACCESS = (
+    "remove the app's access to your account (work account: My Apps at myapps.microsoft.com; personal "
+    "account: Privacy, then Apps and services, at account.microsoft.com)"
+)
+MICROSOFT_SAYS: dict[OAuthVerdict, str] = {
+    OAuthVerdict.STARTED: "Sign in at Microsoft and allow read-only access. You come back here afterwards.",
+    OAuthVerdict.BAD_CLIENT: "That client ID, secret or directory does not look right. Copy the "
+    "Application (client) ID and a client secret's Value again from your app in Microsoft Entra; the "
+    "directory is common, organizations, consumers, your Directory (tenant) ID or your domain.",
+    OAuthVerdict.DECLINED: "Microsoft did not give access (the sign-in was cancelled or refused, or your "
+    "organisation needs an admin to approve the app), so nothing was saved.",
+    OAuthVerdict.TOKEN_REFUSED: "Microsoft refused to finish the sign-in, so nothing was saved. Check the "
+    "client secret's Value (not its ID), the directory, and that the app's Web redirect URI matches the one "
+    "shown, then start again.",
+    OAuthVerdict.SCOPES_EXTRA: "Microsoft gave more access than read-only (the app has another permission, "
+    "such as Mail.ReadWrite or Mail.Send), so nothing was saved. Leave only Mail.Read, User.Read and "
+    f"offline_access on the app, {_REMOVE_ACCESS}, then connect again.",
+    OAuthVerdict.SCOPES_MISSING: "Microsoft did not give read access to the mailbox, so nothing was saved. "
+    "Add the delegated permissions Mail.Read, User.Read and offline_access to the app, then connect again.",
+    OAuthVerdict.NO_REFRESH_TOKEN: "Microsoft gave no lasting access (offline_access was not allowed), so "
+    "nothing was saved. Add the delegated permission offline_access to the app, then connect again.",
+    OAuthVerdict.READ_FAILED: "The mailbox could not be read with this access (does this account have an "
+    f"Outlook mailbox?), so nothing was saved. To be safe, {_REMOVE_ACCESS}.",
+}
+
+
+def says(verdict: OAuthVerdict, provider: str | None) -> str:
+    """A verdict in plain words for one provider (Google's words unless Microsoft's differ)."""
+    if provider == MICROSOFT and verdict in MICROSOFT_SAYS:
+        return MICROSOFT_SAYS[verdict]
+    return SAYS[verdict]
 
 
 class OAuthProvider(Protocol):
@@ -188,8 +240,8 @@ class MailboxFacts(Protocol):
         ...
 
     @property
-    def history_id(self) -> str:
-        """Where the poller starts reading."""
+    def history_id(self) -> str | None:
+        """Where the poller starts reading (Gmail); ``None`` where a state token is used (Outlook)."""
         ...
 
 
@@ -213,6 +265,8 @@ class OAuthPlan:
     spec: ConnectSpec
     provider: OAuthProvider = field(repr=False)
     mailbox: MailboxProbe = field(repr=False)
+    # For a provider whose addresses name the customer's directory (Microsoft): its calls for one directory.
+    tenants: Callable[[str], OAuthProvider] | None = field(default=None, repr=False)
 
     @property
     def scopes(self) -> frozenset[str]:
@@ -220,6 +274,17 @@ class OAuthPlan:
         if self.spec.oauth is None:  # pragma: no cover  # the wiring makes a plan only from an oauth block
             raise ValueError("not a sign-in connector")
         return self.spec.oauth.scopes
+
+    @property
+    def provider_name(self) -> str:
+        """``google`` or ``microsoft``: how its scopes are compared and its words chosen."""
+        return "google" if self.spec.oauth is None else self.spec.oauth.provider
+
+    def provider_for(self, tenant: object) -> OAuthProvider:
+        """The provider's calls for one directory (or the plain ones, for a provider with none)."""
+        if self.tenants is None or not isinstance(tenant, str):
+            return self.provider
+        return self.tenants(tenant)
 
 
 type OAuthPlans = Callable[[str], OAuthPlan | None]
@@ -229,10 +294,16 @@ def _short(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:_HASH_CHARS]
 
 
-def oauth_purpose(workspace_id: UUID, connector: str, client_id: str, client_secret: SecretStr) -> str:
-    """What Windows Hello signs to start a sign-in: this client, this connector, this project."""
+def oauth_purpose(
+    workspace_id: UUID, connector: str, client_id: str, client_secret: SecretStr, tenant: str | None = None
+) -> str:
+    """What Windows Hello signs to start a sign-in: this client (in this directory), connector and project.
+
+    For Microsoft the directory is signed too: ``{directory}/{client id}`` is hashed in the client id's place.
+    """
     secret = _short(client_secret.get_secret_value())
-    return f"step:conn:{workspace_id}:{connector}:{_short(client_id)}:{secret}:oauth"
+    client = client_id if tenant is None else f"{tenant}/{client_id}"
+    return f"step:conn:{workspace_id}:{connector}:{_short(client)}:{secret}:oauth"
 
 
 def session_binding(session_token: str | None) -> str:
@@ -247,14 +318,27 @@ def pkce_pair() -> tuple[SecretStr, str]:
     return SecretStr(verifier), base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def client_problem(client_id: str, client_secret: SecretStr) -> str | None:
-    """Why a pasted Google client id or secret cannot be right (never quoting them), or ``None``."""
-    if not GOOGLE_CLIENT_ID.fullmatch(client_id):
+def client_problem(client_id: str, client_secret: SecretStr, provider: str = "google") -> str | None:
+    """Why a pasted client id or secret cannot be right for ``provider`` (never quoting them), or ``None``."""
+    if provider == MICROSOFT:
+        if not MICROSOFT_CLIENT_ID.fullmatch(client_id):
+            return "the client ID should be the app's Application (client) ID, a GUID"
+    elif not GOOGLE_CLIENT_ID.fullmatch(client_id):
         return "the client ID should end .apps.googleusercontent.com"
     raw = client_secret.get_secret_value()
     if not MIN_SECRET <= len(raw) <= MAX_SECRET or not raw.isascii() or not raw.isprintable() or " " in raw:
         return "the client secret should be one line with no spaces"
     return None
+
+
+def _directory(provider: str, tenant: str | None) -> str | Literal[False] | None:
+    """Microsoft's directory as checked (``common`` when none was typed); ``None`` for Google; False if wrong.
+
+    Google has no directory, so one sent with a Google client is refused, never ignored.
+    """
+    if provider == MICROSOFT:
+        return microsoft_tenant(tenant or DEFAULT_TENANT) or False
+    return False if tenant else None
 
 
 @dataclass(frozen=True)
@@ -272,6 +356,7 @@ class Pending:
     redirect_uri: str = ""
     signed_at: datetime | None = None
     expires_at: datetime | None = None
+    tenant: str | None = None  # the Microsoft directory signed with the client (None for Google)
 
 
 class OAuthStates:
@@ -392,16 +477,16 @@ class OAuthControl:
     # ---- start
 
     async def start_options(
-        self, connector: str, client_id: str, client_secret: SecretStr
+        self, connector: str, client_id: str, client_secret: SecretStr, *, tenant: str | None = None
     ) -> dict[str, object]:
         """Options for Windows Hello to sign starting a sign-in with exactly this client, if allowed."""
-        checked = await self._checked(connector, client_id, client_secret)
+        checked = await self._checked(connector, client_id, client_secret, tenant)
         if isinstance(checked, OAuthVerdict):
             raise PasskeyError(checked.value)
         if self._passkeys is None or self._sealer is None:
             raise PasskeyError(OAuthVerdict.NO_VAULT.value)
         return await self._passkeys.step_up_options(
-            oauth_purpose(self._workspace, connector, client_id, client_secret)
+            oauth_purpose(self._workspace, connector, client_id, client_secret, checked[1])
         )
 
     async def start(  # noqa: PLR0911, PLR0913  # one return per reason; the client, the signature, who, where
@@ -416,8 +501,9 @@ class OAuthControl:
         now: datetime,
         redirect_uri: str,
         binding: str,
+        tenant: str | None = None,
     ) -> OAuthOutcome:
-        """Start a sign-in once Windows Hello signed it: Google's page to send the browser to."""
+        """Start a sign-in once Windows Hello signed it: the provider's page to send the browser to."""
         action, actor = "connections.oauth_start", principal.actor
         if not authorize(
             principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=now, now=now
@@ -427,12 +513,13 @@ class OAuthControl:
             return OAuthOutcome(OAuthVerdict.NEEDS_PASSKEY, SAYS[OAuthVerdict.NEEDS_PASSKEY])
         if not self._limiter.allow(self._tenant, now):
             return await self._refused(action, OAuthVerdict.RATE_LIMITED, actor, connector, now)
-        plan = await self._checked(connector, client_id, client_secret)
-        if isinstance(plan, OAuthVerdict):
-            return await self._refused(action, plan, actor, connector, now)
+        checked = await self._checked(connector, client_id, client_secret, tenant)
+        if isinstance(checked, OAuthVerdict):
+            return await self._refused(action, checked, actor, connector, now)
+        plan, directory = checked
         if self._passkeys is None or self._sealer is None:
             return await self._refused(action, OAuthVerdict.NO_VAULT, actor, connector, now)
-        purpose = oauth_purpose(self._workspace, connector, client_id, client_secret)
+        purpose = oauth_purpose(self._workspace, connector, client_id, client_secret, directory)
         signed = await self._passkeys.step_up(purpose, credential, by=principal)
         if signed is None:
             return await self._refused(action, OAuthVerdict.PASSKEY_FAILED, actor, connector, now)
@@ -445,12 +532,12 @@ class OAuthControl:
         pending = Pending(
             tenant_id=self._tenant, workspace_id=self._workspace, connector=connector, actor=actor,
             binding=binding, client_id=client_id, client_secret=client_secret, verifier=verifier,
-            redirect_uri=redirect_uri, signed_at=signed,
+            redirect_uri=redirect_uri, signed_at=signed, tenant=directory,
         )  # fmt: skip
         state = self._states.put(pending, now)
         if state is None:
             return await self._refused(action, OAuthVerdict.BUSY, actor, connector, now)
-        url = plan.provider.authorize_url(
+        url = plan.provider_for(directory).authorize_url(
             client_id=client_id,
             redirect_uri=redirect_uri,
             scopes=plan.scopes,
@@ -459,23 +546,24 @@ class OAuthControl:
         )
         await self._audit(action, OAuthVerdict.STARTED, actor, connector, now)
         say(self._log, "email_oauth_started", source=connector, project=self._project, actor=actor)
-        return OAuthOutcome(OAuthVerdict.STARTED, SAYS[OAuthVerdict.STARTED], url)
+        return OAuthOutcome(OAuthVerdict.STARTED, says(OAuthVerdict.STARTED, plan.provider_name), url)
 
     async def _checked(
-        self, connector: str, client_id: str, client_secret: SecretStr
-    ) -> OAuthPlan | OAuthVerdict:
-        """The plan, or why not; all checked before anything is signed or sent."""
+        self, connector: str, client_id: str, client_secret: SecretStr, tenant: str | None
+    ) -> tuple[OAuthPlan, str | None] | OAuthVerdict:
+        """The plan and its directory (``None`` for Google), or why not; before anything is sent."""
         plan = self._plans(connector)
         if plan is None or plan.connector != connector or plan.spec.oauth is None:
             return OAuthVerdict.UNKNOWN_CONNECTOR
         if plan.spec.applies_to != "any" and self._project not in plan.spec.applies_to:
             return OAuthVerdict.NOT_FOR_PROJECT
-        if client_problem(client_id, client_secret) is not None:
+        directory = _directory(plan.provider_name, tenant)
+        if client_problem(client_id, client_secret, plan.provider_name) is not None or directory is False:
             return OAuthVerdict.BAD_CLIENT
         row = await self._connections.get(connector)
         if row is not None and row.status == "live":
             return OAuthVerdict.ALREADY_CONNECTED
-        return plan
+        return plan, directory
 
     # ---- finish
 
@@ -510,7 +598,7 @@ class OAuthControl:
         if error is not None or code is None:
             return await self._refused(action, OAuthVerdict.DECLINED, actor, connector, now)
         try:
-            answer = await plan.provider.exchange(
+            answer = await plan.provider_for(pending.tenant).exchange(
                 client_id=pending.client_id, client_secret=pending.client_secret, code=code,
                 verifier=pending.verifier, redirect_uri=pending.redirect_uri,
             )  # fmt: skip
@@ -539,24 +627,26 @@ class OAuthControl:
         """The grant's proof: exact scopes, a lasting token, then the read probe; only then sealed."""
         action, connector = "connections.oauth_finish", plan.connector
         lasting = grant.refresh_token or grant.access_token
-        verdict = judge_scopes(plan.scopes, grant.scopes)
+        provider, tenant = plan.provider_name, pending.tenant
+        verdict = judge_grant(provider, plan.scopes, grant.scopes)
         if verdict is not ScopeVerdict.EXACT:
-            revoked = await self._revoke(plan, lasting, connector)
+            revoked = await self._revoke(plan, lasting, connector, tenant)
             refusal = _SCOPE_REFUSALS[verdict]
             say(self._log, "email_scope_refused", source=connector, project=self._project,
                 reason=verdict.value, stage="connect")  # fmt: skip
-            extra, missing = len(grant.scopes - plan.scopes), len(plan.scopes - grant.scopes)
+            asked, granted = compared_scopes(provider, plan.scopes), compared_scopes(provider, grant.scopes)
+            extra, missing = len(granted - asked), len(asked - granted)
             await self._audit("email.scope_refused", refusal, actor, connector, now, scopes=verdict.value,
                               revoked=revoked, extra=extra, missing=missing)  # fmt: skip
-            return OAuthOutcome(refusal, SAYS[refusal])
+            return OAuthOutcome(refusal, says(refusal, provider))
         if grant.refresh_token is None:
-            await self._revoke(plan, grant.access_token, connector)
+            await self._revoke(plan, grant.access_token, connector, tenant)
             return await self._refused(action, OAuthVerdict.NO_REFRESH_TOKEN, actor, connector, now)
         try:
             facts = await plan.mailbox.profile(grant.access_token)
             await plan.mailbox.any_message(grant.access_token)
         except SourceError as exc:
-            await self._revoke(plan, grant.refresh_token, connector)
+            await self._revoke(plan, grant.refresh_token, connector, tenant)
             return await self._refused(
                 action, OAuthVerdict.READ_FAILED, actor, connector, now, code=exc.reason_code
             )
@@ -585,23 +675,26 @@ class OAuthControl:
         draft = self._draft("email.connected", OAuthVerdict.DONE, actor, connector, now,
                             scopes=ScopeVerdict.EXACT.value)  # fmt: skip
         then = partial(self._start_mailbox, connector, facts.address, now, facts.history_id)
+        settings = {"client_id": pending.client_id}
+        if pending.tenant is not None:  # Microsoft: every refresh goes to this directory's token endpoint
+            settings["tenant"] = pending.tenant
         await self._connections.connect_sealed(
-            connector, key=token, more_keys=(secret,), settings={"client_id": pending.client_id},
+            connector, key=token, more_keys=(secret,), settings=settings,
             probe_codes=[ScopeVerdict.EXACT.value, *READ_PASSED], probed_at=now, by=actor, at=now,
             audit=self._ledger.chained(draft), then=then,
         )  # fmt: skip
         say(self._log, "email_connected", source=connector, project=self._project, actor=actor)
         return OAuthOutcome(OAuthVerdict.DONE, SAYS[OAuthVerdict.DONE])
 
-    async def _start_mailbox(
-        self, connector: str, address: str, since: datetime, history_id: str, conn: Connection
+    async def _start_mailbox(  # where, which mailbox, where reading starts, the transaction
+        self, connector: str, address: str, since: datetime, history_id: str | None, conn: Connection
     ) -> None:
         await start_in(conn, self._scope, connector, address=address, since=since, history_id=history_id)
 
-    async def _revoke(self, plan: OAuthPlan, token: SecretStr, connector: str) -> bool:
+    async def _revoke(self, plan: OAuthPlan, token: SecretStr, connector: str, tenant: object = None) -> bool:
         """Revoke a grant at the provider, best effort: a failure is logged, never raised."""
         try:
-            revoked = await plan.provider.revoke(token)
+            revoked = await plan.provider_for(tenant).revoke(token)
         except SourceError:
             revoked = False
         say(self._log, "email_token_revoked", source=connector, project=self._project,
@@ -640,8 +733,11 @@ class OAuthControl:
         row = await self._connections.get(connector)
         if plan is None or row is None:
             return await self._refused(action, OAuthVerdict.NOT_CONNECTED, actor, connector, now)
-        token = await self._opener(self._slot(connector, REFRESH_SLOT)) if row.status in _WORKING else None
-        revoked = await self._revoke(plan, token, connector) if token is not None else False
+        # Microsoft has no revoke call for an app, so its token is not even opened: only deleted.
+        revocable = row.status in _WORKING and plan.provider_name != MICROSOFT
+        token = await self._opener(self._slot(connector, REFRESH_SLOT)) if revocable else None
+        tenant = row.settings.get("tenant")
+        revoked = await self._revoke(plan, token, connector, tenant) if token is not None else False
         slots = (self._slot(connector, REFRESH_SLOT), self._slot(connector, SECRET_SLOT))
         draft = self._draft(action, OAuthVerdict.DONE, actor, connector, now, revoked=revoked)
         changed = await self._connections.change(
@@ -672,7 +768,8 @@ class OAuthControl:
         say(self._log, "email_oauth_refused", source=connector, project=self._project, reason=verdict.value,
             code=code or "none")  # fmt: skip
         await self._audit(action, verdict, actor, connector, now, code=code)
-        return OAuthOutcome(verdict, SAYS[verdict])
+        plan = self._plans(connector)
+        return OAuthOutcome(verdict, says(verdict, None if plan is None else plan.provider_name))
 
     async def _audit(  # each is a separate audit field
         self,
@@ -710,6 +807,7 @@ class OAuthControl:
 
 __all__ = [
     "CALLBACK_PATH",
+    "MICROSOFT_SAYS",
     "SAYS",
     "MailStatus",
     "MailboxFacts",
@@ -725,5 +823,6 @@ __all__ = [
     "client_problem",
     "oauth_purpose",
     "pkce_pair",
+    "says",
     "session_binding",
 ]

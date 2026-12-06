@@ -59,6 +59,7 @@ from agentzaaheen.core.store.migrations import (
     m0037_model_hosts,
     m0038_several_passkeys,
     m0039_email_messages,
+    m0041_outlook_mail,
 )
 
 
@@ -116,6 +117,8 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(37, m0037_model_hosts.NAME, m0037_model_hosts.SQL),
     Migration(38, m0038_several_passkeys.NAME, m0038_several_passkeys.SQL),
     Migration(39, m0039_email_messages.NAME, m0039_email_messages.SQL),
+    # 40 is taken by a slice built at the same time; versions only need to rise.
+    Migration(41, m0041_outlook_mail.NAME, m0041_outlook_mail.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
