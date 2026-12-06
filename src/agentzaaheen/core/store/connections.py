@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, get_args
@@ -36,7 +36,7 @@ from uuid import UUID, uuid4
 import asyncpg
 
 from agentzaaheen.core.store.audit import AuditRow, append_in
-from agentzaaheen.core.store.db import Scoped, require_aware, written
+from agentzaaheen.core.store.db import Connection, Scoped, require_aware, written
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 from agentzaaheen.core.store.sealed import SealedRow, SlotKey, delete_in, put_in
 from agentzaaheen.core.store.workspaces import WorkspaceRows
@@ -46,6 +46,8 @@ STATUSES: frozenset[str] = frozenset(get_args(ConnectionStatus))
 Connected = Literal["connected", "rotated"]
 TakenAway = Literal["disconnected", "removed"]
 AuditBuild = Callable[[AuditRow | None], AuditRow]  # the policy layer's chain step (``Ledger.chained``)
+# One more write in the same transaction (an OAuth connection's mailbox row, ADR-045): all of it, or none.
+InTransaction = Callable[[Connection], Awaitable[None]]
 
 MAX_SETTINGS_BYTES = 4096  # the database refuses a bigger settings object too
 MAX_PROBE_CODES = 8
@@ -237,16 +239,24 @@ class Connections:
         by: str,
         at: datetime,
         audit: AuditBuild,
+        more_keys: Sequence[SealedRow] = (),
+        then: InTransaction | None = None,
     ) -> Connected:
         """Seal the key, connect (or rotate) and write the audit entry: all three, or none (F21 slice 4).
 
         ``key`` must be this connector's slot in this workspace. On a rotation the new
         ciphertext replaces the old one in the same transaction as the connection's update,
-        so readers see the old key or the new one, never neither.
+        so readers see the old key or the new one, never neither. ``more_keys`` (an OAuth
+        connection's client secret beside its refresh token) are sealed in the same
+        transaction, each also this connector's slot here; ``then`` runs last, inside it too.
         """
         require_aware(probed_at, at)
-        if (key.slot.tenant_id, key.slot.project_id) != self._key or key.slot.connector != connector:
-            raise StoreError(StoreErrorCode.DENIED, "a key slot of another workspace or connector")
+        for sealed in (key, *more_keys):
+            if (
+                sealed.slot.tenant_id,
+                sealed.slot.project_id,
+            ) != self._key or sealed.slot.connector != connector:
+                raise StoreError(StoreErrorCode.DENIED, "a key slot of another workspace or connector")
         values = (
             check_connector(connector),
             check_settings(settings),
@@ -256,9 +266,12 @@ class Connections:
             check_codes(probe_codes),
         )
         async with self._scope.write("a connector connection with its sealed key") as conn:
-            await put_in(conn, key)
+            for sealed in (key, *more_keys):
+                await put_in(conn, sealed)
             rotated = await conn.fetchval(_UPSERT, *self._key, uuid4(), *values)
             await append_in(conn, self._key[0], audit)
+            if then is not None:
+                await then(conn)
         return "rotated" if rotated else "connected"
 
     async def connect_plain(  # noqa: PLR0913  # one connect: every fact of it, named
@@ -298,14 +311,38 @@ class Connections:
 
         False (and nothing written) if there is no such connection or it is already there.
         """
+        return await self.change(connector, status, slots=(slot,), by=by, at=at, audit=audit)
+
+    async def change(  # noqa: PLR0913  # what, its new status, its keys, who, when, the audit step
+        self,
+        connector: str,
+        status: ConnectionStatus,
+        *,
+        slots: Sequence[SlotKey],
+        by: str,
+        at: datetime,
+        audit: AuditBuild,
+        read_code: str | None = None,
+    ) -> bool:
+        """A status change, the deletion of ``slots`` and the audit entry, all or none (F21, ADR-045).
+
+        ``read_code`` also writes down why (an OAuth connection that needs reconnecting). Each slot
+        must be this connector's in this workspace. False (nothing written) if there is no such
+        connection, it is already there, or it may not move there (see :meth:`set_status`).
+        """
         require_aware(at)
-        if (slot.tenant_id, slot.project_id) != self._key or slot.connector != connector:
-            raise StoreError(StoreErrorCode.DENIED, "a key slot of another workspace or connector")
+        for slot in slots:
+            if (slot.tenant_id, slot.project_id) != self._key or slot.connector != connector:
+                raise StoreError(StoreErrorCode.DENIED, "a key slot of another workspace or connector")
         values = (check_connector(connector), check_status(status), check_actor(by), at)
+        code = None if read_code is None else check_code(read_code)
         async with self._scope.write("a connector taken away") as conn:
             if not written(await conn.fetchval(_STATUS, *self._key, *values)):
                 return False
-            await delete_in(conn, slot)
+            for slot in slots:
+                await delete_in(conn, slot)
+            if code is not None:
+                await conn.fetchval(_READ, *self._key, connector, at, code)
             await append_in(conn, self._key[0], audit)
         return True
 

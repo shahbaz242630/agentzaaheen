@@ -1,0 +1,179 @@
+"""Mailboxes connected from the dashboard, wired into it (ADR-045 E1): plans, the desk, the reader, the vault.
+
+No network and no real database: the stand-in pool of ``test_policy_email_connect``
+answers, and Google is never called (nothing here signs in or reads mail).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Coroutine
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from pydantic import SecretStr
+
+from agentzaaheen.core.policy import AttemptLimiter
+from agentzaaheen.core.policy.access import Channel
+from agentzaaheen.core.policy.email_connect import OAuthVerdict
+from agentzaaheen.core.registry import load_registry
+from agentzaaheen.core.store import Database, SlotKey, StoreError, StoreErrorCode, WorkspaceRow
+from agentzaaheen.core.vault import CredentialSlot, Keyring, MasterKey, seal
+from tests.fixtures.principals import OWNER
+from tests.unit.test_policy_email_connect import CLIENT_ID, NOW, SECRET, TENANT, _Hello, _Pool
+from tools.dashboard_connections import connect_plans
+from tools.dashboard_email import EmailWiring, oauth_specs
+
+ROOT = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
+REGISTRY = load_registry(ROOT)
+RING = Keyring([MasterKey.generate("email-wiring")], "email-wiring")
+WORKSPACE = WorkspaceRow(uuid4(), "shop", "Shop")
+SLOT = SlotKey(TENANT, WORKSPACE.workspace_id, "gmail", "oauth_reader", "production")
+
+
+def run[T](coro: Coroutine[Any, Any, T]) -> T:
+    return asyncio.run(coro)
+
+
+class _VaultPool(_Pool):
+    """The stand-in pool, holding one sealed refresh token (or none)."""
+
+    def __init__(self, sealed: dict[str, object] | None = None) -> None:
+        super().__init__()
+        self.sealed = sealed
+
+    def answer(self, sql: str) -> object:
+        if "FROM agentzaaheen.sealed_secrets" in sql and sql.lstrip().startswith("SELECT"):
+            return self.sealed
+        return super().answer(sql)
+
+
+def sealed_row(ring: Keyring = RING) -> dict[str, object]:
+    slot = CredentialSlot(tenant_id=SLOT.tenant_id, project_id=SLOT.project_id, connector=SLOT.connector,
+                          name=SLOT.name, environment=SLOT.environment)  # fmt: skip
+    box = seal(SecretStr("fake-refresh-" + "r" * 20), slot, ring)
+    return {
+        **SLOT.__dict__,
+        "format_version": 1,
+        "master_key_id": box.master_key_id,
+        "wrapped_dek": box.wrapped_dek,
+        "ciphertext": box.ciphertext,
+        "expires_at": None,
+        "access": "read_only",
+    }
+
+
+def wiring(pool: _Pool | None = None, *, keyring: Keyring | None = RING, fails: bool = False) -> EmailWiring:
+    db = Database(pool or _VaultPool())  # type: ignore[arg-type]  # a stand-in pool: no database needed
+
+    async def database() -> Database:
+        if fails:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        return db
+
+    return EmailWiring(oauth_specs(REGISTRY, ROOT), database, _Hello(), TENANT, keyring=keyring,
+                       clock=lambda: NOW)  # fmt: skip
+
+
+# ---- the plans --------------------------------------------------------------------------------------
+
+
+def test_gmail_is_a_sign_in_plan_and_never_a_key_plan() -> None:
+    assert set(oauth_specs(REGISTRY, ROOT)) == {"gmail"}
+    assert "gmail" not in connect_plans(REGISTRY, ROOT).plans
+    made = wiring()
+    assert bool(made)
+    assert set(made.plans) == set(made.readers) == {"gmail"}
+    assert made.readers["gmail"].scopes == {"https://www.googleapis.com/auth/gmail.readonly"}
+
+
+def test_a_switched_off_or_broken_sign_in_connector_is_left_out(tmp_path: Path) -> None:
+    assert oauth_specs(REGISTRY, ROOT, off=frozenset({"gmail"})) == {}
+    broken = tmp_path / "connectors" / "gmail"
+    broken.mkdir(parents=True)
+    (broken / "plugin.yaml").write_text("id: gmail\n", encoding="utf-8")
+    assert oauth_specs(REGISTRY, tmp_path) == {}
+
+
+def test_with_no_sign_in_connector_there_is_nothing_to_start() -> None:
+    empty = EmailWiring({}, _never, _Hello(), TENANT, keyring=RING, clock=lambda: NOW)
+    assert not empty
+    run(empty.start())  # nothing happens
+
+
+async def _never() -> Database:  # pragma: no cover - must not be called
+    raise AssertionError("the database was opened")
+
+
+# ---- the desk -----------------------------------------------------------------------------------------
+
+
+def test_the_desk_offers_gmail_and_its_controls_open_the_database_on_first_use() -> None:
+    made = wiring()
+    desk = made.desk()
+    assert set(desk.catalogue) == {"gmail"}
+    control = desk.control(WORKSPACE, AttemptLimiter())
+    assert control.workspace_id == WORKSPACE.workspace_id
+    assert run(control.mail_status([], NOW)) == {}
+    assert run(control.start_options("gmail", CLIENT_ID, SECRET)) == {"challenge": "x"}
+    common: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
+    started = run(control.start("gmail", CLIENT_ID, SECRET, None, redirect_uri="http://localhost/cb",
+                                binding="b", **common))  # fmt: skip
+    assert started.verdict is OAuthVerdict.NEEDS_PASSKEY
+    assert run(control.finish("u" * 43, None, None, binding="b", **common)).verdict is OAuthVerdict.BAD_STATE
+    assert run(control.disconnect("gmail", **common)).verdict is OAuthVerdict.NOT_CONNECTED
+    assert run(control.remove("gmail", **common)).verdict is OAuthVerdict.NOT_CONNECTED
+
+
+# ---- the vault ----------------------------------------------------------------------------------------
+
+
+def test_a_token_is_opened_from_the_vault_for_one_use() -> None:
+    opened = run(wiring(_VaultPool(sealed_row())).open_secret(SLOT))
+    assert opened is not None
+    assert opened.get_secret_value().startswith("fake-refresh-")
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        lambda: wiring(_VaultPool(None)),  # nothing saved
+        lambda: wiring(
+            _VaultPool(sealed_row(Keyring([MasterKey.generate("other")], "other")))
+        ),  # will not open
+        lambda: wiring(keyring=None),  # no master key
+    ],
+)
+def test_a_token_that_is_missing_or_will_not_open_is_none(made: Any) -> None:
+    assert run(made().open_secret(SLOT)) is None
+
+
+# ---- the reader -----------------------------------------------------------------------------------------
+
+
+def test_the_reader_starts_with_the_app_and_stops_with_it(capsys: pytest.CaptureFixture[str]) -> None:
+    async def body() -> None:
+        made = wiring()
+        await made.start()
+        await asyncio.sleep(0)
+        await made.close()
+        await made.close()  # twice is fine
+
+    run(body())
+    assert "read every five minutes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("made", "said"),
+    [
+        (lambda: wiring(keyring=None), "no vault master key"),
+        (lambda: wiring(fails=True), "the laptop database failed"),
+    ],
+)
+def test_the_reader_does_not_start_without_the_vault_or_the_database(
+    made: Any, said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(made().start())
+    assert said in capsys.readouterr().out

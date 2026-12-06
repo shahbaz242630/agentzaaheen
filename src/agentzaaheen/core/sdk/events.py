@@ -1557,6 +1557,90 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Make a read-only key with the permissions the Connect guide lists and connect it on the "
         "Customize page.",
     ),
+    # ---- connected mailboxes (ADR-045 slice E1): counts, codes and slugs only, never an address or words
+    "email_oauth_started": LogEvent(
+        "info",
+        what="A sign-in to connect {source} to {project} was started by {actor}; it must come back within 10 "
+        "minutes.",
+        why="The person confirmed their own OAuth client with Windows Hello; their browser now goes to the "
+        "provider to allow read-only access, and nothing is stored until it comes back and is proven.",
+    ),
+    "email_oauth_refused": LogEvent(
+        "warning",
+        what="Connecting {source} to {project} was refused ({reason}, {code}); nothing was stored.",
+        why="A mailbox is connected only by an admin or the owner with their passkey, through a sign-in this "
+        "page started, whose grant holds exactly the read-only scope and whose mailbox can be read.",
+        next="Read the reason on the Connectors tab, fix what it says, then start Connect again.",
+    ),
+    "email_scope_refused": LogEvent(
+        "warning",
+        what="The {source} grant for {project} was refused at {stage} ({reason}): its scopes were not "
+        "exactly the read-only ones asked for.",
+        why="A mailbox reader may hold only its read-only scope, checked at connect and at every token "
+        "refresh; a wider grant could send or change mail, so it is not kept and is revoked at the provider.",
+        next="In Google Cloud keep only the gmail.readonly scope on the OAuth app, then connect again on "
+        "the Connectors tab.",
+    ),
+    "email_token_revoked": LogEvent(
+        "info",
+        what="The {source} access for {project} was cancelled at the provider ({verdict}).",
+        why="Access is cancelled when a mailbox is disconnected or a grant is refused, so nothing is left "
+        "behind that could still read; 'not_revoked' means the provider did not confirm it.",
+    ),
+    "email_connected": LogEvent(
+        "info",
+        what="The {source} mailbox was connected to {project} by {actor}; its tokens were sealed in the "
+        "vault.",
+        why="Its grant held exactly the read-only scope and its mailbox could be read. Its emails are read "
+        "by code every few minutes and only counts are shown.",
+    ),
+    "email_disconnected": LogEvent(
+        "info",
+        what="The {source} mailbox of {project} was {verdict} by {actor}; both of its vault slots were "
+        "deleted.",
+        why="Disconnecting or removing needs no passkey because it only takes access away; the grant was "
+        "also revoked at the provider where possible.",
+    ),
+    "email_polled": LogEvent(
+        "info",
+        what="The {source} mailbox of {project} gave {count} new email(s); {skipped} could not be kept.",
+        why="The mailbox reader polls each connected Inbox every few minutes; an email that is gone, outside "
+        "the Inbox or unreadable is skipped and counted.",
+    ),
+    "email_poll_failed": LogEvent(
+        "warning",
+        what="Reading the {source} mailbox of {project} failed this round ({code}).",
+        why="The provider did not answer or refused a read; nothing new was stored and the reader tries "
+        "again in a few minutes.",
+        next=_SEE_DASHBOARD,
+    ),
+    "email_refresh_refused": LogEvent(
+        "warning",
+        what="The provider refused to renew access to the {source} mailbox of {project} ({code}); {count} "
+        "in a row.",
+        why="Access was cancelled, the password changed, or a personal Gmail in Testing mode ran past its 7 "
+        "days; after 3 in a row the connection stops and needs reconnecting.",
+        next="If it keeps happening, connect the mailbox again on the Connectors tab.",
+    ),
+    "email_reconnect_needed": LogEvent(
+        "error",
+        what="The {source} mailbox of {project} needs reconnecting ({count} refused renewals in a row); "
+        "reading stopped.",
+        why="The provider no longer accepts the saved access, or it is missing, so no mail can be read.",
+        next="Connect the mailbox again on the Connectors tab with the same OAuth client.",
+    ),
+    "email_bodies_blanked": LogEvent(
+        "info",
+        what="The mailbox reader blanked {count} email body(ies) older than 30 days.",
+        why="An email's words are kept 30 days from arrival, then only its subject and facts remain "
+        "(ADR-045).",
+    ),
+    "email_poller_failed": LogEvent(
+        "warning",
+        what="The mailbox reader could not {stage} this round ({kind}).",
+        why="Something unexpected went wrong; the reader carries on and tries again in a few minutes.",
+        next=_SEE_DASHBOARD,
+    ),
 }
 
 # Registered ahead of the code that says them (F21 slice 1), so every slice uses the same names and words.

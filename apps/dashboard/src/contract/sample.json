@@ -1170,6 +1170,30 @@
         "state": "on"
       },
       {
+        "id": "gmail",
+        "name": "Gmail",
+        "category": "Email",
+        "description": "Reads a mailbox's Inbox with read-only access: emails are kept 30 days, counts only on screen.",
+        "version": "0.1.0",
+        "level": "read",
+        "hosts": [
+          "gmail.googleapis.com"
+        ],
+        "endpoints": [
+          "GET /gmail/v1/users/me/profile",
+          "GET /gmail/v1/users/me/messages",
+          "GET /gmail/v1/users/me/history",
+          "GET /gmail/v1/users/me/messages/{id}"
+        ],
+        "key_slots": [
+          "oauth_reader",
+          "oauth_client_secret"
+        ],
+        "fingerprint": "b470c14269767f1f4d5415d17a675068f556af4fcd4889eba0cfbd67bc01c772",
+        "uses": [],
+        "state": "on"
+      },
+      {
         "id": "healthchecks",
         "name": "Healthchecks",
         "category": "Monitoring",

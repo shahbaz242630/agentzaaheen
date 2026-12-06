@@ -161,6 +161,10 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # removed_at only (column grants). A job moves to another host, never deleted.
         "model_hosts": read_add,
         "model_assignments": mirror,
+        # Connected mailboxes (ADR-045 E1): a mailbox's poll state moves (column grants), never deleted; an
+        # email is added and later its body blanked (column grants on body and body_blanked_at only).
+        "email_mailboxes": read_add,
+        "email_messages": read_add,
     }
 
 

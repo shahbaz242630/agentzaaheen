@@ -72,6 +72,18 @@ DOORS = {
     # one workspace of the database's own list at a time; a key is opened only for the workspace of the
     # connection row the manager read.
     "tools/dashboard_connections.py",
+    # Connecting a mailbox (ADR-045 E1): the workspace comes from the API door's address, or (on the way back
+    # from Google) from the sign-in this server keeps, which the policy checks again against its own.
+    "src/agentzaaheen/core/policy/email_connect.py",
+    # Email bodies blanked after 30 days: a tenant-wide job, one workspace of the database's own list at a
+    # time (archived ones too).
+    "src/agentzaaheen/core/store/email.py",
+    # The mailbox reader: each write goes to the workspace of the connection row it read from the
+    # tenant-wide live list, and only behind that workspace's wall.
+    "src/agentzaaheen/core/runner/email_poll.py",
+    # A mailbox's tokens opened for one round: the workspace of the vault slot the reader or the control
+    # names (itself from a connection row or the API door).
+    "tools/dashboard_email.py",
 }
 
 

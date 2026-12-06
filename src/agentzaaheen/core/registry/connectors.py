@@ -71,6 +71,17 @@ _PROBE_PATH = r"^/[A-Za-z0-9_./-]{0,200}$"
 WRITE_UNAVAILABLE = "unavailable"
 MAX_WRITES = 16  # write probe routes a connect block may list
 KEYLESS = "none"  # ``key_format: none``: a connector that needs no key (uptime watches public addresses)
+# ``key_format: oauth``: the customer signs in at the provider with their own OAuth app (ADR-045, Gmail).
+OAUTH = "oauth"
+# The vault slots an OAuth connector keeps: the reader's refresh token, and the customer's client secret.
+OAUTH_SLOTS = ("oauth_reader", "oauth_client_secret")
+# What each provider's reader may ask for, and nothing else: the token proves read-only (ADR-045 decision 2).
+# Never ``mail.google.com/``, ``gmail.modify``, ``gmail.compose``, ``gmail.send``, ``gmail.insert``, settings.
+READER_SCOPES: dict[str, frozenset[str]] = {
+    "google": frozenset({"https://www.googleapis.com/auth/gmail.readonly"}),
+}
+# The one host each provider's reads go to. Its sign-in and token addresses are fixed in the core's code.
+PROVIDER_EGRESS: dict[str, tuple[str, ...]] = {"google": ("gmail.googleapis.com",)}
 
 
 def _duration(value: object) -> object:
@@ -113,8 +124,8 @@ type Pattern = Annotated[str, BeforeValidator(lambda v: _check_pattern(v) if isi
 
 
 def _key_format(value: object) -> object:
-    """``none`` (a connector with no key), or a pattern :func:`_check_pattern` accepts."""
-    if value == KEYLESS:
+    """``none`` (no key), ``oauth`` (a sign-in), or a pattern :func:`_check_pattern` accepts."""
+    if value in (KEYLESS, OAUTH):
         return value
     return _check_pattern(value) if isinstance(value, str) else value
 
@@ -202,6 +213,34 @@ class Expiry(_Strict):
         raise ValueError("expiry is 'header:<name>', 'ask' or 'default:<days>d' (such as 'default:90d')")
 
 
+class OAuthSpec(_Strict):
+    """The ``oauth:`` block of a ``key_format: oauth`` connector (ADR-045 slice E1).
+
+    ``provider`` picks the sign-in and token addresses, which are fixed in the core's code
+    and never read from here. ``reader_scopes`` must be scopes that provider's reader may
+    ask for (:data:`READER_SCOPES`): for Google, ``gmail.readonly`` only.
+    """
+
+    provider: Literal["google"]
+    reader_scopes: tuple[Annotated[str, Field(min_length=1, max_length=120)], ...] = Field(
+        min_length=1, max_length=4
+    )
+
+    @model_validator(mode="after")
+    def _read_only_scopes(self) -> OAuthSpec:
+        if len(self.reader_scopes) != len(set(self.reader_scopes)):
+            raise ValueError("reader_scopes lists the same scope twice")
+        wider = sorted(set(self.reader_scopes) - READER_SCOPES[self.provider])
+        if wider:
+            raise ValueError(f"a reader may not ask for {', '.join(wider)}: only read-only scopes")
+        return self
+
+    @property
+    def scopes(self) -> frozenset[str]:
+        """The reader's scopes as a set: what a granted token must hold, exactly."""
+        return frozenset(self.reader_scopes)
+
+
 class ConnectSpec(_Strict):
     """The ``connect:`` block: how a customer connects this connector from the dashboard (F21).
 
@@ -228,6 +267,11 @@ class ConnectSpec(_Strict):
     permissions, probes, expiry or key refusals, and must ask for at least one
     required setting; a ``public`` setting's addresses are checked to be public
     before it is connected. Every other block loads exactly as before.
+
+    ``key_format: oauth`` (with an ``oauth:`` block) is a connector the customer
+    signs in to with their **own** OAuth app (Gmail, ADR-045): no pasted key, no
+    probes, settings, key words or expiry here. The proof is the grant itself: its
+    scopes must equal ``oauth.reader_scopes`` exactly (ADR-SEC-016 amendment b).
     """
 
     display_name: str = Field(min_length=1, max_length=40)
@@ -261,6 +305,7 @@ class ConnectSpec(_Strict):
     reread: Duration
     recheck: Duration = timedelta(days=1)
     expiry: Expiry | None = None
+    oauth: OAuthSpec | None = None
 
     @model_validator(mode="after")
     def _sensible(self) -> ConnectSpec:
@@ -275,6 +320,9 @@ class ConnectSpec(_Strict):
         ):
             if len(items) != len(set(items)):
                 raise ValueError(f"{what} lists the same name twice")
+        if self.uses_oauth or self.oauth is not None:
+            self._oauth_fits()
+            return self
         if self.keyless:
             self._keyless_fits()
             return self
@@ -327,10 +375,43 @@ class ConnectSpec(_Strict):
         if not any(setting.required for setting in self.settings):
             raise ValueError("key_format: none reads only what its settings name: give a required setting")
 
+    def _oauth_fits(self) -> None:
+        """A sign-in connector proves itself by its grant's scopes: no key, probes, settings or expiry."""
+        if not self.uses_oauth or self.oauth is None:
+            raise ValueError("an oauth: block goes with key_format: oauth, and key_format: oauth needs one")
+        given = [
+            name
+            for name, value in (
+                ("key_label", self.key_label),
+                ("key_refusals", self.key_refusals or None),
+                ("settings", self.settings or None),
+                ("read_probe", self.read_probe),
+                ("write_probe", self.write_probe),
+                ("write_probes", self.write_probes or None),
+                ("attest", self.attest),
+                ("unverified_reason", self.unverified_reason),
+                ("expiry", self.expiry),
+            )
+            if value is not None
+        ]
+        if given:
+            raise ValueError(
+                f"key_format: oauth proves itself by its scopes, so it may not give {', '.join(given)}"
+            )
+        if self.guide.deep_link is None:
+            raise ValueError(
+                "key_format: oauth needs guide.deep_link (where the customer makes their OAuth app)"
+            )
+
     @property
     def keyless(self) -> bool:
         """Whether this connector needs no key (``key_format: none``)."""
         return self.key_format == KEYLESS
+
+    @property
+    def uses_oauth(self) -> bool:
+        """Whether the customer signs in with their own OAuth app instead of pasting a key."""
+        return self.key_format == OAUTH
 
     @property
     def expiry_kind(self) -> Literal["header", "ask", "default", "none"]:
@@ -378,7 +459,9 @@ class ConnectSpec(_Strict):
     @property
     def needs_attestation(self) -> bool:
         """Whether the owner must attest the key is read-only: no write probe, or ``attest: required``."""
-        return not self.keyless and (not self.write_provable or self.attest == "required")
+        if self.keyless or self.uses_oauth:  # nothing pasted: nothing to attest
+            return False
+        return not self.write_provable or self.attest == "required"
 
     @property
     def write_provable(self) -> bool:
@@ -404,7 +487,7 @@ class ConnectSpec(_Strict):
 
     def key_matches(self, key: str) -> bool:
         """Whether a pasted key has the right shape (checked before anything is sent); never, with no key."""
-        if self.keyless:
+        if self.keyless or self.uses_oauth:
             return False
         return len(key) <= MAX_KEY_CHARS and _compiled(self.key_format).fullmatch(key) is not None
 
@@ -449,11 +532,22 @@ class _Manifest(_Strict):
             if self.connect.keyless:
                 if self.credentials:
                     raise ValueError("a connector with key_format: none may not list credentials")
+            elif self.connect.oauth is not None:
+                self._oauth_manifest(self.connect.oauth)
             elif not self.credentials:
                 raise ValueError("a connector that can be connected needs a key slot under credentials")
             elif self.connect.read_probe not in self.endpoints:
                 raise ValueError("connect.read_probe must be one of the manifest's endpoints")
         return self
+
+    def _oauth_manifest(self, oauth: OAuthSpec) -> None:
+        """A sign-in connector names its two vault slots and reads only from its provider's one host."""
+        if tuple(sorted(c.name for c in self.credentials)) != tuple(sorted(OAUTH_SLOTS)):
+            raise ValueError(
+                f"a connector with key_format: oauth lists exactly the credentials {OAUTH_SLOTS}"
+            )
+        if self.egress != PROVIDER_EGRESS[oauth.provider]:
+            raise ValueError(f"a {oauth.provider} reader's egress is {list(PROVIDER_EGRESS[oauth.provider])}")
 
     @property
     def level(self) -> ToolLevel:

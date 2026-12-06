@@ -51,6 +51,10 @@ OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/passkey/enrol"),
         ("POST", "/api/passkey/first/options"),
         ("POST", "/api/passkey/first"),
+        # Google sends the browser back here from another site, so the Strict session cookie does not come
+        # along. It decides nothing: it moves the state and code into the page's fragment, and the page sends
+        # them, signed in, to POST /api/oauth/finish (ADR-045).
+        ("GET", "/api/oauth/callback"),
     }
 )
 BY_BUTTON = "session.by_button"

@@ -551,3 +551,93 @@ def test_the_uptime_and_stripe_connectors_we_ship_can_be_connected() -> None:
     assert stripe is not None
     assert not stripe.keyless
     assert stripe.key_refused("sk_" + "live_" + "x" * 24) is not None
+
+
+# --- a sign-in connector (key_format: oauth, ADR-045) ------------------------------------------------
+
+READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+OAUTH_CREDENTIALS = [
+    {"name": "oauth_reader", "scope_hint": "refresh token", "verify": True},
+    {"name": "oauth_client_secret", "scope_hint": "client secret", "verify": True},
+]
+
+
+def signin(**changes: object) -> dict[str, object]:
+    block: dict[str, object] = {
+        "display_name": "Mail",
+        "applies_to": "any",
+        "key_format": "oauth",
+        "oauth": {"provider": "google", "reader_scopes": [READ_SCOPE]},
+        "guide": {"steps": ["Make an OAuth app."], "deep_link": "https://console.example.com/credentials"},
+        "cards": ["email"],
+        "reread": "5m",
+    }
+    block.update(changes)
+    return {key: value for key, value in block.items() if value is not None}
+
+
+def mail_manifest(block: dict[str, object], **changes: object) -> dict[str, object]:
+    fields = {
+        "egress": ["gmail.googleapis.com"],
+        "credentials": OAUTH_CREDENTIALS,
+        "endpoints": ["GET /gmail/v1/users/me/profile"],
+        "data_class": "customer-pii",
+        **changes,
+    }
+    return manifest(block, **fields)
+
+
+def test_a_sign_in_connector_proves_itself_by_its_scopes(tmp_path: Path) -> None:
+    spec = read_connect(folder(tmp_path, mail_manifest(signin())))
+    assert spec is not None
+    assert spec.uses_oauth
+    assert spec.oauth is not None
+    assert spec.oauth.scopes == {READ_SCOPE}
+    assert not spec.needs_attestation
+    assert not spec.key_matches("oauth")
+    assert spec.expiry_kind == "none"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"oauth": None},  # key_format: oauth needs its block
+        {"key_format": r"^rk_[a-z]{8,40}$"},  # a block without key_format: oauth
+        {"key_label": "A key"},
+        {"read_probe": "GET /items"},
+        {"write_probe": "POST /v1/products"},
+        {"expiry": "default:90d"},
+        {"settings": [{"name": "label", "label": "Label"}]},
+        {"guide": {"steps": ["Make an app."]}},  # no deep link
+        {"oauth": {"provider": "google", "reader_scopes": ["https://mail.google.com/"]}},
+        {
+            "oauth": {
+                "provider": "google",
+                "reader_scopes": [READ_SCOPE, "https://www.googleapis.com/auth/gmail.send"],
+            }
+        },
+        {"oauth": {"provider": "google", "reader_scopes": [READ_SCOPE, READ_SCOPE]}},
+        {"oauth": {"provider": "microsoft", "reader_scopes": ["Mail.Read"]}},
+    ],
+)
+def test_a_sign_in_connector_is_declared_exactly(tmp_path: Path, change: dict[str, object]) -> None:
+    assert refused(tmp_path, mail_manifest(signin(**change))).code == "registry.bad_manifest"
+
+
+def test_a_sign_in_connector_names_exactly_its_two_vault_slots(tmp_path: Path) -> None:
+    error = refused(tmp_path, mail_manifest(signin(), credentials=OAUTH_CREDENTIALS[:1]))
+    assert "oauth_reader" in error.message
+
+
+def test_a_sign_in_connector_reads_only_from_its_providers_host(tmp_path: Path) -> None:
+    error = refused(tmp_path, mail_manifest(signin(), egress=["gmail.googleapis.com", "evil.example.com"]))
+    assert "egress" in error.message
+
+
+def test_the_gmail_connector_we_ship_asks_for_read_only_and_nothing_else() -> None:
+    gmail = read_connect(PLUGINS / "connectors" / "gmail")
+    assert gmail is not None
+    assert gmail.oauth is not None
+    assert gmail.oauth.provider == "google"
+    assert gmail.oauth.scopes == {READ_SCOPE}
+    assert read_connector(PLUGINS / "connectors" / "gmail").hosts == ("gmail.googleapis.com",)

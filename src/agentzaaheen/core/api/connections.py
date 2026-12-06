@@ -53,12 +53,14 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.connections import ProbeOpener, Sealer
 from agentzaaheen.core.policy.custom_mcp import StepUp
+from agentzaaheen.core.policy.email_connect import CALLBACK_PATH, RECONNECT_CODE, MailStatus, OAuthVerdict
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.sdk import ProbeKind, ProbeResult, ProbeVerdict, get_logger, say
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, WorkspaceRow
 
 if TYPE_CHECKING:
     from agentzaaheen.core.api.connection_import import KeyImports
+    from agentzaaheen.core.api.email_connect import OAuthDesk
 
 CONNECTOR = r"^[a-z][a-z0-9_-]{0,63}$"
 MAX_SETTINGS = 8
@@ -73,7 +75,8 @@ type Intent = Literal["connect", "rotate"]
 # "probe": the write probe proves the key cannot change anything. "unavailable": the vendor gives no way to
 # prove it (Paddle checks a request's fields before its permissions), so the owner says so before connecting.
 # "none": the service needs no key (uptime), so there is nothing to prove.
-type WriteProof = Literal["probe", "unavailable", "none"]
+# "scopes": the customer signs in (Gmail); the grant's scopes are proven exactly read-only (ADR-045).
+type WriteProof = Literal["probe", "unavailable", "none", "scopes"]
 type SettingIn = Annotated[str, Field(max_length=MAX_SETTING_CHARS)]
 type SettingValue = SettingIn | Annotated[list[SettingIn], Field(max_length=MAX_LIST_ITEMS)]
 
@@ -112,6 +115,24 @@ class _View(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class MailboxView(_View):
+    """A connected mailbox on its card (ADR-045): its address and counts only, never an email's words."""
+
+    address: str | None
+    read_today: int
+    last_poll_at: AwareDatetime | None = None
+    last_poll_code: str | None = None
+    needs_reconnecting: bool = False
+
+
+class OAuthGuideView(_View):
+    """The sign-in part of a guide: the provider, the exact scopes to allow, the redirect path to register."""
+
+    provider: str
+    scopes: tuple[str, ...]
+    callback_path: str = CALLBACK_PATH
+
+
 class ServiceView(_View):
     """One service a project can have, and how it stands. Nothing secret."""
 
@@ -129,6 +150,7 @@ class ServiceView(_View):
     settings: dict[str, str | tuple[str, ...]] = Field(default_factory=dict)
     write_proof: WriteProof = "probe"
     needs_key: bool = True  # False: connected with settings alone (no key, no "new key")
+    mailbox: MailboxView | None = None  # a connected mailbox's card facts (sign-in services only)
 
 
 class ProjectConnectionsView(_View):
@@ -188,6 +210,8 @@ class GuideView(_View):
     key_refusals: tuple[KeyRefusalView, ...] = ()
     # The probes run, and the owner must also confirm the key has no write permission anywhere.
     attest_required: bool = False
+    # A service connected by signing in with the customer's own OAuth app (ADR-045): no key box at all.
+    oauth: OAuthGuideView | None = None
 
 
 class ConnectIn(_View):
@@ -290,6 +314,8 @@ def write_proof(spec: ConnectSpec) -> tuple[WriteProof, str | None]:
     """
     if spec.keyless:
         return "none", None
+    if spec.uses_oauth:
+        return "scopes", None
     if not spec.write_provable:
         return "unavailable", spec.unverified_reason
     return "probe", None
@@ -316,14 +342,33 @@ def guide_view(connector: str, spec: ConnectSpec) -> GuideView:
         ),
         key_label=spec.key_label,
         key_format=spec.key_format,
-        key_prefix=None if spec.keyless else key_prefix(spec.key_format),
+        key_prefix=None if spec.keyless or spec.uses_oauth else key_prefix(spec.key_format),
         expiry=spec.expiry_kind,
         default_days=None if spec.expiry is None else spec.expiry.days,
         write_proof=write_proof(spec)[0],
         unverified_reason=write_proof(spec)[1],
-        needs_key=not spec.keyless,
+        needs_key=not spec.keyless and not spec.uses_oauth,
         key_refusals=tuple(KeyRefusalView(pattern=r.pattern, says=r.says) for r in spec.key_refusals),
         attest_required=spec.write_provable and spec.needs_attestation,
+        oauth=oauth_guide(spec),
+    )
+
+
+def oauth_guide(spec: ConnectSpec) -> OAuthGuideView | None:
+    """The sign-in part of a service's guide, if it is connected by signing in."""
+    if spec.oauth is None:
+        return None
+    return OAuthGuideView(provider=spec.oauth.provider, scopes=tuple(sorted(spec.oauth.reader_scopes)))
+
+
+def mailbox_view(status: MailStatus, row: ConnectionRow) -> MailboxView:
+    """One mailbox's card facts; ``needs_reconnecting`` when the reader stopped it for that reason."""
+    return MailboxView(
+        address=status.address,
+        read_today=status.read_since,
+        last_poll_at=status.last_poll_at,
+        last_poll_code=status.last_poll_code,
+        needs_reconnecting=row.status == "failing" and row.last_read_code == RECONNECT_CODE,
     )
 
 
@@ -342,8 +387,12 @@ def services_view(
     catalogue: Mapping[str, ConnectSpec],
     rows: Sequence[ConnectionRow],
     key_ends: Mapping[str, datetime | None],
+    mail: Mapping[str, MailStatus] | None = None,
 ) -> tuple[ServiceView, ...]:
-    """Every service offered to ``slug``, and any connection it still has to a service no longer offered."""
+    """Every service offered to ``slug``, and any connection it still has to a service no longer offered.
+
+    ``mail`` holds each connected mailbox's card facts (sign-in services, ADR-045), by connector.
+    """
     by_connector = {row.connector: row for row in rows}
     names = [c for c, spec in sorted(catalogue.items()) if offered(spec, slug)]
     names += sorted(c for c in by_connector if c not in names)
@@ -352,7 +401,7 @@ def services_view(
         spec = catalogue.get(connector)
         display = spec.display_name if spec is not None else connector
         proof: WriteProof = write_proof(spec)[0] if spec is not None else "probe"
-        needs_key = spec is None or not spec.keyless
+        needs_key = spec is None or not (spec.keyless or spec.uses_oauth)
         row = by_connector.get(connector)
         if row is None or row.status == "removed":
             out.append(
@@ -381,6 +430,7 @@ def services_view(
                 settings=_settings_shown(row.settings),
                 write_proof=proof,
                 needs_key=needs_key,
+                mailbox=mailbox_view(mail[connector], row) if mail and connector in mail else None,
             )
         )
     return tuple(out)
@@ -500,20 +550,24 @@ class ConnectionsDesk:
 
     Holds the app's one :class:`AttemptLimiter`, handed to every project's control.
     ``importer`` (F21 slice 7) is the banner that imports the keys kept in environment
-    variables into the vault; without it the banner is not shown.
+    variables into the vault; without it the banner is not shown. ``oauth`` (ADR-045) is
+    the services connected by signing in (Gmail): their manifests join the catalogue.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # what can be connected, then each optional part
         self,
         catalogue: Mapping[str, ConnectSpec],
         control_for: ControlFor,
         clock: Callable[[], datetime],
         limiter: AttemptLimiter | None = None,
         importer: KeyImports | None = None,
+        *,
+        oauth: OAuthDesk | None = None,
     ) -> None:
-        self.catalogue = dict(catalogue)
+        self.catalogue = dict(catalogue) | ({} if oauth is None else oauth.catalogue)
         self.limiter = limiter or AttemptLimiter()
         self.importer = importer
+        self.oauth = oauth
         self._control_for = control_for
         self._clock = clock
 
@@ -561,8 +615,30 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         control = here.control(workspace)
         rows = await control.connections()
         ends = await control.key_ends(rows)
-        services = services_view(workspace.slug, here.catalogue, rows, ends)
+        mail: dict[str, MailStatus] = {}
+        if here.oauth is not None and any(row.connector in here.oauth.catalogue for row in rows):
+            today = here.now().replace(hour=0, minute=0, second=0, microsecond=0)
+            mail = await here.oauth.control(workspace, here.limiter).mail_status(rows, today)
+        services = services_view(workspace.slug, here.catalogue, rows, ends, mail)
         return ProjectConnectionsView(slug=workspace.slug, name=workspace.name, services=services)
+
+    async def signed_in_service(
+        here: ConnectionsDesk,
+        workspace: WorkspaceRow,
+        connector: str,
+        status: Literal["disconnected", "removed"],
+    ) -> ConnectionsPage | None:
+        """Disconnect or remove a service connected by signing in (it revokes too); None if it is not one."""
+        if here.oauth is None or connector not in here.oauth.catalogue:
+            return None
+        control = here.oauth.control(workspace, here.limiter)
+        take = control.disconnect if status == "disconnected" else control.remove
+        outcome = await guarded(lambda: take(connector, principal=acting(), channel=Channel.DASHBOARD,
+                                             now=here.now()))  # fmt: skip
+        if outcome.verdict is not OAuthVerdict.DONE:
+            status_code = 403 if outcome.verdict is OAuthVerdict.NOT_ALLOWED else 409
+            raise HTTPException(status_code=status_code, detail=page_code(outcome.verdict.value))
+        return await page()
 
     async def page() -> ConnectionsPage:
         if desk is None:
@@ -627,6 +703,18 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         page=page,
         now=lambda: ready().now(),
         refuse_foreign=refuse_foreign,
+    )
+    # The sign-in routes (ADR-045): their own paths, so they too come before any project and service.
+    from agentzaaheen.core.api.email_connect import oauth_routes  # noqa: PLC0415  # it imports this module
+
+    oauth_routes(
+        app,
+        None if desk is None else desk.oauth,
+        directory,
+        refuse_foreign,
+        limiter=lambda: ready().limiter,
+        now=lambda: ready().now(),
+        page=page,
     )
 
     @app.get("/api/connections")
@@ -711,6 +799,8 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
     @app.post("/api/connections/{slug}/{connector}/disconnect", dependencies=[Depends(refuse_foreign)])
     async def disconnect(workspace: InWorkspace, connector: str = connector_path) -> ConnectionsPage:
         here = ready()
+        if (signed_in := await signed_in_service(here, workspace, connector, "disconnected")) is not None:
+            return signed_in
         control = here.control(workspace)
         outcome = await guarded(
             lambda: control.disconnect(
@@ -722,6 +812,8 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
     @app.post("/api/connections/{slug}/{connector}/remove", dependencies=[Depends(refuse_foreign)])
     async def remove(workspace: InWorkspace, connector: str = connector_path) -> ConnectionsPage:
         here = ready()
+        if (signed_in := await signed_in_service(here, workspace, connector, "removed")) is not None:
+            return signed_in
         control = here.control(workspace)
         outcome = await guarded(
             lambda: control.remove(connector, principal=acting(), channel=Channel.DASHBOARD, now=here.now())
