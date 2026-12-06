@@ -28,6 +28,7 @@ from agentzaaheen.core.policy.access import (
     ACCESS,
     INCREASES_RISK,
     MEMBER_OPS,
+    OWN_ACCOUNT_OPS,
     PEOPLE,
     REDUCES_RISK,
     STEP_UP_MAX_AGE,
@@ -111,7 +112,13 @@ from agentzaaheen.core.policy.model_key import (
     ModelKeyVerdict,
     model_key_problem,
 )
-from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals, PasskeyOverview
+from agentzaaheen.core.policy.own_passkeys import (
+    OwnPasskey,
+    OwnPasskeys,
+    PasskeyList,
+    PasskeyVerdict,
+)
+from agentzaaheen.core.policy.passkey_approvals import PasskeyApprovals, PasskeyOverview, SignedStepUp
 from agentzaaheen.core.policy.principal import (
     OTHER_USER,
     Principal,
@@ -164,6 +171,7 @@ __all__ = [
     "MEMBER_OPS",
     "OTHER_USER",
     "OUTSIDE_KINDS",
+    "OWN_ACCOUNT_OPS",
     "PEOPLE",
     "REDUCES_RISK",
     "RESERVED_NAMES",
@@ -222,8 +230,12 @@ __all__ = [
     "ModelKeyStatus",
     "ModelKeyVerdict",
     "Operation",
+    "OwnPasskey",
+    "OwnPasskeys",
     "PasskeyApprovals",
+    "PasskeyList",
     "PasskeyOverview",
+    "PasskeyVerdict",
     "Pending",
     "PluginSkill",
     "PluginVerdict",
@@ -249,6 +261,7 @@ __all__ = [
     "ServerTokenVerdict",
     "ServiceToken",
     "SettingsVerdict",
+    "SignedStepUp",
     "SkippedRun",
     "Standing",
     "SummaryControl",

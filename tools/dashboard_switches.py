@@ -79,6 +79,7 @@ from agentzaaheen.core.policy import (
     ModelKeyControl,
     ModelKeyStatus,
     ModelKeyVerdict,
+    OwnPasskeys,
     PasskeyApprovals,
     PluginSkill,
     PluginVerdict,
@@ -205,6 +206,8 @@ class LaptopSwitches:
         *,
         site: Site,
         enrol_code: str | None = None,
+        recover_user: UUID | None = None,
+        keep_others: bool = False,
         first_run: bool = False,
         library: RoleLibrary | None = None,
         keyring: Keyring | None = None,
@@ -228,6 +231,7 @@ class LaptopSwitches:
         self._server_token: ServerTokenControl | None = None
         self._model_key: ModelKeyControl | None = None
         self._tenant_settings: TenantSettingsControl | None = None
+        self._own_passkeys: OwnPasskeys | None = None
         self._custom_mcp: DashboardCustomMcp | None = None
         self._mcp_control: CustomMcpControl | None = None
         self._custom_plugins: DashboardCustomPlugins | None = None
@@ -237,6 +241,8 @@ class LaptopSwitches:
         self._keyring = keyring
         self._site = site
         self._enrol_code = enrol_code
+        self._recover_user = recover_user  # --recover-owner USER_ID: whose account the code recovers
+        self._keep_others = keep_others  # --keep-other-passkeys: recovery revokes none of theirs
         self._first_run = first_run  # the first passkey with no code while none exists (ADR-SEC-015)
         self._registry = registry
         self._uses = uses
@@ -264,6 +270,8 @@ class LaptopSwitches:
                     enrol_code=self._enrol_code,
                     clock=self._clock,
                     first_run=self._first_run,
+                    recover_user=self._recover_user,
+                    keep_others=self._keep_others,
                 )
                 self._switches = DashboardSwitches(control, passkeys, self._registry, self._uses, self._clock)
                 agents = self._agent_control = AgentControl(db, LAPTOP_TENANT, self._library, self._clock)
@@ -580,6 +588,17 @@ class LaptopSwitches:
                 self._db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock
             )
         return self._tenant_settings
+
+    # ---- the signed-in person's own passkeys (ADR-042 slice 3, "Your passkeys")
+
+    async def own_passkeys(self) -> OwnPasskeys:
+        """Listing, adding, renaming and removing one's own passkeys (opens the database on first use)."""
+        passkeys = await self._passkeys_now()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        if self._own_passkeys is None:
+            self._own_passkeys = OwnPasskeys(self._db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock)
+        return self._own_passkeys
 
     async def schedule(self, zone: ZoneInfo | None = None) -> Schedule:
         """The morning schedule from the saved settings; ``zone`` (given at start) wins over the saved one."""

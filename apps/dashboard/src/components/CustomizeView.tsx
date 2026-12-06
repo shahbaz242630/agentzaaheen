@@ -34,6 +34,7 @@ import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
 import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
 import { SettingsPanel, settingsProblem } from "./SettingsPanel";
+import { YourPasskeysPanel } from "./YourPasskeysPanel";
 import {
   FIELD_BOX,
   FIELD_BOX_INPUT,
@@ -508,19 +509,26 @@ export function CustomizeView({ page, projectName, onChange, onSettings }: Props
           <p className="text-[13px] text-muted">Custom MCP servers could not be loaded. Reload the page to try again.</p>
         )
       ) : tab === "keys" ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
-          {passkey !== null && !passkeyNeedsYou && (
-            <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
+        <div className="flex flex-col gap-3">
+          {passkey?.enrolled === true && (
+            <div className="max-w-[760px]">
+              <YourPasskeysPanel />
+            </div>
           )}
-          {claudeKey?.switches === true && (
-            <ClaudeKeyPanel status={claudeKey} canSign={canSign} busy={busy} onSave={saveClaudeKey} />
-          )}
-          {serverToken?.switches === true && (
-            <ServerTokenPanel status={serverToken} canSign={canSign} busy={busy} onSave={saveServerToken} />
-          )}
-          {modelKey?.switches === true && (
-            <ModelKeyPanel status={modelKey} canSign={canSign} busy={busy} onSave={saveModelKey} />
-          )}
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
+            {passkey !== null && !passkeyNeedsYou && (
+              <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
+            )}
+            {claudeKey?.switches === true && (
+              <ClaudeKeyPanel status={claudeKey} canSign={canSign} busy={busy} onSave={saveClaudeKey} />
+            )}
+            {serverToken?.switches === true && (
+              <ServerTokenPanel status={serverToken} canSign={canSign} busy={busy} onSave={saveServerToken} />
+            )}
+            {modelKey?.switches === true && (
+              <ModelKeyPanel status={modelKey} canSign={canSign} busy={busy} onSave={saveModelKey} />
+            )}
+          </div>
         </div>
       ) : (
         <>

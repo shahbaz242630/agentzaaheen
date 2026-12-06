@@ -240,6 +240,7 @@ def test_a_fourth_browser_ends_the_oldest_sign_in(tmp_path: Path) -> None:
     assert first.get("/api/registry").status_code == 401
     assert all(other.get("/api/registry").status_code == 200 for other in others)
     assert sign_ins.audits == ["session.replaced"]
+    assert sign_ins.who == [OWNER_ID]  # the sign-in that ended is named as that person's
 
 
 def test_signing_in_again_in_the_same_browser_keeps_one_session(tmp_path: Path) -> None:

@@ -29,6 +29,7 @@ from agentzaaheen.core.policy import (
 from agentzaaheen.core.registry import Invocation, Kind, Registry, Skill, State
 from agentzaaheen.core.store import PasskeyRow, PasskeyRows, UserRows, WorkspaceRows
 from tests.fixtures.principals import ADMIN, AI_OPERATOR, OWNER, OWNER_ID
+from tests.fixtures.recovery import recover
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.unit.test_log_door_lines import lines
@@ -344,7 +345,7 @@ def test_replacing_needs_the_code_like_the_first_set_up(test_db: ScratchDb) -> N
     assert session(test_db, without_code, code=None) == ((True, False), "passkey.enrol_closed")
 
 
-def test_the_database_keeps_one_active_passkey_and_revoked_ones_stay_revoked(test_db: ScratchDb) -> None:
+def test_recovery_replaces_the_owners_passkeys_and_revoked_ones_stay_revoked(test_db: ScratchDb) -> None:
     first = PasskeyRow(b"a" * 16, b"k" * 64, 0, "user:chairman", NOW)
     second = PasskeyRow(b"b" * 16, b"k" * 64, 0, "user:chairman", NOW)
 
@@ -352,22 +353,22 @@ def test_the_database_keeps_one_active_passkey_and_revoked_ones_stay_revoked(tes
         async with open_db(test_db.app_url) as db:
             rows = PasskeyRows(db.scoped(TENANT))
             assert await rows.add_first(first)
-            assert not await rows.add_first(second)  # one active only
-            assert await rows.replace(second)
+            assert not await rows.add_first(second)  # only ever the first
+            assert await recover(db, TENANT, second)
             active = await rows.active()
             assert active is not None
             assert active.credential_id == b"b" * 16
             assert not await rows.record_use(b"a" * 16, 5, NOW)  # the revoked one is dead
-            assert not await rows.replace(second)  # the same credential again: nothing changes
+            assert await recover(db, TENANT, second) is None  # the same credential again: nothing changes
             assert (await rows.active()) == active
         conn = await connect_as(test_db.app_url, TENANT)
         try:
-            with pytest.raises(asyncpg.UniqueViolationError):
+            with pytest.raises(asyncpg.UniqueViolationError):  # one row per credential, revoked or not
                 await conn.execute(
                     "INSERT INTO agentzaaheen.passkeys (tenant_id, credential_id, public_key, sign_count,"
                     " created_by, created_at, rp_id, user_id) VALUES ($1, $2, $3, 0, 'user:chairman', now(),"
                     " 'localhost', $4)",
-                    TENANT, b"c" * 16, b"k" * 64, active.user_id,
+                    TENANT, b"a" * 16, b"k" * 64, active.user_id,
                 )  # fmt: skip
             with pytest.raises(asyncpg.CheckViolationError):
                 await conn.execute(

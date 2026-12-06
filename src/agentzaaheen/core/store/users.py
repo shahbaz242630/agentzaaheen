@@ -126,12 +126,12 @@ async def _add_owner_in(  # noqa: PLR0913  # the connection, tenant, who, their 
     await conn.execute(_GRANT, tenant_id, user_id, None, "owner", by, at)
 
 
-async def owner_in(conn: Connection, tenant_id: UUID, at: datetime) -> UUID:
+async def owner_in(conn: Connection, tenant_id: UUID, at: datetime, new_id: UUID | None = None) -> UUID:
     """The tenant's owner, inside the caller's transaction; made first if it has none (a fresh install).
 
-    Slice 1 has one owner per tenant: the passkey belongs to that person. The new owner gets a random id,
-    no ``legacy_actor`` (nothing old names them), and the tenant's owner name (or "Chairman"), so the
-    owner, the membership and the passkey commit together or not at all.
+    The first passkey belongs to that person. A new owner gets ``new_id`` (the id its passkey was made
+    for) or a random one, no ``legacy_actor`` (nothing old names them), and the tenant's owner name (or
+    "Chairman"), so the owner, the membership and the passkey commit together or not at all.
     """
     require_aware(at)
     await conn.execute(_IDENTITY_LOCK, tenant_id)
@@ -141,9 +141,14 @@ async def owner_in(conn: Connection, tenant_id: UUID, at: datetime) -> UUID:
         return owner
     await conn.execute(_ADD_TENANT, tenant_id)
     name = await conn.fetchval(_OWNER_NAME, tenant_id)
-    user_id = uuid4()
+    user_id = new_id or uuid4()
     await _add_owner_in(conn, tenant_id, user_id, name or DEFAULT_OWNER_NAME, by=IDENTITY, at=at)
     return user_id
+
+
+async def owners_in(conn: Connection, tenant_id: UUID) -> list[UUID]:
+    """The tenant's active owners' ids, inside the caller's transaction (the old owner first)."""
+    return [r["user_id"] for r in await conn.fetch(_OWNERS, tenant_id)]
 
 
 class UserRows:

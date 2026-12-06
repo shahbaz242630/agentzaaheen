@@ -1,4 +1,4 @@
-"""Dashboard sessions (ADR-SEC-010): 3 hours idle, 12 hours at most, 3 at once, kept only as hashes."""
+"""Dashboard sessions (ADR-SEC-010): 3 hours idle, 12 hours at most, 3 per person, kept only as hashes."""
 
 from __future__ import annotations
 
@@ -101,6 +101,25 @@ def test_a_fourth_session_ends_the_oldest() -> None:
     assert sessions.check(tokens[0], active=False) is SessionCheck.NONE
     assert all(sessions.check(t, active=False) is SessionCheck.LIVE for t in [*tokens[1:], newest.token])
     assert sessions.live() == MAX_LIVE
+
+
+def test_each_person_has_their_own_three_sessions() -> None:
+    """ADR-042: one person signing in on a 4th device ends their own oldest, never someone else's."""
+    clock = Clock()
+    sessions = Sessions(clock)
+    other = UUID("0f0f0f0f-0000-4000-8000-0000000000bb")
+    theirs = sessions.start(other).token  # the oldest of all, but not this person's
+    clock.now += timedelta(minutes=1)
+    mine = []
+    for _ in range(MAX_LIVE):
+        mine.append(sessions.start(USER).token)
+        clock.now += timedelta(minutes=1)
+    assert sessions.live() == MAX_LIVE + 1
+    fourth = sessions.start(USER)
+    assert fourth.ended_oldest
+    assert sessions.check(theirs, active=False) is SessionCheck.LIVE
+    assert sessions.check(mine[0], active=False) is SessionCheck.NONE
+    assert sessions.who(fourth.token) == USER
 
 
 def test_signing_out_ends_only_that_session() -> None:

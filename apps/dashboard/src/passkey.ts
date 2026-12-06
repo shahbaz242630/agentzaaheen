@@ -1,7 +1,7 @@
 // Windows Hello through the browser's own WebAuthn (ADR-SEC-007, ADR-SEC-010). The server
 // makes the options and checks the answers; this file only hands them over.
 // It uses the browser's JSON helpers (Chrome and Edge 129+), so no library.
-import { ApiError, api, type Decided, type RegistryPage } from "./api";
+import { ApiError, api, type Decided, type PasskeysPage, type RegistryPage } from "./api";
 
 export class PasskeyProblem extends Error {
   constructor(readonly reason: "unsupported" | "wrong_address" | "cancelled") {
@@ -50,6 +50,28 @@ function asJson(credential: Credential | null): unknown {
   return credential.toJSON();
 }
 
+// Which passkey this browser last used or made (its public credential id), so "Your passkeys" can say
+// "this device". Only a hint: kept in this browser, never sent anywhere, and never used to check anything.
+const THIS_DEVICE = "agentzaaheen.this-passkey";
+
+function remember(json: unknown): unknown {
+  const id = typeof json === "object" && json !== null ? (json as { id?: unknown }).id : undefined;
+  try {
+    if (typeof id === "string") window.localStorage.setItem(THIS_DEVICE, id);
+  } catch {
+    // Storage may be switched off; the hint is only a nicety.
+  }
+  return json;
+}
+
+export function thisDevicePasskey(): string | null {
+  try {
+    return window.localStorage.getItem(THIS_DEVICE);
+  } catch {
+    return null;
+  }
+}
+
 // Set up the Chairman's passkey on this laptop (once), using the code printed at start.
 export async function setUpPasskey(code: string) {
   ready();
@@ -58,7 +80,7 @@ export async function setUpPasskey(code: string) {
     options as unknown as PublicKeyCredentialCreationOptionsJSON,
   );
   const credential = await windowsHello(() => navigator.credentials.create({ publicKey }));
-  return api.enrol(code, asJson(credential));
+  return api.enrol(code, remember(asJson(credential)));
 }
 
 // Set up the first passkey on a fresh install (ADR-SEC-015): no code, only while none exists yet.
@@ -69,7 +91,7 @@ export async function setUpFirstPasskey() {
     options as unknown as PublicKeyCredentialCreationOptionsJSON,
   );
   const credential = await windowsHello(() => navigator.credentials.create({ publicKey }));
-  return api.firstRun(asJson(credential));
+  return api.firstRun(remember(asJson(credential)));
 }
 
 // Approve one request: Windows Hello signs a challenge made for that request only.
@@ -91,7 +113,7 @@ export async function signInWithPasskey() {
     options as unknown as PublicKeyCredentialRequestOptionsJSON,
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
-  return api.signIn(asJson(credential));
+  return api.signIn(remember(asJson(credential)));
 }
 
 // A change that may need the Chairman's passkey: try it; if the server says it is riskier
@@ -125,4 +147,30 @@ export async function approveProposalWithPasskey(slug: string, id: string): Prom
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
   return api.approveProposal(slug, id, asJson(credential));
+}
+
+// Add a passkey on this device (ADR-042): Windows Hello first signs with one of your existing passkeys
+// (on this device or another), then makes the new one here, kept under `name`.
+export async function addPasskeyHere(name: string): Promise<PasskeysPage> {
+  ready();
+  const stepUp = PublicKeyCredential.parseRequestOptionsFromJSON(
+    (await api.addPasskeyStepUp()) as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const signed = asJson(await windowsHello(() => navigator.credentials.get({ publicKey: stepUp })));
+  const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(
+    (await api.addPasskeyOptions(signed)) as unknown as PublicKeyCredentialCreationOptionsJSON,
+  );
+  const made = asJson(await windowsHello(() => navigator.credentials.create({ publicKey })));
+  const page = await api.addPasskey(name, made);
+  remember(made);
+  return page;
+}
+
+// Remove one of your passkeys: Windows Hello signs with a *different* passkey of yours (never the one removed).
+export function removePasskey(ref: string): Promise<PasskeysPage> {
+  return withPasskeyIfNeeded(
+    () => api.removePasskey(ref),
+    () => api.removePasskeyOptions(ref),
+    (credential) => api.removePasskey(ref, credential),
+  );
 }

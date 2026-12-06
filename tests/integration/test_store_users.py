@@ -41,6 +41,7 @@ from agentzaaheen.core.store import (
     migrate,
 )
 from agentzaaheen.core.store.migrations import m0035_users
+from tests.fixtures.recovery import recover
 from tests.integration.conftest import (
     OWNER,
     ScratchDb,
@@ -225,7 +226,7 @@ def test_a_replaced_passkey_still_cannot_be_brought_back(test_db: ScratchDb) -> 
         rows = PasskeyRows(db.scoped(TENANT))
         await _tenant(db)
         assert await rows.add_first(_passkey(b"a"))
-        assert await rows.replace(_passkey(b"b"))
+        assert await recover(db, TENANT, _passkey(b"b"))
 
     within(test_db, use)
 
@@ -354,12 +355,12 @@ def test_a_fresh_installs_first_passkey_makes_the_owner_and_their_membership(tes
         active = await rows.active()
         assert active is not None
         assert (active.user_id, active.rp_id) == (owner.user_id, "localhost")
-        assert not await rows.add_first(_passkey(b"b"))  # one active passkey, and no second owner made
+        assert not await rows.add_first(_passkey(b"b"))  # not the first any more, and no second owner made
         assert [u.user_id for u in await users.users()] == [owner.user_id]
         assert await users.get(owner.user_id) == owner
         assert await users.get(uuid4()) is None
         # Recovery keeps the passkey on the same person.
-        assert await rows.replace(_passkey(b"c"))
+        assert await recover(db, TENANT, _passkey(b"c"))
         replaced = await rows.active()
         assert replaced is not None
         assert replaced.user_id == owner.user_id

@@ -181,8 +181,8 @@ class SessionGate:
         self.end_cookie(request)  # a browser holds one session at most
         started = self._sessions.start(user_id)
         say(get_logger("agentzaaheen.session"), "session_started", actor=f"user:{user_id}")
-        if started.ended_oldest:
-            await self._ended(REPLACED)
+        if started.ended_oldest:  # this person's oldest sign-in made room for this one, audited as theirs
+            await self._ended(REPLACED, user_id)
         else:
             await self._end_chats()  # a new sign-in starts every chat afresh (after a restart, too)
         response.set_cookie(

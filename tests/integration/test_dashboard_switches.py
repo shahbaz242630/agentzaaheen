@@ -243,7 +243,8 @@ def test_set_up_a_passkey_then_approve_and_refuse_over_http(
         assert client.get("/api/registry").status_code == 401  # nothing shown before signing in
         status = client.get("/api/passkey").json()
         assert status == {
-            "enrolled": False, "enrolment_open": True, "first_run_open": True, "set_up_at": None
+            "enrolled": False, "enrolment_open": True, "first_run_open": True, "set_up_at": None,
+            "keeps_others": False,
         }  # fmt: skip
         options = client.post("/api/passkey/enrol/options", json={"code": code}, headers=HERE).json()[
             "options"
@@ -268,6 +269,15 @@ def test_set_up_a_passkey_then_approve_and_refuse_over_http(
         refused = client.post(f"/api/registry/requests/{request}/refuse", json={}, headers=HERE)
         assert refused.json()["requests"] == []
         assert states(client)["triage-failing-build"] == "off"
+
+        # Your passkeys (ADR-042): the one just set up, renamed, and a nudge to add a second.
+        mine = client.get("/api/passkeys").json()
+        assert (len(mine["passkeys"]), mine["add_a_second"], mine["switches"]) == (1, True, True)
+        ref = mine["passkeys"][0]["ref"]
+        renamed = client.post(f"/api/passkeys/{ref}/rename", json={"name": "Laptop"}, headers=HERE)
+        assert renamed.json()["passkeys"][0]["name"] == "Laptop"
+        last = client.post(f"/api/passkeys/{ref}/remove", json={}, headers=HERE)
+        assert (last.status_code, last.json()) == (409, {"detail": "passkey.last_one"})
 
 
 def test_a_fresh_install_sets_up_its_first_passkey_on_the_sign_in_page_with_no_code(
@@ -532,7 +542,7 @@ def test_a_database_that_fails_at_start_is_explained(ui: Path, capsys: pytest.Ca
 
 def test_enrol_passkey_needs_switches(ui: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert dashboard.main(["--enrol-passkey"], static_dir=ui, serve=lambda *_: None) == 1
-    assert "--enrol-passkey needs --switches" in capsys.readouterr().out
+    assert "--recover-owner needs --switches" in capsys.readouterr().out  # its new name
 
 
 def test_uptime_switched_off_checks_nothing_at_the_next_start(

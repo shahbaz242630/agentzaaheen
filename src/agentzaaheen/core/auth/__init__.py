@@ -12,9 +12,10 @@ What it does:
 
 Public interface:
     ``Site``, ``Challenges``, ``enrol_options``, ``verify_enrol``,
-    ``approve_options``, ``verify_approval``, ``NewPasskey``, ``KnownPasskey``,
-    ``PasskeyError``, ``CHALLENGE_TTL``, ``SIGN_IN``, ``FIRST_RUN``; ``Sessions``, ``SessionCheck``,
-    ``Started``, ``SignInWait``, ``IDLE_AFTER``, ``LONGEST``, ``MAX_LIVE``.
+    ``approve_options``, ``verify_approval``, ``NewPasskey``, ``KnownPasskey``, ``PasskeyUser``,
+    ``credential_id_of``, ``credential_ref``,
+    ``PasskeyError``, ``CHALLENGE_TTL``, ``SIGN_IN``, ``FIRST_RUN``, ``ADD``; ``Sessions``, ``SessionCheck``,
+    ``Started``, ``SignInWait``, ``IDLE_AFTER``, ``LONGEST``, ``MAX_LIVE`` (sessions per person).
 
 How to test:
     ``uv run pytest tests/unit/test_auth_passkeys.py tests/unit/test_auth_sessions.py``
@@ -28,6 +29,7 @@ Must never:
 """
 
 from agentzaaheen.core.auth.passkeys import (
+    ADD,
     CHALLENGE_TTL,
     FIRST_RUN,
     SIGN_IN,
@@ -35,8 +37,11 @@ from agentzaaheen.core.auth.passkeys import (
     KnownPasskey,
     NewPasskey,
     PasskeyError,
+    PasskeyUser,
     Site,
     approve_options,
+    credential_id_of,
+    credential_ref,
     enrol_options,
     verify_approval,
     verify_enrol,
@@ -52,6 +57,7 @@ from agentzaaheen.core.auth.sessions import (
 )
 
 __all__ = [
+    "ADD",
     "CHALLENGE_TTL",
     "FIRST_RUN",
     "IDLE_AFTER",
@@ -62,12 +68,15 @@ __all__ = [
     "KnownPasskey",
     "NewPasskey",
     "PasskeyError",
+    "PasskeyUser",
     "SessionCheck",
     "Sessions",
     "SignInWait",
     "Site",
     "Started",
     "approve_options",
+    "credential_id_of",
+    "credential_ref",
     "enrol_options",
     "verify_approval",
     "verify_enrol",

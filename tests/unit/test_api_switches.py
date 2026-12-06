@@ -273,13 +273,15 @@ def test_passkey_status_and_set_up() -> None:
     switches = FakeSwitches()
     c = client(switches)
     assert c.get("/api/passkey").json() == {
-        "enrolled": False, "enrolment_open": True, "first_run_open": False, "set_up_at": None
+        "enrolled": False, "enrolment_open": True, "first_run_open": False, "set_up_at": None,
+        "keeps_others": False,
     }  # fmt: skip
     options = c.post("/api/passkey/enrol/options", json={"code": "0a1b2c3d"}, headers=OURS)
     assert options.json() == {"options": {"challenge": "xyz"}}
     done = c.post("/api/passkey/enrol", json={"code": "0a1b2c3d", "credential": {"id": "n"}}, headers=OURS)
     assert done.json() == {
-        "enrolled": True, "enrolment_open": False, "first_run_open": False, "set_up_at": None
+        "enrolled": True, "enrolment_open": False, "first_run_open": False, "set_up_at": None,
+        "keeps_others": False,
     }  # fmt: skip
     assert switches.calls == [("enrol_options", "0a1b2c3d"), ("enrol", ("0a1b2c3d", {"id": "n"}))]
 
@@ -302,7 +304,8 @@ def test_an_odd_set_up_code_is_refused_before_anything(body: object) -> None:
 def test_without_a_database_there_is_no_passkey() -> None:
     c = client(None)
     assert c.get("/api/passkey").json() == {
-        "enrolled": False, "enrolment_open": False, "first_run_open": False, "set_up_at": None
+        "enrolled": False, "enrolment_open": False, "first_run_open": False, "set_up_at": None,
+        "keeps_others": False,
     }  # fmt: skip
     response = c.post("/api/passkey/enrol/options", json={"code": "0a1b2c3d"}, headers=OURS)
     assert (response.status_code, response.json()["detail"]) == (503, "registry.read_only")

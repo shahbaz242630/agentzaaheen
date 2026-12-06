@@ -684,6 +684,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Check --model-url (http://127.0.0.1 with a port, or https to our server) and the laptop "
         "database; the import is tried again at the next start.",
     ),
+    "identity_recovered": LogEvent(
+        "warning",
+        what="An owner was recovered with the start-up code: {actor} has a new passkey.",
+        why="The dashboard was started with --recover-owner and its code was typed on the page (ADR-042); "
+        "unless the start said to keep them, that owner's other passkeys stopped working.",
+        next="If the owner did not just recover their account, treat this computer as unsafe and recover "
+        "again from a terminal you trust.",
+    ),
+    "own_passkey_decided": LogEvent(
+        "info",
+        what="A change to a person's own passkeys ({action}) ended as {verdict}.",
+        why="A signed-in person added, renamed or removed one of their passkeys on the Your passkeys "
+        "page; the audit log keeps the same decision.",
+    ),
     "passkey_first_run_set_up": LogEvent(
         "warning",
         what="The first passkey was set up on this computer's sign-in page, with no code.",
@@ -717,7 +731,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="A dashboard sign-in ended ({reason}).",
         why="Sign-ins end on Sign out, after 3 hours with nothing done, after 12 hours at most, "
-        "or when a 4th sign-in replaces the oldest.",
+        "or when a person's 4th sign-in replaces their oldest.",
     ),
     "sign_in_failed": LogEvent(
         "warning",

@@ -84,7 +84,9 @@ export function PasskeyPanel({ status, onAddress, busy, onSetUp }: Props) {
       {replacing && (
         <p className="flex items-start gap-2 text-[13px] text-ink">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
-          Only do this if your passkey is lost: your current passkey stops working as soon as the new one is set up.
+          {status.keeps_others === true
+            ? "This adds a new passkey for the owner; their other passkeys keep working."
+            : "Only do this if your passkeys are lost: the owner's other passkeys stop working as soon as the new one is set up."}
         </p>
       )}
       <form
