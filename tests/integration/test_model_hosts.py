@@ -410,6 +410,10 @@ def test_the_dashboard_imports_at_start_once_and_lists_the_host(ui: Path, laptop
                     "embed_dims": None,
                     "verdict": None,
                     "tested_at": None,
+                    "warnings": [],
+                    "data_allowed": True,  # the imported host, untested: today's trust until its first test
+                    "known_cloud": False,
+                    "imported": True,
                 }
             ],
         }
