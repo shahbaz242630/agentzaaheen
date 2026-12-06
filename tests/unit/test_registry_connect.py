@@ -685,7 +685,8 @@ def test_a_microsoft_reader_reads_only_from_graph(tmp_path: Path) -> None:
     error = refused(
         tmp_path, outlook_manifest(GRAPH_READ, egress=["graph.microsoft.com", "evil.example.com"])
     )
-    assert "graph.microsoft.com" in error.message
+    assert error.code == "registry.bad_manifest"
+    assert error.message.endswith("a microsoft reader's egress is ['graph.microsoft.com']")
 
 
 def test_the_outlook_connector_we_ship_asks_for_read_only_and_nothing_else() -> None:
