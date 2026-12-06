@@ -31,7 +31,9 @@ address's path, a key or a slot.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
+import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -269,11 +271,17 @@ def normalized(draft: HostDraft) -> HostDraft | HostVerdict:  # noqa: PLR0911  #
     return replace(draft, base_url=base, upstream_model=model)
 
 
+# A key made fresh for each run: a fingerprint only has to match within this process (a passed Test, then
+# the add it allows, minutes apart), so a pasted secret is never hashed in a way anyone could test guesses
+# against outside it.
+_RUN_KEY = secrets.token_bytes(32)
+
+
 def _secret_hash(value: str | SecretStr | None) -> str:
     if value is None:
         return "-"
     plain = value if isinstance(value, str) else value.get_secret_value()
-    return hashlib.sha256(plain.encode("utf-8")).hexdigest()
+    return hmac.new(_RUN_KEY, plain.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def fingerprint(draft: HostDraft) -> str:
