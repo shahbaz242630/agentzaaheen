@@ -76,12 +76,15 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND as MCP_TARGET_KIND
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat, seat_for
+from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
+from agentzaaheen.core.policy.tool_grants import GRANTED_ONLY
 from agentzaaheen.core.registry.roles import tools_of
 from agentzaaheen.core.runner.agent import AgentResult, AgentWork, MessageDraft, RunTicket, SystemWork, _mint
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings, check_messages
 from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, NeedsALookError
 from agentzaaheen.core.sdk import (
+    Action,
     DataClass,
     Finding,
     RunOutcome,
@@ -111,6 +114,8 @@ from agentzaaheen.core.store import (
 
 # Not the agent's own: a workspace's tools for one run, e.g. its Our server folders (F18 slice 3b).
 WorkspaceTools = Callable[[UUID], Awaitable[RunTools]]
+# The built-in tools a person gave one agent of one workspace (ADR-045 E4: email.draft).
+Grants = Callable[[UUID, UUID], Awaitable[frozenset[str]]]
 _FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
 _CODE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 _SYSTEM = UUID("6f1c7c9e-2b1d-5e57-9a54-7a7a3b0e5c11")  # the namespace of built-in jobs' fixed ids
@@ -130,6 +135,7 @@ class RunCode(StrEnum):
     TOO_MANY_TOOLS = "run.too_many_tools"
     UNKNOWN_TOOL = "run.unknown_tool"
     TOOL_NOT_IN_ROLE = "run.tool_not_in_role"  # its frozen job card does not name it (F15)
+    TOOL_NOT_GRANTED = "run.tool_not_granted"  # a tool that needs a person's yes it was not given (E4)
     TOOL_ABOVE_PERMISSION = "run.tool_above_permission"
     START_NOT_WRITTEN = "run.start_not_written"
     TIME_BUDGET = "run.time_budget"
@@ -186,7 +192,9 @@ class Runner:
         door_checks: DoorChecks | None = None,
         mcp_tools: AgentMcpTools | None = None,
         workspace_tools: WorkspaceTools | None = None,
+        grants: Grants | None = None,
     ) -> None:
+        self._grants = grants  # which tools that need a person's yes each agent was given (none: no one)
         self._db = db
         self._model = model  # agents never get it: only a CheckedModel that answers in their shape
         self._names = names  # our customers' names, for the leak check (none: names are not checked)
@@ -224,7 +232,11 @@ class Runner:
         if pack is None:
             return await self._denied(scope, who, RunCode.NO_FROZEN_PACK, now)
         named = tools_of(pack.files.get("ROLE.md", ""))
-        work = self._with_role_tools(work, named, pack.permission)
+        # A tool that needs a person's yes (email.draft) is only eligible from the card until it was given.
+        ungranted = GRANTED_ONLY - await self._granted(workspace_id, agent_id)
+        work = self._with_role_tools(work, named - ungranted, pack.permission)
+        if work.tools & ungranted:
+            return await self._denied(scope, who, RunCode.TOOL_NOT_GRANTED, now)
         refused = self._check_tools(work, agent.role_id, pack.permission, named=named)
         if refused is not None:
             return await self._denied(scope, who, refused, now)
@@ -389,10 +401,25 @@ class Runner:
             project=ProjectPolicy(project_id=workspace_id, ceiling=ceiling),
             specs={**given.specs, **self._tools},
             runs={**given.runs, **self._tool_runs, **self._own_runs(found, work.tools)},
-            checks=self._door_checks.with_owner(MCP_TARGET_KIND, given.owns),
+            checks=self._door_checks.with_workspace(found.args, found.owners).with_owner(
+                MCP_TARGET_KIND, given.owns
+            ),
             names=await self._known_names(),
             clock=self._clock,
+            # How the workspace builds the proposals of our own draft tools this run holds (email.draft).
+            drafters={n: d for n, d in found.drafters.items() if n in work.tools and n in self._tools},
         )
+
+    async def _granted(self, workspace_id: UUID, agent_id: UUID) -> frozenset[str]:
+        """The tools that need a person's yes this agent was given; none if they cannot be read."""
+        if self._grants is None:
+            return frozenset()
+        try:
+            return await self._grants(workspace_id, agent_id)
+        except Exception as exc:  # noqa: BLE001  # not known to be given is not given (fail closed)
+            say(self._log, "agent_tools_unreadable", agent_id=str(agent_id),
+                code=f"runner.grants.{type(exc).__name__.lower()}"[:60])  # fmt: skip
+            return frozenset()
 
     async def _workspace_found(self, workspace_id: UUID) -> RunTools:
         """What the workspace offers this run (nothing if it has no tools or they fail)."""
@@ -622,6 +649,7 @@ class Runner:
             run_id=start.run_id,
             extra={"outcome": outcome.value},
         )
+        await self._said_drafts(start, workspace, door.proposals)
         kept = [m for m in messages if m.id not in closed]
         refused += [_THREAD_CLOSED] * (len(messages) - len(kept))
         await self._said_posts(start, workspace, kept, posts_held)
@@ -698,6 +726,29 @@ class Runner:
                 now=self._clock(),
                 run_id=start.run_id,
                 extra={"held_back": str(held_back)},
+            )
+
+    async def _said_drafts(self, start: RunStart, workspace: UUID, proposals: Sequence[Action]) -> None:
+        """A line and an audit entry per email draft kept with the run (references only, never words)."""
+        for action in proposals:
+            if action.target_kind != EMAIL_THREAD:
+                continue
+            outcome = "ready" if action.leak_check_passed else "held"
+            say(self._log, "email_draft_proposed", role=start.role_id, run_id=str(start.run_id),
+                outcome=outcome)  # fmt: skip
+            await self._audit(
+                "email.draft_proposed",
+                AuditOutcome.ALLOW if action.leak_check_passed else AuditOutcome.DENY,
+                "email.draft_ready" if action.leak_check_passed else "email.draft_held",
+                workspace_id=workspace,
+                agent_id=start.agent_id,
+                now=self._clock(),
+                run_id=start.run_id,
+                extra={
+                    "action_id": str(action.id),
+                    "email": f"email:{action.target_ref}",
+                    "tainted": str(action.tainted).lower(),
+                },
             )
 
     async def _said_refused(self, start: RunStart, workspace: UUID, refused: Sequence[str]) -> None:

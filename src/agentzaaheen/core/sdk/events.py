@@ -1744,6 +1744,40 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="An agent whose job card lists email.read reads its own project's stored emails, fenced as "
         "untrusted; after that its run can no longer use any tool that reaches outside.",
     ),
+    # ---- email drafts as proposals (ADR-045 E4): codes and references, never an address or a reply's words
+    "email_tool_unreadable": LogEvent(
+        "warning",
+        what="The stored emails of {project} could not be read for {tool} ({code}), so this run can draft "
+        "no reply.",
+        why="A draft may only answer an email stored for this project; without them every draft call is "
+        "refused, never guessed.",
+        next="Check that the database is running; the next run reads them again.",
+    ),
+    "email_draft_proposed": LogEvent(
+        "info",
+        what="The {role} agent drafted an email reply in run {run_id}; it is {outcome} and waits for a "
+        "person.",
+        why="An email draft is only a proposal: nothing is sent. An owner or admin reads it with the email, "
+        "and copies the text to send it by hand (held: it failed the leak check and can never be used).",
+    ),
+    "email_draft_edited": LogEvent(
+        "info",
+        what="A person edited an email draft: a new proposal by them replaced it ({outcome}).",
+        why="An edit is never a change in place: it is a new proposal marked edited by that person, checked "
+        "again (the body rules and the customer-scoped leak check).",
+    ),
+    "email_draft_decided": LogEvent(
+        "info",
+        what="A step on an email draft ({action}) ended as {verdict}.",
+        why="Owners and admins edit, reject or copy email drafts; nothing is sent by Agent Zaaheen in this "
+        "step. The audit log keeps the same step, without the email's words.",
+    ),
+    "tool_grant_decided": LogEvent(
+        "info",
+        what="Giving or taking a built-in tool ({action}, {tool}) ended as {verdict}.",
+        why="A tool like email.draft is only eligible from a job card; an owner or admin must also say yes "
+        "with their passkey for that agent. The audit log keeps the same decision.",
+    ),
 }
 
 # Registered ahead of the code that says them (F21 slice 1), so every slice uses the same names and words.

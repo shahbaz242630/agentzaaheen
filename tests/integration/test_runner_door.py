@@ -326,9 +326,9 @@ async def _actions(test_db: ScratchDb) -> list[asyncpg.Record]:
 
 def test_a_draft_never_runs_it_becomes_a_proposal(test_db: ScratchDb, library: RoleLibrary) -> None:
     target = Target(kind="email", ref="eva-support")
-    answers, during = calls(("email.draft", {"text": "Eva is back up."}, target))
+    answers, during = calls(("notes.draft", {"text": "Eva is back up."}, target))
     checks = DoorChecks(owners={"email": lambda _project, t: t.ref == "eva-support"})
-    agent = FakeAgent(role_id="sales", tools=frozenset({"email.draft"}), during=during)
+    agent = FakeAgent(role_id="sales", tools=frozenset({"notes.draft"}), during=during)
     audited = go(test_db, library, agent, Ran(), role="sales", checks=checks)
     (answer,) = answers
     assert answer.allowed
@@ -336,7 +336,7 @@ def test_a_draft_never_runs_it_becomes_a_proposal(test_db: ScratchDb, library: R
     assert "nothing was sent" in answer.text
     (row,) = run(_actions(test_db))
     assert (row["tool"], row["level"], row["status"], row["leak_check_passed"]) == (
-        "email.draft",
+        "notes.draft",
         "draft",
         "proposed",
         True,
@@ -348,12 +348,12 @@ def test_a_proposal_carrying_customer_details_is_held_and_can_never_be_approved(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
     target = Target(kind="email", ref="eva-support")
-    answers, during = calls(("email.draft", {"text": "Tell fatima@example.com"}, target))
+    answers, during = calls(("notes.draft", {"text": "Tell fatima@example.com"}, target))
     checks = DoorChecks(owners={"email": lambda _project, _t: True})
     go(
         test_db,
         library,
-        FakeAgent(role_id="sales", tools=frozenset({"email.draft"}), during=during),
+        FakeAgent(role_id="sales", tools=frozenset({"notes.draft"}), during=during),
         Ran(),
         role="sales",
         checks=checks,
@@ -367,12 +367,12 @@ def test_a_draft_for_a_target_this_workspace_does_not_own_is_refused(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
     target = Target(kind="email", ref="someone-elses")
-    answers, during = calls(("email.draft", {"text": "Hi"}, target), ("email.draft", {"text": "Hi"}))
+    answers, during = calls(("notes.draft", {"text": "Hi"}, target), ("notes.draft", {"text": "Hi"}))
     checks = DoorChecks(owners={"email": lambda _project, t: t.ref == "eva-support"})
     go(
         test_db,
         library,
-        FakeAgent(role_id="sales", tools=frozenset({"email.draft"}), during=during),
+        FakeAgent(role_id="sales", tools=frozenset({"notes.draft"}), during=during),
         Ran(),
         role="sales",
         checks=checks,
@@ -382,7 +382,7 @@ def test_a_draft_for_a_target_this_workspace_does_not_own_is_refused(
 
 
 def test_a_target_kind_with_no_owner_check_is_never_owned() -> None:
-    spec = SPECS["email.draft"]
+    spec = SPECS["notes.draft"]
     assert DoorChecks().owns_target(EVA, Target(kind="email", ref="x")) is False
     assert DoorChecks().validate_args(spec, {"a": 1}) is None
 
@@ -414,9 +414,9 @@ def test_the_state_only_goes_up(test_db: ScratchDb, library: RoleLibrary) -> Non
 
 def test_the_same_proposal_twice_in_a_run_is_one_proposal(test_db: ScratchDb, library: RoleLibrary) -> None:
     target = Target(kind="email", ref="eva-support")
-    answers, during = calls(("email.draft", {"text": "Hi"}, target), ("email.draft", {"text": "Hi"}, target))
+    answers, during = calls(("notes.draft", {"text": "Hi"}, target), ("notes.draft", {"text": "Hi"}, target))
     checks = DoorChecks(owners={"email": lambda _project, _t: True})
-    agent = FakeAgent(role_id="sales", tools=frozenset({"email.draft"}), during=during)
+    agent = FakeAgent(role_id="sales", tools=frozenset({"notes.draft"}), during=during)
     go(test_db, library, agent, Ran(), role="sales", checks=checks)
     assert answers[0].proposal_id == answers[1].proposal_id
     assert len(run(_actions(test_db))) == 1
@@ -442,9 +442,9 @@ def test_a_runs_proposals_are_saved_with_its_end_even_when_it_then_fails(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
     target = Target(kind="email", ref="eva-support")
-    _answers, during = calls(("email.draft", {"text": "Hi"}, target))
+    _answers, during = calls(("notes.draft", {"text": "Hi"}, target))
     checks = DoorChecks(owners={"email": lambda _project, _t: True})
-    agent = FakeAgent(role_id="sales", tools=frozenset({"email.draft"}), during=during, crash=True)
+    agent = FakeAgent(role_id="sales", tools=frozenset({"notes.draft"}), during=during, crash=True)
     go(test_db, library, agent, Ran(), role="sales", checks=checks)
     (row,) = run(_actions(test_db))
     assert row["status"] == "proposed"
@@ -452,9 +452,9 @@ def test_a_runs_proposals_are_saved_with_its_end_even_when_it_then_fails(
 
 def test_a_proposal_naming_one_of_our_customers_is_held(test_db: ScratchDb, library: RoleLibrary) -> None:
     target = Target(kind="email", ref="eva-support")
-    answers, during = calls(("email.draft", {"text": "Fatima Al Mansoori asked for a refund."}, target))
+    answers, during = calls(("notes.draft", {"text": "Fatima Al Mansoori asked for a refund."}, target))
     checks = DoorChecks(owners={"email": lambda _project, _t: True})
-    agent = FakeAgent(role_id="sales", tools=frozenset({"email.draft"}), during=during)
+    agent = FakeAgent(role_id="sales", tools=frozenset({"notes.draft"}), during=during)
     go(test_db, library, agent, Ran(), role="sales", checks=checks)
     assert "can never be approved" in answers[0].text
     (row,) = run(_actions(test_db))
@@ -514,12 +514,12 @@ def test_switches_that_cannot_be_read_mean_no_call(
 
 def test_at_most_twenty_proposals_per_run(test_db: ScratchDb, library: RoleLibrary) -> None:
     target = Target(kind="email", ref="eva-support")
-    steps = [("email.draft", {"text": f"Note {n}"}, target) for n in range(21)]
+    steps = [("notes.draft", {"text": f"Note {n}"}, target) for n in range(21)]
     answers, during = calls(*steps)
     checks = DoorChecks(owners={"email": lambda _project, _t: True})
     agent = FakeAgent(
         role_id="sales",
-        tools=frozenset({"email.draft"}),
+        tools=frozenset({"notes.draft"}),
         budget=Budget(steps=50, tokens=10_000, seconds=30),
         during=during,
     )

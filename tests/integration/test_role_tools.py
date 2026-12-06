@@ -73,8 +73,8 @@ def test_a_tool_the_card_does_not_name_is_refused_before_the_run(test_db: Scratc
     ("row", "permission", "offered"),
     [
         ("uptime.read, read.t1, web.search", "Read", {"uptime.read", "read.t1"}),  # web.search not built
-        ("uptime.read, email.draft", "Read", {"uptime.read"}),  # a draft tool is above Read
-        ("uptime.read, email.draft", "Draft", {"uptime.read", "email.draft"}),
+        ("uptime.read, notes.draft", "Read", {"uptime.read"}),  # a draft tool is above Read
+        ("uptime.read, notes.draft", "Draft", {"uptime.read", "notes.draft"}),
         ("None", "Draft", set()),
     ],
 )

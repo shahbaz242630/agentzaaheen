@@ -118,6 +118,13 @@ class Operation(StrEnum):
     REMOVE_FOLDER = "remove_folder"  # forget a laptop folder, or switch it off: less access
     POST_MESSAGE = "post_message"  # a person's own message on a workspace's board
     PROPOSE_AGAIN = "propose_again"  # copy a failed proposal into a new one, still to be approved
+    # ADR-045 E4: letting an agent draft email replies widens what it can do (a passkey); taking it away
+    # does not. Reading an email draft (the customer's email and the reply) is for the approvers only, and
+    # an edit is a new proposal by that person: neither sends anything.
+    GIVE_EMAIL_DRAFT = "give_email_draft"
+    TAKE_EMAIL_DRAFT = "take_email_draft"
+    READ_EMAIL_DRAFT = "read_email_draft"
+    EDIT_EMAIL_DRAFT = "edit_email_draft"
     # ADR-042 slice 3: a person's own passkeys (never anyone else's). Adding one is a new way into the
     # account, and removing one could lock its owner out or leave only a stolen device in: both need a
     # step-up with one of that person's own passkeys (removing: a *different* one). A name changes nothing.
@@ -163,6 +170,11 @@ REDUCES_RISK = frozenset(
         Operation.POST_MESSAGE,
         # Proposing changes nothing: only an approval with a passkey does (ADR-SEC-011).
         Operation.PROPOSE_AGAIN,
+        # ADR-045 E4: taking the email-draft tool away; reading or editing a draft (an edit is a new proposal,
+        # nothing sends). All three are an admin's: members and viewers see counts only.
+        Operation.TAKE_EMAIL_DRAFT,
+        Operation.READ_EMAIL_DRAFT,
+        Operation.EDIT_EMAIL_DRAFT,
         # A passkey's name opens nothing and closes nothing.
         Operation.RENAME_PASSKEY,
     }

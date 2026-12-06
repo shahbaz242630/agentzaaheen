@@ -74,6 +74,7 @@ from agentzaaheen.core.store import (
 from agentzaaheen.core.store.db import _SET_SCOPE as SET_SCOPE  # the exact statement the store runs
 from agentzaaheen.core.store.email import EmailMessages, start_in
 from agentzaaheen.core.store.email_triage import Classification, EmailTriageRows
+from agentzaaheen.core.store.tool_grants import ToolGrant, ToolGrantRows
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_email_store import message as walled_email
 from tests.integration.test_policy_ledger import draft
@@ -194,6 +195,8 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await servers.approve(server_id, fingerprint="a" * 64, read_only=("search",), by=CHAIRMAN, at=NOW)
         given = GivenMcpTool(agent_id, server_id, "search", "read", "a" * 64, CHAIRMAN, NOW, NOW)
         await AgentMcpToolRows(here).give(given)
+        # A built-in tool a person gave the agent with a passkey (ADR-045 E4).
+        await ToolGrantRows(here).give(ToolGrant(agent_id, "email.draft", CHAIRMAN, NOW, NOW))
         await McpCallRows(db.scoped(TENANT)).add(
             McpCallRecord(
                 uuid4(), server_id, uuid4(), "search", NOW, "mcp_call.done", None, True, False, 2, None, 5
@@ -490,4 +493,5 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     left = run(body())
     assert "board_messages" in left
     assert "agent_mcp_tools" in left
+    assert "agent_tool_grants" in left
     assert {t: n for t, n in left.items() if n} == {}

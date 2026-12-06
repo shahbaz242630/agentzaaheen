@@ -42,6 +42,11 @@ DOORS = {
     # Custom MCP tools given to agents: the workspace comes from the API door's address or the runner's
     # own (from the job's saved record).
     "src/agentzaaheen/core/policy/agent_mcp_tools.py",
+    # Built-in tool grants (ADR-045 E4: email.draft): the API door's address, or the runner's own.
+    "src/agentzaaheen/core/policy/tool_grants.py",
+    # Email drafts (ADR-045 E4): the workspace comes from the API door's address; a draft, its email and
+    # an edit are read and kept only behind that workspace's wall.
+    "src/agentzaaheen/core/api/email_drafts.py",
     # The Claude key's slot: always the fixed Agent Zaaheen workspace (Chairman, 25 Oct 2026), never chosen.
     "tools/vault_key.py",
     # Chat records: the workspace comes from the API door's address, or is Agent Zaaheen's for the Board's

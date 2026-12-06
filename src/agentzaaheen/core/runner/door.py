@@ -46,8 +46,9 @@ from agentzaaheen.core.policy import (
     decide,
     load_kill_switches,
 )
+from agentzaaheen.core.policy.agent_mcp_tools import Drafter
 from agentzaaheen.core.policy.ledger import Ledger
-from agentzaaheen.core.runner.leak import checked_action
+from agentzaaheen.core.runner.leak import CustomerScope, checked_action
 from agentzaaheen.core.sdk import (
     Action,
     ActionLevel,
@@ -97,6 +98,10 @@ class DoorChecks:
         """The same checks, with ``owner`` deciding targets of ``kind`` (for one run's own tools)."""
         return DoorChecks(self._args, {**self._owners, kind: owner})
 
+    def with_workspace(self, args: Mapping[str, ArgsCheck], owners: Mapping[str, TargetOwner]) -> DoorChecks:
+        """The same checks, plus a workspace's own argument checks and target owners (ours win)."""
+        return DoorChecks({**args, **self._args}, {**owners, **self._owners})
+
     def validate_args(self, spec: ToolSpec, args: Mapping[str, object]) -> str | None:
         """Plain data under the size cap, then the tool's own check if it has one."""
         try:
@@ -136,7 +141,9 @@ class ToolDoor:
         checks: DoorChecks,
         names: KnownNames | None,
         clock: Callable[[], datetime],
+        drafters: Mapping[str, Drafter] | None = None,
     ) -> None:
+        self._drafters = dict(drafters or {})  # how a draft tool's proposal is built (e.g. email.draft)
         self._db = db
         self._tenant = tenant_id
         self._state = state
@@ -216,7 +223,19 @@ class ToolDoor:
             return await self._said(spec.name, "gate.missing_target")
         if len(self._proposals) >= MAX_PROPOSALS:
             return await self._said(spec.name, "door.too_many_proposals")
-        sent = json.dumps(dict(call.args), sort_keys=True, ensure_ascii=False, default=str)
+        payload: dict[str, object] = dict(call.args)
+        customer: CustomerScope | None = None
+        drafter = self._drafters.get(spec.name)
+        if drafter is not None:  # code builds what is proposed (e.g. the recipient from the stored email)
+            try:
+                plan = drafter(call.args, target)
+            except Exception:  # noqa: BLE001  # a drafter that fails proposes nothing, never ends the run
+                return await self._said(spec.name, "door.draft_failed")
+            if isinstance(plan, str):
+                return await self._said(spec.name, plan[:64])
+            payload = dict(plan.payload)
+            customer = None if plan.recipient is None else CustomerScope(plan.recipient)
+        sent = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
         key = hashlib.sha256(f"{self._state.run_id}:{spec.name}:{target.ref}:{sent}".encode()).hexdigest()
         action, check = checked_action(
             tenant_id=self._tenant,
@@ -224,13 +243,14 @@ class ToolDoor:
             run_id=self._state.run_id,
             tool=spec.name,
             level=ActionLevel.DRAFT if spec.level is ToolLevel.DRAFT else ActionLevel.ACT,
-            payload=dict(call.args),
+            payload=payload,
             target_kind=target.kind,
             target_ref=target.ref,
             data_classes=[self._state.data_class],
             idempotency_key=key,
             names=self._names,
             tainted=tainted,
+            customer=customer,
         )
         same = next((p for p in self._proposals if p.idempotency_key == action.idempotency_key), None)
         if same is None:

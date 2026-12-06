@@ -24,7 +24,7 @@ Know within 60 seconds when anything is down.
 
 # The tools the runner tests use (F15: a run may use only the tools its frozen job card names).
 TEST_TOOLS = (
-    "uptime.read, uptime.state, email.draft, notes.read, web.search, web.fetch, sums.read, nobody.knows, "
+    "uptime.read, uptime.state, notes.draft, notes.read, web.search, web.fetch, sums.read, nobody.knows, "
     "healthchecks.read, certs.read, domains.read, targets.read, "
     "read.t0, read.t1, read.t2, read.t3, read.t4, read.t5, read.t6"
 )

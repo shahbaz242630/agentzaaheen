@@ -1,0 +1,218 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { EmailDraft, EmailDrafts } from "../api";
+import { EmailDraftGrant, EmailDraftsPanel } from "./EmailDraftsPanel";
+
+const ID = "11111111-2222-4333-8444-555555555555";
+const EMAIL = "33333333-2222-4333-8444-555555555555";
+const AGENT = "44444444-2222-4333-8444-555555555555";
+const BASE = `/api/workspaces/eva/email-drafts/${ID}`;
+const SENDING = "Sending comes in a later step; copy the text to send it yourself from Gmail or Outlook.";
+const draft: EmailDraft = {
+  id: ID,
+  created_at: "2026-12-07T09:00:00Z",
+  to: "customer@example.com",
+  body: "Hi, it ships today. <img src=x onerror=alert(1)> https://example.com",
+  edited_by: null,
+  tainted: true,
+  held: false,
+  leak_hits: [],
+  email: {
+    id: EMAIL,
+    received_at: "2026-12-07T08:00:00Z",
+    sender: "customer@example.com",
+    subject: "Where is my order?",
+    body: "<script>alert(1)</script> Please help.",
+    attachments: 1,
+    mail_class: "L4",
+    category: "money",
+    rule_ids: ["severe.money"],
+  },
+};
+const page = (drafts: EmailDraft[], may_read = true): EmailDrafts => ({
+  waiting: drafts.length || 1,
+  may_read,
+  sending: SENDING,
+  drafts,
+});
+
+type Route = [status: number, body: unknown];
+
+function serve(count: number, read: EmailDrafts, replies: Record<string, Route[]> = {}) {
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    if (init?.method !== "POST") {
+      const body = path.endsWith("/email-draft-grants")
+        ? { agents: [] }
+        : { waiting: count, may_read: false, sending: SENDING, drafts: [] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    }
+    if (path.endsWith("/email-drafts/read")) return Promise.resolve(new Response(JSON.stringify(read), { status: 200 }));
+    const [status, body] = replies[path]?.shift() ?? [404, { detail: "nope" }];
+    return Promise.resolve(new Response(JSON.stringify(body), { status }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function posts(fetch: ReturnType<typeof serve>) {
+  return (fetch.mock.calls as unknown as [string, RequestInit | undefined][])
+    .filter(([, init]) => init?.method === "POST")
+    .map(([path, init]) => ({ path, body: JSON.parse((init?.body as string | undefined) ?? "{}") as unknown }));
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("EmailDraftsPanel", () => {
+  it("shows the email and the draft as plain text, with no send button", async () => {
+    serve(1, page([draft]));
+    const { container } = render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Where is my order?")).toBeInTheDocument();
+    expect(screen.getByText(draft.body)).toBeInTheDocument(); // the words, not markup
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("a")).toBeNull(); // no auto-links
+    expect(screen.getByText(/L4 severe \(money\)/)).toBeInTheDocument();
+    expect(screen.getByText("Rules: severe.money")).toBeInTheDocument();
+    expect(screen.getByText(/Sending comes in a later step/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve|send/i })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy text" })).toBeInTheDocument();
+  });
+
+  it("tells members the count only and asks for no drafts when none wait", async () => {
+    const fetch = serve(2, page([], false));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/Only owners and admins can read/)).toBeInTheDocument();
+    cleanup();
+    const none = serve(0, page([]));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("No email drafts waiting.")).toBeInTheDocument();
+    expect(posts(none)).toEqual([]); // nothing was asked for the drafts themselves
+    expect(posts(fetch).map((p) => p.path)).toEqual(["/api/workspaces/eva/email-drafts/read"]);
+  });
+
+  it("copies the text and counts the copy, and hides Copy for a held draft", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    const fetch = serve(1, page([draft]), { [`${BASE}/copied`]: [[200, { verdict: "email_draft.copied", detail: null, page: page([draft]) }]] });
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Copy text" }));
+    expect(writeText).toHaveBeenCalledWith(draft.body);
+    expect(await screen.findByText(/Copied. Paste it/)).toBeInTheDocument();
+    expect(posts(fetch).map((p) => p.path)).toContain(`${BASE}/copied`);
+    cleanup();
+    serve(1, page([{ ...draft, held: true, leak_hits: ["email"] }]));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/Held by the leak check: email/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy text" })).toBeNull();
+  });
+
+  it("says so when the browser will not copy", async () => {
+    serve(1, page([draft]));
+    vi.stubGlobal("navigator", { clipboard: { writeText: () => Promise.reject(new Error("no")) } });
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Copy text" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/copy it by hand/);
+  });
+
+  it("saves an edit as a new draft and says why a refused one was refused", async () => {
+    const edited = { ...draft, id: EMAIL, body: "My own words.", edited_by: "user:x" };
+    const fetch = serve(1, page([draft]), {
+      [`${BASE}/edit`]: [
+        [409, { detail: "email.link_not_allowed" }],
+        [200, { verdict: "email_draft.edited", detail: null, page: page([edited]) }],
+      ],
+    });
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText(/Your reply/);
+    await userEvent.clear(box);
+    await userEvent.type(box, "My own words.");
+    await userEvent.click(screen.getByRole("button", { name: "Save as a new draft" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Links are not allowed/);
+    await userEvent.click(screen.getByRole("button", { name: "Save as a new draft" }));
+    expect(await screen.findByText("Edited by a person")).toBeInTheDocument();
+    expect(posts(fetch).filter((p) => p.path === `${BASE}/edit`)[0]?.body).toEqual({ body: "My own words." });
+  });
+
+  it("cancels an edit and rejects a draft at once", async () => {
+    const fetch = serve(1, page([draft]), {
+      [`${BASE}/reject`]: [[200, { verdict: "email_draft.rejected", detail: null, page: { ...page([]), waiting: 0 } }]],
+    });
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    expect(await screen.findByText("Rejected. Nothing was sent.")).toBeInTheDocument();
+    expect(posts(fetch).map((p) => p.path)).toContain(`${BASE}/reject`);
+  });
+
+  it("shows why the drafts could not be read", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify({ detail: "email_draft.store_unavailable" }), { status: 503 }))),
+    );
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/did not answer/)).toBeInTheDocument();
+  });
+});
+
+describe("EmailDraftGrant", () => {
+  function grants(given: string[], replies: Record<string, Route[]> = {}) {
+    const fetch = vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Promise.resolve(new Response(JSON.stringify({ agents: given }), { status: 200 }));
+      const [status, body] = replies[path]?.shift() ?? [404, { detail: "nope" }];
+      return Promise.resolve(new Response(JSON.stringify(body), { status }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+  }
+  const PATH = `/api/workspaces/eva/agents/${AGENT}/email-draft`;
+
+  it("asks for Windows Hello to allow drafts, and stops them at once", async () => {
+    class FakeCredential {
+      toJSON() {
+        return { id: "cred" };
+      }
+    }
+    vi.stubGlobal(
+      "PublicKeyCredential",
+      Object.assign(FakeCredential, {
+        parseCreationOptionsFromJSON: (o: unknown) => o,
+        parseRequestOptionsFromJSON: (o: unknown) => o,
+      }),
+    );
+    vi.stubGlobal("navigator", { credentials: { get: () => Promise.resolve(new FakeCredential()) } });
+    vi.stubGlobal("location", { hostname: "localhost", port: "8765" });
+    const fetch = grants([], {
+      [PATH]: [
+        [409, { detail: "tool_grant.needs_passkey" }],
+        [200, { agents: [AGENT] }],
+      ],
+      [`${PATH}/options`]: [[200, { options: { challenge: "c" } }]],
+      [`${PATH}/remove`]: [[200, { agents: [] }]],
+    });
+    render(<EmailDraftGrant slug="eva" agentId={AGENT} title="Support" />);
+    await userEvent.click(await screen.findByRole("button", { name: /Allow email drafts/ }));
+    expect(await screen.findByText(/Support may draft email replies/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop email drafts" }));
+    expect(await screen.findByText(/may not draft email replies yet/)).toBeInTheDocument();
+    expect(posts(fetch).map((p) => p.path)).toEqual([PATH, `${PATH}/options`, PATH, `${PATH}/remove`]);
+  });
+
+  it("says why a grant was refused, and shows nothing when grants cannot be read", async () => {
+    grants([AGENT], { [`${PATH}/remove`]: [[409, { detail: "tool_grant.not_allowed" }]] });
+    render(<EmailDraftGrant slug="eva" agentId={AGENT} title="Support" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop email drafts" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Only owners and admins/);
+    cleanup();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { status: 503 }))));
+    const { container } = render(<EmailDraftGrant slug="eva" agentId={AGENT} title="Support" />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(container).toBeEmptyDOMElement();
+  });
+});
