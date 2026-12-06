@@ -25,6 +25,9 @@ from agentzaaheen.core.api.email_reads import (
     emails_text,
     limit_of,
 )
+from agentzaaheen.core.policy import Target
+from agentzaaheen.core.policy.agent_mcp_tools import DraftPlan
+from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT, EMAIL_DRAFT_SPEC, EMAIL_THREAD
 from agentzaaheen.core.sdk import DataClass, SourceError, ToolLevel, Trust
 from agentzaaheen.core.store import Database, StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.core.store.email_triage import StoredEmail
@@ -52,7 +55,7 @@ def stored(mail_class: str | None = "L4", body: str | None = "Please refund me."
 
 
 def test_the_tool_is_a_read_of_untrusted_customer_data_that_reaches_nothing_outside() -> None:
-    assert EMAIL_TOOLS == {EMAIL_READ: EMAIL_READ_SPEC}
+    assert EMAIL_TOOLS == {EMAIL_READ: EMAIL_READ_SPEC, EMAIL_DRAFT: EMAIL_DRAFT_SPEC}
     assert EMAIL_READ_SPEC.level is ToolLevel.READ
     assert EMAIL_READ_SPEC.output_data_class is DataClass.CUSTOMER_PII
     assert EMAIL_READ_SPEC.result_trust is Trust.UNTRUSTED
@@ -144,7 +147,8 @@ def test_an_asked_agent_reads_only_its_own_workspace(
     assert tools.specs == {}  # the spec and the permission stay the runner's (the frozen job card)
     answer = call(tools.runs[EMAIL_READ]({"limit": 1}, None))
     assert answer.count("Email ") == 1
-    assert _Rows.asked == [((TENANT, SHOP.workspace_id), 1)]
+    # The newest 20 once as the run starts (what a draft may answer), then the read itself.
+    assert _Rows.asked == [((TENANT, SHOP.workspace_id), 20), ((TENANT, SHOP.workspace_id), 1)]
     said = capsys.readouterr().err
     assert '"event": "email_tool_read"' in said
     assert "Refund" not in said
@@ -162,3 +166,56 @@ def test_a_store_failure_is_a_refusal_not_a_crash(reads: EmailReads) -> None:
         call(run_tool({}, None))
     with pytest.raises(SourceError):
         call(run_tool({"limit": 99}, None))
+
+
+# ---- email.draft (ADR-045 E4): the target owner, the argument check and the drafter
+
+
+def test_a_draft_answers_only_a_stored_email_of_this_workspace_and_freezes_its_sender(
+    reads: EmailReads,
+) -> None:
+    first, newsletter = stored("L2"), stored("L0")
+    _Rows.found = [first, newsletter]
+    tools = run(reads.tools_for(SHOP.workspace_id))
+    mine, other = Target(kind=EMAIL_THREAD, ref=str(first.id)), Target(kind=EMAIL_THREAD, ref=str(uuid4()))
+    assert tools.owners[EMAIL_THREAD](SHOP.workspace_id, mine) is True
+    assert tools.owners[EMAIL_THREAD](SHOP.workspace_id, other) is False
+    assert tools.owners[EMAIL_THREAD](SHOP.workspace_id, Target(kind="ticket", ref=str(first.id))) is False
+    assert tools.args[EMAIL_DRAFT]({"body": "Thanks, we will look."}) is None
+    assert tools.args[EMAIL_DRAFT]({"body": "x", "to": "someone@example.com"}) == "email.bad_draft_shape"
+    plan = tools.drafters[EMAIL_DRAFT]({"body": "Thanks."}, mine)
+    assert plan == DraftPlan(
+        payload={"body": "Thanks.", "to": "customer@example.com"}, recipient="customer@example.com"
+    )
+    assert tools.drafters[EMAIL_DRAFT]({"body": "Thanks."}, other) == "gate.target_not_owned"
+    newsletter_target = Target(kind=EMAIL_THREAD, ref=str(newsletter.id))
+    assert tools.drafters[EMAIL_DRAFT]({"body": "Thanks."}, newsletter_target) == module.NO_REPLY
+    assert tools.drafters[EMAIL_DRAFT]({"body": "see https://example.com"}, mine) == "email.link_not_allowed"
+
+
+@pytest.mark.usefixtures("reads")
+def test_an_allowed_link_host_passes_only_when_it_is_named_exactly() -> None:
+    async def database() -> Database:
+        return cast(Database, _Db())
+
+    first = stored("L2")
+    _Rows.found, _Rows.fails = [first], False
+    reads = EmailReads(database, TENANT, lambda _w: SHOP, link_hosts=("Help.Example.com",))
+    tools = run(reads.tools_for(SHOP.workspace_id))
+    target = Target(kind=EMAIL_THREAD, ref=str(first.id))
+    assert isinstance(
+        tools.drafters[EMAIL_DRAFT]({"body": "See https://help.example.com/a"}, target), DraftPlan
+    )
+    assert (
+        tools.args[EMAIL_DRAFT]({"body": "See https://evil-help.example.com/a"}) == "email.link_not_allowed"
+    )
+
+
+def test_unreadable_emails_leave_nothing_to_answer(
+    reads: EmailReads, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reads = made()
+    _Rows.fails = True
+    tools = run(reads.tools_for(SHOP.workspace_id))
+    assert tools.owners[EMAIL_THREAD](SHOP.workspace_id, Target(kind=EMAIL_THREAD, ref=str(uuid4()))) is False
+    assert '"event": "email_tool_unreadable"' in capsys.readouterr().err

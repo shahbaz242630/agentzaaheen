@@ -84,8 +84,8 @@ TOOLS = {
         output_data_class=DataClass.PUBLIC,
         description="Read uptime.",
     ),
-    "email.draft": ToolSpec(
-        name="email.draft",
+    "notes.draft": ToolSpec(
+        name="notes.draft",
         level=ToolLevel.DRAFT,
         output_data_class=DataClass.INTERNAL,
         target_kind="email",
@@ -330,7 +330,7 @@ def test_no_cap_means_no_run(test_db: ScratchDb, library: RoleLibrary) -> None:
         (FakeAgent(role_id="sales"), RunCode.WRONG_ROLE),
         (FakeAgent(tools=frozenset(f"read.t{n}" for n in range(7))), RunCode.TOO_MANY_TOOLS),
         (FakeAgent(tools=frozenset({"web.fetch"})), RunCode.UNKNOWN_TOOL),
-        (FakeAgent(tools=frozenset({"email.draft"})), RunCode.TOOL_ABOVE_PERMISSION),  # a Read role
+        (FakeAgent(tools=frozenset({"notes.draft"})), RunCode.TOOL_ABOVE_PERMISSION),  # a Read role
     ],
 )
 def test_code_that_is_not_right_for_the_role_is_refused_before_it_runs(
@@ -725,7 +725,7 @@ def test_a_built_in_job_only_reads_and_must_name_its_instructions(
             runner = model_runner(db, library, None)
             with pytest.raises(ValueError, match="SHA-256"):
                 await runner.run_system(EVA, FakeJob(version="1.0.0", asks=False))
-            drafting = await runner.run_system(EVA, FakeJob(tools=frozenset({"email.draft"}), asks=False))
+            drafting = await runner.run_system(EVA, FakeJob(tools=frozenset({"notes.draft"}), asks=False))
             no_model = await runner.run_system(EVA, FakeJob())  # asks, but this runner has no model
             return drafting, no_model
 

@@ -52,6 +52,7 @@ from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes
 from agentzaaheen.core.api.connections import ConnectionsDesk, connection_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
 from agentzaaheen.core.api.custom_plugins import CustomPlugins, custom_plugin_routes
+from agentzaaheen.core.api.email_drafts import DraftGrants, EmailDraftPages, email_draft_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
 from agentzaaheen.core.api.folders import LaptopFolders, folder_routes
 from agentzaaheen.core.api.knowledge import (
@@ -497,6 +498,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     connections: ConnectionsDesk | None = None,
     custom_plugins: CustomPlugins | None = None,
     proposals: WorkspaceProposals | None = None,
+    email_drafts: EmailDraftPages | None = None,
+    draft_grants: DraftGrants | None = None,
     board: WorkspaceBoard | None = None,
     folders: LaptopFolders | None = None,
     asking: AgentAsk | None = None,
@@ -629,6 +632,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     connection_routes(app, connections, directory, _refuse_foreign)
     custom_plugin_routes(app, custom_plugins, _refuse_foreign)
     proposal_routes(app, proposals, _refuse_foreign)
+    email_draft_routes(app, email_drafts, draft_grants, _refuse_foreign)
     board_routes(app, board, _refuse_foreign)
     folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)

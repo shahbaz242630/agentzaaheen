@@ -56,6 +56,7 @@ from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND, AgentMcpTools,
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallVerdict
+from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import Action, ActionLevel, ActionStatus, get_logger, say
@@ -160,8 +161,14 @@ class Proposals:
         return Records(self._db.scoped(self._tenant, workspace_id))
 
     async def listed(self, workspace_id: UUID, *, limit: int = 50) -> list[ProposalView]:
-        """The workspace's proposals, newest first, each with the server tool it would call."""
-        actions = await self._records(workspace_id).actions(SHOWN_STATUSES, limit=limit)
+        """The workspace's proposals, newest first, each with the server tool it would call.
+
+        Never an email draft (ADR-045 E4): it holds a customer's address and a reply, so only owners and
+        admins see it, on its own page (``core.api.email_drafts``); everyone else sees a count.
+        """
+        actions = await self._records(workspace_id).actions(
+            SHOWN_STATUSES, limit=limit, not_kind=EMAIL_THREAD
+        )
         tools = await self._sendable_tools(workspace_id)
         views = []
         for a in actions:

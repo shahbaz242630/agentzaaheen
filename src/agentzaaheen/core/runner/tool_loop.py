@@ -82,6 +82,7 @@ from urllib.parse import urlsplit
 
 from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
+from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import brief_text
 from agentzaaheen.core.runner.shape import AgentFailedError, ShapeRefusal
@@ -115,6 +116,29 @@ STEP_TOKENS = 1_200
 TEMPERATURE = 0.2
 LOOP_BUDGET = Budget(steps=MAX_CALLS, tokens=60_000, seconds=900)
 PACK_FILES = ("ROLE.md", "instructions.md", "dos-and-donts.md")
+# Target kinds the model names with one argument (the object's own id): moved out of the arguments into
+# the gate-checked target, so it is never part of what is proposed (ADR-045 E4: the email a draft answers).
+TARGET_ARGS: Mapping[str, str] = {EMAIL_THREAD: THREAD_ARG}
+
+
+def call_target(spec: ToolSpec, args: Mapping[str, object]) -> tuple[Target | None, dict[str, object]]:
+    """The target of a draft or act call and the arguments left: none for a read (the gate checks it).
+
+    A kind named by an argument takes it from there (``None`` when it is missing or unusable: the gate
+    then refuses the call as missing its target); any other kind's target is the tool itself.
+    """
+    rest = dict(args)
+    if spec.level is ToolLevel.READ:
+        return None, rest
+    kind = spec.target_kind or ""
+    key = TARGET_ARGS.get(kind)
+    if key is None:
+        return Target(kind=kind, ref=spec.name), rest
+    ref = rest.pop(key, None)
+    if not isinstance(ref, str) or not 1 <= len(ref) <= 256:  # the target's own size limit
+        return None, rest
+    return Target(kind=kind, ref=ref), rest
+
 
 _BLOCK = re.compile(r"```[ \t]*(tool|answer)[ \t]*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _URL = re.compile(r"https://[^\s<>\"'`)\]]+")
@@ -538,10 +562,8 @@ class ToolLoopWork:
                 return AgentResult(findings=(finding,), messages=posts)
             calls += 1
             spec = specs[step.tool]
-            target = (
-                None if spec.level is ToolLevel.READ else Target(kind=spec.target_kind or "", ref=spec.name)
-            )
-            said = await ticket.door.use(step.tool, step.args, target=target)
+            target, args = call_target(spec, step.args)
+            said = await ticket.door.use(step.tool, args, target=target)
             if said.allowed and said.proposal_id is None:
                 seen += "\n" + said.text
                 read.append(step.tool)

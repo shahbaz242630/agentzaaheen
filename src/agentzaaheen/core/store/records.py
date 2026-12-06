@@ -117,7 +117,13 @@ SELECT id, tenant_id, project_id, run_id, tool, level, payload, target_kind, tar
     data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
     outcome, created_at
 FROM agentzaaheen.actions WHERE tenant_id = $1 AND project_id = $2 AND status = ANY($3::text[])
+    AND ($5::text IS NULL OR target_kind = $5) AND ($6::text IS NULL OR target_kind <> $6)
 ORDER BY created_at DESC, id LIMIT $4
+"""
+# How many proposals of one target kind wait for a person (ADR-045 E4: "N drafts waiting"): a count only.
+_COUNT_PROPOSED = """
+SELECT count(*) FROM agentzaaheen.actions
+WHERE tenant_id = $1 AND project_id = $2 AND status = 'proposed' AND target_kind = $3
 """
 # A decision moves one proposal only from the state it must be in: a second decision finds nothing to move.
 _APPROVE_ACTION = """
@@ -329,14 +335,29 @@ class Records:
         async with self._scope.connection() as conn:
             return _load(Action, await conn.fetchrow(_SELECT_ACTION, *self._key, action_id))
 
-    async def actions(self, statuses: Sequence[ActionStatus], *, limit: int = 50) -> list[Action]:
-        """This workspace's actions in these states, newest first."""
+    async def actions(
+        self,
+        statuses: Sequence[ActionStatus],
+        *,
+        limit: int = 50,
+        kind: str | None = None,
+        not_kind: str | None = None,
+    ) -> list[Action]:
+        """This workspace's actions in these states, newest first.
+
+        ``kind``: only proposals with this target kind; ``not_kind``: none with this one.
+        """
         if not 1 <= limit <= MAX_ACTIONS_LISTED:
             raise ValueError(f"list 1 to {MAX_ACTIONS_LISTED} actions")
         wanted = [s.value for s in statuses]
         async with self._scope.connection() as conn:
-            rows = await conn.fetch(_SELECT_ACTIONS, *self._key, wanted, limit)
+            rows = await conn.fetch(_SELECT_ACTIONS, *self._key, wanted, limit, kind, not_kind)
         return [a for a in (_load(Action, r) for r in rows) if a is not None]
+
+    async def count_proposed(self, kind: str) -> int:
+        """How many proposals with target kind ``kind`` are still waiting for a person."""
+        async with self._scope.connection() as conn:
+            return int(await conn.fetchval(_COUNT_PROPOSED, *self._key, kind) or 0)
 
     async def approve_action(self, action_id: UUID, *, by: UUID, at: datetime) -> Action | None:
         """Proposed -> approved, only if it is still proposed and passed the leak check; else None."""

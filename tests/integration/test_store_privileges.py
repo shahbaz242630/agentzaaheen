@@ -141,6 +141,8 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "board_messages": {"SELECT", "INSERT"},  # the message board: append-only (F14 slice 1)
         # Custom MCP tools given to agents: given and taken away, never changed (F20 3b-1b).
         "agent_mcp_tools": {"SELECT", "INSERT", "DELETE"},
+        # Built-in tools a person gave an agent with a passkey (ADR-045 E4): given and taken, never changed.
+        "agent_tool_grants": {"SELECT", "INSERT", "DELETE"},
         "custom_mcp_calls": read_add,  # one record per call, never changed
         "custom_plugins": read_add,  # plus UPDATE on removal only: what was uploaded never changes (ADR-041)
         # Laptop folders (F18 1b): picked and removed (plus UPDATE on setting and status columns only);

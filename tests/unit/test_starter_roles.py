@@ -15,6 +15,7 @@ import pytest
 from agentzaaheen.core.api.connector_reads import GITHUB_READ, PADDLE_READ, SUPABASE_READ
 from agentzaaheen.core.api.email_reads import EMAIL_READ
 from agentzaaheen.core.api.folder_passages import FOLDER_SEARCH
+from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
 from agentzaaheen.core.registry.roles import LINE_LIMITS, load_roles, version_of
 from agentzaaheen.core.sdk import ModelLevel
 from agentzaaheen.plugins.roles import STARTER_ROLES
@@ -42,6 +43,7 @@ KNOWN_TOOLS = {
     SUPABASE_READ,
     FOLDER_SEARCH,
     EMAIL_READ,
+    EMAIL_DRAFT,  # eligible only: an owner or admin must still give it with a passkey (ADR-045 E4)
     *MONITORING_TOOLS,
 }
 # Our own product, people and internal titles: none may reach a customer's install.

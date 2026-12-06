@@ -76,6 +76,8 @@ function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}) {
               ? CHOICES
               : path.endsWith("/proposals") // the proposals panel and each agent's answers have their own tests
                 ? { proposals: [] }
+                : path.endsWith("/email-drafts") // so do the email drafts (ADR-045 E4)
+                  ? { waiting: 0, may_read: false, sending: "", drafts: [] }
                 : path.endsWith("/answers")
                   ? { working: false, runs: [] }
                   : start;

@@ -295,6 +295,43 @@ export const Decided = z.strictObject({
 });
 export type Decided = z.infer<typeof Decided>;
 
+// Email drafts (ADR-045 E4): replies agents drafted, for a person to check and send by hand. Everyone gets the
+// count; owners and admins also get each draft with the email it answers. The email is an outsider's words
+// and the draft a model's: both shown as plain text only (no markup, no links, no images). Nothing sends.
+export const EmailShown = z.strictObject({
+  id: z.uuid(),
+  received_at: time,
+  sender: z.string(),
+  subject: z.string(),
+  body: z.string().nullable(),
+  attachments: z.number().int().nonnegative(),
+  mail_class: z.string().nullable(),
+  category: z.string().nullable(),
+  rule_ids: z.array(z.string()),
+});
+export const EmailDraft = z.strictObject({
+  id: z.uuid(),
+  created_at: time.nullable(),
+  to: z.string(),
+  body: z.string(),
+  edited_by: z.string().nullable(),
+  tainted: z.boolean(),
+  held: z.boolean(),
+  leak_hits: z.array(z.string()),
+  email: EmailShown.nullable(),
+});
+export type EmailDraft = z.infer<typeof EmailDraft>;
+export const EmailDrafts = z.strictObject({
+  waiting: z.number().int().nonnegative(),
+  may_read: z.boolean(),
+  sending: z.string(),
+  drafts: z.array(EmailDraft),
+});
+export type EmailDrafts = z.infer<typeof EmailDrafts>;
+const DraftStepped = z.strictObject({ verdict: z.string(), detail: z.string().nullable(), page: EmailDrafts });
+export type DraftStepped = z.infer<typeof DraftStepped>;
+const DraftGrants = z.strictObject({ agents: z.array(z.uuid()) });
+
 // The message board (ADR-038, F14): every channel of a project, newest first. Written by agents (after
 // the leak check) or the Chairman: shown as plain text, never as markup. A message starts a conversation
 // (thread) or answers one; a conversation closes to agents after 10 messages or 24 hours (slice 2a).
@@ -1123,6 +1160,7 @@ async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
 
 const workspacePath = (slug: string) => `/api/workspaces/${encodeURIComponent(slug)}`;
 const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/proposals/${encodeURIComponent(id)}`;
+const draftPath = (slug: string, id: string) => `${workspacePath(slug)}/email-drafts/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
 const folderPath = (slug: string, id?: string) =>
   `${workspacePath(slug)}/folders${id === undefined ? "" : `/${encodeURIComponent(id)}`}`;
@@ -1186,6 +1224,23 @@ export const api = {
     postJson(`${proposalPath(slug, id)}/approve`, { credential }, Decided),
   rejectProposal: (slug: string, id: string) => postJson(`${proposalPath(slug, id)}/reject`, {}, Decided),
   proposeAgain: (slug: string, id: string) => postJson(`${proposalPath(slug, id)}/again`, {}, Decided),
+  // Email drafts (ADR-045 E4): the count for all; the drafts (a POST: they hold a customer's words) for owners
+  // and admins. Edit makes a new proposal; reject and copy are at once. Nothing is ever sent from here.
+  emailDraftCount: async (slug: string) => (await getJson(`${workspacePath(slug)}/email-drafts`, EmailDrafts)).waiting,
+  emailDrafts: (slug: string) => postJson(`${workspacePath(slug)}/email-drafts/read`, {}, EmailDrafts),
+  editEmailDraft: (slug: string, id: string, body: string) =>
+    postJson(`${draftPath(slug, id)}/edit`, { body }, DraftStepped),
+  rejectEmailDraft: (slug: string, id: string) => postJson(`${draftPath(slug, id)}/reject`, {}, DraftStepped),
+  emailDraftCopied: (slug: string, id: string) => postJson(`${draftPath(slug, id)}/copied`, {}, DraftStepped),
+  // Letting an agent draft email replies: answers `tool_grant.needs_passkey` until Windows Hello signs exactly it.
+  emailDraftGrants: async (slug: string) =>
+    (await getJson(`${workspacePath(slug)}/email-draft-grants`, DraftGrants)).agents,
+  emailDraftGrantOptions: async (slug: string, agentId: string) =>
+    (await postJson(`${agentPath(slug, agentId)}/email-draft/options`, {}, PasskeyOptions)).options,
+  giveEmailDraft: async (slug: string, agentId: string, credential: unknown) =>
+    (await postJson(`${agentPath(slug, agentId)}/email-draft`, { credential }, DraftGrants)).agents,
+  takeEmailDraft: async (slug: string, agentId: string) =>
+    (await postJson(`${agentPath(slug, agentId)}/email-draft/remove`, {}, DraftGrants)).agents,
   // Removing a project: each answers `workspaces.needs_passkey` until Windows Hello signs that exact change.
   archive: (slug: string, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/archive`, { credential }, ArchiveResult),

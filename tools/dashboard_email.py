@@ -53,12 +53,13 @@ from agentzaaheen.core.policy.email_connect import (
     OAuthPlan,
     OAuthStates,
 )
+from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
 from agentzaaheen.core.runner.email_poll import MailPoller, Reader, StoreMail
 from agentzaaheen.core.runner.email_triage import Classifier, StoreTriage, TriageJob
-from agentzaaheen.core.store import ConnectionRow, Database, SlotKey, StoreError, WorkspaceRow
+from agentzaaheen.core.store import ConnectionRow, Database, Records, SlotKey, StoreError, WorkspaceRow
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError
 
@@ -262,10 +263,11 @@ class EmailWiring:
             await push.send(title, message, priority="high")
 
     async def inbox_fact(self, workspace: WorkspaceRow, since: datetime) -> InboxFact | None:
-        """The workspace's emails by class since ``since`` (the briefing's inbox line); counts only."""
+        """The workspace's emails by class since ``since`` and drafts waiting (the briefing): counts only."""
         db = await self._db()
-        counts = await EmailTriageRows(db.scoped(self._tenant, workspace.workspace_id)).counts(since)
-        return inbox_fact(counts)
+        scope = db.scoped(self._tenant, workspace.workspace_id)
+        counts = await EmailTriageRows(scope).counts(since)
+        return inbox_fact(counts, drafts=await Records(scope).count_proposed(EMAIL_THREAD))
 
     async def close(self) -> None:
         """Stop the reader."""

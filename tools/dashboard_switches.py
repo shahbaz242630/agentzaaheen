@@ -36,6 +36,7 @@ from agentzaaheen.core.api.agents import (
 from agentzaaheen.core.api.board import PostIn
 from agentzaaheen.core.api.custom_mcp import DashboardCustomMcp
 from agentzaaheen.core.api.custom_plugins import DashboardCustomPlugins
+from agentzaaheen.core.api.email_drafts import DraftStep, EmailDraftDesk, EmailDraftsOut
 from agentzaaheen.core.api.principal import acting, current
 from agentzaaheen.core.api.registry import DashboardSwitches, PasskeyStatus, RegistryPage, Use
 from agentzaaheen.core.api.removal import DashboardRemoval
@@ -104,6 +105,7 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.folders import FolderControl
 from agentzaaheen.core.policy.tenant_settings import TenantSettingsControl
+from agentzaaheen.core.policy.tool_grants import GrantVerdict, ToolGrants
 from agentzaaheen.core.registry import Kind, PluginUpload, Registry
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner, WorkspaceTools
@@ -133,6 +135,7 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
     WorkspaceRows,
 )
+from agentzaaheen.core.store.tool_grants import ToolGrant
 from agentzaaheen.core.vault import Keyring
 from tools import laptop_db
 from tools.vault_key import CLAUDE_WORKSPACE, claude_slot, mcp_key_slot, model_key_slot, server_token_slot
@@ -238,6 +241,8 @@ class LaptopSwitches:
         self._plugin_control: CustomPluginControl | None = None
         self._mcp_tools: AgentMcpTools | None = None
         self._proposals: Proposals | None = None
+        self._tool_grants: ToolGrants | None = None
+        self._email_drafts: EmailDraftDesk | None = None
         self._keyring = keyring
         self._site = site
         self._enrol_code = enrol_code
@@ -355,6 +360,17 @@ class LaptopSwitches:
                     caller=caller,
                     clock=self._clock,
                 )
+                # Email drafts (ADR-045 E4): an agent drafts only once a person gave it email.draft with a
+                # passkey; owners and admins read, edit, reject or copy the drafts. Nothing is sent.
+                self._tool_grants = ToolGrants(db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock)
+                self._email_drafts = EmailDraftDesk(
+                    self.database,
+                    LAPTOP_TENANT,
+                    names=None
+                    if printer is None
+                    else StoreNames(AllNamePrints(db.scoped(LAPTOP_TENANT)), printer),
+                    clock=self._clock,
+                )
         return self._switches
 
     async def _agents_now(self) -> DashboardAgents:
@@ -400,7 +416,26 @@ class LaptopSwitches:
             tool_runs=self._tool_runs,
             mcp_tools=self._mcp_tools,
             workspace_tools=workspace_tools,
+            grants=self._granted,
         )
+
+    async def _granted(self, workspace_id: UUID, agent_id: UUID) -> frozenset[str]:
+        """The built-in tools a person gave this agent (email.draft), asked before each run."""
+        return await (await self.tool_grants()).granted(workspace_id, agent_id)
+
+    async def tool_grants(self) -> ToolGrants:
+        """Built-in tool grants (opens the database on first use)."""
+        await self._open()
+        if self._tool_grants is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return self._tool_grants
+
+    async def email_drafts(self) -> EmailDraftDesk:
+        """The email drafts page (opens the database on first use)."""
+        await self._open()
+        if self._email_drafts is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return self._email_drafts
 
     async def agent_control(self) -> AgentControl:
         """The agents' rules (opens the database on first use): asking an agent checks may_run first."""
@@ -981,6 +1016,65 @@ class LaptopProposals:
     async def again(self, workspace_id: UUID, action_id: UUID) -> Decided:
         """Propose a failed one again, once."""
         return await (await self._switches.proposals()).again(workspace_id, action_id, principal=acting())
+
+
+class LaptopEmailDrafts:
+    """The email drafts page's view of the laptop database (ADR-045 E4; opens it on first use)."""
+
+    def __init__(self, switches: LaptopSwitches) -> None:
+        self._switches = switches
+
+    async def page(self, workspace_id: UUID, principal: Principal | None) -> EmailDraftsOut:
+        """The count, and the drafts for owners and admins."""
+        return await (await self._switches.email_drafts()).page(workspace_id, principal)
+
+    async def edit(self, workspace_id: UUID, action_id: UUID, body: str, principal: Principal) -> DraftStep:
+        """A new proposal with this person's text."""
+        return await (await self._switches.email_drafts()).edit(workspace_id, action_id, body, principal)
+
+    async def reject(self, workspace_id: UUID, action_id: UUID, principal: Principal) -> DraftStep:
+        """Reject at once."""
+        return await (await self._switches.email_drafts()).reject(workspace_id, action_id, principal)
+
+    async def copied(self, workspace_id: UUID, action_id: UUID, principal: Principal) -> DraftStep:
+        """Count one copy."""
+        return await (await self._switches.email_drafts()).copied(workspace_id, action_id, principal)
+
+
+class LaptopToolGrants:
+    """The Agents tab's email-draft grant in the laptop database (ADR-045 E4; opens it on first use)."""
+
+    def __init__(self, switches: LaptopSwitches) -> None:
+        self._switches = switches
+
+    async def listed(self, workspace_id: UUID) -> list[ToolGrant]:
+        """Every grant in the workspace."""
+        return await (await self._switches.tool_grants()).listed(workspace_id)
+
+    async def options(self, agent_id: UUID, tool: str) -> dict[str, object]:
+        """Windows Hello options for exactly this grant."""
+        return await (await self._switches.tool_grants()).options(agent_id, tool)
+
+    async def give(
+        self,
+        workspace_id: UUID,
+        agent_id: UUID,
+        tool: str,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+    ) -> GrantVerdict:
+        """Give it once signed."""
+        grants = await self._switches.tool_grants()
+        return await grants.give(workspace_id, agent_id, tool, credential, principal=principal)
+
+    async def take(
+        self, workspace_id: UUID, agent_id: UUID, tool: str, *, principal: Principal
+    ) -> GrantVerdict:
+        """Take it away."""
+        return await (await self._switches.tool_grants()).take(
+            workspace_id, agent_id, tool, principal=principal
+        )
 
 
 class LaptopCustomMcp:

@@ -263,9 +263,12 @@ class _CountsPool(_VaultPool):
     def answer(self, sql: str) -> object:
         if "FROM agentzaaheen.email_classifications" in sql:
             return [{"class": "L4", "n": 1}, {"class": "L2", "n": 4}]
+        if "FROM agentzaaheen.actions" in sql:  # reply drafts waiting (ADR-045 E4)
+            return 3
         return super().answer(sql)
 
 
 def test_the_briefing_reads_a_workspaces_emails_by_class() -> None:
-    assert run(wiring(_CountsPool()).inbox_fact(WORKSPACE, NOW)) == InboxFact(severe=1, high=0, other=4)
+    counted = run(wiring(_CountsPool()).inbox_fact(WORKSPACE, NOW))
+    assert counted == InboxFact(severe=1, high=0, other=4, drafts=3)
     assert run(wiring().inbox_fact(WORKSPACE, NOW)) == InboxFact(severe=1, high=0, other=2)

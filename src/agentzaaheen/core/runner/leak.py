@@ -18,14 +18,22 @@ thing found (``secret``, ``email``, ``known_customer_name``), never the text.
   closed, as the Claude door does). One that fails is still saved for the
   Chairman to see, but can never be approved: the model and the database both
   refuse. :func:`checked_action` is the only code that sets
-  ``leak_check_passed``. Replies to a customer (which must hold that customer's
-  details) wait for the support lane and its own ADR-SEC: customer-scoped, so
-  only *another* customer's data fails.
+  ``leak_check_passed``.
+- **A reply to a customer** (an ``email.draft``, ADR-045 E4) gets the
+  **customer-scoped** variant (:func:`reply_leak_check`): it may hold the
+  recipient's own address and the recipient's own name, as the address spells
+  it (``jane.doe@`` allows "Jane Doe" written together, in that order). Any
+  *other* email address, a phone, card, IBAN or payment customer ID, any other
+  of our customers' names, or a secret fails; so does a missing name list
+  (fails closed) and a text too long to check. The recipient comes from the
+  stored email (code), never from the model.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
@@ -38,6 +46,61 @@ from agentzaaheen.core.sdk import Action, ActionLevel, DataClass, contains_secre
 SECRET = "secret"  # noqa: S105  # nosec B105  # the kind of thing found, not a password
 TOO_LONG = Found.TOO_LONG.value
 NO_NAME_LIST = Found.NO_NAME_LIST.value
+OTHER_EMAIL = Found.EMAIL.value  # an address that is not the recipient's own
+IBAN = "iban"
+# Bounded, like the second net's patterns: a hostile text cannot make the check slow.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}")
+_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?(?![A-Za-z0-9])")
+_LETTERS = re.compile(r"[^\W\d_]+")
+_BLANK = " • "  # what an allowed address or name becomes before the other nets run
+
+
+def _plain(text: str) -> str:
+    """``text`` without accents, keeping its case (as the name check reads it)."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def _own_name(recipient: str) -> re.Pattern[str] | None:
+    """The recipient's own name as their address spells it, as whole words in that order; None if none."""
+    words = _LETTERS.findall(_plain(recipient.partition("@")[0]).casefold())[:6]
+    if not words:
+        return None
+    joined = r"[^\w]{1,3}".join(re.escape(w) for w in words)
+    return re.compile(rf"(?<![^\W\d_]){joined}(?![^\W\d_])", re.IGNORECASE)
+
+
+def reply_leak_check(texts: Sequence[str], recipient: str, names: KnownNames | None) -> LeakCheck:
+    """The customer-scoped check of a reply to ``recipient`` (see the module text). Kinds only."""
+    if sum(len(text) for text in texts) > MAX_CHECKED_CHARS:
+        return LeakCheck((TOO_LONG,))
+    hits: set[str] = set() if names is not None else {NO_NAME_LIST}
+    own = recipient.casefold()
+    name = _own_name(recipient)
+    for text in texts:
+        if contains_secret(text):
+            hits.add(SECRET)
+        addresses = _EMAIL.findall(text)
+        if any(a.casefold() != own for a in addresses):
+            hits.add(OTHER_EMAIL)
+        rest = _EMAIL.sub(_BLANK, text)  # the recipient's own address is allowed (any other is a hit above)
+        if _IBAN.search(rest) is not None:
+            hits.add(IBAN)
+        details = customer_details_in(rest)
+        if details is not None:
+            hits.add(details.value)
+        if names is not None:
+            unnamed = name.sub(_BLANK, _plain(rest)) if name is not None else rest
+            named = names.match_in(unnamed)
+            if named is not None:
+                hits.add(named.value)
+    return LeakCheck(tuple(sorted(hits)))
+
+
+@dataclass(frozen=True)
+class CustomerScope:
+    """A reply's own customer: the recipient code read from the stored email (never the model)."""
+
+    recipient: str
 
 
 @dataclass(frozen=True)
@@ -149,16 +212,29 @@ def checked_action(  # noqa: PLR0913  # each is a separate field of the proposal
     idempotency_key: str,
     names: KnownNames | None,
     tainted: bool = False,
+    customer: CustomerScope | None = None,
 ) -> tuple[Action, LeakCheck]:
-    """A proposal with its leak check done here: the only way ``leak_check_passed`` is ever set."""
-    shown = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)  # exactly what would leave
-    found = leak_check([shown, target_ref, target_kind], names)
-    if names is None:
-        found = LeakCheck(tuple(sorted({*found.hits, NO_NAME_LIST})))
+    """A proposal with its leak check done here: the only way ``leak_check_passed`` is ever set.
+
+    ``customer``: a reply to that one customer (an email draft): the customer-scoped variant, where
+    customer data in the run is expected and only *another* customer's details (or a secret) fail.
+    """
     classes = set(data_classes)
-    if found.customer:
-        classes.add(DataClass.CUSTOMER_PII)
-    passed = found.passed and DataClass.CUSTOMER_PII not in classes
+    if customer is not None:
+        # The words that would leave: the body and the address. The target and "edited by" are our own
+        # ids (checked by code), and a UUID's digits could look like a card number to the second net.
+        texts = [v for key in ("body", "to") if isinstance(v := payload.get(key), str)]
+        found = reply_leak_check(texts, customer.recipient, names)
+        classes.add(DataClass.CUSTOMER_PII)  # it answers a customer: never to a cloud model
+        passed = found.passed
+    else:
+        shown = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)  # exactly what leaves
+        found = leak_check([shown, target_ref, target_kind], names)
+        if names is None:
+            found = LeakCheck(tuple(sorted({*found.hits, NO_NAME_LIST})))
+        if found.customer:
+            classes.add(DataClass.CUSTOMER_PII)
+        passed = found.passed and DataClass.CUSTOMER_PII not in classes
     action = Action(
         tenant_id=tenant_id,
         project_id=project_id,

@@ -178,13 +178,16 @@ class InboxFact(_View):
     severe: int = Field(ge=0)
     high: int = Field(ge=0)
     other: int = Field(ge=0)
+    drafts: int = Field(default=0, ge=0)  # reply drafts waiting for a person (ADR-045 E4): a count only
 
 
-def inbox_fact(classes: dict[str, int]) -> InboxFact | None:
-    """Counts by class (``L0``-``L4``) as a summary fact; ``None`` when no email was classified."""
+def inbox_fact(classes: dict[str, int], drafts: int = 0) -> InboxFact | None:
+    """Counts by class (``L0``-``L4``) and drafts waiting as a fact; ``None`` when there is neither."""
     severe, high = classes.get("L4", 0), classes.get("L3", 0)
     other = sum(classes.get(c, 0) for c in ("L0", "L1", "L2"))
-    return InboxFact(severe=severe, high=high, other=other) if severe + high + other else None
+    if not severe + high + other + drafts:
+        return None
+    return InboxFact(severe=severe, high=high, other=other, drafts=drafts)
 
 
 class DailySummary(_View):
@@ -222,8 +225,8 @@ class DailySummary(_View):
 
     @property
     def emails_waiting(self) -> bool:
-        """A severe (L4) or high-priority (L3) email came in during the window."""
-        return self.inbox is not None and bool(self.inbox.severe or self.inbox.high)
+        """A severe (L4) or high-priority (L3) email came in, or a reply draft waits for a person."""
+        return self.inbox is not None and bool(self.inbox.severe or self.inbox.high or self.inbox.drafts)
 
 
 def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact, then the window
@@ -374,9 +377,13 @@ def _inbox(inbox: InboxFact) -> str:
     """The emails' line: severe and high-priority counts first, never an email's words."""
     flagged = [f"{inbox.severe} severe"] if inbox.severe else []
     flagged += [f"{inbox.high} high priority"] if inbox.high else []
+    waiting = f"; {_count(inbox.drafts, 'draft')} waiting" if inbox.drafts else ""
+    total = inbox.severe + inbox.high + inbox.other
+    if not total:
+        return f"no new emails{waiting}"
     if not flagged:
-        return f"{_count(inbox.other, 'email')} sorted, none escalated"
-    return f"{_count(inbox.severe + inbox.high + inbox.other, 'email')} ({', '.join(flagged)})"
+        return f"{_count(inbox.other, 'email')} sorted, none escalated{waiting}"
+    return f"{_count(total, 'email')} ({', '.join(flagged)}){waiting}"
 
 
 def _board_week(week: BoardWeekFact) -> str:

@@ -170,12 +170,39 @@ class GivenView:
 
 
 @dataclass(frozen=True)
+class DraftPlan:
+    """What a draft tool's proposal holds, built by code from its checked target and arguments (ADR-045 E4).
+
+    ``payload`` is frozen into the proposal as it is (e.g. the body and the recipient read from the stored
+    email). ``recipient``: the reply's own customer, for the customer-scoped leak check.
+    """
+
+    payload: dict[str, object]
+    recipient: str | None = None
+
+
+# A target kind's owner check: whether this target exists and belongs to the workspace.
+TargetOwner = Callable[[UUID, Target], bool]
+# One tool's argument check: None if the arguments fit, else a short safe code.
+ArgsCheck = Callable[[Mapping[str, object]], str | None]
+# Builds one draft tool's proposal from its arguments and checked target, or says why not (a code).
+Drafter = Callable[[Mapping[str, object], Target], DraftPlan | str]
+
+
+@dataclass(frozen=True)
 class RunTools:
-    """The custom tools one run may ask for: gate specs, how read tools run, and the acting tools' targets."""
+    """The custom tools one run may ask for: gate specs, how read tools run, and the acting tools' targets.
+
+    A workspace may also say who owns a target kind (``owners``), how its tools' arguments are checked
+    (``args``) and how a draft tool's proposal is built (``drafters``): e.g. ``email.draft`` (ADR-045 E4).
+    """
 
     specs: dict[str, ToolSpec] = field(default_factory=dict)
     runs: dict[str, McpToolRun] = field(default_factory=dict)
     targets: frozenset[str] = frozenset()  # gate names an acting tool's target may name
+    owners: dict[str, TargetOwner] = field(default_factory=dict)
+    args: dict[str, ArgsCheck] = field(default_factory=dict)
+    drafters: dict[str, Drafter] = field(default_factory=dict)
 
     def owns(self, _project_id: UUID, target: Target) -> bool:
         """An acting custom tool's target is that tool itself, and only if this run was given it."""

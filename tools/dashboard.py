@@ -139,7 +139,7 @@ from agentzaaheen.core.net import (
 )
 from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, data_allowed
-from agentzaaheen.core.policy.agent_mcp_tools import McpToolRun
+from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import WorkspaceTools
@@ -210,10 +210,12 @@ from tools.dashboard_switches import (
     LaptopClaudeKeys,
     LaptopCustomMcp,
     LaptopCustomPlugins,
+    LaptopEmailDrafts,
     LaptopModelKeys,
     LaptopProposals,
     LaptopServerTokens,
     LaptopSwitches,
+    LaptopToolGrants,
     Prepare,
     connect,
     off_connectors,
@@ -961,6 +963,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         connections=wiring.desk() if wiring is not None else None,
         custom_plugins=LaptopCustomPlugins(switches) if switches is not None else None,
         proposals=LaptopProposals(switches) if switches is not None else None,
+        email_drafts=LaptopEmailDrafts(switches) if switches is not None else None,  # ADR-045 E4
+        draft_grants=LaptopToolGrants(switches) if switches is not None else None,
         board=LaptopBoard(switches) if switches is not None else None,
         folders=laptop_folders,
         session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
@@ -1426,6 +1430,9 @@ def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
     async def tools_for(workspace_id: UUID) -> RunTools:
         specs: dict[str, ToolSpec] = {}
         runs: dict[str, McpToolRun] = {}
+        owners: dict[str, TargetOwner] = {}
+        args: dict[str, ArgsCheck] = {}
+        drafters: dict[str, Drafter] = {}
         for source in sources:
             try:
                 found = await source(workspace_id)
@@ -1435,7 +1442,10 @@ def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:
                 continue
             specs |= found.specs
             runs |= found.runs
-        return RunTools(specs, runs)
+            owners |= found.owners  # e.g. which emails a draft may answer (ADR-045 E4)
+            args |= found.args
+            drafters |= found.drafters
+        return RunTools(specs, runs, owners=owners, args=args, drafters=drafters)
 
     return tools_for
 

@@ -239,6 +239,19 @@ def test_the_inbox_line_gives_counts_by_class_only_and_escalated_emails_need_a_l
     assert not summary(None, inbox=quiet).nothing_to_report  # emails were read: not "nothing to report"
 
 
+def test_reply_drafts_waiting_are_counted_and_need_a_look() -> None:
+    # ADR-045 E4: "N drafts waiting", a count only.
+    only_drafts = inbox_fact({}, drafts=2)
+    assert only_drafts == InboxFact(severe=0, high=0, other=0, drafts=2)
+    ok = detail(card("uptime", "Uptime"))
+    assert first_line(summary(ok, inbox=only_drafts)).endswith("; no new emails; 2 drafts waiting.")
+    assert summary(ok, inbox=only_drafts).emails_waiting
+    calm = inbox_fact({"L2": 1}, drafts=1)
+    assert first_line(summary(ok, inbox=calm)).endswith("; 1 email sorted, none escalated; 1 draft waiting.")
+    flagged = inbox_fact({"L4": 1}, drafts=1)
+    assert first_line(summary(ok, inbox=flagged)).endswith("; 1 email (1 severe); 1 draft waiting.")
+
+
 def test_a_briefing_with_no_summaries_says_so() -> None:
     _, lines = briefing([], day=DAY, local_time="07:00", late=False)
     assert lines == ("No project has a summary today.", "Details on the dashboard.")

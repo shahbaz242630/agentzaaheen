@@ -106,6 +106,32 @@ class StoredEmail:
     mail_class: str | None
 
 
+@dataclass(frozen=True)
+class EmailForReview:
+    """One stored email with its class and the rules that fired, for an approver's draft page (ADR-045 E4).
+
+    Untrusted and ``customer-pii``: shown only to that workspace's owners and admins, as plain text.
+    """
+
+    id: UUID
+    received_at: datetime
+    sender: str
+    subject: str
+    body: str | None
+    attachments: int
+    mail_class: str | None
+    category: str | None
+    rule_ids: tuple[str, ...]
+
+
+_ONE = """
+SELECT m.id, m.received_at, m.sender, m.subject, m.body, jsonb_array_length(m.attachments) AS attachments,
+    c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids
+FROM agentzaaheen.email_messages AS m
+LEFT JOIN agentzaaheen.email_classifications AS c
+    ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id
+WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.id = $3
+"""
 _WAITING = """
 SELECT m.id, m.connector, m.sender, m.subject, m.body, jsonb_array_length(m.attachments) AS attachments,
     m.spf, m.dkim, m.dmarc, m.auto_submitted, m.list_id, m.precedence,
@@ -195,6 +221,15 @@ class EmailTriageRows:
         found = {str(r["class"]): int(r["n"]) for r in rows}
         return {c: found.get(c, 0) for c in CLASS_NAMES}
 
+    async def one(self, message_id: UUID) -> EmailForReview | None:
+        """One stored email here with its class and rules, or ``None`` (not here, or not at all)."""
+        async with self._scope.connection() as conn:
+            record = await conn.fetchrow(_ONE, *self._key, message_id)
+        if record is None:
+            return None
+        found = dict(record)
+        return EmailForReview(**{**found, "rule_ids": tuple(found["rule_ids"])})
+
     async def newest(self, limit: int = MAX_NEWEST) -> list[StoredEmail]:
         """The newest ``limit`` stored emails here, with their class, newest first."""
         most = _limit(limit, MAX_NEWEST)
@@ -207,6 +242,7 @@ __all__ = [
     "MAX_NEWEST",
     "MAX_WAITING",
     "Classification",
+    "EmailForReview",
     "EmailTriageRows",
     "StoredEmail",
     "WaitingEmail",
