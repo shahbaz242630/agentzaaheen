@@ -4,7 +4,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectGuide, ConnectResult, ConnectService, ConnectionsPage } from "../api";
 import { CONNECT_PROBLEM, connectProblem } from "../format";
-import { ConnectorsPanel, browserPattern, keyProblem, settingProblem } from "./ConnectorsPanel";
+import {
+  ConnectWizard,
+  ConnectorsPanel,
+  OAuthReturnNote,
+  browserPattern,
+  callbackAddress,
+  canReconnect,
+  clientProblem,
+  keyProblem,
+  readOAuthReturn,
+  settingProblem,
+} from "./ConnectorsPanel";
 
 // Never a real key, in no vendor's shape.
 const KEY = "zk_live_" + "Q7".repeat(12);
@@ -719,5 +730,215 @@ describe("the small checks", () => {
     expect(connectProblem("connect.bad_key", "Ours, plainer.")).toBe("Ours, plainer.");
     expect(connectProblem("connect.rate_limited", "ignored")).toBe(CONNECT_PROBLEM["connect.rate_limited"]);
     expect(connectProblem("passkey.not_verified")).toBeNull();
+  });
+});
+
+describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", () => {
+  // Made up at run time, split so no scanner reads them as a real client id or secret.
+  const CLIENT_ID = "4".repeat(12) + "-" + "k".repeat(32) + ".apps.google" + "usercontent.com";
+  const SECRET = "fake-client-" + "z".repeat(20);
+  const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+  const SIGN_IN = "https://accounts.google.com/o/oauth2/v2/auth?state=" + "s".repeat(43);
+  const MAIL_GUIDE: ConnectGuide = {
+    connector: "gmail",
+    display_name: "Gmail",
+    steps: ["Make an OAuth app in Google Cloud.", "Add the redirect address below."],
+    deep_link: "https://console.cloud.google.com/apis/credentials",
+    required_read_permissions: ["Gmail: read only (gmail.readonly)"],
+    settings: [],
+    key_label: null,
+    key_format: "oauth",
+    key_prefix: null,
+    expiry: "none",
+    default_days: null,
+    write_proof: "scopes",
+    unverified_reason: null,
+    needs_key: false,
+    key_refusals: [],
+    attest_required: false,
+    oauth: { provider: "google", scopes: [SCOPE], callback_path: "/api/oauth/callback" },
+  };
+  const MAIL_OFF: ConnectService = {
+    ...NOT_CONNECTED,
+    connector: "gmail",
+    display_name: "Gmail",
+    write_proof: "scopes",
+    needs_key: false,
+    mailbox: null,
+  };
+  const MAILBOX = {
+    address: "support@example.com",
+    read_today: 3,
+    last_poll_at: "2026-12-06T08:55:00Z",
+    last_poll_code: "email.read_ok",
+    needs_reconnecting: false,
+  };
+  const MAIL_LIVE: ConnectService = { ...LIVE, ...MAIL_OFF, status: "live", key_expires_at: null, mailbox: MAILBOX };
+  const page = (...services: ConnectService[]): ConnectionsPage => ({
+    available: true,
+    projects: [{ slug: "eva", name: "Eva", services }],
+  });
+
+  function browser() {
+    const credentials = windowsHello();
+    const clipboard = { writeText: vi.fn(() => Promise.resolve()) };
+    vi.stubGlobal("navigator", { credentials, clipboard });
+    vi.stubGlobal("location", { hostname: "localhost", port: "8765", origin: "http://localhost:8765" });
+    return { credentials, clipboard };
+  }
+
+  it("shows a connected mailbox's address and counts only, and a stopped one in plain words", async () => {
+    const reconnect = { ...MAIL_LIVE, status: "failing" as const, mailbox: { ...MAILBOX, needs_reconnecting: true } };
+    const widened = { ...MAIL_LIVE, connector: "gmail2", status: "refused_now_writes" as const };
+    serve({
+      "GET /api/connections": [
+        [200, { available: true, projects: [{ slug: "eva", name: "Eva", services: [MAIL_LIVE] }, { slug: "zed", name: "Zed", services: [reconnect, widened, MAIL_OFF] }] }],
+      ],
+    });
+    render(<ConnectorsPanel canSign />);
+    const eva = await screen.findByRole("region", { name: "Eva" });
+    expect(within(eva).getByText("support@example.com")).toBeInTheDocument();
+    expect(within(eva).getByText("3 emails read today")).toBeInTheDocument();
+    expect(within(eva).getByText(/Checked/)).toBeInTheDocument();
+    expect(within(eva).queryByRole("button", { name: /New key/ })).toBeNull();
+    const zed = screen.getByRole("region", { name: "Zed" });
+    expect(within(zed).getByText(/Needs reconnecting: Google no longer accepts its access/)).toBeInTheDocument();
+    expect(within(zed).getByText(/became wider than read-only/)).toBeInTheDocument();
+    expect(within(zed).getByText(/signing in with your own Google OAuth app/)).toBeInTheDocument();
+    expect(within(zed).getAllByRole("button", { name: "Connect Gmail on Zed" })[0]).toBeEnabled();
+  });
+
+  it("says a mailbox waiting for its first check, one email, and a failing one without a reason", async () => {
+    const first = { ...MAIL_LIVE, mailbox: { ...MAILBOX, read_today: 1, last_poll_at: null } };
+    const failing = { ...MAIL_LIVE, connector: "gmail2", status: "failing" as const };
+    const gone = { ...MAIL_LIVE, connector: "gmail3", status: "disconnected" as const };
+    serve({ "GET /api/connections": [[200, page(first, failing, gone)]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText("1 email read today")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for its first check")).toBeInTheDocument();
+    expect(screen.getByText(/Its last reads failed\. Connect it again/)).toBeInTheDocument();
+    expect(screen.getByText(/cancelled at Google where it answered/)).toBeInTheDocument();
+  });
+
+  it("guides the OAuth app, signs the client with Windows Hello, then sends the browser to Google", async () => {
+    const { credentials, clipboard } = browser();
+    const navigate = vi.fn();
+    const fetch = serve({
+      "GET /api/connections": [[200, page(MAIL_OFF)]],
+      "GET /api/connections/eva/gmail/guide": [[200, MAIL_GUIDE]],
+      "POST /api/connections/eva/gmail/oauth/start": [NEEDS, [200, { url: SIGN_IN }]],
+      "POST /api/connections/eva/gmail/oauth/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign navigate={navigate} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect Gmail on Eva" }));
+    expect(await screen.findByRole("heading", { name: "Make your own OAuth app for Gmail" })).toBeInTheDocument();
+    expect(screen.getByText("1. Make the OAuth app")).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Access to allow" })).toHaveTextContent(SCOPE);
+    expect(screen.getByLabelText("Redirect URI")).toHaveTextContent("http://localhost:8765/api/oauth/callback");
+    await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(clipboard.writeText).toHaveBeenCalledWith("http://localhost:8765/api/oauth/callback");
+    await userEvent.click(screen.getByRole("button", { name: "I have the client ID" }));
+
+    const go = screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" });
+    await userEvent.type(screen.getByLabelText("Client ID"), "not-a-client-id");
+    expect(screen.getByText(/should end \.apps\.googleusercontent\.com/)).toBeInTheDocument();
+    expect(go).toBeDisabled();
+    await userEvent.clear(screen.getByLabelText("Client ID"));
+    await userEvent.type(screen.getByLabelText("Client ID"), CLIENT_ID);
+    await userEvent.type(screen.getByLabelText("Client secret"), SECRET);
+    await userEvent.click(go);
+
+    expect(await screen.findByText(/Taking you to Google/)).toBeInTheDocument();
+    expect(navigate).toHaveBeenCalledWith(SIGN_IN);
+    expect(credentials.get).toHaveBeenCalledOnce();
+    const posts = sent(fetch);
+    expect(posts.map((p) => p.path)).toEqual([
+      "/api/connections/eva/gmail/oauth/start",
+      "/api/connections/eva/gmail/oauth/options",
+      "/api/connections/eva/gmail/oauth/start",
+    ]);
+    expect(posts[2]?.body).toEqual({ client_id: CLIENT_ID, client_secret: SECRET, credential: SIGNED });
+    expect(document.body.innerHTML).not.toContain(SECRET);
+  });
+
+  it("a client the server refuses is said plainly and the secret must be pasted again", async () => {
+    browser();
+    serve({
+      "GET /api/connections": [[200, page(MAIL_OFF)]],
+      "GET /api/connections/eva/gmail/guide": [[200, MAIL_GUIDE]],
+      "POST /api/connections/eva/gmail/oauth/start": [[422, { detail: "connect.oauth_bad_client" }]],
+    });
+    render(<ConnectorsPanel canSign navigate={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect Gmail on Eva" }));
+    await userEvent.click(await screen.findByRole("button", { name: "I have the client ID" }));
+    await userEvent.type(screen.getByLabelText("Client ID"), CLIENT_ID);
+    await userEvent.type(screen.getByLabelText("Client secret"), "short");
+    expect(screen.getByText(/one line with no spaces/)).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("Client secret"));
+    await userEvent.type(screen.getByLabelText("Client secret"), SECRET);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.oauth_bad_client"));
+    expect(screen.getByLabelText("Client secret")).toHaveValue("");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("heading", { name: "Make your own OAuth app for Gmail" })).toBeInTheDocument();
+  });
+
+  it("without a passkey it says to set one up before signing in", async () => {
+    browser();
+    serve({
+      "GET /api/connections": [[200, page(MAIL_OFF)]],
+      "GET /api/connections/eva/gmail/guide": [[200, MAIL_GUIDE]],
+    });
+    render(<ConnectWizard page={page(MAIL_OFF)} start={{ intent: "connect", slug: "eva", connector: "gmail" }} canSign={false} onPage={vi.fn()} onClose={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "I have the client ID" }));
+    expect(screen.getByText(/connections are saved with Windows Hello/)).toBeInTheDocument();
+  });
+
+  it("back from Google, the page finishes the sign-in once and says it is connected", async () => {
+    const fetch = serve({
+      "POST /api/oauth/finish": [[200, { accepted: true, code: "connect.done", says: "Connected.", page: page(MAIL_LIVE) }]],
+    });
+    const onOpen = vi.fn();
+    const back = { state: "s".repeat(43), code: "fake-code-1", error: null };
+    const { rerender } = render(<OAuthReturnNote back={back} onOpen={onOpen} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Checking the access Google gave");
+    expect(await screen.findByText("Mailbox connected. Connected.")).toBeInTheDocument();
+    rerender(<OAuthReturnNote back={back} onOpen={onOpen} />);
+    await userEvent.click(screen.getByRole("button", { name: "Open Connectors" }));
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(sent(fetch)).toEqual([{ path: "/api/oauth/finish", body: back }]);
+  });
+
+  it("a refused grant or a stale sign-in is said in plain words", async () => {
+    serve({
+      "POST /api/oauth/finish": [
+        [200, { accepted: false, code: "connect.oauth_scopes_extra", says: said("connect.oauth_scopes_extra"), page: page() }],
+      ],
+    });
+    render(<OAuthReturnNote back={{ state: "s".repeat(43), code: "c", error: null }} onOpen={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Not connected: ${said("connect.oauth_scopes_extra")}`);
+  });
+
+  it("a sign-in the server does not know is refused", async () => {
+    serve({ "POST /api/oauth/finish": [[409, { detail: "connect.oauth_bad_state" }]] });
+    render(<OAuthReturnNote back={{ state: "s".repeat(43), code: null, error: "access_denied" }} onOpen={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.oauth_bad_state"));
+  });
+
+  it("the small checks", () => {
+    expect(readOAuthReturn("#oauth=state=abc&code=xyz")).toEqual({ state: "abc", code: "xyz", error: null });
+    expect(readOAuthReturn("#oauth=error=access_denied")).toBeNull();
+    expect(readOAuthReturn("#other")).toBeNull();
+    expect(clientProblem("", "")).toBeNull();
+    expect(clientProblem(CLIENT_ID, "has a space in it")).toMatch(/no spaces/);
+    expect(canReconnect(MAIL_LIVE)).toBe(false);
+    expect(canReconnect({ ...MAIL_LIVE, status: "failing" })).toBe(true);
+    expect(canReconnect({ ...LIVE, status: "failing" })).toBe(false);
+    expect(callbackAddress("http://localhost:8765", MAIL_GUIDE)).toBe("http://localhost:8765/api/oauth/callback");
+    expect(callbackAddress("http://localhost:8765", GUIDE)).toBeNull();
+    for (const code of ["oauth_started", "oauth_bad_client", "oauth_busy", "oauth_bad_state", "oauth_declined",
+      "oauth_token_refused", "oauth_scopes_extra", "oauth_scopes_missing", "oauth_no_refresh_token", "oauth_read_failed"]) {
+      expect(CONNECT_PROBLEM[`connect.${code}`]).toMatch(/\.$/);
+    }
   });
 });

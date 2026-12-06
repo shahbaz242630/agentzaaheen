@@ -13,6 +13,7 @@ import { ChatThreads } from "./chatThreads";
 import { AppShell, feedOf, type Place } from "./components/AppShell";
 import { BoardView } from "./components/BoardView";
 import { ChatPanel } from "./components/ChatPanel";
+import { OAuthReturnNote, readOAuthReturn } from "./components/ConnectorsPanel";
 import { CustomizeView } from "./components/CustomizeView";
 import { LogsView } from "./components/LogsView";
 import { SignInScreen } from "./components/SignInScreen";
@@ -95,6 +96,8 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
   const [registry, setRegistry] = useState<Load<RegistryPage>>({ state: "loading" });
   const [notice, setNotice] = useState<string | null>(null);
   const [threads] = useState(() => new ChatThreads()); // a new sign-in is a new Dashboard: chats start afresh
+  // Back from Google's sign-in (ADR-045): what it sent, moved by the server into the fragment.
+  const [oauthBack] = useState(() => readOAuthReturn(window.location.hash));
   // The tenant's own settings (white label A3): today's defaults until read, and if they cannot be read.
   const [settings, setSettings] = useState<SettingsValues>(DEFAULT_SETTINGS);
 
@@ -104,6 +107,11 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
   useEffect(() => {
     document.title = settings.product_name;
   }, [settings.product_name]);
+
+  // The sign-in's code leaves the address bar at once (it is single use, and only the page needs it).
+  useEffect(() => {
+    if (oauthBack !== null) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, [oauthBack]);
 
   useEffect(() => {
     let live = true;
@@ -241,6 +249,14 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
         />
       }
     >
+      {oauthBack !== null && (
+        <OAuthReturnNote
+          back={oauthBack}
+          onOpen={() => {
+            open({ kind: "customize" });
+          }}
+        />
+      )}
       {view.kind === "board" && workspaces.state === "ready" && (
         <BoardView
           workspaces={workspaces.data}

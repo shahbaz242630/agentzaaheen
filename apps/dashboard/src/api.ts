@@ -729,10 +729,27 @@ const connectorId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const settingValue = z.union([z.string(), z.array(z.string())]);
 // "unavailable": the vendor gives no way to prove a key read-only, so the owner says so before connecting.
 // "none": the service needs no key at all (uptime), so there is nothing to prove.
-export const WriteProof = z.enum(["probe", "unavailable", "none"]);
+// "scopes": the customer signs in with their own OAuth app (Gmail); the grant's scopes are proven exactly read-only.
+export const WriteProof = z.enum(["probe", "unavailable", "none", "scopes"]);
 export type WriteProof = z.infer<typeof WriteProof>;
 export const ConnectionStatus = z.enum(["not_connected", "live", "failing", "refused_now_writes", "disconnected"]);
 export type ConnectionStatus = z.infer<typeof ConnectionStatus>;
+// A connected mailbox on its card (ADR-045): its address and counts only, never an email's words.
+export const MailboxView = z.strictObject({
+  address: z.string().nullable(),
+  read_today: z.int().nonnegative(),
+  last_poll_at: time.nullable(),
+  last_poll_code: z.string().nullable(),
+  needs_reconnecting: z.boolean(),
+});
+export type MailboxView = z.infer<typeof MailboxView>;
+// The sign-in part of a guide: the provider, the exact scopes to allow, the redirect path to register.
+export const OAuthGuide = z.strictObject({
+  provider: z.string(),
+  scopes: z.array(z.string()),
+  callback_path: z.string().startsWith("/"),
+});
+export type OAuthGuide = z.infer<typeof OAuthGuide>;
 export const ConnectService = z.strictObject({
   connector: connectorId,
   display_name: z.string(),
@@ -749,6 +766,8 @@ export const ConnectService = z.strictObject({
   write_proof: WriteProof,
   // false: connected with settings alone (no key, so no "New key"). Absent means it needs a key.
   needs_key: z.boolean().optional(),
+  // A connected mailbox's card facts (sign-in services only).
+  mailbox: MailboxView.nullable().optional(),
 });
 export type ConnectService = z.infer<typeof ConnectService>;
 export const ProjectConnections = z.strictObject({ slug: item, name: z.string(), services: z.array(ConnectService) });
@@ -788,6 +807,8 @@ export const ConnectGuide = z.strictObject({
   key_refusals: z.array(KeyRefusal).optional(),
   // true: the probes run AND the owner confirms the key has no write permission anywhere (Stripe).
   attest_required: z.boolean().optional(),
+  // Set for a service connected by signing in with the customer's own OAuth app: no key box at all.
+  oauth: OAuthGuide.nullable().optional(),
 });
 export type ConnectGuide = z.infer<typeof ConnectGuide>;
 export const ProbeLine = z.strictObject({
@@ -807,6 +828,26 @@ export const ConnectResult = z.strictObject({
   page: ConnectionsPage,
 });
 export type ConnectResult = z.infer<typeof ConnectResult>;
+// A sign-in connection (ADR-045): where to send the browser, and what a finished sign-in came to.
+export const OAuthStarted = z.strictObject({ url: z.string().startsWith("https://") });
+export const OAuthResult = z.strictObject({
+  accepted: z.boolean(),
+  code,
+  says: z.string(),
+  page: ConnectionsPage,
+});
+export type OAuthResult = z.infer<typeof OAuthResult>;
+// The customer's own OAuth client: its id (not secret) and its secret (sent once, never kept on the page).
+export interface OAuthClientInput {
+  client_id: string;
+  client_secret: string;
+}
+// What came back from Google, moved by the server from the address into the page's fragment.
+export interface OAuthReturn {
+  state: string;
+  code: string | null;
+  error: string | null;
+}
 // What the page sends: the settings, the key (sent once, never kept on the page) and maybe its end date.
 export interface ConnectInput {
   settings: Record<string, string | string[]>;
@@ -1239,6 +1280,13 @@ export const api = {
     postJson(`${connectionPath(slug, connector)}/disconnect`, {}, ConnectionsPage),
   removeConnection: (slug: string, connector: string) =>
     postJson(`${connectionPath(slug, connector)}/remove`, {}, ConnectionsPage),
+  // Signing in with the customer's own OAuth app (ADR-045): start answers `connect.needs_passkey` until Windows
+  // Hello signs exactly this client; finish sends back what Google returned (from the page's fragment).
+  oauthOptions: async (slug: string, connector: string, input: OAuthClientInput) =>
+    (await postJson(`${connectionPath(slug, connector)}/oauth/options`, input, PasskeyOptions)).options,
+  oauthStart: async (slug: string, connector: string, input: OAuthClientInput, credential?: unknown) =>
+    (await postJson(`${connectionPath(slug, connector)}/oauth/start`, { ...input, credential }, OAuthStarted)).url,
+  oauthFinish: (back: OAuthReturn) => postJson("/api/oauth/finish", back, OAuthResult),
   // The import banner (F21 slice 7): one Windows Hello touch signs the whole list; `attest` is the owner's word,
   // per "slug/connector", for each service that allows no write probe.
   importOffers: () => getJson("/api/connections/import", ImportPage),
