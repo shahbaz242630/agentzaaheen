@@ -77,6 +77,7 @@ from agentzaaheen.core.sdk.email import (
 from agentzaaheen.core.store import ConnectionRow, Connections, Database, SlotKey
 from agentzaaheen.core.store.db import Connection
 from agentzaaheen.core.store.email import EmailMessages, Mailboxes, MailboxRow, start_in
+from agentzaaheen.core.store.email_triage import EmailTriageRows
 
 STATE_TTL = timedelta(minutes=10)
 MAX_PENDING = 32
@@ -417,6 +418,8 @@ class MailStatus:
     read_since: int
     last_poll_at: datetime | None
     last_poll_code: str | None
+    # How many emails got each class (L0-L4) since the same time (ADR-045 E3): counts only.
+    classes: dict[str, int] = field(default_factory=dict)
 
 
 class OAuthControl:
@@ -465,12 +468,14 @@ class OAuthControl:
                 continue
             mailbox: MailboxRow | None = await Mailboxes(self._scope).get(row.connector)
             count = await EmailMessages(self._scope).read_since(row.connector, since)
+            classes = await EmailTriageRows(self._scope).counts(since, row.connector)
             out[row.connector] = MailStatus(
                 connector=row.connector,
                 address=None if mailbox is None else mailbox.address,
                 read_since=count,
                 last_poll_at=None if mailbox is None else mailbox.last_poll_at,
                 last_poll_code=None if mailbox is None else mailbox.last_poll_code,
+                classes=classes,
             )
         return out
 

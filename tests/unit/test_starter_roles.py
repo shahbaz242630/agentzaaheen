@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from agentzaaheen.core.api.connector_reads import GITHUB_READ, PADDLE_READ, SUPABASE_READ
+from agentzaaheen.core.api.email_reads import EMAIL_READ
 from agentzaaheen.core.api.folder_passages import FOLDER_SEARCH
 from agentzaaheen.core.registry.roles import LINE_LIMITS, load_roles, version_of
 from agentzaaheen.core.sdk import ModelLevel
@@ -40,6 +41,7 @@ KNOWN_TOOLS = {
     PADDLE_READ,
     SUPABASE_READ,
     FOLDER_SEARCH,
+    EMAIL_READ,
     *MONITORING_TOOLS,
 }
 # Our own product, people and internal titles: none may reach a customer's install.

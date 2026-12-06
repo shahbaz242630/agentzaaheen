@@ -165,6 +165,7 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # email is added and later its body blanked (column grants on body and body_blanked_at only).
         "email_mailboxes": read_add,
         "email_messages": read_add,
+        "email_classifications": read_add,  # a class is written once and never changed or deleted
     }
 
 

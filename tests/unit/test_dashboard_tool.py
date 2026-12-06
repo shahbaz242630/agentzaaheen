@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -376,6 +377,29 @@ def test_the_meaning_model_is_reached_like_the_chat_model() -> None:
     assert json.loads(seen[0].content)["model"] == "local"
     elsewhere = flag_routes("https://models.example.com", lambda: NOW).embed
     assert dashboard._meaning(elsewhere, None, None) is None  # refused like the chat's
+
+
+def test_the_email_classifier_uses_the_chats_host_and_a_refused_address_means_rules_only() -> None:
+    seen: list[httpx.Request] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        answer = json.dumps({"class": "L2", "category": "how_to", "confidence": 0.9})
+        chunk = json.dumps({"choices": [{"delta": {"content": answer}}]})
+        body = f"data: {chunk}\n\ndata: [DONE]\n\n"
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    chat = flag_routes("http://127.0.0.1:8766", lambda: NOW).chat
+    classifier = dashboard._classifier(chat, None, httpx.MockTransport(server))
+    assert classifier is not None
+    assert classifier.label == IMPORT_LABEL
+    answer = asyncio.run(classifier.classify(uuid4(), "Order", "Where is it?"))
+    assert answer is not None
+    assert str(seen[0].url) == "http://127.0.0.1:8766/v1/chat/completions"
+    assert '<untrusted source=\\"email\\"' in seen[0].content.decode()
+    elsewhere = flag_routes("https://models.example.com", lambda: NOW).chat
+    assert dashboard._classifier(elsewhere, None, None) is None
+    assert "email.read" in dashboard.agent_tools(search=False)
 
 
 # ---------------------------------------------------------------- the Customize page (F06)

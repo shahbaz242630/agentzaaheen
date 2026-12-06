@@ -39,6 +39,7 @@ import {
   type ConnectionStatus,
   type ConnectionsPage,
   type MailboxView,
+  type MailClass,
   type OAuthClientInput,
   type OAuthResult,
   type OAuthReturn,
@@ -286,6 +287,25 @@ function KeyEnds({ iso }: { iso: string }) {
   return <span>Key ends {day(iso)}</span>;
 }
 
+// Today's emails on the escalation ladder (ADR-045 E3): counts by class only, severe and high first.
+function InboxCounts({ classes }: { classes: Record<MailClass, number> }) {
+  const severe = classes.L4;
+  const high = classes.L3;
+  const rest = classes.L0 + classes.L1 + classes.L2;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2" aria-label="Inbox today by class">
+      {severe > 0 && (
+        <span className="inline-flex items-center gap-1 text-ink">
+          <TriangleAlert className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+          {severe} severe
+        </span>
+      )}
+      {high > 0 && <span className="text-ink">{high} high priority</span>}
+      <span>{severe + high === 0 ? `Nothing escalated today (${rest} sorted)` : `${rest} other`}</span>
+    </span>
+  );
+}
+
 // A connected mailbox: its address and counts only, never an email's words (ADR-045).
 function MailboxLine({ mailbox }: { mailbox: MailboxView }) {
   const read = mailbox.read_today;
@@ -295,6 +315,7 @@ function MailboxLine({ mailbox }: { mailbox: MailboxView }) {
       <span>
         {read} email{read === 1 ? "" : "s"} read today
       </span>
+      {mailbox.classes != null && <InboxCounts classes={mailbox.classes} />}
       <span>{mailbox.last_poll_at !== null ? `Checked ${ago(mailbox.last_poll_at)}` : "Waiting for its first check"}</span>
     </p>
   );

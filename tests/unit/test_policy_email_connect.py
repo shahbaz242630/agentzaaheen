@@ -141,6 +141,8 @@ class _Pool:
             return self.mailbox
         if "count(*) FROM agentzaaheen.email_messages" in sql:
             return 3
+        if "FROM agentzaaheen.email_classifications" in sql:  # the ladder's counts (E3)
+            return [{"class": "L4", "n": 1}, {"class": "L0", "n": 2}]
         return None  # the audit chain's head: empty
 
     def statements(self) -> list[tuple[int, str, tuple[object, ...]]]:
@@ -707,7 +709,8 @@ def test_the_card_counts_emails_and_shows_the_mailbox_never_its_words() -> None:
     setup = _Setup(mailbox=mailbox)
     rows = [_connection(), _connection(connector="stripe"), _connection("removed")]
     status = run(setup.control.mail_status(rows, NOW))
-    assert status == {"gmail": MailStatus("gmail", "support@example.com", 3, NOW, "email.read_ok")}
+    classes = {"L0": 2, "L1": 0, "L2": 0, "L3": 0, "L4": 1}  # counts by class only (E3)
+    assert status == {"gmail": MailStatus("gmail", "support@example.com", 3, NOW, "email.read_ok", classes)}
     assert setup.control.workspace_id == WORKSPACE
 
 

@@ -240,10 +240,21 @@ class MailStore(Protocol):
         ...
 
 
-class MailPoller:
-    """Polls every live sign-in connection of one tenant, every :data:`EVERY`, until cancelled."""
+class AfterPoll(Protocol):
+    """What runs on a mailbox after its poll (``core.runner.email_triage.TriageJob``, ADR-045 E3)."""
 
-    def __init__(  # the store, the readers, then the clock and the timing
+    async def round(self, row: ConnectionRow, project: str) -> int:
+        """Classify the mailbox's new emails; how many."""
+        ...
+
+
+class MailPoller:
+    """Polls every live sign-in connection of one tenant, every :data:`EVERY`, until cancelled.
+
+    With ``triage``, each mailbox's new emails are classified right after its poll (ADR-045 E3).
+    """
+
+    def __init__(  # noqa: PLR0913  # the store, the readers, then the clock, the timing and triage
         self,
         store: MailStore,
         readers: Mapping[str, Reader],
@@ -251,12 +262,14 @@ class MailPoller:
         clock: Callable[[], datetime],
         sleep: Sleep = asyncio.sleep,
         every: timedelta = EVERY,
+        triage: AfterPoll | None = None,
     ) -> None:
         self._store = store
         self._readers = dict(readers)
         self._clock = clock
         self._sleep = sleep
         self._every = every
+        self._triage = triage
         self._blanked_at: datetime | None = None
         self._log = get_logger("agentzaaheen.email")
 
@@ -278,6 +291,16 @@ class MailPoller:
                 await self.poll(row)
             except Exception as exc:  # noqa: BLE001  # one mailbox's failure never stops the others
                 say(self._log, "email_poller_failed", stage="read one mailbox", kind=type(exc).__name__)
+            if self._triage is not None:
+                try:  # emails kept in earlier rounds that are still waiting are classified too
+                    await self._triage.round(row, await self._store.slug(row))
+                except Exception as exc:  # noqa: BLE001  # triage failing never stops reading
+                    say(
+                        self._log,
+                        "email_poller_failed",
+                        stage="classify one mailbox",
+                        kind=type(exc).__name__,
+                    )
         now = self._clock()
         if self._blanked_at is None or now - self._blanked_at >= BLANK_EVERY:
             self._blanked_at = now

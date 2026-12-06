@@ -200,7 +200,8 @@ def test_a_connected_mailbox_shows_its_address_and_counts_only() -> None:
     [gmail] = [s for s in page["projects"][0]["services"] if s["connector"] == "gmail"]
     assert gmail["mailbox"] == {"address": "support@example.com", "read_today": 3,
                                 "last_poll_at": NOW.isoformat().replace("+00:00", "Z"),
-                                "last_poll_code": "email.read_ok", "needs_reconnecting": False}  # fmt: skip
+                                "last_poll_code": "email.read_ok", "needs_reconnecting": False,
+                                "classes": {"L0": 2, "L1": 0, "L2": 0, "L3": 0, "L4": 1}}  # fmt: skip
 
 
 def test_a_mailbox_stopped_for_reconnecting_says_so() -> None:

@@ -574,6 +574,11 @@ export const DailySummary = z.strictObject({
     })
     .nullable()
     .default(null),
+  // A connected mailbox's emails in the window by class (ADR-045 E3): severe L4, high L3, other L0-L2.
+  inbox: z
+    .strictObject({ severe: z.int().nonnegative(), high: z.int().nonnegative(), other: z.int().nonnegative() })
+    .nullable()
+    .default(null),
 });
 export type DailySummary = z.infer<typeof DailySummary>;
 export const SummaryLine = z.strictObject({ day, made_at: time, health: Health, line: z.string().nullable() });
@@ -734,6 +739,9 @@ export const WriteProof = z.enum(["probe", "unavailable", "none", "scopes"]);
 export type WriteProof = z.infer<typeof WriteProof>;
 export const ConnectionStatus = z.enum(["not_connected", "live", "failing", "refused_now_writes", "disconnected"]);
 export type ConnectionStatus = z.infer<typeof ConnectionStatus>;
+// The email escalation ladder (ADR-045): L0 no reply, L1 routine, L2 normal, L3 high priority, L4 severe.
+export const MailClass = z.enum(["L0", "L1", "L2", "L3", "L4"]);
+export type MailClass = z.infer<typeof MailClass>;
 // A connected mailbox on its card (ADR-045): its address and counts only, never an email's words.
 export const MailboxView = z.strictObject({
   address: z.string().nullable(),
@@ -741,6 +749,8 @@ export const MailboxView = z.strictObject({
   last_poll_at: time.nullable(),
   last_poll_code: z.string().nullable(),
   needs_reconnecting: z.boolean(),
+  // Today's emails by class on the escalation ladder (ADR-045 E3): counts only, every class named.
+  classes: z.record(MailClass, z.int().nonnegative()).nullable().optional(),
 });
 export type MailboxView = z.infer<typeof MailboxView>;
 // The sign-in part of a guide: the provider, the exact scopes to allow, the redirect path to register.

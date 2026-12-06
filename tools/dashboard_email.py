@@ -17,6 +17,11 @@ Gmail or Outlook to a project from the Connectors tab, signing in with their own
 - **The reader.** A :class:`~agentzaaheen.core.runner.email_poll.MailPoller` started
   with the app and stopped with it: every five minutes, each live mailbox's tokens are
   opened from the vault for that round only.
+- **Triage (E3).** After each poll, :class:`~agentzaaheen.core.runner.email_triage.TriageJob`
+  puts the new emails on the escalation ladder: code rules, and the chat's model only when
+  ``data_allowed`` says it may have customer data (the caller hands in the classifier or
+  nothing: then rules only, fail closed). A severe (L4) email is told to the owner's
+  phone through ntfy with no content. The briefing's inbox line reads the counts here.
 """
 
 from __future__ import annotations
@@ -31,12 +36,14 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api.email_connect import OAuthDesk, ProjectOAuth
+from agentzaaheen.core.api.summary import InboxFact, inbox_fact
 from agentzaaheen.core.broker import BrokerError, KeySealer, open_credential
 from agentzaaheen.core.net.gmail import GmailClient
 from agentzaaheen.core.net.google import GoogleHttp, GoogleOAuth
 from agentzaaheen.core.net.microsoft import MicrosoftHttp, MicrosoftOAuth
 from agentzaaheen.core.net.outlook import OutlookClient
 from agentzaaheen.core.net.public import Resolver, resolve
+from agentzaaheen.core.net.push import PushClient
 from agentzaaheen.core.policy import AttemptLimiter, Channel, Ledger, Principal
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.email_connect import (
@@ -50,7 +57,9 @@ from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
 from agentzaaheen.core.runner.email_poll import MailPoller, Reader, StoreMail
+from agentzaaheen.core.runner.email_triage import Classifier, StoreTriage, TriageJob
 from agentzaaheen.core.store import ConnectionRow, Database, SlotKey, StoreError, WorkspaceRow
+from agentzaaheen.core.store.email_triage import EmailTriageRows
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError
 
 Clock = Callable[[], datetime]
@@ -192,6 +201,8 @@ class EmailWiring:
         clock: Clock,
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Resolver = resolve,
+        classifier: Classifier | None = None,
+        topic: SecretStr | None = None,
     ) -> None:
         self.plans, self.readers = provider_plans(specs, resolver=resolver, transport=transport)
         self.states = OAuthStates()
@@ -201,6 +212,9 @@ class EmailWiring:
         self._keyring = keyring
         self._clock = clock
         self._sealer = KeySealer(keyring) if keyring is not None else None
+        self._classifier = classifier  # only a private model host's (the caller asked data_allowed)
+        self._topic = topic
+        self._transport = transport
         self._task: asyncio.Task[None] | None = None
 
     def __bool__(self) -> bool:
@@ -228,9 +242,30 @@ class EmailWiring:
             db.scoped(self._tenant), Ledger(db, self._tenant), self.open_secret, frozenset(self.plans),
             sealer=self._sealer,
         )  # fmt: skip
-        poller = MailPoller(store, self.readers, clock=self._clock)
+        alert = self.alert if self._topic is not None else None
+        triage = TriageJob(StoreTriage(db.scoped(self._tenant), Ledger(db, self._tenant)), self._classifier,
+                           alert, clock=self._clock)  # fmt: skip
+        poller = MailPoller(store, self.readers, clock=self._clock, triage=triage)
         self._task = asyncio.create_task(poller.run(), name="mailbox-reader")
         print("dashboard: mailboxes connected on the Customize page are read every five minutes.")
+        # Fixed wording only: nothing from the model host's row goes into a printed line.
+        if self._classifier is None:
+            print("dashboard: new emails are sorted by code rules only (no private model may read them).")
+        else:
+            print("dashboard: new emails are sorted by code rules and your private model host.")
+
+    async def alert(self, title: str, message: str) -> None:
+        """Tell the owner's phone about a severe email (no content); raises ``SourceError`` if it fails."""
+        if self._topic is None:  # pragma: no cover  # only handed to triage when there is a topic
+            return
+        async with PushClient(self._topic, transport=self._transport) as push:
+            await push.send(title, message, priority="high")
+
+    async def inbox_fact(self, workspace: WorkspaceRow, since: datetime) -> InboxFact | None:
+        """The workspace's emails by class since ``since`` (the briefing's inbox line); counts only."""
+        db = await self._db()
+        counts = await EmailTriageRows(db.scoped(self._tenant, workspace.workspace_id)).counts(since)
+        return inbox_fact(counts)
 
     async def close(self) -> None:
         """Stop the reader."""

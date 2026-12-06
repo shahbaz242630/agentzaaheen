@@ -84,6 +84,11 @@ DOORS = {
     # A mailbox's tokens opened for one round: the workspace of the vault slot the reader or the control
     # names (itself from a connection row or the API door).
     "tools/dashboard_email.py",
+    # Email triage (ADR-045 E3): each class is kept in the workspace of the connection row the reader read
+    # from the tenant-wide live list, and only behind that workspace's wall.
+    "src/agentzaaheen/core/runner/email_triage.py",
+    # An asked agent's email.read: the workspace the runner gives the run (from the job's saved record).
+    "src/agentzaaheen/core/api/email_reads.py",
 }
 
 

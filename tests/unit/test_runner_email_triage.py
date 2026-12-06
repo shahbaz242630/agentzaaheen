@@ -1,0 +1,382 @@
+"""Email triage after each poll (ADR-045 E3): rules, the private model, fail closed, audits, L4 alerts.
+
+A stand-in store, model and phone: no database, no network, no real model or ntfy. The
+store's real version is held by ``tests/integration/test_email_triage_store.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from typing import Any, ClassVar, cast
+from uuid import UUID, uuid4
+
+import pytest
+
+from agentzaaheen.core.net import NetError, NetErrorCode
+from agentzaaheen.core.policy import AuditDraft, Ledger
+from agentzaaheen.core.runner import email_triage as module
+from agentzaaheen.core.runner.email_triage import (
+    ALERT_TITLE,
+    ModelClassifier,
+    StoreTriage,
+    TriageJob,
+    alert_text,
+    facts_of,
+)
+from agentzaaheen.core.sdk.email_triage import (
+    RULES_ONLY,
+    MailClass,
+    ModelOutcome,
+    ModelVerdict,
+    Triage,
+)
+from agentzaaheen.core.store import ConnectionRow, Scoped, WorkspaceRow
+from agentzaaheen.core.store.email import MailboxRow
+from agentzaaheen.core.store.email_triage import Classification, WaitingEmail
+
+NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+WORKSPACE = UUID("00000000-0000-4000-8000-0000000048b1")
+TENANT = UUID("00000000-0000-4000-8000-0000000048b0")
+
+
+def run[T](coro: Coroutine[Any, Any, T]) -> T:
+    return asyncio.run(coro)
+
+
+def row(connector: str = "gmail") -> ConnectionRow:
+    then = NOW - timedelta(days=2)
+    return ConnectionRow(
+        id=uuid4(), tenant_id=TENANT, project_id=WORKSPACE, connector=connector, status="live",
+        settings={"client_id": "c"}, connected_by="user:x", connected_at=then, rotated_at=None,
+        status_by="user:x", status_at=then, last_probe_at=then, last_probe_codes=("oauth.scopes_exact",),
+        last_read_at=None, last_read_code=None, created_at=then, updated_at=then,
+    )  # fmt: skip
+
+
+def waiting(body: str = "Hello, when will my order arrive? Thank you.", **changes: object) -> WaitingEmail:
+    fields: dict[str, object] = {
+        "id": uuid4(), "connector": "gmail", "sender": "customer@example.com", "subject": "My order",
+        "body": body, "attachments": 0, "spf": "pass", "dkim": "pass", "dmarc": "pass",
+        "auto_submitted": None, "list_id": None, "precedence": None, "thread_position": 1,
+    }  # fmt: skip
+    fields.update(changes)
+    return WaitingEmail(**fields)  # type: ignore[arg-type]
+
+
+@dataclass
+class _Store:
+    items: list[WaitingEmail] = field(default_factory=list)
+    address: str | None = "support@example.com"
+    already: set[UUID] = field(default_factory=set)
+    saved: list[tuple[UUID, Triage]] = field(default_factory=list)
+    asked: list[int] = field(default_factory=list)
+
+    async def waiting(self, row: ConnectionRow, limit: int) -> Sequence[WaitingEmail]:
+        self.asked.append(limit)
+        return self.items[:limit]
+
+    async def own_address(self, row: ConnectionRow) -> str | None:
+        return self.address
+
+    async def workspace_name(self, row: ConnectionRow) -> str:
+        return "Shop"
+
+    async def save(self, row: ConnectionRow, message_id: UUID, triage: Triage, at: datetime) -> bool:
+        if message_id in self.already:
+            return False
+        self.already.add(message_id)
+        self.saved.append((message_id, triage))
+        return True
+
+
+@dataclass
+class _Model:
+    answer: ModelVerdict | None = None
+    seen: list[tuple[UUID, str, str | None]] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return "local-gemma"
+
+    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | None:
+        self.seen.append((ref, subject, body))
+        return self.answer
+
+
+@dataclass
+class _Phone:
+    fails: bool = False
+    sent: list[tuple[str, str]] = field(default_factory=list)
+
+    async def __call__(self, title: str, message: str) -> None:
+        if self.fails:
+            raise NetError(NetErrorCode.RATE_LIMITED, "slow down")
+        self.sent.append((title, message))
+
+
+def verdict(mail_class: str = "L2", category: str = "how_to", confidence: float = 0.9) -> ModelVerdict:
+    return ModelVerdict.model_validate({"class": mail_class, "category": category, "confidence": confidence})
+
+
+def job(store: _Store, model: _Model | None = None, phone: _Phone | None = None, **kw: Any) -> TriageJob:
+    return TriageJob(store, model, phone, clock=lambda: NOW, **kw)
+
+
+# ---- the job --------------------------------------------------------------------------------------------
+
+
+def test_with_no_private_model_rules_decide_and_unmatched_emails_are_l3() -> None:
+    store = _Store([waiting(), waiting(list_id="<news.example.com>")])
+    assert run(job(store).round(row(), "shop")) == 2
+    plain, newsletter = (t for _, t in store.saved)
+    assert (plain.mail_class, plain.model, plain.outcome) == (MailClass.L3, RULES_ONLY, ModelOutcome.NO_MODEL)
+    assert (newsletter.mail_class, newsletter.rule_ids) == (MailClass.L0, ("loop.list_id",))
+
+
+def test_the_private_model_classifies_and_can_only_raise() -> None:
+    store = _Store([waiting(), waiting("Please refund me, thank you.")])
+    model = _Model(verdict("L2", "how_to"))
+    run(job(store, model).round(row(), "shop"))
+    plain, money = (t for _, t in store.saved)
+    assert (plain.mail_class, plain.model, plain.confidence) == (MailClass.L2, "local-gemma", 0.9)
+    assert (money.mail_class, money.category) == (MailClass.L4, "money")
+    assert [subject for _, subject, _ in model.seen] == ["My order", "My order"]
+
+
+def test_a_failed_model_makes_the_email_l3() -> None:
+    store = _Store([waiting()])
+    run(job(store, _Model(None)).round(row(), "shop"))
+    [(_, triage)] = store.saved
+    assert (triage.mail_class, triage.outcome) == (MailClass.L3, ModelOutcome.FAILED)
+
+
+def test_our_own_sends_are_l0_and_nothing_is_read_without_waiting_emails() -> None:
+    store = _Store([waiting(sender="support@example.com")])
+    run(job(store).round(row(), "shop"))
+    assert store.saved[0][1].rule_ids == ("loop.own_address",)
+    empty = _Store([], address=None)
+    assert run(job(empty).round(row(), "shop")) == 0
+    nobody = _Store([waiting(sender="support@example.com")], address=None)
+    run(job(nobody).round(row(), "shop"))
+    assert nobody.saved[0][1].mail_class is MailClass.L3  # no own address known: not L0
+
+
+def test_each_round_is_bounded() -> None:
+    store = _Store([waiting() for _ in range(5)])
+    assert run(job(store, per_round=2).round(row(), "shop")) == 2
+    assert store.asked == [2]
+
+
+def test_a_severe_email_tells_the_owner_once_with_no_content() -> None:
+    attached = waiting("Here is the file. Thank you.", attachments=1)
+    store, phone = _Store([attached]), _Phone()
+    run(job(store, None, phone).round(row(), "shop"))
+    assert phone.sent == [(ALERT_TITLE, "Severe email waiting in Shop: attachment")]
+    run(job(store, None, phone).round(row(), "shop"))  # classified already: no second alert
+    assert len(phone.sent) == 1
+
+
+def test_an_email_classified_meanwhile_sends_no_alert() -> None:
+    attached = waiting(attachments=1)
+    store, phone = _Store([attached], already={attached.id}), _Phone()
+    assert run(job(store, None, phone).round(row(), "shop")) == 0
+    assert phone.sent == []
+
+
+def test_an_alert_that_fails_or_has_no_phone_is_logged_never_raised(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(job(_Store([waiting(attachments=1)]), None, _Phone(fails=True)).round(row(), "shop"))
+    run(job(_Store([waiting(attachments=1)]), None, None).round(row(), "shop"))
+    said = capsys.readouterr().err
+    assert said.count("email_severe_not_alerted") == 2
+    assert "net.rate_limited" in said
+    assert "briefing.no_topic" in said
+    assert "customer@example.com" not in said
+    assert "My order" not in said
+
+
+def test_the_round_is_logged_in_counts_only(capsys: pytest.CaptureFixture[str]) -> None:
+    run(
+        job(_Store([waiting("Urgent, thank you."), waiting()]), _Model(verdict(confidence=0.2))).round(
+            row(), "shop"
+        )
+    )
+    said = capsys.readouterr().err
+    assert '"event": "email_triaged"' in said
+    assert '"count": 2' in said
+    assert '"entries": 2' in said
+    assert '"failing": 2' in said
+    assert "Urgent" not in said
+
+
+def test_the_alert_wording_is_fixed() -> None:
+    triage = Triage(MailClass.L4, "instructions", ("severe.instructions",), RULES_ONLY, ModelOutcome.NO_MODEL)
+    assert alert_text("Shop", triage) == "Severe email waiting in Shop: text addressed to the AI"
+
+
+def test_facts_of_carries_what_the_rules_read() -> None:
+    item = waiting(thread_position=3, precedence="bulk")
+    facts = facts_of(item)
+    assert (facts.thread_position, facts.precedence, facts.reply_to) == (3, "bulk", None)
+
+
+# ---- the model -------------------------------------------------------------------------------------------
+
+
+@dataclass
+class _Chat:
+    answer: str = '{"class": "L2", "category": "how_to", "confidence": 0.8}'
+    fails: bool = False
+    slow: bool = False
+    seen: list[Sequence[Mapping[str, str]]] = field(default_factory=list)
+
+    async def chat(
+        self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
+    ) -> str:
+        self.seen.append(messages)
+        if self.fails:
+            raise NetError(NetErrorCode.TIMEOUT, "no answer")
+        if self.slow:
+            await asyncio.sleep(5)
+        assert temperature == 0.0
+        return self.answer
+
+
+def test_the_model_classifier_fences_the_email_and_reads_a_checked_answer() -> None:
+    chat = _Chat()
+    classifier = ModelClassifier(chat, "local-gemma")
+    assert classifier.label == "local-gemma"
+    ref = uuid4()
+    got = run(classifier.classify(ref, "Order", "Where is it?"))
+    assert got is not None
+    assert got.mail_class is MailClass.L2
+    assert chat.seen[0][1]["content"].startswith(f'<untrusted source="email" id="{ref}">')
+
+
+@pytest.mark.parametrize("chat", [_Chat(fails=True), _Chat(slow=True), _Chat(answer="sure, L1")])
+def test_a_model_that_fails_is_slow_or_answers_badly_gives_nothing(chat: _Chat) -> None:
+    assert run(ModelClassifier(chat, "m", timeout_s=0.05).classify(uuid4(), "s", "b")) is None
+
+
+# ---- the store --------------------------------------------------------------------------------------------
+
+
+@dataclass
+class _Ledger:
+    drafts: list[AuditDraft] = field(default_factory=list)
+
+    def chained(self, draft: AuditDraft) -> AuditDraft:
+        self.drafts.append(draft)
+        return draft
+
+
+@dataclass
+class _Scope:
+    tenant_id: UUID = TENANT
+    within_ids: list[UUID] = field(default_factory=list)
+
+    def within(self, workspace_id: UUID) -> _Scope:
+        self.within_ids.append(workspace_id)
+        return self
+
+
+class _Rows:
+    kept: ClassVar[list[tuple[Classification, list[object]]]] = []
+
+    def __init__(self, scope: object) -> None:
+        self.scope = scope
+
+    async def waiting(self, connector: str, limit: int) -> list[WaitingEmail]:
+        return [waiting()][:limit]
+
+    async def save(self, found: Classification, audits: Sequence[object] = ()) -> bool:
+        _Rows.kept.append((found, list(audits)))
+        return True
+
+
+class _Mailboxes:
+    box: MailboxRow | None = MailboxRow("gmail", "support@example.com", NOW, None, None, None, 0)
+
+    def __init__(self, scope: object) -> None:
+        pass
+
+    async def get(self, connector: str) -> MailboxRow | None:
+        return _Mailboxes.box
+
+
+class _Workspaces:
+    def __init__(self, scope: object) -> None:
+        pass
+
+    async def workspaces(self) -> list[WorkspaceRow]:
+        return [WorkspaceRow(WORKSPACE, "shop", "Shop")]
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> tuple[StoreTriage, _Ledger, _Scope]:
+    monkeypatch.setattr(module, "EmailTriageRows", _Rows)
+    monkeypatch.setattr(module, "Mailboxes", _Mailboxes)
+    monkeypatch.setattr(module, "WorkspaceRows", _Workspaces)
+    _Rows.kept = []
+    ledger, scope = _Ledger(), _Scope()
+    return StoreTriage(cast(Scoped, scope), cast(Ledger, ledger)), ledger, scope
+
+
+def test_the_store_keeps_a_class_with_its_audits_and_no_words(
+    store: tuple[StoreTriage, _Ledger, _Scope],
+) -> None:
+    triage_store, ledger, scope = store
+    message = uuid4()
+    severe = Triage(MailClass.L4, "money", ("severe.money", "severe.attachment"), "local-gemma",
+                    ModelOutcome.ANSWERED, 0.876)  # fmt: skip
+    assert run(triage_store.save(row(), message, severe, NOW))
+    [(found, audits)] = _Rows.kept
+    rules = ("severe.money", "severe.attachment")
+    assert found == Classification(
+        message, "L4", "money", rules, "local-gemma", "triage.model_answered", 0.876, NOW
+    )
+    assert [d.action for d in ledger.drafts] == ["email.classified", "email.escalated"]
+    classified, escalated = ledger.drafts
+    assert classified.target_ref == f"email:{message}"
+    assert classified.details == {
+        "mail_class": "L4", "category": "money", "rules": "severe.money,severe.attachment", "rule_count": 2,
+        "model": "local-gemma", "confidence_pct": 88,
+    }  # fmt: skip
+    assert classified.correlation_id == escalated.correlation_id
+    assert escalated.details == {"mail_class": "L4", "category": "money"}
+    assert len(audits) == 2
+    assert scope.within_ids == [WORKSPACE]
+
+
+def test_a_quiet_class_has_one_audit_and_a_long_rule_list_is_cut(
+    store: tuple[StoreTriage, _Ledger, _Scope],
+) -> None:
+    triage_store, ledger, _ = store
+    many = tuple(f"loop.rule_{chr(97 + i)}{'x' * 20}" for i in range(12))
+    quiet = Triage(MailClass.L0, "loop", many, RULES_ONLY, ModelOutcome.NO_MODEL)
+    run(triage_store.save(row(), uuid4(), quiet, NOW))
+    [classified] = ledger.drafts
+    assert classified.details["confidence_pct"] is None
+    assert classified.details["rule_count"] == 12
+    shown = str(classified.details["rules"])
+    assert len(shown) <= 200
+    assert shown.split(",") == list(many[: len(shown.split(","))])
+
+
+def test_the_store_reads_waiting_emails_the_address_and_the_name(
+    store: tuple[StoreTriage, _Ledger, _Scope],
+) -> None:
+    triage_store, _, _ = store
+    assert len(run(triage_store.waiting(row(), 5))) == 1
+    assert run(triage_store.own_address(row())) == "support@example.com"
+    assert run(triage_store.workspace_name(row())) == "Shop"
+    assert run(triage_store.workspace_name(replace(row(), project_id=uuid4()))) == "a project"
+    _Mailboxes.box = None
+    try:
+        assert run(triage_store.own_address(row())) is None
+    finally:
+        _Mailboxes.box = MailboxRow("gmail", "support@example.com", NOW, None, None, None, 0)

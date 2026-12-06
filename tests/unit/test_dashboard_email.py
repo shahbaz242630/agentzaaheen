@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 from pydantic import SecretStr
 
+from agentzaaheen.core.api.summary import InboxFact
 from agentzaaheen.core.net.microsoft import MicrosoftOAuth
 from agentzaaheen.core.net.outlook import OutlookClient
 from agentzaaheen.core.policy import AttemptLimiter
@@ -205,3 +207,65 @@ def test_the_reader_does_not_start_without_the_vault_or_the_database(
 ) -> None:
     run(made().start())
     assert said in capsys.readouterr().out
+
+
+# ---- triage (ADR-045 E3) ----------------------------------------------------------------------------------
+
+
+class _Classifier:
+    label = "local-gemma"
+
+    async def classify(self, ref: object, subject: str, body: str | None) -> None:  # pragma: no cover
+        return None
+
+
+def test_the_reader_says_how_new_emails_are_sorted(capsys: pytest.CaptureFixture[str]) -> None:
+    async def body(made: EmailWiring) -> None:
+        await made.start()
+        await made.close()
+
+    run(body(wiring()))
+    assert "sorted by code rules only" in capsys.readouterr().out
+    db = Database(_VaultPool())  # type: ignore[arg-type]
+
+    async def database() -> Database:
+        return db
+
+    with_model = EmailWiring(oauth_specs(REGISTRY, ROOT), database, _Hello(), TENANT, keyring=RING,
+                             clock=lambda: NOW, classifier=_Classifier())  # fmt: skip
+    run(body(with_model))
+    out = capsys.readouterr().out
+    assert "your private model host" in out
+    assert "local-gemma" not in out  # fixed wording only
+
+
+def test_a_severe_alert_goes_to_the_phone_through_ntfy() -> None:
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200)
+
+    async def database() -> Database:  # pragma: no cover  # an alert opens no database
+        raise AssertionError("no database")
+
+    topic = SecretStr("t" * 20)
+    made = EmailWiring({}, database, _Hello(), TENANT, keyring=RING, clock=lambda: NOW, topic=topic,
+                       transport=httpx.MockTransport(answer))  # fmt: skip
+    run(made.alert("Severe email waiting", "Severe email waiting in Shop: money"))
+    [request] = sent
+    assert request.url.host == "ntfy.sh"
+    assert request.content == b"Severe email waiting in Shop: money"
+    assert request.headers["Priority"] == "high"
+
+
+class _CountsPool(_VaultPool):
+    def answer(self, sql: str) -> object:
+        if "FROM agentzaaheen.email_classifications" in sql:
+            return [{"class": "L4", "n": 1}, {"class": "L2", "n": 4}]
+        return super().answer(sql)
+
+
+def test_the_briefing_reads_a_workspaces_emails_by_class() -> None:
+    assert run(wiring(_CountsPool()).inbox_fact(WORKSPACE, NOW)) == InboxFact(severe=1, high=0, other=4)
+    assert run(wiring().inbox_fact(WORKSPACE, NOW)) == InboxFact(severe=1, high=0, other=2)

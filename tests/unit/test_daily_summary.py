@@ -19,6 +19,7 @@ from agentzaaheen.core.api.summary import (
     AgentsFact,
     AlertsFact,
     DailySummary,
+    InboxFact,
     MissedFact,
     ScoutFact,
     SkippedFact,
@@ -26,6 +27,7 @@ from agentzaaheen.core.api.summary import (
     Unread,
     briefing,
     first_line,
+    inbox_fact,
     read_summary,
     stop_lines,
     summarise,
@@ -213,6 +215,28 @@ def test_the_briefing_puts_the_worst_first_and_says_when_it_is_late() -> None:
     assert lines[1] == "2 projects; 1 need a look."
     assert lines[2].startswith("Shop: Needs you now")
     assert lines[3].startswith("Cafe: All fine")
+
+
+def test_the_inbox_line_gives_counts_by_class_only_and_escalated_emails_need_a_look() -> None:
+    assert inbox_fact({"L0": 0, "L1": 0, "L2": 0, "L3": 0, "L4": 0}) is None  # none classified: no line
+    assert inbox_fact({}) is None
+    waiting = inbox_fact({"L0": 2, "L1": 0, "L2": 1, "L3": 2, "L4": 1})
+    assert waiting == InboxFact(severe=1, high=2, other=3)
+    quiet = inbox_fact({"L0": 1, "L2": 1})
+    assert quiet == InboxFact(severe=0, high=0, other=2)
+    ok = detail(card("uptime", "Uptime"))
+    flagged = summary(ok, inbox=waiting)
+    assert first_line(flagged).endswith("; 6 emails (1 severe, 2 high priority).")
+    assert flagged.emails_waiting
+    calm = summary(ok, inbox=quiet)
+    assert first_line(calm).endswith("; 2 emails sorted, none escalated.")
+    assert not calm.emails_waiting
+    assert first_line(summary(ok, inbox=InboxFact(severe=0, high=1, other=0))).endswith(
+        "; 1 email (1 high priority)."
+    )
+    _, lines = briefing([calm, flagged], day=DAY, local_time="07:00", late=False)
+    assert lines[0] == "2 projects; 1 need a look."
+    assert not summary(None, inbox=quiet).nothing_to_report  # emails were read: not "nothing to report"
 
 
 def test_a_briefing_with_no_summaries_says_so() -> None:
