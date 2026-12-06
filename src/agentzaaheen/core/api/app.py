@@ -638,7 +638,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
     settings_routes(app, settings, _refuse_foreign)
-    model_host_routes(app, model_hosts)
+    model_host_routes(app, model_hosts, _refuse_foreign)
     passkey_routes(app, own_passkeys, _refuse_foreign)
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:

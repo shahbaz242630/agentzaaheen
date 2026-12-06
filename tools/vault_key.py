@@ -23,7 +23,7 @@ from pathlib import Path
 from uuid import UUID
 
 from agentzaaheen.core.broker import SealedSlot
-from agentzaaheen.core.policy import claude_key, custom_mcp, model_key, server_token
+from agentzaaheen.core.policy import claude_key, custom_mcp, model_host_control, model_key, server_token
 from agentzaaheen.core.store import Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError, load_master_key
 from tools.laptop_db import INSTALL_WORKSPACE, LAPTOP_TENANT
@@ -97,6 +97,19 @@ def model_key_slot(db: Database, keyring: Keyring | None) -> SealedSlot:
         environment="production",
     )
     # It makes our server's model answer, so it is not a read-only key either.
+    return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
+
+
+def model_host_slot(db: Database, keyring: Keyring | None, host_id: UUID, name: str) -> SealedSlot:
+    """One model host's own sealed slot (``model:<host id>`` / ``api_key`` or ``access_token``, ADR-046)."""
+    slot = CredentialSlot(
+        tenant_id=LAPTOP_TENANT,
+        project_id=CLAUDE_WORKSPACE,
+        connector=model_host_control.slot_connector(host_id),
+        name=name,
+        environment="production",
+    )
+    # Someone else's model server: we cannot know what its key allows, so it is not called read-only.
     return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
 
 

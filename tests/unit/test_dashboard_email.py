@@ -235,7 +235,7 @@ def test_the_reader_says_how_new_emails_are_sorted(capsys: pytest.CaptureFixture
                              clock=lambda: NOW, classifier=_Classifier())  # fmt: skip
     run(body(with_model))
     out = capsys.readouterr().out
-    assert "your private model host" in out
+    assert "by the chat's model host while it may have customer data" in out
     assert "local-gemma" not in out  # fixed wording only
 
 

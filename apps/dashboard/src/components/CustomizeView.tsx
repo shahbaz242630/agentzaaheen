@@ -466,7 +466,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings }: Props
           ) : (
             <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
           )}
-          <ModelHostsPanel />
+          <ModelHostsPanel canSign={canSign} />
         </div>
       ) : tab === "mcp" ? (
         mcp !== null ? (

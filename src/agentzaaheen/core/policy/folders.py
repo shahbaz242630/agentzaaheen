@@ -16,7 +16,7 @@ our own codes only, never a path or a file name: a file name is audited as a has
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol
@@ -27,7 +27,15 @@ from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal, display_names, may_on_dashboard, owner_of
 from agentzaaheen.core.sdk import get_logger, say
-from agentzaaheen.core.store import Database, FolderRow, LeftLaptop, LeftRow, LocalFolders, WorkspaceRow
+from agentzaaheen.core.store import (
+    Database,
+    FolderRow,
+    HostTie,
+    LeftLaptop,
+    LeftRow,
+    LocalFolders,
+    WorkspaceRow,
+)
 from agentzaaheen.core.store.folders import FolderSettingName
 
 # Who approved what left the laptop when the tenant has no owner to name (never, once a folder is picked).
@@ -80,16 +88,40 @@ def unblock_purpose(folder_id: UUID, name: str) -> str:
     return f"step:folder-unblock:{folder_id}:{digest(name)}"
 
 
-class FolderControl:
-    """A tenant's laptop folders, one workspace at a time, changed by the person acting."""
+PrivateHost = Callable[[], Awaitable[HostTie | None]]
+"""The private model host an Our server approval given now is for (ADR-046 slice 4), or ``None``."""
 
-    def __init__(self, db: Database, tenant: UUID, passkeys: StepUps, clock: Callable[[], datetime]) -> None:
+
+class FolderControl:
+    """A tenant's laptop folders, one workspace at a time, changed by the person acting.
+
+    ``private_host`` says which private model host an Our server approval is given for: it is recorded
+    with the approval, and the folder pauses whenever the chat's host is another one (ADR-046 slice 4).
+    Without it (or with no private host now) an Our server folder is kept, paused, until signed again.
+    """
+
+    def __init__(  # the store, whose, the passkey, the time, the private host
+        self,
+        db: Database,
+        tenant: UUID,
+        passkeys: StepUps,
+        clock: Callable[[], datetime],
+        *,
+        private_host: PrivateHost | None = None,
+    ) -> None:
         self._db = db
         self._tenant = tenant
         self._passkeys = passkeys
         self._clock = clock
+        self._private_host = private_host
         self._ledger = Ledger(db, tenant)
         self._log = get_logger("agentzaaheen.folders")
+
+    async def _tie(self, setting: str) -> HostTie | None:
+        """The host an Our server approval is for now; nothing for any other setting."""
+        if setting != "our_server" or self._private_host is None:
+            return None
+        return await self._private_host()
 
     def rows(self, workspace: WorkspaceRow) -> LocalFolders:
         """The workspace's folder rows (its door: the workspace comes from the server's own list)."""
@@ -156,6 +188,7 @@ class FolderControl:
         folder_id = uuid4()
         short = folder_id.hex[:8]
         rows = self.rows(workspace)
+        tie = await self._tie(setting)
         kept = await rows.add(
             folder_id,
             short_id=short,
@@ -163,11 +196,12 @@ class FolderControl:
             setting=_setting(setting),
             at=self._clock(),
             signed_at=signed,
+            tie=tie,
         )
         if not kept:
             return FolderVerdict.ALREADY_PICKED, None
         say(self._log, "folder_picked", workspace=workspace.slug, folder=short, setting=setting)
-        await self._audit(workspace, "folder.picked", short, signed, {"setting": setting}, principal)
+        await self._audit(workspace, "folder.picked", short, signed, _details(setting, tie), principal)
         return FolderVerdict.DONE, await rows.get(folder_id)
 
     async def set_setting(  # where, which folder, its new setting, the signature, and who
@@ -195,8 +229,9 @@ class FolderControl:
         if isinstance(signed, FolderVerdict):
             await self._failed(workspace, "folder.setting", signed, found.short_id, principal)
             return signed
+        tie = await self._tie(setting)
         if not await self.rows(workspace).set_setting(
-            folder_id, _setting(setting), at=self._clock(), signed_at=signed
+            folder_id, _setting(setting), at=self._clock(), signed_at=signed, tie=tie
         ):  # pragma: no cover  # removed between the read above and this write
             return FolderVerdict.NO_SUCH_FOLDER
         say(
@@ -207,7 +242,7 @@ class FolderControl:
             setting=setting,
         )
         await self._audit(
-            workspace, "folder.setting_changed", found.short_id, signed, {"setting": setting}, principal
+            workspace, "folder.setting_changed", found.short_id, signed, _details(setting, tie), principal
         )
         return FolderVerdict.DONE
 
@@ -290,6 +325,13 @@ class FolderControl:
                 details={**details, "signed": signed is not None},
             )
         )
+
+
+def _details(setting: str, tie: HostTie | None) -> dict[str, Any]:
+    """The audit's details: the setting, and for Our server which model host it was approved for."""
+    if setting != "our_server":
+        return {"setting": setting}
+    return {"setting": setting, "model_host": None if tie is None else f"model_host:{tie.host_id}"}
 
 
 def _setting(setting: str) -> FolderSettingName:

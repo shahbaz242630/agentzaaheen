@@ -820,8 +820,8 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
 ) -> ConnectionsWiring | None:
     """The wiring for this run: only with ``--switches`` (the laptop database); otherwise ``None``.
 
-    ``classifier`` sorts new emails with the chat's model; the caller gives one only when that model may
-    have customer data (``data_allowed``), else emails are sorted by code rules alone (ADR-045 E3).
+    ``classifier`` sorts new emails with the chat's model; it asks ``data_allowed`` for each email (ADR-046
+    slice 4, ``GatedClassifier``), and with none emails are sorted by code rules alone (ADR-045 E3).
     """
     if laptop is None:
         return None

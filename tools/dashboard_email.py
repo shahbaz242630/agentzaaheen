@@ -18,9 +18,9 @@ Gmail or Outlook to a project from the Connectors tab, signing in with their own
   with the app and stopped with it: every five minutes, each live mailbox's tokens are
   opened from the vault for that round only.
 - **Triage (E3).** After each poll, :class:`~agentzaaheen.core.runner.email_triage.TriageJob`
-  puts the new emails on the escalation ladder: code rules, and the chat's model only when
-  ``data_allowed`` says it may have customer data (the caller hands in the classifier or
-  nothing: then rules only, fail closed). A severe (L4) email is told to the owner's
+  puts the new emails on the escalation ladder: code rules, and the chat's model only while
+  ``data_allowed`` says it may have customer data, asked for each email (the caller hands in a
+  gated classifier or nothing: then rules only, fail closed). A severe (L4) email is told to the owner's
   phone through ntfy with no content. The briefing's inbox line reads the counts here.
 """
 
@@ -213,7 +213,7 @@ class EmailWiring:
         self._keyring = keyring
         self._clock = clock
         self._sealer = KeySealer(keyring) if keyring is not None else None
-        self._classifier = classifier  # only a private model host's (the caller asked data_allowed)
+        self._classifier = classifier  # gated: it asks data_allowed before each email (ADR-046 slice 4)
         self._topic = topic
         self._transport = transport
         self._task: asyncio.Task[None] | None = None
@@ -253,7 +253,10 @@ class EmailWiring:
         if self._classifier is None:
             print("dashboard: new emails are sorted by code rules only (no private model may read them).")
         else:
-            print("dashboard: new emails are sorted by code rules and your private model host.")
+            print(
+                "dashboard: new emails are sorted by code rules, and by the chat's model host while it may "
+                "have customer data (asked for each email)."
+            )
 
     async def alert(self, title: str, message: str) -> None:
         """Tell the owner's phone about a severe email (no content); raises ``SourceError`` if it fails."""

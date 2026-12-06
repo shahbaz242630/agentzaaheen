@@ -58,11 +58,17 @@ Clock = Callable[[], datetime]
 
 
 class VaultSlots:
-    """Today's two model slots, opened from the vault for each request (no passkey: opening only)."""
+    """A host's slots, opened from the vault for each request (no passkey: opening only)."""
 
     def __init__(self, db: Database, keyring: Keyring | None) -> None:
+        self._db = db
+        self._keyring = keyring
         self._token = token_source(vault_key.server_token_slot(db, keyring))
         self._key = key_source(vault_key.model_key_slot(db, keyring))
+
+    async def model_host_secret(self, host_id: UUID, name: str) -> SecretStr:
+        """A host's own sealed secret (added on the Models page) for one request."""
+        return await vault_key.model_host_slot(self._db, self._keyring, host_id, name).open()
 
     async def server_token(self) -> ServiceToken:
         """The Cloudflare Access token for one request."""
@@ -169,7 +175,12 @@ def main(  # noqa: PLR0913  # the arguments and the outside world, each replacea
     which.add_argument("--label", help="a model host saved in the laptop database")
     which.add_argument("--url", help="an address not saved yet (a dry run: nothing is written)")
     parser.add_argument("--model", help="the name the host knows the model by (dry run)")
-    parser.add_argument("--trust", choices=TRUSTS, default="private", help="the address rules to apply")
+    parser.add_argument(
+        "--trust",
+        choices=TRUSTS,
+        default="private",
+        help="the data trust to test it as (address rules: a known cloud's, else a customer's own host's)",
+    )
     parser.add_argument("--uses", type=_uses, default=frozenset({"chat"}), help="chat, embed, search")
     parser.add_argument("--kind", choices=KINDS, default="openai_compatible")
     ns = parser.parse_args(argv)

@@ -105,6 +105,12 @@ from agentzaaheen.core.policy.gate import (
 )
 from agentzaaheen.core.policy.identity import link_owner
 from agentzaaheen.core.policy.ledger import Ledger, load_kill_switches
+from agentzaaheen.core.policy.model_host_control import (
+    HostDraft,
+    HostSecrets,
+    HostVerdict,
+    ModelHostControl,
+)
 from agentzaaheen.core.policy.model_hosts import HostSummary, ModelHosts, first_host, import_model_host
 from agentzaaheen.core.policy.model_key import (
     ModelKeyControl,
@@ -223,7 +229,10 @@ __all__ = [
     "GivenView",
     "Giving",
     "HostData",
+    "HostDraft",
+    "HostSecrets",
     "HostSummary",
+    "HostVerdict",
     "ImportItem",
     "ImportLine",
     "KeyImport",
@@ -236,6 +245,7 @@ __all__ = [
     "McpToolChoice",
     "McpVerdict",
     "ModelHost",
+    "ModelHostControl",
     "ModelHosts",
     "ModelKeyControl",
     "ModelKeyStatus",

@@ -94,6 +94,11 @@ def _sealed(client_id: str, client_secret: SecretStr) -> SecretStr:
     return SecretStr(client_id + _SEPARATOR + client_secret.get_secret_value())
 
 
+def sealed_token(client_id: str, client_secret: SecretStr) -> SecretStr:
+    """Both parts as one sealed value, the way :func:`token_source` splits them back (a model host's own)."""
+    return _sealed(client_id, client_secret)
+
+
 def token_source(slot: KeySlot) -> Callable[[], Awaitable[ServiceToken]]:
     """A token source for ``slot``: the sealed token, opened for one call (fails closed).
 

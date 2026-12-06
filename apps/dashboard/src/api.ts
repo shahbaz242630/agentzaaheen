@@ -371,6 +371,9 @@ export const Folder = z.strictObject({
   added_at: time,
   status: FolderCounts.nullable(),
   indexed_at: time.nullable(),
+  // Your model host (private), but approved for another host than the chat's now (ADR-046 slice 4):
+  // nothing is sent until it is approved again.
+  paused: z.boolean().default(false),
 });
 export type Folder = z.infer<typeof Folder>;
 export const Folders = z.strictObject({ here: z.boolean(), folders: z.array(Folder) });
@@ -742,7 +745,7 @@ export type SettingsValues = z.infer<typeof SettingsValues>;
 export const TenantSettings = SettingsValues.extend({ switches: z.boolean(), changed_at: time.nullable() });
 export type TenantSettings = z.infer<typeof TenantSettings>;
 
-// The tenant's model hosts (ADR-046 slice 1), read only: mirrors core/api/model_hosts.py. Only the host's name,
+// The tenant's model hosts (ADR-046 slices 1 and 4): mirrors core/api/model_hosts.py. Only the host's name,
 // never its full address, a key or which vault slot holds it. ``switches``: there is a database.
 export const HostUse = z.enum(["chat", "embed", "search"]);
 export type HostUse = z.infer<typeof HostUse>;
@@ -759,10 +762,40 @@ export const ModelHost = z.strictObject({
   embed_dims: z.number().int().nullable(),
   verdict: z.string().nullable(),
   tested_at: time.nullable(),
+  warnings: z.array(z.string()),
+  data_allowed: z.boolean(), // customer data may go to it right now
+  known_cloud: z.boolean(), // a public model API: never marked private
+  imported: z.boolean(), // written once from --model-url
 });
 export type ModelHost = z.infer<typeof ModelHost>;
 export const ModelHosts = z.strictObject({ switches: z.boolean(), hosts: z.array(ModelHost) });
 export type ModelHosts = z.infer<typeof ModelHosts>;
+// What one Test found: our own codes and counts, and the names the host lists (never an answer or a body).
+export const HostTest = z.strictObject({
+  passed: z.boolean(),
+  verdict: z.string().nullable(),
+  stage: z.string(),
+  code: z.string().nullable(),
+  status: z.number().int().nullable(),
+  models: z.array(z.string()),
+  context_tokens: z.number().int().nullable(),
+  embed_dims: z.number().int().nullable(),
+  search_results: z.number().int().nullable(),
+  warnings: z.array(z.string()),
+});
+export type HostTest = z.infer<typeof HostTest>;
+// A host as the Add form gives it. The key and token go to the server once and are never kept on the page.
+export interface HostDraftInput {
+  label: string;
+  kind: "openai_compatible" | "searxng";
+  base_url: string;
+  upstream_model: string;
+  uses: HostUse[];
+  auth: "none" | "bearer" | "bearer_access";
+  api_key?: string;
+  access_id?: string;
+  access_secret?: string;
+}
 
 // Custom MCP servers (ADR-041 slice 1): added as requests, tested by listing their tools; nothing can use them.
 // Tool names and descriptions are the server's own words: shown as plain text, marked as not checked.
@@ -1167,6 +1200,7 @@ const folderPath = (slug: string, id?: string) =>
 const connectionPath = (slug: string, connector: string) =>
   `/api/connections/${encodeURIComponent(slug)}/${encodeURIComponent(connector)}`;
 const archivedPath = (slug: string) => `/api/archived/${encodeURIComponent(slug)}`;
+const modelHostPath = (label: string) => `/api/model-hosts/${encodeURIComponent(label)}`;
 
 export const api = {
   projects: () => getJson("/api/workspaces", z.array(ProjectSummary)),
@@ -1311,8 +1345,25 @@ export const api = {
     (await postJson("/api/model-key/options", { key }, PasskeyOptions)).options,
   // The tenant's settings: changing them answers `settings.needs_passkey` until Windows Hello signs exactly them.
   settings: () => getJson("/api/settings", TenantSettings),
-  // The tenant's model hosts, read only (ADR-046 slice 1): adding and testing come later.
+  // The tenant's model hosts (ADR-046 slice 4): test, add (signed), mark private (the owner, signed),
+  // take the trust away, move a job (signed), remove. Each answers with the list as it now stands.
   modelHosts: () => getJson("/api/model-hosts", ModelHosts),
+  testModelHost: (draft: HostDraftInput) => postJson("/api/model-hosts/test", draft, HostTest),
+  retestModelHost: (label: string) => postJson(`${modelHostPath(label)}/test`, {}, HostTest),
+  addModelHost: (draft: HostDraftInput, credential?: unknown) =>
+    postJson("/api/model-hosts", { ...draft, credential }, ModelHosts),
+  addModelHostOptions: async (draft: HostDraftInput) =>
+    (await postJson("/api/model-hosts/options", draft, PasskeyOptions)).options,
+  trustModelHost: (label: string, attested: boolean, credential?: unknown) =>
+    postJson(`${modelHostPath(label)}/trust`, { attested, credential }, ModelHosts),
+  trustModelHostOptions: async (label: string, attested: boolean) =>
+    (await postJson(`${modelHostPath(label)}/trust/options`, { attested }, PasskeyOptions)).options,
+  distrustModelHost: (label: string) => postJson(`${modelHostPath(label)}/distrust`, {}, ModelHosts),
+  removeModelHost: (label: string) => postJson(`${modelHostPath(label)}/remove`, {}, ModelHosts),
+  moveModelJob: (job: ModelJob, label: string, credential?: unknown) =>
+    postJson(`/api/model-jobs/${encodeURIComponent(job)}`, { label, credential }, ModelHosts),
+  moveModelJobOptions: async (job: ModelJob, label: string) =>
+    (await postJson(`/api/model-jobs/${encodeURIComponent(job)}/options`, { label }, PasskeyOptions)).options,
   saveSettings: (values: SettingsValues, credential?: unknown) =>
     postJson("/api/settings", { ...values, credential }, TenantSettings),
   settingsOptions: async (values: SettingsValues) =>

@@ -59,6 +59,9 @@ LAPTOP = "http://127.0.0.1:8766"
 FAKE_ID = "0" * 32 + ".access"  # built here, never a real token
 FAKE_SECRET = "f" * 64
 FAKE_KEY = "a1" * 32
+FAKE_OWN_KEY = "own-key-" + "b2" * 12  # a host's own key and token (ADR-046 slice 4), built here
+FAKE_OWN_ID = "1" * 32 + ".access"
+FAKE_OWN_TOKEN = FAKE_OWN_ID + "\n" + "e" * 64
 ALL_JOBS: tuple[ModelJob, ...] = ("level2", "level2b", "embed", "search")
 
 
@@ -88,6 +91,11 @@ class Switches:
     async def model_key(self) -> SecretStr:
         self.opened.append("key")
         return SecretStr(FAKE_KEY)
+
+    async def model_host_secret(self, host_id: UUID, name: str) -> SecretStr:
+        """A host's own slot (added on the Models page, ADR-046 slice 4), with made-up values."""
+        self.opened.append(f"{name}:{host_id}")
+        return SecretStr(FAKE_OWN_TOKEN if name == "access_token" else FAKE_OWN_KEY)
 
 
 def _chat_once(host: ModelHost, switches: Any) -> httpx.Request:
@@ -423,12 +431,15 @@ def test_a_slot_this_laptop_cannot_open_yet_stops_each_call_before_anything_is_s
     assert seen == []
 
 
-def test_another_https_host_is_still_refused_this_slice() -> None:
+def test_an_imported_host_at_another_https_address_is_still_refused() -> None:
+    """Only a host the tenant added on the Models page (slice 4) is reached by its own name."""
     host = _routes(_imported(base_url="https://gpu.example.com", upstream_model="qwen3:8b")).chat
     assert host is not None
     with pytest.raises(NetError) as caught:
         model_client(host, Switches(), timeout_s=5.0, transport=None)
     assert caught.value.net_code is NetErrorCode.BLOCKED
+    added = replace(host, imported=False)
+    model_client(added, Switches(), timeout_s=5.0, transport=None)  # built: its own name is allowed
 
 
 def test_the_upstream_name_is_sent_and_the_label_is_what_records_name(

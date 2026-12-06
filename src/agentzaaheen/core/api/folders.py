@@ -46,6 +46,7 @@ from agentzaaheen.core.bridge import (
     setting_refusal,
     system_places,
 )
+from agentzaaheen.core.policy import ModelHost
 from agentzaaheen.core.policy.folders import (
     FolderControl,
     FolderVerdict,
@@ -53,6 +54,7 @@ from agentzaaheen.core.policy.folders import (
     setting_purpose,
     unblock_purpose,
 )
+from agentzaaheen.core.policy.model_trust import tied
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import FolderRow, StoreError, WorkspaceRow
 
@@ -83,6 +85,9 @@ class FolderOut(_View):
     added_at: AwareDatetime
     status: dict[str, Any] | None
     indexed_at: AwareDatetime | None
+    # Our server, but approved for another model host than the chat's as it is now: nothing is sent until
+    # it is approved again (ADR-046 slice 4).
+    paused: bool = False
 
 
 class FoldersOut(_View):
@@ -182,8 +187,10 @@ class LaptopFolders:
         *,
         home: Path,
         env: Mapping[str, str],
+        private_host: Callable[[], Awaitable[ModelHost | None]] | None = None,
     ) -> None:
         self._control = control
+        self._private_host = private_host  # the chat's host if customer data may go to it now (ADR-046)
         self._home = home
         self._places = system_places(env, home)
         self._log = get_logger("agentzaaheen.folders")
@@ -221,7 +228,21 @@ class LaptopFolders:
     async def listed(self, workspace: WorkspaceRow) -> FoldersOut:
         """The workspace's picked folders, with their setting and counts."""
         control = await self._control()
-        return FoldersOut(here=True, folders=tuple(_out(f) for f in await control.folders(workspace)))
+        folders = await control.folders(workspace)
+        host = await self._host_now(folders)
+        return FoldersOut(here=True, folders=tuple(_out(f, paused=self._paused(f, host)) for f in folders))
+
+    async def _host_now(self, folders: list[FolderRow]) -> ModelHost | None:
+        """The chat's private host now, asked only when an Our server folder could need it."""
+        if self._private_host is None or not any(f.setting == "our_server" for f in folders):
+            return None
+        return await self._private_host()
+
+    def _paused(self, folder: FolderRow, host: ModelHost | None) -> bool:
+        """An Our server folder whose approval is not for the chat's host as it is now (ADR-046 slice 4)."""
+        return (
+            self._private_host is not None and folder.setting == "our_server" and not tied(folder.tie, host)
+        )
 
     async def pick_options(self, workspace: WorkspaceRow, picked: PickIn) -> dict[str, object]:
         """Windows Hello options to sign picking exactly this folder with this setting."""
@@ -239,7 +260,7 @@ class LaptopFolders:
         _answer(verdict)
         if row is None:  # pragma: no cover  # DONE always comes with the row
             raise HTTPException(status_code=404, detail=FolderVerdict.NO_SUCH_FOLDER.value)
-        return _out(row)
+        return _out(row, paused=self._paused(row, await self._host_now([row])))
 
     async def setting_options(
         self, workspace: WorkspaceRow, folder_id: UUID, change: SettingIn
@@ -400,7 +421,7 @@ def _answer(verdict: FolderVerdict) -> None:
         raise HTTPException(status_code=_STATUS_CODES[verdict], detail=verdict.value)
 
 
-def _out(row: FolderRow) -> FolderOut:
+def _out(row: FolderRow, *, paused: bool = False) -> FolderOut:
     return FolderOut(
         id=row.id,
         short_id=row.short_id,
@@ -409,6 +430,7 @@ def _out(row: FolderRow) -> FolderOut:
         added_at=row.added_at,
         status=row.status,
         indexed_at=row.indexed_at,
+        paused=paused,
     )
 
 

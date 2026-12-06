@@ -744,6 +744,35 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="A failed round must never stop the dashboard; it is tried again in an hour.",
         next="Check the laptop database if it keeps happening.",
     ),
+    "model_host_changed": LogEvent(
+        "info",
+        what="A change to the model host {model} ({action}) by {actor} ended as {verdict}.",
+        why="Model hosts are added, tested, trusted, given jobs and removed on the Customize page "
+        "(ADR-046); every change and every refusal is audited, and only the owner may say customer data "
+        "may go to a host.",
+        next="Nothing to do if you made this change; if not, check the audit log and the Models panel.",
+    ),
+    "model_host_slot_not_deleted": LogEvent(
+        "warning",
+        what="A removed model host's sealed key for {model} could not be deleted ({code}).",
+        why="The host is removed, so no call opens its key any more; the sealed copy is left behind.",
+        next="Nothing to do; it can be deleted when the laptop database answers again.",
+    ),
+    "model_hosts_read_failed": LogEvent(
+        "warning",
+        what="The tenant's model hosts could not be read just now ({code}), so no customer data was sent.",
+        why="Whether customer data may go to a host is asked against its row each time (ADR-046); a "
+        "database that does not answer means no, never a guess.",
+        next="Check the laptop database; the next question or email asks again.",
+    ),
+    "model_host_data_closed": LogEvent(
+        "info",
+        what="Customer data was not sent to the model host for {use}: it may not have it right now.",
+        why="Whether customer data may go to a host is asked each time it would be sent (ADR-046): a host "
+        "whose test is stale or refused, that lost its trust, or whose job moved, gets nothing.",
+        next="Test the host again, or ask the owner to mark it private, on the Customize page's Models "
+        "panel.",
+    ),
     "identity_recovered": LogEvent(
         "warning",
         what="An owner was recovered with the start-up code: {actor} has a new passkey.",

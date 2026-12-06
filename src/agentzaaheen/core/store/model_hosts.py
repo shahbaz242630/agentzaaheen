@@ -12,6 +12,14 @@ tenant's first host, its jobs and the audit entry together, and only while the
 tenant has no host at all, so a second start writes nothing. The Test (slice
 3) writes its findings with :meth:`ModelHostRows.record_test`: the only
 columns the app may change on a host (0037, 0043).
+
+Customize → Models (slice 4) adds the rest, each with its audit entry in the
+same transaction and under one lock per tenant, so two changes never cross:
+:meth:`~ModelHostRows.add` (a new host), :meth:`~ModelHostRows.replace` (what
+a host *is* never changes in place: changing its trust removes the row and
+adds a new one with a new id, and its jobs move with it),
+:meth:`~ModelHostRows.remove` (refused while a job still uses the host) and
+:meth:`~ModelHostRows.assign` (a job moves to another live host).
 """
 
 from __future__ import annotations
@@ -25,7 +33,7 @@ from uuid import UUID
 import asyncpg
 
 from agentzaaheen.core.store.audit import AuditRow, append_in
-from agentzaaheen.core.store.db import Scoped, require_aware, written
+from agentzaaheen.core.store.db import Connection, Scoped, require_aware, written
 
 HostKind = Literal["openai_compatible", "anthropic", "openai_cloud", "searxng"]
 HostTrust = Literal["private", "cloud"]
@@ -52,17 +60,40 @@ _ANY = "SELECT EXISTS (SELECT 1 FROM agentzaaheen.model_hosts WHERE tenant_id = 
 _ADD = """
 INSERT INTO agentzaaheen.model_hosts (tenant_id, host_id, label, kind, base_url, upstream_model, for_chat,
     for_embed, for_search, trust, auth, key_ref, access_ref, context_tokens, embed_dims, verdict, tested_at,
-    changed_by, changed_at, step_up_at, created_at, removed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+    changed_by, changed_at, step_up_at, created_at, removed_at, answered_model)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
+    $23)
+ON CONFLICT DO NOTHING
+RETURNING host_id
 """
 _ASSIGN = """
 INSERT INTO agentzaaheen.model_assignments (tenant_id, job, host_id, changed_by, changed_at)
 VALUES ($1, $2, $3, $4, $5)
 """
-# One first import at a time per tenant (two start-ups at once must not write two hosts).
-_IMPORT_LOCK = (
-    "SELECT pg_advisory_xact_lock(hashtextextended('agentzaaheen.model_hosts:' || $1::uuid::text, 0))"
-)
+# A job moves to another host (never deleted); moving it to the host it already has writes nothing.
+_MOVE_JOB = """
+INSERT INTO agentzaaheen.model_assignments (tenant_id, job, host_id, changed_by, changed_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (tenant_id, job) DO UPDATE
+SET host_id = EXCLUDED.host_id, changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at
+WHERE agentzaaheen.model_assignments.host_id <> EXCLUDED.host_id
+RETURNING job
+"""
+_LIVE = "SELECT 1 FROM agentzaaheen.model_hosts WHERE tenant_id = $1 AND host_id = $2 AND removed_at IS NULL"
+_JOBS_OF = "SELECT job FROM agentzaaheen.model_assignments WHERE tenant_id = $1 AND host_id = $2 ORDER BY job"
+_MOVE_JOBS = """
+UPDATE agentzaaheen.model_assignments SET host_id = $3, changed_by = $4, changed_at = $5
+WHERE tenant_id = $1 AND host_id = $2
+"""
+_REMOVE = """
+UPDATE agentzaaheen.model_hosts SET removed_at = $3
+WHERE tenant_id = $1 AND host_id = $2 AND removed_at IS NULL
+RETURNING host_id
+"""
+# One change at a time per tenant: the first import, an added, replaced or removed host, a moved job.
+_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('agentzaaheen.model_hosts:' || $1::uuid::text, 0))"
+_IMPORT_LOCK = _LOCK
+RemoveOutcome = Literal["removed", "assigned", "missing"]
 
 
 @dataclass(frozen=True)
@@ -144,35 +175,97 @@ class ModelHostRows:
             await conn.execute(_IMPORT_LOCK, self._tenant)
             if await conn.fetchval(_ANY, self._tenant):
                 return written(None)
-            await conn.execute(
-                _ADD,
-                self._tenant,
-                host.host_id,
-                host.label,
-                host.kind,
-                host.base_url,
-                host.upstream_model,
-                "chat" in host.uses,
-                "embed" in host.uses,
-                "search" in host.uses,
-                host.trust,
-                host.auth,
-                host.key_ref,
-                host.access_ref,
-                host.context_tokens,
-                host.embed_dims,
-                host.verdict,
-                host.tested_at,
-                host.changed_by,
-                host.changed_at,
-                host.step_up_at,
-                host.created_at,
-                host.removed_at,
-            )
+            await self._insert(conn, host)
             for job in jobs:
                 await conn.execute(_ASSIGN, self._tenant, job, host.host_id, host.changed_by, host.changed_at)
             await append_in(conn, self._tenant, audit)
             return True
+
+    async def add(self, host: ModelHostRow, audit: AuditBuild) -> bool:
+        """Write a new host and its audit entry together; False if a live host already has its label."""
+        require_aware(host.changed_at, host.created_at, host.tested_at, host.step_up_at)
+        async with self._scope.write("a model host added") as conn:
+            await conn.execute(_LOCK, self._tenant)
+            if not written(await self._insert(conn, host)):
+                return False
+            await append_in(conn, self._tenant, audit)
+            return True
+
+    async def replace(self, old: UUID, new: ModelHostRow, audit: AuditBuild) -> bool:
+        """Remove ``old`` and add ``new`` in its place (a new id), its jobs moved over, audited; all or none.
+
+        What a host is never changes in place (0037): a host whose trust changes is a new row, so nothing
+        that named the old one (a folder's approval) silently carries over. False if ``old`` is not live.
+        """
+        require_aware(new.changed_at, new.created_at, new.tested_at, new.step_up_at)
+        async with self._scope.write("a model host replaced") as conn:
+            await conn.execute(_LOCK, self._tenant)
+            if not written(await conn.fetchval(_REMOVE, self._tenant, old, new.changed_at)):
+                return False
+            if await self._insert(conn, new) is None:  # pragma: no cover  # its label was freed just above
+                raise RuntimeError("the replacing model host could not be written")
+            await conn.execute(_MOVE_JOBS, self._tenant, old, new.host_id, new.changed_by, new.changed_at)
+            await append_in(conn, self._tenant, audit)
+            return True
+
+    async def remove(self, host_id: UUID, *, at: datetime, audit: AuditBuild) -> RemoveOutcome:
+        """Remove a live host that does no job, audited; ``assigned`` while a job still uses it."""
+        require_aware(at)
+        async with self._scope.write("a model host removed") as conn:
+            await conn.execute(_LOCK, self._tenant)
+            if not await conn.fetchval(_LIVE, self._tenant, host_id):
+                written(None)
+                return "missing"
+            if await conn.fetch(_JOBS_OF, self._tenant, host_id):
+                written(None)
+                return "assigned"
+            await conn.fetchval(_REMOVE, self._tenant, host_id, at)
+            await append_in(conn, self._tenant, audit)
+            return "removed"
+
+    async def assign(  # the job, the host, who, when, the audit step
+        self, job: ModelJob, host_id: UUID, *, by: str, at: datetime, audit: AuditBuild
+    ) -> bool:
+        """Move ``job`` to a live host, audited; False if the host is not live or already does it."""
+        require_aware(at)
+        async with self._scope.write("a model job moved") as conn:
+            await conn.execute(_LOCK, self._tenant)
+            if not await conn.fetchval(_LIVE, self._tenant, host_id):
+                return written(None)
+            if not written(await conn.fetchval(_MOVE_JOB, self._tenant, job, host_id, by, at)):
+                return False
+            await append_in(conn, self._tenant, audit)
+            return True
+
+    async def _insert(self, conn: Connection, host: ModelHostRow) -> UUID | None:
+        """Insert one host row; its id, or ``None`` if a live host already has its label."""
+        found: UUID | None = await conn.fetchval(
+            _ADD,
+            self._tenant,
+            host.host_id,
+            host.label,
+            host.kind,
+            host.base_url,
+            host.upstream_model,
+            "chat" in host.uses,
+            "embed" in host.uses,
+            "search" in host.uses,
+            host.trust,
+            host.auth,
+            host.key_ref,
+            host.access_ref,
+            host.context_tokens,
+            host.embed_dims,
+            host.verdict,
+            host.tested_at,
+            host.changed_by,
+            host.changed_at,
+            host.step_up_at,
+            host.created_at,
+            host.removed_at,
+            host.answered_model,
+        )
+        return found
 
     async def record_test(self, host_id: UUID, found: HostFindings) -> bool:
         """Write one test's findings onto a host that is not removed; False if there is no such host."""

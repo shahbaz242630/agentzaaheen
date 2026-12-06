@@ -63,6 +63,7 @@ from agentzaaheen.core.store.migrations import (
     m0042_email_classifications,
     m0043_model_host_answered,
     m0044_agent_tool_grants,
+    m0045_folder_host_tie,
 )
 
 
@@ -125,6 +126,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(42, m0042_email_classifications.NAME, m0042_email_classifications.SQL),
     Migration(43, m0043_model_host_answered.NAME, m0043_model_host_answered.SQL),
     Migration(44, m0044_agent_tool_grants.NAME, m0044_agent_tool_grants.SQL),
+    Migration(45, m0045_folder_host_tie.NAME, m0045_folder_host_tie.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
