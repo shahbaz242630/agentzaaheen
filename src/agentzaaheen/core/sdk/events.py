@@ -1577,7 +1577,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The {source} grant for {project} was refused at {stage} ({reason}): its scopes were not "
         "exactly the read-only ones asked for.",
         why="A mailbox reader may hold only its read-only scope, checked at connect and at every token "
-        "refresh; a wider grant could send or change mail, so it is not kept and is revoked at the provider.",
+        "refresh; a wider grant could send or change mail, so it is not kept and is revoked at the provider, "
+        "and a narrower one cannot read, so the mailbox needs reconnecting.",
         next="In Google Cloud keep only the gmail.readonly scope on the OAuth app, then connect again on "
         "the Connectors tab.",
     ),

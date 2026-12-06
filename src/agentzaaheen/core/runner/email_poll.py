@@ -7,8 +7,9 @@ Every :data:`EVERY`, for each live sign-in connection (Gmail first):
    checked again: the granted scopes must still equal the reader's **exactly**
    (ADR-SEC-016 amendment b). Wider: reading stops at once (status
    ``refused_now_writes``), the grant is revoked at the provider, both vault slots
-   are deleted, and it is audited (``email.scope_refused``) and logged. Since every
-   round refreshes, this re-check runs every few minutes, well inside "daily".
+   are deleted, and it is audited (``email.scope_refused``) and logged. Narrower: it
+   cannot read and holds nothing wider, so it stops as needing reconnecting. Since
+   every round refreshes, this re-check runs every few minutes, well inside "daily".
 2. **Refused refreshes** (the customer revoked access, changed their password, or
    a personal Gmail in Testing ran out after 7 days) are counted; at
    :data:`REFRESH_LIMIT` in a row the connection stops as ``failing`` with the
@@ -40,7 +41,7 @@ from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger
 from agentzaaheen.core.policy.connections import ENVIRONMENT
 from agentzaaheen.core.policy.email_connect import RECONNECT_CODE, WIDENED_CODE, MailboxFacts, OAuthProvider
 from agentzaaheen.core.registry.connectors import OAUTH_SLOTS
-from agentzaaheen.core.sdk import SourceError, get_logger, say
+from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
 from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenGrant, judge_scopes
 from agentzaaheen.core.store import AllConnections, ConnectionRow, Connections, Scoped, SlotKey, WorkspaceRows
 from agentzaaheen.core.store.email import AllEmail, EmailMessages, Mailboxes, MailboxRow
@@ -56,6 +57,8 @@ REFRESH_REFUSED = "email.refresh_refused"
 NO_TOKEN = "email.no_token"  # noqa: S105  # nosec B105  # a reason code, not a secret
 NO_MAILBOX = "email.no_mailbox"
 _UNKNOWN = "unknown"
+# One email whose read fails like this will fail the same way every time: it is skipped and counted.
+_SKIPPABLE = frozenset({SourceErrorCode.TOO_MUCH_DATA, SourceErrorCode.BAD_RESPONSE, SourceErrorCode.REFUSED})
 
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -255,12 +258,15 @@ class MailPoller:
                 )
             return None
         verdict = judge_scopes(reader.scopes, answer.scopes)
-        if verdict is not ScopeVerdict.EXACT:
+        if verdict is ScopeVerdict.EXTRA:  # wider than read-only: stop at once, cancel it, keep nothing
             try:
                 revoked = await reader.provider.revoke(refresh)
             except SourceError:
                 revoked = False
             await self._store.widened(row, now, verdict, revoked)
+        elif verdict is ScopeVerdict.MISSING:  # narrower: it cannot read, and holds nothing wider
+            await self._store.reconnect_needed(row, now, 0)
+        if verdict is not ScopeVerdict.EXACT:
             say(self._log, "email_scope_refused", source=row.connector, project=project, reason=verdict.value,
                 stage="refresh")  # fmt: skip
             return None
@@ -281,7 +287,14 @@ class MailPoller:
         messages: list[MailMessage] = []
         skipped = 0
         for message_id in ids:
-            message = await reader.reads.message(token, message_id)
+            try:
+                message = await reader.reads.message(token, message_id)
+            except SourceError as exc:
+                if exc.code not in _SKIPPABLE:  # Gmail itself is failing: try the whole round again later
+                    raise
+                message = (
+                    None  # this one email can never be read (too big, odd): skipped, never retried forever
+                )
             if message is None:
                 skipped += 1
             elif message.received_at >= mailbox.since:  # never older than the connect time

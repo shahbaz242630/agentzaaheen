@@ -165,7 +165,7 @@ class _Gmail:
         *,
         history: _Ids | None = _Ids(("m1", "m2"), "120"),  # noqa: B008  # a frozen value
         listed: tuple[str, ...] = ("m3",),
-        messages: dict[str, MailMessage | None] | None = None,
+        messages: dict[str, MailMessage | Exception | None] | None = None,
         fails: Exception | None = None,
     ) -> None:
         self._history, self._listed, self._fails = history, listed, fails
@@ -187,7 +187,10 @@ class _Gmail:
         return _Facts("support@example.com", "999")
 
     async def message(self, token: SecretStr, message_id: str) -> MailMessage | None:
-        return self._messages.get(message_id)
+        found = self._messages.get(message_id)
+        if isinstance(found, Exception):
+            raise found
+        return found
 
 
 def grant(scopes: frozenset[str] = frozenset({READ})) -> TokenGrant:
@@ -256,6 +259,29 @@ def test_a_grant_that_widened_stops_reading_at_once_and_is_revoked(revokes: bool
     assert store.said[0] == ("widened", (ScopeVerdict.EXTRA, revokes is True))
     assert store.saved == []
     assert gmail.tokens == set()
+
+
+def test_a_grant_that_narrowed_needs_reconnecting_and_is_not_revoked() -> None:
+    store, google, gmail = _Store(), _Google(grant(frozenset())), _Gmail()
+    run(poller(store, google, gmail).round())
+    assert google.revoked == []
+    assert store.said[0] == ("reconnect", 0)
+    assert store.saved == []
+
+
+def test_one_email_that_can_never_be_read_is_skipped_not_retried_forever() -> None:
+    store = _Store()
+    big = NetError(NetErrorCode.TOO_LARGE, "too big", status=200)
+    run(poller(store, gmail=_Gmail(messages={"m1": big, "m2": mail("m2")})).round())
+    assert store.saved == [(["m2"], "120", 1)]
+
+
+def test_gmail_failing_on_one_email_fails_the_round_to_be_tried_again() -> None:
+    store = _Store()
+    down = NetError(NetErrorCode.SERVER_ERROR, "down", status=503)
+    run(poller(store, gmail=_Gmail(messages={"m1": down})).round())
+    assert ("polled", "net.server_error") in store.said
+    assert store.saved == []
 
 
 def test_refused_refreshes_are_counted_and_the_third_stops_the_connection() -> None:

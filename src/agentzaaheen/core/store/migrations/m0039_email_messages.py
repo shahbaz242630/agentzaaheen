@@ -65,10 +65,11 @@ CREATE TABLE agentzaaheen.email_messages (
     body_cut            boolean NOT NULL,
     body_expires_at     timestamptz NOT NULL,
     body_blanked_at     timestamptz,
-    -- Names, types and sizes only: a JSON list of at most 50 small objects, never content.
+    -- Names, types and sizes only: a JSON list of at most 50 small objects, never content (50 names of 255
+    -- four-byte characters still fit, so a real email is never refused for its attachment list).
     attachments         jsonb NOT NULL
         CHECK (jsonb_typeof(attachments) = 'array' AND jsonb_array_length(attachments) <= 50
-            AND octet_length(attachments::text) <= 32768),
+            AND octet_length(attachments::text) <= 65536),
     spf                 text NOT NULL
         CHECK (spf IN ('pass', 'fail', 'softfail', 'neutral', 'none', 'temperror', 'permerror', 'unknown')),
     dkim                text NOT NULL

@@ -89,6 +89,20 @@ def test_a_provider_code_is_kept_only_when_plain() -> None:
 def test_one_line_drops_control_characters_and_cuts() -> None:
     assert one_line("a\r\nb\tc", 10) == "a b c"
     assert one_line("x" * 20, 5) == "xxxxx"
+    # C1 controls and the line separators too: the database refuses them in a header (one odd email must
+    # never fail a whole batch and stop a mailbox's reads).
+    assert one_line("a\x85b" + chr(0x2028) + "c\x00d", 10) == "a b c d"
+
+
+def test_an_address_with_a_control_character_is_not_an_address() -> None:
+    assert plain_address("a\x00b@example.com") is None
+    with pytest.raises(ValidationError):
+        message(sender="a\x9fb@example.com")
+
+
+def test_a_subject_with_a_c1_control_is_refused_by_the_shape_too() -> None:
+    with pytest.raises(ValidationError):
+        message(subject="hi\x85there")
 
 
 def test_the_bare_address_is_taken_from_a_from_header() -> None:

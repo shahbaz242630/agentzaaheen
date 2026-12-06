@@ -42,8 +42,12 @@ PROVIDER_ID = r"^[A-Za-z0-9_-]{1,128}$"
 HISTORY_ID = r"^[0-9]{1,20}$"
 OAUTH_CODE = r"^[a-z0-9][a-z0-9_.\-]{0,63}$"
 _OAUTH_CODE = re.compile(OAUTH_CODE)
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_HEADER_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# Control characters: C0, DEL and C1, and the line and paragraph separators. The database refuses a
+# header with any (``[[:cntrl:]]``) and cannot store NUL at all, so they are dropped here: one odd email
+# must never stop a mailbox's reads by failing its whole batch.
+_SEPARATORS = chr(0x2028) + chr(0x2029)  # the Unicode line and paragraph separators
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f" + _SEPARATORS + "]")
+_HEADER_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f" + _SEPARATORS + "]")
 _ADDRESS = re.compile(r"^[^@\s<>]{1,64}@[^@\s<>]{1,255}$")
 
 type AuthResult = Literal["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror", "unknown"]
@@ -121,7 +125,8 @@ def plain_address(text: str) -> str | None:
     """The bare address in a ``From`` header (``Name <a@b.example>`` → ``a@b.example``), lowercased."""
     found = re.findall(r"<([^<>]*)>", text)
     candidate = (found[-1] if found else text).strip().strip('"').lower()
-    return candidate if len(candidate) <= MAX_ADDRESS_CHARS and _ADDRESS.fullmatch(candidate) else None
+    usable = len(candidate) <= MAX_ADDRESS_CHARS and not _HEADER_CONTROL.search(candidate)
+    return candidate if usable and _ADDRESS.fullmatch(candidate) else None
 
 
 def capped_body(text: str) -> tuple[str, bool]:
@@ -169,7 +174,7 @@ class MailMessage(_Shape):
     @field_validator("sender")
     @classmethod
     def _an_address(cls, value: str) -> str:
-        if not _ADDRESS.fullmatch(value):
+        if not _ADDRESS.fullmatch(value) or _HEADER_CONTROL.search(value):
             raise ValueError("the sender is a bare address")
         return value
 
