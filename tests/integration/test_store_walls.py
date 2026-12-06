@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from agentzaaheen.core.policy import Ledger
+from agentzaaheen.core.policy import Ledger, first_host
 from agentzaaheen.core.store import (
     AgentMcpToolRows,
     AgentRows,
@@ -45,6 +45,7 @@ from agentzaaheen.core.store import (
     MissRow,
     ModelCallMisses,
     ModelCalls,
+    ModelHostRows,
     NamePrints,
     NewAgent,
     NewPlugin,
@@ -216,6 +217,10 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await Connections(here).upsert(  # a connector the workspace connected itself (F21)
             "stripe", settings={}, probe_codes=["probe.read_ok"], probed_at=NOW, by=CHAIRMAN, at=NOW
         )
+        host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
+            "http://127.0.0.1:8766", private=True, search=False, key_saved=False, access_saved=False, now=NOW
+        )
+        await ModelHostRows(db.scoped(TENANT)).import_first(host, jobs, Ledger(db, TENANT).chained(draft(1)))
     conn = await connect_as(url, TENANT, PROJECT)  # what left the laptop: no app writer yet (slices 2-3)
     try:
         await conn.execute(

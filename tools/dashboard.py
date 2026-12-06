@@ -169,6 +169,7 @@ from tools.dashboard_knowledge import (
     knowledge_settings,
 )
 from tools.dashboard_mcp import McpDriftCheck
+from tools.dashboard_models import LaptopModelHosts, import_model_url
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
 from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reread import HourlyReads, Reread
@@ -651,6 +652,14 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     connected = connect(registry, prepare) if ns.switches else None
     if ns.switches and connected is None:
         return 1
+    import_model_url(  # once, with the database: today's address as the first model host (ADR-046)
+        connected.url if connected else None,
+        laptop_db.LAPTOP_TENANT,
+        laptop_db.INSTALL_WORKSPACE.workspace_id,  # where today's model key and token are kept
+        ns.model_url,
+        our_server=_our_server(ns.model_url),
+        clock=clock,
+    )
     projects, repos = install_projects(connected, clock)
     try:
         uptime = uptime_list(ns.uptime, projects)
@@ -864,6 +873,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         server_token=LaptopServerTokens(switches) if switches is not None else None,
         model_key=LaptopModelKeys(switches) if switches is not None else None,
         settings=LaptopSettings(switches) if switches is not None else None,
+        model_hosts=LaptopModelHosts(switches) if switches is not None else None,
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
         connections=wiring.desk() if wiring is not None else None,

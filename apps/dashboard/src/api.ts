@@ -679,6 +679,28 @@ export type SettingsValues = z.infer<typeof SettingsValues>;
 export const TenantSettings = SettingsValues.extend({ switches: z.boolean(), changed_at: time.nullable() });
 export type TenantSettings = z.infer<typeof TenantSettings>;
 
+// The tenant's model hosts (ADR-046 slice 1), read only: mirrors core/api/model_hosts.py. Only the host's name,
+// never its full address, a key or which vault slot holds it. ``switches``: there is a database.
+export const HostUse = z.enum(["chat", "embed", "search"]);
+export type HostUse = z.infer<typeof HostUse>;
+export const ModelJob = z.enum(["level2", "level2b", "embed", "search", "level3", "level4"]);
+export type ModelJob = z.infer<typeof ModelJob>;
+export const ModelHost = z.strictObject({
+  label: z.string(),
+  kind: z.enum(["openai_compatible", "anthropic", "openai_cloud", "searxng"]),
+  host: z.string(),
+  trust: z.enum(["private", "cloud"]),
+  uses: z.array(HostUse),
+  jobs: z.array(ModelJob),
+  context_tokens: z.number().int().nullable(),
+  embed_dims: z.number().int().nullable(),
+  verdict: z.string().nullable(),
+  tested_at: time.nullable(),
+});
+export type ModelHost = z.infer<typeof ModelHost>;
+export const ModelHosts = z.strictObject({ switches: z.boolean(), hosts: z.array(ModelHost) });
+export type ModelHosts = z.infer<typeof ModelHosts>;
+
 // Custom MCP servers (ADR-041 slice 1): added as requests, tested by listing their tools; nothing can use them.
 // Tool names and descriptions are the server's own words: shown as plain text, marked as not checked.
 // Connecting a service to a project (F21): mirrors core/api/connections.py. Never a key, in or out of the grid.
@@ -1158,6 +1180,8 @@ export const api = {
     (await postJson("/api/model-key/options", { key }, PasskeyOptions)).options,
   // The tenant's settings: changing them answers `settings.needs_passkey` until Windows Hello signs exactly them.
   settings: () => getJson("/api/settings", TenantSettings),
+  // The tenant's model hosts, read only (ADR-046 slice 1): adding and testing come later.
+  modelHosts: () => getJson("/api/model-hosts", ModelHosts),
   saveSettings: (values: SettingsValues, credential?: unknown) =>
     postJson("/api/settings", { ...values, credential }, TenantSettings),
   settingsOptions: async (values: SettingsValues) =>
