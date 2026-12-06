@@ -35,6 +35,7 @@ from tests.integration.test_email_store import (
     PROJECT,
     TENANT,
     _connect,
+    _workspaces,  # noqa: F401  # the autouse fixture: both tenants' workspaces exist before each test
     message,
 )
 from tests.unit.test_runner_email_triage import row as connection_row
