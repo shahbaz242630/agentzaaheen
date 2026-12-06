@@ -18,7 +18,6 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
-import asyncpg
 import httpx
 import pytest
 from pydantic import SecretStr
@@ -33,6 +32,7 @@ from agentzaaheen.core.policy.model_test import (
     retest_hosts,
 )
 from agentzaaheen.core.store import HostFindings, ModelHostRows
+from agentzaaheen.core.store.errors import StoreError
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_model_hosts import (
     LAPTOP,
@@ -99,13 +99,13 @@ def test_a_removed_host_and_another_tenants_host_are_never_changed(test_db: Scra
 @pytest.mark.parametrize("bad", ["", "x" * 201, "a\nb"])
 def test_the_answered_model_keeps_its_shape(test_db: ScratchDb, bad: str) -> None:
     host_id = _add(test_db)
-    with pytest.raises(asyncpg.CheckViolationError):
+    with pytest.raises(StoreError, match=r"store.rejected"):  # the database's CHECK, as the store reports it
         _record(test_db, host_id, HostFindings(PASSED, NOW, answered_model=bad))
 
 
 def test_a_meaning_size_over_the_column_s_limit_is_refused_by_the_database(test_db: ScratchDb) -> None:
     host_id = _add(test_db)
-    with pytest.raises(asyncpg.CheckViolationError):
+    with pytest.raises(StoreError, match=r"store.rejected"):
         _record(test_db, host_id, HostFindings(PASSED, NOW, embed_dims=3072))
 
 
