@@ -3,9 +3,12 @@
 All the cryptography is done by the ``webauthn`` library (Duo Labs, BSD-3):
 signature, origin, site name (RP id), challenge, user verification and the
 signature counter. This module only fixes the settings and keeps the
-challenges: random, bound to one purpose (``enrol``, ``enrol:first``, ``signin``, ``approve:<id>`` or
-``step:...``),
-used once, valid for two minutes, in memory only.
+challenges: random, bound to one purpose (``enrol``, ``enrol:first``, ``enrol:add:<user>``, ``signin``,
+``approve:<id>`` or ``step:...``), used once, valid for two minutes, in memory only.
+
+A person may have several passkeys (ADR-042): a signed answer names its credential id
+(:func:`credential_id_of`), the caller finds that stored passkey, and the answer is checked with it.
+New passkeys are discoverable and carry their person's uuid as the WebAuthn user id.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 from webauthn import (
@@ -38,11 +42,17 @@ from webauthn.helpers.structs import (
 CHALLENGE_TTL = timedelta(minutes=2)
 MAX_ANSWER_BYTES = 16_384
 MAX_OPEN_CHALLENGES = 32
-USER_ID = b"agentzaaheen-chairman"  # one approver per tenant; the same id for every passkey
+MAX_CREDENTIAL_ID_BYTES = 1023  # as the database allows
+# The WebAuthn user id of passkeys made before ADR-042 slice 3. They keep it; a new passkey carries its
+# person's uuid (``user_handle``). A passkey is found by its credential id, so both work.
+USER_ID = b"agentzaaheen-chairman"
 SIGN_IN = "signin"  # the purpose of a sign-in challenge (ADR-SEC-010)
 FIRST_RUN = "enrol:first"  # the first passkey, set up with no code while none exists (ADR-SEC-015)
+ADD = "enrol:add"  # another passkey for a person, ``enrol:add:<their uuid>`` (ADR-042)
 # "step:..." names one exact change (an agent on, a cap of exactly N): a signature for it fits nothing else.
-_PURPOSE = r"^(enrol|enrol:first|signin|approve:[0-9a-f-]{36}|step:[a-z0-9:._-]{1,160})$"
+_PURPOSE = (
+    r"^(enrol|enrol:first|enrol:add:[0-9a-f-]{36}|signin|approve:[0-9a-f-]{36}|step:[a-z0-9:._-]{1,160})$"
+)
 
 
 class PasskeyError(Exception):
@@ -121,18 +131,38 @@ def _answer(answer: dict[str, object]) -> str:
     return text
 
 
-def enrol_options(site: Site, challenge: bytes, existing: list[bytes]) -> dict[str, object]:
-    """What the browser needs to make a passkey on this laptop (Windows Hello), user verification required."""
+@dataclass(frozen=True)
+class PasskeyUser:
+    """Who a new passkey is for, as the authenticator shows it: their uuid's bytes and their name."""
+
+    handle: bytes
+    name: str
+
+    @classmethod
+    def of(cls, user_id: UUID, display_name: str) -> PasskeyUser:
+        """The person ``user_id``, called ``display_name`` in the passkey list of their device."""
+        return cls(handle=user_id.bytes, name=display_name)
+
+
+def enrol_options(
+    site: Site, challenge: bytes, existing: list[bytes], user: PasskeyUser | None = None
+) -> dict[str, object]:
+    """What the browser needs to make a passkey on this device (Windows Hello), user verification required.
+
+    The passkey is discoverable (kept on the device with its person's id), so signing in needs no list
+    of passkeys. ``existing`` are the person's passkeys this device must not make again.
+    """
+    for_whom = user or PasskeyUser(handle=USER_ID, name="Agent Zaaheen owner")
     options = generate_registration_options(
         rp_id=site.rp_id,
         rp_name=site.rp_name,
-        user_id=USER_ID,
-        user_name="chairman",
-        user_display_name="Agent Zaaheen Chairman",
+        user_id=for_whom.handle,
+        user_name=for_whom.name,
+        user_display_name=for_whom.name,
         challenge=challenge,
         authenticator_selection=AuthenticatorSelectionCriteria(
             authenticator_attachment=AuthenticatorAttachment.PLATFORM,
-            resident_key=ResidentKeyRequirement.PREFERRED,
+            resident_key=ResidentKeyRequirement.REQUIRED,
             user_verification=UserVerificationRequirement.REQUIRED,
         ),
         exclude_credentials=[PublicKeyCredentialDescriptor(id=c) for c in existing],
@@ -198,3 +228,26 @@ def verify_approval(
 
 def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+_B64URL = re.compile(r"^[A-Za-z0-9_-]{1,1400}$")
+
+
+def credential_id_of(answer: dict[str, object]) -> bytes | None:
+    """The credential id a signed answer names (its ``rawId``), or None if it names none that could be kept.
+
+    Only finds which stored passkey to check the answer with: the check itself is :func:`verify_approval`.
+    """
+    raw_id = answer.get("rawId", answer.get("id"))
+    if not isinstance(raw_id, str) or not _B64URL.fullmatch(raw_id):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(raw_id + "=" * (-len(raw_id) % 4))
+    except ValueError:
+        return None
+    return raw if 1 <= len(raw) <= MAX_CREDENTIAL_ID_BYTES else None
+
+
+def credential_ref(credential_id: bytes) -> str:
+    """How the page names one passkey: its credential id, base64url (public, as the browser sends it)."""
+    return _b64url(credential_id)

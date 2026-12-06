@@ -10,7 +10,10 @@ member > viewer. The rule follows the *direction of risk*:
     * operations that increase risk (approve, resume, raise a cap, connect a
       key, give a tool) need an admin or owner, the dashboard **and** that
       person's own passkey step-up no older than 15 minutes. Erasing a
-      workspace and the tenant's settings are the owner's alone.
+      workspace and the tenant's settings are the owner's alone;
+    * a person's own account (:data:`OWN_ACCOUNT_OPS`: adding, removing and
+      renaming their own passkeys) is every person's, a viewer's too; adding
+      and removing still need their own fresh step-up.
 
 Telegram, voice and ntfy are the owner's only, until a later ADR binds those
 channels to people. Claude (``ai-operator``) may only read, and only over MCP;
@@ -115,6 +118,12 @@ class Operation(StrEnum):
     REMOVE_FOLDER = "remove_folder"  # forget a laptop folder, or switch it off: less access
     POST_MESSAGE = "post_message"  # a person's own message on a workspace's board
     PROPOSE_AGAIN = "propose_again"  # copy a failed proposal into a new one, still to be approved
+    # ADR-042 slice 3: a person's own passkeys (never anyone else's). Adding one is a new way into the
+    # account, and removing one could lock its owner out or leave only a stolen device in: both need a
+    # step-up with one of that person's own passkeys (removing: a *different* one). A name changes nothing.
+    ADD_PASSKEY = "add_passkey"
+    REMOVE_PASSKEY = "remove_passkey"
+    RENAME_PASSKEY = "rename_passkey"
 
 
 REDUCES_RISK = frozenset(
@@ -154,6 +163,8 @@ REDUCES_RISK = frozenset(
         Operation.POST_MESSAGE,
         # Proposing changes nothing: only an approval with a passkey does (ADR-SEC-011).
         Operation.PROPOSE_AGAIN,
+        # A passkey's name opens nothing and closes nothing.
+        Operation.RENAME_PASSKEY,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
@@ -186,11 +197,18 @@ MEMBER_OPS = frozenset(
 )
 
 
+# A person's own account (ADR-042 §6): every person, a viewer too, manages their own passkeys, and only
+# their own (the policy code acts on the signed-in person's passkeys and no one else's). The risky ones
+# keep the step-up; owners revoke another person's passkeys only through recovery, at the host.
+OWN_ACCOUNT_OPS = frozenset({Operation.ADD_PASSKEY, Operation.REMOVE_PASSKEY, Operation.RENAME_PASSKEY})
+
+
 def _rules() -> dict[Operation, Rule]:
     """The table: members ask and brake, admins run and approve (with a step-up to raise risk) (ADR-042)."""
     rules = {op: Rule(Role.ADMIN, step_up=False) for op in REDUCES_RISK}
     rules |= {op: Rule(Role.MEMBER, step_up=False) for op in MEMBER_OPS}
     rules |= {op: Rule(Role.ADMIN, step_up=True) for op in INCREASES_RISK}
+    rules |= {op: Rule(Role.VIEWER, step_up=op in INCREASES_RISK) for op in OWN_ACCOUNT_OPS}
     rules[Operation.VIEW] = Rule(Role.VIEWER, step_up=False)
     rules[Operation.STOP_ALL] = Rule(Role.ADMIN, step_up=False)  # the whole tenant stops
     # The owner's alone (ADR-042 §2): what cannot be undone, and how the tenant itself is run.

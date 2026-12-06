@@ -25,7 +25,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.api.principal import acting, current
 from agentzaaheen.core.api.views import ProjectDetail
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.policy import (
@@ -128,14 +128,17 @@ class ItemRef(_View):
 class PasskeyStatus(_View):
     """Whether the Chairman's passkey exists (and since when), and which set-up is open on this run.
 
-    ``enrolment_open``: set-up or replacement with the start-up code. ``first_run_open``: no passkey
+    ``enrolment_open``: set-up or recovery with the start-up code. ``first_run_open``: no passkey
     exists yet, so the first may be set up with no code from this laptop's own page (ADR-SEC-015).
+    ``set_up_at``: when the newest passkey was added. ``keeps_others``: recovery adds a passkey and keeps
+    the owner's others (``--keep-other-passkeys``); else they stop working (ADR-042).
     """
 
     enrolled: bool
     enrolment_open: bool
     first_run_open: bool = False
     set_up_at: datetime | None = None
+    keeps_others: bool = False
 
 
 class EnrolCode(_View):
@@ -282,6 +285,7 @@ class DashboardSwitches:
             enrolment_open=now.enrolment_open,
             first_run_open=now.first_run_open,
             set_up_at=now.set_up_at,
+            keeps_others=now.keeps_others,
         )
 
     async def enrol_options(self, code: str) -> dict[str, Any]:
@@ -301,8 +305,8 @@ class DashboardSwitches:
         return await self._passkeys.first_run(credential)
 
     async def approve_options(self, request_id: UUID) -> dict[str, Any]:
-        """Options for Windows Hello to sign for this one request."""
-        return await self._passkeys.approve_options(request_id)
+        """Options for Windows Hello to sign for this one request (the acting person's passkeys offered)."""
+        return await self._passkeys.approve_options(request_id, current())
 
     async def approve(self, request_id: UUID, credential: dict[str, Any]) -> Verdict:
         """Approve with a signed answer; the item switches on if it holds."""

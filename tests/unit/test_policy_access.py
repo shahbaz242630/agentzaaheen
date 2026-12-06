@@ -12,6 +12,7 @@ from agentzaaheen.core.policy import (
     ACCESS,
     INCREASES_RISK,
     MEMBER_OPS,
+    OWN_ACCOUNT_OPS,
     PEOPLE,
     REDUCES_RISK,
     STEP_UP_MAX_AGE,
@@ -45,10 +46,28 @@ def test_the_table_lists_every_operation_and_a_step_up_exactly_for_the_risky_one
     assert ACCESS[Operation.STOP_ALL].lowest is Role.ADMIN  # the whole tenant stops
     assert {op for op, rule in ACCESS.items() if rule.lowest is Role.OWNER} == OWNER_ONLY
     assert {op for op, rule in ACCESS.items() if rule.lowest is Role.MEMBER} == MEMBER_OPS
+    assert {op for op, rule in ACCESS.items() if rule.lowest is Role.VIEWER} == OWN_ACCOUNT_OPS | {
+        Operation.VIEW
+    }
     assert MEMBER_OPS < REDUCES_RISK
-    admin_reducing = REDUCES_RISK - MEMBER_OPS - {Operation.VIEW}
+    admin_reducing = REDUCES_RISK - MEMBER_OPS - OWN_ACCOUNT_OPS - {Operation.VIEW}
     assert all(ACCESS[op] == Rule(Role.ADMIN, step_up=False) for op in admin_reducing)
-    assert all(ACCESS[op].lowest is Role.ADMIN for op in INCREASES_RISK - OWNER_ONLY)
+    assert all(ACCESS[op].lowest is Role.ADMIN for op in INCREASES_RISK - OWNER_ONLY - OWN_ACCOUNT_OPS)
+
+
+def test_every_person_manages_their_own_passkeys_and_adding_or_removing_needs_a_step_up() -> None:
+    assert ACCESS[Operation.ADD_PASSKEY] == Rule(Role.VIEWER, step_up=True)
+    assert ACCESS[Operation.REMOVE_PASSKEY] == Rule(Role.VIEWER, step_up=True)
+    assert ACCESS[Operation.RENAME_PASSKEY] == Rule(Role.VIEWER, step_up=False)
+    for role in PEOPLE:
+        for op in OWN_ACCOUNT_OPS:
+            assert authorize(role, op, Channel.DASHBOARD, step_up_at=FRESH, now=NOW).allowed
+        stale = authorize(role, Operation.ADD_PASSKEY, Channel.DASHBOARD, step_up_at=None, now=NOW)
+        assert (stale.allowed, stale.reason) == (False, "access.needs_fresh_passkey")
+    for system in (Role.AI_OPERATOR, Role.AGENT_AUDITOR):
+        assert not authorize(
+            system, Operation.RENAME_PASSKEY, Channel.DASHBOARD, step_up_at=FRESH, now=NOW
+        ).allowed
 
 
 @pytest.mark.parametrize("operation", list(Operation))
@@ -59,10 +78,11 @@ def test_ai_operator_only_ever_reads_over_mcp(operation: Operation, channel: Cha
 
 
 @pytest.mark.parametrize("operation", list(Operation))
-def test_viewer_only_reads_on_the_dashboard(operation: Operation) -> None:
+def test_viewer_only_reads_on_the_dashboard_and_manages_their_own_passkeys(operation: Operation) -> None:
     decision = authorize(Role.VIEWER, operation, Channel.DASHBOARD, step_up_at=FRESH, now=NOW)
-    assert decision.allowed == (operation is Operation.VIEW)
-    if operation is not Operation.VIEW:
+    own = operation is Operation.VIEW or operation in OWN_ACCOUNT_OPS
+    assert decision.allowed == own
+    if not own:
         assert decision.reason == "access.viewer_read_only"
     assert not authorize(Role.VIEWER, Operation.VIEW, Channel.TELEGRAM, step_up_at=None, now=NOW).allowed
 
@@ -76,7 +96,7 @@ def test_agent_auditor_can_only_pause(operation: Operation) -> None:
     ).allowed
 
 
-@pytest.mark.parametrize("operation", sorted(REDUCES_RISK - MEMBER_OPS - {Operation.VIEW}))
+@pytest.mark.parametrize("operation", sorted(REDUCES_RISK - MEMBER_OPS - OWN_ACCOUNT_OPS - {Operation.VIEW}))
 def test_a_member_may_not_run_the_place_even_where_it_reduces_risk(operation: Operation) -> None:
     refused = authorize(Role.MEMBER, operation, Channel.DASHBOARD, step_up_at=None, now=NOW)
     assert (refused.allowed, refused.reason) == (False, "access.needs_admin")

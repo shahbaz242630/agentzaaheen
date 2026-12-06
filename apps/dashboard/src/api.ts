@@ -641,8 +641,29 @@ export const PasskeyStatus = z.strictObject({
   enrolment_open: z.boolean(),
   first_run_open: z.boolean().optional(),
   set_up_at: z.string().nullable().optional(),
+  // Recovery with the code adds a passkey and keeps the owner's others (--keep-other-passkeys).
+  keeps_others: z.boolean().optional(),
 });
 export type PasskeyStatus = z.infer<typeof PasskeyStatus>;
+
+// "Your passkeys" (ADR-042): the signed-in person's own passkeys, one per device. `ref` is a passkey's
+// public credential id (base64url); `here`: it was made for this address, so it works on this page.
+const PasskeyRef = z.string().regex(/^[A-Za-z0-9_-]{1,1400}$/);
+export const OwnPasskey = z.strictObject({
+  ref: PasskeyRef,
+  name: z.string().max(60),
+  added_at: z.string(),
+  last_used_at: z.string().nullable(),
+  here: z.boolean(),
+});
+export type OwnPasskey = z.infer<typeof OwnPasskey>;
+export const PasskeysPage = z.strictObject({
+  switches: z.boolean(),
+  passkeys: z.array(OwnPasskey).max(10),
+  add_a_second: z.boolean(), // a sole owner with only one passkey: losing that device would lock them out
+  most: z.number().int().positive(),
+});
+export type PasskeysPage = z.infer<typeof PasskeysPage>;
 
 // The Claude API key (ADR-033): only whether it is saved and when, never the key itself.
 export const ClaudeKeyStatus = z.strictObject({
@@ -1251,6 +1272,21 @@ export const api = {
   enrolOptions: async (code: string) =>
     (await postJson("/api/passkey/enrol/options", { code }, PasskeyOptions)).options,
   enrol: (code: string, credential: unknown) => postJson("/api/passkey/enrol", { code, credential }, PasskeyStatus),
+  // Your passkeys (ADR-042): adding is a step-up with an existing passkey, then the new one made here; removing
+  // answers `passkeys.needs_passkey` until a *different* passkey signs for it; renaming needs no Windows Hello.
+  passkeys: () => getJson("/api/passkeys", PasskeysPage),
+  addPasskeyStepUp: async () =>
+    (await postJson("/api/passkeys/add/step-up-options", {}, PasskeyOptions)).options,
+  addPasskeyOptions: async (credential?: unknown) =>
+    (await postJson("/api/passkeys/add/options", { credential }, PasskeyOptions)).options,
+  addPasskey: (name: string, credential: unknown) =>
+    postJson("/api/passkeys/add", { name, credential }, PasskeysPage),
+  renamePasskey: (ref: string, name: string) =>
+    postJson(`/api/passkeys/${encodeURIComponent(ref)}/rename`, { name }, PasskeysPage),
+  removePasskeyOptions: async (ref: string) =>
+    (await postJson(`/api/passkeys/${encodeURIComponent(ref)}/remove/options`, {}, PasskeyOptions)).options,
+  removePasskey: (ref: string, credential?: unknown) =>
+    postJson(`/api/passkeys/${encodeURIComponent(ref)}/remove`, { credential }, PasskeysPage),
   // The first passkey on a fresh install, with no code (ADR-SEC-015): only while none exists.
   firstRunOptions: async () => (await postJson("/api/passkey/first/options", {}, PasskeyOptions)).options,
   firstRun: (credential: unknown) => postJson("/api/passkey/first", { credential }, PasskeyStatus),

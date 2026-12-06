@@ -3,8 +3,8 @@
 A session is a random token in a cookie. Only its SHA-256 is kept, here in
 memory, so a restart signs everyone out and nothing is stored that could be
 stolen. A session ends after ``IDLE_AFTER`` with nothing done by a person, after
-``LONGEST`` whatever happens, or when signed out. At most ``MAX_LIVE`` live at once;
-a new one beyond that ends the oldest.
+``LONGEST`` whatever happens, or when signed out. At most ``MAX_LIVE`` per person
+at once; a new one beyond that ends that person's oldest.
 
 Each session knows who signed in: the user id of the passkey that signed it
 (ADR-042). A session cannot be started without one, and sessions are never
@@ -48,7 +48,7 @@ class _Live:
 
 @dataclass(frozen=True)
 class Started:
-    """A new session's token (for the cookie only), and whether the oldest was ended to make room."""
+    """A new session's token (for the cookie only), and whether that person's oldest was ended for room."""
 
     token: str
     ended_oldest: bool
@@ -66,11 +66,16 @@ class Sessions:
         self._live: dict[str, _Live] = {}
 
     def start(self, user_id: UUID) -> Started:
-        """A new session for ``user_id`` from now; the oldest is ended if ``MAX_LIVE`` are already live."""
+        """A new session for ``user_id`` from now; their oldest is ended if ``MAX_LIVE`` of theirs are kept.
+
+        Each person counts on their own (ADR-042): one person signing in on a fourth device never signs
+        anyone else out.
+        """
         now = self._clock()
         ended_oldest = False
-        if len(self._live) >= MAX_LIVE:
-            oldest = min(self._live, key=lambda k: self._live[k].started)
+        theirs = [key for key, live in self._live.items() if live.user_id == user_id]
+        if len(theirs) >= MAX_LIVE:
+            oldest = min(theirs, key=lambda k: self._live[k].started)
             del self._live[oldest]
             ended_oldest = True
         token = secrets.token_urlsafe(TOKEN_BYTES)

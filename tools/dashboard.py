@@ -44,8 +44,12 @@ Hello passkey (ADR-SEC-007); passkeys need a name, not an IP, so the
 dashboard is opened at http://localhost (it still listens on 127.0.0.1 only).
 On a fresh install, while no passkey exists yet, the sign-in page offers "Set
 up Windows Hello" with no code (ADR-SEC-015; this computer's own page only, and
-never once a passkey exists). ``--enrol-passkey`` allows set-up or replacement
-with a one-time code it prints, which the page asks for. With ``--switches`` the
+never once a passkey exists). ``--recover-owner [USER_ID]`` (old name
+``--enrol-passkey``) recovers an owner with a one-time code it prints, which the
+page asks for: a new passkey for that owner (the first owner by default), and
+their other passkeys revoked unless ``--keep-other-passkeys`` (ADR-042); with no
+passkey yet it sets up the first. Each person manages their own passkeys on the
+Customize page's Passkeys tab ("Your passkeys"). With ``--switches`` the
 page also asks for a Windows Hello sign-in before it shows anything
 (ADR-SEC-010; 3 hours idle, 12 hours at most, a restart signs out); a new
 passkey signs in too, and one made with the code is how a lost one is
@@ -80,7 +84,7 @@ Usage:
     uv run python -m tools.dashboard --model-url http://127.0.0.1:8766
     uv run python -m tools.dashboard --bundles ~/.claude/plugins
     uv run python -m tools.dashboard --switches     # after: uv run python -m tools.laptop_db up
-    uv run python -m tools.dashboard --switches --enrol-passkey   # to replace a lost passkey
+    uv run python -m tools.dashboard --switches --recover-owner   # lost every passkey: a new one, by code
     uv run python -m tools.dashboard --uptime projects/uptime.yaml --ntfy-topic-env AGENTZAAHEEN_NTFY_TOPIC
     uv run python -m tools.dashboard --supabase projects/supabase.yaml
     uv run python -m tools.dashboard --model-url http://127.0.0.1:8766 --fixes projects/fixes.yaml
@@ -171,6 +175,7 @@ from tools.dashboard_knowledge import (
 from tools.dashboard_mcp import McpDriftCheck
 from tools.dashboard_models import LaptopModelHosts, import_model_url
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
+from tools.dashboard_passkeys import LaptopPasskeys
 from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_scout import LaptopScout
@@ -518,9 +523,25 @@ def _parser() -> argparse.ArgumentParser:
         help="the customer-name fingerprint key: agents' findings are checked for our customers' names",
     )
     parser.add_argument(
+        "--recover-owner",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="USER_ID",
+        help="recover an owner (default: the first) with a printed code: a new passkey, and the owner's "
+        "other passkeys stop working; with no passkey yet, set up the first (needs --switches)",
+    )
+    parser.add_argument(
         "--enrol-passkey",
+        dest="recover_owner",
+        action="store_const",
+        const="",
+        help="the old name of --recover-owner",
+    )
+    parser.add_argument(
+        "--keep-other-passkeys",
         action="store_true",
-        help="allow passkey set-up or replacement with a printed code (needs --switches)",
+        help="with --recover-owner: add the new passkey and keep the owner's others working",
     )
     parser.add_argument(
         "--no-sign-in", action="store_true", help="do not ask for a Windows Hello sign-in (our server's copy)"
@@ -616,10 +637,29 @@ def _preflight(ns: argparse.Namespace, static_dir: Path) -> int | None:
     except (zoneinfo.ZoneInfoNotFoundError, ValueError):
         print(f"dashboard: {ns.briefing_zone!r} is not a time zone Agent Zaaheen knows (try Asia/Dubai).")
         return 1
-    if ns.enrol_passkey and not ns.switches:
-        print("dashboard: --enrol-passkey needs --switches (the passkey is kept in the laptop database).")
+    return _recovery_problem(ns)
+
+
+def _recovery_problem(ns: argparse.Namespace) -> int | None:
+    """1 (after saying why) if the recovery options cannot work together; else ``None``."""
+    if ns.recover_owner is not None and not ns.switches:
+        print("dashboard: --recover-owner needs --switches (passkeys are kept in the laptop database).")
+        return 1
+    if ns.keep_other_passkeys and ns.recover_owner is None:
+        print("dashboard: --keep-other-passkeys only goes with --recover-owner.")
+        return 1
+    if ns.recover_owner and _user_id(ns.recover_owner) is None:
+        print("dashboard: --recover-owner takes an owner's user id (a uuid), or nothing for the first owner.")
         return 1
     return None
+
+
+def _user_id(text: str) -> UUID | None:
+    """``text`` as a user id, or None if it is not a uuid."""
+    try:
+        return UUID(text)
+    except ValueError:
+        return None
 
 
 def install_projects(connected: Connected | None, clock: Clock) -> tuple[frozenset[str], dict[str, str]]:
@@ -704,7 +744,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     search = search_chain(ns, env, None if ours is None else ours.search, clock=clock, transport=transport)
     keyring = vault_key.load_keyring(ns.vault_key) if connected is not None else None
     if connected is not None:
-        code = secrets.token_hex(4) if ns.enrol_passkey else None
+        code = secrets.token_hex(4) if ns.recover_owner is not None else None
         switches = LaptopSwitches(
             connected.url,
             registry,
@@ -712,6 +752,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             clock,
             site=Site(origin=f"http://localhost:{ns.port}"),
             enrol_code=code,
+            recover_user=_user_id(ns.recover_owner) if ns.recover_owner else None,
+            keep_others=ns.keep_other_passkeys,
             # The first passkey with no code (ADR-SEC-015): only where the page asks for sign-in, so
             # never on our server's copy (--no-sign-in, which serves no pages).
             first_run=not ns.no_sign_in,
@@ -724,7 +766,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if ours is not None:
             ours.connect(switches)
         if code is not None:
-            print(f"dashboard: passkey set-up is open. The code to type on the Customize page is {code}")
+            kept = "keep working" if ns.keep_other_passkeys else "stop working once the new one is set up"
+            print(
+                "dashboard: owner recovery is open: a new passkey is set up for the owner, and their other "
+                f"passkeys {kept} (with no passkey yet, this sets up the first). Type the code on the "
+                f"sign-in page or the Customize page's Passkeys tab. The code to type on the Customize "
+                f"page is {code}"
+            )
     # Adding a project lists the repositories the GitHub token covers (unless GitHub is switched off),
     # and each workspace page shows what its repository is built with.
     github_token = (env.get(ns.github_token_env or "", "") if "github" not in off else "").strip()
@@ -874,6 +922,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         model_key=LaptopModelKeys(switches) if switches is not None else None,
         settings=LaptopSettings(switches) if switches is not None else None,
         model_hosts=LaptopModelHosts(switches) if switches is not None else None,
+        own_passkeys=LaptopPasskeys(switches) if switches is not None else None,
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
         connections=wiring.desk() if wiring is not None else None,

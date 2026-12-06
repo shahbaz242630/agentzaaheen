@@ -260,8 +260,16 @@ describe("the registry switches", () => {
     atLocalhost();
     view(page);
     const panel = await screen.findByRole("region", { name: "Replace your passkey" });
-    expect(panel).toHaveTextContent("your current passkey stops working");
+    expect(panel).toHaveTextContent("the owner's other passkeys stop working");
     expect(within(panel).getByRole("button", { name: "Replace passkey" })).toBeDisabled();
+  });
+
+  it("says the owner's other passkeys keep working when recovery keeps them", async () => {
+    serve({}, { enrolled: true, enrolment_open: true, keeps_others: true });
+    atLocalhost();
+    view(page);
+    const panel = await screen.findByRole("region", { name: "Replace your passkey" });
+    expect(panel).toHaveTextContent("their other passkeys keep working");
   });
 
   it("keeps only the code's own characters when it is pasted with quotes or spaces", async () => {

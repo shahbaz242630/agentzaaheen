@@ -101,7 +101,8 @@ from agentzaaheen.core.store.model_hosts import (
     ModelJob,
 )
 from agentzaaheen.core.store.name_prints import AllNamePrints, NamePrints
-from agentzaaheen.core.store.passkeys import PasskeyRow, PasskeyRows
+from agentzaaheen.core.store.passkeys import MAX_ACTIVE as MAX_PASSKEYS
+from agentzaaheen.core.store.passkeys import PasskeyRow, PasskeyRows, Recovered
 from agentzaaheen.core.store.records import MAX_PAGE, AgentRun, Records
 from agentzaaheen.core.store.registry_switches import (
     ItemKind,
@@ -159,6 +160,7 @@ __all__ = [
     "MAX_BOOKMARKS",
     "MAX_MESSAGE_CHARS",
     "MAX_PAGE",
+    "MAX_PASSKEYS",
     "MAX_ROWS",
     "MAX_SERVERS",
     "MAX_TURNS",
@@ -244,6 +246,7 @@ __all__ = [
     "Permission",
     "PluginApproval",
     "Records",
+    "Recovered",
     "RegistrySwitchRows",
     "RequestRow",
     "RequestStatus",

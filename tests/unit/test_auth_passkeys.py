@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import pytest
 
 from agentzaaheen.core.auth import (
+    ADD,
     CHALLENGE_TTL,
     FIRST_RUN,
     SIGN_IN,
@@ -14,13 +16,17 @@ from agentzaaheen.core.auth import (
     KnownPasskey,
     NewPasskey,
     PasskeyError,
+    PasskeyUser,
     Site,
     approve_options,
+    credential_id_of,
+    credential_ref,
     enrol_options,
     verify_approval,
     verify_enrol,
 )
-from tests.fixtures.soft_authenticator import SoftAuthenticator
+from agentzaaheen.core.auth.passkeys import USER_ID
+from tests.fixtures.soft_authenticator import SoftAuthenticator, b64url
 
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 SITE = Site(origin="http://localhost:8765")
@@ -41,13 +47,54 @@ def enrolled(device: SoftAuthenticator) -> KnownPasskey:
     return KnownPasskey(made.credential_id, made.public_key, made.sign_count)
 
 
-def test_set_up_asks_this_laptop_for_a_verified_passkey() -> None:
+def test_set_up_asks_this_laptop_for_a_verified_discoverable_passkey() -> None:
     options = enrol_options(SITE, b"c" * 32, [b"x" * 16])
     assert options["rp"] == {"name": "Agent Zaaheen", "id": "localhost"}
     selection = options["authenticatorSelection"]
-    assert selection == {"authenticatorAttachment": "platform", "residentKey": "preferred",
-                         "requireResidentKey": False, "userVerification": "required"}  # fmt: skip
+    # Discoverable: the device keeps it with its person's id, so sign-in needs no list of passkeys.
+    assert selection == {"authenticatorAttachment": "platform", "residentKey": "required",
+                         "requireResidentKey": True, "userVerification": "required"}  # fmt: skip
     assert len(options["excludeCredentials"]) == 1  # type: ignore[arg-type]
+    assert options["user"]["id"] == b64url(USER_ID)  # type: ignore[index]  # no person given: the old id
+
+
+def test_a_new_passkey_carries_its_persons_uuid_and_name() -> None:
+    person = UUID("0f0f0f0f-0000-4000-8000-00000000000a")
+    options = enrol_options(SITE, b"c" * 32, [], PasskeyUser.of(person, "Test Person"))
+    assert options["user"] == {
+        "id": b64url(person.bytes), "name": "Test Person", "displayName": "Test Person"
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ({"rawId": b64url(b"k" * 32), "id": "ignored"}, b"k" * 32),
+        ({"id": b64url(b"j" * 16)}, b"j" * 16),
+        ({"rawId": 7}, None),  # not text
+        ({}, None),
+        ({"rawId": "not base64url!"}, None),
+        ({"rawId": "a"}, None),  # one character cannot be decoded
+        ({"rawId": ""}, None),
+        ({"rawId": b64url(b"x" * 1024)}, None),  # longer than the database keeps
+    ],
+)
+def test_the_credential_id_a_signed_answer_names(answer: dict[str, object], expected: bytes | None) -> None:
+    assert credential_id_of(answer) == expected
+
+
+def test_a_passkey_is_named_on_the_page_by_its_credential_id() -> None:
+    assert credential_ref(b"k" * 32) == b64url(b"k" * 32)
+    assert credential_id_of({"rawId": credential_ref(b"k" * 32)}) == b"k" * 32
+
+
+def test_another_passkey_for_a_person_has_its_own_challenge_purpose() -> None:
+    challenges = Challenges(Clock())
+    purpose = f"{ADD}:0f0f0f0f-0000-4000-8000-00000000000a"
+    challenges.issue(purpose)
+    assert len(challenges.take(purpose)) == 32
+    with pytest.raises(ValueError, match="purpose"):
+        challenges.issue(f"{ADD}:not-a-uuid!")
 
 
 def test_a_new_passkey_keeps_only_public_data() -> None:
