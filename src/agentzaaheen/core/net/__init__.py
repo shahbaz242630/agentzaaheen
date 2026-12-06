@@ -78,7 +78,6 @@ from agentzaaheen.core.net.mcp_probe import (
     list_tools,
 )
 from agentzaaheen.core.net.model import (
-    SERVER_MODEL_HOST,
     AccessSource,
     AccessToken,
     KeySource,
@@ -94,7 +93,6 @@ __all__ = [
     "CLAUDE_HOST",
     "HEALTHCHECKS_PING_HOST",
     "NTFY_HOST",
-    "SERVER_MODEL_HOST",
     "AccessSource",
     "AccessToken",
     "CertProbe",

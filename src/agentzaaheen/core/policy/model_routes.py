@@ -1,0 +1,180 @@
+"""Which model host does each job, and whether customer data may go to it (ADR-046 slice 2).
+
+Slice 1 recorded the tenant's model hosts (``model_hosts``) and their jobs
+(``model_assignments``). From slice 2 those rows decide:
+
+- :func:`resolve` turns the rows into a :class:`ModelRoutes`: the host for
+  each job (chat at level 2 and 2b, meaning, search). A removed host does no
+  job. A tenant with no live, assigned host gets ``None``, and the caller uses
+  :func:`from_model_url`, which is exactly what ``--model-url`` did before
+  (kept working this slice; removed in slice 9).
+- :func:`data_allowed` is the one answer to "may this kind of data go to this
+  host?". Every gate asks it: folder passages with a chat question, the
+  agents' ``folder.search``, and our own search (SearXNG). No call site
+  decides on its own.
+
+``data_allowed`` fails closed. No host, a ``cloud`` host, a cloud door
+(Anthropic, OpenAI), a test that did not pass, or a test older than 7 days:
+all say no. A host nobody has tested says no too, with one exception kept for
+parity with today: the host the one-time import wrote from ``--model-url``
+(actor ``system:model-import``, never signed) counts as private when its row
+says ``private``, because that is the trust today's rule gave it. The Test
+(slice 3) is what fills in the verdict and its time, so the 7-day rule only
+starts to bite once hosts are tested; slice 4 lets the owner mark a host
+private, and only after a passed test.
+
+What is sent to a host is its own **upstream model name** (``local`` for the
+imported host, so the request bytes are what they were). Logs and records keep
+using the host's **label**.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Literal
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from agentzaaheen.core.policy.model_hosts import IMPORTER, first_host
+from agentzaaheen.core.store import (
+    Database,
+    HostKind,
+    HostTrust,
+    HostUse,
+    ModelHostRow,
+    ModelHostRows,
+    ModelJob,
+)
+
+HostData = Literal["customer_data", "search_words"]
+"""What would be sent: ``customer_data`` (folder passages, ``folder.search``) or ``search_words``.
+
+Search words are public-class data in ADR-046, so slice 7 lets any search host have them. Until then
+our own search answers only on a private host, as it did only on our own server.
+"""
+RouteSource = Literal["rows", "model_url"]
+PASSED = "model_host.passed"  # the Test's verdict when every step passed (slice 3)
+STALE_AFTER = timedelta(days=7)  # a passed test older than this no longer counts
+CLOUD_DOORS: frozenset[HostKind] = frozenset({"anthropic", "openai_cloud"})
+CHAT_JOB: ModelJob = "level2"
+EMBED_JOB: ModelJob = "embed"
+SEARCH_JOB: ModelJob = "search"
+
+
+@dataclass(frozen=True)
+class ModelHost:
+    """One model host as a call needs it: where, the name to send, the trust and which vault slots.
+
+    ``key_ref`` and ``access_ref`` name vault slots (``connector/name``); the caller opens them for each
+    call, as before, and never keeps the secret. ``imported`` marks the host written from
+    ``--model-url`` (or, with no rows, read straight from it).
+    """
+
+    label: str
+    kind: HostKind
+    base_url: str
+    upstream_model: str
+    trust: HostTrust
+    uses: frozenset[HostUse]
+    key_ref: str | None = None
+    access_ref: str | None = None
+    verdict: str | None = None
+    tested_at: datetime | None = None
+    imported: bool = False
+    host_id: UUID | None = field(default=None, compare=False)
+
+    @property
+    def host(self) -> str:
+        """The host name alone, for log lines (never a path or a key)."""
+        return urlsplit(self.base_url).hostname or ""
+
+
+@dataclass(frozen=True)
+class ModelRoutes:
+    """The host for each job that has one, and whether it came from the rows or from ``--model-url``."""
+
+    by_job: Mapping[ModelJob, ModelHost]
+    source: RouteSource
+
+    def host_for(self, job: ModelJob) -> ModelHost | None:
+        """The host that does ``job``, or ``None`` when no host does it."""
+        return self.by_job.get(job)
+
+    @property
+    def chat(self) -> ModelHost | None:
+        """The chat's host (level 2): the dashboard chat, asked agents and the scout."""
+        return self.host_for(CHAT_JOB)
+
+    @property
+    def embed(self) -> ModelHost | None:
+        """The meaning model's host."""
+        return self.host_for(EMBED_JOB)
+
+    @property
+    def search(self) -> ModelHost | None:
+        """Our own search's host (SearXNG), if any."""
+        return self.host_for(SEARCH_JOB)
+
+
+NO_ROUTES = ModelRoutes({}, "model_url")  # no rows and no --model-url: no model at all
+
+
+def _from_row(row: ModelHostRow) -> ModelHost:
+    return ModelHost(
+        label=row.label,
+        kind=row.kind,
+        base_url=row.base_url,
+        upstream_model=row.upstream_model,
+        trust=row.trust,
+        uses=row.uses,
+        key_ref=row.key_ref,
+        access_ref=row.access_ref,
+        verdict=row.verdict,
+        tested_at=row.tested_at,
+        imported=row.changed_by == IMPORTER and row.step_up_at is None,
+        host_id=row.host_id,
+    )
+
+
+def resolve(rows: Iterable[ModelHostRow], assignments: Mapping[ModelJob, UUID]) -> ModelRoutes | None:
+    """The host for each assigned job from the tenant's rows; ``None`` when no live host does any job.
+
+    A removed host does no job, even if an assignment still points at it.
+    """
+    live = {row.host_id: _from_row(row) for row in rows if row.removed_at is None}
+    by_job = {job: live[host_id] for job, host_id in assignments.items() if host_id in live}
+    return ModelRoutes(by_job, "rows") if by_job else None
+
+
+async def read_routes(db: Database, tenant_id: UUID) -> ModelRoutes | None:
+    """The tenant's routes from its own rows (behind the tenant wall); ``None`` when it has none."""
+    rows = ModelHostRows(db.scoped(tenant_id))
+    return resolve(await rows.hosts(), await rows.assignments())
+
+
+def from_model_url(base_url: str, *, private: bool, search: bool, now: datetime) -> ModelRoutes:
+    """What ``--model-url`` meant before there were rows: the very host the one-time import writes.
+
+    ``base_url`` is cleaned (or, when the model client refuses it, kept as given, so building a client
+    still refuses it and says why); ``private`` and ``search`` are today's rule's answers.
+    """
+    row, jobs = first_host(base_url, private=private, search=search, now=now)
+    host = _from_row(row)
+    return ModelRoutes(dict.fromkeys(jobs, host), "model_url")
+
+
+def data_allowed(host: ModelHost | None, data_class: HostData, *, now: datetime) -> bool:
+    """Whether data of ``data_class`` may go to ``host``. Fails closed: anything unsure is no.
+
+    Both classes need a private host this slice (see :data:`HostData`). A private host counts when its
+    last test passed within :data:`STALE_AFTER`, or, untested, when it is the imported host (today's
+    trust, kept until the Test exists).
+    """
+    del data_class  # both classes need the same today; slice 7 opens search words to any search host
+    if host is None or host.trust != "private" or host.kind in CLOUD_DOORS:
+        return False
+    if host.tested_at is None:
+        return host.verdict is None and host.imported
+    return host.verdict == PASSED and now - host.tested_at <= STALE_AFTER

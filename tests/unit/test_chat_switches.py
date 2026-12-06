@@ -10,6 +10,7 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway import Exchange
+from agentzaaheen.core.net import ModelClient
 from agentzaaheen.core.policy import PluginSkill, Standing
 from agentzaaheen.core.registry import Invocation, Kind, State, load_registry
 from agentzaaheen.core.store import StoreError, StoreErrorCode
@@ -98,7 +99,9 @@ def chat(switches: Switches, model: Script) -> chat_tools.SwitchedChat:
             standing=found,
         )
 
-    return chat_tools.SwitchedChat(model, chat_tools.Switched(build=build, standing=switches.standing))
+    return chat_tools.SwitchedChat(
+        model, chat_tools.Switched(build=build, standing=switches.standing), model_id="local-gemma"
+    )
 
 
 def system_prompt(model: Script) -> str:
@@ -147,9 +150,11 @@ def test_a_follow_up_opens_with_the_facts_the_conversation_opened_with() -> None
 
 def test_model_chat_follows_the_switches_when_given_them() -> None:
     switched = chat_tools.Switched(build=lambda _s: ([], ""), standing=Switches(standing()).standing)
-    assert isinstance(
-        chat_tools.model_chat("http://127.0.0.1:8766", switched=switched), chat_tools.SwitchedChat
+    chat = chat_tools.model_chat(
+        lambda: ModelClient("http://127.0.0.1:8766", model="qwen3:8b"), "office-gpu", switched=switched
     )
+    assert isinstance(chat, chat_tools.SwitchedChat)
+    assert chat.model_id == "office-gpu"  # the host's label, never its upstream name
 
 
 def test_the_dashboard_says_how_to_start_the_laptop_database(
@@ -184,7 +189,7 @@ def plugin_chat(model: Script, approved: object) -> chat_tools.SwitchedChat:
     switched = chat_tools.Switched(
         build=build, standing=Switches(standing()).standing, plugin_skills=plugin_skills
     )
-    return chat_tools.SwitchedChat(model, switched)
+    return chat_tools.SwitchedChat(model, switched, model_id="local-gemma")
 
 
 def test_approved_plugin_skills_are_offered_by_their_plugin_name_and_opened_as_read() -> None:

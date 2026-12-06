@@ -33,6 +33,7 @@ from agentzaaheen.core.auth import PasskeyError, Site
 from agentzaaheen.core.llm_gateway import prints_of
 from agentzaaheen.core.llm_gateway.chat import FACTS_NOTED
 from agentzaaheen.core.policy import AgentVerdict, Budget, LifecycleVerdict
+from agentzaaheen.core.policy.model_hosts import IMPORT_LABEL
 from agentzaaheen.core.runner import AgentResult, FindingDraft, RunTicket
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
 from agentzaaheen.core.store import (
@@ -50,7 +51,9 @@ from tests.fixtures.name_prints import PRINTER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import Server, connect_as, run
 from tests.unit.test_log_door_lines import lines
-from tools import chat_tools, dashboard, dashboard_switches, laptop_db, vault_key
+from tools import dashboard, dashboard_switches, laptop_db, vault_key
+
+LOCAL_MODEL_ID = IMPORT_LABEL  # the model host's label the chat answers as (ADR-046)
 
 pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
 
@@ -333,7 +336,7 @@ def test_the_server_token_and_model_key_saved_with_windows_hello_go_with_each_ca
     code = capsys.readouterr().out.split("The code to type on the Customize page is ")[1].split()[0]
     token = {"client_id": "0" * 32 + ".access", "client_secret": "f" * 64}  # built here, never a real one
     model_key = {"key": "a1" * 32}  # built here, never the real one
-    question = {"model_id": chat_tools.LOCAL_MODEL_ID, "question": "hi"}
+    question = {"model_id": LOCAL_MODEL_ID, "question": "hi"}
     with TestClient(app, base_url="http://localhost:8765") as client:
         options = client.post("/api/passkey/enrol/options", json={"code": code}, headers=HERE).json()[
             "options"
@@ -371,6 +374,8 @@ def test_the_server_token_and_model_key_saved_with_windows_hello_go_with_each_ca
     assert claude["saved"] is False  # their own slots: saving one never touches another
     assert still_token["saved"] is True
     (call,) = seen  # only the call with both was sent
+    assert str(call.url) == "https://llm.agentzaaheen.com/v1/chat/completions"  # the imported host routes it
+    assert json.loads(call.content)["model"] == "local"  # its upstream name: the same bytes as before
     assert call.headers["CF-Access-Client-Id"] == token["client_id"]
     assert call.headers["CF-Access-Client-Secret"] == token["client_secret"]
     assert call.headers["Authorization"] == f"Bearer {model_key['key']}"
@@ -438,7 +443,7 @@ def test_each_chat_reads_back_its_conversation_until_new_chat_or_sign_out(
     argv = ["--enrol-passkey", "--vault-key", str(key_file), "--model-url", "http://127.0.0.1:8766"]
     app = start(ui, laptop_url, argv, sign_in=True, transport=httpx.MockTransport(model))
     code = capsys.readouterr().out.split("The code to type on the Customize page is ")[1].split()[0]
-    question = {"model_id": chat_tools.LOCAL_MODEL_ID, "question": "How is everything?"}
+    question = {"model_id": LOCAL_MODEL_ID, "question": "How is everything?"}
 
     def turns(client: TestClient) -> list[tuple[str, str]]:
         thread = client.get("/api/chat/conversation").json()
@@ -500,7 +505,7 @@ def test_the_model_remembers_the_conversation_from_the_sealed_records(
     code = capsys.readouterr().out.split("The code to type on the Customize page is ")[1].split()[0]
 
     def asked(client: TestClient, words: str) -> None:
-        body = {"model_id": chat_tools.LOCAL_MODEL_ID, "question": words}
+        body = {"model_id": LOCAL_MODEL_ID, "question": words}
         assert client.post("/api/chat", json=body, headers=HERE).status_code == 200
 
     with TestClient(app, base_url="http://localhost:8765") as client:

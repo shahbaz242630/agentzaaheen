@@ -225,7 +225,7 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             "gmail", [walled_email()], history_id="2", code="email.read_ok", at=NOW, audit=None
         )
         host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
-            "http://127.0.0.1:8766", private=True, search=False, key_saved=False, access_saved=False, now=NOW
+            "http://127.0.0.1:8766", private=True, search=False, now=NOW
         )
         await ModelHostRows(db.scoped(TENANT)).import_first(host, jobs, Ledger(db, TENANT).chained(draft(1)))
     conn = await connect_as(url, TENANT, PROJECT)  # what left the laptop: no app writer yet (slices 2-3)

@@ -4,10 +4,13 @@ The only POST in the core (ADR-024). It may reach:
 
 - our own machine at ``http://127.0.0.1:<port>`` (llama.cpp on the laptop or
   the server itself; loopback never leaves the machine), or
-- a named host on this client's allowlist over https (our server's model,
-  reached through the tunnel; later an opt-in cloud model, ADR-023).
+- a named host on this client's allowlist over https (the caller's resolved
+  model host, ADR-046; the core names no host of its own).
 
-Our server's model sits behind Cloudflare Access, which refuses every request
+Each request names the model by the host's own **upstream name** (``model``):
+llama-server ignores it, but Ollama, vLLM and LM Studio need the real one.
+
+A model host may sit behind Cloudflare Access, which refuses every request
 without the laptop's service token. With ``access``, the token is opened fresh
 for each call (so a replaced token is used at once and nothing keeps a copy)
 and sent as Cloudflare's two headers; it is never sent over plain http. A token
@@ -32,8 +35,8 @@ person asking can simply ask again.
 
 :meth:`ModelClient.embed` asks the same server for the meaning of some texts
 (``/v1/embeddings``, F12 slice 3): one list of numbers per text, used to find
-passages that mean what a question means even in other words. On our server
-the tunnel sends that path to the meaning model; the same token and key go
+passages that mean what a question means even in other words. Behind a tunnel
+that path may go to a separate meaning model; the same token and key go
 with it, under the same rules. The answer is not streamed (it is quick), and it
 must hold exactly one finite list of the same length per text, in order.
 """
@@ -66,14 +69,14 @@ from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.sdk import SourceError, elapsed_ms, get_logger, say, span
 
 LOOPBACK = "127.0.0.1"
-SERVER_MODEL_HOST = "llm.agentzaaheen.com"  # our server's model, through the Cloudflare tunnel
+MAX_MODEL_NAME_CHARS = 200  # an upstream model name (``qwen3:8b``, ``Qwen/Qwen3-8B``), as a host row keeps it
 CHAT_PATH = "/v1/chat/completions"
 _OPERATION = f"POST {CHAT_PATH}"
 EMBED_PATH = "/v1/embeddings"
 _EMBED_OPERATION = f"POST {EMBED_PATH}"
 MAX_EMBED_TEXTS = 32  # texts in one meaning request
 MAX_EMBED_BYTES = 4 * 1024 * 1024  # a meaning answer: 32 texts of 768 numbers is about 0.5 MB
-SEARCH_PATH = "/search"  # our own SearXNG on the server, through the tunnel (F15 slice 3, ADR-SEC-014)
+SEARCH_PATH = "/search"  # our own SearXNG on the model host, through the tunnel (F15 slice 3, ADR-SEC-014)
 _SEARCH_OPERATION = f"GET {SEARCH_PATH}"
 SEARCH_DEADLINE_S = 20.0
 MAX_SEARCH_BYTES = 2 * 1024 * 1024
@@ -198,6 +201,13 @@ def check_model_url(base_url: str, allowed_hosts: frozenset[str]) -> str:
     return f"https://{host}"
 
 
+def check_model_name(model: str) -> str:
+    """The upstream model name to send: 1 to 200 characters, none a control character; else ``BLOCKED``."""
+    if not 1 <= len(model) <= MAX_MODEL_NAME_CHARS or _CONTROL.search(model):
+        raise NetError(NetErrorCode.BLOCKED, "a model name is 1 to 200 plain characters")
+    return model
+
+
 def _is_loopback(base: str) -> bool:
     host = urlsplit(base).hostname or ""
     try:
@@ -213,6 +223,7 @@ class ModelClient:
         self,
         base_url: str,
         *,
+        model: str,
         allowed_hosts: frozenset[str] = frozenset(),
         api_key: SecretStr | None = None,
         access: AccessSource | None = None,
@@ -222,6 +233,7 @@ class ModelClient:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base = check_model_url(base_url, allowed_hosts)
+        self._model = check_model_name(model)
         if (api_key is not None or access is not None or model_key is not None) and _is_loopback(self._base):
             raise NetError(NetErrorCode.BLOCKED, "a key is never sent over plain http")
         if api_key is not None and model_key is not None:
@@ -259,7 +271,7 @@ class ModelClient:
     ) -> str:
         """Send ``messages``; return the assistant's text. Failures carry ``POST /v1/chat/completions``."""
         body = {
-            "model": "local",
+            "model": self._model,
             "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
             "max_tokens": max_tokens,
             "temperature": temperature,
@@ -285,7 +297,7 @@ class ModelClient:
             raise NetError(NetErrorCode.BLOCKED, "a meaning request holds 1 to 32 texts").at(
                 _EMBED_OPERATION, 1, 1
             )
-        body: dict[str, object] = {"model": "local", "input": list(texts)}
+        body: dict[str, object] = {"model": self._model, "input": list(texts)}
         host = urlsplit(self._base).hostname or ""
         started = time.monotonic()
         try:

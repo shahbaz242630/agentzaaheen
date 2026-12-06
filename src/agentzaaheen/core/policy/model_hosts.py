@@ -1,17 +1,19 @@
 """The tenant's model hosts: the one-time import of ``--model-url``, and the read-only view (ADR-046 slice 1).
 
 ADR-046 moves the model host out of the code and into the tenant's own rows
-(``model_hosts`` and ``model_assignments``, migration 0037). Slice 1 changes no
-behaviour: chat, meaning, search and the folder gates still use the address
-given at start. It only records the same thing in the new rows, once:
+(``model_hosts`` and ``model_assignments``, migration 0037). Slice 1 recorded
+the address given at start in the new rows, once; from slice 2 those rows
+route every call (``core.policy.model_routes``):
 
 - :func:`first_host` says what row today's flags amount to. The caller (the
   dashboard) cleans the address and says whether it is trusted with customer
   data by today's own rule: ``private`` only for our own server through the
   tunnel, or the laptop's own model at ``http://127.0.0.1``. Our server also
-  answers web search. A key is sent only over https and only when it is saved
-  (the server model's key; with Cloudflare's token, when that is saved too).
-  The row names those vault slots; nothing is opened, copied or sealed again.
+  answers web search. Over https the dashboard opens the server model's key
+  and Cloudflare's token for every call (while either is unsaved a call stops
+  as ``net.auth``), so an https row names both vault slots, saved yet or not; a
+  key never goes over plain http, so a plain-http row names none. Nothing is
+  opened, copied or sealed again.
 - :func:`import_model_host` writes that row and its jobs (chat at level 2 and
   2b, meaning, and search when our server answers it) with one audit entry,
   actor ``system:model-import``, only while the tenant has no host at all, so
@@ -37,7 +39,6 @@ from agentzaaheen.core.policy.server_token import CONNECTOR as ACCESS_CONNECTOR
 from agentzaaheen.core.policy.server_token import NAME as ACCESS_NAME
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import (
-    AllSealedSecrets,
     Database,
     HostKind,
     HostTrust,
@@ -57,28 +58,25 @@ USES: tuple[HostUse, ...] = get_args(HostUse)
 JOBS: tuple[ModelJob, ...] = get_args(ModelJob)
 
 
-def first_host(  # noqa: PLR0913  # the address, what today's flags say, and when
+def first_host(
     base_url: str,
     *,
     private: bool,
     search: bool,
-    key_saved: bool,
-    access_saved: bool,
     now: datetime,
     host_id: UUID | None = None,
 ) -> tuple[ModelHostRow, tuple[ModelJob, ...]]:
     """The host row and jobs today's ``--model-url`` amounts to. ``base_url`` is already cleaned.
 
-    ``private`` and ``search`` are today's rule's answers (our server, or the laptop's own model);
-    ``key_saved`` and ``access_saved`` say which of today's vault slots hold something. A key is never
-    sent over plain http, so a plain-http host carries none whatever is saved.
+    ``private`` and ``search`` are today's rule's answers (our server, or the laptop's own model). Over
+    https both of today's vault slots are named (each is opened for each call, as before, saved or not);
+    a key is never sent over plain http, so a plain-http host names none.
     """
     uses: frozenset[HostUse] = frozenset({"chat", "embed", "search"} if search else {"chat", "embed"})
     jobs: tuple[ModelJob, ...] = (
         ("level2", "level2b", "embed", "search") if search else ("level2", "level2b", "embed")
     )
-    key = key_saved and urlsplit(base_url).scheme == "https"
-    access = key and access_saved
+    key = access = urlsplit(base_url).scheme == "https"
     row = ModelHostRow(
         host_id=host_id or uuid4(),
         label=IMPORT_LABEL,
@@ -97,23 +95,9 @@ def first_host(  # noqa: PLR0913  # the address, what today's flags say, and whe
     return row, jobs
 
 
-async def _saved(db: Database, tenant_id: UUID, workspace_id: UUID) -> tuple[bool, bool]:
-    """Whether the server model's key and Cloudflare's token are saved (read without opening either)."""
-    slots = {
-        (cred.slot.connector, cred.slot.name)
-        for cred in await AllSealedSecrets(db.scoped(tenant_id)).dates()
-        if cred.slot.project_id == workspace_id
-    }
-    return (
-        (KEY_CONNECTOR, KEY_NAME) in slots,
-        (ACCESS_CONNECTOR, ACCESS_NAME) in slots,
-    )
-
-
 async def import_model_host(  # noqa: PLR0913  # the database, whose, the address, today's rule, when
     db: Database,
     tenant_id: UUID,
-    workspace_id: UUID,
     base_url: str,
     *,
     private: bool,
@@ -122,13 +106,10 @@ async def import_model_host(  # noqa: PLR0913  # the database, whose, the addres
 ) -> bool:
     """Write the tenant's first host from today's flags, once; True if written now.
 
-    ``workspace_id`` is where today's key slots live (the install's own workspace). A tenant that has any
-    host already (an earlier start, or one the owner added) gets nothing, and nothing is logged.
+    A tenant that has any host already (an earlier start, or one the owner added) gets nothing, and
+    nothing is logged.
     """
-    key_saved, access_saved = await _saved(db, tenant_id, workspace_id)
-    row, jobs = first_host(
-        base_url, private=private, search=search, key_saved=key_saved, access_saved=access_saved, now=now
-    )
+    row, jobs = first_host(base_url, private=private, search=search, now=now)
     draft = AuditDraft(
         at=now,
         actor=IMPORTER,
@@ -176,7 +157,7 @@ class HostSummary:
 
 
 class ModelHosts:
-    """The tenant's model hosts, read only (slice 1: added by the importer, changed nowhere yet)."""
+    """The tenant's model hosts, read only (added by the importer; changed nowhere yet)."""
 
     def __init__(self, db: Database, tenant_id: UUID) -> None:
         self._rows = ModelHostRows(db.scoped(tenant_id))

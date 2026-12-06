@@ -498,7 +498,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="Web search passed over {source}: it is not set up ({reason}).",
         why="Exa and Tavily are used only when the dashboard is given their key (--exa-key-env, "
-        "--tavily-key-env), and our own SearXNG only when the chat's model is our server.",
+        "--tavily-key-env), and our own SearXNG only on a model host trusted as private that does "
+        "search (ADR-046).",
     ),
     "web_search_allowance_used": LogEvent(
         "info",
@@ -674,7 +675,29 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The model address given at start is now the model host {model} at {host}, trusted as {kind}; "
         "the audit log says so once.",
         why="Model hosts now live in the tenant's own settings (ADR-046); the first start with --model-url "
-        "writes the same host there, and nothing uses that row to route a call yet.",
+        "writes the same host there, and from then on that row routes chat, meaning and search.",
+    ),
+    "model_hosts_resolved": LogEvent(
+        "info",
+        what="The chat uses the model host {model} at {host}, trusted as {kind}; meaning and search use "
+        "the hosts saved for them.",
+        why="Each job's model host is read from the tenant's own settings at start (ADR-046), and whether "
+        "customer data may go to a host is decided by its trust alone.",
+    ),
+    "model_hosts_unreadable": LogEvent(
+        "warning",
+        what="The tenant's model hosts could not be read ({code}), so the address given with --model-url "
+        "is used as before.",
+        why="A database that does not answer must not stop the dashboard; the flag still says which "
+        "model to use, and customer data goes only where it went before.",
+        next="Check the laptop database; the model hosts are read again at the next start.",
+    ),
+    "model_url_ignored": LogEvent(
+        "info",
+        what="The address given with --model-url ({host}) is not used: the tenant's saved model host "
+        "{model} is used instead.",
+        why="Once a tenant has model hosts they decide (ADR-046); --model-url only writes the first one.",
+        next="Leave out --model-url, or start with the address of the saved host.",
     ),
     "model_host_import_skipped": LogEvent(
         "warning",

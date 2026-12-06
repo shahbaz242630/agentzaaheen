@@ -52,10 +52,8 @@ from agentzaaheen.core.llm_gateway import (
     catalogue,
 )
 from agentzaaheen.core.net import (
-    AccessSource,
     DownloadPolicy,
     JsonClient,
-    KeySource,
     ModelClient,
     NetError,
     NetPolicy,
@@ -78,8 +76,6 @@ from tools.log_tool import READ_LOGS_SKILL, read_logs_tool
 from tools.slo_tool import AVAILABILITY_CONNECTOR, CHECK_SLO_SKILL, SloBook, slo_status_tool
 
 Clock = Callable[[], datetime]
-# The model menu entry the local model trial connects (see SamplePortfolio.models).
-LOCAL_MODEL_ID = "local-gemma"
 # The registry id of the connector that ``failed_build_log`` reads through (its plugin.yaml).
 GITHUB_CONNECTOR = "github"
 PLUGIN_CATALOGUE_CHARS = 1_000  # the approved plugin skills' lines in the prompt
@@ -107,13 +103,15 @@ class Switched:
 class SwitchedChat:
     """The chat, given fresh tools for every question: only what is switched on now."""
 
-    def __init__(self, model: ChatModel, switched: Switched, inspect: Inspect | None = None) -> None:
-        self.model_id = LOCAL_MODEL_ID
+    def __init__(
+        self, model: ChatModel, switched: Switched, inspect: Inspect | None = None, *, model_id: str
+    ) -> None:
+        self.model_id = model_id  # the model host's label (ADR-046): what logs and records name
         self._model = model
         self._switched = switched
         self._inspect = inspect
         self._steady = SteadyFacts()  # one for all questions, so follow-ups open with the same facts
-        self._log = get_logger("agentzaaheen.chat", model=LOCAL_MODEL_ID)
+        self._log = get_logger("agentzaaheen.chat", model=model_id)
 
     async def ask(
         self,
@@ -152,37 +150,32 @@ class SwitchedChat:
         return [*tools, tool], f"{skills}\n{listed}" if skills else listed
 
 
-def model_chat(  # noqa: PLR0913  # the server, then each optional part of the chat
-    model_url: str,
-    transport: httpx.AsyncBaseTransport | None = None,
+def model_chat(  # noqa: PLR0913  # the model and its label, then each optional part of the chat
+    connect: Callable[[], ModelClient],
+    model_id: str,
     tools: Sequence[Tool] = (),
     skills: str = "",
     *,
     switched: Switched | None = None,
     inspect: Inspect | None = None,
-    allowed_hosts: frozenset[str] = frozenset(),
-    access: AccessSource | None = None,
-    model_key: KeySource | None = None,
 ) -> ChatBackend | None:
-    """The chat backed by the model server at ``model_url``, or ``None`` (after saying why) if refused.
+    """The chat backed by the client ``connect`` makes, or ``None`` (after saying why) if it is refused.
 
-    With ``switched`` its tools follow the registry switches; otherwise it keeps ``tools`` and ``skills``.
+    ``connect`` builds the client for the chat's resolved model host (its address, upstream model name
+    and slots, ADR-046); ``model_id`` is that host's label, which logs and records name. With
+    ``switched`` its tools follow the registry switches; otherwise it keeps ``tools`` and ``skills``.
     ``inspect`` lets the Board's chat look inside a workspace, each look recorded first (ADR-039);
-    without it the Board's chat reads summaries only. ``allowed_hosts``, ``access`` and ``model_key``
-    reach our server's model through the tunnel (its host, the service token and the model's own key,
-    each opened for each call).
+    without it the Board's chat reads summaries only.
     """
     try:
-        client = ModelClient(
-            model_url, allowed_hosts=allowed_hosts, access=access, model_key=model_key, transport=transport
-        )
+        client = connect()
     except NetError as exc:
         print(f"dashboard: the model address was refused ({exc.net_code.value}).")
-        print("  Use the local model server, e.g. http://127.0.0.1:8766, or https://llm.agentzaaheen.com")
+        print("  Use the local model server, e.g. http://127.0.0.1:8766, or your model host's https address")
         return None
     if switched is not None:
-        return SwitchedChat(client, switched, inspect)
-    return FactChat(client, LOCAL_MODEL_ID, tools=tools, skills=skills)
+        return SwitchedChat(client, switched, inspect, model_id=model_id)
+    return FactChat(client, model_id, tools=tools, skills=skills)
 
 
 def skill_tool(

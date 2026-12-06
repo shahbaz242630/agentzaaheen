@@ -42,7 +42,6 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.auth import Site
 from agentzaaheen.core.llm_gateway.meaning import Meaning
-from agentzaaheen.core.net import SERVER_MODEL_HOST, ModelClient
 from agentzaaheen.core.store import (
     CompanyRows,
     Database,
@@ -55,6 +54,7 @@ from agentzaaheen.core.store import (
 from tools import laptop_db, vault_key
 from tools.dashboard import load_plugins
 from tools.dashboard_knowledge import LaptopCompanyKnowledge, LaptopKnowledge, knowledge_list
+from tools.dashboard_models import OUR_MODEL_HOST, model_client, model_routes
 from tools.dashboard_switches import LaptopSwitches
 
 QUESTIONS = Path("projects/knowledge-questions.yaml")
@@ -139,24 +139,29 @@ async def score(
     return passed
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 @asynccontextmanager
 async def server_meaning(url: SecretStr) -> AsyncIterator[Meaning | None]:
-    """Our server's meaning model, reached as the dashboard reaches it (the saved token and model key)."""
+    """The meaning model, reached as the dashboard reaches it (the meaning host, its saved token and key).
+
+    The host is the tenant's meaning host (ADR-046), or our own server, as before, while it has none.
+    """
+    routes = await model_routes(url, laptop_db.LAPTOP_TENANT, f"https://{OUR_MODEL_HOST}", clock=_now)
+    if routes.embed is None:  # pragma: no cover  # our server's address always does meaning
+        yield None
+        return
     switches = LaptopSwitches(
         url,
         load_plugins([]),
         {},
-        lambda: datetime.now(UTC),
+        _now,
         site=Site(origin="http://localhost:8765"),
         keyring=vault_key.load_keyring(),
     )
-    model = ModelClient(
-        f"https://{SERVER_MODEL_HOST}",
-        allowed_hosts=frozenset({SERVER_MODEL_HOST}),
-        access=switches.server_token,
-        model_key=switches.model_key,
-        timeout_s=30.0,
-    )
+    model = model_client(routes.embed, switches, timeout_s=30.0, transport=None)
     try:
         yield Meaning(model)
     finally:

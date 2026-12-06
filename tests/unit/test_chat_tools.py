@@ -11,6 +11,7 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway import Tool
+from agentzaaheen.core.net import ModelClient
 from agentzaaheen.core.registry import load_registry
 from tests.fixtures import github_log_world as world
 from tools import chat_tools
@@ -111,5 +112,8 @@ def test_without_a_token_the_chat_can_open_skills_but_not_read_logs(tmp_path: Pa
 
 
 def test_a_refused_model_address_is_explained(capsys: pytest.CaptureFixture[str]) -> None:
-    assert chat_tools.model_chat("http://example.com:8766") is None
+    refused = chat_tools.model_chat(
+        lambda: ModelClient("http://example.com:8766", model="local"), "local-gemma"
+    )
+    assert refused is None
     assert "the model address was refused" in capsys.readouterr().out
