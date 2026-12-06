@@ -82,6 +82,7 @@ class ModelHost:
     access_ref: str | None = None
     verdict: str | None = None
     tested_at: datetime | None = None
+    answered_model: str | None = field(default=None, compare=False)  # the last test's answer named it
     imported: bool = False
     host_id: UUID | None = field(default=None, compare=False)
 
@@ -121,7 +122,8 @@ class ModelRoutes:
 NO_ROUTES = ModelRoutes({}, "model_url")  # no rows and no --model-url: no model at all
 
 
-def _from_row(row: ModelHostRow) -> ModelHost:
+def host_from_row(row: ModelHostRow) -> ModelHost:
+    """One stored host as a call (or the Test) needs it."""
     return ModelHost(
         label=row.label,
         kind=row.kind,
@@ -133,6 +135,7 @@ def _from_row(row: ModelHostRow) -> ModelHost:
         access_ref=row.access_ref,
         verdict=row.verdict,
         tested_at=row.tested_at,
+        answered_model=row.answered_model,
         imported=row.changed_by == IMPORTER and row.step_up_at is None,
         host_id=row.host_id,
     )
@@ -143,7 +146,7 @@ def resolve(rows: Iterable[ModelHostRow], assignments: Mapping[ModelJob, UUID]) 
 
     A removed host does no job, even if an assignment still points at it.
     """
-    live = {row.host_id: _from_row(row) for row in rows if row.removed_at is None}
+    live = {row.host_id: host_from_row(row) for row in rows if row.removed_at is None}
     by_job = {job: live[host_id] for job, host_id in assignments.items() if host_id in live}
     return ModelRoutes(by_job, "rows") if by_job else None
 
@@ -161,7 +164,7 @@ def from_model_url(base_url: str, *, private: bool, search: bool, now: datetime)
     still refuses it and says why); ``private`` and ``search`` are today's rule's answers.
     """
     row, jobs = first_host(base_url, private=private, search=search, now=now)
-    host = _from_row(row)
+    host = host_from_row(row)
     return ModelRoutes(dict.fromkeys(jobs, host), "model_url")
 
 

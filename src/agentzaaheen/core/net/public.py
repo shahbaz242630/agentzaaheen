@@ -7,6 +7,11 @@ the call is refused before a byte leaves, so a name can never be used to reach
 inside this machine or its network. The caller then connects to that exact
 number (**pinned**), keeping the name for TLS and the Host header, so the name
 cannot change its answer between the check and the connection (DNS rebinding).
+
+:func:`check_private` is its sibling for a customer's own model host on their
+own network (ADR-046): every answer must be loopback, RFC 1918, CGNAT or IPv6
+ULA, and never a link-local or cloud metadata address. :func:`address_class`
+says which side a host is on, so a caller can check it stays there.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ import asyncio
 import ipaddress
 import socket
 from collections.abc import Awaitable, Callable, Sequence
+from typing import Literal
 from urllib.parse import urlsplit
 
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
@@ -114,3 +120,115 @@ async def public_url_problem(url: str, resolver: Resolver = resolve) -> str | No
 def pinned_base(number: str) -> str:
     """``https://<number>`` for one checked IP number (IPv6 in brackets)."""
     return f"https://[{number}]" if ":" in number else f"https://{number}"
+
+
+# ---------------------------------------------------------------- private addresses (ADR-046 slice 3)
+
+# Cloud metadata services: never reached, whatever class a host is in. A name is compared exactly.
+METADATA_NAMES = frozenset({"metadata.google.internal", "metadata.goog", "metadata"})
+_METADATA_NETS = tuple(
+    ipaddress.ip_network(net) for net in ("169.254.0.0/16", "fe80::/10", "fd00:ec2::254/128")
+)
+# Private ranges a customer's own model host may sit in: loopback, RFC 1918, CGNAT (Tailscale) and ULA.
+_PRIVATE_NETS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+    )
+)
+_LOOPBACK_NETS = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
+
+
+def _number(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The IP number in ``address`` (an IPv4-mapped IPv6 number unwrapped), or ``None``."""
+    try:
+        number = ipaddress.ip_address(address.split("%", maxsplit=1)[0])
+    except ValueError:
+        return None
+    if isinstance(number, ipaddress.IPv6Address) and number.ipv4_mapped is not None:
+        return number.ipv4_mapped
+    return number
+
+
+def is_metadata(address: str) -> bool:
+    """Whether ``address`` is link-local or a cloud metadata number (never reached by anything)."""
+    number = _number(address)
+    return number is not None and any(number in net for net in _METADATA_NETS)
+
+
+def is_private(address: str) -> bool:
+    """Whether ``address`` is loopback, RFC 1918, CGNAT 100.64/10 or IPv6 ULA, and not a metadata number."""
+    number = _number(address)
+    if number is None or is_metadata(address):
+        return False
+    return any(number in net for net in _PRIVATE_NETS)
+
+
+def is_loopback(address: str) -> bool:
+    """Whether ``address`` is a loopback number (``127.0.0.0/8`` or ``::1``)."""
+    number = _number(address)
+    return number is not None and any(number in net for net in _LOOPBACK_NETS)
+
+
+def is_metadata_name(host: str) -> bool:
+    """Whether ``host`` names a cloud metadata service (an exact name, case and final dot ignored)."""
+    return host.lower().rstrip(".") in METADATA_NAMES
+
+
+async def _answers(host: str, resolver: Resolver) -> list[str]:
+    """Every address of ``host`` (an IP number stands for itself); refused if it names a metadata service."""
+    if is_metadata_name(host):
+        raise NetError(NetErrorCode.BLOCKED, "the name is a cloud metadata service")
+    if is_ip_literal(host):
+        addresses = [host.strip("[]")]
+    else:
+        try:
+            addresses = [address.split("%")[0] for address in await resolver(host)]
+        except (OSError, UnicodeError):
+            raise NetError(NetErrorCode.UNAVAILABLE, "the name could not be found") from None
+    if not addresses:
+        raise NetError(NetErrorCode.UNAVAILABLE, "the name could not be found")
+    if any(is_metadata(address) for address in addresses):
+        raise NetError(NetErrorCode.BLOCKED, "the name points at a link-local or metadata address")
+    return addresses
+
+
+async def check_private(host: str, resolver: Resolver) -> list[str]:
+    """Every address of ``host``, if all are private (loopback, RFC 1918, CGNAT, ULA); refused otherwise.
+
+    The sibling of :func:`check_public` for a customer's own model host on their own network (a
+    single-label compose name such as ``ollama`` included: the same "every answer is private" rule
+    applies). Link-local and metadata addresses and names are never private.
+    """
+    addresses = await _answers(host, resolver)
+    if not all(is_private(address) for address in addresses):
+        raise NetError(NetErrorCode.BLOCKED, "the name points outside the private network")
+    return addresses
+
+
+AddressClass = Literal["public", "private"]  # which side of the network every answer is on
+
+
+async def address_class(host: str, resolver: Resolver) -> tuple[AddressClass, list[str]]:
+    """Whether every address of ``host`` is public or every one private, and the addresses; else refused.
+
+    A name whose answers are mixed, or include a metadata, link-local or other special number, is
+    refused: a host must sit wholly on one side, and the caller checks it stays there on every call.
+    """
+    addresses = await _answers(host, resolver)
+    if all(is_public(address) for address in addresses):
+        return "public", addresses
+    if all(is_private(address) for address in addresses):
+        return "private", addresses
+    raise NetError(NetErrorCode.BLOCKED, "the name points at addresses of more than one kind")
+
+
+def pinned_url(scheme: str, number: str, port: int) -> str:
+    """``<scheme>://<number>:<port>`` for one checked IP number (IPv6 in brackets)."""
+    return f"{scheme}://[{number}]:{port}" if ":" in number else f"{scheme}://{number}:{port}"

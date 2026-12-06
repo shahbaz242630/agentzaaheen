@@ -80,6 +80,21 @@ def purpose(workspace_id: UUID, key: SecretStr) -> str:
     return f"step:model-key:{workspace_id}:{digest}"
 
 
+def key_source(slot: KeySlot) -> Callable[[], Awaitable[SecretStr]]:
+    """A key source for ``slot``: the sealed key, opened for one call (fails closed).
+
+    Also used where no passkey can be asked (``tools.model_check`` on a server), which only opens.
+    """
+
+    async def opened() -> SecretStr:
+        key = await slot.open()
+        if model_key_problem(key.get_secret_value()) is not None:
+            raise SourceError(SourceErrorCode.BAD_RESPONSE, "the sealed server model key is not a key")
+        return key
+
+    return opened
+
+
 @dataclass(frozen=True)
 class ModelKeyStatus:
     """What the Customize page shows: never the key, only whether and when it was saved."""
@@ -147,14 +162,7 @@ class ModelKeyControl:
 
     def key_source(self) -> Callable[[], Awaitable[SecretStr]]:
         """The model client's key source: the sealed key, opened for one call (fails closed)."""
-
-        async def opened() -> SecretStr:
-            key = await self._slot.open()
-            if model_key_problem(key.get_secret_value()) is not None:
-                raise SourceError(SourceErrorCode.BAD_RESPONSE, "the sealed server model key is not a key")
-            return key
-
-        return opened
+        return key_source(self._slot)
 
     async def _decided(
         self, verdict: ModelKeyVerdict, now: datetime, principal: Principal

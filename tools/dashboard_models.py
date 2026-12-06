@@ -13,6 +13,9 @@ Split from ``tools.dashboard`` so it stays wiring only (ADR-046).
 - :func:`model_reach` and :func:`model_client` turn a resolved host into a
   model client: its address, its upstream model name, and the vault slots its
   row names, each opened for each call (as before).
+- :func:`probe_opener` opens the Test's probe (slice 3) with the very same
+  slots, and :class:`ModelRetest` re-tests each host once a day
+  (:func:`retest_model_hosts`), keeping each result on its row.
 
 :class:`LaptopModelHosts` is the read-only route's view of the database.
 """
@@ -20,8 +23,10 @@ Split from ``tools.dashboard`` so it stays wiring only (ADR-046).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+import contextlib
+from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -33,9 +38,11 @@ from agentzaaheen.core.net import (
     AccessToken,
     KeySource,
     ModelClient,
+    ModelProbe,
     NetError,
     check_model_url,
 )
+from agentzaaheen.core.net.public import Resolver, resolve
 from agentzaaheen.core.policy import (
     HostSummary,
     ModelHost,
@@ -46,9 +53,11 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.model_hosts import ACCESS_REF, KEY_REF
 from agentzaaheen.core.policy.model_routes import NO_ROUTES
+from agentzaaheen.core.policy.model_test import ModelHostTest, Probe, ProbeOpener, retest_hosts
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
 from agentzaaheen.core.store import Database, DatabaseSettings, StoreError
 from tools.dashboard_switches import LaptopSwitches
+from tools.laptop_db import LAPTOP_TENANT
 
 LOOPBACK_HTTP = "http://127.0.0.1:"  # the laptop's own model: the only plain http the model client accepts
 # Back-compat only (ADR-046 slice 2): ``--model-url`` may still name our own server, and over https the
@@ -56,6 +65,8 @@ LOOPBACK_HTTP = "http://127.0.0.1:"  # the laptop's own model: the only plain ht
 # leaves the code with ``--model-url`` in slice 9; the core itself no longer names any host.
 OUR_MODEL_HOST = "llm.agentzaaheen.com"
 CHAT_TIMEOUT_S = 180.0  # one chat answer: a long prompt on a server's CPU takes minutes
+RETEST_FIRST_AFTER_S = 5 * 60.0  # the first re-test round, once the start has settled
+RETEST_EVERY_S = 60 * 60.0  # then hourly: each host is tested when its last test is 23 hours old
 
 Clock = Callable[[], datetime]
 
@@ -216,33 +227,136 @@ async def _unopened_key() -> SecretStr:
     raise SourceError(SourceErrorCode.AUTH, _NOT_YET)
 
 
+class ModelSlots(Protocol):
+    """Where today's two model slots are opened, one call at a time (``LaptopSwitches``, or the vault)."""
+
+    async def server_token(self) -> AccessToken:
+        """The Cloudflare Access token; raises ``SourceError`` when it cannot be opened."""
+        ...
+
+    async def model_key(self) -> SecretStr:
+        """The server model's key; raises ``SourceError`` when it cannot be opened."""
+        ...
+
+
+def host_slots(host: ModelHost, slots: ModelSlots) -> tuple[AccessSource | None, KeySource | None]:
+    """The token and key sources the host's row names: today's two slots, or ones that stop the call.
+
+    One place for the model client and the Test's probe, so the Test sends exactly what a call sends.
+    """
+    access: AccessSource | None = None
+    key: KeySource | None = None
+    if host.access_ref is not None:
+        access = slots.server_token if host.access_ref == ACCESS_REF else _unopened_token
+    if host.key_ref is not None:
+        key = slots.model_key if host.key_ref == KEY_REF else _unopened_key
+    return access, key
+
+
 def model_reach(
-    host: ModelHost, switches: LaptopSwitches | None
+    host: ModelHost, switches: ModelSlots | None
 ) -> tuple[frozenset[str], AccessSource | None, KeySource | None]:
     """The https host a model client may reach, and the token and key the host's row names.
 
-    Over https only our own server may be reached this slice (slice 3 widens it); each slot is opened
-    for each call, and with no database none is, so the call is refused. Plain http (the laptop's own
-    model) carries nothing. Today's two slots are opened as before; a slot no row could name until
-    the Models page (slice 4) stops the call as ``net.auth``.
+    Over https only our own server may be reached by the chat (the Test's own address rules are wider,
+    and reach live routing in slice 4); each slot is opened for each call, and with no database none
+    is, so the call is refused. Plain http (the laptop's own model) carries nothing. Today's two slots
+    are opened as before; a slot no row could name until the Models page (slice 4) stops the call as
+    ``net.auth``.
     """
     if urlsplit(host.base_url).scheme != "https":
         return frozenset(), None, None
     allowed = frozenset({OUR_MODEL_HOST})
     if switches is None:
         return allowed, None, None
-    access: AccessSource | None = None
-    key: KeySource | None = None
-    if host.access_ref is not None:
-        access = switches.server_token if host.access_ref == ACCESS_REF else _unopened_token
-    if host.key_ref is not None:
-        key = switches.model_key if host.key_ref == KEY_REF else _unopened_key
+    access, key = host_slots(host, switches)
     return allowed, access, key
+
+
+def probe_opener(
+    slots: ModelSlots | None,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+    resolver: Resolver = resolve,
+) -> ProbeOpener:
+    """Opens the Test's probe for a host: its address checked and pinned, its row's token and key.
+
+    The same slots a model call opens (:func:`host_slots`). Without ``slots`` (a dry run with no
+    database), a host whose row names a slot is refused as ``net.auth`` before anything is sent.
+    """
+
+    async def open_probe(host: ModelHost) -> Probe:
+        unopened = (_unopened_token if host.access_ref else None, _unopened_key if host.key_ref else None)
+        access, key = unopened if slots is None else host_slots(host, slots)
+        return await ModelProbe.open(
+            host.base_url,
+            trust=host.trust,
+            access=access,
+            model_key=key,
+            resolver=resolver,
+            transport=transport,
+        )
+
+    return open_probe
+
+
+async def retest_model_hosts(
+    switches: LaptopSwitches,
+    *,
+    clock: Clock,
+    transport: httpx.AsyncBaseTransport | None,
+    resolver: Resolver = resolve,
+) -> int:
+    """One round of the daily re-test on the laptop database: each due host tested and its result kept."""
+    db = await switches.database()
+    test = ModelHostTest(probe_opener(switches, transport=transport, resolver=resolver), clock=clock)
+    return await retest_hosts(db, LAPTOP_TENANT, test, now=clock())
+
+
+class ModelRetest:
+    """The daily re-test of the model hosts: a round soon after start, then hourly (each host once a day)."""
+
+    def __init__(
+        self,
+        retest: Callable[[], Awaitable[int]],
+        *,
+        first_after_s: float = RETEST_FIRST_AFTER_S,
+        every_s: float = RETEST_EVERY_S,
+    ) -> None:
+        self._retest = retest
+        self._first_after_s = first_after_s
+        self._every_s = every_s
+        self._task: asyncio.Task[None] | None = None
+        self._log = get_logger("agentzaaheen.model_hosts")
+
+    async def round(self) -> None:
+        """One round; a failure is logged, never raised."""
+        try:
+            await self._retest()
+        except Exception as exc:  # noqa: BLE001  # a failed round must never end the re-tests
+            say(self._log, "model_hosts_retest_failed", kind=type(exc).__name__)
+
+    async def start(self) -> None:
+        """Start the rounds (inside the web server's event loop)."""
+        self._task = asyncio.create_task(self._run())
+
+    async def close(self) -> None:
+        """Stop the rounds."""
+        if self._task is not None:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+
+    async def _run(self) -> None:
+        await asyncio.sleep(self._first_after_s)
+        while True:
+            await self.round()
+            await asyncio.sleep(self._every_s)
 
 
 def model_client(
     host: ModelHost,
-    switches: LaptopSwitches | None,
+    switches: ModelSlots | None,
     *,
     timeout_s: float,
     transport: httpx.AsyncBaseTransport | None,
