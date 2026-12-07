@@ -16,6 +16,7 @@ import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { AgentAsk } from "./AgentAsk";
 import { BoardPanel } from "./BoardPanel";
 import { EmailDraftGrant, EmailDraftsPanel } from "./EmailDraftsPanel";
+import { EmailSettingsPanel } from "./EmailSettingsPanel";
 import { ProposalsPanel } from "./ProposalsPanel";
 import { ScoutPanel } from "./ScoutPanel";
 import { BTN, BTN_PRIMARY, CHIP, FIELD, LABEL, OnOffSwitch, Sect } from "./ui/AgentsKit";
@@ -312,6 +313,7 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
         <div className="grid gap-3">
           <ProposalsPanel key={`proposals-${slug}`} slug={slug} name={name} />
           <EmailDraftsPanel key={`email-drafts-${slug}`} slug={slug} name={name} />
+          <EmailSettingsPanel key={`email-settings-${slug}`} slug={slug} name={name} />
           <BoardPanel key={`board-${slug}`} slug={slug} name={name} />
         </div>
       </div>

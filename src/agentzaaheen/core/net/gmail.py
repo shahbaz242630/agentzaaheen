@@ -14,7 +14,8 @@ and never kept.
 - :meth:`GmailClient.since`: Inbox message ids newer than a time (the fallback).
 - :meth:`GmailClient.message`: one email as a
   :class:`~agentzaaheen.core.sdk.email.MailMessage`. Only what ADR-045 keeps:
-  ids, arrival time, the sender's bare address, the subject, a plain-text body
+  ids, arrival time, the sender's bare address (and the Reply-To's, with a flag
+  when it named several), the subject, a plain-text body
   (HTML turned to text in code by the ``web.read`` converter, hidden parts
   dropped) of at most 100 KB, attachment names, types and sizes (never
   downloaded), the SPF/DKIM/DMARC verdicts Google's own server wrote, and the
@@ -45,9 +46,11 @@ from agentzaaheen.core.sdk.email import (
     Attachment,
     AuthResult,
     MailMessage,
+    address_items,
     capped_body,
     one_line,
     plain_address,
+    reply_to_of,
 )
 
 PROFILE = "/gmail/v1/users/me/profile"
@@ -206,6 +209,9 @@ async def cut_down(body: Mapping[str, object]) -> MailMessage | None:  # one ret
         text = ""
     kept, cut = capped_body(text)
     verdicts = auth_verdicts(headers.get("authentication-results", []))
+    # Every Reply-To header's addresses (two headers are read as one list: more than one address is odd).
+    named = [item for value in headers.get("reply-to", []) for item in address_items(value)]
+    reply_to, reply_flag = reply_to_of(named)
     try:
         return MailMessage(
             message_id=message_id,
@@ -222,6 +228,8 @@ async def cut_down(body: Mapping[str, object]) -> MailMessage | None:  # one ret
             auto_submitted=_line(headers, "auto-submitted"),
             list_id=_line(headers, "list-id"),
             precedence=_line(headers, "precedence"),
+            reply_to=reply_to,
+            reply_to_flag=reply_flag,
         )
     except ValidationError:
         return None

@@ -15,7 +15,11 @@ from agentzaaheen.core.sdk.email_triage import (
     CATEGORY_WORDS,
     CONFIDENCE_FLOOR,
     KEYWORDS,
+    MAX_LANGUAGES,
+    MAX_VIPS,
+    ROUTINE_CHOICES,
     RULES_ONLY,
+    ListsProblem,
     MailClass,
     MailFacts,
     ModelOutcome,
@@ -25,9 +29,13 @@ from agentzaaheen.core.sdk.email_triage import (
     Triage,
     TriageSettings,
     alert_category,
+    clean_lists,
     english_likely,
     final_class,
     higher,
+    lists_change,
+    lists_print,
+    lists_problem,
     rule_verdict,
 )
 
@@ -206,6 +214,16 @@ def test_another_language_is_l3_and_unsure_goes_up() -> None:
     assert ids(replace(PLAIN, subject="", body="")) == ()  # nothing to judge
     other = TriageSettings(languages=frozenset({"en", "ar"}))  # a wider list: this simple guess stands aside
     assert ids(replace(PLAIN, subject="Pedido", body="Hola, necesito ayuda"), other) == ()
+    arabic_only = TriageSettings(languages=frozenset({"ar"}))  # English is not on the list: English is off it
+    assert ids(PLAIN, arabic_only) == ("high.language",)
+    assert ids(replace(PLAIN, subject="طلب", body="مرحبا أحتاج مساعدة في طلبي"), arabic_only) == ()
+
+
+def test_a_reply_to_naming_several_or_none_readable_is_l3_too() -> None:
+    assert ids(replace(PLAIN, reply_to="customer@example.com", reply_to_flag="several")) == (
+        "high.reply_to_differs",
+    )
+    assert ids(replace(PLAIN, reply_to=None, reply_to_flag="unreadable")) == ("high.reply_to_differs",)
 
 
 @pytest.mark.parametrize(
@@ -341,3 +359,86 @@ def test_the_alert_names_a_category_in_our_own_words_only() -> None:
     assert alert_category(triage("health_minors")) == "health or minors"
     assert alert_category(triage("instructions")) == "text addressed to the AI"
     assert alert_category(triage("bug")) == "flagged by the model"
+
+
+# ---- the owner's lists -------------------------------------------------------------------------------
+
+
+def lists(
+    vips: tuple[str, ...] = (), routine: tuple[str, ...] = (), languages: tuple[str, ...] = ("en",)
+) -> TriageSettings:
+    return clean_lists(vips, routine, languages)
+
+
+def test_routine_choices_are_answer_categories_and_never_severe_or_a_rules_own() -> None:
+    assert set(ROUTINE_CHOICES) <= CATEGORIES
+    assert not set(ROUTINE_CHOICES) & set(CATEGORY_WORDS)  # no severe category can be routine
+    assert not set(ROUTINE_CHOICES) & {"vip", "urgent", "long_thread", "reply_to", "language", "loop"}
+
+
+def test_lists_are_trimmed_lowercased_and_kept_once() -> None:
+    cleaned = clean_lists([" Boss@Example.com ", "boss@example.com", " "], ["thanks ", ""], ["EN", " ar", ""])
+    assert cleaned == TriageSettings(
+        vip_senders=frozenset({"boss@example.com"}),
+        routine_categories=frozenset({"thanks"}),
+        languages=frozenset({"en", "ar"}),
+    )
+    assert cleaned.own_addresses == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("bad", "problem"),
+    [
+        (lists(vips=tuple(f"p{i}@example.com" for i in range(MAX_VIPS + 1))), ListsProblem.TOO_MANY_VIPS),
+        (lists(vips=("not an address",)), ListsProblem.BAD_ADDRESS),
+        (lists(vips=("a,b@example.com",)), ListsProblem.BAD_ADDRESS),
+        (lists(vips=("a@b\x07.example",)), ListsProblem.BAD_ADDRESS),
+        (lists(vips=("a@" + "b" * 330,)), ListsProblem.BAD_ADDRESS),
+        (lists(routine=("money",)), ListsProblem.BAD_CATEGORY),
+        (lists(languages=()), ListsProblem.NO_LANGUAGE),
+        (
+            lists(languages=tuple(f"{a}{b}" for a in "ab" for b in "abcdefghijk")),
+            ListsProblem.TOO_MANY_LANGUAGES,
+        ),
+        (lists(languages=("eng",)), ListsProblem.BAD_LANGUAGE),
+        (lists(languages=("e1",)), ListsProblem.BAD_LANGUAGE),
+    ],
+)
+def test_lists_that_break_a_rule_say_which(bad: TriageSettings, problem: ListsProblem) -> None:
+    assert lists_problem(bad) is problem
+
+
+def test_good_lists_pass_and_the_default_passes() -> None:
+    full = lists(vips=tuple(f"p{i}@example.com" for i in range(MAX_VIPS)), routine=ROUTINE_CHOICES,
+                 languages=tuple(f"{a}{b}" for a in "ab" for b in "abcdefghij"))  # fmt: skip
+    assert len(full.languages) == MAX_LANGUAGES
+    assert lists_problem(full) is None
+    assert lists_problem(TriageSettings()) is None
+
+
+def test_a_change_says_whether_it_lowers_the_ladder() -> None:
+    base = lists(vips=("a@example.com",), routine=("thanks",), languages=("en", "ar"))
+    assert lists_change(base, base).empty
+    assert not lists_change(base, base).lowers
+    stricter = lists(vips=("a@example.com", "b@example.com"), languages=("en",))
+    change = lists_change(base, stricter)
+    assert (change.vips_added, change.vips_removed, change.routine_removed, change.languages_removed) == (
+        1, 0, ("thanks",), ("ar",),
+    )  # fmt: skip
+    assert not change.lowers
+    assert not change.empty
+    for looser in (
+        lists(routine=("thanks",), languages=("en", "ar")),  # a VIP removed
+        lists(vips=("a@example.com",), routine=("how_to", "thanks"), languages=("en", "ar")),  # routine added
+        lists(vips=("a@example.com",), routine=("thanks",), languages=("en", "ar", "fr")),  # language added
+    ):
+        assert lists_change(base, looser).lowers
+
+
+def test_the_print_names_exactly_the_lists() -> None:
+    one = lists(vips=("a@example.com",))
+    assert lists_print(one) == lists_print(lists(vips=(" A@example.com",)))
+    assert len(lists_print(one)) == 64
+    assert lists_print(one) != lists_print(lists(vips=("b@example.com",)))
+    assert lists_print(one) != lists_print(lists(vips=("a@example.com",), routine=("thanks",)))
+    assert lists_print(one) != lists_print(lists(vips=("a@example.com",), languages=("en", "ar")))

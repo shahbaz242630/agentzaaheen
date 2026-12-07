@@ -23,6 +23,9 @@ decision 1). What may be stored is decided here, in pure code:
   content), the SPF/DKIM/DMARC verdicts and the loop headers. Every email is
   ``customer-pii`` and untrusted; its body is blanked :data:`BODY_DAYS` after
   it arrived.
+- :func:`reply_to_of`: the Reply-To an email named (E3's ``high.reply_to_differs``
+  rule reads it): one bare address, and a flag when it named several or one that
+  could not be read (both count as differing from the sender).
 
 No network, no secrets kept, no store: the core's net module builds these and
 the store keeps them.
@@ -31,13 +34,14 @@ the store keeps them.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Literal
 from urllib.parse import unquote_plus
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 MAX_BODY_BYTES = 100 * 1024
 BODY_DAYS = 30
@@ -71,6 +75,13 @@ MICROSOFT_SIGN_IN: frozenset[str] = frozenset({"offline_access", "openid", "prof
 MICROSOFT_TENANTS: frozenset[str] = frozenset({"common", "organizations", "consumers"})
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _DOMAIN = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+
+# A Reply-To that named more than one address, or one that could not be read: either way a reply could go
+# somewhere other than the sender, so it counts as differing (E3's ``high.reply_to_differs``).
+type ReplyToFlag = Literal["several", "unreadable"]
+REPLY_TO_FLAGS: frozenset[str] = frozenset({"several", "unreadable"})
+MAX_REPLY_TO_ITEMS = 50  # addresses read from one email's Reply-To (more is "several" anyway)
+MAX_REPLY_TO_CHARS = 4000  # of one Reply-To header read (a longer one is cut, never parsed whole)
 
 type AuthResult = Literal["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror", "unknown"]
 AUTH_RESULTS: frozenset[str] = frozenset(
@@ -195,6 +206,52 @@ def plain_address(text: str) -> str | None:
     return candidate if usable and _ADDRESS.fullmatch(candidate) else None
 
 
+def address_items(value: str) -> list[str]:
+    """The addresses one header lists (``Name <a@x>, b@y``), split on commas outside quotes and ``<>``.
+
+    Each item is as written (a name and its address); blank items are dropped. Only the first
+    :data:`MAX_REPLY_TO_CHARS` characters are read.
+    """
+    items: list[str] = []
+    current: list[str] = []
+    quoted = escaped = angle = False
+    for char in value[:MAX_REPLY_TO_CHARS]:
+        if quoted:
+            quoted = escaped or char != '"'
+            escaped = not escaped and char == "\\"
+        elif char == '"':
+            quoted = True
+        elif char in "<>":
+            angle = char == "<"
+        elif char == "," and not angle:
+            items.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    items.append("".join(current))
+    return [item.strip() for item in items if item.strip()]
+
+
+def reply_to_of(items: Sequence[str | None]) -> tuple[str | None, ReplyToFlag | None]:
+    """The Reply-To an email named: its first bare address (lowercased), and a flag.
+
+    ``items`` are the addresses as the provider gave them (``None``: an entry that was not an address
+    at all); blank ones are skipped. No Reply-To at all is ``(None, None)``. One address, maybe written
+    more than once, is ``(address, None)``. More than one address, or an entry that could not be read
+    beside a good one, is ``(first, "several")``; nothing readable is ``(None, "unreadable")``.
+    """
+    named = [item for item in items if item is None or item.strip()][:MAX_REPLY_TO_ITEMS]
+    if not named:
+        return None, None
+    found = [None if item is None else plain_address(item) for item in named]
+    distinct = list(dict.fromkeys(address for address in found if address is not None))
+    if not distinct:
+        return None, "unreadable"
+    if len(distinct) > 1 or None in found:
+        return distinct[0], "several"
+    return distinct[0], None
+
+
 def capped_body(text: str) -> tuple[str, bool]:
     """``text`` with no control characters, cut to :data:`MAX_BODY_BYTES` of UTF-8; and whether it was cut."""
     clean = _CONTROL.sub("", text.replace("\r\n", "\n"))
@@ -236,13 +293,23 @@ class MailMessage(_Shape):
     auto_submitted: str | None = Field(default=None, max_length=MAX_HEADER_CHARS)
     list_id: str | None = Field(default=None, max_length=MAX_HEADER_CHARS)
     precedence: str | None = Field(default=None, max_length=MAX_HEADER_CHARS)
+    # The Reply-To (:func:`reply_to_of`): kept like the sender (``customer-pii``, deleted with the workspace).
+    reply_to: str | None = Field(default=None, min_length=3, max_length=MAX_ADDRESS_CHARS)
+    reply_to_flag: ReplyToFlag | None = None
 
-    @field_validator("sender")
+    @field_validator("sender", "reply_to")
     @classmethod
-    def _an_address(cls, value: str) -> str:
-        if not _ADDRESS.fullmatch(value) or _HEADER_CONTROL.search(value):
-            raise ValueError("the sender is a bare address")
+    def _an_address(cls, value: str | None) -> str | None:
+        if value is not None and (not _ADDRESS.fullmatch(value) or _HEADER_CONTROL.search(value)):
+            raise ValueError("a sender or reply-to is a bare address")
         return value
+
+    @model_validator(mode="after")
+    def _reply_to_fits_its_flag(self) -> MailMessage:
+        # "unreadable" has no address; "several" keeps the first one.
+        if self.reply_to_flag is not None and (self.reply_to_flag == "unreadable") != (self.reply_to is None):
+            raise ValueError("an unreadable reply-to has no address; several keep the first")
+        return self
 
     @field_validator("subject", "auto_submitted", "list_id", "precedence")
     @classmethod
@@ -271,14 +338,17 @@ __all__ = [
     "MAX_BODY_BYTES",
     "MESSAGE_ID",
     "MICROSOFT_SIGN_IN",
+    "REPLY_TO_FLAGS",
     "SYNC_CURSOR",
     "Attachment",
     "AuthResult",
     "MailMessage",
+    "ReplyToFlag",
     "ScopeVerdict",
     "TokenAnswer",
     "TokenGrant",
     "TokenRefused",
+    "address_items",
     "capped_body",
     "compared_scopes",
     "graph_scopes",
@@ -288,5 +358,6 @@ __all__ = [
     "oauth_code",
     "one_line",
     "plain_address",
+    "reply_to_of",
     "scope_set",
 ]

@@ -253,7 +253,25 @@ def test_one_email_is_asked_for_as_text_and_cut_down() -> None:
     assert kept.attachments == ()
     assert sent[0].headers["Prefer"] == 'outlook.body-content-type="text"'
     assert "internetMessageHeaders" in sent[0].url.params["$select"]
+    assert "replyTo" in sent[0].url.params["$select"].split(",")
+    assert (kept.reply_to, kept.reply_to_flag) == (None, None)  # no replyTo in the answer: none kept
     assert len(sent) == 1  # no attachments: no second call
+
+
+def test_the_reply_to_is_kept_as_one_address_and_a_flag() -> None:
+    one = [{"emailAddress": {"name": "Shop", "address": "Help@Example.com"}}]
+    kept = run(cut_down(message_body(replyTo=one)))
+    assert kept is not None
+    assert (kept.reply_to, kept.reply_to_flag) == ("help@example.com", None)
+    two = [*one, {"emailAddress": {"address": "other@example.net"}}]
+    several = run(cut_down(message_body(replyTo=two)))
+    assert several is not None
+    assert (several.reply_to, several.reply_to_flag) == ("help@example.com", "several")
+    for odd in ([{"emailAddress": {"name": "only a name", "address": ""}}], ["odd"], [{"emailAddress": "x"}]):
+        unread = run(cut_down(message_body(replyTo=odd)))
+        assert unread is not None
+        assert (unread.reply_to, unread.reply_to_flag) == (None, "unreadable")
+    assert run(cut_down(message_body(replyTo="odd"))) is not None  # not a list: as if none
 
 
 def test_attachments_are_listed_by_name_type_and_size_never_downloaded() -> None:

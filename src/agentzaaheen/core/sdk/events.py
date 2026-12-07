@@ -1807,6 +1807,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="A tool like email.draft is only eligible from a job card; an owner or admin must also say yes "
         "with their passkey for that agent. The audit log keeps the same decision.",
     ),
+    "email_settings_decided": LogEvent(
+        "info",
+        what="A change of a project's email triage lists ({changes} value(s), a change that {setting} "
+        "classes) ended as {verdict}.",
+        why="The VIP senders, routine categories and languages decide how much care each email gets. "
+        "Raising classes is an admin's; lowering them also needs that admin's passkey. The audit log keeps "
+        "the same decision, with counts and category names, never an address.",
+    ),
 }
 
 # Registered ahead of the code that says them (F21 slice 1), so every slice uses the same names and words.

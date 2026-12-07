@@ -5,7 +5,9 @@ For each live mailbox, after the reader's poll, :class:`TriageJob` takes up to
 
 1. **The code rules** (``core.sdk.email_triage.rule_verdict``): loop signs (L0),
    severe words, attachments, text addressed to the AI, failed SPF/DKIM/DMARC
-   (L4), VIP, urgent words, long threads, another language (L3).
+   (L4), VIP, urgent words, long threads, a Reply-To that differs, another
+   language (L3). The VIP senders, routine categories and languages are the
+   workspace's own email settings (0047), read at each round.
 2. **The local model**, only when one may read customer data
    (``policy.model_routes.data_allowed``; the wiring decides and hands in a
    :class:`ModelClassifier` or nothing). The email goes inside an untrusted
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -50,6 +53,7 @@ from agentzaaheen.core.sdk.email_triage import (
 )
 from agentzaaheen.core.store import ConnectionRow, Scoped, WorkspaceRows
 from agentzaaheen.core.store.email import Mailboxes
+from agentzaaheen.core.store.email_settings import EmailSettingsRows, settings_of
 from agentzaaheen.core.store.email_triage import Classification, EmailTriageRows, WaitingEmail
 
 PER_ROUND = 20  # emails classified per mailbox per poll (a CPU model reads slowly; the rest wait)
@@ -109,6 +113,10 @@ class TriageStore(Protocol):
         """The connected mailbox's own address (its own sends are L0)."""
         ...
 
+    async def settings(self, row: ConnectionRow) -> TriageSettings:
+        """The workspace's lists: VIP senders, routine categories, languages (the defaults if none)."""
+        ...
+
     async def workspace_name(self, row: ConnectionRow) -> str:
         """The workspace's name, for the owner's alert."""
         ...
@@ -132,6 +140,8 @@ def facts_of(item: WaitingEmail) -> MailFacts:
         list_id=item.list_id,
         precedence=item.precedence,
         thread_position=item.thread_position,
+        reply_to=item.reply_to,
+        reply_to_flag=item.reply_to_flag,
     )
 
 
@@ -165,7 +175,8 @@ class TriageJob:
         if not items:
             return 0
         own = await self._store.own_address(row)
-        settings = TriageSettings(own_addresses=frozenset({own}) if own else frozenset())
+        lists = await self._store.settings(row)
+        settings = replace(lists, own_addresses=frozenset({own}) if own else frozenset())
         label = RULES_ONLY if self._classifier is None else self._classifier.label
         kept = escalated = failed = 0
         for item in items:
@@ -234,6 +245,10 @@ class StoreTriage:
         """The mailbox's own address."""
         mailbox = await Mailboxes(self._here(row)).get(row.connector)
         return None if mailbox is None else mailbox.address
+
+    async def settings(self, row: ConnectionRow) -> TriageSettings:
+        """The workspace's lists, read at each round (a change counts from the next poll)."""
+        return settings_of(await EmailSettingsRows(self._here(row)).get())
 
     async def workspace_name(self, row: ConnectionRow) -> str:
         """The workspace's name ("a project" if it is no longer active)."""
