@@ -333,6 +333,23 @@ export type EmailDrafts = z.infer<typeof EmailDrafts>;
 const DraftStepped = z.strictObject({ verdict: z.string(), detail: z.string().nullable(), page: EmailDrafts });
 export type DraftStepped = z.infer<typeof DraftStepped>;
 const DraftGrants = z.strictObject({ agents: z.array(z.uuid()) });
+// A project's email triage lists (ADR-045 E3): VIP senders (addresses), the categories the model may call
+// routine, and the languages handled. A viewer gets may_read false and empty lists.
+export const EmailSettings = z.strictObject({
+  may_read: z.boolean(),
+  may_change: z.boolean(),
+  vip_senders: z.array(z.string()),
+  routine_categories: z.array(z.string()),
+  languages: z.array(z.string()),
+  routine_choices: z.array(z.string()),
+  changed_at: time.nullable(),
+});
+export type EmailSettings = z.infer<typeof EmailSettings>;
+export interface TriageLists {
+  vip_senders: string[];
+  routine_categories: string[];
+  languages: string[];
+}
 
 // The message board (ADR-038, F14): every channel of a project, newest first. Written by agents (after
 // the leak check) or the Chairman: shown as plain text, never as markup. A message starts a conversation
@@ -1308,6 +1325,13 @@ export const api = {
     (await postJson(`${agentPath(slug, agentId)}/email-draft`, { credential }, DraftGrants)).agents,
   takeEmailDraft: async (slug: string, agentId: string) =>
     (await postJson(`${agentPath(slug, agentId)}/email-draft/remove`, {}, DraftGrants)).agents,
+  // A project's email triage lists (POSTs: they name the person, and VIP senders are addresses). A change that
+  // lowers the ladder answers `email_settings.needs_passkey` until Windows Hello signs exactly those lists.
+  emailSettings: (slug: string) => postJson(`${workspacePath(slug)}/email-settings/read`, {}, EmailSettings),
+  emailSettingsOptions: async (slug: string, lists: TriageLists) =>
+    (await postJson(`${workspacePath(slug)}/email-settings/options`, lists, PasskeyOptions)).options,
+  saveEmailSettings: (slug: string, lists: TriageLists, credential?: unknown) =>
+    postJson(`${workspacePath(slug)}/email-settings`, { ...lists, credential }, EmailSettings),
   // Removing a project: each answers `workspaces.needs_passkey` until Windows Hello signs that exact change.
   archive: (slug: string, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/archive`, { credential }, ArchiveResult),

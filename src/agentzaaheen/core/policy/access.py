@@ -125,6 +125,12 @@ class Operation(StrEnum):
     TAKE_EMAIL_DRAFT = "take_email_draft"
     READ_EMAIL_DRAFT = "read_email_draft"
     EDIT_EMAIL_DRAFT = "edit_email_draft"
+    # ADR-042 amendment a, a workspace's email triage lists (ADR-045 E3). Reading them is a member's. A change
+    # that only raises classes (a VIP added, a routine category or a language removed) is an admin's; one that
+    # lowers the ladder (a routine category or a language added, a VIP removed) also needs their passkey.
+    READ_EMAIL_SETTINGS = "read_email_settings"
+    RAISE_EMAIL_TRIAGE = "raise_email_triage"
+    LOWER_EMAIL_TRIAGE = "lower_email_triage"
     # ADR-042 slice 3: a person's own passkeys (never anyone else's). Adding one is a new way into the
     # account, and removing one could lock its owner out or leave only a stolen device in: both need a
     # step-up with one of that person's own passkeys (removing: a *different* one). A name changes nothing.
@@ -190,6 +196,10 @@ REDUCES_RISK = frozenset(
         Operation.TAKE_EMAIL_DRAFT,
         Operation.READ_EMAIL_DRAFT,
         Operation.EDIT_EMAIL_DRAFT,
+        # Reading the email triage lists changes nothing; a change that only raises classes gives emails
+        # more care, never less (ADR-042 amendment a).
+        Operation.READ_EMAIL_SETTINGS,
+        Operation.RAISE_EMAIL_TRIAGE,
         # A passkey's name opens nothing and closes nothing.
         Operation.RENAME_PASSKEY,
         # A model host's test sends only fixed words (never customer data); removing a host or taking
@@ -228,6 +238,7 @@ MEMBER_OPS = frozenset(
         Operation.ASK_SCOUT,
         Operation.POST_MESSAGE,
         Operation.PROPOSE_AGAIN,
+        Operation.READ_EMAIL_SETTINGS,  # the VIP senders are addresses: a member's to read, not a viewer's
     }
 )
 

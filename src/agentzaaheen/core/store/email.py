@@ -1,4 +1,7 @@
-"""Connected mailboxes and the emails read from them (migrations 0039 and 0041, ADR-045 slices E1-E2).
+"""Connected mailboxes and the emails read from them (migrations 0039, 0041 and 0047, ADR-045 slices E1-E2).
+
+Each email keeps its Reply-To beside its sender (0047): the first address and a flag when it named several
+or none readable. Like the sender, it is never blanked (only the body is) and goes with the workspace.
 
 Outlook (E2) uses the same tables: its Graph ids are longer and its delta reads go on from a state token kept
 in ``sync_cursor`` (0041); Microsoft rotates its refresh tokens, and :meth:`Mailboxes.rotate_token` swaps the
@@ -102,8 +105,8 @@ RETURNING connector
 _ADD = """
 INSERT INTO agentzaaheen.email_messages (id, tenant_id, project_id, connector, provider_message_id,
     provider_thread_id, received_at, fetched_at, sender, subject, body, body_cut, body_expires_at,
-    attachments, spf, dkim, dmarc, auto_submitted, list_id, precedence)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+    attachments, spf, dkim, dmarc, auto_submitted, list_id, precedence, reply_to, reply_to_flag)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 ON CONFLICT (tenant_id, project_id, connector, provider_message_id) DO NOTHING
 RETURNING id
 """
@@ -255,6 +258,8 @@ class EmailMessages:
             message.auto_submitted,
             message.list_id,
             message.precedence,
+            message.reply_to,
+            message.reply_to_flag,
         )
 
     async def read_since(self, connector: str, since: datetime) -> int:

@@ -22,8 +22,10 @@ id (``severe.money``) that is stored and audited; never the words that matched.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Annotated, Literal, get_args
@@ -236,7 +238,8 @@ class MailFacts:
     """What the rules read about one stored email (never kept here: built for one classification).
 
     ``thread_position`` is this email's place in its thread (1 for the first). ``reply_to`` is the
-    Reply-To address when the reader kept it (it does not yet: E1-E2 store only From).
+    Reply-To's first address (``None``: none, or none readable); ``reply_to_flag`` says when it named
+    several addresses or one that could not be read (``core.sdk.email.reply_to_of``).
     """
 
     sender: str
@@ -251,11 +254,16 @@ class MailFacts:
     precedence: str | None = None
     thread_position: int = 1
     reply_to: str | None = None
+    reply_to_flag: str | None = None
 
 
 @dataclass(frozen=True)
 class TriageSettings:
-    """The owner's lists for one workspace. Empty by default: no VIPs, no routine categories, English."""
+    """The owner's lists for one workspace. Empty by default: no VIPs, no routine categories, English.
+
+    ``own_addresses`` come from the connected mailbox; the three lists from the workspace's email
+    settings (:func:`clean_lists` makes them, :func:`lists_problem` checks them).
+    """
 
     own_addresses: frozenset[str] = frozenset()
     vip_senders: frozenset[str] = frozenset()
@@ -359,11 +367,25 @@ def _high_hits(facts: MailFacts, settings: TriageSettings, text: str) -> list[Ru
         hits.append(RuleHit("high.urgent", MailClass.L3, "urgent"))
     if facts.thread_position >= THREAD_HIGH:
         hits.append(RuleHit("high.thread_third", MailClass.L3, "long_thread"))
-    if facts.reply_to is not None and facts.reply_to.lower() != facts.sender.lower():
+    differs = facts.reply_to is not None and facts.reply_to.lower() != facts.sender.lower()
+    if differs or facts.reply_to_flag is not None:  # several addresses, or one unreadable, differ too
         hits.append(RuleHit("high.reply_to_differs", MailClass.L3, "reply_to"))
-    if settings.languages == LANGUAGES and not english_likely(text):
+    if _language_off_list(settings.languages, text):
         hits.append(RuleHit("high.language", MailClass.L3, "language"))
     return hits
+
+
+def _language_off_list(languages: frozenset[str], text: str) -> bool:
+    """Whether ``text`` is in a language not on the list (the check can only tell English from not).
+
+    English only: anything that does not read as English. A list without English: anything that
+    does. English and others: no guess is made (the text may be in one of the others).
+    """
+    if languages == LANGUAGES:
+        return not english_likely(text)
+    if "en" not in languages:
+        return english_likely(text)
+    return False
 
 
 def rule_verdict(facts: MailFacts, settings: TriageSettings | None = None) -> RuleVerdict:
@@ -457,13 +479,131 @@ def alert_category(triage: Triage) -> str:
     return CATEGORY_WORDS.get(triage.category, "flagged by the model")
 
 
+# ---- The owner's lists (a workspace's email settings): what may be chosen, how a change moves the ladder.
+# The categories the model may answer that an owner may call routine (L1): never a severe or a rule's own one.
+ROUTINE_CHOICES: tuple[str, ...] = (
+    "how_to",
+    "account",
+    "billing",
+    "bug",
+    "feedback",
+    "thanks",
+    "sales",
+    "other",
+)
+MAX_VIPS = 200
+MAX_VIP_CHARS = 320
+MAX_LANGUAGES = 20
+_VIP = re.compile(r"^[^@\s<>,]{1,64}@[^@\s<>,]{1,255}$")
+_LANGUAGE = re.compile(r"^[a-z]{2}$", re.ASCII)  # an ISO 639-1 code
+
+
+class ListsProblem(StrEnum):
+    """Why a workspace's lists cannot be kept. Safe to log, audit and show."""
+
+    BAD_ADDRESS = "email_settings.bad_address"
+    TOO_MANY_VIPS = "email_settings.too_many_vips"
+    BAD_CATEGORY = "email_settings.bad_category"
+    BAD_LANGUAGE = "email_settings.bad_language"
+    NO_LANGUAGE = "email_settings.no_language"
+    TOO_MANY_LANGUAGES = "email_settings.too_many_languages"
+
+
+def clean_lists(vips: Iterable[str], routine: Iterable[str], languages: Iterable[str]) -> TriageSettings:
+    """The three lists as kept: trimmed, addresses and codes lowercased, blanks and repeats dropped."""
+    return TriageSettings(
+        vip_senders=frozenset(v.strip().lower() for v in vips if v.strip()),
+        routine_categories=frozenset(c.strip() for c in routine if c.strip()),
+        languages=frozenset(code.strip().lower() for code in languages if code.strip()),
+    )
+
+
+def _vip_ok(address: str) -> bool:
+    return len(address) <= MAX_VIP_CHARS and address.isprintable() and _VIP.fullmatch(address) is not None
+
+
+def lists_problem(lists: TriageSettings) -> ListsProblem | None:  # noqa: PLR0911  # one return per rule
+    """The first rule the lists break, or ``None``.
+
+    At most 200 plain addresses, known routine categories only, 1 to 20 two-letter language codes.
+    """
+    if len(lists.vip_senders) > MAX_VIPS:
+        return ListsProblem.TOO_MANY_VIPS
+    if not all(_vip_ok(address) for address in lists.vip_senders):
+        return ListsProblem.BAD_ADDRESS
+    if not lists.routine_categories <= set(ROUTINE_CHOICES):
+        return ListsProblem.BAD_CATEGORY
+    if not lists.languages:
+        return ListsProblem.NO_LANGUAGE
+    if len(lists.languages) > MAX_LANGUAGES:
+        return ListsProblem.TOO_MANY_LANGUAGES
+    if not all(_LANGUAGE.fullmatch(code) for code in lists.languages):
+        return ListsProblem.BAD_LANGUAGE
+    return None
+
+
+@dataclass(frozen=True)
+class ListsChange:
+    """What a change of the lists does: counts for addresses (never which), names for the rest."""
+
+    vips_added: int = 0
+    vips_removed: int = 0
+    routine_added: tuple[str, ...] = ()
+    routine_removed: tuple[str, ...] = ()
+    languages_added: tuple[str, ...] = ()
+    languages_removed: tuple[str, ...] = ()
+
+    @property
+    def empty(self) -> bool:
+        """Nothing changes."""
+        return self == ListsChange()
+
+    @property
+    def lowers(self) -> bool:
+        """Whether some email could now get less care (a riskier change: it needs a passkey).
+
+        A VIP taken off (their mail is no longer L3), a routine category added (the model may call it
+        L1) or a language added (the language rule judges less). Adding a VIP, removing a routine
+        category or removing a language only ever raises a class.
+        """
+        return self.vips_removed > 0 or bool(self.routine_added) or bool(self.languages_added)
+
+
+def lists_change(before: TriageSettings, after: TriageSettings) -> ListsChange:
+    """How ``after`` differs from ``before``."""
+    return ListsChange(
+        vips_added=len(after.vip_senders - before.vip_senders),
+        vips_removed=len(before.vip_senders - after.vip_senders),
+        routine_added=tuple(sorted(after.routine_categories - before.routine_categories)),
+        routine_removed=tuple(sorted(before.routine_categories - after.routine_categories)),
+        languages_added=tuple(sorted(after.languages - before.languages)),
+        languages_removed=tuple(sorted(before.languages - after.languages)),
+    )
+
+
+def lists_print(lists: TriageSettings) -> str:
+    """The SHA-256 (hex) of the three lists in one fixed form: what a passkey signs and the audit keeps."""
+    shape = {
+        "languages": sorted(lists.languages),
+        "routine": sorted(lists.routine_categories),
+        "vip": sorted(lists.vip_senders),
+    }
+    text = json.dumps(shape, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 __all__ = [
     "CATEGORIES",
     "CATEGORY_WORDS",
     "CLASSES",
     "CONFIDENCE_FLOOR",
     "KEYWORDS",
+    "MAX_LANGUAGES",
+    "MAX_VIPS",
+    "ROUTINE_CHOICES",
     "RULES_ONLY",
+    "ListsChange",
+    "ListsProblem",
     "MailClass",
     "MailFacts",
     "ModelOutcome",
@@ -473,8 +613,12 @@ __all__ = [
     "Triage",
     "TriageSettings",
     "alert_category",
+    "clean_lists",
     "english_likely",
     "final_class",
     "higher",
+    "lists_change",
+    "lists_print",
+    "lists_problem",
     "rule_verdict",
 ]

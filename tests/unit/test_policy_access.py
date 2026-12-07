@@ -251,3 +251,20 @@ def test_model_hosts_follow_the_direction_of_risk() -> None:
     assert not may_on_dashboard(Role.ADMIN, Operation.TRUST_MODEL_HOST, NOW)
     assert may_on_dashboard(Role.OWNER, Operation.TRUST_MODEL_HOST, NOW)
     assert not may_on_dashboard(Role.MEMBER, Operation.REMOVE_MODEL_HOST, NOW)
+
+
+def test_email_triage_lists_follow_the_direction_of_risk() -> None:
+    """ADR-042 amendment a: members read; admins raise classes; lowering them needs their passkey."""
+    assert ACCESS[Operation.READ_EMAIL_SETTINGS] == Rule(Role.MEMBER, step_up=False)
+    assert ACCESS[Operation.RAISE_EMAIL_TRIAGE] == Rule(Role.ADMIN, step_up=False)
+    assert ACCESS[Operation.LOWER_EMAIL_TRIAGE] == Rule(Role.ADMIN, step_up=True)
+    viewer = authorize(
+        Role.VIEWER, Operation.READ_EMAIL_SETTINGS, Channel.DASHBOARD, step_up_at=None, now=NOW
+    )
+    assert not viewer.allowed
+    unsigned = authorize(
+        Role.ADMIN, Operation.LOWER_EMAIL_TRIAGE, Channel.DASHBOARD, step_up_at=None, now=NOW
+    )
+    assert not unsigned.allowed
+    assert may_on_dashboard(Role.ADMIN, Operation.LOWER_EMAIL_TRIAGE, NOW)
+    assert not may_on_dashboard(Role.MEMBER, Operation.RAISE_EMAIL_TRIAGE, NOW)

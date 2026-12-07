@@ -18,11 +18,12 @@ call and never kept.
   here, so a link in an answer is never followed.
 - :meth:`OutlookClient.message`: one email as a
   :class:`~agentzaaheen.core.sdk.email.MailMessage`. Only what ADR-045 keeps:
-  ids, arrival time, the sender's bare address, the subject, a plain-text body
-  (asked for as text; HTML is turned to text in code by the ``web.read``
-  converter) of at most 100 KB, attachment names, types and sizes (listed, never
-  downloaded), the SPF/DKIM/DMARC verdicts Microsoft's own receiving servers
-  wrote, and the loop headers.
+  ids, arrival time, the sender's bare address (and the Reply-To's, with a flag
+  when it named several), the subject, a plain-text body (asked for as text;
+  HTML is turned to text in code by the ``web.read`` converter) of at most
+  100 KB, attachment names, types and sizes (listed, never downloaded), the
+  SPF/DKIM/DMARC verdicts Microsoft's own receiving servers wrote, and the loop
+  headers.
 
 An email's words are someone else's: they are never logged here, and only
 counts leave this module in log lines.
@@ -55,6 +56,7 @@ from agentzaaheen.core.sdk.email import (
     capped_body,
     one_line,
     plain_address,
+    reply_to_of,
 )
 
 ME = "/v1.0/me"
@@ -66,7 +68,9 @@ MAX_PAGE = 200
 MAX_LIST_BYTES = 1024 * 1024
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 MAX_ATTACHMENT_LIST_BYTES = 256 * 1024
-MESSAGE_FIELDS = "id,conversationId,receivedDateTime,from,subject,body,hasAttachments,internetMessageHeaders"
+MESSAGE_FIELDS = (
+    "id,conversationId,receivedDateTime,from,replyTo,subject,body,hasAttachments,internetMessageHeaders"
+)
 ATTACHMENT_FIELDS = "name,contentType,size"
 PREFER_TEXT = 'outlook.body-content-type="text"'
 PREFER_PAGE = f"odata.maxpagesize={PAGE}"
@@ -262,6 +266,7 @@ async def cut_down(body: Mapping[str, object], attachments: Sequence[Attachment]
     headers = _headers(body.get("internetMessageHeaders"))
     verdicts = auth_verdicts(headers.get("authentication-results", []))
     subject = body.get("subject")
+    reply_to, reply_flag = reply_to_of(_reply_to(body.get("replyTo")))
     try:
         return MailMessage(
             message_id=message_id,
@@ -281,6 +286,8 @@ async def cut_down(body: Mapping[str, object], attachments: Sequence[Attachment]
             auto_submitted=_line(headers, "auto-submitted"),
             list_id=_line(headers, "list-id"),
             precedence=_line(headers, "precedence"),
+            reply_to=reply_to,
+            reply_to_flag=reply_flag,
         )
     except ValidationError:
         return None
@@ -308,6 +315,18 @@ def _sender(value: object) -> str | None:
     found = value.get("emailAddress") if isinstance(value, dict) else None
     address = found.get("address") if isinstance(found, dict) else None
     return plain_address(address) if isinstance(address, str) else None
+
+
+def _reply_to(value: object) -> list[str | None]:
+    """Graph's ``replyTo`` recipients as addresses; ``None`` for an entry that holds no address."""
+    if not isinstance(value, list):
+        return []
+    out: list[str | None] = []
+    for item in value:
+        found = item.get("emailAddress") if isinstance(item, dict) else None
+        address = found.get("address") if isinstance(found, dict) else None
+        out.append(address if isinstance(address, str) and address.strip() else None)
+    return out
 
 
 async def _text(value: object) -> str:

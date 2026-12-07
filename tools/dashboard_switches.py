@@ -105,6 +105,7 @@ from agentzaaheen.core.policy import (
     owner_made,
     owner_of,
 )
+from agentzaaheen.core.policy.email_settings import ChangeVerdict, EmailSettingsControl, SettingsView
 from agentzaaheen.core.policy.folders import FolderControl, PrivateHost
 from agentzaaheen.core.policy.model_host_control import HostOpener, HostSecrets
 from agentzaaheen.core.policy.model_test import HostTestLimit, Probe
@@ -117,6 +118,7 @@ from agentzaaheen.core.runner.chairman_board import ChairmanBoard, ChairmanPost
 from agentzaaheen.core.runner.door import ToolRun
 from agentzaaheen.core.scheduler import Schedule, read_schedule
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, ToolSpec
+from agentzaaheen.core.sdk.email_triage import TriageSettings
 from agentzaaheen.core.store import (
     AgentRow,
     AgentRun,
@@ -263,6 +265,7 @@ class LaptopSwitches:
         self._mcp_tools: AgentMcpTools | None = None
         self._proposals: Proposals | None = None
         self._tool_grants: ToolGrants | None = None
+        self._email_settings: EmailSettingsControl | None = None
         self._email_drafts: EmailDraftDesk | None = None
         self._keyring = keyring
         self._site = site
@@ -386,6 +389,9 @@ class LaptopSwitches:
                 # Email drafts (ADR-045 E4): an agent drafts only once a person gave it email.draft with a
                 # passkey; owners and admins read, edit, reject or copy the drafts. Nothing is sent.
                 self._tool_grants = ToolGrants(db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock)
+                self._email_settings = EmailSettingsControl(
+                    db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock
+                )
                 self._email_drafts = EmailDraftDesk(
                     self.database,
                     LAPTOP_TENANT,
@@ -450,6 +456,13 @@ class LaptopSwitches:
         if self._tool_grants is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._tool_grants
+
+    async def email_settings(self) -> EmailSettingsControl:
+        """A project's email triage lists (opens the database on first use)."""
+        await self._open()
+        if self._email_settings is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return self._email_settings
 
     async def email_drafts(self) -> EmailDraftDesk:
         """The email drafts page (opens the database on first use)."""
@@ -1122,6 +1135,33 @@ class LaptopToolGrants:
         return await (await self._switches.tool_grants()).take(
             workspace_id, agent_id, tool, principal=principal
         )
+
+
+class LaptopEmailSettings:
+    """A project's email triage lists in the laptop database (ADR-045 E3; opens it on first use)."""
+
+    def __init__(self, switches: LaptopSwitches) -> None:
+        self._switches = switches
+
+    async def read(self, workspace_id: UUID, principal: Principal) -> SettingsView:
+        """The lists, if this person may read them."""
+        return await (await self._switches.email_settings()).read(workspace_id, principal)
+
+    async def options(self, workspace_id: UUID, wanted: TriageSettings) -> dict[str, object]:
+        """Windows Hello options for exactly these lists."""
+        return await (await self._switches.email_settings()).options(workspace_id, wanted)
+
+    async def change(
+        self,
+        workspace_id: UUID,
+        wanted: TriageSettings,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+    ) -> ChangeVerdict:
+        """Keep these lists, if this person may."""
+        control = await self._switches.email_settings()
+        return await control.change(workspace_id, wanted, credential, principal=principal)
 
 
 class LaptopCustomMcp:
