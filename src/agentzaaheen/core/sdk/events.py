@@ -1687,10 +1687,69 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "email_disconnected": LogEvent(
         "info",
-        what="The {source} mailbox of {project} was {verdict} by {actor}; both of its vault slots were "
-        "deleted.",
+        what="The {source} mailbox of {project} was {verdict} by {actor}; its vault slots (and its sender's, "
+        "if any) were deleted.",
         why="Disconnecting or removing needs no passkey because it only takes access away; the grant was "
-        "also revoked at the provider where possible.",
+        "also revoked at the provider where possible, and a sender stops with its reader.",
+    ),
+    # ---- sending an approved reply (ADR-SEC-002, ADR-045 E5): codes and references, never addresses or words
+    "email_sender_started": LogEvent(
+        "info",
+        what="A sign-in to add a sender to the {source} mailbox of {project} was started by {actor}; it must "
+        "come back within 10 minutes.",
+        why="The person confirmed adding a sender with their own passkey; nothing is kept until the grant "
+        "comes back holding exactly the send scopes, for the same mailbox.",
+    ),
+    "email_sender_connected": LogEvent(
+        "info",
+        what="A sender was added to the {source} mailbox of {project} by {actor}; its token was sealed in "
+        "the vault.",
+        why="Its grant held exactly the send scopes and its address is the mailbox's own. A reply still "
+        "leaves only when an owner or admin approves that exact email with their passkey.",
+    ),
+    "email_sender_disconnected": LogEvent(
+        "info",
+        what="The sender of the {source} mailbox of {project} was disconnected by {actor}; its token was "
+        "deleted.",
+        why="Disconnecting a sender needs no passkey and stops sending at once; reading goes on.",
+    ),
+    "email_sender_stopped": LogEvent(
+        "warning",
+        what="The sender of the {source} mailbox was stopped ({verdict}, {code}).",
+        why="A sender may hold only its send scopes, checked daily and before each send; a wider grant is "
+        "stopped at once and its token deleted, a narrower or refused one cannot send.",
+        next="Add the sender again on the Connectors tab, allowing only sending.",
+    ),
+    "email_sender_checked": LogEvent(
+        "info",
+        what="The sender of the {source} mailbox passed its daily check ({verdict}).",
+        why="Each sender's grant is checked daily: a fresh token whose scopes are exactly the send ones.",
+    ),
+    "email_send_refused": LogEvent(
+        "info",
+        what="A reply was not sent ({code}); the step was {actor}'s.",
+        why="Every rule runs again before a reply leaves (who may approve, the switches, the recipient, the "
+        "leak check with the current names, the caps, the connections and the thread); the first that fails "
+        "is the answer and nothing is sent.",
+        next="Read the reason on the drafts page.",
+    ),
+    "email_send_approved": LogEvent(
+        "info",
+        what="A reply from the {source} mailbox was approved by {actor} with a passkey; it is sent once.",
+        why="One passkey touch signs exactly one email (recipient, subject, body and thread); it is sent at "
+        "most once and never retried by itself.",
+    ),
+    "email_send_ended": LogEvent(
+        "info",
+        what="An approved reply from the {source} mailbox ended as {outcome} ({code}; reached: {reason}).",
+        why="A reply is sent once: sent, failed (nothing left, or the provider refused it), or maybe (it "
+        "left and no clear answer came back), which the mailbox reader settles by looking in the thread.",
+    ),
+    "email_send_settled": LogEvent(
+        "info",
+        what="A reply from the {source} mailbox that may have been sent was settled as {outcome}.",
+        why="The mailbox reader looks for our reply in the conversation after a send that got no clear "
+        "answer; found means sent, not found means failed.",
     ),
     "email_polled": LogEvent(
         "info",

@@ -42,11 +42,15 @@ class NetError(SourceError):
     """An outbound call failed, or was refused before it was sent.
 
     ``net_code`` is the precise network reason; ``code`` is the SDK reason a
-    connector sees.
+    connector sees. ``went_out`` is True when the request had left before it failed
+    (a timeout waiting for the answer): a send may then have acted (ADR-SEC-002 "maybe").
     """
 
-    def __init__(self, net_code: NetErrorCode, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self, net_code: NetErrorCode, message: str, *, status: int | None = None, went_out: bool = False
+    ) -> None:
         super().__init__(_AS_SOURCE[net_code], message, detail_code=net_code.value, status=status)
+        self.went_out = went_out
         suffix = f" (http {status})" if status is not None else ""
         self.args = (f"{net_code.value}: {message}{suffix}",)
         self.net_code = net_code

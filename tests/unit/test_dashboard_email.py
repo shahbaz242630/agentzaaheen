@@ -17,8 +17,11 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.api.summary import InboxFact
+from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.llm_gateway import FixedNames, KnownNames
+from agentzaaheen.core.net.gmail import GmailClient, GmailSender
 from agentzaaheen.core.net.microsoft import MicrosoftOAuth
-from agentzaaheen.core.net.outlook import OutlookClient
+from agentzaaheen.core.net.outlook import OutlookClient, OutlookSender
 from agentzaaheen.core.policy import AttemptLimiter
 from agentzaaheen.core.policy.access import Channel
 from agentzaaheen.core.policy.email_connect import OAuthVerdict
@@ -28,7 +31,7 @@ from agentzaaheen.core.vault import CredentialSlot, Keyring, MasterKey, seal
 from tests.fixtures.principals import OWNER
 from tests.unit.test_policy_email_connect import CLIENT_ID, NOW, SECRET, TENANT, _Hello, _Pool
 from tools.dashboard_connections import connect_plans
-from tools.dashboard_email import EmailWiring, oauth_specs, provider_plans
+from tools.dashboard_email import EmailWiring, oauth_specs, provider_plans, send_plans
 
 ROOT = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
 REGISTRY = load_registry(ROOT)
@@ -272,3 +275,75 @@ def test_the_briefing_reads_a_workspaces_emails_by_class() -> None:
     counted = run(wiring(_CountsPool()).inbox_fact(WORKSPACE, NOW))
     assert counted == InboxFact(severe=1, high=0, other=4, drafts=3)
     assert run(wiring().inbox_fact(WORKSPACE, NOW)) == InboxFact(severe=1, high=0, other=2)
+
+
+# ---- approve and send (ADR-SEC-002) -------------------------------------------------------------------
+
+
+class _ListPool(_VaultPool):
+    """The stand-in pool, with empty lists of senders and sends (as the database answers them)."""
+
+    def answer(self, sql: str) -> object:
+        if "ORDER BY connector" in sql or "ORDER BY approved_at DESC" in sql:
+            return []
+        return super().answer(sql)
+
+
+def test_each_mailbox_gets_its_providers_send_and_thread_check() -> None:
+    made = wiring()
+    gmail, outlook = made.send_plans["gmail"], made.send_plans["outlook"]
+    assert (gmail.kind, outlook.kind) == ("google", "microsoft")
+    assert isinstance(gmail.sender, GmailSender)
+    assert isinstance(gmail.reads, GmailClient)
+    assert isinstance(outlook.sender, OutlookSender)
+    assert isinstance(outlook.reads, OutlookClient)
+    assert gmail.reader_scopes == {"https://www.googleapis.com/auth/gmail.readonly"}
+    assert gmail.tenants is None
+    directory = outlook.provider_for("00000000-1111-4111-8111-111111111111")
+    assert isinstance(directory, MicrosoftOAuth)
+    keyed = connect_plans(REGISTRY, ROOT).plans["stripe"].spec
+    assert send_plans({"stripe": keyed}) == {}
+
+
+def test_the_sender_is_made_once_with_the_name_list_and_the_drafts_page_reaches_it() -> None:
+    asked: list[int] = []
+
+    async def names() -> FixedNames:
+        asked.append(1)
+        return FixedNames(KnownNames.empty())
+
+    db = Database(_ListPool())  # type: ignore[arg-type]  # a stand-in pool: no database needed
+
+    async def database() -> Database:
+        return db
+
+    made = EmailWiring(oauth_specs(REGISTRY, ROOT), database, _Hello(), TENANT, keyring=RING,
+                       clock=lambda: NOW,
+                       names=names)  # fmt: skip
+    first = run(made.sending())
+    assert run(made.sending()) is first
+    assert asked == [1]
+    pages = made.sends()
+    page = run(pages.page(WORKSPACE.workspace_id, OWNER))
+    assert (page.may_read, page.senders, page.sends) == (True, {}, ())
+    with pytest.raises(PasskeyError):
+        run(pages.options(WORKSPACE.workspace_id, uuid4(), OWNER))
+    outcome = run(pages.send(WORKSPACE.workspace_id, uuid4(), None, principal=OWNER))
+    assert outcome.code.value == "email.unknown_draft"
+
+
+def test_without_a_name_list_the_sender_still_exists_but_refuses_every_send() -> None:
+    made = wiring()
+    assert run(made.sending())._names is None  # no list: every send is refused
+
+
+def test_the_desk_offers_adding_and_stopping_a_sender() -> None:
+    control = wiring().desk().control(WORKSPACE, AttemptLimiter())
+    common: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
+    with pytest.raises(PasskeyError):  # no reader here: a sender cannot be added
+        run(control.sender_options("gmail"))
+    started = run(
+        control.start_sender("gmail", None, redirect_uri="http://localhost/cb", binding="b", **common)
+    )
+    assert started.verdict is OAuthVerdict.NEEDS_PASSKEY
+    assert run(control.disconnect_sender("gmail", **common)).verdict is OAuthVerdict.SENDER_NOT_CONNECTED

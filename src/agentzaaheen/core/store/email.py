@@ -1,4 +1,6 @@
-"""Connected mailboxes and the emails read from them (migrations 0039, 0041 and 0047, ADR-045 slices E1-E2).
+"""Connected mailboxes and the emails read from them (migrations 0039, 0041, 0047, 0048; ADR-045 E1-E2).
+
+Each email also keeps its own Message-ID header (0048), so an approved reply can thread (ADR-SEC-002).
 
 Each email keeps its Reply-To beside its sender (0047): the first address and a flag when it named several
 or none readable. Like the sender, it is never blanked (only the body is) and goes with the workspace.
@@ -105,8 +107,10 @@ RETURNING connector
 _ADD = """
 INSERT INTO agentzaaheen.email_messages (id, tenant_id, project_id, connector, provider_message_id,
     provider_thread_id, received_at, fetched_at, sender, subject, body, body_cut, body_expires_at,
-    attachments, spf, dkim, dmarc, auto_submitted, list_id, precedence, reply_to, reply_to_flag)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+    attachments, spf, dkim, dmarc, auto_submitted, list_id, precedence, reply_to, reply_to_flag,
+    internet_message_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
+    $23)
 ON CONFLICT (tenant_id, project_id, connector, provider_message_id) DO NOTHING
 RETURNING id
 """
@@ -260,6 +264,7 @@ class EmailMessages:
             message.precedence,
             message.reply_to,
             message.reply_to_flag,
+            message.internet_message_id,
         )
 
     async def read_since(self, connector: str, since: datetime) -> int:

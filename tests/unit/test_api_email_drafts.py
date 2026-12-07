@@ -127,12 +127,12 @@ def post(c: TestClient, path: str, body: object | None = None) -> httpx.Response
     return response
 
 
-def test_an_owner_reads_the_drafts_as_data_and_that_nothing_sends_yet() -> None:
+def test_an_owner_reads_the_drafts_as_data_and_how_sending_works() -> None:
     page = post(client(FakeDrafts()), "/api/workspaces/eva/email-drafts/read").json()
     assert (page["waiting"], page["may_read"], page["sending"]) == (1, True, SENDING_LATER)
     (draft,) = page["drafts"]
     assert draft["body"] == "<b>Thanks</b>, we are on it."  # data: the page shows it as plain text
-    assert "approve" not in str(page).lower()
+    assert "Connectors tab" in page["sending"]  # sending needs a sender (ADR-SEC-002); else copy the text
 
 
 def test_a_read_names_nobody_so_it_answers_the_count_only() -> None:

@@ -123,6 +123,24 @@ class FixedHttp:
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         return await self._send("POST", host, path, params={}, content=body, headers=headers, limit=limit)
 
+    async def post_json(  # where, what, the body, the token and the cap
+        self,
+        host: str,
+        path: str,
+        body: Mapping[str, object],
+        *,
+        bearer: SecretStr,
+        limit: int = MAX_TOKEN_BYTES,
+    ) -> HttpAnswer:
+        """POST a JSON object to one fixed host with a bearer token (a send, ADR-SEC-002); any status back.
+
+        One attempt, never retried here: a request that left and got no answer raises a ``NetError`` with
+        ``went_out`` set, so the caller can say the send may have happened.
+        """
+        content = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {"Authorization": f"Bearer {bearer.get_secret_value()}", "Content-Type": "application/json"}
+        return await self._send("POST", host, path, params={}, content=content, headers=headers, limit=limit)
+
     async def get_json(  # noqa: PLR0913  # where, what, the token, the cap and the provider's extra headers
         self,
         host: str,
@@ -202,10 +220,10 @@ class FixedHttp:
                 raise _ConnectFailedError(
                     NetError(NetErrorCode.UNAVAILABLE, f"could not reach {vendor}")
                 ) from None
-            except httpx.TimeoutException:
-                raise NetError(NetErrorCode.TIMEOUT, f"{vendor} took too long") from None
-            except httpx.TransportError:
-                raise NetError(NetErrorCode.UNAVAILABLE, f"could not reach {vendor}") from None
+            except httpx.TimeoutException:  # connected: the request may have left
+                raise NetError(NetErrorCode.TIMEOUT, f"{vendor} took too long", went_out=True) from None
+            except httpx.TransportError:  # connected: the request may have left
+                raise NetError(NetErrorCode.UNAVAILABLE, f"could not reach {vendor}", went_out=True) from None
 
     async def _json(self, response: httpx.Response, limit: int) -> dict[str, object]:
         """The answer's JSON object; ``TOO_LARGE`` over ``limit``; empty when it is not one."""

@@ -49,15 +49,20 @@ from agentzaaheen.core.sdk.email import (
     address_items,
     capped_body,
     display_name,
+    message_id_header,
     one_line,
     plain_address,
     reply_to_of,
 )
+from agentzaaheen.core.sdk.email_send import ReplyMail, SendAnswer, answer_for, gmail_raw, unanswered
 
 PROFILE = "/gmail/v1/users/me/profile"
 MESSAGES = "/gmail/v1/users/me/messages"
 HISTORY = "/gmail/v1/users/me/history"
+THREADS = "/gmail/v1/users/me/threads"
+SEND = "/gmail/v1/users/me/messages/send"
 INBOX = "INBOX"
+SENT_LABEL = "SENT"
 PAGE = 50  # message ids read per poll at most
 MAX_LIST_BYTES = 1024 * 1024
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
@@ -187,6 +192,51 @@ class GmailClient:
             return None
         return await cut_down(body)
 
+    async def sent_since(self, token: SecretStr, thread_id: str, after: datetime) -> bool | None:
+        """Whether our mailbox sent a message in this thread after ``after``; ``None`` if the thread is gone.
+
+        Read with ``format=minimal`` (ids, labels and times only, never a word): a message labelled ``SENT``
+        is one this mailbox sent. ADR-SEC-002 asks it twice: before a send ("already answered?") and to
+        settle a send that may have gone out ("maybe").
+        """
+        if not _ID.fullmatch(thread_id):
+            raise NetError(NetErrorCode.BLOCKED, "not a Gmail thread id")
+        answer = await self._get(f"{THREADS}/{thread_id}", token, {"format": "minimal"}, MAX_MESSAGE_BYTES)
+        if answer.status == _NOT_FOUND:
+            return None
+        messages = _checked(answer).get("messages")
+        for item in messages if isinstance(messages, list) else []:
+            if not isinstance(item, dict):
+                continue
+            labels, when = item.get("labelIds"), _received(item.get("internalDate"))
+            if isinstance(labels, list) and SENT_LABEL in labels and when is not None and when > after:
+                return True
+        return False
+
+
+class GmailSender:
+    """The one send Gmail is asked for, with a ``gmail.send`` token handed in (ADR-SEC-002).
+
+    ``POST /gmail/v1/users/me/messages/send`` with the RFC 5322 reply built by code
+    (:func:`~agentzaaheen.core.sdk.email_send.gmail_raw`) and the thread's id. One attempt, never
+    retried: a request that left without an answer is ``maybe``, settled later by the reader.
+    """
+
+    def __init__(self, http: GoogleHttp) -> None:
+        self._http = http
+
+    async def send(self, token: SecretStr, reply: ReplyMail) -> SendAnswer:
+        """Send ``reply`` once; how it ended (sent with Gmail's message id, failed, or maybe)."""
+        if not _ID.fullmatch(reply.thread_ref):
+            raise NetError(NetErrorCode.BLOCKED, "not a Gmail thread id")
+        body = {"raw": gmail_raw(reply), "threadId": reply.thread_ref}
+        try:
+            answer = await self._http.post_json(GMAIL_HOST, SEND, body, bearer=token)
+        except NetError as exc:
+            return unanswered(exc.went_out or exc.status is not None)
+        found = answer.body.get("id")
+        return answer_for(answer.status, found if isinstance(found, str) and _ID.fullmatch(found) else None)
+
 
 async def cut_down(body: Mapping[str, object]) -> MailMessage | None:  # one return per gap
     """Only what ADR-045 keeps from one ``format=full`` message; ``None`` if a needed part is missing."""
@@ -233,6 +283,7 @@ async def cut_down(body: Mapping[str, object]) -> MailMessage | None:  # one ret
             precedence=_line(headers, "precedence"),
             reply_to=reply_to,
             reply_to_flag=reply_flag,
+            internet_message_id=message_id_header(_first(headers, "message-id")),
         )
     except ValidationError:
         return None
@@ -338,4 +389,13 @@ def _decoded(data: str, charset: str | None) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-__all__ = ["GOOGLE_AUTHSERV", "INBOX", "GmailClient", "Mailbox", "NewMail", "auth_verdicts", "cut_down"]
+__all__ = [
+    "GOOGLE_AUTHSERV",
+    "INBOX",
+    "GmailClient",
+    "GmailSender",
+    "Mailbox",
+    "NewMail",
+    "auth_verdicts",
+    "cut_down",
+]

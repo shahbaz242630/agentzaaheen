@@ -22,6 +22,14 @@ Gmail or Outlook to a project from the Connectors tab, signing in with their own
   ``data_allowed`` says it may have customer data, asked for each email (the caller hands in a
   gated classifier or nothing: then rules only, fail closed). A severe (L4) email is told to the owner's
   phone through ntfy with no content. The briefing's inbox line reads the counts here.
+- **Approve and send (E5, ADR-SEC-002).** Each mailbox connector's
+  :class:`~agentzaaheen.core.policy.email_send.SendPlan` (its provider's token calls, the thread check and
+  the one send: :class:`~agentzaaheen.core.net.gmail.GmailSender` or
+  :class:`~agentzaaheen.core.net.outlook.OutlookSender`) behind one
+  :class:`~agentzaaheen.core.policy.email_send.EmailSending`, which the drafts page calls when a person
+  approves a draft with their passkey, and which the reader calls after each poll to settle sends that may
+  have gone out and to check each sender daily. The leak check reads the customer names fresh each time;
+  with no name list, nothing is sent.
 """
 
 from __future__ import annotations
@@ -36,12 +44,14 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api.email_connect import OAuthDesk, ProjectOAuth
+from agentzaaheen.core.api.email_sends import EmailSendPages
 from agentzaaheen.core.api.summary import InboxFact, inbox_fact
 from agentzaaheen.core.broker import BrokerError, KeySealer, open_credential
-from agentzaaheen.core.net.gmail import GmailClient
+from agentzaaheen.core.llm_gateway import NameSource
+from agentzaaheen.core.net.gmail import GmailClient, GmailSender
 from agentzaaheen.core.net.google import GoogleHttp, GoogleOAuth
 from agentzaaheen.core.net.microsoft import MicrosoftHttp, MicrosoftOAuth
-from agentzaaheen.core.net.outlook import OutlookClient
+from agentzaaheen.core.net.outlook import OutlookClient, OutlookSender
 from agentzaaheen.core.net.public import Resolver, resolve
 from agentzaaheen.core.net.push import PushClient
 from agentzaaheen.core.policy import AttemptLimiter, Channel, Ledger, Principal
@@ -54,6 +64,7 @@ from agentzaaheen.core.policy.email_connect import (
     OAuthStates,
 )
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
+from agentzaaheen.core.policy.email_send import EmailSending, SendOutcome, SendPlan, SendsPage
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
@@ -116,6 +127,62 @@ def provider_plans(
             plans[connector] = OAuthPlan(connector, spec, google, gmail)
             readers[connector] = Reader(connector, scopes, google, gmail)
     return plans, readers
+
+
+def send_plans(
+    specs: Mapping[str, ConnectSpec],
+    *,
+    resolver: Resolver = resolve,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, SendPlan]:
+    """Each sign-in connector's sending tools (ADR-SEC-002): its provider's token calls, thread check, send.
+
+    Through the same pinned clients to each provider's fixed hosts only; nothing here sends by itself.
+    """
+    google_http = GoogleHttp(resolver=resolver, transport=transport)
+    microsoft_http = MicrosoftHttp(resolver=resolver, transport=transport)
+
+    def directory(tenant: str) -> MicrosoftOAuth:
+        return MicrosoftOAuth(microsoft_http, tenant)
+
+    plans: dict[str, SendPlan] = {}
+    for connector, spec in specs.items():
+        if spec.oauth is None:
+            continue
+        if spec.oauth.provider == "microsoft":
+            plans[connector] = SendPlan(
+                connector, "microsoft", spec.oauth.scopes, MicrosoftOAuth(microsoft_http),
+                OutlookClient(microsoft_http), OutlookSender(microsoft_http), tenants=directory,
+            )  # fmt: skip
+        else:
+            plans[connector] = SendPlan(
+                connector, "google", spec.oauth.scopes, GoogleOAuth(google_http), GmailClient(google_http),
+                GmailSender(google_http),
+            )  # fmt: skip
+    return plans
+
+
+class _LaterSends:
+    """The drafts page's sends, made once the database is open (the first request opens it)."""
+
+    def __init__(self, made: Callable[[], Awaitable[EmailSending]]) -> None:
+        self._made = made
+
+    async def page(self, workspace_id: UUID, principal: Principal) -> SendsPage:
+        return await (await self._made()).page(workspace_id, principal)
+
+    async def options(self, workspace_id: UUID, action_id: UUID, principal: Principal) -> dict[str, object]:
+        return await (await self._made()).options(workspace_id, action_id, principal)
+
+    async def send(
+        self,
+        workspace_id: UUID,
+        action_id: UUID,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+    ) -> SendOutcome:
+        return await (await self._made()).send(workspace_id, action_id, credential, principal=principal)
 
 
 class _Later:
@@ -187,6 +254,33 @@ class _Later:
     ) -> OAuthOutcome:
         return await (await self._control()).remove(connector, principal=principal, channel=channel, now=now)
 
+    async def sender_options(self, connector: str) -> dict[str, object]:
+        return await (await self._control()).sender_options(connector)
+
+    async def start_sender(  # noqa: PLR0913  # as OAuthControl.start_sender
+        self,
+        connector: str,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
+        redirect_uri: str,
+        binding: str,
+    ) -> OAuthOutcome:
+        control = await self._control()
+        return await control.start_sender(
+            connector, credential, principal=principal, channel=channel, now=now, redirect_uri=redirect_uri,
+            binding=binding,
+        )  # fmt: skip
+
+    async def disconnect_sender(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> OAuthOutcome:
+        return await (await self._control()).disconnect_sender(
+            connector, principal=principal, channel=channel, now=now
+        )
+
 
 class EmailWiring:
     """Connect a mailbox and read it, for a dashboard run with ``--switches``."""
@@ -205,8 +299,12 @@ class EmailWiring:
         classifier: Classifier | None = None,
         topic: SecretStr | None = None,
         sender_names: SenderNames | None = None,
+        names: Callable[[], Awaitable[NameSource | None]] | None = None,
     ) -> None:
         self.plans, self.readers = provider_plans(specs, resolver=resolver, transport=transport)
+        self.send_plans = send_plans(specs, resolver=resolver, transport=transport)
+        self._names = names  # the customer names for the send's leak check (none: nothing is sent)
+        self._sending: EmailSending | None = None
         self.states = OAuthStates()
         self._database = database
         self._passkeys = passkeys
@@ -249,7 +347,12 @@ class EmailWiring:
         triage = TriageJob(StoreTriage(db.scoped(self._tenant), Ledger(db, self._tenant)), self._classifier,
                            alert, clock=self._clock)  # fmt: skip
         poller = MailPoller(
-            store, self.readers, clock=self._clock, triage=triage, sender_names=self._sender_names
+            store,
+            self.readers,
+            clock=self._clock,
+            triage=triage,
+            sender_names=self._sender_names,
+            sends=await self.sending(),
         )
         self._task = asyncio.create_task(poller.run(), name="mailbox-reader")
         print("dashboard: mailboxes connected on the Customize page are read every five minutes.")
@@ -261,6 +364,21 @@ class EmailWiring:
                 "dashboard: new emails are sorted by code rules, and by the chat's model host while it may "
                 "have customer data (asked for each email)."
             )
+
+    async def sending(self) -> EmailSending:
+        """The core's sender of approved replies (ADR-SEC-002), made once the database is open."""
+        if self._sending is None:
+            names = None if self._names is None else await self._names()
+            self._sending = EmailSending(
+                await self._db(), self._tenant, plans=self.send_plans.get, passkeys=self._passkeys,
+                names=names,
+                opener=self.open_secret, sealer=self._sealer, clock=self._clock,
+            )  # fmt: skip
+        return self._sending
+
+    def sends(self) -> EmailSendPages:
+        """The drafts page's approve-and-send part."""
+        return _LaterSends(self.sending)
 
     async def alert(self, title: str, message: str) -> None:
         """Tell the owner's phone about a severe email (no content); raises ``SourceError`` if it fails."""

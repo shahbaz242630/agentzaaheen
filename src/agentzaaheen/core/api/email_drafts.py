@@ -6,7 +6,8 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``).
 waiting. Only owners and admins of the workspace (``READ_EMAIL_DRAFT``) also
 get each draft: the original email (subject, plain body, sender, its class and
 the rules that fired, from E3), the draft, who edited it, and the leak check's
-result. **Nothing sends in E4**: there is no approve-and-send; the page offers
+result. Nothing here sends: approve-and-send (E5, ADR-SEC-002) has its own routes
+(``core.api.email_sends``), shown when the email's mailbox has a sender. The page offers
 
 - **Copy text** (the browser copies the body; ``.../copied`` records that it
   was copied, a count only, never the words);
@@ -59,7 +60,10 @@ from agentzaaheen.core.store.email_triage import EmailForReview, EmailTriageRows
 from agentzaaheen.core.store.tool_grants import ToolGrant
 
 MAX_DRAFTS_SHOWN = 50
-SENDING_LATER = "Sending comes in a later step; copy the text to send it yourself from Gmail or Outlook."
+SENDING_LATER = (
+    "Approve and send needs a sender added to this mailbox on the Connectors tab; without one, copy the "
+    "text and send it yourself from Gmail or Outlook."
+)
 
 
 class DraftVerdict(StrEnum):
@@ -101,6 +105,7 @@ class EmailShownOut(_View):
     mail_class: str | None
     category: str | None
     rule_ids: tuple[str, ...]
+    connector: str = ""  # its mailbox: whether a reply can be sent from it (ADR-SEC-002)
 
 
 class DraftOut(_View):
@@ -172,6 +177,7 @@ def _out(email: EmailForReview) -> EmailShownOut:
         mail_class=email.mail_class,
         category=email.category,
         rule_ids=email.rule_ids,
+        connector=email.connector,
     )
 
 

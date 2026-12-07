@@ -69,8 +69,14 @@ PROVEN = frozenset(
         OAuthVerdict.SCOPES_MISSING,
         OAuthVerdict.NO_REFRESH_TOKEN,
         OAuthVerdict.READ_FAILED,
+        OAuthVerdict.SENDER_SCOPES_EXTRA,
+        OAuthVerdict.SENDER_SCOPES_MISSING,
+        OAuthVerdict.SENDER_NO_ADDRESS,
+        OAuthVerdict.SENDER_MISMATCH,
+        OAuthVerdict.SENDER_NEEDS_READER,
     }
 )
+DONE = frozenset({OAuthVerdict.DONE, OAuthVerdict.SENDER_DONE})
 REFUSED_STATUS: Mapping[OAuthVerdict, int] = {
     OAuthVerdict.NOT_ALLOWED: 403,
     OAuthVerdict.RATE_LIMITED: 429,
@@ -84,6 +90,8 @@ REFUSED_STATUS: Mapping[OAuthVerdict, int] = {
     OAuthVerdict.NEEDS_PASSKEY: 409,
     OAuthVerdict.PASSKEY_FAILED: 409,
     OAuthVerdict.BAD_STATE: 409,
+    OAuthVerdict.SENDER_ALREADY: 409,
+    OAuthVerdict.SENDER_NOT_CONNECTED: 409,
 }
 
 
@@ -116,6 +124,20 @@ class OAuthStarted(_View):
     """Where to send the browser: the provider's sign-in page."""
 
     url: str
+
+
+class SignedIn(_View):
+    """Windows Hello's signed answer, once the change asked for one."""
+
+    credential: dict[str, Any] | None = None
+
+
+class SenderResult(_View):
+    """A sender's change (ADR-SEC-002): its plain words and the page after it."""
+
+    code: str
+    says: str
+    page: ConnectionsPage
 
 
 class OAuthFinishIn(_View):
@@ -190,6 +212,30 @@ class ProjectOAuth(Protocol):
         """Stop reading, revoke, delete the tokens."""
         ...
 
+    async def sender_options(self, connector: str) -> dict[str, object]:
+        """Windows Hello options to add a sender beside this mailbox's reader (ADR-SEC-002)."""
+        ...
+
+    async def start_sender(  # noqa: PLR0913  # as OAuthControl.start_sender
+        self,
+        connector: str,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
+        redirect_uri: str,
+        binding: str,
+    ) -> OAuthOutcome:
+        """Start the sender's sign-in once signed."""
+        ...
+
+    async def disconnect_sender(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> OAuthOutcome:
+        """Stop sending at once (no passkey)."""
+        ...
+
     async def remove(
         self, connector: str, *, principal: Principal, channel: Channel, now: datetime
     ) -> OAuthOutcome:
@@ -225,7 +271,7 @@ def oauth_detail(outcome: OAuthOutcome) -> str:
     return page_code(outcome.verdict.value)
 
 
-def oauth_routes(  # noqa: PLR0913  # the app, then each part the routes need
+def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the routes need (each route is short)
     app: FastAPI,
     desk: OAuthDesk | None,
     directory: WorkspaceDirectory,
@@ -295,6 +341,51 @@ def oauth_routes(  # noqa: PLR0913  # the app, then each part the routes need
             )
         return OAuthStarted(url=outcome.url)
 
+    # ---- the sender beside a reader (ADR-SEC-002): add it (a passkey and a sign-in), or stop it at once
+
+    @app.post("/api/connections/{slug}/{connector}/sender/options", dependencies=[Depends(refuse_foreign)])
+    async def sender_options(workspace: InWorkspace, connector: str = connector_path) -> StepUpOptions:
+        here = ready()
+        offered(here, workspace, connector)
+        control = here.control(workspace, limiter())
+        return StepUpOptions(options=dict(await guarded(lambda: control.sender_options(connector))))
+
+    @app.post("/api/connections/{slug}/{connector}/sender/start", dependencies=[Depends(refuse_foreign)])
+    async def sender_start(
+        request: Request, workspace: InWorkspace, body: SignedIn, connector: str = connector_path
+    ) -> OAuthStarted:
+        here = ready()
+        offered(here, workspace, connector)
+        control = here.control(workspace, limiter())
+        redirect_uri = str(request.base_url).rstrip("/") + CALLBACK_PATH
+        outcome = await guarded(
+            lambda: control.start_sender(
+                connector, body.credential, principal=acting(), channel=Channel.DASHBOARD, now=now(),
+                redirect_uri=redirect_uri, binding=session_binding(request.cookies.get(COOKIE)),
+            )
+        )  # fmt: skip
+        if outcome.verdict is not OAuthVerdict.SENDER_STARTED or outcome.url is None:
+            raise HTTPException(
+                status_code=REFUSED_STATUS.get(outcome.verdict, 409), detail=oauth_detail(outcome)
+            )
+        return OAuthStarted(url=outcome.url)
+
+    @app.post("/api/connections/{slug}/{connector}/sender/disconnect", dependencies=[Depends(refuse_foreign)])
+    async def sender_disconnect(workspace: InWorkspace, connector: str = connector_path) -> SenderResult:
+        here = ready()
+        offered(here, workspace, connector)
+        control = here.control(workspace, limiter())
+        outcome = await guarded(
+            lambda: control.disconnect_sender(
+                connector, principal=acting(), channel=Channel.DASHBOARD, now=now()
+            )
+        )
+        if outcome.verdict is not OAuthVerdict.DONE:
+            raise HTTPException(
+                status_code=REFUSED_STATUS.get(outcome.verdict, 409), detail=oauth_detail(outcome)
+            )
+        return SenderResult(code=oauth_detail(outcome), says=outcome.says, page=await page())
+
     @app.get("/api/oauth/callback")
     async def oauth_callback(
         state: Annotated[str | None, Query(max_length=MAX_STATE)] = None,
@@ -323,8 +414,8 @@ def oauth_routes(  # noqa: PLR0913  # the app, then each part the routes need
                 binding=session_binding(request.cookies.get(COOKIE)),
             )
         )  # fmt: skip
-        if outcome.verdict is OAuthVerdict.DONE or outcome.verdict in PROVEN:
-            accepted = outcome.verdict is OAuthVerdict.DONE
+        if outcome.verdict in DONE or outcome.verdict in PROVEN:
+            accepted = outcome.verdict in DONE
             return OAuthResult(
                 accepted=accepted, code=oauth_detail(outcome), says=outcome.says, page=await page()
             )

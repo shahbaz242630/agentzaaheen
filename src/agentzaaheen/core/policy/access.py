@@ -125,6 +125,13 @@ class Operation(StrEnum):
     TAKE_EMAIL_DRAFT = "take_email_draft"
     READ_EMAIL_DRAFT = "read_email_draft"
     EDIT_EMAIL_DRAFT = "edit_email_draft"
+    # ADR-SEC-002 (ADR-045 E5): a mailbox's sender connection lets approved replies leave (a passkey);
+    # disconnecting it only stops sends. Sending one approved reply is that person's passkey on exactly that
+    # email: an admin's or the owner's, and a severe (L4) one the owner's alone.
+    CONNECT_EMAIL_SENDER = "connect_email_sender"
+    DISCONNECT_EMAIL_SENDER = "disconnect_email_sender"
+    SEND_EMAIL = "send_email"
+    SEND_SEVERE_EMAIL = "send_severe_email"
     # ADR-042 amendment a, a workspace's email triage lists (ADR-045 E3). Reading them is a member's. A change
     # that only raises classes (a VIP added, a routine category or a language removed) is an admin's; one that
     # lowers the ladder (a routine category or a language added, a VIP removed) also needs their passkey.
@@ -196,6 +203,8 @@ REDUCES_RISK = frozenset(
         Operation.TAKE_EMAIL_DRAFT,
         Operation.READ_EMAIL_DRAFT,
         Operation.EDIT_EMAIL_DRAFT,
+        # ADR-SEC-002: disconnecting a sender stops sending at once; it needs no passkey.
+        Operation.DISCONNECT_EMAIL_SENDER,
         # Reading the email triage lists changes nothing; a change that only raises classes gives emails
         # more care, never less (ADR-042 amendment a).
         Operation.READ_EMAIL_SETTINGS,
@@ -264,6 +273,7 @@ def _rules() -> dict[Operation, Rule]:
         Operation.EDIT_TENANT_SETTINGS,
         Operation.EDIT_POLICY,
         Operation.TRUST_MODEL_HOST,
+        Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's own word (ADR-SEC-002)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     return rules

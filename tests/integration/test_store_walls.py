@@ -121,7 +121,8 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         parent = run_record()
         await records.add_run(parent)
         await records.add_finding(finding(parent.id))
-        await records.add_action(action(parent.id))
+        proposal = action(parent.id)
+        await records.add_action(proposal)
         await SealedSecrets(here).put(
             SealedRow(
                 slot=SlotKey(TENANT, PROJECT, "paddle", "api_key", "production"),
@@ -244,6 +245,19 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await EmailSettingsRows(here).save(  # and the workspace's triage lists (0047)
             TriageListsRow(("vip@example.com",), ("thanks",), ("en",), CHAIRMAN, NOW), before=None
         )
+        async with here.connection() as inside:  # a sender beside the mailbox and one send (0048)
+            await inside.execute(
+                "INSERT INTO agentzaaheen.email_senders (tenant_id, project_id, connector, address, status,"
+                " connected_by, connected_at, changed_by, changed_at)"
+                " VALUES ($1, $2, 'gmail', 'support@example.com', 'live', $3, $4, $3, $4)",
+                TENANT, PROJECT, CHAIRMAN, NOW,
+            )  # fmt: skip
+            await inside.execute(
+                "INSERT INTO agentzaaheen.email_sends (tenant_id, project_id, action_id, connector, email_id,"
+                " thread_ref, recipient_hash, content_hash, approved_by, approved_at, state)"
+                " VALUES ($1, $2, $3, 'gmail', $4, 't1', $5, $5, $6, $7, 'approved')",
+                TENANT, PROJECT, proposal.id, waiting.id, "a" * 64, uuid4(), NOW,
+            )  # fmt: skip
         host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
             "http://127.0.0.1:8766", private=True, search=False, now=NOW
         )
@@ -499,4 +513,6 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "agent_mcp_tools" in left
     assert "agent_tool_grants" in left
     assert "email_triage_settings" in left
+    assert "email_senders" in left
+    assert "email_sends" in left
     assert {t: n for t, n in left.items() if n} == {}

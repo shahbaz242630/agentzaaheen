@@ -323,12 +323,14 @@ class Connections:
         at: datetime,
         audit: AuditBuild,
         read_code: str | None = None,
+        then: InTransaction | None = None,
     ) -> bool:
         """A status change, the deletion of ``slots`` and the audit entry, all or none (F21, ADR-045).
 
         ``read_code`` also writes down why (an OAuth connection that needs reconnecting). Each slot
         must be this connector's in this workspace. False (nothing written) if there is no such
         connection, it is already there, or it may not move there (see :meth:`set_status`).
+        ``then`` runs last inside the same transaction (a mailbox's sender stopped with its reader).
         """
         require_aware(at)
         for slot in slots:
@@ -344,6 +346,8 @@ class Connections:
             if code is not None:
                 await conn.fetchval(_READ, *self._key, connector, at, code)
             await append_in(conn, self._key[0], audit)
+            if then is not None:
+                await then(conn)
         return True
 
     async def set_status(self, connector: str, status: str, *, by: str, at: datetime) -> bool:

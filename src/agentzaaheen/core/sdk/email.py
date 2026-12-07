@@ -75,6 +75,15 @@ GRAPH_RESOURCE = "https://graph.microsoft.com/"
 # refresh token itself) and the OpenID sign-in scopes. Left out of both sides before the exact comparison.
 MICROSOFT_SIGN_IN: frozenset[str] = frozenset({"offline_access", "openid", "profile", "email"})
 MICROSOFT_TENANTS: frozenset[str] = frozenset({"common", "organizations", "consumers"})
+# Google's short OpenID scope names and the full ones its token answers carry (the Gmail sender's sign-in).
+GOOGLE_SHORT_SCOPES: dict[str, str] = {
+    "email": "https://www.googleapis.com/auth/userinfo.email",
+    "profile": "https://www.googleapis.com/auth/userinfo.profile",
+}
+# An email's own Message-ID header (RFC 5322 msg-id), kept so a reply can thread (ADR-SEC-002 rule 5): angle
+# brackets around printable ASCII with no space and no other angle bracket, at most 998 characters.
+INTERNET_MESSAGE_ID = r"^<[!-;=?-~]{1,996}>$"
+_INTERNET_MESSAGE_ID = re.compile(INTERNET_MESSAGE_ID)
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _DOMAIN = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
@@ -128,9 +137,18 @@ def graph_scopes(scopes: frozenset[str]) -> frozenset[str]:
     return frozenset(out)
 
 
+def google_scopes(scopes: frozenset[str]) -> frozenset[str]:
+    """Google scopes as compared: the short sign-in names written as Google answers them (ADR-SEC-002).
+
+    Asked for as ``email`` and ``profile``, Google answers ``.../auth/userinfo.email`` and
+    ``.../auth/userinfo.profile``: one scope each way. Nothing else changes (a reader asks for neither).
+    """
+    return frozenset(GOOGLE_SHORT_SCOPES.get(scope, scope) for scope in scopes)
+
+
 def compared_scopes(provider: str, scopes: frozenset[str]) -> frozenset[str]:
-    """``scopes`` as :func:`judge_grant` compares them for ``provider`` (Google's unchanged)."""
-    return graph_scopes(scopes) if provider == "microsoft" else scopes
+    """``scopes`` as :func:`judge_grant` compares them for ``provider``."""
+    return graph_scopes(scopes) if provider == "microsoft" else google_scopes(scopes)
 
 
 def judge_grant(provider: str, asked: frozenset[str], granted: frozenset[str]) -> ScopeVerdict:
@@ -161,11 +179,16 @@ def scope_set(text: object) -> frozenset[str]:
 
 @dataclass(frozen=True)
 class TokenGrant:
-    """A token endpoint's yes: the tokens (secret, never printed) and the scopes it granted."""
+    """A token endpoint's yes: the tokens (secret, never printed) and the scopes it granted.
+
+    ``id_token`` is the OpenID sign-in token Google adds when ``openid email`` was asked (the Gmail sender,
+    ADR-SEC-002): only its ``email`` and ``email_verified`` are read, to learn the sender's address.
+    """
 
     access_token: SecretStr = field(repr=False)
     scopes: frozenset[str]
     refresh_token: SecretStr | None = field(default=None, repr=False)
+    id_token: SecretStr | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -269,6 +292,18 @@ def reply_to_of(items: Sequence[str | None]) -> tuple[str | None, ReplyToFlag | 
     return distinct[0], None
 
 
+def message_id_header(value: object) -> str | None:
+    """An email's Message-ID as kept (``<id@host>``, surrounding space dropped), or ``None`` if it is not one.
+
+    Only a value that is one msg-id passes: no space, no line break, no second angle bracket, so it can be
+    written back into a reply's ``In-Reply-To`` and ``References`` headers as it is.
+    """
+    if not isinstance(value, str):
+        return None
+    found = value.strip()
+    return found if _INTERNET_MESSAGE_ID.fullmatch(found) else None
+
+
 def capped_body(text: str) -> tuple[str, bool]:
     """``text`` with no control characters, cut to :data:`MAX_BODY_BYTES` of UTF-8; and whether it was cut."""
     clean = _CONTROL.sub("", text.replace("\r\n", "\n"))
@@ -315,6 +350,8 @@ class MailMessage(_Shape):
     # The Reply-To (:func:`reply_to_of`): kept like the sender (``customer-pii``, deleted with the workspace).
     reply_to: str | None = Field(default=None, min_length=3, max_length=MAX_ADDRESS_CHARS)
     reply_to_flag: ReplyToFlag | None = None
+    # Its own Message-ID header (:func:`message_id_header`), so an approved reply threads (ADR-SEC-002).
+    internet_message_id: str | None = Field(default=None, pattern=INTERNET_MESSAGE_ID)
 
     @field_validator("sender", "reply_to")
     @classmethod
@@ -353,7 +390,9 @@ __all__ = [
     "AUTH_RESULTS",
     "BODY_DAYS",
     "BODY_KEPT",
+    "GOOGLE_SHORT_SCOPES",
     "HISTORY_ID",
+    "INTERNET_MESSAGE_ID",
     "MAX_BODY_BYTES",
     "MAX_NAME_CHARS",
     "MESSAGE_ID",
@@ -372,9 +411,11 @@ __all__ = [
     "capped_body",
     "compared_scopes",
     "display_name",
+    "google_scopes",
     "graph_scopes",
     "judge_grant",
     "judge_scopes",
+    "message_id_header",
     "microsoft_tenant",
     "oauth_code",
     "one_line",

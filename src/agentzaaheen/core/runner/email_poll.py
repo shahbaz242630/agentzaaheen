@@ -250,13 +250,26 @@ class AfterPoll(Protocol):
         ...
 
 
+class AfterRead(Protocol):
+    """What runs with a mailbox's fresh read token after its poll (``core.policy.email_send.EmailSending``).
+
+    ADR-SEC-002: a send that may have gone out (``maybe``) is settled by looking for our reply in its
+    thread, and the mailbox's sender gets its daily check.
+    """
+
+    async def after_read(self, workspace_id: UUID, connector: str, reader_token: SecretStr) -> int:
+        """Settle this mailbox's open sends and check its sender; how many sends were settled."""
+        ...
+
+
 class MailPoller:
     """Polls every live sign-in connection of one tenant, every :data:`EVERY`, until cancelled.
 
-    With ``triage``, each mailbox's new emails are classified right after its poll (ADR-045 E3).
+    With ``triage``, each mailbox's new emails are classified right after its poll (ADR-045 E3); with
+    ``sends``, its open sends are settled and its sender checked with the same fresh token (ADR-SEC-002).
     """
 
-    def __init__(  # noqa: PLR0913  # the store, the readers, then the clock, the timing and triage
+    def __init__(  # noqa: PLR0913  # the store, the readers, then the clock, the timing, triage and sends
         self,
         store: MailStore,
         readers: Mapping[str, Reader],
@@ -266,6 +279,7 @@ class MailPoller:
         every: timedelta = EVERY,
         triage: AfterPoll | None = None,
         sender_names: SenderNames | None = None,
+        sends: AfterRead | None = None,
     ) -> None:
         self._store = store
         self._readers = dict(readers)
@@ -274,6 +288,7 @@ class MailPoller:
         self._every = every
         self._triage = triage
         self._sender_names = sender_names
+        self._sends = sends
         self._blanked_at: datetime | None = None
         self._log = get_logger("agentzaaheen.email")
 
@@ -338,6 +353,11 @@ class MailPoller:
                 self._log, "email_polled", source=row.connector, project=project, count=added, skipped=skipped
             )
         await self._names_seen(row, messages, project)
+        if self._sends is not None:
+            try:  # with the same fresh read token: sends that may have left are settled, the sender checked
+                await self._sends.after_read(row.project_id, row.connector, token)
+            except Exception as exc:  # noqa: BLE001  # settling failing never stops reading
+                say(self._log, "email_poller_failed", stage="settle sends", kind=type(exc).__name__)
 
     async def _names_seen(self, row: ConnectionRow, messages: Sequence[MailMessage], project: str) -> None:
         """Hand the names the senders gave to the customer-name check; they are not kept here."""

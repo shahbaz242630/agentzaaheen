@@ -298,7 +298,7 @@ def test_disconnecting_outlook_deletes_both_tokens_without_opening_them() -> Non
     assert outcome.verdict is OAuthVerdict.DONE
     assert outlook.opens == []  # Microsoft has no revoke call: the token is not even opened
     deleted = [a for _, s, a in outlook.pool.touching("sealed_secrets") if s.lstrip().startswith("DELETE")]
-    assert sorted(str(a[3]) for a in deleted) == ["oauth_client_secret", "oauth_reader"]
+    assert sorted(str(a[3]) for a in deleted) == ["oauth_client_secret", "oauth_reader", "oauth_sender"]
 
 
 def test_an_unknown_connector_refusal_uses_googles_words() -> None:

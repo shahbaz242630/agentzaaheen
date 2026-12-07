@@ -61,6 +61,7 @@ from agentzaaheen.core.api.live import LivePortfolio, Offer
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.broker import KeySealer, open_credential
+from agentzaaheen.core.llm_gateway import NameSource
 from agentzaaheen.core.net import (
     JsonClient,
     NetPolicy,
@@ -823,6 +824,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
     backends: Mapping[str, SupabaseEntry],
     classifier: Classifier | None = None,
     sender_names: SenderNames | None = None,
+    names: Callable[[], Awaitable[NameSource | None]] | None = None,
 ) -> ConnectionsWiring | None:
     """The wiring for this run: only with ``--switches`` (the laptop database); otherwise ``None``.
 
@@ -852,6 +854,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         classifier=classifier,
         topic=topic,
         sender_names=sender_names,
+        names=names,  # the send's leak check reads the customer names fresh (ADR-SEC-002)
     )
     return ConnectionsWiring(
         found,

@@ -839,6 +839,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         repos=repos, backends=backends,
         classifier=GatedClassifier(classifier, gate.chat_open) if classifier is not None else None,
         sender_names=name_check.seen if name_check is not None else None,
+        names=switches.name_source if switches is not None else None,
     )  # fmt: skip
     names_daily = _names_daily(name_check, switches, wiring, transport)
     email = wiring.email if wiring is not None else None
@@ -990,6 +991,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         custom_plugins=LaptopCustomPlugins(switches) if switches is not None else None,
         proposals=LaptopProposals(switches) if switches is not None else None,
         email_drafts=LaptopEmailDrafts(switches) if switches is not None else None,  # ADR-045 E4
+        email_sends=email.sends() if email is not None else None,  # ADR-SEC-002 (E5): approve and send
         draft_grants=LaptopToolGrants(switches) if switches is not None else None,
         email_settings=LaptopEmailSettings(switches) if switches is not None else None,  # ADR-045 E3 lists
         board=LaptopBoard(switches) if switches is not None else None,

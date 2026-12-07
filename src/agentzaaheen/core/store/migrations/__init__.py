@@ -65,6 +65,7 @@ from agentzaaheen.core.store.migrations import (
     m0044_agent_tool_grants,
     m0045_folder_host_tie,
     m0047_email_triage_settings,
+    m0048_email_sends,
 )
 
 
@@ -130,6 +131,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(45, m0045_folder_host_tie.NAME, m0045_folder_host_tie.SQL),
     # 46 is taken by a slice built at the same time; versions only need to rise.
     Migration(47, m0047_email_triage_settings.NAME, m0047_email_triage_settings.SQL),
+    Migration(48, m0048_email_sends.NAME, m0048_email_sends.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

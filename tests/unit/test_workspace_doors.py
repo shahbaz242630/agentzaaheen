@@ -102,6 +102,10 @@ DOORS = {
     # A workspace's email triage lists (0047): the workspace comes from the API door's address; the lists
     # are read and kept only behind that workspace's wall.
     "src/agentzaaheen/core/policy/email_settings.py",
+    # Approve and send (ADR-SEC-002): the workspace comes from the API door's address (a send) or from the
+    # connection row the reader read (settling a maybe, the sender's daily check); each send, sender and
+    # stored email is read and kept only behind that workspace's wall.
+    "src/agentzaaheen/core/policy/email_send.py",
 }
 
 

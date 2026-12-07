@@ -54,22 +54,27 @@ from agentzaaheen.core.sdk.email import (
     AuthResult,
     MailMessage,
     capped_body,
+    message_id_header,
     one_line,
     plain_address,
     reply_to_of,
 )
+from agentzaaheen.core.sdk.email_send import ReplyMail, SendAnswer, answer_for, unanswered
 
 ME = "/v1.0/me"
 INBOX_MESSAGES = "/v1.0/me/mailFolders/inbox/messages"
 DELTA = "/v1.0/me/mailFolders/inbox/messages/delta"
 MESSAGES = "/v1.0/me/messages"
+SENT_ITEMS = "/v1.0/me/mailFolders/sentitems/messages"
+MAX_THREAD_ITEMS = 50  # our replies in one conversation looked at, newest first
 PAGE = 50  # messages one delta page asks for (Graph's page size is a hint: at most MAX_PAGE are read)
 MAX_PAGE = 200
 MAX_LIST_BYTES = 1024 * 1024
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 MAX_ATTACHMENT_LIST_BYTES = 256 * 1024
 MESSAGE_FIELDS = (
-    "id,conversationId,receivedDateTime,from,replyTo,subject,body,hasAttachments,internetMessageHeaders"
+    "id,conversationId,receivedDateTime,from,replyTo,subject,body,hasAttachments,internetMessageHeaders,"
+    "internetMessageId"
 )
 ATTACHMENT_FIELDS = "name,contentType,size"
 PREFER_TEXT = 'outlook.body-content-type="text"'
@@ -235,6 +240,61 @@ class OutlookClient:
             attachments = attachment_facts(_checked(listed).get("value"))
         return await cut_down(body, attachments)
 
+    async def sent_since(self, token: SecretStr, thread_id: str, after: datetime) -> bool | None:
+        """Whether our mailbox sent a message in this conversation after ``after`` (ADR-SEC-002).
+
+        Reads only the Sent Items folder, filtered to the conversation: ids and sent times (never a word).
+        Graph keeps no "gone" answer for a conversation, so this is never ``None``.
+        """
+        if not _ID.fullmatch(thread_id):
+            raise NetError(NetErrorCode.BLOCKED, "not a Graph conversation id")
+        params = {"$filter": f"conversationId eq '{thread_id}'", "$select": "id,sentDateTime,isDraft",
+                  "$top": str(MAX_THREAD_ITEMS)}  # fmt: skip
+        body = _checked(await self._get(SENT_ITEMS, token, params, MAX_LIST_BYTES))
+        items = body.get("value")
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or item.get("isDraft") is True:
+                continue
+            when = _received(item.get("sentDateTime"))
+            if when is not None and when > after:
+                return True
+        return False
+
+
+class OutlookSender:
+    """The one reply Graph is asked for, with a ``Mail.Send`` token handed in (ADR-SEC-002).
+
+    ``POST /v1.0/me/messages/{id}/reply`` on the stored email: Graph threads it itself. The comment is
+    the approved body; the recipient is set by code to the one frozen in the draft (``toRecipients``, so a
+    Reply-To on the original is never followed) and no copies (empty CC and BCC). One attempt, never
+    retried: a request that left without an answer is ``maybe``, settled later by the reader.
+    """
+
+    def __init__(self, http: MicrosoftHttp) -> None:
+        self._http = http
+
+    async def send(self, token: SecretStr, reply: ReplyMail) -> SendAnswer:
+        """Send ``reply`` once; how it ended (sent, failed, or maybe). Graph gives no id for a reply."""
+        if not _ID.fullmatch(reply.message_ref):
+            raise NetError(NetErrorCode.BLOCKED, "not a Graph message id")
+        recipient = plain_address(reply.recipient)
+        if recipient is None or recipient != reply.recipient:
+            raise ValueError("a reply goes to one bare address")
+        body = {
+            "message": {
+                "toRecipients": [{"emailAddress": {"address": recipient}}],
+                "ccRecipients": [],
+                "bccRecipients": [],
+            },
+            "comment": reply.body,
+        }
+        try:
+            answer = await self._http.post_json(GRAPH_HOST, f"{MESSAGES}/{reply.message_ref}/reply", body,
+                                                bearer=token)  # fmt: skip
+        except NetError as exc:
+            return unanswered(exc.went_out or exc.status is not None)
+        return answer_for(answer.status)
+
 
 def attachment_facts(items: object) -> list[Attachment]:
     """Each attachment's name, type and size: one plain line each and a number, never its content."""
@@ -288,6 +348,7 @@ async def cut_down(body: Mapping[str, object], attachments: Sequence[Attachment]
             precedence=_line(headers, "precedence"),
             reply_to=reply_to,
             reply_to_flag=reply_flag,
+            internet_message_id=message_id_header(body.get("internetMessageId")),
         )
     except ValidationError:
         return None
@@ -381,6 +442,7 @@ __all__ = [
     "DeltaPage",
     "Mailbox",
     "OutlookClient",
+    "OutlookSender",
     "attachment_facts",
     "auth_verdicts",
     "cursor_from",

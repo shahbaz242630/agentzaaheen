@@ -49,6 +49,7 @@ from agentzaaheen.core.llm_gateway import (
     Inspect,
     KeyedPrinter,
     NameKey,
+    NameSource,
     SpendLedger,
     StoreBook,
     claude_lines,
@@ -470,6 +471,13 @@ class LaptopSwitches:
         if self._email_drafts is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._email_drafts
+
+    async def name_source(self) -> NameSource | None:
+        """Our customers' names for the leak check, read fresh; None: the check is off (ADR-SEC-002)."""
+        if not self.name_key.on:  # read at each send: a key turned on a moment ago counts (G24)
+            return None
+        db = await self.database()
+        return HeldNames(AllNamePrints(db.scoped(LAPTOP_TENANT)), self.name_key)
 
     async def agent_control(self) -> AgentControl:
         """The agents' rules (opens the database on first use): asking an agent checks may_run first."""

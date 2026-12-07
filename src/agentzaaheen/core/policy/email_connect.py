@@ -36,6 +36,18 @@ scopes are compared after :func:`~agentzaaheen.core.sdk.email.graph_scopes`.
 Microsoft offers no revoke call to an app, so a refused or disconnected Outlook grant
 is deleted here and the words say where the customer removes the app's access.
 
+**A sender beside the reader (ADR-SEC-002 rule 1, E5)** goes the same way with the
+reader's own OAuth client (its secret is already sealed): an owner or admin with their
+passkey signing ``step:conn:{workspace}:{connector}:{client id hash}:sender``; the
+grant must hold **exactly** the send scopes (Gmail ``gmail.send`` + ``openid email``,
+Outlook ``Mail.Send`` + ``User.Read`` + ``offline_access``), else it is refused and
+revoked; its address (Google's verified sign-in token, Graph's ``/me``) must equal the
+mailbox's (``email.sender_mismatch``); then its refresh token is sealed as
+``oauth_sender`` with the sender row and audit, in one transaction, only while the reader
+is live. Disconnecting the sender needs no passkey and deletes its token at once (not
+revoked at Google: the grant is shared with the reader's client); disconnecting or
+removing the reader stops its sender too.
+
 Access tokens live in memory for one call and are never logged; the policy layer
 never talks to the network or the vault itself (all handed in).
 """
@@ -74,9 +86,11 @@ from agentzaaheen.core.sdk.email import (
     judge_grant,
     microsoft_tenant,
 )
+from agentzaaheen.core.sdk.email_send import SENDER_SCOPES, id_token_email
 from agentzaaheen.core.store import ConnectionRow, Connections, Database, SlotKey
 from agentzaaheen.core.store.db import Connection
 from agentzaaheen.core.store.email import EmailMessages, Mailboxes, MailboxRow, start_in
+from agentzaaheen.core.store.email_sends import EmailSenders, stop_sender_in
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 
 STATE_TTL = timedelta(minutes=10)
@@ -127,6 +141,16 @@ class OAuthVerdict(StrEnum):
     SCOPES_MISSING = "connections.oauth_scopes_missing"
     NO_REFRESH_TOKEN = "connections.oauth_no_refresh_token"  # noqa: S105  # nosec B105  # a code
     READ_FAILED = "connections.oauth_read_failed"
+    # The sender beside a reader (ADR-SEC-002 rule 1).
+    SENDER_STARTED = "connections.sender_started"
+    SENDER_DONE = "connections.sender_done"
+    SENDER_NEEDS_READER = "connections.sender_needs_reader"
+    SENDER_ALREADY = "connections.sender_already_connected"
+    SENDER_NOT_CONNECTED = "connections.sender_not_connected"
+    SENDER_SCOPES_EXTRA = "connections.sender_scopes_extra"
+    SENDER_SCOPES_MISSING = "connections.sender_scopes_missing"
+    SENDER_NO_ADDRESS = "connections.sender_no_address"
+    SENDER_MISMATCH = "email.sender_mismatch"
 
 
 SAYS: dict[OAuthVerdict, str] = {
@@ -161,6 +185,26 @@ SAYS: dict[OAuthVerdict, str] = {
     "Zaaheen under your Google account's third-party access, then connect again.",
     OAuthVerdict.READ_FAILED: "The mailbox could not be read with this access (is the Gmail API enabled in "
     "your project?), so nothing was saved and the access was cancelled at Google.",
+    OAuthVerdict.SENDER_STARTED: "Sign in at Google with the same mailbox and allow sending only. You come "
+    "back here afterwards.",
+    OAuthVerdict.SENDER_DONE: "Sending is connected. A reply leaves only when an owner or admin approves "
+    "that exact email with their passkey.",
+    OAuthVerdict.SENDER_NEEDS_READER: "Connect the mailbox for reading first: a sender is only ever added "
+    "beside a working reader.",
+    OAuthVerdict.SENDER_ALREADY: "Sending is already connected for this mailbox. Disconnect it first to "
+    "connect it again.",
+    OAuthVerdict.SENDER_NOT_CONNECTED: "Sending is not connected for this mailbox.",
+    OAuthVerdict.SENDER_SCOPES_EXTRA: "Google gave more than sending (another scope was ticked), so nothing "
+    "was saved and that access was cancelled at Google. Allow only gmail.send (and your email address), "
+    "then add the sender again; the reader may then need reconnecting too.",
+    OAuthVerdict.SENDER_SCOPES_MISSING: "Google did not give sending access (gmail.send was not allowed), so "
+    "nothing was saved. Add gmail.send to your OAuth consent screen's data access, then add the sender "
+    "again.",
+    OAuthVerdict.SENDER_NO_ADDRESS: "Google did not say which address signed in (allow your email address "
+    "too), so nothing was saved.",
+    OAuthVerdict.SENDER_MISMATCH: "You signed in with a different mailbox from the one being read, so "
+    "nothing was saved. Sign in with the same mailbox: replies must come from the address the emails "
+    "came to.",
 }
 _SCOPE_REFUSALS = {
     ScopeVerdict.EXTRA: OAuthVerdict.SCOPES_EXTRA,
@@ -190,7 +234,23 @@ MICROSOFT_SAYS: dict[OAuthVerdict, str] = {
     "nothing was saved. Add the delegated permission offline_access to the app, then connect again.",
     OAuthVerdict.READ_FAILED: "The mailbox could not be read with this access (does this account have an "
     f"Outlook mailbox?), so nothing was saved. To be safe, {_REMOVE_ACCESS}.",
+    OAuthVerdict.SENDER_STARTED: "Sign in at Microsoft with the same mailbox and allow sending only. You "
+    "come back here afterwards.",
+    OAuthVerdict.SENDER_SCOPES_EXTRA: "Microsoft gave more than sending (the app asked for another "
+    "permission), so nothing was saved. The sender may hold only Mail.Send, User.Read and offline_access.",
+    OAuthVerdict.SENDER_SCOPES_MISSING: "Microsoft did not give sending access, so nothing was saved. Add "
+    "the delegated permission Mail.Send to the app (an admin may need to grant it), then add the sender "
+    "again.",
+    OAuthVerdict.SENDER_NO_ADDRESS: "Microsoft did not say which address signed in, so nothing was saved.",
 }
+# The sender's own proof refuses with its own words (the reader's say "read-only").
+_SENDER_SCOPE_REFUSALS = {
+    ScopeVerdict.EXTRA: OAuthVerdict.SENDER_SCOPES_EXTRA,
+    ScopeVerdict.MISSING: OAuthVerdict.SENDER_SCOPES_MISSING,
+}
+READER, SENDER = "reader", "sender"
+SENDER_DISCONNECTED = "email.sender_disconnected"
+SENDER_SLOT = "oauth_sender"  # the sender's refresh token, sealed beside the reader's (ADR-SEC-002 rule 1)
 
 
 def says(verdict: OAuthVerdict, provider: str | None) -> str:
@@ -307,6 +367,16 @@ def oauth_purpose(
     return f"step:conn:{workspace_id}:{connector}:{_short(client)}:{secret}:oauth"
 
 
+def sender_purpose(workspace_id: UUID, connector: str, client_id: str, tenant: str | None = None) -> str:
+    """What Windows Hello signs to add a sender beside a reader: this project, connector and its OAuth client.
+
+    The sender signs in with the reader's own client (its secret is already sealed), so only the client id
+    (in its directory, for Microsoft) is signed, and ``:sender`` marks what the touch allows.
+    """
+    client = client_id if tenant is None else f"{tenant}/{client_id}"
+    return f"step:conn:{workspace_id}:{connector}:{_short(client)}:sender"
+
+
 def session_binding(session_token: str | None) -> str:
     """A browser session as a sign-in is bound to it: a hash of its cookie, never the cookie itself."""
     return hashlib.sha256(f"oauth-binding:{session_token or ''}".encode()).hexdigest()
@@ -358,6 +428,7 @@ class Pending:
     signed_at: datetime | None = None
     expires_at: datetime | None = None
     tenant: str | None = None  # the Microsoft directory signed with the client (None for Google)
+    role: Literal["reader", "sender"] = "reader"  # a sender is added beside a live reader (ADR-SEC-002)
 
 
 class OAuthStates:
@@ -420,6 +491,9 @@ class MailStatus:
     last_poll_code: str | None
     # How many emails got each class (L0-L4) since the same time (ADR-045 E3): counts only.
     classes: dict[str, int] = field(default_factory=dict)
+    # Its sender beside the reader (ADR-SEC-002): its status and last check's code; None: never connected.
+    sender_status: str | None = None
+    sender_check_code: str | None = None
 
 
 class OAuthControl:
@@ -469,6 +543,7 @@ class OAuthControl:
             mailbox: MailboxRow | None = await Mailboxes(self._scope).get(row.connector)
             count = await EmailMessages(self._scope).read_since(row.connector, since)
             classes = await EmailTriageRows(self._scope).counts(since, row.connector)
+            sender = await EmailSenders(self._scope).get(row.connector) if mailbox is not None else None
             out[row.connector] = MailStatus(
                 connector=row.connector,
                 address=None if mailbox is None else mailbox.address,
@@ -476,6 +551,8 @@ class OAuthControl:
                 last_poll_at=None if mailbox is None else mailbox.last_poll_at,
                 last_poll_code=None if mailbox is None else mailbox.last_poll_code,
                 classes=classes,
+                sender_status=None if sender is None else sender.status,
+                sender_check_code=None if sender is None else sender.last_check_code,
             )
         return out
 
@@ -528,9 +605,10 @@ class OAuthControl:
         signed = await self._passkeys.step_up(purpose, credential, by=principal)
         if signed is None:
             return await self._refused(action, OAuthVerdict.PASSKEY_FAILED, actor, connector, now)
-        # The signature itself must be fresh now (a passkey service with a stale clock is refused).
+        # The signature itself must be fresh now (a passkey service with a stale clock is refused). It was
+        # made after this request began, so it is judged at the later of the two: never "in the future".
         if not authorize(
-            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=signed, now=now
+            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=signed, now=max(now, signed)
         ).allowed:
             return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
         verifier, challenge = pkce_pair()
@@ -593,9 +671,8 @@ class OAuthControl:
         if pending is None or not self._ours(pending, actor, binding):
             return await self._refused(action, OAuthVerdict.BAD_STATE, actor, UNKNOWN, now)
         connector = pending.connector
-        if not authorize(
-            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=pending.signed_at, now=now
-        ).allowed:
+        operation = Operation.CONNECT_EMAIL_SENDER if pending.role == SENDER else Operation.CONNECT_CONNECTOR
+        if not authorize(principal.role, operation, channel, step_up_at=pending.signed_at, now=now).allowed:
             return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
         plan = self._plans(connector)
         if plan is None or self._sealer is None:
@@ -615,6 +692,8 @@ class OAuthControl:
             return await self._refused(
                 action, OAuthVerdict.TOKEN_REFUSED, actor, connector, now, code=answer.code
             )
+        if pending.role == SENDER:
+            return await self._proven_sender(plan, pending, answer, actor=actor, now=now)
         return await self._proven(plan, pending, answer, actor=actor, now=now)
 
     def _ours(self, pending: Pending, actor: str, binding: str) -> bool:
@@ -706,6 +785,189 @@ class OAuthControl:
             verdict="revoked" if revoked else "not_revoked")  # fmt: skip
         return revoked
 
+    # ---- the sender beside a reader (ADR-SEC-002 rule 1)
+
+    async def sender_options(self, connector: str) -> dict[str, object]:
+        """Options for Windows Hello to sign adding a sender to this mailbox, if it may be added now."""
+        checked = await self._sender_checked(connector)
+        if isinstance(checked, OAuthVerdict):
+            raise PasskeyError(checked.value)
+        if self._passkeys is None or self._sealer is None:
+            raise PasskeyError(OAuthVerdict.NO_VAULT.value)
+        _plan, client_id, tenant = checked
+        return await self._passkeys.step_up_options(
+            sender_purpose(self._workspace, connector, client_id, tenant)
+        )
+
+    async def start_sender(  # noqa: PLR0911, PLR0913  # one return per reason; the signature, who, where
+        self,
+        connector: str,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        channel: Channel,
+        now: datetime,
+        redirect_uri: str,
+        binding: str,
+    ) -> OAuthOutcome:
+        """Start the sender's sign-in once Windows Hello signed it: the provider's page, to send only."""
+        action, actor = "connections.sender_start", principal.actor
+        operation = Operation.CONNECT_EMAIL_SENDER
+        if not authorize(principal.role, operation, channel, step_up_at=now, now=now).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
+        if credential is None:
+            return OAuthOutcome(OAuthVerdict.NEEDS_PASSKEY, SAYS[OAuthVerdict.NEEDS_PASSKEY])
+        if not self._limiter.allow(self._tenant, now):
+            return await self._refused(action, OAuthVerdict.RATE_LIMITED, actor, connector, now)
+        checked = await self._sender_checked(connector)
+        if isinstance(checked, OAuthVerdict):
+            return await self._refused(action, checked, actor, connector, now)
+        plan, client_id, tenant = checked
+        if self._passkeys is None or self._sealer is None:
+            return await self._refused(action, OAuthVerdict.NO_VAULT, actor, connector, now)
+        signed = await self._passkeys.step_up(
+            sender_purpose(self._workspace, connector, client_id, tenant), credential, by=principal
+        )
+        if signed is None:
+            return await self._refused(action, OAuthVerdict.PASSKEY_FAILED, actor, connector, now)
+        judged = max(now, signed)  # the signature was made after this request began: never "in the future"
+        if not authorize(principal.role, operation, channel, step_up_at=signed, now=judged).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
+        secret = await self._opener(self._slot(connector, SECRET_SLOT))
+        if secret is None:  # the reader's client secret will not open: it needs reconnecting
+            return await self._refused(action, OAuthVerdict.SENDER_NEEDS_READER, actor, connector, now)
+        verifier, challenge = pkce_pair()
+        pending = Pending(
+            tenant_id=self._tenant, workspace_id=self._workspace, connector=connector, actor=actor,
+            binding=binding, client_id=client_id, client_secret=secret, verifier=verifier,
+            redirect_uri=redirect_uri, signed_at=signed, tenant=tenant, role="sender",
+        )  # fmt: skip
+        state = self._states.put(pending, now)
+        if state is None:
+            return await self._refused(action, OAuthVerdict.BUSY, actor, connector, now)
+        url = plan.provider_for(tenant).authorize_url(
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            scopes=SENDER_SCOPES[plan.provider_name],
+            state=state,
+            challenge=challenge,
+        )
+        await self._audit(action, OAuthVerdict.SENDER_STARTED, actor, connector, now)
+        say(self._log, "email_sender_started", source=connector, project=self._project, actor=actor)
+        return OAuthOutcome(
+            OAuthVerdict.SENDER_STARTED, says(OAuthVerdict.SENDER_STARTED, plan.provider_name), url
+        )
+
+    async def _sender_checked(self, connector: str) -> tuple[OAuthPlan, str, str | None] | OAuthVerdict:
+        """The plan, the reader's client id and directory, or why a sender cannot be added now."""
+        plan = self._plans(connector)
+        if plan is None or plan.connector != connector or plan.spec.oauth is None:
+            return OAuthVerdict.UNKNOWN_CONNECTOR
+        if plan.spec.applies_to != "any" and self._project not in plan.spec.applies_to:
+            return OAuthVerdict.NOT_FOR_PROJECT
+        row = await self._connections.get(connector)
+        client_id = None if row is None else row.settings.get("client_id")
+        mailbox = await Mailboxes(self._scope).get(connector)
+        if row is None or row.status != "live" or not isinstance(client_id, str) or mailbox is None:
+            return OAuthVerdict.SENDER_NEEDS_READER
+        sender = await EmailSenders(self._scope).get(connector)
+        if sender is not None and sender.status == "live":
+            return OAuthVerdict.SENDER_ALREADY
+        tenant = row.settings.get("tenant")
+        return plan, client_id, tenant if isinstance(tenant, str) else None
+
+    async def _proven_sender(
+        self, plan: OAuthPlan, pending: Pending, grant: TokenGrant, *, actor: str, now: datetime
+    ) -> OAuthOutcome:
+        """The sender's proof: exact send scopes, a lasting token, the mailbox's own address; then kept."""
+        action, connector = "connections.sender_finish", plan.connector
+        provider, tenant = plan.provider_name, pending.tenant
+        asked = SENDER_SCOPES[provider]
+        verdict = judge_grant(provider, asked, grant.scopes)
+        if verdict is not ScopeVerdict.EXACT:
+            revoked = await self._revoke(plan, grant.refresh_token or grant.access_token, connector, tenant)
+            refused = _SENDER_SCOPE_REFUSALS[verdict]
+            say(self._log, "email_scope_refused", source=connector, project=self._project,
+                reason=verdict.value, stage="sender connect")  # fmt: skip
+            await self._audit("email.scope_refused", refused, actor, connector, now, scopes=verdict.value,
+                              revoked=revoked, role=SENDER)  # fmt: skip
+            return OAuthOutcome(refused, says(refused, provider))
+        if grant.refresh_token is None:
+            await self._revoke(plan, grant.access_token, connector, tenant)
+            return await self._refused(action, OAuthVerdict.NO_REFRESH_TOKEN, actor, connector, now)
+        address = await self._sender_address(plan, pending, grant, now)
+        mailbox = await Mailboxes(self._scope).get(connector)
+        refusal: OAuthVerdict | None = None
+        if address is None:
+            refusal = OAuthVerdict.SENDER_NO_ADDRESS
+        elif mailbox is None:
+            refusal = OAuthVerdict.SENDER_NEEDS_READER
+        elif address != mailbox.address:
+            refusal = OAuthVerdict.SENDER_MISMATCH
+        if refusal is not None:
+            await self._revoke(plan, grant.refresh_token, connector, tenant)
+            return await self._refused(action, refusal, actor, connector, now)
+        return await self._store_sender(plan, grant.refresh_token, str(address), actor=actor, now=now)
+
+    async def _sender_address(
+        self, plan: OAuthPlan, pending: Pending, grant: TokenGrant, now: datetime
+    ) -> str | None:
+        """The address the sender's grant belongs to: Google's verified sign-in token, or Graph's ``/me``."""
+        if plan.provider_name != MICROSOFT:
+            return id_token_email(grant.id_token, pending.client_id, now)
+        try:
+            return (await plan.mailbox.profile(grant.access_token)).address
+        except SourceError:
+            return None
+
+    async def _store_sender(
+        self, plan: OAuthPlan, refresh: SecretStr, address: str, *, actor: str, now: datetime
+    ) -> OAuthOutcome:
+        """Seal the sender's token as ``oauth_sender``, write it live and audit, in one transaction."""
+        if self._sealer is None:  # pragma: no cover  # checked before the sign-in started
+            raise RuntimeError("the vault is not ready")
+        connector = plan.connector
+        sealed = self._sealer.seal(
+            self._slot(connector, SENDER_SLOT), refresh, expires_at=now + timedelta(days=TOKEN_DAYS),
+            access="read_write",
+        )  # fmt: skip
+        draft = self._draft("email.sender_connected", OAuthVerdict.SENDER_DONE, actor, connector, now,
+                            scopes=ScopeVerdict.EXACT.value)  # fmt: skip
+        kept = await EmailSenders(self._scope).connect(
+            connector, address=address, sealed=sealed, by=actor, at=now, audit=self._ledger.chained(draft)
+        )
+        if not kept:  # the reader stopped meanwhile: nothing was written
+            await self._revoke(plan, refresh, connector, None)
+            return await self._refused("connections.sender_finish", OAuthVerdict.SENDER_NEEDS_READER, actor,
+                                       connector, now)  # fmt: skip
+        say(self._log, "email_sender_connected", source=connector, project=self._project, actor=actor)
+        return OAuthOutcome(OAuthVerdict.SENDER_DONE, SAYS[OAuthVerdict.SENDER_DONE])
+
+    async def disconnect_sender(
+        self, connector: str, *, principal: Principal, channel: Channel, now: datetime
+    ) -> OAuthOutcome:
+        """Stop sending at once: the sender's token deleted, audited. No passkey (it only takes power away).
+
+        Not revoked at the provider: Google revokes per app and person, and the sender shares the reader's
+        OAuth client, so a revoke would also end reading. The token is gone from here, so nothing can send.
+        """
+        action, actor = SENDER_DISCONNECTED, principal.actor
+        if not authorize(
+            principal.role, Operation.DISCONNECT_EMAIL_SENDER, channel, step_up_at=None, now=now
+        ).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
+        if self._plans(connector) is None:
+            return await self._refused(action, OAuthVerdict.SENDER_NOT_CONNECTED, actor, connector, now)
+        draft = self._draft(action, OAuthVerdict.DONE, actor, connector, now, role=SENDER)
+        stopped = await EmailSenders(self._scope).stop(
+            connector, "disconnected", slot=self._slot(connector, SENDER_SLOT), by=actor, at=now,
+            code=SENDER_DISCONNECTED, audit=self._ledger.chained(draft),
+        )  # fmt: skip
+        if not stopped:
+            return await self._refused(action, OAuthVerdict.SENDER_NOT_CONNECTED, actor, connector, now)
+        say(self._log, "email_sender_disconnected", source=connector, project=self._project, actor=actor)
+        return OAuthOutcome(OAuthVerdict.DONE, "Done. Nothing can be sent from this mailbox now.")
+
     # ---- disconnect and remove
 
     async def disconnect(
@@ -743,16 +1005,24 @@ class OAuthControl:
         token = await self._opener(self._slot(connector, REFRESH_SLOT)) if revocable else None
         tenant = row.settings.get("tenant")
         revoked = await self._revoke(plan, token, connector, tenant) if token is not None else False
-        slots = (self._slot(connector, REFRESH_SLOT), self._slot(connector, SECRET_SLOT))
+        # Its sender (ADR-SEC-002) goes with it, in the same transaction: no reader, no sending.
+        slots = tuple(self._slot(connector, name) for name in (REFRESH_SLOT, SECRET_SLOT, SENDER_SLOT))
         draft = self._draft(action, OAuthVerdict.DONE, actor, connector, now, revoked=revoked)
+        then = partial(self._stop_sender, connector, actor, now)
         changed = await self._connections.change(
-            connector, status, slots=slots, by=actor, at=now, audit=self._ledger.chained(draft)
+            connector, status, slots=slots, by=actor, at=now, audit=self._ledger.chained(draft), then=then
         )
         if not changed:
             return await self._refused(action, OAuthVerdict.NOT_CONNECTED, actor, connector, now)
         say(self._log, "email_disconnected", source=connector, project=self._project, actor=actor,
             verdict=status)  # fmt: skip
         return OAuthOutcome(OAuthVerdict.DONE, "Done.")
+
+    async def _stop_sender(self, connector: str, actor: str, at: datetime, conn: Connection) -> None:
+        """The mailbox's sender stops with its reader (inside the reader's own transaction)."""
+        await stop_sender_in(
+            conn, self._scope, connector, "disconnected", by=actor, at=at, code=SENDER_DISCONNECTED
+        )
 
     # ---- what is kept and said
 

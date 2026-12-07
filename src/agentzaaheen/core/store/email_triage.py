@@ -124,11 +124,12 @@ class EmailForReview:
     mail_class: str | None
     category: str | None
     rule_ids: tuple[str, ...]
+    connector: str = ""  # its mailbox, so the page knows whether that mailbox can send (ADR-SEC-002)
 
 
 _ONE = """
 SELECT m.id, m.received_at, m.sender, m.subject, m.body, jsonb_array_length(m.attachments) AS attachments,
-    c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids
+    m.connector, c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids
 FROM agentzaaheen.email_messages AS m
 LEFT JOIN agentzaaheen.email_classifications AS c
     ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id
