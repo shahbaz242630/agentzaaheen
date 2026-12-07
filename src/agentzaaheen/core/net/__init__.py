@@ -63,6 +63,8 @@ Must never:
 from agentzaaheen.core.net.cert import CertProbe
 from agentzaaheen.core.net.claude import CLAUDE_HOST, ClaudeClient, ClaudeReply
 from agentzaaheen.core.net.client import (
+    RETRY_BUSY,
+    RETRY_SERVER_ERROR,
     DownloadPolicy,
     JsonClient,
     NetPolicy,
@@ -98,6 +100,8 @@ __all__ = [
     "CLAUDE_HOST",
     "HEALTHCHECKS_PING_HOST",
     "NTFY_HOST",
+    "RETRY_BUSY",
+    "RETRY_SERVER_ERROR",
     "AccessSource",
     "AccessToken",
     "CertProbe",
