@@ -359,6 +359,27 @@ def test_key_never_appears_in_errors_or_retry_logs(capsys: pytest.CaptureFixture
     assert FAKE_KEY not in logged
 
 
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(500, "net.retry_server_error"), (503, "net.retry_server_error"), (429, "net.retry_busy")],
+)
+def test_a_retry_log_line_names_a_code_with_plain_words(
+    status: int, code: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(status) if len(calls) == 1 else httpx.Response(200, json={"ok": 1})
+
+    assert get(handler) == {"ok": 1}
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if '"net_retry"' in line]
+    assert len(lines) == 1
+    assert lines[0]["reason"] == code
+    assert lines[0]["http_status"] == status
+    assert "no description" not in lines[0]["said"]
+
+
 @pytest.mark.parametrize("ip", ["169.254.169.254", "10.0.0.1", "[::1]"])
 def test_an_ip_literal_is_refused_even_if_someone_allowlists_it(ip: str) -> None:
     careless = NetPolicy(allowed_hosts=frozenset({ip, ip.strip("[]")}))
