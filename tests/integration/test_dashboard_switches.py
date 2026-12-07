@@ -813,7 +813,9 @@ def test_an_approved_replys_leak_check_reads_the_stored_names(laptop_url: Secret
             )
             source = await switches.name_source()
             assert source is not None
-            return (await source.known_names()).match_in("Grace wrote in.") is not None
+            known = await source.known_names()
+            assert known is not None  # the key is held, so the list is read (G24)
+            return known.match_in("Grace wrote in.") is not None
         finally:
             await switches.close()
             await db.close()
