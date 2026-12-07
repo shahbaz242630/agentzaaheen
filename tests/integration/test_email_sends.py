@@ -320,7 +320,8 @@ def test_a_second_reply_on_a_busy_thread_waits_and_a_recipient_gets_three_a_day(
             for n in range(3):
                 email_id = await _email(db, f"r{n}", thread=f"thread-{n}")
                 action = await _draft(db, email_id, key=f"draft-r{n}")
-                codes.append((await world.sending.send(SHOP, action, SIGNED, principal=ADMIN)).code)
+                # an owner: these emails are not classified yet, so only an owner may answer them
+                codes.append((await world.sending.send(SHOP, action, SIGNED, principal=OWNER)).code)
             return codes
 
     codes = run(body())
@@ -328,6 +329,31 @@ def test_a_second_reply_on_a_busy_thread_waits_and_a_recipient_gets_three_a_day(
     assert codes[1] is SendCode.THREAD_BUSY  # one in flight per thread: the maybe holds it
     assert codes[2:4] == [SendCode.SENT, SendCode.SENT]
     assert codes[4] is SendCode.RECIPIENT_CAP  # the maybe and two sent: three to this customer today
+
+
+@pytest.mark.parametrize(("mail_class", "code"), [("L2", SendCode.SENT), ("L4", SendCode.SEVERE_OWNER_ONLY)])
+def test_an_admin_sends_by_the_class_triage_gave_the_email(
+    test_db: ScratchDb, mail_class: str, code: SendCode
+) -> None:
+    async def body() -> SendCode:
+        async with open_db(test_db.app_url) as db:
+            world, action_id, email_id = await _ready_on(db)
+            async with db.scoped(TENANT, SHOP).connection() as conn:  # the class triage gave it (m0042)
+                await conn.execute(
+                    "INSERT INTO agentzaaheen.email_classifications (id, tenant_id, project_id, message_id,"
+                    " class, category, rule_ids, model, model_outcome, confidence, classified_at)"
+                    " VALUES (gen_random_uuid(), $1, $2, $3, $4, 'how_to', '{}', 'rules-only',"
+                    " 'triage.rules_only', NULL, $5)",
+                    TENANT,
+                    SHOP,
+                    email_id,
+                    mail_class,
+                    NOW,
+                )
+            world.sender.answer = SendAnswer("sent", "yes", "email.sent", "sent-1")
+            return (await world.sending.send(SHOP, action_id, SIGNED, principal=ADMIN)).code
+
+    assert run(body()) is code
 
 
 # ---- the database's own rules ----------------------------------------------------------------------------

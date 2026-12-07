@@ -484,6 +484,14 @@ def test_a_severe_reply_is_the_owners_alone() -> None:
     assert world.send(OWNER).code is SendCode.SENT
 
 
+def test_an_email_not_classified_yet_is_answered_by_an_owner_only() -> None:
+    world = _World()
+    world.pool.target = target_row(mail_class=None)  # triage has not read it yet: it may be severe
+    assert world.send(ADMIN).code is SendCode.SEVERE_OWNER_ONLY
+    assert world.sender.sent == []
+    assert world.send(OWNER).code is SendCode.SENT
+
+
 @pytest.mark.parametrize(
     ("changes", "code"),
     [

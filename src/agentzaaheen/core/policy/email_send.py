@@ -436,7 +436,8 @@ class EmailSending:
             principal.role, Operation.SEND_EMAIL, Channel.DASHBOARD, step_up_at=signed, now=now
         ).allowed:
             return SendCode.NOT_ALLOWED
-        severe = target.mail_class == SEVERE
+        # An email not classified yet may be severe: only an owner may answer it (fails closed).
+        severe = target.mail_class in {SEVERE, None}
         if (
             severe
             and not authorize(

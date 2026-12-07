@@ -197,7 +197,7 @@ SELECT m.id, m.connector, m.provider_message_id AS message_ref, m.provider_threa
     m.internet_message_id, m.sender, m.subject, m.received_at, c.class AS mail_class
 FROM agentzaaheen.email_messages AS m
 LEFT JOIN agentzaaheen.email_classifications AS c
-    ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.email_id = m.id
+    ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id
 WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.id = $3
 """
 _LOCK = "SELECT pg_advisory_xact_lock(hashtext('email-send:' || $1::text || ':' || $2::text))"
