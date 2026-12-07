@@ -2,7 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { EmailDraft, EmailDrafts } from "../api";
+import type { EmailDraft, EmailDrafts, EmailSend, EmailSends } from "../api";
 import { EmailDraftGrant, EmailDraftsPanel } from "./EmailDraftsPanel";
 
 const ID = "11111111-2222-4333-8444-555555555555";
@@ -29,6 +29,7 @@ const draft: EmailDraft = {
     mail_class: "L4",
     category: "money",
     rule_ids: ["severe.money"],
+    connector: "gmail",
   },
 };
 const page = (drafts: EmailDraft[], may_read = true): EmailDrafts => ({
@@ -40,7 +41,9 @@ const page = (drafts: EmailDraft[], may_read = true): EmailDrafts => ({
 
 type Route = [status: number, body: unknown];
 
-function serve(count: number, read: EmailDrafts, replies: Record<string, Route[]> = {}) {
+const SENDS_PATH = "/api/workspaces/eva/email-sends/read";
+
+function serve(count: number, read: EmailDrafts, replies: Record<string, Route[]> = {}, sends?: EmailSends) {
   const fetch = vi.fn((path: string, init?: RequestInit) => {
     if (init?.method !== "POST") {
       const body = path.endsWith("/email-draft-grants")
@@ -49,6 +52,9 @@ function serve(count: number, read: EmailDrafts, replies: Record<string, Route[]
       return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
     }
     if (path.endsWith("/email-drafts/read")) return Promise.resolve(new Response(JSON.stringify(read), { status: 200 }));
+    if (path === SENDS_PATH) {
+      return Promise.resolve(new Response(JSON.stringify(sends ?? { detail: "email_send.not_available" }), { status: sends ? 200 : 503 }));
+    }
     const [status, body] = replies[path]?.shift() ?? [404, { detail: "nope" }];
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   });
@@ -58,7 +64,7 @@ function serve(count: number, read: EmailDrafts, replies: Record<string, Route[]
 
 function posts(fetch: ReturnType<typeof serve>) {
   return (fetch.mock.calls as unknown as [string, RequestInit | undefined][])
-    .filter(([, init]) => init?.method === "POST")
+    .filter(([path, init]) => init?.method === "POST" && path !== SENDS_PATH)
     .map(([path, init]) => ({ path, body: JSON.parse((init?.body as string | undefined) ?? "{}") as unknown }));
 }
 
@@ -158,6 +164,116 @@ describe("EmailDraftsPanel", () => {
     );
     render(<EmailDraftsPanel slug="eva" name="Eva" />);
     expect(await screen.findByText(/did not answer/)).toBeInTheDocument();
+  });
+});
+
+describe("EmailDraftsPanel approve and send", () => {
+  class FakeCredential {
+    toJSON() {
+      return { id: "cred" };
+    }
+  }
+  function passkeys() {
+    vi.stubGlobal(
+      "PublicKeyCredential",
+      Object.assign(FakeCredential, {
+        parseCreationOptionsFromJSON: (o: unknown) => o,
+        parseRequestOptionsFromJSON: (o: unknown) => o,
+      }),
+    );
+    vi.stubGlobal("navigator", { credentials: { get: () => Promise.resolve(new FakeCredential()) } });
+    vi.stubGlobal("location", { hostname: "localhost", port: "8765" });
+  }
+  const routine = { ...draft, email: draft.email && { ...draft.email, mail_class: "L2", category: null, rule_ids: [] } };
+  const one = (state: string, says: string, action = ID): EmailSend => ({
+    action_id: action,
+    connector: "gmail",
+    email_id: EMAIL,
+    state,
+    reached: state === "maybe" ? "maybe" : null,
+    code: null,
+    says,
+    approved_at: "2026-12-07T09:30:00Z",
+    finished_at: null,
+  });
+  const sends = (live: boolean, list: EmailSend[] = []): EmailSends => ({ may_read: true, senders: { gmail: live }, sends: list });
+
+  it("offers Approve and send only with a live sender and a draft that passed the leak check", async () => {
+    serve(1, page([routine]), {}, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByRole("button", { name: "Approve and send" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy text" })).toBeInTheDocument(); // still there
+    cleanup();
+    serve(1, page([routine]), {}, sends(false));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByRole("button", { name: "Copy text" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve and send" })).toBeNull();
+    cleanup();
+    serve(1, page([{ ...routine, held: true }]), {}, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/Held by the leak check/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve and send" })).toBeNull();
+  });
+
+  it("says a severe draft is the owner's to approve, with the rules that fired", async () => {
+    serve(1, page([draft]), {}, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/Severe: only the owner can approve/)).toHaveTextContent("severe.money");
+  });
+
+  it("shows why a reply cannot be sent, and signs nothing", async () => {
+    const get = vi.fn();
+    serve(1, page([routine]), {
+      [`${BASE}/send/options`]: [[200, { ready: false, options: null, code: "email.names_check_off", says: "The customer-name check is off." }]],
+    }, sends(true));
+    vi.stubGlobal("navigator", { credentials: { get } });
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve and send" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The customer-name check is off.");
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("signs exactly that reply with Windows Hello, sends it and shows the result", async () => {
+    passkeys();
+    const after = sends(true, [one("sent", "Sent.")]);
+    const fetch = serve(1, page([routine]), {
+      [`${BASE}/send/options`]: [[200, { ready: true, options: { challenge: "c" }, code: null, says: null }]],
+      [`${BASE}/send`]: [[200, { sent: true, code: "email.sent", says: "Sent.", reached: "yes", sends: after }]],
+    }, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve and send" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Sent.");
+    expect(posts(fetch).find((p) => p.path === `${BASE}/send`)?.body).toEqual({ credential: { id: "cred" } });
+    expect(screen.getByRole("region", { name: "Recent sends" })).toHaveTextContent("Sent");
+  });
+
+  it("shows a refusal at send time as plain words", async () => {
+    passkeys();
+    serve(1, page([routine]), {
+      [`${BASE}/send/options`]: [[200, { ready: true, options: { challenge: "c" }, code: null, says: null }]],
+      [`${BASE}/send`]: [
+        [200, { sent: false, code: "email.already_answered", says: "Someone already replied.", reached: null, sends: sends(true) }],
+      ],
+    }, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Approve and send" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Someone already replied.");
+  });
+
+  it("badges each send's state", async () => {
+    const list = [
+      one("sending", "Being sent.", "a1111111-2222-4333-8444-555555555555"),
+      one("sent", "Sent.", "a2111111-2222-4333-8444-555555555555"),
+      one("failed", "Not sent.", "a3111111-2222-4333-8444-555555555555"),
+      one("maybe", "It may have been sent.", "a4111111-2222-4333-8444-555555555555"),
+    ];
+    serve(1, page([routine]), {}, sends(true, list));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    const region = await screen.findByRole("region", { name: "Recent sends" });
+    for (const label of ["Sending", "Sent", "Failed", "May have been sent, checking"]) {
+      expect(region).toHaveTextContent(label);
+    }
+    expect(region).toHaveTextContent("It may have been sent.");
   });
 });
 

@@ -308,6 +308,8 @@ export const EmailShown = z.strictObject({
   mail_class: z.string().nullable(),
   category: z.string().nullable(),
   rule_ids: z.array(z.string()),
+  // Its mailbox: a reply can be sent only from a mailbox with a live sender (ADR-SEC-002).
+  connector: z.string(),
 });
 export const EmailDraft = z.strictObject({
   id: z.uuid(),
@@ -331,6 +333,42 @@ export const EmailDrafts = z.strictObject({
 });
 export type EmailDrafts = z.infer<typeof EmailDrafts>;
 const DraftStepped = z.strictObject({ verdict: z.string(), detail: z.string().nullable(), page: EmailDrafts });
+// Approve and send (ADR-SEC-002, E5): which mailboxes can send (a live sender), and the newest sends with their
+// state and plain words. References and codes only: never an address or a word of the reply.
+export const EmailSend = z.strictObject({
+  action_id: z.uuid(),
+  connector: z.string(),
+  email_id: z.uuid(),
+  state: z.string(),
+  reached: z.string().nullable(),
+  code: z.string().nullable(),
+  says: z.string(),
+  approved_at: time,
+  finished_at: time.nullable(),
+});
+export type EmailSend = z.infer<typeof EmailSend>;
+export const EmailSends = z.strictObject({
+  may_read: z.boolean(),
+  senders: z.record(z.string(), z.boolean()),
+  sends: z.array(EmailSend),
+});
+export type EmailSends = z.infer<typeof EmailSends>;
+// Either Windows Hello options for exactly this reply, or why it cannot be sent now (plain words).
+const SendOptions = z.strictObject({
+  ready: z.boolean(),
+  options: z.record(z.string(), z.unknown()).nullable(),
+  code: z.string().nullable(),
+  says: z.string().nullable(),
+});
+export type SendOptions = z.infer<typeof SendOptions>;
+export const SendResult = z.strictObject({
+  sent: z.boolean(),
+  code: z.string(),
+  says: z.string(),
+  reached: z.string().nullable(),
+  sends: EmailSends,
+});
+export type SendResult = z.infer<typeof SendResult>;
 export type DraftStepped = z.infer<typeof DraftStepped>;
 const DraftGrants = z.strictObject({ agents: z.array(z.uuid()) });
 // A project's email triage lists (ADR-045 E3): VIP senders (addresses), the categories the model may call
@@ -871,6 +909,9 @@ export const MailboxView = z.strictObject({
   needs_reconnecting: z.boolean(),
   // Today's emails by class on the escalation ladder (ADR-045 E3): counts only, every class named.
   classes: z.record(MailClass, z.int().nonnegative()).nullable().optional(),
+  // Its sender beside the reader (ADR-SEC-002): live, failing, refused_now_writes or disconnected; null: none.
+  sender: z.string().nullable().optional(),
+  sender_check_code: z.string().nullable().optional(),
 });
 export type MailboxView = z.infer<typeof MailboxView>;
 // The sign-in part of a guide: the provider, the exact scopes to allow, the redirect path to register.
@@ -906,6 +947,7 @@ export const ProjectConnections = z.strictObject({ slug: item, name: z.string(),
 export type ProjectConnections = z.infer<typeof ProjectConnections>;
 export const ConnectionsPage = z.strictObject({ available: z.boolean(), projects: z.array(ProjectConnections) });
 export type ConnectionsPage = z.infer<typeof ConnectionsPage>;
+const SenderResult = z.strictObject({ code: z.string(), says: z.string(), page: ConnectionsPage });
 export const ConnectSetting = z.strictObject({
   name: z.string(),
   label: z.string(),
@@ -1316,6 +1358,11 @@ export const api = {
     postJson(`${draftPath(slug, id)}/edit`, { body }, DraftStepped),
   rejectEmailDraft: (slug: string, id: string) => postJson(`${draftPath(slug, id)}/reject`, {}, DraftStepped),
   emailDraftCopied: (slug: string, id: string) => postJson(`${draftPath(slug, id)}/copied`, {}, DraftStepped),
+  // Approve and send (ADR-SEC-002): options say why not, or sign exactly that reply; send runs every rule again.
+  emailSends: (slug: string) => postJson(`${workspacePath(slug)}/email-sends/read`, {}, EmailSends),
+  sendOptions: (slug: string, id: string) => postJson(`${draftPath(slug, id)}/send/options`, {}, SendOptions),
+  sendDraft: (slug: string, id: string, credential: unknown) =>
+    postJson(`${draftPath(slug, id)}/send`, { credential }, SendResult),
   // Letting an agent draft email replies: answers `tool_grant.needs_passkey` until Windows Hello signs exactly it.
   emailDraftGrants: async (slug: string) =>
     (await getJson(`${workspacePath(slug)}/email-draft-grants`, DraftGrants)).agents,
@@ -1470,6 +1517,14 @@ export const api = {
   oauthStart: async (slug: string, connector: string, input: OAuthClientInput, credential?: unknown) =>
     (await postJson(`${connectionPath(slug, connector)}/oauth/start`, { ...input, credential }, OAuthStarted)).url,
   oauthFinish: (back: OAuthReturn) => postJson("/api/oauth/finish", back, OAuthResult),
+  // A mailbox's sender beside its reader (ADR-SEC-002): start answers `connect.needs_passkey` until Windows Hello
+  // signs it; the sign-in comes back through the same finish. Disconnecting needs no passkey.
+  senderOptions: async (slug: string, connector: string) =>
+    (await postJson(`${connectionPath(slug, connector)}/sender/options`, {}, PasskeyOptions)).options,
+  senderStart: async (slug: string, connector: string, credential?: unknown) =>
+    (await postJson(`${connectionPath(slug, connector)}/sender/start`, { credential }, OAuthStarted)).url,
+  senderDisconnect: (slug: string, connector: string) =>
+    postJson(`${connectionPath(slug, connector)}/sender/disconnect`, {}, SenderResult),
   // The import banner (F21 slice 7): one Windows Hello touch signs the whole list; `attest` is the owner's word,
   // per "slug/connector", for each service that allows no write probe.
   importOffers: () => getJson("/api/connections/import", ImportPage),

@@ -648,7 +648,9 @@ def test_taking_a_mailbox_away_revokes_it_and_deletes_both_slots(how: str) -> No
     assert _take(setup, how).verdict is OAuthVerdict.DONE
     assert setup.google.revoked == [REFRESH.get_secret_value()]
     deleted = [args[3] for _, sql, args in setup.pool.touching("sealed_secrets") if "DELETE" in sql]
-    assert deleted == ["oauth_reader", "oauth_client_secret"]
+    assert deleted == ["oauth_reader", "oauth_client_secret", "oauth_sender"]  # its sender goes too
+    stopped = [args for _, sql, args in setup.pool.touching("email_senders") if "UPDATE" in sql]
+    assert [args[3] for args in stopped] == ["disconnected"]
     assert _codes(setup.pool) == ["connections.done"]
 
 

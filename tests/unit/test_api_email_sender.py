@@ -1,0 +1,114 @@
+"""The Connectors tab's sender routes (ADR-SEC-002): add a sender beside a reader, or stop it at once.
+
+Through the real :class:`OAuthControl` over the stand-ins of ``test_api_email_connect``: what the page
+sees is what the policy decided. No token, code or secret ever comes back in an answer.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from datetime import timedelta
+from urllib.parse import parse_qs, urlsplit
+
+from agentzaaheen.core.sdk.email import TokenGrant
+from agentzaaheen.core.sdk.email_send import GMAIL_SEND
+from tests.fixtures.principals import MEMBER
+from tests.unit.test_api_email_connect import _connection, _World, no_secret
+from tests.unit.test_policy_email_connect import ACCESS, CLIENT_ID, NOW, REFRESH
+
+BASE = "/api/connections/zaaheen/gmail/sender"
+
+
+def _part(value: object) -> str:
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+
+def sender_grant() -> TokenGrant:
+    claims = {"iss": "https://accounts.google.com", "aud": CLIENT_ID, "email": "support@example.com",
+              "email_verified": True, "exp": int((NOW + timedelta(hours=1)).timestamp())}  # fmt: skip
+    from pydantic import SecretStr  # noqa: PLC0415  # only this helper builds one
+
+    token = SecretStr(f"{_part({'alg': 'RS256'})}.{_part(claims)}.sig")
+    scopes = frozenset({GMAIL_SEND, "openid", "https://www.googleapis.com/auth/userinfo.email"})
+    return TokenGrant(access_token=ACCESS, scopes=scopes, refresh_token=REFRESH, id_token=token)
+
+
+def live() -> _World:
+    from tests.unit.test_policy_email_connect import _row  # noqa: PLC0415  # the reader's live row
+
+    world = _World(row=_row("live"), rows=[_connection()], answer=sender_grant())
+    original = world.pool.answer
+
+    def answer(sql: str) -> object:
+        if "SELECT 1 FROM agentzaaheen.workspace_connectors" in sql:  # the reader is still live
+            return 1
+        return original(sql)
+
+    world.pool.answer = answer  # type: ignore[method-assign]  # the reader is still live when kept
+    return world
+
+
+def test_sender_options_sign_adding_a_sender() -> None:
+    answered = live().post(f"{BASE}/options", {})
+    assert answered.status_code == 200, answered.text
+    assert answered.json() == {"options": {"challenge": "x"}}
+
+
+def test_sender_options_for_a_mailbox_with_no_reader_say_so() -> None:
+    answered = _World().post(f"{BASE}/options", {})
+    assert (answered.status_code, answered.json()["detail"]) == (409, "connect.sender_needs_reader")
+
+
+def test_adding_a_sender_starts_a_sign_in_that_asks_to_send_only_and_finishes_accepted() -> None:
+    world = live()
+    started = world.post(f"{BASE}/start", {"credential": {"id": "c"}})
+    assert started.status_code == 200, started.text
+    url = started.json()["url"]
+    assert world.google.urls[-1]["scopes"] == frozenset({GMAIL_SEND, "openid", "email"})
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    finished = world.post("/api/oauth/finish", {"state": state, "code": "fake-code-" + "c" * 20})
+    assert finished.status_code == 200, finished.text
+    body = finished.json()
+    assert (body["accepted"], body["code"]) == (True, "connect.sender_done")
+    no_secret(started.text, finished.text)
+
+
+def test_adding_a_sender_without_a_signature_asks_for_one() -> None:
+    answered = live().post(f"{BASE}/start", {})
+    assert (answered.status_code, answered.json()["detail"]) == (409, "connect.needs_passkey")
+
+
+def test_a_member_cannot_add_a_sender() -> None:
+    from tests.unit.test_policy_email_connect import _row  # noqa: PLC0415  # the reader's live row
+
+    world = _World(row=_row("live"), principal=MEMBER)
+    answered = world.post(f"{BASE}/start", {"credential": {"id": "c"}})
+    assert (answered.status_code, answered.json()["detail"]) == (403, "connect.not_allowed")
+
+
+def test_disconnecting_a_sender_says_done_and_gives_the_page() -> None:
+    world = live()
+    original = world.pool.answer
+
+    def answer(sql: str) -> object:
+        if "UPDATE agentzaaheen.email_senders SET status" in sql:
+            return "gmail"
+        return original(sql)
+
+    world.pool.answer = answer  # type: ignore[method-assign]  # a live sender to stop
+    answered = world.post(f"{BASE}/disconnect", {})
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["code"] == "connect.done"
+    assert "Nothing can be sent" in answered.json()["says"]
+    assert "projects" in answered.json()["page"]
+
+
+def test_disconnecting_a_sender_that_is_not_there_says_so() -> None:
+    answered = live().post(f"{BASE}/disconnect", {})
+    assert (answered.status_code, answered.json()["detail"]) == (409, "connect.sender_not_connected")
+
+
+def test_a_sender_route_for_a_service_not_offered_is_not_found() -> None:
+    answered = live().post("/api/connections/zaaheen/nothing/sender/options", {})
+    assert (answered.status_code, answered.json()["detail"]) == (404, "connect.unknown_connector")

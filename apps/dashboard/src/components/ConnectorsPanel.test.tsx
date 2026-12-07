@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -967,6 +967,57 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       "oauth_token_refused", "oauth_scopes_extra", "oauth_scopes_missing", "oauth_no_refresh_token", "oauth_read_failed"]) {
       expect(CONNECT_PROBLEM[`connect.${code}`]).toMatch(/\.$/);
     }
+  });
+
+  it("adds a sender with Windows Hello and the provider's sign-in, and disconnects it at once (ADR-SEC-002)", async () => {
+    browser();
+    const navigate = vi.fn();
+    const withSender = { ...MAIL_LIVE, mailbox: { ...MAILBOX, sender: "live", sender_check_code: "email.sender_ok" } };
+    const fetch = serve({
+      "GET /api/connections": [[200, page(MAIL_LIVE)]],
+      "POST /api/connections/eva/gmail/sender/start": [NEEDS, [200, { url: SIGN_IN }]],
+      "POST /api/connections/eva/gmail/sender/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign navigate={navigate} />);
+    expect(await screen.findByText(/add the scope gmail\.send/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Disconnect sender/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Add sender for Gmail on Eva" }));
+    await waitFor(() => {
+      expect(navigate).toHaveBeenCalledWith(SIGN_IN);
+    });
+    expect(sent(fetch).map((s) => s.path)).toEqual([
+      "/api/connections/eva/gmail/sender/start",
+      "/api/connections/eva/gmail/sender/options",
+      "/api/connections/eva/gmail/sender/start",
+    ]);
+    expect(sent(fetch)[2]?.body).toEqual({ credential: SIGNED });
+    cleanup();
+    const stopped = serve({
+      "GET /api/connections": [[200, page(withSender)]],
+      "POST /api/connections/eva/gmail/sender/disconnect": [
+        [200, { code: "connect.done", says: "Done. Nothing can be sent from this mailbox now.", page: page(MAIL_LIVE) }],
+      ],
+    });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText(/Sending is on/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Add sender/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect sender for Gmail on Eva" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Nothing can be sent from this mailbox now.");
+    expect(screen.getByRole("button", { name: "Add sender for Gmail on Eva" })).toBeInTheDocument();
+    expect(sent(stopped).map((s) => s.path)).toEqual(["/api/connections/eva/gmail/sender/disconnect"]);
+  });
+
+  it("says why a sender was refused and how a stopped sender stands", async () => {
+    browser();
+    const widened = { ...MAIL_LIVE, mailbox: { ...MAILBOX, sender: "refused_now_writes", sender_check_code: "email.sender_scopes_changed" } };
+    serve({
+      "GET /api/connections": [[200, page(widened)]],
+      "POST /api/connections/eva/gmail/sender/start": [[409, { detail: "connect.sender_needs_reader" }]],
+    });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText(/wider than sending/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add sender for Gmail on Eva" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.sender_needs_reader"));
   });
 });
 

@@ -125,6 +125,9 @@ class MailboxView(_View):
     needs_reconnecting: bool = False
     # Today's emails by class on the escalation ladder, L0 to L4 (ADR-045 E3): counts only. None: not counted.
     classes: dict[str, int] | None = None
+    # Its sender beside the reader (ADR-SEC-002): live, failing, refused_now_writes, disconnected; None: none.
+    sender: str | None = None
+    sender_check_code: str | None = None
 
 
 class OAuthGuideView(_View):
@@ -374,6 +377,8 @@ def mailbox_view(status: MailStatus, row: ConnectionRow) -> MailboxView:
         last_poll_code=status.last_poll_code,
         needs_reconnecting=row.status == "failing" and row.last_read_code == RECONNECT_CODE,
         classes=dict(status.classes) if status.classes else None,
+        sender=status.sender_status,
+        sender_check_code=status.sender_check_code,
     )
 
 

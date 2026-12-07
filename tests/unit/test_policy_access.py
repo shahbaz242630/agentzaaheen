@@ -34,7 +34,17 @@ OWNER_ONLY = {
     Operation.EDIT_TENANT_SETTINGS,
     Operation.EDIT_POLICY,
     Operation.TRUST_MODEL_HOST,  # customer data may go to a model host: the owner's word (ADR-046)
+    Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's word (ADR-SEC-002 rule 3)
 }
+
+
+def test_sending_a_reply_is_an_admins_passkey_a_severe_one_the_owners_and_a_sender_stops_freely() -> None:
+    assert ACCESS[Operation.SEND_EMAIL] == Rule(Role.ADMIN, step_up=True)
+    assert ACCESS[Operation.SEND_SEVERE_EMAIL] == Rule(Role.OWNER, step_up=True)
+    assert ACCESS[Operation.CONNECT_EMAIL_SENDER] == Rule(Role.ADMIN, step_up=True)
+    assert ACCESS[Operation.DISCONNECT_EMAIL_SENDER] == Rule(Role.ADMIN, step_up=False)
+    member = authorize(Role.MEMBER, Operation.SEND_EMAIL, Channel.DASHBOARD, step_up_at=FRESH, now=NOW)
+    assert (member.allowed, member.reason) == (False, "access.needs_admin")
 
 
 def test_risk_sets_cover_every_operation_exactly_once() -> None:

@@ -100,10 +100,12 @@ def token_answer(answer: HttpAnswer, vendor: str = "Google") -> TokenAnswer:
             NetErrorCode.BAD_RESPONSE, f"{vendor}'s token answer had no access token", status=answer.status
         )
     refresh = answer.body.get("refresh_token")
+    id_token = answer.body.get("id_token")  # only when openid was asked (the Gmail sender, ADR-SEC-002)
     return TokenGrant(
         access_token=SecretStr(access),
         scopes=scope_set(answer.body.get("scope")),
         refresh_token=SecretStr(refresh) if isinstance(refresh, str) and refresh else None,
+        id_token=SecretStr(id_token) if isinstance(id_token, str) and id_token else None,
     )
 
 

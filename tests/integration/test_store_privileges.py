@@ -171,6 +171,9 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "email_classifications": read_add,  # a class is written once and never changed or deleted
         # A workspace's triage lists (0047): added once, then its lists change (column grants), never deleted.
         "email_triage_settings": read_add,
+        # A sender and each send (0048): added, then only their status moves (column grants), never deleted.
+        "email_senders": read_add,
+        "email_sends": read_add,
     }
 
 

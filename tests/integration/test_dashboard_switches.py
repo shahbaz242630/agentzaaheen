@@ -797,6 +797,32 @@ def test_the_dashboards_runner_checks_findings_for_our_customers_names(laptop_ur
     assert run(body()) == "customer-pii"  # a stored customer's name: moved up to customer data
 
 
+def test_an_approved_replys_leak_check_reads_the_stored_names(laptop_url: SecretStr) -> None:
+    eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
+
+    async def body() -> bool:
+        switches = dashboard_switches.LaptopSwitches(
+            laptop_url, dashboard.load_plugins([]), {}, lambda: NOW,
+            site=Site(origin="http://localhost:8765"), names=PRINTER,
+        )  # fmt: skip
+        db = await Database.open(DatabaseSettings(dsn=laptop_url))
+        try:
+            pairs = {(p.kind.value, p.print) for p in prints_of(["Grace"], PRINTER)}
+            await NamePrints(db.scoped(laptop_db.LAPTOP_TENANT, eva.workspace_id)).add(
+                pairs, key_id=PRINTER.key_id, at=NOW
+            )
+            source = await switches.name_source()
+            assert source is not None
+            known = await source.known_names()
+            assert known is not None  # the key is held, so the list is read (G24)
+            return known.match_in("Grace wrote in.") is not None
+        finally:
+            await switches.close()
+            await db.close()
+
+    assert run(body()) is True  # the send's leak check (ADR-SEC-002) sees the names kept here
+
+
 def test_an_uploaded_plugin_reaches_the_laptop_database(ui: Path, laptop_url: SecretStr) -> None:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:

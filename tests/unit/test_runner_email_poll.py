@@ -389,6 +389,42 @@ def test_triage_failing_never_stops_reading(capsys: pytest.CaptureFixture[str]) 
     assert "classify one mailbox" in capsys.readouterr().err
 
 
+# ---- sends settled and the sender checked after each poll (ADR-SEC-002) --------------------------------
+
+
+@dataclass
+class _Sends:
+    fails: bool = False
+    seen: list[tuple[str, str]] = field(default_factory=list)
+
+    async def after_read(self, workspace_id: UUID, connector: str, reader_token: SecretStr) -> int:
+        self.seen.append((connector, reader_token.get_secret_value()))
+        if self.fails:
+            raise RuntimeError("bug")
+        return 1
+
+
+def test_each_read_mailbox_settles_its_sends_with_the_same_fresh_token() -> None:
+    sends = _Sends()
+    store = _Store(rows=[row()])
+    run(poller(store, sends=sends).round())
+    assert sends.seen == [("gmail", ACCESS.get_secret_value())]
+    broken = _Store()
+    broken.box = None  # a poll that read nothing new still had no token for settling: nothing settled
+    again = _Sends()
+    run(poller(broken, sends=again).round())
+    assert again.seen == []
+
+
+def test_settling_failing_never_stops_reading(capsys: pytest.CaptureFixture[str]) -> None:
+    store = _Store(rows=[row(), row()])
+    sends = _Sends(fails=True)
+    run(poller(store, sends=sends).round())
+    assert len(sends.seen) == 2
+    assert len(store.saved) == 2
+    assert "settle sends" in capsys.readouterr().err
+
+
 # ---- the 30-day blanking and the loop --------------------------------------------------------------
 
 

@@ -1,11 +1,12 @@
 """The ``email.draft`` tool: a reply to one stored email, only ever a proposal (ADR-045 slice E4).
 
 - **A draft, never a send.** ``email.draft`` is a DRAFT tool: the gate turns
-  every allowed call into a proposal (an Action row) and nothing leaves. In
-  E4 no one can approve-and-send an email draft (the proposals code has no
-  sender for ``email_thread``): an owner or admin copies the text and sends it
-  by hand from Gmail or Outlook. It is not outbound (drafting reaches nobody),
-  so the split-run rule lets a run that read email draft a reply.
+  every allowed call into a proposal (an Action row) and nothing leaves. Only a
+  person sends it: from E5 (ADR-SEC-002) an owner or admin approves exactly that
+  reply with their own passkey and the core's sender (``core.policy.email_send``,
+  never a model's tool) runs every rule again and sends it at most once; without
+  a sender they copy the text and send it by hand. It is not outbound (drafting
+  reaches nobody), so the split-run rule lets a run that read email draft a reply.
 - **The target is the email answered** (``email_thread``, the stored email's
   own id). The model names it with the ``email`` argument; the tool loop
   moves it into the gate-checked target before the gate sees the call, so it
