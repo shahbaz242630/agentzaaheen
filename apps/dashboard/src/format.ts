@@ -134,6 +134,10 @@ export const CONNECT_PROBLEM: Record<string, string> = {
   // Signing in with the customer's own OAuth app (ADR-045): a mailbox (Gmail at Google, Outlook at Microsoft). A
   // finished sign-in comes back with the server's own words for its provider; these cover the rest.
   "connect.oauth_started": "Sign in and allow read-only access. You come back here afterwards.",
+  // A mailbox's sender beside its reader (ADR-SEC-002): replies leave only on a person's passkey for that email.
+  "connect.sender_needs_reader": "Connect the mailbox for reading first: a sender is only added beside a working reader.",
+  "connect.sender_already_connected": "Sending is already connected for this mailbox.",
+  "connect.sender_not_connected": "Sending is not connected for this mailbox. Reload the page.",
   "connect.oauth_bad_client":
     "That client ID, secret or directory does not look right. Copy them again from your OAuth app (Google Cloud: the client ID ends .apps.googleusercontent.com; Microsoft Entra: the Application (client) ID, a GUID, and a client secret's Value).",
   "connect.oauth_busy": "Too many sign-ins are waiting. Try again in a few minutes.",

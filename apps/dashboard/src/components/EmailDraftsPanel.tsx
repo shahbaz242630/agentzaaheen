@@ -1,17 +1,20 @@
-import { Ban, Copy, Fingerprint, Mail, Pencil, SquareX, TriangleAlert, X } from "lucide-react";
+import { Ban, Copy, Fingerprint, Mail, Pencil, Send, SquareX, TriangleAlert, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
-import { ApiError, api, type DraftStepped, type EmailDraft, type EmailDrafts } from "../api";
-import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { ApiError, api, type DraftStepped, type EmailDraft, type EmailDrafts, type EmailSend, type EmailSends } from "../api";
+import { PasskeyProblem, sendDraftWithPasskey, withPasskeyIfNeeded } from "../passkey";
 import { BTN, BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
-// Email drafts (ADR-045 E4): replies an agent drafted, for a person to check. Nothing is sent by Agent
-// Zaaheen in this step: an owner or admin copies the text and sends it from Gmail or Outlook. Everyone sees
+// Email drafts (ADR-045 E4): replies an agent drafted, for a person to check. From E5 (ADR-SEC-002) an owner or
+// admin may approve and send one with their own passkey when the mailbox has a live sender (a severe L4 draft:
+// the owner only); otherwise they copy the text and send it from Gmail or Outlook. Everyone sees
 // how many wait; only owners and admins see the email and the reply. Both are someone else's words (the
 // customer's and a model's): shown as plain text only, never as markup, never with links or images.
 
 const REASON: Record<string, string> = {
+  "email_send.not_available": "Sending needs the laptop database and a connected mailbox.",
+  "email_send.store_unavailable": "The laptop database did not answer. Is it running?",
   "email_draft.read_only": "Email drafts need the laptop database. Start the dashboard with --switches.",
   "email_draft.store_unavailable": "The laptop database did not answer. Is it running?",
   "email_draft.not_allowed": "Only owners and admins can do that.",
@@ -50,6 +53,15 @@ function said(failure: unknown): string {
   return (code && REASON[code]) ?? "That did not work. Please try again.";
 }
 
+// A send's state as a badge (ADR-SEC-002 rule 6): sending, sent, failed, or maybe (it left, no clear answer).
+const STATE: Record<string, { label: string; tone: string }> = {
+  approved: { label: "Approved", tone: "border-line bg-raised text-body" },
+  sending: { label: "Sending", tone: "border-line-strong bg-well text-body" },
+  sent: { label: "Sent", tone: "border-line bg-raised text-ink" },
+  failed: { label: "Failed", tone: "border-alert-line bg-alert-soft text-ink" },
+  maybe: { label: "May have been sent, checking", tone: "border-warn-line bg-warn-soft text-ink" },
+};
+
 function when(iso: string | null): string {
   return iso === null ? "" : new Date(iso).toLocaleString();
 }
@@ -83,6 +95,7 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sends, setSends] = useState<EmailSends | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -95,7 +108,19 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
     };
     load().then(
       (data) => {
-        if (live) setPage(data);
+        if (!live) return;
+        setPage(data);
+        // Which mailboxes can send, and the newest sends: asked only when an approver has drafts to act on.
+        if (data.may_read && data.drafts.length > 0) {
+          api.emailSends(slug).then(
+            (found) => {
+              if (live) setSends(found);
+            },
+            () => {
+              if (live) setSends(null);
+            },
+          );
+        }
       },
       (failure: unknown) => {
         if (live) setProblem(said(failure));
@@ -131,6 +156,31 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
     }
     await step(() => api.emailDraftCopied(slug, draft.id), "Copied. Paste it into a reply in Gmail or Outlook.");
   }
+
+  async function send(draft: EmailDraft) {
+    setBusy(true);
+    setProblem(null);
+    setNote(null);
+    try {
+      const result = await sendDraftWithPasskey(slug, draft.id);
+      if ("refused" in result) {
+        setProblem(result.refused);
+        return;
+      }
+      setSends(result.sends);
+      if (result.sent) setNote(result.says);
+      else setProblem(result.says);
+      // The draft is no longer waiting once it was approved: read the page again.
+      setPage(await api.emailDrafts(slug));
+    } catch (failure) {
+      setProblem(said(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canSend = (draft: EmailDraft): boolean =>
+    !draft.held && draft.email !== null && sends?.senders[draft.email.connector] === true;
 
   if (page === null) {
     return (
@@ -183,6 +233,8 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
               draft={draft}
               checkOn={page.name_check}
               busy={busy}
+              canSend={canSend(draft)}
+              onSend={() => void send(draft)}
               onCopy={() => void copy(draft)}
               onEdit={(body) =>
                 void step(() => api.editEmailDraft(slug, draft.id, body), "Saved as a new draft by you. The old one was replaced.")
@@ -192,7 +244,29 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
           ))}
         </ul>
       )}
+      {sends !== null && sends.sends.length > 0 && <RecentSends sends={sends.sends} />}
     </Panel>
+  );
+}
+
+// The newest sends: state and plain words only (never the address or the reply's words).
+function RecentSends({ sends }: { sends: EmailSend[] }) {
+  return (
+    <section aria-label="Recent sends" className="flex flex-col gap-2 border-t border-line px-4 py-3">
+      <h3 className="text-[13px] font-medium text-ink">Recent sends</h3>
+      <ul className="flex flex-col gap-1.5">
+        {sends.map((item) => {
+          const state = STATE[item.state] ?? { label: item.state, tone: "border-line bg-raised text-body" };
+          return (
+            <li key={item.action_id} className="flex flex-wrap items-center gap-2 text-[13px] text-body">
+              <span className={`rounded border px-2 py-px text-xs ${state.tone}`}>{state.label}</span>
+              <span className="text-xs text-muted">{when(item.finished_at ?? item.approved_at)}</span>
+              <span>{item.says}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -200,12 +274,14 @@ interface ItemProps {
   draft: EmailDraft;
   checkOn?: boolean | null | undefined;
   busy: boolean;
+  canSend: boolean;
+  onSend: () => void;
   onCopy: () => void;
   onEdit: (body: string) => void;
   onReject: () => void;
 }
 
-function DraftItem({ draft, checkOn, busy, onCopy, onEdit, onReject }: ItemProps) {
+function DraftItem({ draft, checkOn, busy, canSend, onSend, onCopy, onEdit, onReject }: ItemProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.body);
   const field = useId();
@@ -251,6 +327,13 @@ function DraftItem({ draft, checkOn, busy, onCopy, onEdit, onReject }: ItemProps
           )}
         </div>
         <p className="text-xs text-muted">Drafted {when(draft.created_at)}</p>
+        {canSend && email?.mail_class === "L4" && (
+          <p className="inline-flex items-center gap-1.5 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">
+            <TriangleAlert className="size-4 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
+            Severe: only the owner can approve this reply.
+            {email.rule_ids.length > 0 ? ` Rules that fired: ${email.rule_ids.join(", ")}.` : ""}
+          </p>
+        )}
         {editing ? (
           <>
             <label htmlFor={field} className="text-xs text-muted">
@@ -292,8 +375,15 @@ function DraftItem({ draft, checkOn, busy, onCopy, onEdit, onReject }: ItemProps
           </>
         ) : (
           <>
+            {canSend && (
+              <button type="button" className={BTN_PRIMARY} disabled={busy} onClick={onSend}>
+                <Fingerprint className="size-4" aria-hidden="true" />
+                <Send className="size-4" aria-hidden="true" />
+                Approve and send
+              </button>
+            )}
             {!draft.held && (
-              <button type="button" className={BTN_PRIMARY} disabled={busy} onClick={onCopy}>
+              <button type="button" className={canSend ? BTN : BTN_PRIMARY} disabled={busy} onClick={onCopy}>
                 <Copy className="size-4" aria-hidden="true" />
                 Copy text
               </button>

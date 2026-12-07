@@ -1,7 +1,7 @@
 // Windows Hello through the browser's own WebAuthn (ADR-SEC-007, ADR-SEC-010). The server
 // makes the options and checks the answers; this file only hands them over.
 // It uses the browser's JSON helpers (Chrome and Edge 129+), so no library.
-import { ApiError, api, type Decided, type PasskeysPage, type RegistryPage } from "./api";
+import { ApiError, api, type Decided, type PasskeysPage, type RegistryPage, type SendResult } from "./api";
 
 export class PasskeyProblem extends Error {
   constructor(readonly reason: "unsupported" | "wrong_address" | "cancelled") {
@@ -147,6 +147,19 @@ export async function approveProposalWithPasskey(slug: string, id: string): Prom
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
   return api.approveProposal(slug, id, asJson(credential));
+}
+
+// Approve and send one email draft (ADR-SEC-002): the server first says whether it may be sent now (if not,
+// why, and nothing is signed); then Windows Hello signs exactly that reply and the server sends it at most once.
+export async function sendDraftWithPasskey(slug: string, id: string): Promise<SendResult | { refused: string }> {
+  const ask = await api.sendOptions(slug, id);
+  if (!ask.ready || ask.options === null) return { refused: ask.says ?? "It cannot be sent right now." };
+  ready();
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(
+    ask.options as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
+  return api.sendDraft(slug, id, asJson(credential));
 }
 
 // Add a passkey on this device (ADR-042): Windows Hello first signs with one of your existing passkeys

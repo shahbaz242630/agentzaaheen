@@ -17,6 +17,7 @@ import {
   Plug,
   PlugZap,
   ScanFace,
+  Send,
   ShieldAlert,
   ShieldCheck,
   ShieldQuestion,
@@ -321,6 +322,62 @@ function MailboxLine({ mailbox }: { mailbox: MailboxView }) {
   );
 }
 
+// A mailbox's sender beside its reader (ADR-SEC-002): its status in plain words, and what to allow first.
+const SENDER_WORDS: Record<string, string> = {
+  live: "Sending is on: a reply leaves only when an owner or admin approves that exact email with their passkey.",
+  failing: "Sending stopped: the provider no longer accepts the sender's access. Add the sender again.",
+  refused_now_writes: "Sending stopped: the sender's access became wider than sending. Add it again allowing only sending.",
+  disconnected: "Sending is off. Replies can be copied and sent by hand.",
+};
+
+export function senderGuide(provider: string | null | undefined): string {
+  return provider === "microsoft"
+    ? "To send replies: add the delegated permission Mail.Send to your app in Microsoft Entra (an admin may need to grant it), then sign in with this same mailbox."
+    : "To send replies: add the scope gmail.send to your OAuth consent screen's data access in Google Cloud, then sign in with this same mailbox.";
+}
+
+interface SenderProps {
+  service: ConnectService;
+  where: string;
+  busy: boolean;
+  canSign: boolean;
+  onAdd: () => void;
+  onStop: () => void;
+}
+
+// Only on a live signed-in mailbox card: Add sender (a passkey, then the provider's sign-in) or Disconnect sender.
+function SenderLine({ service, where, busy, canSign, onAdd, onStop }: SenderProps) {
+  const mailbox = service.mailbox;
+  if (service.write_proof !== "scopes" || service.status !== "live" || mailbox == null) return null;
+  const sender = mailbox.sender ?? null;
+  const live = sender === "live";
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="text-xs text-muted">{sender === null ? senderGuide(service.provider) : (SENDER_WORDS[sender] ?? sender)}</p>
+      {sender !== null && !live && <p className="text-xs text-muted">{senderGuide(service.provider)}</p>}
+      <div className="flex flex-wrap gap-2">
+        {live ? (
+          <button type="button" disabled={busy} aria-label={`Disconnect sender for ${where}`} onClick={onStop} className={BUTTON_GHOST}>
+            <Unplug className="size-3.5" aria-hidden="true" />
+            Disconnect sender
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy || !canSign}
+            aria-label={`Add sender for ${where}`}
+            onClick={onAdd}
+            className={BUTTON_GHOST}
+          >
+            <Send className="size-3.5" aria-hidden="true" />
+            Add sender
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ServiceLine({ service }: { service: ConnectService }) {
   const name = service.display_name;
   const signedIn = service.write_proof === "scopes";
@@ -401,6 +458,8 @@ interface GridProps {
   onStart: (start: Start) => void;
   onDisconnect: (project: ProjectConnections, service: ConnectService) => void;
   onRemove: (project: ProjectConnections, service: ConnectService) => void;
+  onAddSender: (project: ProjectConnections, service: ConnectService) => void;
+  onStopSender: (project: ProjectConnections, service: ConnectService) => void;
 }
 
 function removeId(project: ProjectConnections, service: ConnectService): string {
@@ -454,7 +513,7 @@ function RemoveConfirm({ service, project, keyless = false, busy, onRemove, onCa
   );
 }
 
-function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProps) {
+function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove, onAddSender, onStopSender }: GridProps) {
   // Which connection's Remove is asking to be confirmed, and where focus goes back after Cancel.
   const [asking, setAsking] = useState<string | null>(null);
   const returnTo = useRef<string | null>(null);
@@ -493,6 +552,18 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove }: GridProp
                       )}
                     </div>
                     <ServiceLine service={service} />
+                    <SenderLine
+                      service={service}
+                      where={where}
+                      busy={busy}
+                      canSign={canSign}
+                      onAdd={() => {
+                        onAddSender(project, service);
+                      }}
+                      onStop={() => {
+                        onStopSender(project, service);
+                      }}
+                    />
                     <div className="flex flex-wrap gap-2">
                       {(OPEN.has(service.status) || canReconnect(service)) && (
                         <button
@@ -1602,6 +1673,42 @@ export function ConnectorsPanel({ canSign, navigate }: Props) {
           takeAway(
             api.disconnect(project.slug, service.connector),
             `${service.display_name} is disconnected from ${project.name}.${needsKey(service) ? " Its key was deleted." : ""}`,
+          );
+        }}
+        onAddSender={(project, service) => {
+          // Windows Hello signs adding a sender to this mailbox; then the browser goes to the provider's sign-in,
+          // which comes back through the same finish as Connect. Nothing is kept until the grant is proven.
+          setBusy(true);
+          setProblem(null);
+          setDone(null);
+          withPasskeyIfNeeded(
+            () => api.senderStart(project.slug, service.connector),
+            () => api.senderOptions(project.slug, service.connector),
+            (credential) => api.senderStart(project.slug, service.connector, credential),
+          ).then(
+            (url) => {
+              (navigate ?? leaveFor)(url);
+            },
+            (failure: unknown) => {
+              setProblem(connectSaid(failure));
+              setBusy(false);
+            },
+          );
+        }}
+        onStopSender={(project, service) => {
+          setBusy(true);
+          setProblem(null);
+          setDone(null);
+          api.senderDisconnect(project.slug, service.connector).then(
+            (result) => {
+              setLoad({ state: "ready", data: result.page });
+              setDone(result.says);
+              setBusy(false);
+            },
+            (failure: unknown) => {
+              setProblem(connectSaid(failure));
+              setBusy(false);
+            },
           );
         }}
         onRemove={(project, service) => {
