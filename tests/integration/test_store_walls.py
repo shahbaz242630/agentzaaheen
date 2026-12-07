@@ -73,6 +73,7 @@ from agentzaaheen.core.store import (
 )
 from agentzaaheen.core.store.db import _SET_SCOPE as SET_SCOPE  # the exact statement the store runs
 from agentzaaheen.core.store.email import EmailMessages, start_in
+from agentzaaheen.core.store.email_settings import EmailSettingsRows, TriageListsRow
 from agentzaaheen.core.store.email_triage import Classification, EmailTriageRows
 from agentzaaheen.core.store.tool_grants import ToolGrant, ToolGrantRows
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
@@ -240,6 +241,9 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             NOW,
         )
         await EmailTriageRows(here).save(walled_class)
+        await EmailSettingsRows(here).save(  # and the workspace's triage lists (0047)
+            TriageListsRow(("vip@example.com",), ("thanks",), ("en",), CHAIRMAN, NOW), before=None
+        )
         host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
             "http://127.0.0.1:8766", private=True, search=False, now=NOW
         )
@@ -494,4 +498,5 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "board_messages" in left
     assert "agent_mcp_tools" in left
     assert "agent_tool_grants" in left
+    assert "email_triage_settings" in left
     assert {t: n for t, n in left.items() if n} == {}

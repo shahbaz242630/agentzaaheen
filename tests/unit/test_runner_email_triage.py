@@ -32,9 +32,11 @@ from agentzaaheen.core.sdk.email_triage import (
     ModelOutcome,
     ModelVerdict,
     Triage,
+    TriageSettings,
 )
 from agentzaaheen.core.store import ConnectionRow, Scoped, WorkspaceRow
 from agentzaaheen.core.store.email import MailboxRow
+from agentzaaheen.core.store.email_settings import TriageListsRow
 from agentzaaheen.core.store.email_triage import Classification, WaitingEmail
 
 NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
@@ -73,6 +75,7 @@ class _Store:
     already: set[UUID] = field(default_factory=set)
     saved: list[tuple[UUID, Triage]] = field(default_factory=list)
     asked: list[int] = field(default_factory=list)
+    lists: TriageSettings = field(default_factory=TriageSettings)
 
     async def waiting(self, row: ConnectionRow, limit: int) -> Sequence[WaitingEmail]:
         self.asked.append(limit)
@@ -80,6 +83,9 @@ class _Store:
 
     async def own_address(self, row: ConnectionRow) -> str | None:
         return self.address
+
+    async def settings(self, row: ConnectionRow) -> TriageSettings:
+        return self.lists
 
     async def workspace_name(self, row: ConnectionRow) -> str:
         return "Shop"
@@ -221,7 +227,42 @@ def test_the_alert_wording_is_fixed() -> None:
 def test_facts_of_carries_what_the_rules_read() -> None:
     item = waiting(thread_position=3, precedence="bulk")
     facts = facts_of(item)
-    assert (facts.thread_position, facts.precedence, facts.reply_to) == (3, "bulk", None)
+    assert (facts.thread_position, facts.precedence, facts.reply_to, facts.reply_to_flag) == (
+        3,
+        "bulk",
+        None,
+        None,
+    )
+    other = facts_of(waiting(reply_to="elsewhere@example.net", reply_to_flag="several"))
+    assert (other.reply_to, other.reply_to_flag) == ("elsewhere@example.net", "several")
+
+
+def test_the_workspaces_lists_steer_the_rules_and_the_model() -> None:
+    vip = waiting(sender="vip@example.com")
+    lists = TriageSettings(
+        vip_senders=frozenset({"vip@example.com"}), routine_categories=frozenset({"how_to"})
+    )
+    store = _Store([vip, waiting()], lists=lists)
+    run(job(store, _Model(verdict("L1", "how_to"))).round(row(), "shop"))
+    (_, from_vip), (_, plain) = store.saved
+    assert (from_vip.mail_class, from_vip.rule_ids) == (MailClass.L3, ("high.vip",))
+    assert plain.mail_class is MailClass.L1  # on the routine list: the model's L1 stands
+    no_lists = _Store([waiting()])
+    run(job(no_lists, _Model(verdict("L1", "how_to"))).round(row(), "shop"))
+    assert no_lists.saved[0][1].mail_class is MailClass.L2  # nothing routine by default
+
+
+def test_a_reply_to_that_differs_or_names_several_is_l3() -> None:
+    store = _Store([
+        waiting(reply_to="elsewhere@example.net"),
+        waiting(reply_to="customer@example.com", reply_to_flag="several"),
+        waiting(reply_to="customer@example.com"),
+    ])  # fmt: skip
+    run(job(store, _Model(verdict())).round(row(), "shop"))
+    differs, several, same = (t for _, t in store.saved)
+    assert "high.reply_to_differs" in differs.rule_ids
+    assert "high.reply_to_differs" in several.rule_ids
+    assert same.rule_ids == ()
 
 
 # ---- the model -------------------------------------------------------------------------------------------
@@ -316,9 +357,21 @@ class _Workspaces:
         return [WorkspaceRow(WORKSPACE, "shop", "Shop")]
 
 
+class _Settings:
+    row: TriageListsRow | None = None
+
+    def __init__(self, scope: object) -> None:
+        pass
+
+    async def get(self) -> TriageListsRow | None:
+        return _Settings.row
+
+
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> tuple[StoreTriage, _Ledger, _Scope]:
     monkeypatch.setattr(module, "EmailTriageRows", _Rows)
+    monkeypatch.setattr(module, "EmailSettingsRows", _Settings)
+    _Settings.row = None
     monkeypatch.setattr(module, "Mailboxes", _Mailboxes)
     monkeypatch.setattr(module, "WorkspaceRows", _Workspaces)
     _Rows.kept = []
@@ -380,3 +433,16 @@ def test_the_store_reads_waiting_emails_the_address_and_the_name(
         assert run(triage_store.own_address(row())) is None
     finally:
         _Mailboxes.box = MailboxRow("gmail", "support@example.com", NOW, None, None, None, 0)
+
+
+def test_the_store_reads_the_workspaces_lists_or_the_defaults(
+    store: tuple[StoreTriage, _Ledger, _Scope],
+) -> None:
+    triage_store, _, _ = store
+    assert run(triage_store.settings(row())) == TriageSettings()
+    _Settings.row = TriageListsRow(("vip@example.com",), ("thanks",), ("ar", "en"), "user:x", NOW)
+    assert run(triage_store.settings(row())) == TriageSettings(
+        vip_senders=frozenset({"vip@example.com"}),
+        routine_categories=frozenset({"thanks"}),
+        languages=frozenset({"ar", "en"}),
+    )

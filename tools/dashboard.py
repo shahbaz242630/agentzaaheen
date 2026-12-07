@@ -216,6 +216,7 @@ from tools.dashboard_switches import (
     LaptopCustomMcp,
     LaptopCustomPlugins,
     LaptopEmailDrafts,
+    LaptopEmailSettings,
     LaptopModelKeys,
     LaptopProposals,
     LaptopServerTokens,
@@ -976,6 +977,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         proposals=LaptopProposals(switches) if switches is not None else None,
         email_drafts=LaptopEmailDrafts(switches) if switches is not None else None,  # ADR-045 E4
         draft_grants=LaptopToolGrants(switches) if switches is not None else None,
+        email_settings=LaptopEmailSettings(switches) if switches is not None else None,  # ADR-045 E3 lists
         board=LaptopBoard(switches) if switches is not None else None,
         folders=laptop_folders,
         session=_gate(switches, directory, clock) if not ns.no_sign_in else None,

@@ -10,16 +10,20 @@ from pydantic import SecretStr, ValidationError
 from agentzaaheen.core.sdk.email import (
     BODY_KEPT,
     MAX_BODY_BYTES,
+    MAX_REPLY_TO_CHARS,
+    MAX_REPLY_TO_ITEMS,
     Attachment,
     MailMessage,
     ScopeVerdict,
     TokenGrant,
     TokenRefused,
+    address_items,
     capped_body,
     judge_scopes,
     oauth_code,
     one_line,
     plain_address,
+    reply_to_of,
     scope_set,
 )
 
@@ -138,6 +142,11 @@ def test_a_message_keeps_its_body_thirty_days() -> None:
         {"list_id": "bad\x07"},
         {"body": "x" * (MAX_BODY_BYTES + 1)},
         {"message_id": "has space"},
+        {"reply_to": "not an address"},
+        {"reply_to": "a@b\x07.example"},
+        {"reply_to": None, "reply_to_flag": "several"},
+        {"reply_to": "a@example.com", "reply_to_flag": "unreadable"},
+        {"reply_to_flag": "many"},
     ],
 )
 def test_a_message_that_breaks_a_rule_is_refused(changes: dict[str, object]) -> None:
@@ -147,3 +156,52 @@ def test_a_message_that_breaks_a_rule_is_refused(changes: dict[str, object]) -> 
 
 def test_loop_headers_may_be_missing() -> None:
     assert message(auto_submitted=None, list_id="<list.example.com>").list_id == "<list.example.com>"
+
+
+def test_a_message_keeps_its_reply_to_and_flag() -> None:
+    assert (message().reply_to, message().reply_to_flag) == (None, None)
+    several = message(reply_to="a@example.com", reply_to_flag="several")
+    assert (several.reply_to, several.reply_to_flag) == ("a@example.com", "several")
+    assert message(reply_to=None, reply_to_flag="unreadable").reply_to is None
+
+
+def test_a_header_lists_its_addresses_split_outside_quotes_and_angles() -> None:
+    header = (
+        '"Shop, Help" <help@example.com>, other@example.net , '
+        + '<odd,one@example.org>, "a \\" quote, x" <q@x.example>'
+    )
+    assert address_items(header) == [
+        '"Shop, Help" <help@example.com>',
+        "other@example.net",
+        "<odd,one@example.org>",
+        '"a \\" quote, x" <q@x.example>',
+    ]
+    assert address_items(" , ,") == []
+    assert address_items("a@example.com" + "x" * (MAX_REPLY_TO_CHARS + 10) + ", b@example.com") == [
+        "a@example.com" + "x" * (MAX_REPLY_TO_CHARS - len("a@example.com"))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("items", "expected"),
+    [
+        ([], (None, None)),
+        (["", "  "], (None, None)),
+        (["Shop <Help@Example.com>"], ("help@example.com", None)),
+        (["help@example.com", "HELP@example.com"], ("help@example.com", None)),  # one address, written twice
+        (["a@example.com", "b@example.com"], ("a@example.com", "several")),
+        (["a@example.com", "no address here"], ("a@example.com", "several")),
+        (["a@example.com", None], ("a@example.com", "several")),
+        (["no address here"], (None, "unreadable")),
+        ([None], (None, "unreadable")),
+    ],
+)
+def test_the_reply_to_is_one_address_and_a_flag(
+    items: list[str | None], expected: tuple[str | None, str | None]
+) -> None:
+    assert reply_to_of(items) == expected
+
+
+def test_a_reply_to_reads_only_so_many_entries() -> None:
+    many = ["first@example.com"] * MAX_REPLY_TO_ITEMS + ["late@example.com"]
+    assert reply_to_of(many) == ("first@example.com", None)  # the late one is never read

@@ -61,6 +61,8 @@ class WaitingEmail:
     list_id: str | None
     precedence: str | None
     thread_position: int
+    reply_to: str | None = None  # the Reply-To's first address (0047; None on emails read before it)
+    reply_to_flag: str | None = None  # "several" or "unreadable"
 
 
 @dataclass(frozen=True)
@@ -134,7 +136,7 @@ WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.id = $3
 """
 _WAITING = """
 SELECT m.id, m.connector, m.sender, m.subject, m.body, jsonb_array_length(m.attachments) AS attachments,
-    m.spf, m.dkim, m.dmarc, m.auto_submitted, m.list_id, m.precedence,
+    m.spf, m.dkim, m.dmarc, m.auto_submitted, m.list_id, m.precedence, m.reply_to, m.reply_to_flag,
     (SELECT count(*) FROM agentzaaheen.email_messages AS t
         WHERE t.tenant_id = m.tenant_id AND t.project_id = m.project_id AND t.connector = m.connector
             AND t.provider_thread_id = m.provider_thread_id AND t.received_at <= m.received_at)

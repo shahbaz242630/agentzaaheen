@@ -252,6 +252,28 @@ def test_an_email_with_no_text_keeps_an_empty_body_and_its_loop_headers() -> Non
     assert (message.body, message.auto_submitted, message.list_id, message.precedence) == (
         "", "auto-replied", "<news.example.com>", "bulk",
     )  # fmt: skip
+    assert (message.reply_to, message.reply_to_flag) == (None, None)  # no Reply-To header
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (['"Help, Shop" <Help@Example.com>'], ("help@example.com", None)),
+        (["help@example.com, other@example.net"], ("help@example.com", "several")),
+        (["help@example.com", "other@example.net"], ("help@example.com", "several")),  # two headers
+        (["help@example.com", "HELP@example.com"], ("help@example.com", None)),
+        (["not an address"], (None, "unreadable")),
+        ([""], (None, None)),
+    ],
+)
+def test_the_reply_to_header_is_kept_as_one_address_and_a_flag(
+    values: list[str], expected: tuple[str | None, str | None]
+) -> None:
+    named = [{"name": "Reply-To", "value": value} for value in values]
+    payload = {**PLAIN, "headers": [*headers(from_="customer@example.com"), *named]}
+    message = run(cut_down(full(payload)))
+    assert message is not None
+    assert (message.reply_to, message.reply_to_flag) == expected
 
 
 @pytest.mark.parametrize(
