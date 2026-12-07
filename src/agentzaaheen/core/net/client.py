@@ -41,6 +41,9 @@ from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.sdk import elapsed_ms, event, get_logger, note, say, span
 
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+# The codes a retry's log line gives (each has plain words in the error catalogue).
+RETRY_BUSY = "net.retry_busy"  # 429, or a vendor's 403 "slow down"
+RETRY_SERVER_ERROR = "net.retry_server_error"  # 500, 502, 503, 504
 _AUTH_STATUSES = frozenset({401, 403})
 # Some vendors (GitHub) answer 403 when slowing a caller down; its headers tell it from a refused key.
 _FORBIDDEN = 403
@@ -280,7 +283,7 @@ class JsonClient:
                         else NetErrorCode.SERVER_ERROR
                     )
                     raise NetError(code, "gave up after retries", status=status)
-                await self._back_off(attempt, retry_after, path, f"http_{status}")
+                await self._back_off(attempt, retry_after, path, f"http_{status}", status=status)
         except NetError as exc:
             exc.at(f"{method} {path}", attempt or None, self._policy.max_attempts)
             raise
@@ -379,12 +382,26 @@ class JsonClient:
     async def _read_capped(self, response: httpx.Response) -> bytes:
         return await read_capped(response, self._policy.max_response_bytes)
 
-    async def _back_off(self, attempt: int, retry_after: str | None, path: str, reason: str) -> None:
+    async def _back_off(
+        self, attempt: int, retry_after: str | None, path: str, reason: str, *, status: int | None = None
+    ) -> None:
         delay = self._jitter() * min(self._policy.max_delay_s, self._policy.base_delay_s * 2 ** (attempt - 1))
         if retry_after is not None and retry_after.strip().isdigit():
             delay = max(delay, float(retry_after.strip()))
         delay = min(delay, self._policy.max_delay_s)
-        say(self._log, "net_retry", path=path, attempt=attempt, reason=reason, delay_s=round(delay, 2))
+        if status is None:
+            say(self._log, "net_retry", path=path, attempt=attempt, reason=reason, delay_s=round(delay, 2))
+        else:  # the log names a code with plain words (and the status); the trace keeps "http_<status>"
+            said = RETRY_BUSY if status in {_FORBIDDEN, 429} else RETRY_SERVER_ERROR
+            say(
+                self._log,
+                "net_retry",
+                path=path,
+                attempt=attempt,
+                reason=said,
+                http_status=status,
+                delay_s=round(delay, 2),
+            )
         event("retry", {"agentzaaheen.attempt": attempt, "agentzaaheen.reason": reason})
         await self._sleep(delay)
 

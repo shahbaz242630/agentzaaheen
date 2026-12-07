@@ -73,6 +73,16 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "{vendor}'s servers failed (a 5xx error) on every retry.",
         _WAIT,
     ),
+    "net.retry_busy": (
+        "{vendor} asked us to slow down, so Agent Zaaheen waits and tries again.",
+        "Too many requests in a short time (a 429, or a 'slow down' 403); one wait usually clears it.",
+        "Nothing to do unless it keeps failing; then a 'slow down' error follows with its own fix.",
+    ),
+    "net.retry_server_error": (
+        "{vendor} had a short error on its side, so Agent Zaaheen waits and tries again.",
+        "{vendor}'s servers failed once (a 5xx error); this is usually brief and the retry works.",
+        "Nothing to do unless it keeps failing; then a 'server error' follows with its own fix.",
+    ),
     "net.client_error": (
         "{vendor} rejected our request.",
         "The request no longer matches what {vendor} expects; its API may have changed.",
