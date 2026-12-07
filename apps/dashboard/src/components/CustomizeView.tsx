@@ -30,6 +30,7 @@ import { McpPanel, mcpProblem } from "./McpPanel";
 import { ServerTokenPanel } from "./ServerTokenPanel";
 import { ModelHostsPanel } from "./ModelHostsPanel";
 import { ModelKeyPanel } from "./ModelKeyPanel";
+import { NameCheckPanel } from "./NameCheckPanel";
 import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
 import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
@@ -92,6 +93,8 @@ interface Props {
   onChange: (page: RegistryPage) => void;
   // The settings were saved: the frame, the clock and the greeting follow them at once.
   onSettings?: (saved: TenantSettings) => void;
+  // Opened from the drafts page's "set it up" link: the Settings tab, scrolled to Customer names (G24).
+  focusNames?: boolean;
 }
 
 function matches(query: string, ...texts: string[]): boolean {
@@ -99,8 +102,8 @@ function matches(query: string, ...texts: string[]): boolean {
   return wanted === "" || texts.some((text) => text.toLowerCase().includes(wanted));
 }
 
-export function CustomizeView({ page, projectName, onChange, onSettings }: Props) {
-  const [tab, setTab] = useState<Tab>("connector");
+export function CustomizeView({ page, projectName, onChange, onSettings, focusNames = false }: Props) {
+  const [tab, setTab] = useState<Tab>(focusNames ? "settings" : "connector");
   const [shelf, setShelf] = useState<Shelf>("yours");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -467,6 +470,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings }: Props
             <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
           )}
           <ModelHostsPanel canSign={canSign} />
+          <NameCheckPanel focus={focusNames} />
         </div>
       ) : tab === "mcp" ? (
         mcp !== null ? (

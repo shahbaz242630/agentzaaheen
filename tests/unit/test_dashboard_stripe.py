@@ -238,6 +238,7 @@ def test_the_customize_page_shows_stripe_feeding_zaaheen(ui: Path) -> None:
         "GET /v1/charges",
         "GET /v1/refunds",
         "GET /v1/disputes",
+        "GET /v1/customers",
     ]
 
 

@@ -22,6 +22,10 @@ INSERT INTO agentzaaheen.customer_name_prints (tenant_id, project_id, key_id, ki
 SELECT $1, $2, $3, kind, print, $6 FROM unnest($4::text[], $5::bytea[]) AS given (kind, print)
 ON CONFLICT DO NOTHING
 """
+_COUNT = """
+SELECT count(*) FROM agentzaaheen.customer_name_prints
+WHERE tenant_id = $1 AND project_id = $2 AND key_id = $3
+"""
 _READ = """
 SELECT kind, print FROM agentzaaheen.customer_name_prints
 WHERE tenant_id = $1 AND project_id = $2 AND key_id = $3
@@ -47,6 +51,12 @@ class NamePrints:
         async with self._scope.write("customer name prints") as conn:
             status = await conn.execute(_ADD, *self._key, key_id, kinds, values, at)
         return int(status.rsplit(" ", 1)[-1])
+
+    async def count(self, key_id: str) -> int:
+        """How many prints made with ``key_id`` this workspace holds (a count: never a print)."""
+        async with self._scope.connection() as conn:
+            found = await conn.fetchval(_COUNT, *self._key, key_id)
+        return int(found or 0)
 
 
 class AllNamePrints:

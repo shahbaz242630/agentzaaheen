@@ -326,6 +326,8 @@ export const EmailDrafts = z.strictObject({
   may_read: z.boolean(),
   sending: z.string(),
   drafts: z.array(EmailDraft),
+  // Whether the customer-name check is set up (white label G24); null when only the count is told.
+  name_check: z.boolean().nullish(),
 });
 export type EmailDrafts = z.infer<typeof EmailDrafts>;
 const DraftStepped = z.strictObject({ verdict: z.string(), detail: z.string().nullable(), page: EmailDrafts });
@@ -786,6 +788,37 @@ export const ModelHost = z.strictObject({
 });
 export type ModelHost = z.infer<typeof ModelHost>;
 export const ModelHosts = z.strictObject({ switches: z.boolean(), hosts: z.array(ModelHost) });
+// Customize -> Customer names (white label G24): counts, sources and times only, never a name.
+const count = z.number().int().nonnegative();
+export const NameSource = z.strictObject({
+  source: z.string(),
+  label: z.string(),
+  ok: z.boolean(),
+  outcome: z.string(),
+  said: z.string(),
+  names: count,
+  new: count,
+});
+export type NameSource = z.infer<typeof NameSource>;
+export const NameProject = z.strictObject({
+  slug: z.string(),
+  name: z.string(),
+  prints: count,
+  refreshed_at: time.nullable(),
+  sources: z.array(NameSource),
+  email_at: time.nullable(),
+  typed_at: time.nullable(),
+});
+export type NameProject = z.infer<typeof NameProject>;
+export const NameCheck = z.strictObject({
+  switches: z.boolean(),
+  on: z.boolean(),
+  explains: z.string(),
+  projects: z.array(NameProject),
+});
+export type NameCheck = z.infer<typeof NameCheck>;
+const TypedNames = z.strictObject({ names: count, prints: count, new: count, page: NameCheck });
+export type TypedNames = z.infer<typeof TypedNames>;
 export type ModelHosts = z.infer<typeof ModelHosts>;
 // What one Test found: our own codes and counts, and the names the host lists (never an answer or a body).
 export const HostTest = z.strictObject({
@@ -1388,6 +1421,12 @@ export const api = {
     postJson(`/api/model-jobs/${encodeURIComponent(job)}`, { label, credential }, ModelHosts),
   moveModelJobOptions: async (job: ModelJob, label: string) =>
     (await postJson(`/api/model-jobs/${encodeURIComponent(job)}/options`, { label }, PasskeyOptions)).options,
+  // The customer-name check (G24): turn it on (an admin, no passkey: more names only hold back more), read a
+  // project's Paddle and Stripe again, or add names typed one per line (turned into codes at once, never kept).
+  nameCheck: () => getJson("/api/name-check", NameCheck),
+  turnOnNameCheck: () => postJson("/api/name-check/turn-on", {}, NameCheck),
+  refreshNames: (slug: string) => postJson(`${workspacePath(slug)}/name-check/refresh`, {}, NameCheck),
+  addNames: (slug: string, names: string) => postJson(`${workspacePath(slug)}/name-check/names`, { names }, TypedNames),
   saveSettings: (values: SettingsValues, credential?: unknown) =>
     postJson("/api/settings", { ...values, credential }, TenantSettings),
   settingsOptions: async (values: SettingsValues) =>

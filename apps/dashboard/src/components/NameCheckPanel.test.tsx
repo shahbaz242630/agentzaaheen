@@ -1,0 +1,190 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { NameCheck, NameProject } from "../api";
+import { NameCheckPanel } from "./NameCheckPanel";
+
+const EXPLAINS =
+  "Agents' findings and reply drafts are checked for your customers' names. Names are turned into codes at once; the names themselves are never kept.";
+const HOUR_AGO = new Date(Date.now() - 3600 * 1000).toISOString();
+// A made-up customer name, built here: it must never appear on the page.
+const TYPED = ["Zq", "vra Plimbett"].join("");
+
+const SHOP: NameProject = {
+  slug: "shop",
+  name: "Shop",
+  prints: 6,
+  refreshed_at: HOUR_AGO,
+  sources: [
+    { source: "paddle", label: "Paddle", ok: true, outcome: "name_check.read", said: "3 names read, 2 new.", names: 3, new: 2 },
+    {
+      source: "stripe",
+      label: "Stripe",
+      ok: false,
+      outcome: "source.auth",
+      said: "Stripe refused our API key. Create a new read-only key.",
+      names: 0,
+      new: 0,
+    },
+  ],
+  email_at: HOUR_AGO,
+  typed_at: null,
+};
+const CLUB: NameProject = { slug: "club", name: "Club", prints: 1, refreshed_at: HOUR_AGO, sources: [], email_at: null, typed_at: HOUR_AGO };
+const FRESH: NameProject = { ...CLUB, slug: "fresh", name: "Fresh", refreshed_at: null, typed_at: null, prints: 0 };
+
+type Call = { path: string; init: RequestInit | undefined };
+type Answer = { status?: number; body: unknown };
+
+function serve(answers: Record<string, Answer[]>): Call[] {
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string, init?: RequestInit) => {
+      calls.push({ path, init });
+      const list = answers[`${init?.method ?? "GET"} ${path}`];
+      const found = list === undefined ? undefined : list.length > 1 ? list.shift() : list[0];
+      if (found === undefined) return Promise.resolve(new Response("{}", { status: 404 }));
+      return Promise.resolve(new Response(JSON.stringify(found.body), { status: found.status ?? 200 }));
+    }),
+  );
+  return calls;
+}
+
+const page = (on: boolean, projects: NameProject[] = []): Answer => ({
+  body: { switches: true, on, explains: EXPLAINS, projects } satisfies NameCheck,
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("the Customer names panel (white label G24)", () => {
+  it("says what the check does and that it is off, and turns it on with one press", async () => {
+    const calls = serve({
+      "GET /api/name-check": [page(false)],
+      "POST /api/name-check/turn-on": [page(true, [SHOP])],
+    });
+    render(<NameCheckPanel />);
+    expect(await screen.findByText(EXPLAINS)).toBeInTheDocument();
+    expect(screen.getByText("Name check off")).toBeInTheDocument();
+    expect(screen.getByText(/every email reply draft is held/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Turn on the name check" }));
+    expect(await screen.findByText("Name check on")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("The name check is on.");
+    expect(calls.filter((c) => c.path === "/api/name-check/turn-on")).toHaveLength(1);
+  });
+
+  it("shows each project's codes, its sources in plain words and when, never a name", async () => {
+    serve({ "GET /api/name-check": [page(true, [SHOP, CLUB, FRESH])] });
+    render(<NameCheckPanel />);
+    expect(await screen.findByText("6 codes")).toBeInTheDocument();
+    expect(screen.getByText("1 code")).toBeInTheDocument();
+    expect(screen.getByText("Paddle: 3 names read, 2 new.", { exact: false })).toBeInTheDocument();
+    expect(screen.getByText(/Stripe could not be read\. Stripe refused our API key/)).toBeInTheDocument();
+    expect(screen.getAllByText("Read from your services 1 h ago.")).toHaveLength(2);
+    expect(screen.getByText("Not read from your services yet.")).toBeInTheDocument();
+    expect(screen.getByText(/No Paddle or Stripe is connected to this project/)).toBeInTheDocument();
+    expect(screen.getByText(/the last new ones 1 h ago/)).toBeInTheDocument();
+    expect(screen.getByText(/last added by hand 1 h ago/)).toBeInTheDocument();
+  });
+
+  it("reads a project's services again on Refresh now", async () => {
+    const calls = serve({
+      "GET /api/name-check": [page(true, [SHOP])],
+      "POST /api/workspaces/shop/name-check/refresh": [page(true, [SHOP])],
+    });
+    render(<NameCheckPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh now" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Shop was read again.");
+    expect(calls.some((c) => c.path === "/api/workspaces/shop/name-check/refresh")).toBe(true);
+  });
+
+  it("adds names typed one per line, says counts only and clears the box", async () => {
+    const calls = serve({
+      "GET /api/name-check": [page(true, [SHOP])],
+      "POST /api/workspaces/shop/name-check/names": [{ body: { names: 2, prints: 3, new: 3, page: page(true, [SHOP]).body } }],
+    });
+    render(<NameCheckPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add names by hand" }));
+    const add = screen.getByRole("button", { name: "Add" });
+    expect(add).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Customer names for Shop, one per line"), {
+      target: { value: `${TYPED}\nOther Person` },
+    });
+    fireEvent.click(add);
+    expect(await screen.findByRole("status")).toHaveTextContent("2 names added: 3 codes new.");
+    expect(screen.queryByLabelText("Customer names for Shop, one per line")).toBeNull();
+    expect(screen.queryByText(new RegExp(TYPED))).toBeNull();
+    const sent = calls.find((c) => c.path === "/api/workspaces/shop/name-check/names");
+    expect(JSON.parse(sent?.init?.body as string)).toEqual({ names: `${TYPED}\nOther Person` });
+  });
+
+  it("keeps the typed names when adding fails and says why; Cancel empties the box", async () => {
+    serve({
+      "GET /api/name-check": [page(true, [SHOP])],
+      "POST /api/workspaces/shop/name-check/names": [{ status: 403, body: { detail: "name_check.not_allowed" } }],
+    });
+    render(<NameCheckPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add names by hand" }));
+    const field = screen.getByLabelText("Customer names for Shop, one per line");
+    fireEvent.change(field, { target: { value: TYPED } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only admins and owners");
+    expect(field).toHaveValue(TYPED);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Customer names for Shop, one per line")).toBeNull();
+  });
+
+  it("says why turning on did not work", async () => {
+    serve({
+      "GET /api/name-check": [page(false)],
+      "POST /api/name-check/turn-on": [{ status: 409, body: { detail: "name_check.key_unusable" } }],
+    });
+    render(<NameCheckPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Turn on the name check" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be read/);
+  });
+
+  it("says an unknown failure plainly", async () => {
+    serve({
+      "GET /api/name-check": [page(false)],
+      "POST /api/name-check/turn-on": [{ status: 500, body: {} }],
+    });
+    render(<NameCheckPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Turn on the name check" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That did not work. Please try again.");
+  });
+
+  it("says it needs the laptop database, that there are no projects, or that it could not load", async () => {
+    serve({ "GET /api/name-check": [{ body: { switches: false, on: false, explains: EXPLAINS, projects: [] } }] });
+    render(<NameCheckPanel />);
+    expect(await screen.findByText(/start the dashboard with --switches/)).toBeInTheDocument();
+    expect(screen.queryByText(/Name check o/)).toBeNull();
+    cleanup();
+    serve({ "GET /api/name-check": [page(true, [])] });
+    render(<NameCheckPanel />);
+    expect(await screen.findByText(/No projects yet/)).toBeInTheDocument();
+    cleanup();
+    serve({ "GET /api/name-check": [{ status: 503, body: { detail: "name_check.store_unavailable" } }] });
+    render(<NameCheckPanel />);
+    expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
+  });
+
+  it("scrolls itself into view when opened from the drafts page", async () => {
+    const scroll = vi.fn();
+    const before = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", { value: scroll, configurable: true, writable: true });
+    try {
+      serve({ "GET /api/name-check": [page(false)] });
+      render(<NameCheckPanel focus />);
+      await waitFor(() => {
+        expect(scroll).toHaveBeenCalled();
+      });
+    } finally {
+      if (before === undefined) Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      else Object.defineProperty(Element.prototype, "scrollIntoView", before);
+    }
+  });
+});

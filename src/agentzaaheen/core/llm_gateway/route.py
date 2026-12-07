@@ -60,8 +60,8 @@ class Clearance:
 class NameSource(Protocol):
     """Where our own customers' names come from (the store, slice 2b), read fresh for each cloud call."""
 
-    async def known_names(self) -> KnownNames:
-        """Every customer name we hold, across all workspaces."""
+    async def known_names(self) -> KnownNames | None:
+        """Every customer name we hold, across all workspaces; ``None`` while the name check is not set up."""
         ...
 
 
@@ -109,6 +109,51 @@ class StoreNames:
         """Every customer name we hold, as fingerprints, across all workspaces."""
         rows = await self._prints.made_with(self._printer.key_id)
         return KnownNames((NamePrint(PrintKind(kind), value) for kind, value in rows), self._printer)
+
+
+class NameKey:
+    """The customer-name key in use now (G24): one holder every leak check reads through.
+
+    The dashboard can make the key while it runs (Customize -> Customer names); :meth:`use` swaps it in
+    here, so every check made after that (agents' findings, email drafts, model calls, custom tools)
+    uses it at once, with no restart. The key itself never leaves its printer.
+    """
+
+    def __init__(self, printer: KeyedPrinter | None = None) -> None:
+        self._printer = printer
+
+    @property
+    def printer(self) -> KeyedPrinter | None:
+        """The printer in use, or ``None`` while the name check is not set up."""
+        return self._printer
+
+    @property
+    def on(self) -> bool:
+        """Whether the name check is set up."""
+        return self._printer is not None
+
+    def use(self, printer: KeyedPrinter) -> None:
+        """Start using ``printer`` for every check from now on."""
+        self._printer = printer
+
+
+class HeldNames:
+    """The name list from the database, made with whichever key :class:`NameKey` holds at the time.
+
+    ``None`` while no key is held (the check is not set up: callers fail closed, as with no list).
+    A read that fails raises, as :class:`StoreNames` does.
+    """
+
+    def __init__(self, prints: PrintRows, key: NameKey) -> None:
+        self._prints = prints
+        self._key = key
+
+    async def known_names(self) -> KnownNames | None:
+        """Every customer name we hold, as fingerprints; ``None`` while the check is not set up."""
+        printer = self._key.printer
+        if printer is None:
+            return None
+        return await StoreNames(self._prints, printer).known_names()
 
 
 class ModelGate:

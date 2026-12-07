@@ -138,14 +138,26 @@ def test_an_owner_reads_the_drafts_as_data_and_that_nothing_sends_yet() -> None:
 def test_a_read_names_nobody_so_it_answers_the_count_only() -> None:
     fake = FakeDrafts()
     page = client(fake).get("/api/workspaces/eva/email-drafts").json()
-    assert page == {"waiting": 1, "may_read": False, "sending": SENDING_LATER, "drafts": []}
+    assert page == {
+        "waiting": 1,
+        "may_read": False,
+        "sending": SENDING_LATER,
+        "drafts": [],
+        "name_check": None,
+    }
     assert fake.calls == [("page", None)]
 
 
 def test_a_member_sees_the_count_only() -> None:
     member = Principal(role=Role.MEMBER, user_id=OTHER)
     page = post(client(FakeDrafts(), who=member), "/api/workspaces/eva/email-drafts/read").json()
-    assert page == {"waiting": 1, "may_read": False, "sending": SENDING_LATER, "drafts": []}
+    assert page == {
+        "waiting": 1,
+        "may_read": False,
+        "sending": SENDING_LATER,
+        "drafts": [],
+        "name_check": None,
+    }
 
 
 def test_without_a_database_there_is_nothing_and_nothing_can_be_done() -> None:

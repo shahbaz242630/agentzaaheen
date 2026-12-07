@@ -147,6 +147,11 @@ class Operation(StrEnum):
     UNTRUST_MODEL_HOST = "untrust_model_host"
     ASSIGN_MODEL_JOB = "assign_model_job"
     REMOVE_MODEL_HOST = "remove_model_host"
+    # White label G24, Customize -> Customer names: making the name key and filling it with fingerprints of
+    # our customers' names (from Paddle, Stripe, email senders or typed). More names only make every leak
+    # check stricter, so neither needs a passkey; both are an admin's, as running the place.
+    TURN_ON_NAME_CHECK = "turn_on_name_check"
+    FILL_NAME_CHECK = "fill_name_check"
 
 
 REDUCES_RISK = frozenset(
@@ -202,6 +207,9 @@ REDUCES_RISK = frozenset(
         Operation.TEST_MODEL_HOST,
         Operation.UNTRUST_MODEL_HOST,
         Operation.REMOVE_MODEL_HOST,
+        # The customer-name check (G24): turning it on and adding names only hold back more text.
+        Operation.TURN_ON_NAME_CHECK,
+        Operation.FILL_NAME_CHECK,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)

@@ -275,6 +275,22 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "It was saved by an older version of Agent Zaaheen, or it is damaged.",
         "Ask the scout again on the workspace's Agents tab.",
     ),
+    # ---- the customer-name check (white label G24)
+    "name_check.source_failed": (
+        "Customer names could not be read from {vendor}.",
+        "Something unexpected went wrong while reading them; nothing was guessed or kept.",
+        "Press Refresh now to try again. " + _TELL_IF_REPEATS,
+    ),
+    "name_check.not_saved": (
+        "Customer names were read from {vendor}, but their fingerprints could not be saved.",
+        "The laptop database did not answer; the names were dropped, not kept.",
+        "Check that the laptop database is running, then press Refresh now.",
+    ),
+    "name_check.key_unopened": (
+        "The saved {vendor} key could not be opened, so customer names were not read from it.",
+        "The vault's master key is missing, or changed since the key was saved.",
+        "Connect {vendor} again on the Customize page.",
+    ),
     "policy.bad_switch_row": (
         "A kill-switch record is unreadable, so all agents were stopped.",
         "The switch data is damaged; Agent Zaaheen fails safe by stopping everything.",

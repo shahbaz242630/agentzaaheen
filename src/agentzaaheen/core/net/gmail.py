@@ -48,6 +48,7 @@ from agentzaaheen.core.sdk.email import (
     MailMessage,
     address_items,
     capped_body,
+    display_name,
     one_line,
     plain_address,
     reply_to_of,
@@ -197,7 +198,8 @@ async def cut_down(body: Mapping[str, object]) -> MailMessage | None:  # one ret
     if received is None:
         return None
     headers = _headers(payload)
-    sender = plain_address(_first(headers, "from") or "")
+    sent_by = _first(headers, "from") or ""
+    sender = plain_address(sent_by)
     if sender is None:
         return None
     plain, html, attachments = _walk(payload)
@@ -218,6 +220,7 @@ async def cut_down(body: Mapping[str, object]) -> MailMessage | None:  # one ret
             thread_id=thread_id,
             received_at=received,
             sender=sender,
+            sender_name=display_name(sent_by),  # in memory only: the customer-name check (never stored)
             subject=one_line(_first(headers, "subject") or "", 998),
             body=kept,
             body_cut=cut,

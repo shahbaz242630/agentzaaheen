@@ -36,10 +36,12 @@ interface Props {
   onRemoved: (message: string) => void;
   // A project just added: the Agents tab asks the scout straight away.
   askScout?: boolean;
+  // Opens Customize -> Customer names (the drafts page's link while the name check is off, G24).
+  onSetUpNames?: (() => void) | undefined;
 }
 
 // One workspace (ADR-039): everything on this page belongs to it only.
-export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScout = false }: Props) {
+export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScout = false, onSetUpNames }: Props) {
   const { project } = detail;
   const ids = useId();
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
@@ -118,7 +120,9 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
 
       <div role="tabpanel" id={`${ids}-panel`} aria-labelledby={`${ids}-${tab}`} tabIndex={0} className="focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand">
         {tab === "overview" && <Overview detail={detail} registry={registry} />}
-        {tab === "agents" && <AgentsPanel slug={project.id} name={project.name} askScout={askScout} />}
+        {tab === "agents" && (
+          <AgentsPanel slug={project.id} name={project.name} askScout={askScout} onSetUpNames={onSetUpNames} />
+        )}
         {tab === "alerts" && <Alerts cards={detail.cards} />}
         {tab === "sources" && <Sources slug={project.id} registry={registry} />}
         {tab === "folders" && <FoldersPanel key={`folders-${project.id}`} slug={project.id} name={project.name} />}

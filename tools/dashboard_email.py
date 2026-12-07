@@ -57,7 +57,7 @@ from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
-from agentzaaheen.core.runner.email_poll import MailPoller, Reader, StoreMail
+from agentzaaheen.core.runner.email_poll import MailPoller, Reader, SenderNames, StoreMail
 from agentzaaheen.core.runner.email_triage import Classifier, StoreTriage, TriageJob
 from agentzaaheen.core.store import ConnectionRow, Database, Records, SlotKey, StoreError, WorkspaceRow
 from agentzaaheen.core.store.email_triage import EmailTriageRows
@@ -204,6 +204,7 @@ class EmailWiring:
         resolver: Resolver = resolve,
         classifier: Classifier | None = None,
         topic: SecretStr | None = None,
+        sender_names: SenderNames | None = None,
     ) -> None:
         self.plans, self.readers = provider_plans(specs, resolver=resolver, transport=transport)
         self.states = OAuthStates()
@@ -216,6 +217,7 @@ class EmailWiring:
         self._classifier = classifier  # gated: it asks data_allowed before each email (ADR-046 slice 4)
         self._topic = topic
         self._transport = transport
+        self._sender_names = sender_names  # the customer-name check (G24): fingerprinted at once
         self._task: asyncio.Task[None] | None = None
 
     def __bool__(self) -> bool:
@@ -246,7 +248,9 @@ class EmailWiring:
         alert = self.alert if self._topic is not None else None
         triage = TriageJob(StoreTriage(db.scoped(self._tenant), Ledger(db, self._tenant)), self._classifier,
                            alert, clock=self._clock)  # fmt: skip
-        poller = MailPoller(store, self.readers, clock=self._clock, triage=triage)
+        poller = MailPoller(
+            store, self.readers, clock=self._clock, triage=triage, sender_names=self._sender_names
+        )
         self._task = asyncio.create_task(poller.run(), name="mailbox-reader")
         print("dashboard: mailboxes connected on the Customize page are read every five minutes.")
         # Fixed wording only: nothing from the model host's row goes into a printed line.

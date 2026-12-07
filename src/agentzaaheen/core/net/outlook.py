@@ -47,6 +47,7 @@ from agentzaaheen.core.net.web_read import MAX_PARSED, page_text
 from agentzaaheen.core.sdk.email import (
     AUTH_RESULTS,
     MAX_ATTACHMENTS,
+    MAX_NAME_CHARS,
     MESSAGE_ID,
     SYNC_CURSOR,
     Attachment,
@@ -272,6 +273,9 @@ async def cut_down(body: Mapping[str, object], attachments: Sequence[Attachment]
             thread_id=thread_id,
             received_at=received,
             sender=sender,
+            sender_name=_sender_name(
+                body.get("from")
+            ),  # in memory only: the customer-name check (never stored)
             subject=one_line(subject if isinstance(subject, str) else "", 998),
             body=kept,
             body_cut=cut,
@@ -297,6 +301,14 @@ def _received(value: object) -> datetime | None:
     except ValueError:
         return None
     return when.astimezone(UTC) if when.tzinfo is not None else None
+
+
+def _sender_name(value: object) -> str | None:
+    """The name the sender gave (``from.emailAddress.name``); ``None`` if none, or if it is an address."""
+    found = value.get("emailAddress") if isinstance(value, dict) else None
+    name = found.get("name") if isinstance(found, dict) else None
+    kept = one_line(name, MAX_NAME_CHARS) if isinstance(name, str) else ""
+    return kept if kept and "@" not in kept else None
 
 
 def _sender(value: object) -> str | None:

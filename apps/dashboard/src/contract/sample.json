@@ -1282,12 +1282,13 @@
           "GET /v1/subscriptions",
           "GET /v1/charges",
           "GET /v1/refunds",
-          "GET /v1/disputes"
+          "GET /v1/disputes",
+          "GET /v1/customers"
         ],
         "key_slots": [
           "api_key"
         ],
-        "fingerprint": "165d41d97855ef4e1e1fa6bb32137442d8c02c90579f37611f83d2f0485d99a2",
+        "fingerprint": "21266d46a5efb2d0b1b8c83efb4b503d8f7da28802ed53ef31f02fe8fae60b24",
         "uses": [
           {
             "project_id": "zaaheen",

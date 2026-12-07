@@ -518,6 +518,12 @@ def test_a_database_that_fails_at_start_leaves_the_cards_unread(
     assert "connected services are not read" in capsys.readouterr().out
 
 
+def test_without_a_vault_key_no_connection_key_opens_for_the_name_check(found: Connectables) -> None:
+    wiring = _wiring(found, keyring=None)
+    with pytest.raises(LookupError):
+        run(wiring.open_key(_uptime_row({})))
+
+
 def test_the_reader_starts_with_the_app_and_stops_with_it(found: Connectables) -> None:
     async def go() -> bool:
         wiring = _wiring(found)

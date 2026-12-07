@@ -18,7 +18,8 @@ decision 1). What may be stored is decided here, in pure code:
   The tokens are ``SecretStr`` and never printed; a refusal keeps only the
   status and the provider's short error code.
 - :class:`MailMessage`: one email as kept, already cut down by code: ids, when
-  it arrived, the sender's address, the subject, a plain-text body of at most
+  it arrived, the sender's address (and, in memory only, the name the sender
+  gave, :func:`display_name`, for the customer-name check), the subject, a plain-text body of at most
   :data:`MAX_BODY_BYTES`, attachment names, types and sizes only (never their
   content), the SPF/DKIM/DMARC verdicts and the loop headers. Every email is
   ``customer-pii`` and untrusted; its body is blanked :data:`BODY_DAYS` after
@@ -50,6 +51,7 @@ MAX_ATTACHMENTS = 50
 MAX_SUBJECT_CHARS = 998  # the longest line a mail header may be (RFC 5322)
 MAX_ADDRESS_CHARS = 320
 MAX_HEADER_CHARS = 200
+MAX_NAME_CHARS = 200  # the longest sender's name kept in memory (SDK 1.18.0)
 PROVIDER_ID = r"^[A-Za-z0-9_-]{1,128}$"  # Gmail's ids
 # Any provider's message and thread ids as kept: Gmail's, and Microsoft Graph's longer url-safe base64 ones
 # (``AAMkAG...AAA=``), which may end in padding. Never a '/', '?' or '.', so an id is always one path segment.
@@ -206,6 +208,21 @@ def plain_address(text: str) -> str | None:
     return candidate if usable and _ADDRESS.fullmatch(candidate) else None
 
 
+def display_name(text: str) -> str | None:
+    """The name in a ``From`` header (``"Name" <a@b.example>`` → ``Name``); ``None`` if there is none.
+
+    For the customer-name check only (SDK 1.18.0): it is turned into a fingerprint at once and never
+    stored, logged or shown. A "name" that is an address is no name.
+    """
+    if "<" not in text:
+        return None
+    name = text[: text.rfind("<")].strip()
+    if len(name) >= 2 and name[0] == name[-1] == '"':  # a quoted name (RFC 5322): its escapes undone
+        name = name[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    name = one_line(name, MAX_NAME_CHARS)
+    return name if name and "@" not in name else None
+
+
 def address_items(value: str) -> list[str]:
     """The addresses one header lists (``Name <a@x>, b@y``), split on commas outside quotes and ``<>``.
 
@@ -283,6 +300,8 @@ class MailMessage(_Shape):
     thread_id: str = Field(pattern=MESSAGE_ID)
     received_at: AwareDatetime
     sender: str = Field(min_length=3, max_length=MAX_ADDRESS_CHARS)
+    # The name the sender gave (SDK 1.18.0): held in memory only, for the customer-name check, never stored.
+    sender_name: str | None = Field(default=None, max_length=MAX_NAME_CHARS, repr=False)
     subject: str = Field(max_length=MAX_SUBJECT_CHARS)
     body: str
     body_cut: bool = False
@@ -311,7 +330,7 @@ class MailMessage(_Shape):
             raise ValueError("an unreadable reply-to has no address; several keep the first")
         return self
 
-    @field_validator("subject", "auto_submitted", "list_id", "precedence")
+    @field_validator("subject", "sender_name", "auto_submitted", "list_id", "precedence")
     @classmethod
     def _header_line(cls, value: str | None) -> str | None:
         if value is not None and _HEADER_CONTROL.search(value):
@@ -336,6 +355,7 @@ __all__ = [
     "BODY_KEPT",
     "HISTORY_ID",
     "MAX_BODY_BYTES",
+    "MAX_NAME_CHARS",
     "MESSAGE_ID",
     "MICROSOFT_SIGN_IN",
     "REPLY_TO_FLAGS",
@@ -351,6 +371,7 @@ __all__ = [
     "address_items",
     "capped_body",
     "compared_scopes",
+    "display_name",
     "graph_scopes",
     "judge_grant",
     "judge_scopes",

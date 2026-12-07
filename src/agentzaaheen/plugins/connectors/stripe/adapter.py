@@ -1,7 +1,7 @@
 """The real Stripe source: named read-only GETs, paged, mapped to SDK shapes.
 
-It only ever calls four list endpoints (subscriptions, charges, refunds,
-disputes) through the ``JsonGetter`` the core hands it, so it holds no key and opens no
+It only ever calls five list endpoints (subscriptions, charges, refunds,
+disputes, customers) through the ``JsonGetter`` the core hands it, so it holds no key and opens no
 socket itself. Paging follows Stripe's cursor (``has_more`` and
 ``starting_after`` = the last id on the page) and stops at a page cap rather
 than looping forever on a misbehaving API.
@@ -15,6 +15,10 @@ subscription a payment belongs to come in the same pages.
 Two small extras for a business that sells one-off sessions: one page of the
 newest charges of any date (for "last payment", which may be older than this
 month) and the disputes, counted when still open.
+
+Customers are read for one thing only (white label G24): their names, which the
+caller turns into fingerprints straight away (the customer-name check, ADR-023).
+Nothing else about a customer is read, and the names are never part of a read.
 """
 
 from __future__ import annotations
@@ -104,6 +108,18 @@ class StripeSource:
             open_disputes=open_disputes,
         )
 
+    async def customer_names(self) -> list[str]:
+        """Every customer's name, as Stripe holds it (customers without one are skipped).
+
+        For fingerprinting only: the caller must not keep, log or show them.
+        """
+        raw = await self._pages("/v1/customers", {})
+        try:
+            return [mapping.text(c, "name").strip() for c in raw if _has_name(c)]
+        except SourceError as exc:
+            exc.at("read stripe customers")
+            raise
+
     async def _newest_charges(self) -> list[Json]:
         """The newest few charges of any date (Stripe lists newest first): one page, never paged on."""
         try:
@@ -142,3 +158,12 @@ class StripeSource:
         except SourceError as exc:
             exc.at(f"GET {path}")
             raise
+
+
+def _has_name(customer: Json) -> bool:
+    """Whether Stripe holds a name for this customer (null, empty or blank: none).
+
+    Any other type is read as a name, so a broken one fails the read rather than being skipped.
+    """
+    value = customer.get("name")
+    return value is not None and not (isinstance(value, str) and not value.strip())

@@ -5,8 +5,9 @@ What it does:
     the ``JsonGetter`` the core hands it, and maps them to the SDK's
     ``Subscription``, ``Payment`` and ``Refund``. Its ``read`` also names the
     rows whose tax Stripe did not say exactly, the newest succeeded payment of
-    any date, and how many disputes are open. ``FakeStripeSource`` serves
-    fixed shapes for tests.
+    any date, and how many disputes are open. ``customer_names`` reads only
+    the customers' names, for the customer-name check to fingerprint at once
+    (white label G24). ``FakeStripeSource`` serves fixed shapes for tests.
 
 Public interface:
     ``StripeSource``, ``StripeRead``, ``FakeStripeSource``, ``LIVE_BASE_URL``,
@@ -19,8 +20,8 @@ How to test:
     (synthetic fixtures; no real network).
 
 Must never:
-    Call anything but the four GET list endpoints; read names, emails,
-    addresses, card or billing details; hold or log the API key (the core's
+    Call anything but the five GET list endpoints; read a customer's email,
+    address, card or billing details (only names, for fingerprints); hold or log the API key (the core's
     client carries it); guess an amount or a tax it cannot work out exactly.
 """
 

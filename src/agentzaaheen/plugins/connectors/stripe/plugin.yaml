@@ -9,9 +9,10 @@ endpoints:
   - GET /v1/charges
   - GET /v1/refunds
   - GET /v1/disputes
+  - GET /v1/customers
 credentials:
   - name: api_key
-    scope_hint: "restricted key, Read only: subscriptions, charges, refunds, invoices, disputes (no Write permission at all)"
+    scope_hint: "restricted key, Read only: subscriptions, charges, refunds, invoices, disputes, customers (no Write permission at all)"
     verify: true
 data_class: internal
 interface:
@@ -44,6 +45,9 @@ connect:
     - "Refunds: Read"
     - "Invoices: Read"
     - "Disputes: Read"
+    # Only the customers' names are read, for the customer-name check (G24): each becomes a code at once.
+    # A key without it still connects and reads revenue; the name check then says Stripe refused.
+    - "Customers: Read"
   read_probe: GET /v1/subscriptions
   # A restricted key holds a permission per resource: it must be refused (403) on every one of these creates,
   # each with an empty body (every route needs a field, so none can act); a key that may write any of them

@@ -1,0 +1,440 @@
+"""The customer-name check, set up and filled from the dashboard (white label G24, ADR-023).
+
+Agents' findings, email reply drafts, model calls and custom tools are checked
+for our customers' names. The names are never kept: each is turned at once
+into a keyed fingerprint (``prints_of``) and only the fingerprints are saved
+(``customer_name_prints``, insert-only). Before G24 the key could only be made
+from a terminal; here a customer's admin does it alone:
+
+- **Turn on** (:meth:`NameCheck.turn_on`): makes the key file once (never
+  overwriting one, :class:`KeyFile`), loads it, and swaps it into the running
+  :class:`~agentzaaheen.core.llm_gateway.NameKey`, so every check after that uses
+  it with no restart. Then every project is filled once.
+- **Fill** (:meth:`NameCheck.refresh`, the daily :meth:`NameCheck.refresh_all`):
+  each source the project has (its connected Paddle and Stripe, read only,
+  :data:`NameFeeds`) is read in turn. A source that fails says so in plain
+  English and the others still run.
+- **Email senders** (:meth:`NameCheck.seen`): the name each sender gave, as
+  each email arrives (the mailbox reader hands them over and then drops them).
+- **Typed names** (:meth:`NameCheck.add_typed`): one per line, fingerprinted in
+  the request at once. The text is never stored, logged or audited.
+
+More names only make every check stricter, so none of this needs a passkey;
+it is an admin's (``TURN_ON_NAME_CHECK``, ``FILL_NAME_CHECK``). Logs and audit
+entries carry counts and codes only. The last fill of each project is read
+back from its audit entry (``name_check.filled``), so no table is needed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from typing import Protocol
+from uuid import UUID, uuid4
+
+from agentzaaheen.core.llm_gateway import KeyedPrinter, NameKey, prints_of
+from agentzaaheen.core.policy.access import Channel, Operation, authorize
+from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome, DetailValue
+from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.principal import Principal
+from agentzaaheen.core.sdk import SourceError, get_logger, say
+from agentzaaheen.core.store import AuditRows, Database, NamePrints, StoreError, WorkspaceRow, WorkspaceRows
+
+TURNED_ON = "name_check.turned_on"
+FILLED = "name_check.filled"
+EMAIL_NAMES = "name_check.email_names"
+TYPED = "name_check.typed"
+REFUSED = "name_check.refresh_refused"  # a Refresh that was not allowed, or came while the check was off
+SYSTEM = "system:name-check"  # the daily fill and the mailbox reader act as this
+MAX_TYPED_NAMES = 5_000  # lines in one typed batch
+MAX_TYPED_CHARS = 200_000  # characters in one typed batch
+SOURCE_READ = "name_check.read"  # a source that was read
+SOURCE_FAILED = "name_check.source_failed"  # a source that failed in a way it did not name
+NOT_SAVED = "name_check.not_saved"  # the names were read but their prints could not be saved
+_SOURCE_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+class NameCheckVerdict(StrEnum):
+    """How a step on the customer-name check ended. Safe to log, audit and show."""
+
+    DONE = "name_check.done"
+    NOT_ALLOWED = "name_check.not_allowed"
+    OFF = "name_check.off"  # there is no key yet: turn the check on first
+    KEY_UNUSABLE = "name_check.key_unusable"  # a key file is there, but it could not be read
+    NO_NAMES = "name_check.no_names"  # the typed box held no line
+    TOO_MANY = "name_check.too_many"  # more than MAX_TYPED_NAMES lines or MAX_TYPED_CHARS characters
+
+
+class KeyFile(Protocol):
+    """The name key's file on this machine (``tools.name_prints``'s, in real use)."""
+
+    def make(self) -> bool:
+        """Create it if there is none (never overwrite); ``True`` if it was made now. Never raises."""
+        ...
+
+    def load(self) -> KeyedPrinter | None:
+        """The printer made from it; ``None`` if it is missing or cannot be used. Never raises."""
+        ...
+
+
+class NameFeed(Protocol):
+    """One source of one project's customer names (its Paddle, its Stripe), read only."""
+
+    @property
+    def source(self) -> str:
+        """Our own short id for it (``paddle``, ``stripe``)."""
+        ...
+
+    async def customer_names(self) -> list[str]:
+        """Every customer name it holds; raises ``SourceError`` (or anything) when it cannot be read."""
+        ...
+
+
+type NameFeeds = Callable[[UUID], Awaitable[Sequence[NameFeed]]]
+
+
+async def no_feeds(_workspace_id: UUID) -> Sequence[NameFeed]:
+    """No connected source anywhere (a dashboard with no connections)."""
+    return ()
+
+
+@dataclass(frozen=True)
+class SourceFill:
+    """What one source gave in one fill: how it went (a code), names read, and new prints saved."""
+
+    source: str
+    outcome: str
+    names: int
+    new: int
+
+
+@dataclass(frozen=True)
+class TypedCount:
+    """What a typed batch gave: lines read, fingerprints made, and how many of those were new."""
+
+    names: int
+    prints: int
+    new: int
+
+
+@dataclass(frozen=True)
+class ProjectNames:
+    """One project's side of the check: counts and times only, never a name."""
+
+    workspace: WorkspaceRow
+    prints: int
+    refreshed_at: datetime | None
+    sources: tuple[SourceFill, ...]
+    email_at: datetime | None  # when names of email senders last added new prints
+    typed_at: datetime | None  # when names were last typed in
+
+
+@dataclass(frozen=True)
+class NameCheckStatus:
+    """Whether the check is on, and each active project's counts."""
+
+    on: bool
+    projects: tuple[ProjectNames, ...]
+
+
+class NameCheck:
+    """One tenant's customer-name check: turn on, fill (sources, email senders, typed names), status."""
+
+    def __init__(  # noqa: PLR0913  # where, the key and its file, where names come from, and the clock
+        self,
+        database: Callable[[], Awaitable[Database]],
+        tenant_id: UUID,
+        *,
+        key: NameKey,
+        key_file: KeyFile,
+        feeds: NameFeeds = no_feeds,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self._database = database
+        self._tenant = tenant_id
+        self._key = key
+        self._file = key_file
+        self._feeds = feeds
+        self._clock = clock
+        self._lock = asyncio.Lock()  # one fill at a time: the daily one and a button never interleave
+        self._log = get_logger("agentzaaheen.name_check")
+
+    @property
+    def on(self) -> bool:
+        """Whether the check is set up (a key is in use)."""
+        return self._key.on
+
+    def connect_feeds(self, feeds: NameFeeds) -> None:
+        """Where each project's connected sources come from (wired once the connections are)."""
+        self._feeds = feeds
+
+    # ---- reading
+
+    async def status(self) -> NameCheckStatus:
+        """Whether the check is on, and each active project's prints, last fill and its sources."""
+        db = await self._database()
+        printer = self._key.printer
+        projects = []
+        for workspace in await WorkspaceRows(db.scoped(self._tenant)).workspaces():
+            audit = AuditRows(db.scoped(self._tenant))
+            filled = await audit.newest(workspace.workspace_id, FILLED)
+            email = await audit.newest(workspace.workspace_id, EMAIL_NAMES)
+            typed = await audit.newest(workspace.workspace_id, TYPED)
+            prints = 0
+            if printer is not None:
+                prints = await NamePrints(db.scoped(self._tenant, workspace.workspace_id)).count(
+                    printer.key_id
+                )
+            projects.append(
+                ProjectNames(
+                    workspace=workspace,
+                    prints=prints,
+                    refreshed_at=None if filled is None else filled.at,
+                    sources=() if filled is None else _fills_of(filled.details),
+                    email_at=None if email is None else email.at,
+                    typed_at=None if typed is None else typed.at,
+                )
+            )
+        return NameCheckStatus(on=printer is not None, projects=tuple(projects))
+
+    # ---- turning it on
+
+    async def turn_on(self, principal: Principal) -> NameCheckVerdict:
+        """Make the key (once), use it at once, then fill every project. Already on: fill again."""
+        now = self._clock()
+        made = False
+        if not self._may(principal, Operation.TURN_ON_NAME_CHECK, now):
+            verdict = NameCheckVerdict.NOT_ALLOWED
+        else:
+            async with self._lock:
+                verdict = NameCheckVerdict.DONE
+                if not self._key.on:
+                    made = self._file.make()
+                    printer = self._file.load()
+                    if printer is None:
+                        verdict = NameCheckVerdict.KEY_UNUSABLE
+                    else:
+                        self._key.use(printer)
+        say(self._log, "name_check_turned_on", verdict=verdict.value, changes=int(made))
+        await self._audit(TURNED_ON, verdict, principal.actor, now, None, {"made": made})
+        if verdict is NameCheckVerdict.DONE:
+            await self.refresh_all(actor=principal.actor)
+        return verdict
+
+    # ---- filling
+
+    async def refresh(self, workspace: WorkspaceRow, principal: Principal) -> NameCheckVerdict:
+        """Read the project's sources again now (the Refresh button)."""
+        now = self._clock()
+        if not self._may(principal, Operation.FILL_NAME_CHECK, now):
+            await self._audit(REFUSED, NameCheckVerdict.NOT_ALLOWED, principal.actor, now, workspace, {})
+            return NameCheckVerdict.NOT_ALLOWED
+        printer = self._key.printer
+        if printer is None:
+            await self._audit(REFUSED, NameCheckVerdict.OFF, principal.actor, now, workspace, {})
+            return NameCheckVerdict.OFF
+        async with self._lock:
+            await self._fill(workspace, printer, principal.actor)
+        return NameCheckVerdict.DONE
+
+    async def refresh_all(self, *, actor: str = SYSTEM) -> int:
+        """Fill every active project from its sources (daily, and at turn-on); how many were filled."""
+        printer = self._key.printer
+        if printer is None:
+            return 0
+        db = await self._database()
+        workspaces = await WorkspaceRows(db.scoped(self._tenant)).workspaces()
+        async with self._lock:
+            for workspace in workspaces:
+                await self._fill(workspace, printer, actor)
+        return len(workspaces)
+
+    async def seen(self, workspace_id: UUID, names: Sequence[str]) -> int:
+        """Fingerprint the names email senders gave (the mailbox reader, as emails arrive); new prints.
+
+        Quiet while the check is off. The names are dropped as soon as they are fingerprinted.
+        """
+        printer = self._key.printer
+        if printer is None or not names:
+            return 0
+        now = self._clock()
+        prints = prints_of(names, printer)
+        rows = NamePrints((await self._database()).scoped(self._tenant, workspace_id))
+        new = await rows.add(((p.kind.value, p.print) for p in prints), key_id=printer.key_id, at=now)
+        say(self._log, "name_check_email_names", count=len(prints), changes=new)
+        if new:
+            details: dict[str, DetailValue] = {"names": len(names), "prints": len(prints), "new": new}
+            await self._ledger_record(EMAIL_NAMES, NameCheckVerdict.DONE, SYSTEM, now, workspace_id, details)
+        return new
+
+    async def add_typed(
+        self, workspace: WorkspaceRow, text: str, principal: Principal
+    ) -> tuple[NameCheckVerdict, TypedCount]:
+        """Fingerprint names typed one per line, at once; only the counts are kept or said."""
+        now = self._clock()
+        lines = list(dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()))
+        verdict, counted = await self._typed(workspace, lines, principal, now)
+        del lines  # the names go no further than this request
+        say(self._log, "name_check_typed", verdict=verdict.value, count=counted.names, changes=counted.new)
+        details: dict[str, DetailValue] = {
+            "names": counted.names,
+            "prints": counted.prints,
+            "new": counted.new,
+        }
+        await self._audit(TYPED, verdict, principal.actor, now, workspace, details)
+        return verdict, counted
+
+    async def _typed(
+        self, workspace: WorkspaceRow, lines: list[str], principal: Principal, now: datetime
+    ) -> tuple[NameCheckVerdict, TypedCount]:
+        none = TypedCount(0, 0, 0)
+        if not self._may(principal, Operation.FILL_NAME_CHECK, now):
+            return NameCheckVerdict.NOT_ALLOWED, none
+        printer = self._key.printer
+        if printer is None:
+            return NameCheckVerdict.OFF, none
+        if not lines:
+            return NameCheckVerdict.NO_NAMES, none
+        if len(lines) > MAX_TYPED_NAMES or sum(len(line) for line in lines) > MAX_TYPED_CHARS:
+            return NameCheckVerdict.TOO_MANY, TypedCount(len(lines), 0, 0)
+        prints = prints_of(lines, printer)
+        rows = NamePrints((await self._database()).scoped(self._tenant, workspace.workspace_id))
+        new = await rows.add(((p.kind.value, p.print) for p in prints), key_id=printer.key_id, at=now)
+        return NameCheckVerdict.DONE, TypedCount(len(lines), len(prints), new)
+
+    async def _fill(
+        self, workspace: WorkspaceRow, printer: KeyedPrinter, actor: str
+    ) -> tuple[SourceFill, ...]:
+        """Read each of the project's sources in turn; one failing never stops the others."""
+        now = self._clock()
+        try:
+            feeds = [
+                feed for feed in await self._feeds(workspace.workspace_id) if _SOURCE_ID.match(feed.source)
+            ]
+        except Exception as exc:  # noqa: BLE001  # without the list there is nothing to read; say so
+            say(self._log, "name_check_sources_unlisted", workspace=workspace.slug, kind=type(exc).__name__)
+            feeds = []
+        rows = NamePrints((await self._database()).scoped(self._tenant, workspace.workspace_id))
+        fills = [await self._one(feed, rows, printer, workspace, now) for feed in feeds]
+        new = sum(fill.new for fill in fills)
+        failing = sum(fill.outcome != SOURCE_READ for fill in fills)
+        say(self._log, "name_check_filled", workspace=workspace.slug, checked=len(fills), failing=failing,
+            changes=new)  # fmt: skip
+        details: dict[str, DetailValue] = {"sources": ",".join(fill.source for fill in fills)}
+        for fill in fills[:6]:  # the audit entry holds at most 20 details
+            details |= {f"{fill.source}_outcome": fill.outcome, f"{fill.source}_names": fill.names,
+                        f"{fill.source}_new": fill.new}  # fmt: skip
+        await self._audit(FILLED, NameCheckVerdict.DONE, actor, now, workspace, details)
+        return tuple(fills)
+
+    async def _one(
+        self, feed: NameFeed, rows: NamePrints, printer: KeyedPrinter, workspace: WorkspaceRow, now: datetime
+    ) -> SourceFill:
+        source = feed.source
+        try:
+            names = await feed.customer_names()
+        except SourceError as exc:
+            say(self._log, "name_check_source_failed", workspace=workspace.slug, source=source,
+                code=exc.reason_code)  # fmt: skip
+            return SourceFill(source, exc.reason_code, 0, 0)
+        except Exception as exc:  # noqa: BLE001  # one source failing must not stop the others
+            say(self._log, "name_check_source_failed", workspace=workspace.slug, source=source,
+                code=SOURCE_FAILED, kind=type(exc).__name__)  # fmt: skip
+            return SourceFill(source, SOURCE_FAILED, 0, 0)
+        count = len(names)
+        prints = prints_of(names, printer)
+        del names  # only the fingerprints go on
+        try:
+            new = await rows.add(((p.kind.value, p.print) for p in prints), key_id=printer.key_id, at=now)
+        except StoreError as exc:
+            say(self._log, "name_check_source_failed", workspace=workspace.slug, source=source,
+                code=NOT_SAVED, kind=exc.code.value)  # fmt: skip
+            return SourceFill(source, NOT_SAVED, count, 0)
+        return SourceFill(source, SOURCE_READ, count, new)
+
+    # ---- inside
+
+    def _may(self, principal: Principal, operation: Operation, now: datetime) -> bool:
+        return authorize(principal.role, operation, Channel.DASHBOARD, step_up_at=None, now=now).allowed
+
+    async def _audit(  # noqa: PLR0913, PLR0917  # each is a separate audit field
+        self,
+        action: str,
+        verdict: NameCheckVerdict,
+        actor: str,
+        now: datetime,
+        workspace: WorkspaceRow | None,
+        details: dict[str, DetailValue],
+    ) -> None:
+        where = None if workspace is None else workspace.workspace_id
+        await self._ledger_record(action, verdict, actor, now, where, {"verdict": verdict.value, **details})
+
+    async def _ledger_record(  # noqa: PLR0913, PLR0917  # each is a separate audit field
+        self,
+        action: str,
+        verdict: NameCheckVerdict,
+        actor: str,
+        now: datetime,
+        workspace_id: UUID | None,
+        details: dict[str, DetailValue],
+    ) -> None:
+        await Ledger(await self._database(), self._tenant).record(
+            AuditDraft(
+                at=now,
+                actor=actor,
+                action=action,
+                outcome=AuditOutcome.ALLOW if verdict is NameCheckVerdict.DONE else AuditOutcome.DENY,
+                reason_code=verdict.value,
+                correlation_id=uuid4(),
+                project_id=workspace_id,
+                details=details,
+            )
+        )
+
+
+def _fills_of(details: dict[str, DetailValue]) -> tuple[SourceFill, ...]:
+    """The sources of a fill, read back from its audit entry (only our own ids, codes and counts)."""
+    listed = details.get("sources")
+    if not isinstance(listed, str) or not listed:
+        return ()
+    out = []
+    for source in listed.split(","):
+        outcome = details.get(f"{source}_outcome")
+        names, new = details.get(f"{source}_names"), details.get(f"{source}_new")
+        if not _SOURCE_ID.match(source) or not isinstance(outcome, str):
+            continue
+        out.append(SourceFill(source, outcome, _count(names), _count(new)))
+    return tuple(out)
+
+
+def _count(value: DetailValue) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+__all__ = [
+    "EMAIL_NAMES",
+    "FILLED",
+    "MAX_TYPED_CHARS",
+    "MAX_TYPED_NAMES",
+    "NOT_SAVED",
+    "REFUSED",
+    "SOURCE_FAILED",
+    "SOURCE_READ",
+    "SYSTEM",
+    "TURNED_ON",
+    "TYPED",
+    "KeyFile",
+    "NameCheck",
+    "NameCheckStatus",
+    "NameCheckVerdict",
+    "NameFeed",
+    "NameFeeds",
+    "ProjectNames",
+    "SourceFill",
+    "TypedCount",
+    "no_feeds",
+]
