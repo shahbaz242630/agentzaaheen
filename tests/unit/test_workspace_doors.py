@@ -37,6 +37,11 @@ DOORS = {
     "src/agentzaaheen/core/store/name_prints.py",
     # Saving name fingerprints: the workspace is the one the Chairman names on the command line.
     "tools/name_prints.py",
+    # The customer-name check from the dashboard (G24): the workspace comes from the API door's address,
+    # the server's own list (turn-on and the daily fill) or the mailbox reader's connection row.
+    "src/agentzaaheen/core/policy/name_check.py",
+    # Its connected sources: the connections of the one workspace the check is filling.
+    "tools/dashboard_names.py",
     # The runner: the workspace comes from the job's own saved record (with may_run), never from the run.
     "src/agentzaaheen/core/runner/run.py",
     # Custom MCP tools given to agents: the workspace comes from the API door's address or the runner's
