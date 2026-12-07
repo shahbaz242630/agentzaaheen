@@ -131,6 +131,16 @@ class Operation(StrEnum):
     ADD_PASSKEY = "add_passkey"
     REMOVE_PASSKEY = "remove_passkey"
     RENAME_PASSKEY = "rename_passkey"
+    # ADR-046 slice 4, Customize → Models. Adding a host gives the install a new place to send words (and
+    # seals its key), and moving a job sends that job's words elsewhere: both need a fresh passkey. Only the
+    # owner may say customer data may go to a host (TRUST, Decision 3). A test sends only fixed words;
+    # removing a host or taking its trust away only takes power away.
+    ADD_MODEL_HOST = "add_model_host"
+    TEST_MODEL_HOST = "test_model_host"
+    TRUST_MODEL_HOST = "trust_model_host"
+    UNTRUST_MODEL_HOST = "untrust_model_host"
+    ASSIGN_MODEL_JOB = "assign_model_job"
+    REMOVE_MODEL_HOST = "remove_model_host"
 
 
 REDUCES_RISK = frozenset(
@@ -177,6 +187,11 @@ REDUCES_RISK = frozenset(
         Operation.EDIT_EMAIL_DRAFT,
         # A passkey's name opens nothing and closes nothing.
         Operation.RENAME_PASSKEY,
+        # A model host's test sends only fixed words (never customer data); removing a host or taking
+        # its private trust away only closes doors (ADR-046 slice 4).
+        Operation.TEST_MODEL_HOST,
+        Operation.UNTRUST_MODEL_HOST,
+        Operation.REMOVE_MODEL_HOST,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
@@ -224,7 +239,13 @@ def _rules() -> dict[Operation, Rule]:
     rules[Operation.VIEW] = Rule(Role.VIEWER, step_up=False)
     rules[Operation.STOP_ALL] = Rule(Role.ADMIN, step_up=False)  # the whole tenant stops
     # The owner's alone (ADR-042 §2): what cannot be undone, and how the tenant itself is run.
-    for op in (Operation.ERASE_WORKSPACE, Operation.EDIT_TENANT_SETTINGS, Operation.EDIT_POLICY):
+    # Saying customer data may go to a model host is the owner's alone too (ADR-046 Decision 1, threat T1).
+    for op in (
+        Operation.ERASE_WORKSPACE,
+        Operation.EDIT_TENANT_SETTINGS,
+        Operation.EDIT_POLICY,
+        Operation.TRUST_MODEL_HOST,
+    ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     return rules
 

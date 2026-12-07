@@ -142,7 +142,12 @@ async def import_model_host(  # noqa: PLR0913  # the database, whose, the addres
 
 @dataclass(frozen=True)
 class HostSummary:
-    """One host as the Customize page shows it: never a key, a slot's name, a path or a full address."""
+    """One host as the Customize page shows it: never a key, a slot's name, a path or a full address.
+
+    From slice 4 the page also shows the last test's warnings, whether customer data may go to the host
+    right now (``data_allowed``), whether it is a known cloud (never marked private) and whether it is
+    the host imported from ``--model-url``.
+    """
 
     label: str
     kind: HostKind
@@ -154,6 +159,10 @@ class HostSummary:
     embed_dims: int | None
     verdict: str | None
     tested_at: datetime | None
+    warnings: tuple[str, ...] = ()
+    data_allowed: bool = False
+    known_cloud: bool = False
+    imported: bool = False
 
 
 class ModelHosts:

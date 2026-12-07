@@ -178,13 +178,18 @@ from tools.dashboard_knowledge import (
 from tools.dashboard_mcp import McpDriftCheck
 from tools.dashboard_models import (
     CHAT_TIMEOUT_S,
+    GatedClassifier,
     LaptopModelHosts,
+    LiveGate,
     ModelRetest,
+    gated_tools,
+    host_opener,
     import_model_url,
     model_client,
     model_reach,
     resolve_model_hosts,
     retest_model_hosts,
+    rows_now,
 )
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
 from tools.dashboard_passkeys import LaptopPasskeys
@@ -750,13 +755,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     chosen = portfolio or SamplePortfolio(clock())
     switches = None
     library = _library(ns.roles)
+    # Whether data may go to a host is asked each time it would be sent, against the rows as they are
+    # then (ADR-046 slice 4): a stale or refused host closes at once, a fresh pass opens without a restart.
+    gate = LiveGate(routes, clock=clock)
     # web.search (F15): Exa, then Tavily (each with its key), then our own SearXNG on the search job's
-    # host, only when that host may have the words (data_allowed), with the switches' Access token.
-    ours = (
-        OurSearch(routes.search, transport)
-        if routes.search is not None and data_allowed(routes.search, "search_words", now=clock())
-        else None
-    )
+    # host, only while that host may have the words (asked at each search), with the switches' Access token.
+    ours = OurSearch(routes.search, transport, gate=gate.search_open) if routes.search is not None else None
     search = search_chain(ns, env, None if ours is None else ours.search, clock=clock, transport=transport)
     keyring = vault_key.load_keyring(ns.vault_key) if connected is not None else None
     if connected is not None:
@@ -781,6 +785,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         )
         if ours is not None:
             ours.connect(switches)
+        gate.connect(rows_now(switches))
+        # Customize → Models: the Test reaches a host through the probe; a folder's Our server approval
+        # records the chat's private host (ADR-046 slice 4).
+        switches.connect_models(opener=host_opener(switches, transport=transport), folder_host=gate.chat_tie)
         if code is not None:
             kept = "keep working" if ns.keep_other_passkeys else "stop working once the new one is set up"
             print(
@@ -809,32 +817,34 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     known = connected.workspaces if connected else sample_workspaces(chosen)
     # Read again whenever a workspace is archived or brought back.
     directory = WorkspaceDirectory(known)
-    # Emails are customer data (ADR-045): the chat's host sorts them and agents read them only when
-    # data_allowed says customer data may go to it; otherwise code rules sort them alone (fail closed).
-    private_chat = switches is not None and data_allowed(routes.chat, "customer_data", now=clock())
+    # Emails are customer data (ADR-045): the chat's host sorts them and agents read them only while
+    # data_allowed says customer data may go to it, asked each time; otherwise code rules sort them alone.
+    classifier = _classifier(routes.chat, switches, transport) if switches is not None else None
     # Services connected on the Customize page (F21): Connect, live cards, their reader, the import banner.
     wiring = connections_for(
         ns, env, registry, plugins_root=PLUGINS_ROOT, laptop=switches, directory=directory, off=off,
         tenant=laptop_db.LAPTOP_TENANT, keyring=keyring, clock=clock, transport=transport,
         repos=repos, backends=backends,
-        classifier=_classifier(routes.chat, switches, transport) if private_chat else None,
+        classifier=GatedClassifier(classifier, gate.chat_open) if classifier is not None else None,
     )  # fmt: skip
     email = wiring.email if wiring is not None else None
     email_reads = (
         EmailReads(switches.database, laptop_db.LAPTOP_TENANT, directory.by_id)
-        if switches is not None and private_chat and email is not None
+        if switches is not None and email is not None
         else None
     )
     flagged, chosen = chosen, wiring.board(chosen) if wiring is not None else chosen
     # Our server folders' passages go with a project's chat question (F18 3a) and to agents asked there
-    # (3b): both use the chat's host, so only when data_allowed says customer data may go to it.
+    # (3b): both use the chat's host, so only while customer data may go to it (asked each time), and only
+    # from folders approved for that very host (ADR-046 slice 4).
     folder_passages = (
         FolderPassages(
-            switches.folder_control, home=Path.home(), env=env, clock=clock, workspace_of=directory.by_id
+            switches.folder_control, home=Path.home(), env=env, clock=clock, workspace_of=directory.by_id,
+            private_host=gate.private_chat,
         )
-        if switches is not None and ns.folders and data_allowed(routes.chat, "customer_data", now=clock())
+        if switches is not None and ns.folders
         else None
-    )
+    )  # fmt: skip
     # An asked agent reads its own project's live GitHub, Paddle and Supabase cards (F15 slice 4).
     connector_reads = ConnectorReads(lambda: chosen, directory.by_id)
     asking = _asking(
@@ -845,7 +855,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         workspace_tools=_workspace_tools(
             connector_reads.tools_for,
             *(() if folder_passages is None else (folder_passages.tools_for,)),
-            *(() if email_reads is None else (email_reads.tools_for,)),  # email.read (ADR-045 E3)
+            # email.read (ADR-045 E3), only while customer data may go to the chat's host
+            *(() if email_reads is None else (gated_tools(gate.chat_open, email_reads.tools_for),)),
         ),
         briefs=project_briefs(ns.briefs) if switches is not None else None,
     )
@@ -926,7 +937,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )
     # Folders on this laptop (F18): only with --folders, which our server never passes.
     laptop_folders = (
-        LaptopFolders(switches.folder_control, home=Path.home(), env=env)
+        LaptopFolders(switches.folder_control, home=Path.home(), env=env, private_host=gate.private_chat)
         if switches is not None and ns.folders
         else None
     )
@@ -1057,8 +1068,8 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
 def _classifier(
     host: ModelHost | None, switches: LaptopSwitches | None, transport: httpx.AsyncBaseTransport | None
 ) -> ModelClassifier | None:
-    """Email triage's model (ADR-045 E3): the chat's host. Called only once data_allowed said yes."""
-    if host is None:  # pragma: no cover  # data_allowed says no without a host
+    """Email triage's model (ADR-045 E3): the chat's host, asked only while data_allowed says yes (gated)."""
+    if host is None:
         return None
     try:
         model = model_client(host, switches, timeout_s=TRIAGE_TIMEOUT_S, transport=transport)
@@ -1389,11 +1400,21 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
 
 
 class OurSearch:
-    """``web.search`` through the search job's host (our own SearXNG), with its Access token (F15 3)."""
+    """``web.search`` through the search job's host (our own SearXNG), with its Access token (F15 3).
 
-    def __init__(self, host: ModelHost, transport: httpx.AsyncBaseTransport | None) -> None:
+    ``gate`` is asked before each search: the words go only while that host may have them (ADR-046).
+    """
+
+    def __init__(
+        self,
+        host: ModelHost,
+        transport: httpx.AsyncBaseTransport | None,
+        *,
+        gate: Callable[[], Awaitable[bool]] | None = None,
+    ) -> None:
         self._host = host
         self._transport = transport
+        self._gate = gate
         self._switches: LaptopSwitches | None = None
 
     def connect(self, switches: LaptopSwitches) -> None:
@@ -1404,6 +1425,8 @@ class OurSearch:
         """Up to 8 results for ``words``; refused until the switches are connected."""
         if self._switches is None:
             raise NetError(NetErrorCode.AUTH, "our search needs the laptop's server token")
+        if self._gate is not None and not await self._gate():
+            raise NetError(NetErrorCode.BLOCKED, "our search's host may not have the words right now")
         hosts, access, _ = model_reach(self._host, self._switches)  # the Access token only, never the key
         async with ModelClient(
             self._host.base_url,

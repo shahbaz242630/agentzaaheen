@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -410,6 +411,10 @@ def test_the_dashboard_imports_at_start_once_and_lists_the_host(ui: Path, laptop
                     "embed_dims": None,
                     "verdict": None,
                     "tested_at": None,
+                    "warnings": [],
+                    "data_allowed": True,  # the imported host, untested: today's trust until its first test
+                    "known_cloud": False,
+                    "imported": True,
                 }
             ],
         }
@@ -429,3 +434,34 @@ def test_the_dashboard_imports_at_start_once_and_lists_the_host(ui: Path, laptop
 def test_without_model_url_the_dashboard_imports_nothing(ui: Path, laptop_url: SecretStr) -> None:
     with TestClient(start(ui, laptop_url), base_url="http://127.0.0.1") as client:
         assert client.get("/api/model-hosts").json() == {"switches": True, "hosts": []}
+
+
+def _no_audit(_head: object) -> object:
+    raise AssertionError("a write that changes nothing writes no audit entry")
+
+
+def test_writes_that_change_nothing_say_so_and_audit_nothing(test_db: ScratchDb) -> None:
+    live, gone = _add(test_db), uuid4()
+
+    async def use(db: Database) -> tuple[object, ...]:
+        rows = ModelHostRows(db.scoped(TENANT))
+        (row,) = await rows.hosts()
+        fresh = dataclasses.replace(row, host_id=uuid4())
+        moved = await rows.assign(
+            "level2", live, by="system:test", at=NOW, audit=Ledger(db, TENANT).chained(_draft())
+        )
+        return (
+            moved,
+            await rows.replace(gone, fresh, _no_audit),  # type: ignore[arg-type]
+            await rows.remove(gone, at=NOW, audit=_no_audit),  # type: ignore[arg-type]
+            await rows.assign("level2", gone, by="system:test", at=NOW, audit=_no_audit),  # type: ignore[arg-type]
+            await rows.assign("level2", live, by="system:test", at=NOW, audit=_no_audit),  # type: ignore[arg-type]
+        )
+
+    assert within(test_db, use) == (True, False, "missing", False, False)
+
+
+def _draft() -> AuditDraft:
+    return AuditDraft(at=NOW, actor="system:test", action="model_assignment.moved", outcome=AuditOutcome.INFO,
+                      reason_code="model_assignment.moved", correlation_id=uuid4(),
+                      target_ref="model_job:level2")  # fmt: skip

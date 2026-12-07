@@ -32,8 +32,20 @@ MAX_LEFT = 200  # what-left rows one read returns at most
 
 
 @dataclass(frozen=True)
+class HostTie:
+    """The private model host an Our server approval was given for: its id and its address's SHA-256 (hex)."""
+
+    host_id: UUID
+    url_hash: str
+
+
+@dataclass(frozen=True)
 class FolderRow:
-    """One picked folder. ``path`` is its real path (laptop only); ``status`` counts only."""
+    """One picked folder. ``path`` is its real path (laptop only); ``status`` counts only.
+
+    ``approved_host`` and ``approved_host_hash`` name the private model host an Our server approval was
+    given for (0045): both or neither, only on an Our server folder.
+    """
 
     id: UUID
     short_id: str
@@ -44,6 +56,15 @@ class FolderRow:
     signed_at: datetime
     status: dict[str, Any] | None
     indexed_at: datetime | None
+    approved_host: UUID | None = None
+    approved_host_hash: str | None = None
+
+    @property
+    def tie(self) -> HostTie | None:
+        """The host this folder's Our server approval names, or ``None``."""
+        if self.approved_host is None or self.approved_host_hash is None:
+            return None
+        return HostTie(self.approved_host, self.approved_host_hash)
 
 
 @dataclass(frozen=True)
@@ -69,20 +90,22 @@ class LeftRow:
 
 
 _COLUMNS = (
-    "SELECT id, short_id, path, setting, added_at, changed_at, signed_at, status, indexed_at "
-    "FROM agentzaaheen.local_folders WHERE tenant_id = $1 AND project_id = $2"
+    "SELECT id, short_id, path, setting, added_at, changed_at, signed_at, status, indexed_at, approved_host, "
+    "approved_host_hash FROM agentzaaheen.local_folders WHERE tenant_id = $1 AND project_id = $2"
 )
 _ALL = _COLUMNS + " ORDER BY added_at, id"
 _ONE = _COLUMNS + " AND id = $3"
 _ADD = """
 INSERT INTO agentzaaheen.local_folders
-    (id, tenant_id, project_id, short_id, path, setting, added_at, changed_at, signed_at)
-VALUES ($3, $1, $2, $4, $5, $6, $7, $7, $8)
+    (id, tenant_id, project_id, short_id, path, setting, added_at, changed_at, signed_at, approved_host,
+     approved_host_hash)
+VALUES ($3, $1, $2, $4, $5, $6, $7, $7, $8, $9, $10)
 ON CONFLICT DO NOTHING
 RETURNING id
 """
 _SETTING = """
-UPDATE agentzaaheen.local_folders SET setting = $4, changed_at = $5, signed_at = $6
+UPDATE agentzaaheen.local_folders
+SET setting = $4, changed_at = $5, signed_at = $6, approved_host = $7, approved_host_hash = $8
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3
 RETURNING id
 """
@@ -159,6 +182,13 @@ def _row(found: asyncpg.Record) -> FolderRow:
     return FolderRow(**dict(found.items()))
 
 
+def _tie(setting: FolderSettingName, tie: HostTie | None) -> tuple[UUID | None, str | None]:
+    """The two host columns: the tie on an Our server folder, nothing on any other."""
+    if setting != "our_server" or tie is None:
+        return None, None
+    return tie.host_id, tie.url_hash
+
+
 class LocalFolders:
     """The picked folders of the handle's one workspace."""
 
@@ -186,23 +216,39 @@ class LocalFolders:
         setting: FolderSettingName,
         at: datetime,
         signed_at: datetime,
+        tie: HostTie | None = None,
     ) -> bool:
-        """Keep a newly picked folder; ``False`` if this workspace already has it."""
+        """Keep a newly picked folder; ``False`` if this workspace already has it.
+
+        ``tie`` names the private model host an Our server folder was approved for (never on another).
+        """
         require_aware(at)
         require_aware(signed_at)
+        host, digest = _tie(setting, tie)
         async with self._scope.write("a picked folder") as conn:
             return (
-                await conn.fetchval(_ADD, *self._key, folder_id, short_id, path, setting, at, signed_at)
+                await conn.fetchval(
+                    _ADD, *self._key, folder_id, short_id, path, setting, at, signed_at, host, digest
+                )
             ) is not None
 
-    async def set_setting(
-        self, folder_id: UUID, setting: FolderSettingName, *, at: datetime, signed_at: datetime
+    async def set_setting(  # the folder, its setting, when, the signature, the host
+        self,
+        folder_id: UUID,
+        setting: FolderSettingName,
+        *,
+        at: datetime,
+        signed_at: datetime,
+        tie: HostTie | None = None,
     ) -> bool:
-        """Change a folder's setting; ``False`` if it is not this workspace's."""
+        """Change a folder's setting (and the host it is approved for); ``False`` if not this workspace's."""
         require_aware(at)
         require_aware(signed_at)
+        host, digest = _tie(setting, tie)
         async with self._scope.write("a folder's setting") as conn:
-            return (await conn.fetchval(_SETTING, *self._key, folder_id, setting, at, signed_at)) is not None
+            return (
+                await conn.fetchval(_SETTING, *self._key, folder_id, setting, at, signed_at, host, digest)
+            ) is not None
 
     async def remove(self, folder_id: UUID) -> bool:
         """Forget a folder; ``False`` if it is not this workspace's.

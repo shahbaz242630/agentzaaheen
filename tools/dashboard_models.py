@@ -17,15 +17,34 @@ Split from ``tools.dashboard`` so it stays wiring only (ADR-046).
   slots, and :class:`ModelRetest` re-tests each host once a day
   (:func:`retest_model_hosts`), keeping each result on its row.
 
-:class:`LaptopModelHosts` is the read-only route's view of the database.
+Slice 4 (Customize → Models):
+
+- A host added on the page names its own vault slots (``model-<host id>``);
+  :func:`host_slots` opens them for each call, and the chat may reach such a
+  host over https by its own name (:func:`model_reach`).
+- The Test's probe applies the strict address rules to a known cloud and a
+  customer's-own-machine rules to anything else (``probe_trust``), whatever the
+  row's data trust; :func:`host_opener` also tests values not saved yet, with
+  the key pasted (held only for that test).
+- :class:`LiveGate` asks ``data_allowed`` **at the moment of use**, against the
+  rows as they are now: folder passages and ``folder.search``, our own search,
+  email triage (:class:`GatedClassifier`) and ``email.read``
+  (:func:`gated_tools`). A host whose test went stale or was refused, that lost
+  its trust, or whose job moved closes at once; a fresh pass opens without a
+  restart. It also says which host a folder's Our server approval is for.
+
+:class:`LaptopModelHosts` is the Models routes' view of the database, acting as
+the signed-in person.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from typing import Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -33,6 +52,7 @@ from uuid import UUID
 import httpx
 from pydantic import SecretStr
 
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.net import (
     AccessSource,
     AccessToken,
@@ -44,18 +64,41 @@ from agentzaaheen.core.net import (
 )
 from agentzaaheen.core.net.public import Resolver, resolve
 from agentzaaheen.core.policy import (
+    HostData,
+    HostDraft,
     HostSummary,
+    HostVerdict,
     ModelHost,
     ModelRoutes,
+    RunTools,
+    Target,
     from_model_url,
     import_model_host,
     read_routes,
 )
+from agentzaaheen.core.policy.agent_mcp_tools import McpToolRun
+from agentzaaheen.core.policy.model_host_control import (
+    ACCESS_NAME,
+    KEY_NAME,
+    HostSecrets,
+    open_host_key,
+    slot_of,
+)
 from agentzaaheen.core.policy.model_hosts import ACCESS_REF, KEY_REF
-from agentzaaheen.core.policy.model_routes import NO_ROUTES
-from agentzaaheen.core.policy.model_test import ModelHostTest, Probe, ProbeOpener, retest_hosts
+from agentzaaheen.core.policy.model_routes import CHAT_JOB, NO_ROUTES, allowed_now, same_host
+from agentzaaheen.core.policy.model_test import (
+    HostTestReport,
+    ModelHostTest,
+    Probe,
+    ProbeOpener,
+    retest_hosts,
+)
+from agentzaaheen.core.policy.model_trust import probe_trust, tie_of
+from agentzaaheen.core.policy.server_token import ServiceToken, token_source
+from agentzaaheen.core.runner.email_triage import Classifier
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
-from agentzaaheen.core.store import Database, DatabaseSettings, StoreError
+from agentzaaheen.core.sdk.email_triage import ModelVerdict
+from agentzaaheen.core.store import Database, DatabaseSettings, HostTie, ModelJob, StoreError
 from tools.dashboard_switches import LaptopSwitches
 from tools.laptop_db import LAPTOP_TENANT
 
@@ -214,21 +257,21 @@ def _label(host: ModelHost | None) -> str:
     return "none" if host is None else host.label
 
 
-_NOT_YET = "this laptop opens only today's two model slots until the Models page (ADR-046 slice 4)"
+_NOT_KNOWN = "this laptop does not know that model host's key slot"
 
 
 async def _unopened_token() -> AccessToken:
-    """A token slot this laptop cannot open yet: each call stops as ``net.auth`` before anything is sent."""
-    raise SourceError(SourceErrorCode.AUTH, _NOT_YET)
+    """A token slot this laptop cannot open: each call stops as ``net.auth`` before anything is sent."""
+    raise SourceError(SourceErrorCode.AUTH, _NOT_KNOWN)
 
 
 async def _unopened_key() -> SecretStr:
-    """A key slot this laptop cannot open yet: each call stops as ``net.auth`` before anything is sent."""
-    raise SourceError(SourceErrorCode.AUTH, _NOT_YET)
+    """A key slot this laptop cannot open: each call stops as ``net.auth`` before anything is sent."""
+    raise SourceError(SourceErrorCode.AUTH, _NOT_KNOWN)
 
 
 class ModelSlots(Protocol):
-    """Where today's two model slots are opened, one call at a time (``LaptopSwitches``, or the vault)."""
+    """Where a model host's slots are opened, one call at a time (``LaptopSwitches``, or the vault)."""
 
     async def server_token(self) -> AccessToken:
         """The Cloudflare Access token; raises ``SourceError`` when it cannot be opened."""
@@ -238,18 +281,60 @@ class ModelSlots(Protocol):
         """The server model's key; raises ``SourceError`` when it cannot be opened."""
         ...
 
+    async def model_host_secret(self, host_id: UUID, name: str) -> SecretStr:
+        """A host's own sealed secret (``model-<host id>`` / ``name``); raises ``SourceError`` if unopened."""
+        ...
+
+
+class _HostSlot:
+    """One of a host's own slots, opened through the switches for one call (never kept)."""
+
+    ready = True
+
+    def __init__(self, slots: ModelSlots, host_id: UUID, name: str) -> None:
+        self._slots = slots
+        self._host_id = host_id
+        self._name = name
+
+    async def open(self) -> SecretStr:
+        return await self._slots.model_host_secret(self._host_id, self._name)
+
+    async def save(self, secret: SecretStr) -> None:  # pragma: no cover  # only ever opened here
+        del secret
+        raise SourceError(SourceErrorCode.AUTH, "a model host's key is saved on the Models page")
+
+
+def _own_slot(slots: ModelSlots, ref: str, name: str) -> _HostSlot | None:
+    """The host's own slot ``ref`` names, if it is one of its own and of the right kind."""
+    found = slot_of(ref)
+    if found is None or found[1] != name:
+        return None
+    return _HostSlot(slots, found[0], name)
+
 
 def host_slots(host: ModelHost, slots: ModelSlots) -> tuple[AccessSource | None, KeySource | None]:
-    """The token and key sources the host's row names: today's two slots, or ones that stop the call.
+    """The token and key sources the host's row names: today's two slots, the host's own, or ones that stop.
 
     One place for the model client and the Test's probe, so the Test sends exactly what a call sends.
     """
     access: AccessSource | None = None
     key: KeySource | None = None
     if host.access_ref is not None:
-        access = slots.server_token if host.access_ref == ACCESS_REF else _unopened_token
+        own_token = _own_slot(slots, host.access_ref, ACCESS_NAME)
+        if host.access_ref == ACCESS_REF:
+            access = slots.server_token
+        elif own_token is not None:
+            access = token_source(own_token)
+        else:
+            access = _unopened_token
     if host.key_ref is not None:
-        key = slots.model_key if host.key_ref == KEY_REF else _unopened_key
+        own_key = _own_slot(slots, host.key_ref, KEY_NAME)
+        if host.key_ref == KEY_REF:
+            key = slots.model_key
+        elif own_key is not None:
+            key = partial(open_host_key, own_key)
+        else:
+            key = _unopened_key
     return access, key
 
 
@@ -258,19 +343,75 @@ def model_reach(
 ) -> tuple[frozenset[str], AccessSource | None, KeySource | None]:
     """The https host a model client may reach, and the token and key the host's row names.
 
-    Over https only our own server may be reached by the chat (the Test's own address rules are wider,
-    and reach live routing in slice 4); each slot is opened for each call, and with no database none
-    is, so the call is refused. Plain http (the laptop's own model) carries nothing. Today's two slots
-    are opened as before; a slot no row could name until the Models page (slice 4) stops the call as
-    ``net.auth``.
+    Over https the chat may reach our own server (``--model-url``'s back-compat) and a host the tenant
+    added on the Models page, by its own name (the model client still allows only port 443); each slot
+    is opened for each call, and with no database none is, so the call is refused. Plain http (the
+    laptop's own model) carries nothing.
     """
     if urlsplit(host.base_url).scheme != "https":
         return frozenset(), None, None
-    allowed = frozenset({OUR_MODEL_HOST})
+    added = host.host_id is not None and not host.imported and bool(host.host)
+    allowed = frozenset({OUR_MODEL_HOST, host.host}) if added else frozenset({OUR_MODEL_HOST})
     if switches is None:
         return allowed, None, None
     access, key = host_slots(host, switches)
     return allowed, access, key
+
+
+def _secret_sources(secrets: HostSecrets) -> tuple[AccessSource | None, KeySource | None]:
+    """Sources for values pasted for one test (not saved): each hands back what was pasted, nothing more."""
+    access: AccessSource | None = None
+    key: KeySource | None = None
+    if secrets.access_id is not None and secrets.access_secret is not None:
+        token = ServiceToken(secrets.access_id, secrets.access_secret)
+
+        async def pasted_token() -> AccessToken:
+            return token
+
+        access = pasted_token
+    if secrets.api_key is not None:
+        pasted = secrets.api_key
+
+        async def pasted_key() -> SecretStr:
+            return pasted
+
+        key = pasted_key
+    return access, key
+
+
+def host_opener(
+    slots: ModelSlots | None,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+    resolver: Resolver = resolve,
+) -> Callable[[ModelHost, HostSecrets | None], Awaitable[Probe]]:
+    """Opens the Test's probe for a host: its address checked and pinned, then its token and key.
+
+    With ``HostSecrets`` (values not saved yet) the pasted ones are sent, to that host only, for that
+    test only. With ``None`` the row's own slots are opened (:func:`host_slots`), the very ones a model
+    call opens; without ``slots`` (a dry run with no database) a host whose row names a slot is refused
+    as ``net.auth`` before anything is sent. The address rules are strict for a known cloud and a
+    customer's own machine's for anything else (``probe_trust``).
+    """
+
+    async def open_probe(host: ModelHost, secrets: HostSecrets | None) -> Probe:
+        if secrets is not None:
+            access, key = _secret_sources(secrets)
+        elif slots is None:
+            access = _unopened_token if host.access_ref else None
+            key = _unopened_key if host.key_ref else None
+        else:
+            access, key = host_slots(host, slots)
+        return await ModelProbe.open(
+            host.base_url,
+            trust=probe_trust(host),
+            access=access,
+            model_key=key,
+            resolver=resolver,
+            transport=transport,
+        )
+
+    return open_probe
 
 
 def probe_opener(
@@ -279,23 +420,11 @@ def probe_opener(
     transport: httpx.AsyncBaseTransport | None,
     resolver: Resolver = resolve,
 ) -> ProbeOpener:
-    """Opens the Test's probe for a host: its address checked and pinned, its row's token and key.
-
-    The same slots a model call opens (:func:`host_slots`). Without ``slots`` (a dry run with no
-    database), a host whose row names a slot is refused as ``net.auth`` before anything is sent.
-    """
+    """Opens the Test's probe for a saved host with its row's own token and key (:func:`host_opener`)."""
+    opener = host_opener(slots, transport=transport, resolver=resolver)
 
     async def open_probe(host: ModelHost) -> Probe:
-        unopened = (_unopened_token if host.access_ref else None, _unopened_key if host.key_ref else None)
-        access, key = unopened if slots is None else host_slots(host, slots)
-        return await ModelProbe.open(
-            host.base_url,
-            trust=host.trust,
-            access=access,
-            model_key=key,
-            resolver=resolver,
-            transport=transport,
-        )
+        return await opener(host, None)
 
     return open_probe
 
@@ -374,8 +503,132 @@ def model_client(
     )
 
 
+RoutesNow = Callable[[], Awaitable[ModelRoutes | None]]
+
+
+def rows_now(switches: LaptopSwitches) -> RoutesNow:
+    """Reads the laptop tenant's host rows as they are now (behind the tenant wall)."""
+
+    async def read() -> ModelRoutes | None:
+        return await read_routes(await switches.database(), LAPTOP_TENANT)
+
+    return read
+
+
+class LiveGate:
+    """``data_allowed`` asked at the moment of use (ADR-046 slice 4), against the host rows as they are now.
+
+    ``started`` are the routes the clients were built for at start (a call goes to that host, whatever
+    the rows say later); ``read`` reads the tenant's rows now (``None``: no database, so the start's
+    routes stand). Every answer fails closed: rows that cannot be read, a job that moved, a host that
+    was replaced or removed, lost its trust, or whose test went stale or was refused, all say no.
+    """
+
+    def __init__(self, started: ModelRoutes, *, clock: Clock, read: RoutesNow | None = None) -> None:
+        self._started = started
+        self._read = read
+        self._clock = clock
+        self._log = get_logger("agentzaaheen.model_hosts")
+
+    def connect(self, read: RoutesNow) -> None:
+        """Read the rows with this from now on (set once the database is connected)."""
+        self._read = read
+
+    async def _routes_now(self) -> ModelRoutes | None:
+        if self._read is None:
+            return self._started
+        try:
+            routes = await self._read()
+        except StoreError as exc:
+            say(self._log, "model_hosts_read_failed", code=exc.code.value)
+            return None
+        if routes is None:  # no live, assigned host: only --model-url's routes (no rows) still stand
+            return self._started if self._started.source == "model_url" else None
+        return routes
+
+    async def host(self, job: ModelJob, data_class: HostData) -> ModelHost | None:
+        """The host doing ``job`` if data of ``data_class`` may go to it right now, else ``None``."""
+        return allowed_now(
+            self._started.host_for(job), await self._routes_now(), job, data_class, now=self._clock()
+        )
+
+    async def private_chat(self) -> ModelHost | None:
+        """The chat's host if customer data may go to it right now (folder passages, email)."""
+        return await self.host(CHAT_JOB, "customer_data")
+
+    async def chat_open(self) -> bool:
+        """Whether customer data may go to the chat's host right now."""
+        return await self.private_chat() is not None
+
+    async def search_open(self) -> bool:
+        """Whether search words may go to our own search's host right now."""
+        return await self.host("search", "search_words") is not None
+
+    async def chat_tie(self) -> HostTie | None:
+        """Which host a folder's Our server approval given now is for: the chat's host, if private.
+
+        Its test need not be fresh for the approval (that is asked each time passages could go); it
+        must be the very host the chat uses, as its row is now.
+        """
+        used = self._started.chat
+        routes = await self._routes_now()
+        current = None if routes is None else routes.chat
+        if used is None or current is None or not same_host(current, used):
+            return None
+        return tie_of(current)
+
+
+class GatedClassifier:
+    """Email triage's model, asked only while customer data may go to its host (else rules alone decide)."""
+
+    def __init__(self, inner: Classifier, gate: Callable[[], Awaitable[bool]]) -> None:
+        self._inner = inner
+        self._gate = gate
+        self._log = get_logger("agentzaaheen.model_hosts")
+
+    @property
+    def label(self) -> str:
+        """The model host's label, as records keep it."""
+        return self._inner.label
+
+    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | None:
+        """The model's checked answer, or ``None`` (the ladder makes it L3) when its host is closed now."""
+        if not await self._gate():
+            say(self._log, "model_host_data_closed", use="email triage")
+            return None
+        return await self._inner.classify(ref, subject, body)
+
+
+def gated_tools(
+    gate: Callable[[], Awaitable[bool]], tools_for: Callable[[UUID], Awaitable[RunTools]]
+) -> Callable[[UUID], Awaitable[RunTools]]:
+    """A workspace's customer-data tools (``email.read``), offered and run only while the gate is open.
+
+    Asked when a run starts (no tools while closed) and again at each call (a run that started open
+    gets a refusal once it closes).
+    """
+    log = get_logger("agentzaaheen.model_hosts")
+
+    def guarded(run: McpToolRun) -> McpToolRun:
+        async def call(args: Mapping[str, object], target: Target | None) -> str:
+            if not await gate():
+                say(log, "model_host_data_closed", use="an agent's customer-data tool")
+                raise SourceError(SourceErrorCode.REFUSED, "customer data may not go to the model host now")
+            return await run(args, target)
+
+        return call
+
+    async def offered(workspace_id: UUID) -> RunTools:
+        if not await gate():
+            return RunTools()
+        found = await tools_for(workspace_id)
+        return replace(found, runs={name: guarded(run) for name, run in found.runs.items()})
+
+    return offered
+
+
 class LaptopModelHosts:
-    """The model hosts route's view of the laptop database (opens it on first use)."""
+    """The Models routes' view of the laptop database, acting as the person signed in."""
 
     def __init__(self, switches: LaptopSwitches) -> None:
         self._switches = switches
@@ -383,3 +636,47 @@ class LaptopModelHosts:
     async def read(self) -> list[HostSummary]:
         """Every host that is not removed, oldest first."""
         return await self._switches.model_hosts()
+
+    async def test(self, draft: HostDraft) -> tuple[HostVerdict, HostTestReport | None]:
+        """Test values not saved yet."""
+        return await (await self._switches.model_host_control()).test(draft, principal=acting())
+
+    async def retest(self, label: str) -> tuple[HostVerdict, HostTestReport | None]:
+        """Test a saved host again and keep the result."""
+        return await (await self._switches.model_host_control()).retest(label, principal=acting())
+
+    async def add_options(self, draft: HostDraft) -> dict[str, object]:
+        """Windows Hello options to sign adding exactly these values."""
+        return await (await self._switches.model_host_control()).add_options(draft)
+
+    async def add(self, draft: HostDraft, credential: dict[str, object] | None) -> HostVerdict:
+        """Add the host once signed."""
+        return await (await self._switches.model_host_control()).add(draft, credential, principal=acting())
+
+    async def trust_options(self, label: str, attested: bool) -> dict[str, object]:
+        """Windows Hello options to sign marking exactly this host private."""
+        return await (await self._switches.model_host_control()).trust_options(label, attested=attested)
+
+    async def trust(self, label: str, attested: bool, credential: dict[str, object] | None) -> HostVerdict:
+        """Mark the host private once signed (the owner alone)."""
+        return await (await self._switches.model_host_control()).trust(
+            label, attested=attested, credential=credential, principal=acting()
+        )
+
+    async def distrust(self, label: str) -> HostVerdict:
+        """Take the host's private trust away."""
+        return await (await self._switches.model_host_control()).distrust(label, principal=acting())
+
+    async def assign_options(self, job: str, label: str) -> dict[str, object]:
+        """Windows Hello options to sign moving ``job`` to exactly this host."""
+        return await (await self._switches.model_host_control()).assign_options(job, label)
+
+    async def assign(self, job: str, label: str, credential: dict[str, object] | None) -> HostVerdict:
+        """Move the job once signed."""
+        return await (await self._switches.model_host_control()).assign(
+            job, label, credential, principal=acting()
+        )
+
+    async def remove(self, label: str) -> HostVerdict:
+        """Remove a host that does no job."""
+        return await (await self._switches.model_host_control()).remove(label, principal=acting())

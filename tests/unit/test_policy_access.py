@@ -29,7 +29,12 @@ from agentzaaheen.core.policy import (
 NOW = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
 FRESH = NOW - timedelta(minutes=5)
 PHONE = [Channel.TELEGRAM, Channel.VOICE, Channel.NTFY]
-OWNER_ONLY = {Operation.ERASE_WORKSPACE, Operation.EDIT_TENANT_SETTINGS, Operation.EDIT_POLICY}
+OWNER_ONLY = {
+    Operation.ERASE_WORKSPACE,
+    Operation.EDIT_TENANT_SETTINGS,
+    Operation.EDIT_POLICY,
+    Operation.TRUST_MODEL_HOST,  # customer data may go to a model host: the owner's word (ADR-046)
+}
 
 
 def test_risk_sets_cover_every_operation_exactly_once() -> None:
@@ -234,3 +239,15 @@ def test_may_on_dashboard_asks_as_if_signed_just_now() -> None:
     assert not may_on_dashboard(Role.MEMBER, Operation.CONNECT_CONNECTOR, NOW)
     assert not may_on_dashboard(Role.ADMIN, Operation.EDIT_TENANT_SETTINGS, NOW)
     assert may_on_dashboard(Role.OWNER, Operation.EDIT_TENANT_SETTINGS, NOW)
+
+
+def test_model_hosts_follow_the_direction_of_risk() -> None:
+    """ADR-046 slice 4: adding and moving a job need a passkey; trust is the owner's; the rest close doors."""
+    assert ACCESS[Operation.ADD_MODEL_HOST] == Rule(Role.ADMIN, step_up=True)
+    assert ACCESS[Operation.ASSIGN_MODEL_JOB] == Rule(Role.ADMIN, step_up=True)
+    assert ACCESS[Operation.TRUST_MODEL_HOST] == Rule(Role.OWNER, step_up=True)
+    for op in (Operation.TEST_MODEL_HOST, Operation.UNTRUST_MODEL_HOST, Operation.REMOVE_MODEL_HOST):
+        assert ACCESS[op] == Rule(Role.ADMIN, step_up=False)
+    assert not may_on_dashboard(Role.ADMIN, Operation.TRUST_MODEL_HOST, NOW)
+    assert may_on_dashboard(Role.OWNER, Operation.TRUST_MODEL_HOST, NOW)
+    assert not may_on_dashboard(Role.MEMBER, Operation.REMOVE_MODEL_HOST, NOW)

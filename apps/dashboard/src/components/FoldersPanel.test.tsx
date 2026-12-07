@@ -25,6 +25,7 @@ const FOLDER: Folder = {
     cut: false,
   },
   indexed_at: "2026-12-04T05:01:00Z",
+  paused: false,
 };
 if (FOLDER.status === null) throw new Error("the test folder has counts");
 const STATUS = FOLDER.status;
@@ -98,7 +99,7 @@ describe("FoldersPanel", () => {
     expect(await screen.findByText(/has left this laptop/)).toBeInTheDocument();
   });
 
-  it("offers Off, Local only and Our server (explained when picked); Cloud is greyed out", async () => {
+  it("offers Off, Local only and Your model host (explained when picked); Cloud is greyed out", async () => {
     const calls = serve({
       [`GET ${BASE}/folders`]: { body: { here: true, folders: [] } },
       [`POST ${BASE}/folders`]: { status: 403, body: { detail: "folders.passkey_failed" } },
@@ -108,7 +109,7 @@ describe("FoldersPanel", () => {
     expect(await screen.findByLabelText("Cloud (later)")).toBeDisabled();
     expect(screen.getByLabelText("Local only")).toBeChecked();
     expect(screen.queryByText(/up to 3 short passages/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText("Our server"));
+    fireEvent.click(screen.getByLabelText("Your model host (private)"));
     expect(screen.getByText(/up to 3 short passages/)).toHaveTextContent(/never a cloud model/);
     fireEvent.change(screen.getByLabelText("Folder path"), { target: { value: "C:\\Projects\\Eva" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect with Windows Hello" }));
@@ -125,11 +126,28 @@ describe("FoldersPanel", () => {
     });
     render(<FoldersPanel slug="eva" name="Eva" />);
     const list = await screen.findByRole("list", { name: "Connected folders" });
-    expect(within(list).getByText("Our server", { selector: "span" })).toBeInTheDocument();
+    expect(within(list).getByText("Your model host (private)", { selector: "span" })).toBeInTheDocument();
     expect(within(list).getByRole("button", { name: "Set to Off" })).toBeInTheDocument();
     expect(within(list).getByRole("button", { name: "Set to Local only (Windows Hello)" })).toBeInTheDocument();
-    expect(within(list).queryByRole("button", { name: /Set to Our server/ })).not.toBeInTheDocument();
+    expect(within(list).queryByRole("button", { name: /Set to Your model host/ })).not.toBeInTheDocument();
     expect(within(list).getByRole("button", { name: "Look inside" })).toBeInTheDocument();
+    expect(within(list).queryByText(/^Paused:/)).not.toBeInTheDocument();
+  });
+
+  it("says a folder approved for another model host is paused until approved again", async () => {
+    const paused: Folder = {
+      ...FOLDER,
+      setting: "our_server",
+      status: { ...STATUS, setting: "our_server" },
+      paused: true,
+    };
+    serve({
+      [`GET ${BASE}/folders`]: { body: { here: true, folders: [paused] } },
+      ...NOTHING_LEFT,
+    });
+    render(<FoldersPanel slug="eva" name="Eva" />);
+    const list = await screen.findByRole("list", { name: "Connected folders" });
+    expect(within(list).getByText(/^Paused:/)).toHaveTextContent(/approve the host in use/);
   });
 
   it("says each passage that left, or was stopped, in plain words", async () => {
@@ -142,16 +160,16 @@ describe("FoldersPanel", () => {
       scan: "clean",
       at: "2026-12-04T09:00:00Z",
     };
-    expect(leftWords(sent)).toMatch(/went to our server's model with a chat question/);
+    expect(leftWords(sent)).toMatch(/went to your private model host with a chat question/);
     expect(leftWords({ ...sent, scan: "blocked" })).toMatch(/was stopped: .* never left/);
-    expect(leftWords({ ...sent, why: "agent.run" })).toMatch(/went to our server's model for an agent's task/);
+    expect(leftWords({ ...sent, why: "agent.run" })).toMatch(/went to your private model host for an agent's task/);
     serve({
       [`GET ${BASE}/folders`]: { body: { here: true, folders: [FOLDER] } },
       [`GET ${BASE}/left-laptop`]: { body: { here: true, records: [sent, sent, { ...sent, scan: "blocked" }] } },
     });
     render(<FoldersPanel slug="eva" name="Eva" />);
     const left = await screen.findByRole("region", { name: "What left this laptop" });
-    expect(await within(left).findAllByText(/went to our server's model/)).toHaveLength(2);
+    expect(await within(left).findAllByText(/went to your private model host/)).toHaveLength(2);
     expect(within(left).getByText(/was stopped/)).toBeInTheDocument();
   });
 
@@ -233,7 +251,7 @@ describe("FoldersPanel", () => {
     render(<FoldersPanel slug="eva" name="Eva" />);
     const choices = await screen.findByRole("group", { name: "Where the folder may be read" });
     expect(within(choices).getByRole("button", { name: /^Local only/ })).toHaveAttribute("aria-pressed", "true");
-    expect(within(choices).getByRole("button", { name: "Set to Our server (Windows Hello)" })).toHaveAttribute(
+    expect(within(choices).getByRole("button", { name: "Set to Your model host (private) (Windows Hello)" })).toHaveAttribute(
       "aria-pressed",
       "false",
     );
@@ -258,7 +276,7 @@ describe("FoldersPanel", () => {
       at: "2026-12-04T09:00:00Z",
     };
     const parts = leftParts(sent);
-    expect(parts.where).toBe("Our server");
+    expect(parts.where).toBe("Your model host (private)");
     expect(leftWords(sent)).toBe(`${parts.when}: ${parts.what}`);
     expect(leftParts({ ...sent, scan: "blocked" }).where).toBe("Stayed on this laptop");
   });

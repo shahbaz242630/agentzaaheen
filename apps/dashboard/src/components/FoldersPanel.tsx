@@ -1,7 +1,9 @@
 // A project's folders on this laptop (F18 slices 1b and 3a, ADR-040, ADR-SEC-012).
 // Only the Folder Bridge reads them. File names and text come from the Chairman's own files: shown as
-// plain text, never as markup. In Local only nothing about a folder leaves the laptop; in Our server the
-// chat may send short passages to our own server's model, each listed under What left this laptop.
+// plain text, never as markup. In Local only nothing about a folder leaves the laptop; in "Your model host
+// (private)" (stored as our_server) the chat may send short passages to the private model host the folder
+// was approved for, each listed under What left this laptop. When that host changes the folder pauses until
+// it is approved again (ADR-046 slice 4).
 import {
   CircleCheck,
   CircleMinus,
@@ -47,10 +49,10 @@ const REASON: Record<string, string> = {
   "folders.passkey_failed": "Windows Hello did not confirm it, so nothing changed.",
   "folders.already_picked": "That folder is already connected to this project.",
   "folders.no_such_folder": "That folder is not connected any more.",
-  "folders.off": "This folder is set to Off: set it to Local only or Our server to look inside.",
+  "folders.off": "This folder is set to Off: set it to Local only or Your model host (private) to look inside.",
   "folders.store_unavailable": "The laptop database did not answer. Is it running?",
   "folders.not_here": "Folders can only be connected on your laptop's dashboard.",
-  "bridge.mode_not_built": "Cloud comes in a later step. For now: Off, Local only or Our server.",
+  "bridge.mode_not_built": "Cloud comes in a later step. For now: Off, Local only or Your model host (private).",
   "bridge.folder_refused":
     "That folder cannot be connected: a whole drive, your home folder, Windows, Program Files and AppData are never allowed.",
   "bridge.not_found": "There is no folder or file there.",
@@ -100,18 +102,21 @@ function statusLook(folder: Folder): { icon: LucideIcon; tone: string } {
 export const SETTING_WORDS: Record<"off" | "local_only" | "our_server", string> = {
   off: "Off",
   local_only: "Local only",
-  our_server: "Our server",
+  our_server: "Your model host (private)",
 };
 
 export const OUR_SERVER_MEANS =
-  "Our server: when you ask this project's chat a question, or one of its agents a task, up to 3 short passages of matching files may go with it to our own server's model (never a cloud model). They are checked for secrets first, are not kept there, and each one is listed under What left this laptop. An agent that reads them can no longer use outside tools in that task.";
+  "Your model host (private): when you ask this project's chat a question, or one of its agents a task, up to 3 short passages of matching files may go with it to the model host the owner marked private (never a cloud model). They are checked for secrets first, and each one is listed under What left this laptop. An agent that reads them can no longer use outside tools in that task. If the private host changes, the folder pauses until you approve it again.";
+
+export const PAUSED_MEANS =
+  "Paused: this folder was approved for another model host than the one the chat uses now (or that host may not have customer data right now), so nothing is sent. Set it to Your model host (private) again to approve the host in use.";
 
 type LeftRecord = LeftLaptop["records"][number];
 
 // One line of the What left this laptop record, split into when, what and where to (never a file name).
 export function leftParts(r: LeftRecord): { when: string; what: string; where: string } {
   const when = new Date(r.at).toLocaleString();
-  const where = r.destination === "our_server" ? "Our server" : r.destination;
+  const where = r.destination === "our_server" ? "Your model host (private)" : r.destination;
   if (r.kind === "passage" && r.scan === "blocked") {
     return {
       when,
@@ -123,7 +128,7 @@ export function leftParts(r: LeftRecord): { when: string; what: string; where: s
     const with_ = r.why === "agent.run" ? "for an agent's task" : "with a chat question";
     return {
       when,
-      what: `a passage from folder ${r.folder_short_id} went to our server's model ${with_} (you allowed it with Our server).`,
+      what: `a passage from folder ${r.folder_short_id} went to your private model host ${with_} (you allowed it with Your model host (private)).`,
       where,
     };
   }
@@ -199,8 +204,8 @@ export function FoldersPanel({ slug, name }: { slug: string; name: string }) {
     <section aria-label="Folders on this laptop" className="flex flex-col gap-3">
       <p className="max-w-[80ch] text-[13px] text-muted">
         Connect a folder to {name}. Only the Folder Bridge reads it: keys, passwords and databases are blocked, and
-        nothing outside the folder is ever read. In Local only, nothing about it leaves this laptop. In Our server, the
-        chat may send short passages to our own server&apos;s model.
+        nothing outside the folder is ever read. In Local only, nothing about it leaves this laptop. In Your model host
+        (private), the chat may send short passages to the model host the owner marked private.
       </p>
       {folders.state === "loading" && <p className="text-[13px] text-muted">Loading…</p>}
       {folders.state === "failed" && (
@@ -354,6 +359,12 @@ function FolderItem({ slug, folder, act }: { slug: string; folder: Folder; act: 
         </p>
         {readable && folder.status !== null && folder.status.blocked > 0 && (
           <p className="text-[12.5px] text-muted">Blocked files (keys, passwords, databases) never leave this laptop.</p>
+        )}
+        {folder.setting === "our_server" && folder.paused && (
+          <p className="inline-flex items-start gap-1.5 text-[12.5px] text-ink" role="status">
+            <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden="true" />
+            {PAUSED_MEANS}
+          </p>
         )}
         {folder.setting === "our_server" && <p className="text-[12.5px] text-muted">{OUR_SERVER_MEANS}</p>}
       </div>

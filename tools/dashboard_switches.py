@@ -76,7 +76,8 @@ from agentzaaheen.core.policy import (
     LifecycleVerdict,
     McpCaller,
     McpVerdict,
-    ModelHosts,
+    ModelHost,
+    ModelHostControl,
     ModelKeyControl,
     ModelKeyStatus,
     ModelKeyVerdict,
@@ -103,7 +104,9 @@ from agentzaaheen.core.policy import (
     owner_made,
     owner_of,
 )
-from agentzaaheen.core.policy.folders import FolderControl
+from agentzaaheen.core.policy.folders import FolderControl, PrivateHost
+from agentzaaheen.core.policy.model_host_control import HostOpener, HostSecrets
+from agentzaaheen.core.policy.model_test import HostTestLimit, Probe
 from agentzaaheen.core.policy.tenant_settings import TenantSettingsControl
 from agentzaaheen.core.policy.tool_grants import GrantVerdict, ToolGrants
 from agentzaaheen.core.registry import Kind, PluginUpload, Registry
@@ -112,7 +115,7 @@ from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.chairman_board import ChairmanBoard, ChairmanPost
 from agentzaaheen.core.runner.door import ToolRun
 from agentzaaheen.core.scheduler import Schedule, read_schedule
-from agentzaaheen.core.sdk import ToolSpec
+from agentzaaheen.core.sdk import SourceError, SourceErrorCode, ToolSpec
 from agentzaaheen.core.store import (
     AgentRow,
     AgentRun,
@@ -138,7 +141,14 @@ from agentzaaheen.core.store import (
 from agentzaaheen.core.store.tool_grants import ToolGrant
 from agentzaaheen.core.vault import Keyring
 from tools import laptop_db
-from tools.vault_key import CLAUDE_WORKSPACE, claude_slot, mcp_key_slot, model_key_slot, server_token_slot
+from tools.vault_key import (
+    CLAUDE_WORKSPACE,
+    claude_slot,
+    mcp_key_slot,
+    model_host_slot,
+    model_key_slot,
+    server_token_slot,
+)
 
 LAPTOP_TENANT = laptop_db.LAPTOP_TENANT
 INSPECTOR = "system:board-inspection"  # who looked when no person is known (a fresh install with no owner)
@@ -190,6 +200,14 @@ def connect(registry: Registry, prepare: Prepare = laptop_db.prepare) -> Connect
     if found is None:
         print(f"dashboard: the laptop database is not running. Start it with: {START_LAPTOP_DB}")
     return found
+
+
+async def _no_probe(host: ModelHost, secrets: HostSecrets | None) -> Probe:
+    """Until the dashboard says how the Test reaches a host, nothing is sent (refused as an address)."""
+    del host, secrets
+    raise SourceError(
+        SourceErrorCode.REFUSED, "the model host Test is not wired here", detail_code="net.blocked"
+    )
 
 
 def off_connectors(standing: Standing, registry: Registry) -> frozenset[str]:
@@ -258,6 +276,10 @@ class LaptopSwitches:
         self._opening: asyncio.Lock | None = None
         self._db: Database | None = None
         self._folders: FolderControl | None = None
+        self._model_hosts: ModelHostControl | None = None
+        self._host_opener: HostOpener | None = None
+        self._folder_host: PrivateHost | None = None
+        self._test_limit = HostTestLimit()  # 5 tests per 10 minutes, for the life of the dashboard
 
     async def _open(self) -> DashboardSwitches:
         if self._opening is None:
@@ -532,7 +554,9 @@ class LaptopSwitches:
         if self._db is None or self._passkeys is None:  # pragma: no cover  # _open always sets them
             raise RuntimeError("the laptop database is not open")
         if self._folders is None:
-            self._folders = FolderControl(self._db, LAPTOP_TENANT, self._passkeys, self._clock)
+            self._folders = FolderControl(
+                self._db, LAPTOP_TENANT, self._passkeys, self._clock, private_host=self._folder_host
+            )
         return self._folders
 
     # ---- daily summaries and the Board's briefings (ADR-039, F17 slice 6)
@@ -642,14 +666,39 @@ class LaptopSwitches:
             raise RuntimeError("the laptop database is not open")
         return await read_schedule(self._db.scoped(LAPTOP_TENANT), zone=zone)
 
-    # ---- the tenant's model hosts (ADR-046 slice 1): read only; nothing routes a call by them yet
+    # ---- the tenant's model hosts (ADR-046): Customize → Models, and each host's own sealed slots
+
+    def connect_models(self, *, opener: HostOpener, folder_host: PrivateHost) -> None:
+        """How the Test reaches a host, and which host an Our server approval is for (set once at start)."""
+        self._host_opener = opener
+        self._folder_host = folder_host
+
+    async def model_host_control(self) -> ModelHostControl:
+        """Adding, testing, trusting, moving jobs and removing hosts (opens the database on first use)."""
+        passkeys = await self._passkeys_now()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        if self._model_hosts is None:
+            db, keyring = self._db, self._keyring
+            self._model_hosts = ModelHostControl(
+                db,
+                LAPTOP_TENANT,
+                passkeys=passkeys,
+                slots=lambda host_id, name: model_host_slot(db, keyring, host_id, name),
+                opener=self._host_opener or _no_probe,
+                limit=self._test_limit,
+                clock=self._clock,
+            )
+        return self._model_hosts
 
     async def model_hosts(self) -> list[HostSummary]:
         """The model hosts that are not removed, for the Customize page (opens the database on first use)."""
-        await self._open()
-        if self._db is None:  # pragma: no cover  # _open always sets it
-            raise RuntimeError("the laptop database is not open")
-        return await ModelHosts(self._db, LAPTOP_TENANT).read()
+        return await (await self.model_host_control()).hosts()
+
+    async def model_host_secret(self, host_id: UUID, name: str) -> SecretStr:
+        """One host's own sealed secret, opened for one call; raises ``SourceError`` when it cannot be."""
+        db = await self.database()
+        return await model_host_slot(db, self._keyring, host_id, name).open()
 
     # ---- custom MCP servers (ADR-041): added as requests, tested, keyed and approved; given to no agent yet
 

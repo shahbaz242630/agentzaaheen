@@ -181,3 +181,37 @@ def data_allowed(host: ModelHost | None, data_class: HostData, *, now: datetime)
     if host.tested_at is None:
         return host.verdict is None and host.imported
     return host.verdict == PASSED and now - host.tested_at <= STALE_AFTER
+
+
+def same_host(one: ModelHost, other: ModelHost) -> bool:
+    """Whether two views are the very same host: its row (when stored), address and model name."""
+    return (one.host_id, one.base_url, one.upstream_model, one.label) == (
+        other.host_id,
+        other.base_url,
+        other.upstream_model,
+        other.label,
+    )
+
+
+def allowed_now(  # the host in use, the rows now, the job, the data, when
+    used: ModelHost | None,
+    routes: ModelRoutes | None,
+    job: ModelJob,
+    data_class: HostData,
+    *,
+    now: datetime,
+) -> ModelHost | None:
+    """``data_allowed`` at the moment of use (ADR-046 slice 4): the host as its row is now, or ``None``.
+
+    ``used`` is the host a call would actually go to (its client was built for it); ``routes`` are the
+    tenant's rows read just now (``None``: none, or they could not be read). Yes only when the job is
+    still that very host and its row, as it is now, may have ``data_class``: a host whose test went
+    stale or was refused, that lost its trust or was replaced, or whose job moved elsewhere closes at
+    once, and a fresh pass opens without a restart. Fails closed.
+    """
+    if used is None or routes is None:
+        return None
+    current = routes.host_for(job)
+    if current is None or not same_host(current, used):
+        return None
+    return current if data_allowed(current, data_class, now=now) else None

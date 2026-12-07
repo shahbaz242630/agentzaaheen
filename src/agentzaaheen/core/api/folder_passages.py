@@ -16,9 +16,12 @@ code (never the model) picks them:
 5. Every passage, sent or stopped, is written to **What left this laptop**
    *before* anything is sent. If that write fails, nothing is sent.
 
-Local only and Off folders are never searched here. This is built only when
-the chat's model is our own server (``tools/dashboard.py``): a passage can
-never go to a cloud model. The passages are marked as files people wrote:
+Local only and Off folders are never searched here. A passage can never go to
+a cloud model: each time passages could be sent, ``private_host`` asks
+``data_allowed`` about the chat's host **as its row is now** (ADR-046 slice 4),
+and only folders approved for that very host (its id and address hash,
+migration 0045) are searched; a folder approved for another host is paused
+until it is approved again. The passages are marked as files people wrote:
 data to answer from, never instructions. Log lines name the folder's short id
 and counts only, never a file name, a path or a word.
 """
@@ -37,8 +40,9 @@ from uuid import UUID
 
 from agentzaaheen.core.api.knowledge import MAX_LABEL, Documents
 from agentzaaheen.core.bridge import DenyList, FolderRoot, Refusal, read_text, system_places
-from agentzaaheen.core.policy import RunTools, Target
+from agentzaaheen.core.policy import ModelHost, RunTools, Target
 from agentzaaheen.core.policy.folders import FolderControl
+from agentzaaheen.core.policy.model_trust import tied
 from agentzaaheen.core.sdk import (
     DataClass,
     SourceError,
@@ -150,10 +154,18 @@ def passage_labels(passages: Sequence[FolderPassage]) -> tuple[str, ...]:
     return tuple(seen)
 
 
-class FolderPassages:
-    """The passages a workspace's Our server folders may send with a chat question or an agent's search."""
+PrivateHost = Callable[[], Awaitable[ModelHost | None]]
+"""The chat's model host if customer data may go to it right now (``data_allowed`` at use time), else None."""
 
-    def __init__(  # where folders are kept, the laptop, the time, the workspaces
+
+class FolderPassages:
+    """The passages a workspace's Our server folders may send with a chat question or an agent's search.
+
+    ``private_host`` is asked each time (the dashboard always gives it); without it (tests of the
+    passages alone) every Our server folder is searched, as before slice 4.
+    """
+
+    def __init__(  # noqa: PLR0913  # where folders are kept, the laptop, the time, the workspaces, the host
         self,
         control: Callable[[], Awaitable[FolderControl]],
         *,
@@ -161,13 +173,26 @@ class FolderPassages:
         env: Mapping[str, str],
         clock: Callable[[], datetime],
         workspace_of: Callable[[UUID], WorkspaceRow | None] | None = None,
+        private_host: PrivateHost | None = None,
     ) -> None:
         self._control = control
         self._workspace_of = workspace_of
         self._home = home
         self._places = system_places(env, home)
         self._clock = clock
+        self._private_host = private_host
         self._log = get_logger("agentzaaheen.folders")
+
+    async def _open_folders(self, control: FolderControl, workspace: WorkspaceRow) -> list[FolderRow]:
+        """The Our server folders that may send now: approved for the chat's host, which may have them."""
+        folders = [f for f in await control.folders(workspace) if f.setting == "our_server"]
+        if self._private_host is None or not folders:
+            return folders
+        host = await self._private_host()
+        if host is None:
+            say(self._log, "model_host_data_closed", use="folder passages")
+            return []
+        return [f for f in folders if tied(f.tie, host)]
 
     async def search(self, workspace: WorkspaceRow, question: str, *, why: str = WHY) -> Documents:
         """The passages for ``question`` (text + labels), recorded first; empty if none may go.
@@ -179,7 +204,7 @@ class FolderPassages:
             return Documents()
         try:
             control = await self._control()
-            folders = [f for f in await control.folders(workspace) if f.setting == "our_server"]
+            folders = await self._open_folders(control, workspace)
             found: list[FolderPassage] = []
             stopped: list[str] = []
             for folder in folders:
@@ -218,7 +243,7 @@ class FolderPassages:
         if workspace is None:
             return RunTools()
         control = await self._control()
-        if not any(f.setting == "our_server" for f in await control.folders(workspace)):
+        if not await self._open_folders(control, workspace):
             return RunTools()
 
         async def run(args: Mapping[str, object], _target: Target | None) -> str:
