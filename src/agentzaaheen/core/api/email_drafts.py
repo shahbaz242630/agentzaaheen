@@ -124,6 +124,9 @@ class EmailDraftsOut(_View):
     may_read: bool
     sending: str = SENDING_LATER
     drafts: tuple[DraftOut, ...] = ()
+    # Whether the customer-name check is set up (G24); told to owners and admins only. Off: every draft is
+    # held ("no_name_list") until it is turned on under Customize, Customer names.
+    name_check: bool | None = None
 
 
 class DraftStepOut(_View):
@@ -175,7 +178,7 @@ def _out(email: EmailForReview) -> EmailShownOut:
 class EmailDraftDesk:
     """One tenant's email drafts: the page, an edit (a new proposal), a rejection, a copy (counted)."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # where, the names, the clock, the allowed links and the check's state
         self,
         database: Callable[[], Awaitable[Database]],
         tenant_id: UUID,
@@ -183,10 +186,12 @@ class EmailDraftDesk:
         names: NameSource | None,
         clock: Callable[[], datetime],
         link_hosts: Collection[str] = (),
+        name_check: Callable[[], bool] | None = None,
     ) -> None:
         self._database = database
         self._tenant = tenant_id
         self._names = names
+        self._name_check = name_check  # whether the name key is in use now (G24)
         self._clock = clock
         self._link_hosts = frozenset(h.lower() for h in link_hosts)
         self._log = get_logger("agentzaaheen.email")
@@ -224,7 +229,8 @@ class EmailDraftDesk:
         for action in actions:
             email = await emails.one(UUID(action.target_ref)) if _is_uuid(action.target_ref) else None
             drafts.append(_draft_out(action, email, names))
-        return EmailDraftsOut(waiting=waiting, may_read=True, drafts=tuple(drafts))
+        check_on = self._name_check() if self._name_check is not None else self._names is not None
+        return EmailDraftsOut(waiting=waiting, may_read=True, drafts=tuple(drafts), name_check=check_on)
 
     async def _draft(self, workspace_id: UUID, action_id: UUID) -> tuple[Records, Action | None]:
         records = await self._records(workspace_id)

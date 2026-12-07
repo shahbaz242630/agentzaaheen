@@ -358,21 +358,30 @@ EXPECTED_TAX_UNKNOWN = frozenset({sid("ch", 4), sid("ch", 7), sid("re", 3)})
 # ---------------------------------------------------------------- the pretend API
 
 
-class StripeWorld:
-    """Answers Stripe's four list endpoints like Stripe (newest first, as given), and records each request."""
+# Made-up customers (G24); only their names are read, and only to fingerprint them. No name: skipped.
+CUSTOMERS: list[Obj] = [
+    {"id": f"cus_{n:014d}", "object": "customer", "name": name, "email": f"c{n}@example.com"}
+    for n, name in enumerate(["Nadia Quellmoor", None, "Orrin", "  ", "Zoë Vantrell", ""])
+]
 
-    def __init__(
+
+class StripeWorld:
+    """Answers Stripe's five list endpoints like Stripe (newest first, as given), and records each request."""
+
+    def __init__(  # each list it can serve
         self,
         subscriptions: list[Obj] | None = None,
         charges: list[Obj] | None = None,
         refunds: list[Obj] | None = None,
         disputes: list[Obj] | None = None,
+        customers: list[Obj] | None = None,
     ) -> None:
         self.lists: Mapping[str, list[Obj]] = {
             "/v1/subscriptions": SUBSCRIPTIONS if subscriptions is None else subscriptions,
             "/v1/charges": CHARGES if charges is None else charges,
             "/v1/refunds": REFUNDS if refunds is None else refunds,
             "/v1/disputes": DISPUTES if disputes is None else disputes,
+            "/v1/customers": CUSTOMERS if customers is None else customers,
         }
         self.requests: list[httpx.Request] = []
 

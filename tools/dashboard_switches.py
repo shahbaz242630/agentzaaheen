@@ -45,11 +45,12 @@ from agentzaaheen.core.auth import Site
 from agentzaaheen.core.broker import ChatSeal
 from agentzaaheen.core.llm_gateway import (
     ChatModel,
+    HeldNames,
     Inspect,
     KeyedPrinter,
+    NameKey,
     SpendLedger,
     StoreBook,
-    StoreNames,
     claude_lines,
 )
 from agentzaaheen.core.net import call_tool, check_mcp_url, list_tools
@@ -234,11 +235,13 @@ class LaptopSwitches:
         keyring: Keyring | None = None,
         tools: Mapping[str, ToolSpec] | None = None,
         tool_runs: Mapping[str, ToolRun] | None = None,
-        names: KeyedPrinter | None = None,
+        names: NameKey | KeyedPrinter | None = None,
     ) -> None:
         self._tools = dict(tools or {})  # every tool an agent run may name (F11)
         self._tool_runs = dict(tool_runs or {})  # how the read tools an asked agent may use run (F15)
-        self._names = names  # our customers' names as fingerprints, for the leak check (none: not checked)
+        # The customer-name key in use now (G24): every leak check reads through it, so a key made from the
+        # Customize page counts at once, with no restart. A bare printer (tests, tools) is held the same way.
+        self.name_key = names if isinstance(names, NameKey) else NameKey(names)
         self._settings = DatabaseSettings(dsn=url, min_size=1, max_size=4)
         self._library = library or RoleLibrary((), ())
         self._agents: DashboardAgents | None = None
@@ -357,14 +360,12 @@ class LaptopSwitches:
                 )
                 self._custom_plugins = DashboardCustomPlugins(plugins, self._clock)
                 # The custom MCP tools the Chairman gives agents, called only through a run's door.
-                printer = self._names
+                held = HeldNames(AllNamePrints(db.scoped(LAPTOP_TENANT)), self.name_key)
                 caller = McpCaller(
                     db,
                     LAPTOP_TENANT,
                     keys=lambda server_id: mcp_key_slot(db, keyring, server_id),
-                    names=None
-                    if printer is None
-                    else StoreNames(AllNamePrints(db.scoped(LAPTOP_TENANT)), printer),
+                    names=held,
                     lister=list_tools,
                     calling=call_tool,
                     clock=self._clock,
@@ -388,10 +389,9 @@ class LaptopSwitches:
                 self._email_drafts = EmailDraftDesk(
                     self.database,
                     LAPTOP_TENANT,
-                    names=None
-                    if printer is None
-                    else StoreNames(AllNamePrints(db.scoped(LAPTOP_TENANT)), printer),
+                    names=held,
                     clock=self._clock,
+                    name_check=lambda: self.name_key.on,
                 )
         return self._switches
 
@@ -425,8 +425,7 @@ class LaptopSwitches:
         await self._open()
         if self._db is None or self._agent_control is None:  # pragma: no cover  # _open always sets them
             raise RuntimeError("the laptop database is not open")
-        prints = AllNamePrints(self._db.scoped(LAPTOP_TENANT))
-        names = StoreNames(prints, self._names) if self._names is not None else None
+        names = HeldNames(AllNamePrints(self._db.scoped(LAPTOP_TENANT)), self.name_key)
         return Runner(
             self._db,
             LAPTOP_TENANT,
@@ -742,8 +741,7 @@ class LaptopSwitches:
         await self._open()
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
-        prints = AllNamePrints(self._db.scoped(LAPTOP_TENANT))
-        names = StoreNames(prints, self._names) if self._names is not None else None
+        names = HeldNames(AllNamePrints(self._db.scoped(LAPTOP_TENANT)), self.name_key)
         chairman = ChairmanBoard(self._db, LAPTOP_TENANT, self._clock, names=names)
         return await chairman.post(
             workspace_id,

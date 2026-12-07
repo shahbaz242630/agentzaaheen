@@ -54,14 +54,31 @@ function when(iso: string | null): string {
   return iso === null ? "" : new Date(iso).toLocaleString();
 }
 
+// Why a draft is held, in words (the leak check's kinds). "no_name_list": the customer-name check (G24) is not
+// set up, or its names could not be read just now.
+function heldWhy(hits: readonly string[], checkOn: boolean | null | undefined): string {
+  if (hits.length === 0) return "it was held when it was drafted; edit it to check it again";
+  return hits
+    .map((hit) =>
+      hit === "no_name_list"
+        ? checkOn === false
+          ? "the customer-name check is not set up"
+          : "the customer names could not be read"
+        : hit,
+    )
+    .join(", ");
+}
+
 const TEXT = "overflow-x-auto rounded-md border border-line bg-well px-3 py-2.5 text-[13px] whitespace-pre-wrap text-body";
 
 interface Props {
   slug: string;
   name: string;
+  // Opens Customize -> Customer names, where the customer-name check is set up (G24).
+  onSetUpNames?: (() => void) | undefined;
 }
 
-export function EmailDraftsPanel({ slug, name }: Props) {
+export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
   const [page, setPage] = useState<EmailDrafts | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -130,6 +147,17 @@ export function EmailDraftsPanel({ slug, name }: Props) {
           Replies {name}'s agents drafted to customer emails.{" "}
           {page.sending || "Sending comes in a later step; copy the text to send it yourself."}
         </p>
+        {page.may_read && page.name_check === false && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[13px] text-ink">
+            <TriangleAlert className="size-4 shrink-0 text-warn" strokeWidth={1.8} aria-hidden="true" />
+            <span>The customer-name check is not set up, so every draft is held.</span>
+            {onSetUpNames !== undefined && (
+              <button type="button" className={BTN} onClick={onSetUpNames}>
+                Set up the customer-name check
+              </button>
+            )}
+          </div>
+        )}
         {!page.may_read && page.waiting > 0 && (
           <p className="text-[13px] text-muted">Only owners and admins can read the drafts and the emails they answer.</p>
         )}
@@ -153,6 +181,7 @@ export function EmailDraftsPanel({ slug, name }: Props) {
             <DraftItem
               key={draft.id}
               draft={draft}
+              checkOn={page.name_check}
               busy={busy}
               onCopy={() => void copy(draft)}
               onEdit={(body) =>
@@ -169,13 +198,14 @@ export function EmailDraftsPanel({ slug, name }: Props) {
 
 interface ItemProps {
   draft: EmailDraft;
+  checkOn?: boolean | null | undefined;
   busy: boolean;
   onCopy: () => void;
   onEdit: (body: string) => void;
   onReject: () => void;
 }
 
-function DraftItem({ draft, busy, onCopy, onEdit, onReject }: ItemProps) {
+function DraftItem({ draft, checkOn, busy, onCopy, onEdit, onReject }: ItemProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.body);
   const field = useId();
@@ -214,7 +244,7 @@ function DraftItem({ draft, busy, onCopy, onEdit, onReject }: ItemProps) {
           {draft.held ? (
             <span className="inline-flex items-center gap-1 rounded border border-alert-line bg-alert-soft px-2 py-px text-xs text-ink">
               <Ban className="size-3 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
-              Held by the leak check{draft.leak_hits.length > 0 ? `: ${draft.leak_hits.join(", ")}` : ""}
+              Held by the leak check: {heldWhy(draft.leak_hits, checkOn)}
             </span>
           ) : (
             <span className="rounded border border-line bg-raised px-2 py-px text-xs text-body">Leak check passed</span>

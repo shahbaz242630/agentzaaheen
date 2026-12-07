@@ -26,6 +26,7 @@ Public interface:
     ``Use``, ``month_bounds``, ``Usage``, ``MODELS``, ``CAPS_USD``, ``TOTAL_STOP_USD``; ``KnownNames``,
     ``NamePrint``, ``PrintKind``, ``Printer``, ``prints_of``,
     ``NameSource``, ``FixedNames``, ``StoreNames``, ``KeyedPrinter``, ``part_from``;
+    ``NameKey``, ``HeldNames`` (the key in use now, swapped without a restart, G24);
     ``CloudAsk``, ``ClaudeDoor``, ``Answer``; ``MissBook``, ``MemoryMisses``, ``StoreMisses``
     (runs that did not run, for the briefing).
 
@@ -76,8 +77,10 @@ from agentzaaheen.core.llm_gateway.report import ThinkingEstimate, claude_lines,
 from agentzaaheen.core.llm_gateway.route import (
     Clearance,
     FixedNames,
+    HeldNames,
     KeyedPrinter,
     ModelGate,
+    NameKey,
     NameSource,
     Refusal,
     StoreNames,
@@ -109,6 +112,7 @@ __all__ = [
     "FactChat",
     "FixedNames",
     "Found",
+    "HeldNames",
     "Inspect",
     "KeyedPrinter",
     "KnownNames",
@@ -116,6 +120,7 @@ __all__ = [
     "MemoryMisses",
     "MissBook",
     "ModelGate",
+    "NameKey",
     "NamePrint",
     "NameSource",
     "PrintKind",

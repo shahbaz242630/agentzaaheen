@@ -26,6 +26,7 @@ from agentzaaheen.plugins.connectors.stripe import (
     StripeRead,
     StripeSource,
 )
+from agentzaaheen.plugins.connectors.stripe.adapter import PAGE_SIZE
 from tests.fixtures import stripe_world as world
 
 FAKE_KEY = "rk_" + "test_" + "z" * 24  # built here, never a real key
@@ -340,6 +341,41 @@ def test_an_unseen_status_says_it_failed_reading_stripe_data() -> None:
         real_read(world.StripeWorld(subscriptions=odd))
     assert caught.value.code is SourceErrorCode.UNKNOWN_VALUE
     assert caught.value.operation == "read stripe data"
+
+
+def real_names(stripe: world.StripeWorld, max_pages: int = 200) -> list[str]:
+    async def body() -> list[str]:
+        async with client(stripe.serve) as http:
+            return await StripeSource(http, max_pages=max_pages).customer_names()
+
+    return asyncio.run(body())
+
+
+def test_customer_names_are_read_only_from_customers_and_never_with_revenue() -> None:
+    stripe = world.StripeWorld()
+    names = real_names(stripe)
+    assert sorted(names) == ["Nadia Quellmoor", "Orrin", "Zoë Vantrell"]  # null, empty and blank: skipped
+    assert {(r.method, r.url.path) for r in stripe.requests} == {("GET", "/v1/customers")}
+    assert len(stripe.requests) == 3  # 6 customers, 2 per page, followed by Stripe's cursor
+    assert {r.url.params["limit"] for r in stripe.requests} == {PAGE_SIZE}
+    # A revenue read never reads customers.
+    revenue = world.StripeWorld()
+    real_read(revenue)
+    assert "/v1/customers" not in {r.url.path for r in revenue.requests}
+
+
+def test_a_customer_name_that_is_not_text_fails_the_read_and_says_where() -> None:
+    odd = [{"id": "cus_00000000000001", "object": "customer", "name": 42}]
+    with pytest.raises(SourceError) as caught:
+        real_names(world.StripeWorld(customers=odd))
+    assert caught.value.code is SourceErrorCode.BAD_RESPONSE
+    assert caught.value.operation == "read stripe customers"
+
+
+def test_customer_names_stop_at_the_page_cap() -> None:
+    with pytest.raises(SourceError) as caught:
+        real_names(world.StripeWorld(), max_pages=1)
+    assert caught.value.code is SourceErrorCode.TOO_MUCH_DATA
 
 
 # ---------------------------------------------------------------- the fake only

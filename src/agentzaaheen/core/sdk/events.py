@@ -1807,6 +1807,58 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="A tool like email.draft is only eligible from a job card; an owner or admin must also say yes "
         "with their passkey for that agent. The audit log keeps the same decision.",
     ),
+    # ---- white label G24: the customer-name check, set up and filled from the dashboard
+    "name_check_turned_on": LogEvent(
+        "info",
+        what="Turning on the customer-name check ended as {verdict} ({changes} new key files made).",
+        why="An admin turned it on from Customize, Customer names: from now on agents' findings and email "
+        "reply drafts are checked for our customers' names, with no restart.",
+    ),
+    "name_check_filled": LogEvent(
+        "info",
+        what="Customer names for {workspace} were read from {checked} sources ({failing} failed); {changes} "
+        "new fingerprints were saved.",
+        why="The customer-name check is filled when it is turned on, on Refresh now and once a day; each "
+        "name becomes a code at once and only the codes are kept.",
+    ),
+    "name_check_source_failed": LogEvent(
+        "warning",
+        what="Customer names for {workspace} could not be read from {source}. {said}",
+        explains="code",
+        vendor="source",
+    ),
+    "name_check_sources_unlisted": LogEvent(
+        "warning",
+        what="The connected services of {workspace} could not be listed ({kind}), so no customer names were "
+        "read from them this time.",
+        why="The laptop database or the vault did not answer; typed names and email senders still count.",
+        next="Nothing to do unless it keeps happening; press Refresh now under Customize, Customer names.",
+    ),
+    "name_check_email_names": LogEvent(
+        "info",
+        what="The names of {count} email senders became fingerprints; {changes} were new.",
+        why="Each sender's name is turned into a code as the email arrives, so reply drafts are checked for "
+        "it; the name itself is never kept.",
+    ),
+    "name_check_typed": LogEvent(
+        "info",
+        what="Names typed under Customize, Customer names ended as {verdict}: {count} lines, {changes} new "
+        "fingerprints.",
+        why="An admin typed customer names; each was turned into a code at once and the text was not kept.",
+    ),
+    "name_check_daily_failed": LogEvent(
+        "warning",
+        what="The daily refresh of customer names failed ({kind}).",
+        why="The laptop database or a connected service did not answer; the names already saved still count.",
+        next="Nothing to do unless it keeps happening; it runs again tomorrow, or press Refresh now.",
+    ),
+    "email_sender_names_failed": LogEvent(
+        "warning",
+        what="The names of this round's email senders for {workspace} were not turned into fingerprints "
+        "({kind}).",
+        why="The customer-name check could not be filled just now; the emails themselves were kept.",
+        next="Nothing to do unless it keeps happening; the next emails are tried again.",
+    ),
 }
 
 # Registered ahead of the code that says them (F21 slice 1), so every slice uses the same names and words.

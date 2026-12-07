@@ -100,6 +100,7 @@ from agentzaaheen.core.runner.connections import (
     Plug,
     StoreLedger,
 )
+from agentzaaheen.core.runner.email_poll import SenderNames
 from agentzaaheen.core.runner.email_triage import Classifier
 from agentzaaheen.core.sdk import JsonReader, ProbeKind, ProbeResult, get_logger, probe_failed, say
 from agentzaaheen.core.store import (
@@ -766,8 +767,12 @@ class ConnectionsWiring:
         limiter = AttemptLimiter()  # an import is bounded by its signed list, not by the connect limit
         return KeyImport(lambda workspace: self._make(db, workspace, limiter), passkeys=self._laptop)
 
+    async def open_key(self, row: ConnectionRow) -> SecretStr:
+        """A connection's read-only key, opened from the vault for one use (the customer-name check, G24)."""
+        return await self._open_key(row)
+
     async def _open_key(self, row: ConnectionRow) -> SecretStr:
-        if self._keyring is None:  # pragma: no cover  # the reader starts only with a keyring
+        if self._keyring is None:  # the reader starts only with a keyring; the name check may ask without
             raise LookupError("no vault master key")
         db = await self._laptop.database()
         slot = CredentialSlot(
@@ -817,11 +822,13 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
     repos: Mapping[str, str],
     backends: Mapping[str, SupabaseEntry],
     classifier: Classifier | None = None,
+    sender_names: SenderNames | None = None,
 ) -> ConnectionsWiring | None:
     """The wiring for this run: only with ``--switches`` (the laptop database); otherwise ``None``.
 
     ``classifier`` sorts new emails with the chat's model; it asks ``data_allowed`` for each email (ADR-046
     slice 4, ``GatedClassifier``), and with none emails are sorted by code rules alone (ADR-045 E3).
+    ``sender_names`` takes the names email senders gave, for the customer-name check (G24).
     """
     if laptop is None:
         return None
@@ -844,6 +851,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         transport=transport,
         classifier=classifier,
         topic=topic,
+        sender_names=sender_names,
     )
     return ConnectionsWiring(
         found,

@@ -166,4 +166,11 @@ describe("the Customize page", () => {
     expect(screen.queryByText(/Heads up/)).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /Passkeys/ })).not.toBeInTheDocument(); // keys need the database
   });
+
+  it("opened from the drafts page's link, starts on Settings with the Customer names panel (G24)", async () => {
+    serve(null);
+    render(<CustomizeView page={page} projectName={projectName} onChange={vi.fn()} focusNames />);
+    expect(screen.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("heading", { name: "Customer names" })).toBeInTheDocument();
+  });
 });

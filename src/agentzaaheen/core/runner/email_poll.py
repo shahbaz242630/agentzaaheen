@@ -44,7 +44,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import SecretStr
 
@@ -79,6 +79,8 @@ _SKIPPABLE = frozenset({SourceErrorCode.TOO_MUCH_DATA, SourceErrorCode.BAD_RESPO
 ROTATING = frozenset({"microsoft"})  # providers whose refresh answers a new refresh token to keep
 
 Sleep = Callable[[float], Awaitable[None]]
+# The customer-name check (G24): the names senders gave, fingerprinted at once (never stored); new prints.
+SenderNames = Callable[[UUID, Sequence[str]], Awaitable[int]]
 
 
 class NewIds(Protocol):
@@ -263,6 +265,7 @@ class MailPoller:
         sleep: Sleep = asyncio.sleep,
         every: timedelta = EVERY,
         triage: AfterPoll | None = None,
+        sender_names: SenderNames | None = None,
     ) -> None:
         self._store = store
         self._readers = dict(readers)
@@ -270,6 +273,7 @@ class MailPoller:
         self._sleep = sleep
         self._every = every
         self._triage = triage
+        self._sender_names = sender_names
         self._blanked_at: datetime | None = None
         self._log = get_logger("agentzaaheen.email")
 
@@ -333,6 +337,17 @@ class MailPoller:
             say(
                 self._log, "email_polled", source=row.connector, project=project, count=added, skipped=skipped
             )
+        await self._names_seen(row, messages, project)
+
+    async def _names_seen(self, row: ConnectionRow, messages: Sequence[MailMessage], project: str) -> None:
+        """Hand the names the senders gave to the customer-name check; they are not kept here."""
+        names = [m.sender_name for m in messages if m.sender_name]
+        if self._sender_names is None or not names:
+            return
+        try:
+            await self._sender_names(row.project_id, names)
+        except Exception as exc:  # noqa: BLE001  # the emails are kept; the names wait for the next emails
+            say(self._log, "email_sender_names_failed", workspace=project, kind=type(exc).__name__)
 
     async def _token(
         self, row: ConnectionRow, reader: Reader, project: str, now: datetime

@@ -65,6 +65,7 @@ from agentzaaheen.core.api.knowledge import (
 from agentzaaheen.core.api.logs import LogReader, log_routes
 from agentzaaheen.core.api.model_hosts import ModelHostsApi, model_host_routes
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
+from agentzaaheen.core.api.name_check import NameCheckApi, name_check_routes
 from agentzaaheen.core.api.passkeys import YourPasskeys, passkey_routes
 from agentzaaheen.core.api.principal import Owner, owner_dependency
 from agentzaaheen.core.api.profile import WorkspaceProfiles, profile_routes
@@ -510,6 +511,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     company: CompanySearch | None = None,
     settings: TenantSettingsApi | None = None,
     model_hosts: ModelHostsApi | None = None,
+    name_check: NameCheckApi | None = None,
     own_passkeys: YourPasskeys | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
@@ -547,6 +549,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     database, white label A3); without it the defaults are shown read-only.
     ``model_hosts`` lists the tenant's model hosts, read only (with a database, ADR-046 slice 1);
     without it the list is empty.
+    ``name_check`` is Customize -> Customer names: the customer-name check, turned on and filled by an admin
+    alone (with a database, white label G24); without it the panel says it needs the laptop database.
     ``own_passkeys`` is the "Your passkeys" page: the signed-in person lists, adds, renames and removes
     their own passkeys (with a database, ADR-042 slice 3); without it the list is empty and read-only.
     ``folder_passages`` finds passages in a workspace's Our server folders for its chat (F18 slice 3a);
@@ -639,6 +643,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     chat_thread_routes(app, chats, _refuse_foreign)
     settings_routes(app, settings, _refuse_foreign)
     model_host_routes(app, model_hosts, _refuse_foreign)
+    name_check_routes(app, name_check, _refuse_foreign)
     passkey_routes(app, own_passkeys, _refuse_foreign)
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:

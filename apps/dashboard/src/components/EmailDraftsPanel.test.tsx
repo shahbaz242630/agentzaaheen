@@ -216,3 +216,32 @@ describe("EmailDraftGrant", () => {
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+describe("EmailDraftsPanel and the customer-name check (white label G24)", () => {
+  const held: EmailDraft = { ...draft, held: true, leak_hits: ["no_name_list"] };
+
+  it("says the check is not set up, why drafts are held, and links to where it is set up", async () => {
+    const setUp = vi.fn();
+    serve(1, { ...page([held]), name_check: false });
+    render(<EmailDraftsPanel slug="eva" name="Eva" onSetUpNames={setUp} />);
+    expect(await screen.findByText("The customer-name check is not set up, so every draft is held.")).toBeInTheDocument();
+    expect(screen.getByText("Held by the leak check: the customer-name check is not set up")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Set up the customer-name check" }));
+    expect(setUp).toHaveBeenCalledOnce();
+  });
+
+  it("with the check on, says names could not be read, or that an old hold needs an edit", async () => {
+    serve(1, { ...page([held, { ...held, id: EMAIL, leak_hits: [] }]), name_check: true });
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Held by the leak check: the customer names could not be read")).toBeInTheDocument();
+    expect(screen.getByText(/held when it was drafted; edit it to check it again/)).toBeInTheDocument();
+    expect(screen.queryByText(/is not set up, so every draft is held/)).toBeNull();
+  });
+
+  it("shows the banner without a link when there is nowhere to go", async () => {
+    serve(1, { ...page([held]), name_check: false });
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/is not set up, so every draft is held/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Set up the customer-name check" })).toBeNull();
+  });
+});

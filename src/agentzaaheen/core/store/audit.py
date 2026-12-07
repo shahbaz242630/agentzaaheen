@@ -39,6 +39,13 @@ WHERE tenant_id = $1 AND project_id = $2 AND action = 'run.start' AND outcome = 
 ORDER BY seq
 LIMIT $6
 """
+# The newest entry of one action in one workspace (the customer-name check's last fill, G24).
+_NEWEST = """
+SELECT tenant_id, seq, at, actor, action, outcome, reason_code, correlation_id, project_id, target_ref,
+    details, prev_hash, hash
+FROM agentzaaheen.audit_log WHERE tenant_id = $1 AND project_id = $2 AND action = $3
+ORDER BY at DESC, seq DESC LIMIT 1
+"""
 _INSERT = """
 INSERT INTO agentzaaheen.audit_log (tenant_id, seq, at, actor, action, outcome, reason_code, correlation_id,
     project_id, target_ref, details, prev_hash, hash)
@@ -119,6 +126,11 @@ class AuditRows:
         async with self._scope.connection() as conn:
             rows = await conn.fetch(_SKIPPED, self._tenant, project_id, list(reasons), start, end, limit)
         return [(r["reason_code"], r["role"]) for r in rows]
+
+    async def newest(self, project_id: UUID, action: str) -> AuditRow | None:
+        """The newest entry of ``action`` in one workspace, or ``None`` if there is none."""
+        async with self._scope.connection() as conn:
+            return _row(await conn.fetchrow(_NEWEST, self._tenant, project_id, action))
 
     async def all_rows(self) -> list[AuditRow]:
         """Every row of a tenant's chain, oldest first, read page by page."""

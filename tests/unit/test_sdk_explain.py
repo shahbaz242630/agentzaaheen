@@ -7,10 +7,12 @@ import pytest
 from agentzaaheen.core.broker import BrokerErrorCode
 from agentzaaheen.core.metrics import Freshness, KeyHealth
 from agentzaaheen.core.net import NetErrorCode
+from agentzaaheen.core.policy.name_check import NOT_SAVED, SOURCE_FAILED
 from agentzaaheen.core.scheduler.collect import _CRASHED, _where
 from agentzaaheen.core.sdk import KNOWN_CODES, SourceError, SourceErrorCode, explain
 from agentzaaheen.core.store import StoreError, StoreErrorCode
 from agentzaaheen.core.vault import VaultErrorCode
+from tools.dashboard_names import KEY_UNOPENED
 from tools.dashboard_summaries import NO_TOPIC, UNMAKEABLE
 
 RAISED = sorted(
@@ -19,6 +21,7 @@ RAISED = sorted(
     | {f"freshness.{f.value}" for f in Freshness if not f.usable}
     | {_CRASHED, "policy.bad_switch_row"}
     | {NO_TOPIC, UNMAKEABLE, "scout.unreadable"}  # the daily summaries (F17 slice 6)
+    | {SOURCE_FAILED, NOT_SAVED, KEY_UNOPENED}  # the customer-name check (G24)
 )
 
 

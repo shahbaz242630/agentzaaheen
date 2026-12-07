@@ -127,7 +127,7 @@ from agentzaaheen.core.api.session import SessionGate
 from agentzaaheen.core.api.uptime import CARD_ID as UPTIME_CARD
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.auth import Site
-from agentzaaheen.core.llm_gateway import Tool
+from agentzaaheen.core.llm_gateway import NameKey, Tool
 from agentzaaheen.core.llm_gateway.meaning import Meaning
 from agentzaaheen.core.net import (
     HEALTHCHECKS_PING_HOST,
@@ -140,6 +140,7 @@ from agentzaaheen.core.net import (
 from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, data_allowed
 from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
+from agentzaaheen.core.policy.name_check import NameCheck
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import WorkspaceTools
@@ -157,6 +158,7 @@ from tools.dashboard_ask import LaptopAsk
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_connections import (
+    ConnectionsWiring,
     Vaulted,
     add_connection_options,
     connections_for,
@@ -192,6 +194,7 @@ from tools.dashboard_models import (
     rows_now,
 )
 from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonitoring
+from tools.dashboard_names import KeyFileOnDisk, NameRefresh, connected_feeds
 from tools.dashboard_passkeys import LaptopPasskeys
 from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reread import HourlyReads, Reread
@@ -781,7 +784,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             keyring=keyring,
             tools=agent_tools(search=search is not None),
             tool_runs=web_runs(searcher=None if search is None else search.search),
-            names=_name_printer(ns.names_key),
+            names=NameKey(_name_printer(ns.names_key)),
         )
         if ours is not None:
             ours.connect(switches)
@@ -820,13 +823,23 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # Emails are customer data (ADR-045): the chat's host sorts them and agents read them only while
     # data_allowed says customer data may go to it, asked each time; otherwise code rules sort them alone.
     classifier = _classifier(routes.chat, switches, transport) if switches is not None else None
+    # Customize -> Customer names (G24): the name key made in-app and swapped in with no restart; filled from
+    # each project's connected Paddle and Stripe, its email senders and names typed by hand.
+    name_check = (
+        NameCheck(switches.database, laptop_db.LAPTOP_TENANT, key=switches.name_key,
+                  key_file=KeyFileOnDisk(ns.names_key), clock=clock)
+        if switches is not None
+        else None
+    )  # fmt: skip
     # Services connected on the Customize page (F21): Connect, live cards, their reader, the import banner.
     wiring = connections_for(
         ns, env, registry, plugins_root=PLUGINS_ROOT, laptop=switches, directory=directory, off=off,
         tenant=laptop_db.LAPTOP_TENANT, keyring=keyring, clock=clock, transport=transport,
         repos=repos, backends=backends,
         classifier=GatedClassifier(classifier, gate.chat_open) if classifier is not None else None,
+        sender_names=name_check.seen if name_check is not None else None,
     )  # fmt: skip
+    names_daily = _names_daily(name_check, switches, wiring, transport)
     email = wiring.email if wiring is not None else None
     email_reads = (
         EmailReads(switches.database, laptop_db.LAPTOP_TENANT, directory.by_id)
@@ -968,6 +981,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         model_key=LaptopModelKeys(switches) if switches is not None else None,
         settings=LaptopSettings(switches) if switches is not None else None,
         model_hosts=LaptopModelHosts(switches) if switches is not None else None,
+        name_check=name_check,
         own_passkeys=LaptopPasskeys(switches) if switches is not None else None,
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
@@ -997,6 +1011,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 company=company,
                 folders=folder_index,
                 retest=retest,
+                names=names_daily,
             ),
             wiring,
         ),
@@ -1013,6 +1028,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 company=company,
                 folders=folder_index,
                 retest=retest,
+                names=names_daily,
             ),
         ),
     )
@@ -1126,6 +1142,23 @@ def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more
     )
 
 
+def _names_daily(
+    check: NameCheck | None,
+    switches: LaptopSwitches | None,
+    wiring: ConnectionsWiring | None,
+    transport: httpx.AsyncBaseTransport | None,
+) -> NameRefresh | None:
+    """The customer-name check's daily fill, reading each project's connected Paddle and Stripe (G24)."""
+    if check is None or switches is None:
+        return None
+    if wiring is not None:
+        feeds = connected_feeds(
+            switches.database, laptop_db.LAPTOP_TENANT, wiring.found, wiring.open_key, transport
+        )
+        check.connect_feeds(feeds)
+    return NameRefresh(check.refresh_all)
+
+
 def _gate(switches: LaptopSwitches | None, directory: WorkspaceDirectory, clock: Clock) -> SessionGate | None:
     """The Windows Hello sign-in (with a database); a sign-in starting or ending starts every chat afresh."""
     if switches is None:
@@ -1143,9 +1176,10 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     company: CompanySync | None = None,
     folders: FolderIndex | None = None,
     retest: ModelRetest | None = None,
+    names: NameRefresh | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks."""
-    every = (summaries, monitoring, sweep, docs, drift, company, folders, retest)
+    every = (summaries, monitoring, sweep, docs, drift, company, folders, retest, names)
     jobs = [job for job in every if job is not None]
     if not jobs:
         return None
@@ -1169,12 +1203,15 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     company: CompanySync | None = None,
     folders: FolderIndex | None = None,
     retest: ModelRetest | None = None,
+    names: NameRefresh | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
+        if names is not None:
+            await names.close()
         if retest is not None:
             await retest.close()
         if folders is not None:
@@ -1477,7 +1514,8 @@ def _name_printer(path: Path) -> NamePrinter | None:
     """The customer-name fingerprint key, if there is one (saying how agents' findings are checked)."""
     if not path.is_file():
         print("dashboard: no customer-name key, so agents' findings are checked for secrets and customer")
-        print("dashboard: details but not for our customers' names (see python -m tools.name_prints --help).")
+        print("dashboard: details but not for our customers' names, and every email draft is held. Turn it")
+        print("dashboard: on under Customize, Settings, Customer names (no restart needed).")
         return None
     try:
         printer = NamePrinter(load_master_key(path))
