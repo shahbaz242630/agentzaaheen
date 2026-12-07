@@ -31,7 +31,6 @@ address's path, a key or a slot.
 from __future__ import annotations
 
 import hashlib
-import hmac
 import re
 import secrets
 from collections.abc import Awaitable, Callable
@@ -275,13 +274,15 @@ def normalized(draft: HostDraft) -> HostDraft | HostVerdict:  # noqa: PLR0911  #
 # the add it allows, minutes apart), so a pasted secret is never hashed in a way anyone could test guesses
 # against outside it.
 _RUN_KEY = secrets.token_bytes(32)
+_KDF_ROUNDS = 60_000
 
 
 def _secret_hash(value: str | SecretStr | None) -> str:
     if value is None:
         return "-"
     plain = value if isinstance(value, str) else value.get_secret_value()
-    return hmac.new(_RUN_KEY, plain.encode("utf-8"), hashlib.sha256).hexdigest()
+    # A slow key derivation (salted with the run key), so even a short pasted secret cannot be guessed back.
+    return hashlib.pbkdf2_hmac("sha256", plain.encode("utf-8"), _RUN_KEY, _KDF_ROUNDS).hex()
 
 
 def fingerprint(draft: HostDraft) -> str:
