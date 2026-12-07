@@ -202,7 +202,10 @@ def test_a_check_that_crashes_does_not_end_the_job() -> None:
                                     check_every_s=0.01)  # fmt: skip
         await summaries.close()  # closing before starting is fine
         await summaries.start()
-        await asyncio.sleep(0.1)
+        for _ in range(500):  # until the second check ran (at most 5 s: a slow CI runner needs over 0.1 s)
+            if crashes >= 2:
+                break
+            await asyncio.sleep(0.01)
         await summaries.close()
         return crashes
 
