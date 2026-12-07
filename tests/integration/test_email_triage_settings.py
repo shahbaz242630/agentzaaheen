@@ -115,8 +115,9 @@ async def _insert_email(url: str, reply_to: str | None, flag: str | None) -> Non
             " provider_message_id,"
             " provider_thread_id, received_at, fetched_at, sender, subject, body, body_cut, body_expires_at,"
             " attachments, spf, dkim, dmarc, reply_to, reply_to_flag)"
-            " VALUES (gen_random_uuid(), $1, $2, 'gmail', 'odd1', 't1', $3, $3, 'a@example.com', 's', 'b',"
-            " false, $3 + interval '30 days', '[]'::jsonb, 'pass', 'pass', 'pass', $4, $5)",
+            " VALUES (gen_random_uuid(), $1, $2, 'gmail', 'odd1', 't1', $3::timestamptz, $3,"
+            " 'a@example.com', 's', 'b', false, $3::timestamptz + interval '30 days', '[]'::jsonb,"
+            " 'pass', 'pass', 'pass', $4, $5)",
             TENANT,
             PROJECT,
             NOW,
