@@ -264,10 +264,12 @@ class OutlookClient:
 class OutlookSender:
     """The one reply Graph is asked for, with a ``Mail.Send`` token handed in (ADR-SEC-002).
 
-    ``POST /v1.0/me/messages/{id}/reply`` on the stored email: Graph threads it itself. The comment is
-    the approved body; the recipient is set by code to the one frozen in the draft (``toRecipients``, so a
-    Reply-To on the original is never followed) and no copies (empty CC and BCC). One attempt, never
-    retried: a request that left without an answer is ``maybe``, settled later by the reader.
+    ``POST /v1.0/me/messages/{id}/reply`` on the stored email: Graph threads it itself. The approved body
+    goes as the message's body with ``contentType`` exactly ``Text`` (never ``comment``, which Graph reads
+    as HTML: markup in it would render, and a link in a tag would slip past the text link check). The
+    recipient is set by code to the one frozen in the draft (``toRecipients``, so a Reply-To on the
+    original is never followed) and no copies (empty CC and BCC). One attempt, never retried: a request
+    that left without an answer is ``maybe``, settled later by the reader.
     """
 
     def __init__(self, http: MicrosoftHttp) -> None:
@@ -285,8 +287,8 @@ class OutlookSender:
                 "toRecipients": [{"emailAddress": {"address": recipient}}],
                 "ccRecipients": [],
                 "bccRecipients": [],
+                "body": {"contentType": "Text", "content": reply.body},  # plain text only, never HTML
             },
-            "comment": reply.body,
         }
         try:
             answer = await self._http.post_json(GRAPH_HOST, f"{MESSAGES}/{reply.message_ref}/reply", body,

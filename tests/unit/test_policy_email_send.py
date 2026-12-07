@@ -495,7 +495,13 @@ def test_a_severe_reply_is_the_owners_alone() -> None:
         ({"payload": {"body": BODY, "to": "someone-else@example.org"}}, SendCode.RECIPIENT_CHANGED),
         ({"payload": {"body": "", "to": CUSTOMER}}, SendCode.EMPTY),
         ({"payload": {"body": 7, "to": CUSTOMER}}, SendCode.BAD_SHAPE),
-        ({"payload": {"body": "<b>hi</b>", "to": CUSTOMER}}, SendCode.NOT_PLAIN_TEXT),
+        ({"payload": {"body": "<b>hi</b>", "to": CUSTOMER}}, SendCode.MARKUP),
+        (
+            {"payload": {"body": "hi <img src=https://tracker.example/p.gif>", "to": CUSTOMER}},
+            SendCode.MARKUP,
+        ),
+        ({"payload": {"body": "see </a> here", "to": CUSTOMER}}, SendCode.MARKUP),
+        ({"payload": {"body": "hi\x07there", "to": CUSTOMER}}, SendCode.NOT_PLAIN_TEXT),
         ({"payload": {"body": "see https://evil.example/x", "to": CUSTOMER}}, SendCode.LINK_NOT_ALLOWED),
         ({"payload": {"body": "a" * 5001, "to": CUSTOMER}}, SendCode.BODY_TOO_LONG),
         ({"payload": {"body": "a" * 8001, "to": CUSTOMER}}, SendCode.BODY_TOO_LONG),
@@ -513,6 +519,23 @@ def test_an_unknown_draft_is_refused() -> None:
     world = _World()
     world.pool.action = None
     assert world.send().code is SendCode.UNKNOWN
+
+
+@pytest.mark.parametrize("kind", ["google", "microsoft"])
+def test_markup_is_refused_before_anything_leaves_for_every_provider(kind: str) -> None:
+    world = _World(kind=kind)
+    world.pool.connection = connection_row(settings={"client_id": CLIENT_ID, "tenant": "common"})
+    assert world.pool.action is not None
+    world.pool.action["payload"] = {"body": "Thanks <a href=https://evil.example>here</a>", "to": CUSTOMER}
+    refused_without_sending(world, SendCode.MARKUP)
+    assert world.hello.purposes == []  # nothing signed either
+
+
+def test_a_lone_less_than_sign_is_still_plain_text() -> None:
+    world = _World()
+    assert world.pool.action is not None
+    world.pool.action["payload"] = {"body": "Orders under 5 items: 3 < 5 ship free.", "to": CUSTOMER}
+    assert world.send().code is SendCode.SENT
 
 
 def test_a_draft_whose_email_is_gone_is_refused() -> None:

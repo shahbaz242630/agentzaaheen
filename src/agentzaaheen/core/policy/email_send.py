@@ -43,6 +43,7 @@ a subject or a body.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -97,6 +98,9 @@ CHECK_EVERY = timedelta(hours=24)  # the sender's daily re-check (rule 1)
 SENDER_REFRESH_LIMIT = 3
 SENDER = "system:email-sender"  # the actor of the sender's own checks and settlements
 ROTATING = frozenset({"microsoft"})
+# Anything that looks like an HTML tag: a '<' then a letter or '/'. Refused at send for every provider (an
+# Outlook body is sent as Text and Gmail's is text/plain anyway: defence in depth).
+_TAG = re.compile(r"<[A-Za-z/]")
 
 
 class SendCode(StrEnum):
@@ -112,6 +116,7 @@ class SendCode(StrEnum):
     BAD_SHAPE = "email.bad_draft_shape"
     EMPTY = "email.empty_draft"
     NOT_PLAIN_TEXT = "email.not_plain_text"
+    MARKUP = "email.markup_refused"
     LINK_NOT_ALLOWED = "email.link_not_allowed"
     BODY_TOO_LONG = "email.body_too_long"
     STALE = "email.proposal_stale"
@@ -163,6 +168,8 @@ SAYS: dict[SendCode, str] = {
     f"nothing was sent. {_COPY}",
     SendCode.BAD_SHAPE: f"The draft is not plain text in the expected shape. {_COPY}",
     SendCode.EMPTY: "The draft is empty. Edit it first.",
+    SendCode.MARKUP: "The draft holds something that looks like an HTML tag (a '<' followed by a letter or "
+    f"'/'), so it was not sent: replies are plain text only. Edit it to remove the tag first. {_COPY}",
     SendCode.NOT_PLAIN_TEXT: "The draft holds markup or control characters; replies are plain text only. "
     "Edit it first.",
     SendCode.LINK_NOT_ALLOWED: "The draft holds a link to a site that is not allowed. Edit it to remove the "
@@ -498,6 +505,8 @@ class EmailSending:
         body, to = action.payload.get("body"), action.payload.get("to")
         if not isinstance(to, str) or to.casefold() != target.sender.casefold():
             return SendCode.RECIPIENT_CHANGED
+        if isinstance(body, str) and _TAG.search(body) is not None:  # never markup, whatever the provider
+            return SendCode.MARKUP
         problem = body_problem(body, self._link_hosts)
         if problem is not None or not isinstance(body, str):
             return _BODY_CODES.get(problem or "", SendCode.BAD_SHAPE)

@@ -221,9 +221,24 @@ def test_outlook_replies_on_the_stored_message_to_the_frozen_recipient_only() ->
             "toRecipients": [{"emailAddress": {"address": "customer@example.org"}}],
             "ccRecipients": [],
             "bccRecipients": [],
+            "body": {"contentType": "Text", "content": "Thanks, we are on it."},
         },
-        "comment": "Thanks, we are on it.",
     }
+    assert "comment" not in body  # Graph reads a comment as HTML: never used
+
+
+def test_an_outlook_body_is_sent_verbatim_as_text_never_as_html() -> None:
+    sent: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(202)
+
+    markup = 'Hi <img src="https://tracker.example/p.gif"> there'
+    run(OutlookSender(microsoft(handle)).send(TOKEN, reply(body=markup)))
+    message = json.loads(sent[0].content)["message"]
+    assert message["body"] == {"contentType": "Text", "content": markup}
+    assert "comment" not in json.loads(sent[0].content)
 
 
 def test_an_outlook_reply_that_left_and_timed_out_is_maybe() -> None:
