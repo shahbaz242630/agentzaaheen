@@ -63,6 +63,15 @@ def test_only_a_live_key_has_the_right_shape() -> None:
     assert not SPEC.key_matches(LIVE_KEY[:-10])
 
 
+def test_a_key_made_today_with_its_short_tail_has_the_right_shape() -> None:
+    # Paddle's keys now end in a short _-separated tail (26 + 22 + 3 characters after the prefix).
+    today = "pdl_" + "live_" + "apikey_" + "0" * 26 + "_" + "z" * 22 + "_" + "Q" * 3
+    assert SPEC.key_matches(today)
+    assert not SPEC.key_matches(today + "_" + "Q" * 3)  # one tail only
+    assert not SPEC.key_matches(today[:-4] + "_")  # an empty tail
+    assert not SPEC.key_matches(today.replace("live", "sdbx"))
+
+
 def test_paddle_declares_it_has_no_harmless_write_probe_and_why() -> None:
     assert not SPEC.write_provable
     assert SPEC.unverified_reason == "Paddle checks a request's content before its permissions"
