@@ -123,7 +123,7 @@ def test_every_meaning_kept_before_gets_its_size_and_the_walls_come_back(server:
                     [f"agentzaaheen.{t}" for t in TABLES],
                 ),
                 "trigger": await conn.fetchval(
-                    "SELECT tgenabled FROM pg_catalog.pg_trigger"
+                    "SELECT tgenabled::text FROM pg_catalog.pg_trigger"
                     " WHERE tgname = 'knowledge_pieces_workspace_open'"
                 ),
                 "checks": sorted(
