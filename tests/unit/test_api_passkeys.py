@@ -96,6 +96,7 @@ LISTED = {
             "added_at": "2026-12-01T09:00:00Z",
             "last_used_at": None,
             "here": True,
+            "site": "localhost",
         }
     ],
     "add_a_second": True,

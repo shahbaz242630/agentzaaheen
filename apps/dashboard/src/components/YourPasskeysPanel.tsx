@@ -167,7 +167,9 @@ export function YourPasskeysPanel() {
         }}
       >
         <label className="min-w-[14rem] flex-1">
-          <span className={LABEL}>Name for a new passkey on this device</span>
+          <span className={LABEL}>
+            Name for a new passkey on this device, for {window.location.hostname} (it works only at this address)
+          </span>
           <input
             value={newName}
             maxLength={MAX_NAME}
@@ -258,7 +260,8 @@ function PasskeyRow({
             )}
           </p>
           <p className="text-[12.5px] text-muted">
-            Added {ago(passkey.added_at)} · {passkey.last_used_at ? `last used ${ago(passkey.last_used_at)}` : "never used"}
+            Works at <span className="font-mono">{passkey.site}</span> only · Added {ago(passkey.added_at)} ·{" "}
+            {passkey.last_used_at ? `last used ${ago(passkey.last_used_at)}` : "never used"}
           </p>
         </div>
       )}

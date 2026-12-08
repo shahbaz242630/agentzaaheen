@@ -5,7 +5,10 @@ the few in :data:`OPEN_ROUTES` (passkey status and set-up, the first one with
 no code included, and signing in and out). The page files are not routes, so
 the sign-in screen can always load.
 Signing in is one Windows Hello touch; the session lives in a cookie that holds
-a random token, HttpOnly and SameSite=Strict, kept here only as a hash.
+a random token, HttpOnly and SameSite=Strict, kept here only as a hash; Secure
+at the owner's https site address (ADR-042 §8) and whenever served over https.
+The cookie names no domain, so a browser sends it only to the host that set it:
+a sign-in at localhost is not one at the site address, and the other way round.
 
 A call counts as a person's action, and so restarts the 3 idle hours, only
 when the page marks it with ``X-AgentZaaheen-Active: 1``; anything automatic
@@ -40,6 +43,7 @@ from pydantic import BaseModel, ConfigDict
 from agentzaaheen.core.api.agents import StepUpOptions
 from agentzaaheen.core.api.principal import act_as
 from agentzaaheen.core.api.workspaces import uses_door
+from agentzaaheen.core.api.sites import secure_here
 from agentzaaheen.core.auth import LONGEST, PasskeyError, SessionCheck, Sessions, SignInWait
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.sdk import get_logger, say
@@ -234,7 +238,7 @@ class SessionGate:
             started.token,
             max_age=int(LONGEST.total_seconds()),
             path="/",
-            secure=request.url.scheme == "https",
+            secure=secure_here(request),  # always at the site address (https through the owner's proxy)
             httponly=True,
             samesite="strict",
         )
@@ -248,7 +252,9 @@ class SessionGate:
         user = self._sessions.who(request.cookies.get(COOKIE))
         if self.end_cookie(request):
             await self._ended(BY_BUTTON, user)
-        response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict")
+        response.delete_cookie(
+            COOKIE, path="/", secure=secure_here(request), httponly=True, samesite="strict"
+        )
 
     async def _ended(self, reason: str, user_id: UUID | None = None) -> None:
         log = get_logger("agentzaaheen.session")

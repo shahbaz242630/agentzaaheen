@@ -112,6 +112,7 @@ from agentzaaheen.core.policy.folders import FolderControl, PrivateHost
 from agentzaaheen.core.policy.model_host_control import HostOpener, HostSecrets
 from agentzaaheen.core.policy.model_test import HostTestLimit, Probe
 from agentzaaheen.core.policy.reply_names import NoNamesRead
+from agentzaaheen.core.policy.site_address import SiteAddressControl
 from agentzaaheen.core.policy.tenant_settings import TenantSettingsControl
 from agentzaaheen.core.policy.tool_grants import GrantVerdict, ToolGrants
 from agentzaaheen.core.registry import Kind, PluginUpload, Registry
@@ -273,6 +274,7 @@ class LaptopSwitches:
         self._server_token: ServerTokenControl | None = None
         self._model_key: ModelKeyControl | None = None
         self._tenant_settings: TenantSettingsControl | None = None
+        self._site_address: SiteAddressControl | None = None
         self._own_passkeys: OwnPasskeys | None = None
         self._members: Members | None = None
         self._custom_mcp: DashboardCustomMcp | None = None
@@ -689,6 +691,17 @@ class LaptopSwitches:
                 self._db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock
             )
         return self._tenant_settings
+
+    async def site_address_control(self, on_change: Callable[[str | None], None]) -> SiteAddressControl:
+        """The owner's site address (ADR-042 §8), with the same passkeys; ``on_change`` hears each save."""
+        passkeys = await self._passkeys_now()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        if self._site_address is None:
+            self._site_address = SiteAddressControl(
+                self._db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock, on_change=on_change
+            )
+        return self._site_address
 
     # ---- the signed-in person's own passkeys (ADR-042 slice 3, "Your passkeys")
 

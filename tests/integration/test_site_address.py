@@ -1,0 +1,386 @@
+"""The owner's site address on a real database (ADR-042 §8, slice 5, migration 0053).
+
+- Each passkey works only at the host it was made at: one made at localhost is
+  refused at the site address and one made there is refused at localhost, even
+  when the signature itself names the other host.
+- A first passkey for the site address comes from the start-up code typed at
+  the site address (recovery that keeps the owner's other passkeys); the tenant's
+  very first passkey is never made there, with a code or without.
+- Setting, changing and clearing the address need the owner's own passkey for
+  exactly that address; admins are refused; malformed addresses are refused
+  before any signature; every decision is audited, never with the address.
+- Saving the other settings never touches the address, and the database keeps
+  its own floor on what an address may be.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+from uuid import UUID
+
+import pytest
+
+from agentzaaheen.core.auth import PasskeyError, Site, through
+from agentzaaheen.core.policy import (
+    PasskeyApprovals,
+    Principal,
+    RegistryControl,
+    Role,
+    SiteAddressControl,
+    SiteVerdict,
+    TenantSettingsControl,
+)
+from agentzaaheen.core.policy.site_address import purpose
+from agentzaaheen.core.store import Database, PasskeyRows, StoreError, TenantSettingsRows
+from tests.fixtures.principals import ADMIN, OWNER
+from tests.fixtures.soft_authenticator import SoftAuthenticator
+from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
+from tests.integration.test_passkey_approvals import CODE, SITE, Clock, enrol, registry
+from tests.integration.test_tenant_settings import WANTED
+
+TENANT = UUID("00000000-0000-4000-8000-0000000000f3")
+ADDRESS = "https://team.example.com"
+REMOTE = Site(rp_id="team.example.com", origin=ADDRESS)
+
+
+@pytest.fixture(autouse=True)
+def _tenant(test_db: ScratchDb) -> None:
+    run(add_workspaces(test_db.app_url, TENANT))
+
+
+def passkeys_on(
+    db: Database, clock: Clock, *, code: str | None = CODE, first_run: bool = False, keep_others: bool = False
+) -> PasskeyApprovals:
+    """This tenant's passkeys as one dashboard start makes them (localhost outside a request)."""
+    control = RegistryControl(db, TENANT, registry())
+    return PasskeyApprovals(
+        db, TENANT, control, SITE, enrol_code=code, clock=clock, first_run=first_run, keep_others=keep_others
+    )
+
+
+def at_site_device() -> SoftAuthenticator:
+    return SoftAuthenticator(origin=ADDRESS, rp_id=REMOTE.rp_id)
+
+
+async def signed_in(passkeys: PasskeyApprovals, device: SoftAuthenticator, **knobs: object) -> UUID | None:
+    return await passkeys.sign_in(device.sign(await passkeys.sign_in_options(), **knobs))  # type: ignore[arg-type]
+
+
+async def site_passkey(db: Database, clock: Clock) -> SoftAuthenticator:
+    """The owner's first passkey for the site address: the start-up code typed at the site address."""
+    device = at_site_device()
+    recovery = passkeys_on(
+        db, clock, keep_others=True
+    )  # a restart with --recover-owner --keep-other-passkeys
+    with through(REMOTE):
+        await recovery.enrol(CODE, device.register(await recovery.enrol_options(CODE)))
+    return device
+
+
+def test_each_passkey_works_only_at_the_host_it_was_made_at(test_db: ScratchDb) -> None:
+    async def body() -> list[object]:
+        clock, local = Clock(), SoftAuthenticator()
+        async with open_db(test_db.app_url) as db:
+            passkeys = passkeys_on(db, clock)
+            owner = await enrol(passkeys, local)
+            remote = await site_passkey(db, clock)
+            rows = await PasskeyRows(db.scoped(TENANT)).of_user(owner.user_id)  # type: ignore[arg-type]
+            later = passkeys_on(db, clock, code=None)
+            shown: list[object] = [sorted(r.rp_id for r in rows)]
+            with through(REMOTE):
+                shown.append(await signed_in(later, local))  # a localhost passkey at the site
+                # ... even when its signature names the site: the stored passkey was made for localhost
+                shown.append(await signed_in(later, local, origin=ADDRESS, rp_id=REMOTE.rp_id))
+                shown.append(await signed_in(later, remote) == owner.user_id)
+            shown.append(await signed_in(later, remote))  # a site passkey at localhost
+            shown.append(await signed_in(later, remote, origin="http://localhost:8765", rp_id="localhost"))
+            shown.append(await signed_in(later, local) == owner.user_id)
+            return shown
+
+    assert run(body()) == [["localhost", "team.example.com"], None, None, True, None, None, True]
+    assert ("session.sign_in", "deny", "passkey.other_host") in audit(test_db, "session.sign_in")
+
+
+def test_a_step_up_offers_and_accepts_only_this_hosts_passkeys(test_db: ScratchDb) -> None:
+    async def body() -> list[object]:
+        clock, local = Clock(), SoftAuthenticator()
+        async with open_db(test_db.app_url) as db:
+            passkeys = passkeys_on(db, clock)
+            owner = await enrol(passkeys, local)
+            remote = await site_passkey(db, clock)
+            later = passkeys_on(db, clock, code=None)
+            with through(REMOTE):
+                offered = await later.step_up_options("step:test:one", owner)
+                refused = await later.step_up("step:test:one", local.sign(offered), by=owner)
+                offered = await later.step_up_options("step:test:two", owner)
+                allowed = await later.step_up("step:test:two", remote.sign(offered), by=owner)
+            listed = offered["allowCredentials"]
+            return [refused, allowed is not None, len(listed)]  # type: ignore[arg-type]
+
+    assert run(body()) == [None, True, 1]
+
+
+def test_a_challenge_made_at_one_host_is_never_answered_at_the_other(test_db: ScratchDb) -> None:
+    async def body() -> UUID | None:
+        clock, local = Clock(), SoftAuthenticator()
+        async with open_db(test_db.app_url) as db:
+            passkeys = passkeys_on(db, clock)
+            await enrol(passkeys, local)
+            remote = await site_passkey(db, clock)
+            later = passkeys_on(db, clock, code=None)
+            options = await later.sign_in_options()  # asked at localhost ...
+            with through(REMOTE):
+                return await later.sign_in(remote.sign(options))  # ... answered at the site address
+
+    assert run(body()) is None
+    assert ("session.sign_in", "deny", "passkey.no_challenge") in audit(test_db, "session.sign_in")
+
+
+def test_the_tenants_first_passkey_is_never_made_at_the_site_address(test_db: ScratchDb) -> None:
+    async def body() -> list[object]:
+        clock = Clock()
+        async with open_db(test_db.app_url) as db:
+            passkeys = passkeys_on(db, clock, first_run=True)
+            shown: list[object] = []
+            with through(REMOTE):
+                shown.append((await passkeys.overview()).first_run_open)
+                for attempt in (
+                    passkeys.first_run_options,
+                    lambda: passkeys.enrol_options(CODE),
+                ):
+                    try:
+                        await attempt()
+                    except PasskeyError as exc:
+                        shown.append(exc.code)
+            shown.append((await passkeys.overview()).first_run_open)  # still open at localhost
+            shown.append(await PasskeyRows(db.scoped(TENANT)).active())
+            return shown
+
+    assert run(body()) == [False, "passkey.first_run_closed", "passkey.first_at_localhost", True, None]
+
+
+def test_a_code_set_up_answered_at_the_site_with_no_passkey_yet_is_refused(test_db: ScratchDb) -> None:
+    # Options asked at localhost, the answer sent at the site address: still never the tenant's first passkey.
+    async def body() -> list[object]:
+        clock, device = Clock(), SoftAuthenticator()
+        async with open_db(test_db.app_url) as db:
+            passkeys = passkeys_on(db, clock)
+            options = await passkeys.enrol_options(CODE)
+            with through(REMOTE):
+                try:
+                    await passkeys.enrol(CODE, device.register(options))
+                except PasskeyError as exc:
+                    return [exc.code, await PasskeyRows(db.scoped(TENANT)).active()]
+            return ["saved"]
+
+    # The challenge was made at localhost, so the site address has none to answer: nothing is saved.
+    assert run(body()) == ["passkey.no_challenge", None]
+
+
+def control_with[T](
+    test_db: ScratchDb,
+    use: Callable[[SiteAddressControl, SoftAuthenticator, Clock, list[str | None]], Awaitable[T]],
+) -> T:
+    """The site address control over the real passkeys, the owner's localhost passkey set up."""
+
+    async def body() -> T:
+        clock, device, heard = Clock(), SoftAuthenticator(), list[str | None]()
+        async with open_db(test_db.app_url) as db:
+            passkeys = passkeys_on(db, clock)
+            await enrol(passkeys, device)
+            control = SiteAddressControl(db, TENANT, passkeys=passkeys, clock=clock, on_change=heard.append)
+            return await use(control, device, clock, heard)
+
+    return run(body())
+
+
+def test_the_owner_sets_changes_and_clears_it_with_their_own_passkey(test_db: ScratchDb) -> None:
+    async def use(
+        control: SiteAddressControl, device: SoftAuthenticator, clock: Clock, heard: list[str | None]
+    ) -> list[object]:
+        shown: list[object] = [await control.read()]
+        shown.append(await control.save(" HTTPS://Team.Example.com/ ", None, principal=OWNER))
+        signed = device.sign(await control.options(" HTTPS://Team.Example.com/ ", principal=OWNER))
+        shown.append(await control.save(" HTTPS://Team.Example.com/ ", signed, principal=OWNER))
+        shown.append((await control.read()).address)
+        clock.now += timedelta(seconds=1)
+        signed = device.sign(await control.options("https://ops.example.org:8443", principal=OWNER))
+        shown.append(await control.save("https://ops.example.org:8443", signed, principal=OWNER))
+        signed = device.sign(await control.options("", principal=OWNER))
+        shown.append(await control.save("", signed, principal=OWNER))
+        shown.append((await control.read()).address)
+        shown.append(list(heard))
+        return shown
+
+    first, *rest = control_with(test_db, use)
+    assert (first.address, first.changed_at) == (None, None)  # type: ignore[attr-defined]
+    assert rest == [
+        SiteVerdict.NEEDS_PASSKEY,
+        SiteVerdict.SAVED,
+        ADDRESS,
+        SiteVerdict.SAVED,
+        SiteVerdict.SAVED,
+        None,
+        [ADDRESS, "https://ops.example.org:8443", None],
+    ]
+    assert audit(test_db, "settings.site_address") == [("settings.site_address", "allow", "site.saved")] * 3
+    assert "team.example.com" not in str(details(test_db))  # the audit never holds the address
+
+
+def test_a_signature_for_one_address_cannot_save_another(test_db: ScratchDb) -> None:
+    async def use(
+        control: SiteAddressControl, device: SoftAuthenticator, _c: Clock, heard: list[str | None]
+    ) -> list[object]:
+        signed = device.sign(await control.options(ADDRESS, principal=OWNER))
+        other = await control.save("https://evil.example.net", signed, principal=OWNER)
+        return [
+            other,
+            (await control.read()).address,
+            heard,
+            purpose(TENANT, ADDRESS) != purpose(TENANT, None),
+        ]
+
+    assert control_with(test_db, use) == [SiteVerdict.PASSKEY_FAILED, None, [], True]
+
+
+def test_only_an_owner_may_set_it(test_db: ScratchDb) -> None:
+    async def use(
+        control: SiteAddressControl, _d: SoftAuthenticator, _c: Clock, _h: list[str | None]
+    ) -> list[object]:
+        shown: list[object] = []
+        try:
+            await control.options(ADDRESS, principal=ADMIN)
+        except PasskeyError as exc:
+            shown.append(exc.code)
+        shown.append(await control.save(ADDRESS, {"id": "x"}, principal=ADMIN))
+        member = Principal(role=Role.MEMBER, user_id=ADMIN.user_id)
+        shown.append(await control.save(ADDRESS, None, principal=member))
+        shown.append((await control.read()).address)
+        return shown
+
+    assert control_with(test_db, use) == [
+        "site.not_allowed",
+        SiteVerdict.NOT_ALLOWED,
+        SiteVerdict.NOT_ALLOWED,
+        None,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("typed", "verdict"),
+    [
+        ("http://team.example.com", SiteVerdict.NOT_HTTPS),
+        ("https://team.example.com/app", SiteVerdict.HAS_PATH),
+        ("https://user@team.example.com", SiteVerdict.HAS_USER),
+        ("https://10.0.0.5", SiteVerdict.IP_ADDRESS),
+        ("https://localhost", SiteVerdict.LOCAL_NAME),
+        ("https://team.example.com:70000", SiteVerdict.BAD_PORT),
+    ],
+)
+def test_a_malformed_address_is_refused_and_audited_before_any_signature(
+    test_db: ScratchDb, typed: str, verdict: SiteVerdict
+) -> None:
+    async def use(
+        control: SiteAddressControl, _d: SoftAuthenticator, _c: Clock, heard: list[str | None]
+    ) -> list[object]:
+        shown: list[object] = []
+        try:
+            await control.options(typed, principal=OWNER)
+        except PasskeyError as exc:
+            shown.append(exc.code)
+        shown.append(await control.save(typed, {"id": "x"}, principal=OWNER))
+        shown.append(heard)
+        return shown
+
+    assert control_with(test_db, use) == [verdict.value, verdict, []]
+    assert audit(test_db, "settings.site_address") == [("settings.site_address", "deny", verdict.value)]
+
+
+def test_saving_the_other_settings_keeps_the_site_address(test_db: ScratchDb) -> None:
+    async def body() -> list[object]:
+        clock, device = Clock(), SoftAuthenticator()
+        async with open_db(test_db.app_url) as db:
+            passkeys = passkeys_on(db, clock)
+            await enrol(passkeys, device)
+            site = SiteAddressControl(db, TENANT, passkeys=passkeys, clock=clock)
+            await site.save(
+                ADDRESS, device.sign(await site.options(ADDRESS, principal=OWNER)), principal=OWNER
+            )
+            clock.now += timedelta(seconds=1)
+            settings = TenantSettingsControl(db, TENANT, passkeys=passkeys, clock=clock)
+            saved = await settings.save(WANTED, device.sign(await settings.options(WANTED)), principal=OWNER)
+            return [saved.value, (await site.read()).address, (await settings.read()).settings == WANTED]
+
+    assert run(body()) == ["settings.saved", ADDRESS, True]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "http://team.example.com",
+        "https://team.example.com/",
+        "https://Team.example.com",
+        "https://team..example.com",
+        "https://team.example.com/path",
+        "https://user@team.example.com",
+        "https://" + "a" * 300 + ".com",
+    ],
+)
+def test_the_database_keeps_its_own_floor_on_the_address(test_db: ScratchDb, bad: str) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            at = Clock().now
+            await TenantSettingsRows(db.scoped(TENANT)).put_site(
+                bad, changed_by=OWNER.actor, changed_at=at, step_up_at=at
+            )
+
+    with pytest.raises(StoreError):
+        run(body())
+
+
+def test_the_store_saves_reads_and_clears_the_address(test_db: ScratchDb) -> None:
+    async def body() -> list[object]:
+        async with open_db(test_db.app_url) as db:
+            rows, at = TenantSettingsRows(db.scoped(TENANT)), Clock().now
+            shown: list[object] = [await rows.site_address()]
+            await rows.put_site(ADDRESS, changed_by=OWNER.actor, changed_at=at, step_up_at=at)
+            shown.append(await rows.site_address())
+            await rows.put_site(None, changed_by=OWNER.actor, changed_at=at, step_up_at=at)
+            shown.append(await rows.site_address())
+            shown.append(await rows.get() is not None)  # a row with the defaults now exists
+            return shown
+
+    at = Clock().now
+    assert run(body()) == [None, (ADDRESS, at), None, True]
+
+
+def audit(test_db: ScratchDb, action: str) -> list[tuple[str, str, str]]:
+    async def body() -> list[tuple[str, str, str]]:
+        conn = await connect_as(test_db.app_url, TENANT)
+        try:
+            rows = await conn.fetch(
+                "SELECT action, outcome, reason_code FROM agentzaaheen.audit_log"
+                " WHERE tenant_id = $1 AND action = $2 ORDER BY seq",
+                TENANT,
+                action,
+            )
+        finally:
+            await conn.close()
+        return [(r["action"], r["outcome"], r["reason_code"]) for r in rows]
+
+    return run(body())
+
+
+def details(test_db: ScratchDb) -> list[object]:
+    async def body() -> list[object]:
+        conn = await connect_as(test_db.app_url, TENANT)
+        try:
+            rows = await conn.fetch(
+                "SELECT details, target_ref FROM agentzaaheen.audit_log WHERE tenant_id = $1", TENANT
+            )
+        finally:
+            await conn.close()
+        return [(r["details"], r["target_ref"]) for r in rows]
+
+    return run(body())

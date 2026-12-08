@@ -78,6 +78,7 @@ class OwnPasskey:
     added_at: datetime
     last_used_at: datetime | None
     here: bool  # made for this host name (it works on this page)
+    site: str = "localhost"  # the host name it was made at, and works at only (ADR-042 §8)
 
 
 @dataclass(frozen=True)
@@ -136,7 +137,12 @@ class OwnPasskeys:
         return PasskeyList(
             passkeys=tuple(
                 OwnPasskey(
-                    credential_ref(r.credential_id), r.name, r.created_at, r.last_used_at, r.rp_id == rp_id
+                    credential_ref(r.credential_id),
+                    r.name,
+                    r.created_at,
+                    r.last_used_at,
+                    r.rp_id == rp_id,
+                    site=r.rp_id,
                 )
                 for r in rows
             ),

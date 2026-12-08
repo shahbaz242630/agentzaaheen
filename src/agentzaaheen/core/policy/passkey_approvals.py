@@ -18,7 +18,12 @@ A person may keep several passkeys, one per device (ADR-042 §6, managed by
 :class:`~agentzaaheen.core.policy.own_passkeys.OwnPasskeys`). Every signed
 answer names its credential id; the passkey is looked up by it among the
 tenant's active passkeys, and counts only if it was made for this host
-(``rp_id``). Signing in offers no list (discoverable passkeys: the device
+(``rp_id``). The host is the one the request came through (ADR-042 §8): this
+computer's ``localhost``, or the owner's https site address
+(:func:`~agentzaaheen.core.auth.current_site`); outside a request, localhost.
+Each host keeps its own open challenges, so one made at one host is never
+answered at the other. The first passkey, with a code or without, is made only
+at localhost: never at the site address. Signing in offers no list (discoverable passkeys: the device
 shows its own); a step-up may list the acting person's own passkeys.
 
 Approving: a challenge is issued for one request only, the browser has Windows
@@ -58,7 +63,9 @@ from agentzaaheen.core.auth import (
     Site,
     approve_options,
     credential_id_of,
+    current_site,
     enrol_options,
+    is_local,
     verify_approval,
     verify_enrol,
 )
@@ -75,6 +82,7 @@ NOBODY = "system:passkey"  # the audit actor when a check failed before anyone w
 ENROL = "enrol"
 FIRST_RUN_CLOSED = "passkey.first_run_closed"
 FIRST_RUN_WAIT = "passkey.first_run_wait"
+FIRST_AT_LOCALHOST = "passkey.first_at_localhost"  # the tenant's first passkey is made at localhost only
 NOT_AN_OWNER = "passkey.not_an_owner"  # --recover-owner named someone who is not an active owner
 OTHER_HOST = "passkey.other_host"  # the passkey was made for another host name (ADR-042 §8)
 RECOVERED = "identity.recovered"
@@ -141,7 +149,7 @@ class PasskeyApprovals:
         self._keep_others = keep_others
         self._wrong = 0
         self._clock = clock
-        self._challenges = Challenges(clock)
+        self._challenges_by: dict[str, Challenges] = {}  # each host's own open challenges
         self._first_run = first_run
         self._new_owner = uuid4()  # the id a passkey made before its owner exists is made for
         self._first_lock = asyncio.Lock()  # one first-run set-up at a time here; the database guards the rest
@@ -151,17 +159,29 @@ class PasskeyApprovals:
 
     @property
     def site(self) -> Site:
-        """Where these passkeys work (the host name each new one is made for)."""
-        return self._site
+        """Where the request being handled came through (the host name a new passkey is made for).
+
+        This computer's own address (as this dashboard was started with) outside a request and for any
+        request at localhost; the owner's site address for a request that came through it.
+        """
+        here = current_site()
+        return self._site if here is None or is_local(here) else here
+
+    @property
+    def _challenges(self) -> Challenges:
+        """The open challenges of the host this request came through."""
+        rp_id = self.site.rp_id
+        found = self._challenges_by.get(rp_id)
+        if found is None:
+            found = self._challenges_by[rp_id] = Challenges(self._clock)
+        return found
 
     def _row(self, made: NewPasskey, now: datetime, name: str | None = None) -> PasskeyRow:
         """The row to keep for a new passkey, with the host name it was made at (ADR-042).
 
         It is added by the person it belongs to (the store writes their id as ``created_by``).
         """
-        row = PasskeyRow(
-            made.credential_id, made.public_key, made.sign_count, "", now, rp_id=self._site.rp_id
-        )
+        row = PasskeyRow(made.credential_id, made.public_key, made.sign_count, "", now, rp_id=self.site.rp_id)
         return row if name is None else replace(row, name=name)
 
     async def _any(self) -> bool:
@@ -172,7 +192,7 @@ class PasskeyApprovals:
         return [
             _known(row)
             for row in await self._rows.of_user(user_id)
-            if row.rp_id == self._site.rp_id and row.credential_id != leave_out
+            if row.rp_id == self.site.rp_id and row.credential_id != leave_out
         ]
 
     async def _signed(self, key: str, answer: dict[str, object], now: datetime) -> PasskeyRow:
@@ -186,9 +206,10 @@ class PasskeyApprovals:
         row = None if credential_id is None else await self._rows.by_credential(credential_id)
         if row is None:
             raise PasskeyError("passkey.unknown")
-        if row.rp_id != self._site.rp_id:
+        site = self.site
+        if row.rp_id != site.rp_id:
             raise PasskeyError(OTHER_HOST)
-        used, count = verify_approval(self._site, challenge, answer, [_known(row)])
+        used, count = verify_approval(site, challenge, answer, [_known(row)])
         if not await self._rows.record_use(used.credential_id, count, now):
             raise PasskeyError("passkey.counter_went_back")
         return row
@@ -212,7 +233,7 @@ class PasskeyApprovals:
         return PasskeyOverview(
             enrolled=row is not None,
             enrolment_open=self._code is not None and self._wrong < MAX_WRONG_CODES,
-            first_run_open=self._first_run and row is None,
+            first_run_open=self._first_run and row is None and is_local(self.site),
             set_up_at=None if row is None else row.created_at,
             keeps_others=self._keep_others,
         )
@@ -242,8 +263,10 @@ class PasskeyApprovals:
         No passkey is excluded: recovering on the same device must work.
         """
         self._check_code(code)
+        if not is_local(self.site) and not await self._any():
+            raise PasskeyError(FIRST_AT_LOCALHOST)
         user = await self._for_whom()
-        return enrol_options(self._site, self._challenges.issue(ENROL), [], user)
+        return enrol_options(self.site, self._challenges.issue(ENROL), [], user)
 
     def _recovered(self, now: datetime) -> Callable[[UUID, int], Callable[[AuditRow | None], AuditRow]]:
         """The ``identity.recovered`` entry, once the store knows whose passkey it is and what it revoked."""
@@ -273,9 +296,11 @@ class PasskeyApprovals:
         recovering = False
         try:
             self._check_code(code)
-            made = verify_enrol(self._site, self._challenges.take(ENROL), answer)
+            made = verify_enrol(self.site, self._challenges.take(ENROL), answer)
             row = self._row(made, now)
             recovering = await self._any()
+            if not recovering and not is_local(self.site):
+                raise PasskeyError(FIRST_AT_LOCALHOST)
             owner = await (self._recover(row, now) if recovering else self._first(row))
         except PasskeyError as exc:
             await self._audit("passkey.enrol", exc.code, now, allowed=False)
@@ -310,11 +335,11 @@ class PasskeyApprovals:
         now = self._clock()
         if self._first_wait.waiting():
             raise PasskeyError(FIRST_RUN_WAIT)
-        if not self._first_run or await self._any():
+        if not self._first_run or not is_local(self.site) or await self._any():
             await self._first_refused(FIRST_RUN_CLOSED, now)
             raise PasskeyError(FIRST_RUN_CLOSED)
         user = await self._for_whom()
-        return enrol_options(self._site, self._challenges.issue(FIRST_RUN), [], user)
+        return enrol_options(self.site, self._challenges.issue(FIRST_RUN), [], user)
 
     async def _first_refused(self, reason: str, now: datetime) -> None:
         """Audit one refused first-run try and count it; enough of them start a minute's wait."""
@@ -334,9 +359,9 @@ class PasskeyApprovals:
             if self._first_wait.waiting():  # not audited: the wait is what keeps the audit log readable
                 raise PasskeyError(FIRST_RUN_WAIT)
             try:
-                if not self._first_run or await self._any():
+                if not self._first_run or not is_local(self.site) or await self._any():
                     raise PasskeyError(FIRST_RUN_CLOSED)
-                made = verify_enrol(self._site, self._challenges.take(FIRST_RUN), answer)
+                made = verify_enrol(self.site, self._challenges.take(FIRST_RUN), answer)
                 owner = await self._first(self._row(made, now))
             except PasskeyError as exc:
                 code = FIRST_RUN_CLOSED if exc.code == "passkey.not_saved" else exc.code
@@ -351,11 +376,11 @@ class PasskeyApprovals:
 
     def add_options(self, user: PasskeyUser, user_id: UUID, existing: list[bytes]) -> dict[str, object]:
         """Options to make another passkey for ``user_id``; ``existing`` (theirs) are not made again."""
-        return enrol_options(self._site, self._challenges.issue(f"{ADD}:{user_id}"), existing, user)
+        return enrol_options(self.site, self._challenges.issue(f"{ADD}:{user_id}"), existing, user)
 
     def made(self, user_id: UUID, answer: dict[str, object], now: datetime, name: str) -> PasskeyRow:
         """The checked new passkey for ``user_id``'s open add challenge, as a row to keep (not saved yet)."""
-        made = verify_enrol(self._site, self._challenges.take(f"{ADD}:{user_id}"), answer)
+        made = verify_enrol(self.site, self._challenges.take(f"{ADD}:{user_id}"), answer)
         return self._row(made, now, name)
 
     # ---- approving and stepping up
@@ -368,7 +393,7 @@ class PasskeyApprovals:
         if not await self._any():
             raise PasskeyError(Verdict.NO_PASSKEY.value)
         known = [] if by is None or by.user_id is None else await self.own_known(by.user_id)
-        return approve_options(self._site, self._challenges.issue(f"approve:{request_id}"), known)
+        return approve_options(self.site, self._challenges.issue(f"approve:{request_id}"), known)
 
     async def approve(self, request_id: UUID, answer: dict[str, object], *, by: Principal) -> Verdict:
         """Check the signed answer for this request; if ``by`` signed it, approve with it as the step-up."""
@@ -401,7 +426,7 @@ class PasskeyApprovals:
         known = (
             [] if by is None or by.user_id is None else await self.own_known(by.user_id, leave_out=leave_out)
         )
-        return approve_options(self._site, self._challenges.issue(purpose), known)
+        return approve_options(self.site, self._challenges.issue(purpose), known)
 
     async def signed_step_up(
         self, purpose: str, answer: dict[str, object], *, by: Principal
@@ -437,7 +462,7 @@ class PasskeyApprovals:
         """Options for Windows Hello to sign in (ADR-SEC-010): no list, the device offers its own passkeys."""
         if not await self._any():
             raise PasskeyError(Verdict.NO_PASSKEY.value)
-        return approve_options(self._site, self._challenges.issue(SIGN_IN), [])
+        return approve_options(self.site, self._challenges.issue(SIGN_IN), [])
 
     async def sign_in(self, answer: dict[str, object]) -> UUID | None:
         """Who signed the open sign-in challenge (the passkey's user), or None; audited either way."""

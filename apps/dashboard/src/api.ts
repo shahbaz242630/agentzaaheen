@@ -767,7 +767,8 @@ export const PasskeyStatus = z.strictObject({
 export type PasskeyStatus = z.infer<typeof PasskeyStatus>;
 
 // "Your passkeys" (ADR-042): the signed-in person's own passkeys, one per device. `ref` is a passkey's
-// public credential id (base64url); `here`: it was made for this address, so it works on this page.
+// public credential id (base64url); `here`: it was made for this address, so it works on this page;
+// `site`: the host name it was made at (`localhost` or the site address's), the only one it works at.
 const PasskeyRef = z.string().regex(/^[A-Za-z0-9_-]{1,1400}$/);
 export const OwnPasskey = z.strictObject({
   ref: PasskeyRef,
@@ -775,6 +776,7 @@ export const OwnPasskey = z.strictObject({
   added_at: z.string(),
   last_used_at: z.string().nullable(),
   here: z.boolean(),
+  site: z.string().min(1).max(253),
 });
 export type OwnPasskey = z.infer<typeof OwnPasskey>;
 export const PasskeysPage = z.strictObject({
@@ -862,6 +864,17 @@ export const SettingsValues = z.strictObject({
 export type SettingsValues = z.infer<typeof SettingsValues>;
 export const TenantSettings = SettingsValues.extend({ switches: z.boolean(), changed_at: time.nullable() });
 export type TenantSettings = z.infer<typeof TenantSettings>;
+
+// The owner's site address (ADR-042 §8): one https address the dashboard is also reached at, through the
+// owner's own tunnel or proxy (`null`: this computer's localhost only). `opened_at`: the address this page
+// is open at, as the server sees it. `switches`: it can be changed here (a database, and sign-in on).
+export const SiteAddress = z.strictObject({
+  switches: z.boolean(),
+  address: z.string().max(300).nullable(),
+  opened_at: z.string().max(300),
+  changed_at: time.nullable(),
+});
+export type SiteAddress = z.infer<typeof SiteAddress>;
 
 // The tenant's model hosts (ADR-046 slices 1 and 4): mirrors core/api/model_hosts.py. Only the host's name,
 // never its full address, a key or which vault slot holds it. ``switches``: there is a database.
@@ -1559,6 +1572,13 @@ export const api = {
   withdrawNoNames: () => postJson("/api/name-check/no-names/withdraw", {}, NameCheck),
   saveSettings: (values: SettingsValues, credential?: unknown) =>
     postJson("/api/settings", { ...values, credential }, TenantSettings),
+  // The site address: setting, changing or clearing it (empty) answers `site.needs_passkey` until the owner's
+  // own passkey signs exactly that address.
+  siteAddress: () => getJson("/api/settings/site", SiteAddress),
+  saveSiteAddress: (address: string, credential?: unknown) =>
+    postJson("/api/settings/site", { address, credential }, SiteAddress),
+  siteAddressOptions: async (address: string) =>
+    (await postJson("/api/settings/site/options", { address }, PasskeyOptions)).options,
   settingsOptions: async (values: SettingsValues) =>
     (await postJson("/api/settings/options", values, PasskeyOptions)).options,
   // Custom MCP servers: adding is a request and a test only lists tools, so neither needs Windows Hello;

@@ -10,8 +10,10 @@ or refuse a request. Every POST answers only same-origin
 JSON requests that carry the ``X-AgentZaaheen-Request`` header, so another web page
 cannot use it. Every response carries a strict Content-Security-Policy
 (SECURITY: no inline script, no remote images), and only the expected host
-names are answered, which stops a hostile web page reaching this server
-through DNS rebinding while it runs on the laptop. Each API request is one
+names are answered (``localhost``, and the owner's https site address while
+one is set and sign-in is on: :class:`~agentzaaheen.core.api.sites.SiteDoor`,
+ADR-042 §8), which stops a hostile web page reaching this server through DNS
+rebinding while it runs on the laptop. Each API request is one
 server span named by its route template (never the filled-in path), and the
 answer carries its ``traceparent``, so any error shown leads to its trace
 (ADR-032). A ``traceparent`` sent to us is ignored: every request starts its
@@ -37,12 +39,12 @@ from contextlib import asynccontextmanager
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID, uuid5
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agentzaaheen.core.api.adding import WorkspaceAdding, adding_routes
 from agentzaaheen.core.api.agent_ask import AgentAsk, ask_routes
@@ -88,7 +90,8 @@ from agentzaaheen.core.api.removal import WorkspaceRemoval, removal_routes
 from agentzaaheen.core.api.scout import WorkspaceScout, scout_routes
 from agentzaaheen.core.api.server_token import ServerTokens, server_token_routes
 from agentzaaheen.core.api.session import SessionGate, session_routes
-from agentzaaheen.core.api.settings import TenantSettingsApi, settings_routes
+from agentzaaheen.core.api.settings import SiteAddressApi, TenantSettingsApi, settings_routes
+from agentzaaheen.core.api.sites import SiteDoor, origin_here, proxied, remote_here, site_here
 from agentzaaheen.core.api.summaries import WorkspaceSummaries, summary_routes
 from agentzaaheen.core.api.views import (
     ChatAnswer,
@@ -100,7 +103,7 @@ from agentzaaheen.core.api.views import (
     ProjectSummary,
 )
 from agentzaaheen.core.api.workspaces import SCOPE_KEY, InWorkspace, WorkspaceDirectory, visible
-from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.auth import PasskeyError, Site, Sites, is_local
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.policy import Verdict
 from agentzaaheen.core.registry import Kind
@@ -108,6 +111,7 @@ from agentzaaheen.core.sdk import SourceError, elapsed_ms, failed, get_logger, s
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
 LOCAL_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost")
+LOCAL_ORIGIN = "http://localhost"  # this computer's own page, when no port is named
 _SAMPLE_NS = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")  # ids for sample workspaces (no database)
 
 CONTENT_SECURITY_POLICY = "; ".join(
@@ -273,11 +277,16 @@ def _connected(models: ModelList, chat: ChatBackend | None) -> ModelList:
 
 
 def _refuse_foreign(request: Request) -> None:
-    """Only our own page may ask: same origin, JSON, and our custom header (which forces a CORS preflight)."""
+    """Only our own page may ask: same origin, JSON, and our custom header (which forces a CORS preflight).
+
+    At the site address the ``Origin`` header must be there and be the site address exactly (ADR-042 §8).
+    """
     if request.headers.get(REQUEST_HEADER) != "1":
         raise HTTPException(status_code=403, detail="chat.forbidden")
     origin = request.headers.get("origin")
-    if origin is not None and origin != f"{request.url.scheme}://{request.headers.get('host', '')}":
+    if origin is None and remote_here(request):
+        raise HTTPException(status_code=403, detail="chat.forbidden")
+    if origin is not None and origin != origin_here(request):
         raise HTTPException(status_code=403, detail="chat.forbidden")
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise HTTPException(status_code=415, detail="chat.json_only")
@@ -300,6 +309,8 @@ def _local_page_only(
     For the first passkey with no code (ADR-SEC-015), on top of :func:`_refuse_foreign`: the Origin
     header must be there (a browser always sends it on a POST) and name localhost, and the caller must be
     this computer. On the laptop the dashboard listens on 127.0.0.1 only, so this computer is loopback.
+    Never at the site address, and never a request a reverse proxy or tunnel passed on (its headers show
+    it): through one, every request seems to come from this computer (ADR-042 §8).
 
     ``local_peers`` (the self-host bundle, ADR-044): inside a container the browser on the host does not
     arrive from 127.0.0.1 but from the container network's gateway, the host's own end of the port
@@ -310,7 +321,15 @@ def _local_page_only(
         origin = request.headers.get("origin")
         client = request.client.host if request.client else ""
         local_caller = _is_this_computer(client, local_peers)
-        if origin is None or request.url.hostname != "localhost" or not local_caller:
+        site = site_here(request)
+        if (
+            origin is None
+            or request.url.hostname != "localhost"
+            or urlsplit(origin).hostname != "localhost"
+            or not local_caller
+            or (site is not None and not is_local(site))
+            or proxied(request)
+        ):
             say(get_logger("agentzaaheen.api"), "passkey_first_run_not_local")
             raise HTTPException(status_code=403, detail="passkey.not_local")
 
@@ -382,7 +401,12 @@ def _passkey_routes(
         try:
             return await _stored(call)
         except PasskeyError as exc:
-            closed = {"passkey.wrong_code", "passkey.enrol_closed", "passkey.first_run_closed"}
+            closed = {
+                "passkey.wrong_code",
+                "passkey.enrol_closed",
+                "passkey.first_run_closed",
+                "passkey.first_at_localhost",
+            }
             status = 429 if exc.code == "passkey.first_run_wait" else 403 if exc.code in closed else 409
             raise HTTPException(status_code=status, detail=exc.code) from None
 
@@ -504,7 +528,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     portfolio: Portfolio,
     *,
     static_dir: Path | None = None,
-    allowed_hosts: Sequence[str] = LOCAL_HOSTS,
+    sites: Sites | None = None,
     chat: ChatBackend | None = None,
     registry: RegistryPage | None = None,
     switches: RegistrySwitches | None = None,
@@ -537,6 +561,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folder_passages: FolderSearch | None = None,
     company: CompanySearch | None = None,
     settings: TenantSettingsApi | None = None,
+    site_address: SiteAddressApi | None = None,
     model_hosts: ModelHostsApi | None = None,
     rereading: Rereading | None = None,
     name_check: NameCheckApi | None = None,
@@ -577,6 +602,9 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``company`` finds our own documents for the Board's chat only (F12 slice 2).
     ``settings`` keeps the tenant's own time zone, briefing times, meeting day and names (with a
     database, white label A3); without it the defaults are shown read-only.
+    ``sites`` are the addresses answered: this computer's own (``localhost``), and the owner's https site
+    address while one is set; it is answered only with ``session`` (ADR-042 §8). Without it, localhost only.
+    ``site_address`` sets that address on the Customize page (the owner, with their passkey).
     ``model_hosts`` lists the tenant's model hosts, read only (with a database, ADR-046 slice 1);
     without it the list is empty.
     ``name_check`` is Customize -> Customer names: the customer-name check, turned on and filled by an admin
@@ -623,7 +651,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         lifespan=lifespan,
         dependencies=[Depends(owner_dependency(owner) if session is None else session.require)],
     )
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    app.add_middleware(SiteDoor, sites=sites or Sites(Site(origin=LOCAL_ORIGIN)), remote=session is not None)
 
     app.middleware("http")(_with_headers)
 
@@ -678,7 +706,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
-    settings_routes(app, settings, _refuse_foreign)
+    settings_routes(app, settings, _refuse_foreign, site_address)
     model_host_routes(app, model_hosts, _refuse_foreign, rereading)
     name_check_routes(app, name_check, _refuse_foreign)
     passkey_routes(app, own_passkeys, _refuse_foreign)

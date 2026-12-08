@@ -906,6 +906,46 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="Saving the settings (time zone, briefing times, names) ended as {verdict}.",
         why="The owner saved them on the Customize page; the audit log keeps the same decision.",
     ),
+    # ---- the owner's site address (ADR-042 §8): one https address the dashboard is also reached at
+    "site_address_decided": LogEvent(
+        "info",
+        what="Saving the site address ended as {verdict}.",
+        why="The owner set, changed or removed it on the Customize page, confirmed with their own passkey; "
+        "the audit log keeps the same decision.",
+    ),
+    "site_address_in_use": LogEvent(
+        "info",
+        what="The dashboard now also answers at the site address {host}, as well as at localhost.",
+        why="The owner saved this address. Each passkey works only at the address it was made at.",
+        next="Keep a sign-in gate such as Cloudflare Access in front of it; remove the address on the "
+        "Customize page to answer at localhost only.",
+    ),
+    "site_address_cleared": LogEvent(
+        "info",
+        what="The site address was removed: the dashboard now answers at localhost only.",
+        why="The owner removed it on the Customize page, confirmed with their own passkey.",
+    ),
+    "site_address_unusable": LogEvent(
+        "warning",
+        what="The saved site address was not used ({code}): the dashboard answers at localhost only.",
+        why="The address saved earlier does not pass today's checks (https, a real name, no path).",
+        next="Open the dashboard at localhost and save the site address again on the Customize page.",
+    ),
+    "site_address_unreadable": LogEvent(
+        "warning",
+        what="The saved site address could not be read at start ({code}): the dashboard answers at "
+        "localhost only for now.",
+        why="The database did not answer when the dashboard started.",
+        next="Check the database is running, then restart the dashboard.",
+    ),
+    "site_host_refused": LogEvent(
+        "info",
+        what="A request was refused: it named a host the dashboard does not answer.",
+        why="Only localhost and the owner's saved site address are answered (this stops another web page "
+        "reaching the dashboard through a name that points at this computer).",
+        next="If you opened the dashboard at its site address, check the address saved on the Customize page "
+        "matches it exactly and that sign-in is on.",
+    ),
     # ---- the database (one line per write: what kind of record, never its contents)
     "store_saved": LogEvent(
         "info",

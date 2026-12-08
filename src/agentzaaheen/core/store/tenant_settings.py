@@ -4,6 +4,10 @@ The store keeps what it is told, under the database's own checks (shapes,
 gathering before sending). Whether a zone exists, and whether Windows Hello
 signed the change, is the policy layer's job. No row means the defaults; the
 store does not invent them.
+
+The owner's site address (ADR-042 §8, migration 0053) lives in the same row
+but is read and saved on its own (:meth:`TenantSettingsRows.site_address`,
+:meth:`TenantSettingsRows.put_site`): saving the other settings never touches it.
 """
 
 from __future__ import annotations
@@ -27,6 +31,15 @@ ON CONFLICT (tenant_id) DO UPDATE SET
     briefing_send_time = EXCLUDED.briefing_send_time, weekly_meeting_day = EXCLUDED.weekly_meeting_day,
     owner_display_name = EXCLUDED.owner_display_name, product_name = EXCLUDED.product_name,
     changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at, step_up_at = EXCLUDED.step_up_at
+"""
+
+_GET_SITE = "SELECT site_address, changed_at FROM agentzaaheen.tenant_settings WHERE tenant_id = $1"
+_PUT_SITE = """
+INSERT INTO agentzaaheen.tenant_settings (tenant_id, site_address, changed_by, changed_at, step_up_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (tenant_id) DO UPDATE SET
+    site_address = EXCLUDED.site_address, changed_by = EXCLUDED.changed_by,
+    changed_at = EXCLUDED.changed_at, step_up_at = EXCLUDED.step_up_at
 """
 
 
@@ -74,3 +87,19 @@ class TenantSettingsRows:
                 row.changed_at,
                 step_up_at,
             )
+
+    async def site_address(self) -> tuple[str, datetime] | None:
+        """The saved site address and when the row last changed, or ``None`` while none is set."""
+        async with self._scope.connection() as conn:
+            record = await conn.fetchrow(_GET_SITE, self._tenant)
+        if record is None or record["site_address"] is None:
+            return None
+        return str(record["site_address"]), record["changed_at"]
+
+    async def put_site(
+        self, address: str | None, *, changed_by: str, changed_at: datetime, step_up_at: datetime
+    ) -> None:
+        """Save the site address (``None`` clears it), with who changed it and the signature's time."""
+        require_aware(changed_at, step_up_at)
+        async with self._scope.write("the tenant's site address") as conn:
+            await conn.execute(_PUT_SITE, self._tenant, address, changed_by, changed_at, step_up_at)

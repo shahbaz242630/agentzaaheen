@@ -15,7 +15,9 @@ Public interface:
     ``approve_options``, ``verify_approval``, ``NewPasskey``, ``KnownPasskey``, ``PasskeyUser``,
     ``credential_id_of``, ``credential_ref``,
     ``PasskeyError``, ``CHALLENGE_TTL``, ``SIGN_IN``, ``FIRST_RUN``, ``ADD``; ``Sessions``, ``SessionCheck``,
-    ``Started``, ``SignInWait``, ``IDLE_AFTER``, ``LONGEST``, ``MAX_LIVE`` (sessions per person).
+    ``Started``, ``SignInWait``, ``IDLE_AFTER``, ``LONGEST``, ``MAX_LIVE`` (sessions per person);
+    ``Sites``, ``site_address``, ``site_of``, ``SiteAddressError``, ``current_site``, ``through``,
+    ``is_local``, ``LOCAL_RP_ID`` (this computer's address and the owner's https site address, ADR-042 §8).
 
 How to test:
     ``uv run pytest tests/unit/test_auth_passkeys.py tests/unit/test_auth_sessions.py``
@@ -55,12 +57,23 @@ from agentzaaheen.core.auth.sessions import (
     SignInWait,
     Started,
 )
+from agentzaaheen.core.auth.sites import (
+    LOCAL_RP_ID,
+    SiteAddressError,
+    Sites,
+    current_site,
+    is_local,
+    site_address,
+    site_of,
+    through,
+)
 
 __all__ = [
     "ADD",
     "CHALLENGE_TTL",
     "FIRST_RUN",
     "IDLE_AFTER",
+    "LOCAL_RP_ID",
     "LONGEST",
     "MAX_LIVE",
     "SIGN_IN",
@@ -73,11 +86,18 @@ __all__ = [
     "Sessions",
     "SignInWait",
     "Site",
+    "SiteAddressError",
+    "Sites",
     "Started",
     "approve_options",
     "credential_id_of",
     "credential_ref",
+    "current_site",
     "enrol_options",
+    "is_local",
+    "site_address",
+    "site_of",
+    "through",
     "verify_approval",
     "verify_enrol",
 ]
