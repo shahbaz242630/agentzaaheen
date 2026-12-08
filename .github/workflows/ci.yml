@@ -125,6 +125,23 @@ jobs:
       - name: Known vulnerabilities in dependencies
         run: npm audit --audit-level=low
 
+  bundle:
+    name: self-host bundle (scripts, compose file, image build; nothing pushed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Shell scripts (shellcheck)
+        run: shellcheck --external-sources --source-path=deploy deploy/*.sh
+      - name: Compose file is valid
+        run: docker compose -f deploy/compose.yaml config --quiet
+      - name: Build the image (local only; publishing and signing come in a later slice)
+        run: docker build --file deploy/Dockerfile --tag agentzaaheen-app:ci .
+      - name: The image runs as a user that is not root
+        run: test "$(docker image inspect --format '{{.Config.User}}' agentzaaheen-app:ci)" = "10001:10001"
+
   secrets:
     name: secrets (full history scan)
     runs-on: ubuntu-24.04

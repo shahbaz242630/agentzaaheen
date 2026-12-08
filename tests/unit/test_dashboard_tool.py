@@ -60,6 +60,29 @@ def test_has_no_host_option() -> None:
         dashboard.main(["--host", "0.0.0.0"], serve=lambda *_: None)  # noqa: S104
 
 
+def test_inside_the_bundles_container_it_listens_on_the_containers_addresses(ui: Path) -> None:
+    calls: list[str] = []
+    assert dashboard.main(["--listen-all"], static_dir=ui, serve=lambda _a, h, _p: calls.append(h)) == 0
+    assert calls == ["0.0.0.0"]  # noqa: S104  # the bundle publishes the port on the host's 127.0.0.1 only
+
+
+def test_the_gateway_reaches_the_first_passkey_only_with_listen_all(
+    ui: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    apps: list[FastAPI] = []
+    argv = ["--listen-all", "--local-peer", "172.18.0.1"]
+    assert dashboard.main(argv, static_dir=ui, serve=lambda a, _h, _p: apps.append(a)) == 0
+    assert len(apps) == 1
+    assert dashboard.main(["--local-peer", "172.18.0.1"], static_dir=ui, serve=lambda *_: None) == 1
+    assert "--local-peer only goes with --listen-all" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("peer", ["8.8.8.8", "127.0.0.1", "0.0.0.0", "gateway"])  # noqa: S104
+def test_a_local_peer_must_be_one_private_address(ui: Path, peer: str) -> None:
+    with pytest.raises(SystemExit):
+        dashboard.main(["--listen-all", "--local-peer", peer], static_dir=ui, serve=lambda *_: None)
+
+
 def test_the_ui_contract_fixture_matches_the_api() -> None:
     # The UI's tests check this file against its zod shapes, so both sides agree.
     on_disk = dashboard.CONTRACT_FIXTURE.read_text(encoding="utf-8")
