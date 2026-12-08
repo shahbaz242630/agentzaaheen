@@ -147,7 +147,7 @@ def client(hosts: FakeHosts | None) -> TestClient:
 
 def test_without_a_database_the_list_is_empty_and_nothing_can_change() -> None:
     page = client(None)
-    assert page.get("/api/model-hosts").json() == {"switches": False, "hosts": []}
+    assert page.get("/api/model-hosts").json() == {"switches": False, "hosts": [], "rereading": None}
     answer = page.post("/api/model-hosts/test", json=DRAFT)
     assert (answer.status_code, answer.json()) == (503, {"detail": "model_hosts.read_only"})
 
@@ -191,11 +191,34 @@ def test_each_host_shows_its_label_kind_host_name_trust_uses_jobs_and_last_test(
                 "imported": False,
             },
         ],
+        "rereading": None,
     }
 
 
 def test_a_fresh_install_lists_no_host() -> None:
-    assert client(FakeHosts([])).get("/api/model-hosts").json() == {"switches": True, "hosts": []}
+    assert client(FakeHosts([])).get("/api/model-hosts").json() == {
+        "switches": True,
+        "hosts": [],
+        "rereading": None,
+    }
+
+
+class Rereading:
+    """The re-reading job's progress, as the page asks it (ADR-046 slice 5)."""
+
+    def __init__(self, found: tuple[int, int] | None) -> None:
+        self.found = found
+
+    def progress(self) -> tuple[int, int] | None:
+        return self.found
+
+
+@pytest.mark.parametrize(("found", "shown"), [((120, 1602), {"done": 120, "total": 1602}), (None, None)])
+def test_the_list_says_how_far_re_reading_for_a_new_meaning_model_is(
+    found: tuple[int, int] | None, shown: dict[str, int] | None
+) -> None:
+    app = create_app(SamplePortfolio(NOW), model_hosts=FakeHosts([]), rereading=Rereading(found))
+    assert TestClient(app, base_url="http://127.0.0.1").get("/api/model-hosts").json()["rereading"] == shown
 
 
 def test_a_database_that_does_not_answer_is_a_503_with_a_code() -> None:

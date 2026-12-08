@@ -5,6 +5,8 @@ removed: each one's label, kind, host name (never the full address, a path, a
 key or which vault slot holds it), trust, uses, jobs, its last test and its
 warnings, and whether customer data may go to it right now. ``switches`` is
 false without a database: then the list is empty and nothing can be changed.
+While documents are being read again for a new meaning model (ADR-046 slice 5),
+``rereading`` says how many passages are done of how many, for "re-reading N of M".
 
 The changes (each decided and audited by ``core.policy.model_host_control``):
 
@@ -77,11 +79,27 @@ class ModelHostOut(_View):
     imported: bool
 
 
+class RereadingOut(_View):
+    """Documents being read again for the new meaning model: ``done`` passages of ``total``."""
+
+    done: int
+    total: int
+
+
 class ModelHostsOut(_View):
     """The page's list. ``switches``: there is a database, so the list is the tenant's own."""
 
     switches: bool
     hosts: tuple[ModelHostOut, ...]
+    rereading: RereadingOut | None = None
+
+
+class Rereading(Protocol):
+    """The job re-reading documents for meaning (``tools.dashboard_reembed.Reembed`` in real use)."""
+
+    def progress(self) -> tuple[int, int] | None:
+        """Passages done and in all while re-reading; ``None`` when there is nothing to re-read."""
+        ...
 
 
 class DraftIn(_View):
@@ -244,9 +262,16 @@ def _tested(verdict: HostVerdict, report: HostTestReport | None) -> TestOut:
 
 
 def model_host_routes(
-    app: FastAPI, model_hosts: ModelHostsApi | None, refuse_foreign: Callable[..., Any]
+    app: FastAPI,
+    model_hosts: ModelHostsApi | None,
+    refuse_foreign: Callable[..., Any],
+    rereading: Rereading | None = None,
 ) -> None:
     """The routes for the tenant's model hosts and their jobs."""
+
+    def reread_now() -> RereadingOut | None:
+        found = None if rereading is None else rereading.progress()
+        return None if found is None else RereadingOut(done=found[0], total=found[1])
 
     def ready() -> ModelHostsApi:
         if model_hosts is None:
@@ -272,7 +297,7 @@ def model_host_routes(
         if model_hosts is None:
             return ModelHostsOut(switches=False, hosts=())
         hosts = await stored(model_hosts.read())
-        return ModelHostsOut(switches=True, hosts=tuple(_out(h) for h in hosts))
+        return ModelHostsOut(switches=True, hosts=tuple(_out(h) for h in hosts), rereading=reread_now())
 
     @app.post("/api/model-hosts/test", dependencies=[Depends(refuse_foreign)])
     async def test(given: DraftIn) -> TestOut:

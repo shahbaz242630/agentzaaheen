@@ -32,12 +32,16 @@ Example ``projects/company-knowledge.yaml``::
     - docs/handoffs/phases/
 
 Meaning search (F12 slice 3): given a :class:`~agentzaaheen.core.llm_gateway.meaning.Meaning`,
-both jobs also keep each passage's meaning from our server's embedding model, and both
+both jobs also keep each passage's meaning from the meaning host's model, and both
 searches look by meaning as well as by words. A document read before (or while the model
 could not be reached) is read again until its passages have their meanings. In a round
 where the model stops answering, no more meanings are asked for: documents are still kept
 (found by words) and the next round tries again. A chat question waits at most
 ``QUESTION_WAIT_S`` for its meaning; without it the search is by words, as before.
+
+ADR-046 slice 5: passages whose meaning came from another model (or another size) are not
+read again here: ``tools.dashboard_reembed`` re-reads them a few at a time. With ``allowed``,
+documents go to the meaning host only while it may have them, asked once a round.
 """
 
 from __future__ import annotations
@@ -88,11 +92,19 @@ Rows = Callable[[WorkspaceRow], Awaitable[KnowledgeRows]]
 BoardRows = Callable[[], Awaitable[CompanyRows]]
 
 
-class RoundMeanings:
-    """The meanings asked for in one round: after the first failure, no more until the next round."""
+# Whether documents may go to the meaning host right now (``LiveGate`` in real use; ADR-046).
+Gate = Callable[[], Awaitable[bool]]
 
-    def __init__(self, meaning: Meaning | None) -> None:
+
+class RoundMeanings:
+    """The meanings asked for in one round: after the first failure, no more until the next round.
+
+    With ``allowed``, documents go to the meaning host only while it says so, asked once a round.
+    """
+
+    def __init__(self, meaning: Meaning | None, allowed: Gate | None = None) -> None:
         self._meaning = meaning
+        self._allowed = allowed
         self.by = meaning.name if meaning is not None else None
         self.down = meaning is None
         self.meant = 0  # passages given a meaning this round
@@ -101,6 +113,12 @@ class RoundMeanings:
         """Each passage's meaning, or ``None`` (none asked for once the model has failed this round)."""
         if self.down or self._meaning is None:
             return None
+        if self._allowed is not None:
+            open_now, self._allowed = await self._allowed(), None  # asked once a round
+            if not open_now:
+                say(get_logger("agentzaaheen.knowledge"), "meaning_documents_closed")
+                self.down = True
+                return None
         found = await self._meaning.of_passages(pieces)
         if found is None:
             self.down = True
@@ -165,8 +183,10 @@ class KnowledgeSync:
         transport: httpx.AsyncBaseTransport | None = None,
         every: timedelta = EVERY,
         meaning: Meaning | None = None,
+        allowed: Gate | None = None,
     ) -> None:
         self._meaning = meaning
+        self._allowed = allowed
         self._listed = dict(listed)
         self._workspaces = workspaces
         self._repos = repos
@@ -185,7 +205,7 @@ class KnowledgeSync:
         except StoreError as exc:
             say(self._log, "knowledge_sync_failed", workspace="all", code=exc.code.value)
             return
-        meanings = RoundMeanings(self._meaning)
+        meanings = RoundMeanings(self._meaning, self._allowed)
         for workspace in self._workspaces():
             wanted = self._listed.get(workspace.slug)
             repo = repos.get(workspace.slug)
@@ -203,7 +223,8 @@ class KnowledgeSync:
     ) -> None:
         rows = await self._rows(workspace)
         kept = await rows.known()
-        redo = await rows.unmeant(meanings.by) if meanings.by is not None else set()
+        # Only documents read while the model was down; other models' meanings are the re-reading job's.
+        redo = await rows.unread() if meanings.by is not None else set()
         meant_before = meanings.meant
 
         async def read(http: object) -> tuple[int, int]:
@@ -370,7 +391,7 @@ def _usable(home: Path, path: Path) -> str | None:
 class CompanySync:
     """Keeps our own listed documents in the Board's knowledge: at start, then every ``COMPANY_EVERY``."""
 
-    def __init__(  # noqa: PLR0913  # the list, the rows, the time, where, how often, the meaning model
+    def __init__(  # noqa: PLR0913  # the list, the rows, the time, where, how often, the meaning model, its gate
         self,
         listed: Sequence[str],
         rows: BoardRows,
@@ -379,8 +400,10 @@ class CompanySync:
         root: Path = ROOT,
         every: timedelta = COMPANY_EVERY,
         meaning: Meaning | None = None,
+        allowed: Gate | None = None,
     ) -> None:
         self._meaning = meaning
+        self._allowed = allowed
         self._listed = tuple(listed)
         self._rows = rows
         self._clock = clock
@@ -402,8 +425,9 @@ class CompanySync:
         files, unused = company_files(self._root, self._listed)
         rows = await self._rows()
         kept = await rows.known()
-        meanings = RoundMeanings(self._meaning)
-        redo = await rows.unmeant(meanings.by) if meanings.by is not None else set()
+        meanings = RoundMeanings(self._meaning, self._allowed)
+        # Only documents read while the model was down; other models' meanings are the re-reading job's.
+        redo = await rows.unread() if meanings.by is not None else set()
         keep: set[str] = set()
         changed = pieces = held_back = 0
         for source, path in files.items():

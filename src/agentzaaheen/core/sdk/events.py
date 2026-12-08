@@ -1468,16 +1468,60 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "meaning_unavailable": LogEvent(
         "warning",
         what="Could not work out the meaning of the {kind} ({code}), so search used words only.",
-        next="Check agentzaaheen-embed on the server (systemctl status agentzaaheen-embed) and the tunnel; "
-        "documents read without meaning are read again on the next round.",
+        next="Check the meaning model's host is running and reachable (Test it on the Customize page's "
+        "Models panel); documents read without meaning are read again on the next round.",
         explains="code",
     ),
     "meaning_wrong_shape": LogEvent(
         "warning",
         what="The meaning model's answer for the {kind} was not usable ({count} meanings), so search "
         "used words only.",
-        why="It gave the wrong number or size of meanings: a different model may be answering on the server.",
-        next="Check agentzaaheen-embed runs embeddinggemma-300M (768 numbers per text).",
+        why="It gave the wrong number or size of meanings: a different model may be answering on its host.",
+        next="Test the meaning host on the Customize page's Models panel: the test reads the size its model "
+        "gives now, and the documents are read again for the new size.",
+    ),
+    "meaning_no_size": LogEvent(
+        "warning",
+        what="Meaning search is off: the meaning host {host} has not been tested, so its size is not known.",
+        why="Meanings are kept with their model and size, and only the same model and size are ever "
+        "compared; a host never tested has no size yet.",
+        next="Test the meaning host on the Customize page's Models panel, then start the dashboard again.",
+    ),
+    # ---- re-reading documents for meaning after the meaning model changed (ADR-046 slice 5): counts only
+    "reembed_started": LogEvent(
+        "info",
+        what="Started re-reading documents for meaning: {count} of {entries} passages need the new model's "
+        "meaning.",
+        why="The meaning model or its size changed, and meanings from two models are never compared; "
+        "until it is done, search uses words plus the passages already read again.",
+    ),
+    "reembed_progress": LogEvent(
+        "info",
+        what="Re-read {count} passages for meaning this round ({checked} of {entries} done).",
+        why="Documents are read again a few at a time, so the meaning host is never flooded.",
+    ),
+    "reembed_finished": LogEvent(
+        "info",
+        what="Finished re-reading documents for meaning: all {entries} passages have the new model's "
+        "meaning.",
+        why="Meaning search now finds every passage again.",
+    ),
+    "reembed_stopped": LogEvent(
+        "warning",
+        what="Stopped re-reading documents for meaning ({checked} of {entries} done): {reason}.",
+        why="Re-reading stops at the first problem instead of asking again and again; search still uses "
+        "words plus the passages already read again.",
+        next="It tries again in {delay_s} seconds; if it keeps stopping, Test the meaning host on the "
+        "Customize page's Models panel.",
+    ),
+    "meaning_documents_closed": LogEvent(
+        "info",
+        what="Documents were not sent to the meaning host to be read for meaning: it may not have them "
+        "right now, so they are found by their words.",
+        why="Documents go only to a host that may have them (ADR-046): a private host whose test passed "
+        "within 7 days.",
+        next="Test the meaning host again, or ask the owner to mark it private, on the Customize page's "
+        "Models panel.",
     ),
     "monitoring_round_failed": LogEvent(
         "warning",

@@ -26,6 +26,10 @@ private, and only after a passed test.
 What is sent to a host is its own **upstream model name** (``local`` for the
 imported host, so the request bytes are what they were). Logs and records keep
 using the host's **label**.
+
+Slice 5: :func:`meaning_model` says which meaning model the meaning host gives
+and its size (from the host's last test), so every meaning is kept and searched
+with ``<name>@<size>`` and two models' numbers are never compared (threat T6).
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from agentzaaheen.core.llm_gateway.meaning import MeaningModel
 from agentzaaheen.core.policy.model_hosts import IMPORTER, first_host
 from agentzaaheen.core.store import (
     Database,
@@ -48,11 +53,13 @@ from agentzaaheen.core.store import (
     ModelJob,
 )
 
-HostData = Literal["customer_data", "search_words"]
-"""What would be sent: ``customer_data`` (folder passages, ``folder.search``) or ``search_words``.
+HostData = Literal["customer_data", "search_words", "documents"]
+"""What would be sent: ``customer_data`` (folder passages, ``folder.search``), ``search_words``, or
+``documents`` (the knowledge bank's passages, sent to the meaning host to be read for meaning).
 
 Search words are public-class data in ADR-046, so slice 7 lets any search host have them. Until then
-our own search answers only on a private host, as it did only on our own server.
+our own search answers only on a private host, as it did only on our own server. Documents are the
+tenant's own (product documents, internal ones for its Board), so they need a private host too.
 """
 RouteSource = Literal["rows", "model_url"]
 PASSED = "model_host.passed"  # the Test's verdict when every step passed (slice 3)
@@ -61,6 +68,10 @@ CLOUD_DOORS: frozenset[HostKind] = frozenset({"anthropic", "openai_cloud"})
 CHAT_JOB: ModelJob = "level2"
 EMBED_JOB: ModelJob = "embed"
 SEARCH_JOB: ModelJob = "search"
+# The meaning model behind the imported host (our own server's, F12 slice 3): every meaning kept before
+# slice 5 was EmbeddingGemma's, at its full size, so that host keeps that name and needs no re-reading.
+IMPORTED_MEANING = "embeddinggemma-300m"
+IMPORTED_MEANING_SIZE = 768
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,7 @@ class ModelHost:
     verdict: str | None = None
     tested_at: datetime | None = None
     answered_model: str | None = field(default=None, compare=False)  # the last test's answer named it
+    embed_dims: int | None = field(default=None, compare=False)  # the last test's meaning size
     imported: bool = False
     host_id: UUID | None = field(default=None, compare=False)
 
@@ -136,6 +148,7 @@ def host_from_row(row: ModelHostRow) -> ModelHost:
         verdict=row.verdict,
         tested_at=row.tested_at,
         answered_model=row.answered_model,
+        embed_dims=row.embed_dims,
         imported=row.changed_by == IMPORTER and row.step_up_at is None,
         host_id=row.host_id,
     )
@@ -181,6 +194,24 @@ def data_allowed(host: ModelHost | None, data_class: HostData, *, now: datetime)
     if host.tested_at is None:
         return host.verdict is None and host.imported
     return host.verdict == PASSED and now - host.tested_at <= STALE_AFTER
+
+
+def meaning_model(host: ModelHost | None) -> MeaningModel | None:
+    """Which meaning model ``host`` gives, and its size; ``None`` when that is not known (words only).
+
+    The size is the one the host's last test read. The imported host is EmbeddingGemma (every meaning
+    kept before was), at 768 until a test says otherwise. Any other host is named by its own label and
+    the start of its id: a label can be used again once its host is removed, but an id never is, so a
+    new host behind an old label never passes for the old one. A host never tested has no size, so it
+    gives no meanings until it is tested.
+    """
+    if host is None:
+        return None
+    if host.imported:
+        return MeaningModel(IMPORTED_MEANING, host.embed_dims or IMPORTED_MEANING_SIZE)
+    if host.host_id is None or host.embed_dims is None:
+        return None
+    return MeaningModel(f"{host.label[:55]}.{host.host_id.hex[:8]}", host.embed_dims)
 
 
 def same_host(one: ModelHost, other: ModelHost) -> bool:

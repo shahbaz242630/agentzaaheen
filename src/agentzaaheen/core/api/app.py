@@ -65,7 +65,7 @@ from agentzaaheen.core.api.knowledge import (
     KnowledgeSearch,
 )
 from agentzaaheen.core.api.logs import LogReader, log_routes
-from agentzaaheen.core.api.model_hosts import ModelHostsApi, model_host_routes
+from agentzaaheen.core.api.model_hosts import ModelHostsApi, Rereading, model_host_routes
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
 from agentzaaheen.core.api.name_check import NameCheckApi, name_check_routes
 from agentzaaheen.core.api.passkeys import YourPasskeys, passkey_routes
@@ -515,6 +515,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     company: CompanySearch | None = None,
     settings: TenantSettingsApi | None = None,
     model_hosts: ModelHostsApi | None = None,
+    rereading: Rereading | None = None,
     name_check: NameCheckApi | None = None,
     own_passkeys: YourPasskeys | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
@@ -648,7 +649,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ask_routes(app, asking, _refuse_foreign)
     chat_thread_routes(app, chats, _refuse_foreign)
     settings_routes(app, settings, _refuse_foreign)
-    model_host_routes(app, model_hosts, _refuse_foreign)
+    model_host_routes(app, model_hosts, _refuse_foreign, rereading)
     name_check_routes(app, name_check, _refuse_foreign)
     passkey_routes(app, own_passkeys, _refuse_foreign)
 

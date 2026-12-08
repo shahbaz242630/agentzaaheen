@@ -118,6 +118,14 @@ function explain(failure: unknown): string {
   return known ?? "That did not work. Please try again.";
 }
 
+/** The meaning model changed (ADR-046 slice 5): how far the documents are read again. */
+export function rereadingWords(done: number, total: number): string {
+  return (
+    `Re-reading ${done.toLocaleString("en")} of ${total.toLocaleString("en")} passages for the new meaning ` +
+    "model. Until it is done, search uses words plus the passages already read again."
+  );
+}
+
 function verdictWords(verdict: string | null): string {
   return verdict === null ? "not tested" : (VERDICT[verdict] ?? "did not pass");
 }
@@ -657,6 +665,11 @@ export function ModelHostsPanel({ canSign = false }: { canSign?: boolean }) {
         </p>
       ) : (
         <>
+          {found.rereading != null && (
+            <p className={`${NOTE_PLAIN} mx-4 mt-3`} role="status">
+              {rereadingWords(found.rereading.done, found.rereading.total)}
+            </p>
+          )}
           {hosts.length === 0 ? (
             <p className="px-4 py-3 text-[13px] text-muted">No model connected: answers by search only.</p>
           ) : (

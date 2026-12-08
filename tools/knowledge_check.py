@@ -42,6 +42,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.auth import Site
 from agentzaaheen.core.llm_gateway.meaning import Meaning
+from agentzaaheen.core.policy.model_routes import meaning_model
 from agentzaaheen.core.store import (
     CompanyRows,
     Database,
@@ -150,7 +151,8 @@ async def server_meaning(url: SecretStr) -> AsyncIterator[Meaning | None]:
     The host is the tenant's meaning host (ADR-046), or our own server, as before, while it has none.
     """
     routes = await model_routes(url, laptop_db.LAPTOP_TENANT, f"https://{OUR_MODEL_HOST}", clock=_now)
-    if routes.embed is None:  # pragma: no cover  # our server's address always does meaning
+    model_of = meaning_model(routes.embed)  # its name and size (ADR-046 slice 5); none until tested
+    if routes.embed is None or model_of is None:  # pragma: no cover  # our server always does meaning
         yield None
         return
     switches = LaptopSwitches(
@@ -163,7 +165,7 @@ async def server_meaning(url: SecretStr) -> AsyncIterator[Meaning | None]:
     )
     model = model_client(routes.embed, switches, timeout_s=30.0, transport=None)
     try:
-        yield Meaning(model)
+        yield Meaning(model, model_of)
     finally:
         await model.aclose()
         await switches.close()

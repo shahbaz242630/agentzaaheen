@@ -95,6 +95,20 @@ describe("the Models panel (ADR-046 slices 1 and 4)", () => {
     expect(screen.queryByText(/https?:\/\//)).toBeNull();
   });
 
+  it("says how far documents are read again for a new meaning model, and nothing once done", async () => {
+    const rereading: ModelHosts = { switches: true, hosts: [IMPORTED], rereading: { done: 120, total: 1602 } };
+    serve({ "GET /api/model-hosts": [{ body: rereading }] });
+    render(<ModelHostsPanel canSign />);
+    expect(
+      await screen.findByText("Re-reading 120 of 1,602 passages for the new meaning model.", { exact: false }),
+    ).toBeInTheDocument();
+    cleanup();
+    serve({ "GET /api/model-hosts": [{ body: { switches: true, hosts: [IMPORTED], rereading: null } }] });
+    render(<ModelHostsPanel canSign />);
+    expect(await screen.findByText("local-gemma", { selector: "span" })).toBeInTheDocument();
+    expect(screen.queryByText(/Re-reading/)).toBeNull();
+  });
+
   it("says a test that did not pass, its warnings, and when a private host gets nothing", async () => {
     const failed = { ...TESTED, context_tokens: null, embed_dims: null, verdict: "model_host.refused" };
     const stale = { ...IMPORTED, label: "stale", data_allowed: false, warnings: ["model_host.warn_context_small"] };
