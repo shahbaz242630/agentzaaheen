@@ -78,7 +78,7 @@ class BackupError(Exception):
     """A backup or restore step failed; the message says what, in plain words."""
 
 
-def say(text: str) -> None:
+def tell(text: str) -> None:
     """One plain line for the owner, on standard error (standard input may carry the backup file)."""
     print(f"backup: {text}", file=sys.stderr)
 
@@ -217,19 +217,19 @@ def main(argv: Sequence[str] | None = None, *, data: Path = DATA, work: Path = W
         if step == "clean":
             clean(work)
         elif step == "take-backup":
-            say(f"received the backup file ({_size(take_backup(sys.stdin.buffer, work))}).")
+            tell(f"received the backup file ({_size(take_backup(sys.stdin.buffer, work))}).")
         elif step == "pack":
-            say("sealing the database and the app data. age now asks for the backup passphrase.")
+            tell("sealing the database and the app data. age now asks for the backup passphrase.")
             sealed = pack(data, work)
-            say(f"sealed the backup ({_size(sealed.stat().st_size)}).")
+            tell(f"sealed the backup ({_size(sealed.stat().st_size)}).")
         elif step == "unpack":
-            say("opening the backup. age now asks for the backup passphrase.")
+            tell("opening the backup. age now asks for the backup passphrase.")
             unpack(work)
-            say("opened the backup and checked it is complete.")
+            tell("opened the backup and checked it is complete.")
         else:
-            say(f"put back the app data ({put_data(data, work)} items), with its vault master key.")
+            tell(f"put back the app data ({put_data(data, work)} items), with its vault master key.")
     except (BackupError, OSError) as exc:
-        say(f"stopped: {exc}")
+        tell(f"stopped: {exc}")
         return 1
     return 0
 
