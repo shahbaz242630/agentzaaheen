@@ -1,7 +1,8 @@
 // The Connectors tab's Connect (F21): connect a service (Stripe, Paddle, GitHub...) to one of your projects
-// with a read-only key, on your own. A grid shows each project's services and how each stands; the Connect
-// wizard goes project → service → guide (numbered steps, a link to the vendor's page, the exact permissions
-// to tick) → settings and key → Windows Hello → the probes' results → live.
+// with a read-only key, on your own. Each project's column shows only the services it uses (any connection it
+// has, whatever its state) and how each stands; its "Add a service" lists the rest and opens the Connect wizard
+// for that project and service. The wizard goes project → service → guide (numbered steps, a link to the
+// vendor's page, the exact permissions to tick) → settings and key → Windows Hello → the probes' results → live.
 //
 // Before anything is saved the server proves the key: one read it must be allowed, and one change it must be
 // refused. A key that is not proven read-only is never saved, and the page says what to fix. The key is
@@ -16,6 +17,7 @@ import {
   KeyRound,
   Plug,
   PlugZap,
+  Plus,
   ScanFace,
   Send,
   ShieldAlert,
@@ -438,17 +440,110 @@ function ServiceLine({ service }: { service: ConnectService }) {
               : " Connect to watch it again."}
         </p>
       );
-    case "not_connected":
-      return (
-        <p className="text-xs text-muted">
-          {signedIn
-            ? `Not connected. Connect it by signing in with your own ${words.name} OAuth app: read-only access.`
-            : needsKey(service)
-              ? "Not connected. Connect it with a read-only key."
-              : "Not connected. Connect it by typing the addresses to watch: no key needed."}
-        </p>
-      );
+    case "not_connected": // not shown as a card: it is offered under "Add a service" instead
+      return null;
   }
+}
+
+// How a service not yet added connects, in a few words (the "Add a service" list).
+export function howItConnects(service: ConnectService): string {
+  if (service.write_proof === "scopes") {
+    return `Sign in with your own ${providerWords(service.provider).name} OAuth app: read-only access.`;
+  }
+  return needsKey(service) ? "Connect it with a read-only key." : "Type the addresses to watch: no key needed.";
+}
+
+// A workspace column shows only the services it uses: any connection it has, whatever its state.
+export function inUse(service: ConnectService): boolean {
+  return service.status !== "not_connected";
+}
+
+interface AddProps {
+  project: ProjectConnections;
+  // The catalogue services this workspace does not have yet.
+  unused: ConnectService[];
+  disabled: boolean;
+  onPick: (connector: string) => void;
+  onClose: () => void;
+}
+
+// The small "Add a service" picker under a column: one button per service the workspace does not have yet. Each
+// starts the same Connect wizard for this workspace and service. Focus starts on the first service; the arrow keys
+// move between them; Escape (or Cancel) closes it and focus goes back to "Add a service".
+function AddServicePicker({ project, unused, disabled, onPick, onClose }: AddProps) {
+  const ids = useId();
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.querySelector("button")?.focus();
+  }, []);
+  function move(by: number) {
+    const buttons = Array.from(list.current?.querySelectorAll("button") ?? []);
+    const at = buttons.findIndex((button) => button === document.activeElement);
+    if (buttons.length === 0) return;
+    buttons[(at + by + buttons.length) % buttons.length]?.focus();
+  }
+  return (
+    <div
+      id={pickerId(project)}
+      role="group"
+      aria-labelledby={`${ids}-title`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          move(event.key === "ArrowDown" ? 1 : -1);
+        }
+      }}
+      className="flex flex-col gap-2.5 rounded-md border border-line-strong bg-panel p-3"
+    >
+      <p id={`${ids}-title`} className="text-[13px] font-semibold text-ink">
+        Add a service to {project.name}
+      </p>
+      <ul ref={list} aria-label={`Services to add to ${project.name}`} className="flex flex-col gap-1.5">
+        {unused.map((service) => (
+          <li key={service.connector}>
+            <button
+              type="button"
+              disabled={disabled}
+              aria-label={`Connect ${service.display_name} on ${project.name}`}
+              aria-describedby={`${ids}-${service.connector}`}
+              onClick={() => {
+                onPick(service.connector);
+              }}
+              className="flex w-full flex-col items-start gap-1 rounded-md border border-line px-3 py-2 text-left hover:border-brand hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="text-[13.5px] font-medium text-ink">{service.display_name}</span>
+                {service.category != null && <span className="text-xs text-muted">{service.category}</span>}
+                <StateTag tone="ok" icon={ShieldCheck}>
+                  read-only
+                </StateTag>
+              </span>
+              <span id={`${ids}-${service.connector}`} className="flex flex-col gap-0.5 text-xs text-muted">
+                {service.description != null && <span className="text-body">{service.description}</span>}{" "}
+                <span>{howItConnects(service)}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div>
+        <button type="button" onClick={onClose} className={BUTTON}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function addId(project: ProjectConnections): string {
+  return `add-service-${project.slug}`;
+}
+
+function pickerId(project: ProjectConnections): string {
+  return `add-service-picker-${project.slug}`;
 }
 
 interface GridProps {
@@ -514,141 +609,185 @@ function RemoveConfirm({ service, project, keyless = false, busy, onRemove, onCa
 }
 
 function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove, onAddSender, onStopSender }: GridProps) {
-  // Which connection's Remove is asking to be confirmed, and where focus goes back after Cancel.
+  // Which connection's Remove is asking to be confirmed, which column's "Add a service" is open, and where focus
+  // goes back after either closes.
   const [asking, setAsking] = useState<string | null>(null);
+  const [adding, setAdding] = useState<string | null>(null);
   const returnTo = useRef<string | null>(null);
   useEffect(() => {
     if (asking === null && returnTo.current !== null) {
       document.getElementById(returnTo.current)?.focus();
       returnTo.current = null;
     }
-  }, [asking]);
+  }, [asking, adding]);
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(22rem,1fr))] items-start gap-3">
-      {page.projects.map((project) => (
-        <Panel key={project.slug} title={project.name} headingLevel={3} bodyClassName="">
-          {project.services.length === 0 ? (
-            <p className="px-4 py-3 text-[13px] text-muted">No services can be connected to this project yet.</p>
-          ) : (
-            <ul className="divide-y divide-line">
-              {project.services.map((service) => {
-                const look = STATUS[service.status];
-                const where = `${service.display_name} on ${project.name}`;
-                return (
-                  <li key={service.connector} className="flex flex-col gap-2 px-4 py-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13.5px] font-medium text-ink">{service.display_name}</span>
-                      <StateTag tone={look.tone} icon={look.icon}>
-                        {look.word}
-                      </StateTag>
-                      {service.write_proof === "unavailable" && WORKING.has(service.status) && (
-                        <span
-                          className="inline-flex items-center gap-1 text-xs text-muted"
-                          title={`${service.display_name} gives no way to prove a key cannot change things.`}
-                        >
-                          <ShieldQuestion className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
-                          {WRITE_UNVERIFIED_NOTE}
-                        </span>
-                      )}
-                    </div>
-                    <ServiceLine service={service} />
-                    <SenderLine
-                      service={service}
-                      where={where}
-                      busy={busy}
-                      canSign={canSign}
-                      onAdd={() => {
-                        onAddSender(project, service);
-                      }}
-                      onStop={() => {
-                        onStopSender(project, service);
-                      }}
-                    />
-                    <div className="flex flex-wrap gap-2">
-                      {(OPEN.has(service.status) || canReconnect(service)) && (
-                        <button
-                          type="button"
-                          disabled={busy || !canSign}
-                          aria-label={`Connect ${where}`}
-                          onClick={() => {
-                            onStart({ intent: "connect", slug: project.slug, connector: service.connector });
-                          }}
-                          className={BUTTON_GHOST}
-                        >
-                          <PlugZap className="size-3.5" aria-hidden="true" />
-                          Connect
-                        </button>
-                      )}
-                      {WORKING.has(service.status) && (
-                        <>
-                          {needsKey(service) && (
-                            <button
-                              type="button"
-                              disabled={busy || !canSign}
-                              aria-label={`New key for ${where}`}
-                              onClick={() => {
-                                onStart({ intent: "rotate", slug: project.slug, connector: service.connector });
-                              }}
-                              className={BUTTON_GHOST}
-                            >
-                              <KeyRound className="size-3.5" aria-hidden="true" />
-                              New key
-                            </button>
-                          )}
+      {page.projects.map((project) => {
+        const used = project.services.filter(inUse);
+        const unused = project.services.filter((service) => !inUse(service));
+        return (
+          <Panel key={project.slug} title={project.name} headingLevel={3} bodyClassName="">
+            {project.services.length === 0 ? (
+              <p className="px-4 py-3 text-[13px] text-muted">No services can be connected to this project yet.</p>
+            ) : used.length === 0 ? (
+              <p className="px-4 py-3 text-[13px] text-muted">No services connected yet.</p>
+            ) : (
+              <ul className="divide-y divide-line">
+                {used.map((service) => {
+                  const look = STATUS[service.status];
+                  const where = `${service.display_name} on ${project.name}`;
+                  return (
+                    <li key={service.connector} className="flex flex-col gap-2 px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13.5px] font-medium text-ink">{service.display_name}</span>
+                        <StateTag tone={look.tone} icon={look.icon}>
+                          {look.word}
+                        </StateTag>
+                        {service.write_proof === "unavailable" && WORKING.has(service.status) && (
+                          <span
+                            className="inline-flex items-center gap-1 text-xs text-muted"
+                            title={`${service.display_name} gives no way to prove a key cannot change things.`}
+                          >
+                            <ShieldQuestion className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+                            {WRITE_UNVERIFIED_NOTE}
+                          </span>
+                        )}
+                      </div>
+                      <ServiceLine service={service} />
+                      <SenderLine
+                        service={service}
+                        where={where}
+                        busy={busy}
+                        canSign={canSign}
+                        onAdd={() => {
+                          onAddSender(project, service);
+                        }}
+                        onStop={() => {
+                          onStopSender(project, service);
+                        }}
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        {(OPEN.has(service.status) || canReconnect(service)) && (
                           <button
                             type="button"
-                            disabled={busy}
-                            aria-label={`Disconnect ${where}`}
+                            disabled={busy || !canSign}
+                            aria-label={`Connect ${where}`}
                             onClick={() => {
-                              onDisconnect(project, service);
+                              onStart({ intent: "connect", slug: project.slug, connector: service.connector });
                             }}
                             className={BUTTON_GHOST}
                           >
-                            <Unplug className="size-3.5" aria-hidden="true" />
-                            Disconnect
+                            <PlugZap className="size-3.5" aria-hidden="true" />
+                            Connect
                           </button>
-                        </>
-                      )}
-                      {service.status !== "not_connected" && (
-                        <button
-                          id={removeId(project, service)}
-                          type="button"
-                          disabled={busy || asking !== null}
-                          aria-label={`Remove ${where}`}
-                          aria-expanded={asking === removeId(project, service)}
-                          onClick={() => {
-                            setAsking(removeId(project, service));
+                        )}
+                        {WORKING.has(service.status) && (
+                          <>
+                            {needsKey(service) && (
+                              <button
+                                type="button"
+                                disabled={busy || !canSign}
+                                aria-label={`New key for ${where}`}
+                                onClick={() => {
+                                  onStart({ intent: "rotate", slug: project.slug, connector: service.connector });
+                                }}
+                                className={BUTTON_GHOST}
+                              >
+                                <KeyRound className="size-3.5" aria-hidden="true" />
+                                New key
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Disconnect ${where}`}
+                              onClick={() => {
+                                onDisconnect(project, service);
+                              }}
+                              className={BUTTON_GHOST}
+                            >
+                              <Unplug className="size-3.5" aria-hidden="true" />
+                              Disconnect
+                            </button>
+                          </>
+                        )}
+                        {service.status !== "not_connected" && (
+                          <button
+                            id={removeId(project, service)}
+                            type="button"
+                            disabled={busy || asking !== null}
+                            aria-label={`Remove ${where}`}
+                            aria-expanded={asking === removeId(project, service)}
+                            onClick={() => {
+                              setAsking(removeId(project, service));
+                            }}
+                            className={BUTTON_GHOST}
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      {asking === removeId(project, service) && (
+                        <RemoveConfirm
+                          service={service.display_name}
+                          project={project.name}
+                          keyless={!needsKey(service)}
+                          busy={busy}
+                          onRemove={() => {
+                            setAsking(null);
+                            onRemove(project, service);
                           }}
-                          className={BUTTON_GHOST}
-                        >
-                          <Trash2 className="size-3.5" aria-hidden="true" />
-                          Remove
-                        </button>
+                          onCancel={() => {
+                            returnTo.current = removeId(project, service);
+                            setAsking(null);
+                          }}
+                        />
                       )}
-                    </div>
-                    {asking === removeId(project, service) && (
-                      <RemoveConfirm
-                        service={service.display_name}
-                        project={project.name}
-                        keyless={!needsKey(service)}
-                        busy={busy}
-                        onRemove={() => {
-                          setAsking(null);
-                          onRemove(project, service);
-                        }}
-                        onCancel={() => {
-                          returnTo.current = removeId(project, service);
-                          setAsking(null);
-                        }}
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Panel>
-      ))}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {unused.length > 0 && (
+              <div className="flex flex-col gap-2.5 border-t border-line px-4 py-3">
+                <div>
+                  <button
+                    id={addId(project)}
+                    type="button"
+                    disabled={busy || !canSign}
+                    aria-label={`Add a service to ${project.name}`}
+                    aria-expanded={adding === project.slug}
+                    aria-controls={adding === project.slug ? pickerId(project) : undefined}
+                    onClick={() => {
+                      setAdding(adding === project.slug ? null : project.slug);
+                    }}
+                    className={BUTTON_GHOST}
+                  >
+                    <Plus className="size-3.5" aria-hidden="true" />
+                    Add a service
+                  </button>
+                </div>
+                {adding === project.slug && (
+                  <AddServicePicker
+                    project={project}
+                    unused={unused}
+                    disabled={busy || !canSign}
+                    onPick={(connector) => {
+                      setAdding(null);
+                      onStart({ intent: "connect", slug: project.slug, connector });
+                    }}
+                    onClose={() => {
+                      returnTo.current = addId(project);
+                      setAdding(null);
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </Panel>
+        );
+      })}
     </div>
   );
 }
