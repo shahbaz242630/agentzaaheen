@@ -152,7 +152,7 @@ def test_an_owner_invites_a_member_of_one_workspace_who_joins_with_a_new_passkey
     joiner, names, pending = within(test_db, use)
     assert (joiner.tenant_role, joiner.workspace_roles) == (None, ((EVA, Role.MEMBER),))
     assert (joiner.sees(EVA), joiner.sees(OTHER)) == (True, False)
-    assert names == ["Test Owner", "New Person"]
+    assert sorted(names) == ["New Person", "Test Owner"]  # both made at the test's frozen instant
     assert pending == 0  # used: no longer pending
     entries = audit(test_db)
     actions = [(r["action"], r["outcome"]) for r in entries]
