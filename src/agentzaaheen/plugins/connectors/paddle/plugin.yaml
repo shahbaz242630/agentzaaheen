@@ -22,9 +22,10 @@ interface:
 connect:
   display_name: Paddle
   applies_to: any
-  # Live keys only (pdl_live_apikey_, 26 letters or digits, _, then more): probes and reads go to
-  # api.paddle.com. Sandbox keys (pdl_sdbx_) and old keys with no prefix (before May 2025) are refused.
-  key_format: "^pdl_live_apikey_[A-Za-z0-9]{26}_[A-Za-z0-9]{20,40}$"
+  # Live keys only (pdl_live_apikey_, 26 letters or digits, _, the secret, and on keys made today a
+  # short _-separated tail, e.g. ..._AQO): probes and reads go to api.paddle.com. Sandbox keys
+  # (pdl_sdbx_) and old keys with no prefix (before May 2025) are refused.
+  key_format: "^pdl_live_apikey_[A-Za-z0-9]{26}_[A-Za-z0-9]{20,40}(_[A-Za-z0-9]{2,8})?$"
   key_label: Paddle API key (live, read-only)
   guide:
     steps:
