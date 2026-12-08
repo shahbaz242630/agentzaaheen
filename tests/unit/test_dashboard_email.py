@@ -7,6 +7,7 @@ answers, and Google is never called (nothing here signs in or reads mail).
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,8 @@ from agentzaaheen.core.store import Database, SlotKey, StoreError, StoreErrorCod
 from agentzaaheen.core.vault import CredentialSlot, Keyring, MasterKey, seal
 from tests.fixtures.principals import OWNER
 from tests.unit.test_policy_email_connect import CLIENT_ID, NOW, SECRET, TENANT, _Hello, _Pool
+from tests.unit.test_policy_email_connect import WORKSPACE as POLICY_WORKSPACE
+from tests.unit.test_policy_email_connect import _row as connection_dict
 from tools.dashboard_connections import connect_plans
 from tools.dashboard_email import EmailWiring, oauth_specs, provider_plans, send_plans
 
@@ -72,16 +75,15 @@ def sealed_row(ring: Keyring = RING) -> dict[str, object]:
     }
 
 
-def wiring(pool: _Pool | None = None, *, keyring: Keyring | None = RING, fails: bool = False) -> EmailWiring:
+def wiring(pool: _Pool | None = None, *, keyring: Keyring | None = RING, sleep: Any = None) -> EmailWiring:
     db = Database(pool or _VaultPool())  # type: ignore[arg-type]  # a stand-in pool: no database needed
 
     async def database() -> Database:
-        if fails:
-            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
         return db
 
+    timing = {} if sleep is None else {"sleep": sleep}
     return EmailWiring(oauth_specs(REGISTRY, ROOT), database, _Hello(), TENANT, keyring=keyring,
-                       clock=lambda: NOW)  # fmt: skip
+                       clock=lambda: NOW, **timing)  # fmt: skip
 
 
 # ---- the plans --------------------------------------------------------------------------------------
@@ -198,18 +200,96 @@ def test_the_reader_starts_with_the_app_and_stops_with_it(capsys: pytest.Capture
     assert "read every five minutes" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    ("made", "said"),
-    [
-        (lambda: wiring(keyring=None), "no vault master key"),
-        (lambda: wiring(fails=True), "the laptop database failed"),
-    ],
-)
-def test_the_reader_does_not_start_without_the_vault_or_the_database(
-    made: Any, said: str, capsys: pytest.CaptureFixture[str]
+def test_the_reader_does_not_start_without_the_vaults_master_key(capsys: pytest.CaptureFixture[str]) -> None:
+    made = wiring(keyring=None)
+    run(made.start())
+    assert "no vault master key" in capsys.readouterr().out
+    assert made._task is None
+
+
+class _Waits:
+    """A stand-in sleep: it writes each wait down and lets the other tasks run."""
+
+    def __init__(self) -> None:
+        self.seconds: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.seconds.append(seconds)
+        await asyncio.sleep(0)
+
+
+class _LivePool(_VaultPool):
+    """The stand-in pool with one workspace, whose Outlook mailbox is connected only when ``live`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.live = False
+
+    def answer(self, sql: str) -> object:
+        if "SELECT workspace_id, slug, name FROM agentzaaheen.workspaces" in sql:
+            return [{"workspace_id": POLICY_WORKSPACE, "slug": "shop", "name": "Shop"}]
+        if "FROM agentzaaheen.workspace_connectors" in sql and "status = 'live'" in sql:
+            return [connection_dict("live", "outlook")] if self.live else []
+        return super().answer(sql)
+
+    def tokens_opened(self) -> int:
+        return len([c for c in self.touching("sealed_secrets") if c[1].lstrip().startswith("SELECT")])
+
+
+async def _turns(n: int = 20) -> None:
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+def test_a_database_not_ready_at_start_is_tried_again_and_then_the_reader_reads(
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run(made().start())
-    assert said in capsys.readouterr().out
+    """8 Dec 2026: the database was still starting; the reader gave up for good. Now it keeps trying."""
+    pool, waits, tries = _LivePool(), _Waits(), [0]
+    pool.live = True
+    db = Database(pool)  # type: ignore[arg-type]  # a stand-in pool
+
+    async def database() -> Database:
+        tries[0] += 1
+        if tries[0] <= 3:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "starting")
+        return db
+
+    made = EmailWiring(oauth_specs(REGISTRY, ROOT), database, _Hello(), TENANT, keyring=RING,
+                       clock=lambda: NOW, sleep=waits)  # fmt: skip
+
+    async def body() -> None:
+        await made.start()
+        await _turns()
+        await made.close()
+
+    run(body())
+    assert waits.seconds[:3] == [10.0, 30.0, 60.0]  # then the reader's own five minutes
+    assert pool.tokens_opened() > 0  # the connected mailbox was read
+    printed = capsys.readouterr()
+    assert "read every five minutes" in printed.out
+    events = [json.loads(line)["event"] for line in printed.err.splitlines() if line.startswith("{")]
+    assert events.count("dashboard_job_waiting") == 1
+    assert events.count("dashboard_job_started") == 1
+
+
+def test_a_mailbox_connected_after_the_reader_started_is_read() -> None:
+    pool, waits = _LivePool(), _Waits()
+    made = wiring(pool, sleep=waits)
+
+    async def body() -> tuple[int, int]:
+        await made.start()
+        await _turns()
+        before = pool.tokens_opened()
+        pool.live = True  # connected on the Customize page while the dashboard runs
+        await _turns()
+        after = pool.tokens_opened()
+        await made.close()
+        return before, after
+
+    before, after = run(body())
+    assert before == 0
+    assert after > 0
 
 
 # ---- triage (ADR-045 E3) ----------------------------------------------------------------------------------

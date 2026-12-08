@@ -131,6 +131,8 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "folder",
         # F15 web search: a search service's monthly allowance (a number we configure)
         "allowance",
+        # 8 Dec 2026: a dashboard background job's own fixed name ("mailbox reader", "connector reader")
+        "job",
     }
 )
 
