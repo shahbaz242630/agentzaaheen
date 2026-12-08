@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -10,10 +11,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio
+from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy.model_hosts import IMPORT_LABEL
+from agentzaaheen.core.store import WorkspaceRow
 from tests.fixtures import paddle_world as world
 from tools import dashboard, dashboard_sources
-from tools.dashboard_models import flag_routes, model_reach
+from tools.dashboard_models import LiveGate, flag_routes, model_reach
 
 NOW = world.NOW
 
@@ -377,6 +380,44 @@ def test_the_meaning_model_is_reached_like_the_chat_model() -> None:
     assert json.loads(seen[0].content)["model"] == "local"
     elsewhere = flag_routes("https://models.example.com", lambda: NOW).embed
     assert dashboard._meaning(elsewhere, None, None) is None  # refused like the chat's
+
+
+def test_meanings_carry_the_model_and_size_and_an_untested_host_gives_none(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    laptop = flag_routes("http://127.0.0.1:8766", lambda: NOW).embed
+    assert laptop is not None
+    meaning = dashboard._meaning(laptop, None, None)
+    assert meaning is not None
+    assert meaning.name == "embeddinggemma-300m@768"  # the imported host: every meaning kept before
+    tested = dashboard._meaning(replace(laptop, imported=False, host_id=uuid4(), embed_dims=384), None, None)
+    assert tested is not None
+    assert tested.name.endswith("@384")
+    untested = replace(laptop, imported=False, host_id=uuid4(), embed_dims=None)
+    assert dashboard._meaning(untested, None, None) is None
+    captured = capsys.readouterr()
+    assert "has not been tested yet, so documents are searched by words only" in captured.out
+    assert '"event": "meaning_no_size"' in captured.err
+
+
+def test_documents_go_to_the_meaning_host_only_while_data_allowed_says_so() -> None:
+    laptop = LiveGate(flag_routes("http://127.0.0.1:8766", lambda: NOW), clock=lambda: NOW)
+    assert asyncio.run(dashboard._documents_open(laptop))  # the imported host: today's trust
+    cloud = LiveGate(flag_routes("https://models.example.com", lambda: NOW), clock=lambda: NOW)
+    assert not asyncio.run(dashboard._documents_open(cloud))
+
+
+def test_the_re_reading_job_works_through_the_boards_passages_and_each_workspaces() -> None:
+    class Switches:
+        async def company_knowledge(self) -> str:
+            return "board"
+
+        async def knowledge(self, workspace: WorkspaceRow) -> str:
+            return workspace.slug
+
+    rows = [WorkspaceRow(uuid4(), "one", "One"), WorkspaceRow(uuid4(), "two", "Two")]
+    found = asyncio.run(dashboard._shelves(Switches(), WorkspaceDirectory(rows)))  # type: ignore[arg-type]
+    assert [str(shelf) for shelf in found] == ["board", "one", "two"]
 
 
 def test_the_email_classifier_uses_the_chats_host_and_a_refused_address_means_rules_only() -> None:

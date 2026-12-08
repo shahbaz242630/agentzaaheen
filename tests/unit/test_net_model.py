@@ -15,6 +15,7 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.net import ModelClient, NetError, NetErrorCode, check_model_url
+from agentzaaheen.core.net.model import MAX_EMBED_BYTES, MAX_EMBED_NUMBERS, MAX_EMBED_TEXTS
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 
 LOCAL = "http://127.0.0.1:8766"
@@ -663,3 +664,18 @@ def test_a_meaning_server_that_is_not_running_or_too_slow_says_so() -> None:
 
     assert embed_failure(down).net_code is NetErrorCode.UNAVAILABLE
     assert embed_failure(slow).net_code is NetErrorCode.TIMEOUT
+
+
+def test_a_meaning_of_up_to_2000_numbers_is_read_and_a_longer_one_refused() -> None:
+    assert len(embed(meanings([0.5] * MAX_EMBED_NUMBERS), ["a"])[0]) == MAX_EMBED_NUMBERS
+    long = [0.5] * (MAX_EMBED_NUMBERS + 1)
+    assert embed_failure(meanings(long, long)).net_code is NetErrorCode.BAD_RESPONSE
+
+
+def test_the_meaning_answer_cap_holds_32_meanings_of_2000_long_numbers() -> None:
+    numbers = ", ".join(["-1.2345678901234567e-05"] * MAX_EMBED_NUMBERS)
+    items = [
+        f'{{"object": "embedding", "index": {i}, "embedding": [{numbers}]}}' for i in range(MAX_EMBED_TEXTS)
+    ]
+    body = '{"object": "list", "data": [' + ", ".join(items) + "]}"
+    assert len(body.encode()) < MAX_EMBED_BYTES

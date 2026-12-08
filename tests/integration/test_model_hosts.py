@@ -417,6 +417,7 @@ def test_the_dashboard_imports_at_start_once_and_lists_the_host(ui: Path, laptop
                     "imported": True,
                 }
             ],
+            "rereading": None,
         }
 
     async def entries() -> int:
@@ -433,7 +434,7 @@ def test_the_dashboard_imports_at_start_once_and_lists_the_host(ui: Path, laptop
 
 def test_without_model_url_the_dashboard_imports_nothing(ui: Path, laptop_url: SecretStr) -> None:
     with TestClient(start(ui, laptop_url), base_url="http://127.0.0.1") as client:
-        assert client.get("/api/model-hosts").json() == {"switches": True, "hosts": []}
+        assert client.get("/api/model-hosts").json() == {"switches": True, "hosts": [], "rereading": None}
 
 
 def _no_audit(_head: object) -> object:

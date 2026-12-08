@@ -140,6 +140,7 @@ from agentzaaheen.core.net import (
 from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, data_allowed
 from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
+from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
 from agentzaaheen.core.policy.name_check import NameCheck
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
@@ -147,7 +148,7 @@ from agentzaaheen.core.runner import WorkspaceTools
 from agentzaaheen.core.runner.email_triage import ModelClassifier
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
-from agentzaaheen.core.store import ScoutRun, WorkspaceRow
+from agentzaaheen.core.store import ScoutRun, Shelf, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFile, LogFolder
 from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
 from agentzaaheen.plugins.roles import STARTER_ROLES
@@ -197,6 +198,7 @@ from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonit
 from tools.dashboard_names import KeyFileOnDisk, NameRefresh, connected_feeds
 from tools.dashboard_passkeys import LaptopPasskeys
 from tools.dashboard_profile import LaptopProfiles, Repos
+from tools.dashboard_reembed import Reembed
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_scout import LaptopScout
 from tools.dashboard_search import add_search_options, caps_usable, search_chain
@@ -935,19 +937,29 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None
         else None
     )
+    # Documents go to the meaning host only while it may have them, asked each round (ADR-046 slice 5).
+    documents_open = partial(_documents_open, gate)
     # Each project's listed product documents, read at start and every 6 hours, for its chat (F12).
     docs = (
         KnowledgeSync(
             listed_docs, directory.all, switches.repos_in_use, switches.knowledge, token=usable, clock=clock,
-            transport=transport, meaning=meaning,
+            transport=transport, meaning=meaning, allowed=documents_open,
         )
         if switches is not None and usable is not None and listed_docs
         else None
     )  # fmt: skip
     # Our own listed documents, read at start and every 15 minutes, for the Board's chat only (F12 slice 2).
     company = (
-        CompanySync(our_docs, switches.company_knowledge, clock=clock, meaning=meaning)
+        CompanySync(
+            our_docs, switches.company_knowledge, clock=clock, meaning=meaning, allowed=documents_open
+        )
         if switches is not None and our_docs
+        else None
+    )
+    # Passages read for meaning by another model (or size) are read again a few at a time (ADR-046 slice 5).
+    reembed = (
+        Reembed(meaning, partial(_shelves, switches, directory), allowed=documents_open)
+        if switches is not None and meaning is not None
         else None
     )
     # Folders on this laptop (F18): only with --folders, which our server never passes.
@@ -983,6 +995,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         model_key=LaptopModelKeys(switches) if switches is not None else None,
         settings=LaptopSettings(switches) if switches is not None else None,
         model_hosts=LaptopModelHosts(switches) if switches is not None else None,
+        rereading=reembed,
         name_check=name_check,
         own_passkeys=LaptopPasskeys(switches) if switches is not None else None,
         chats=switches,
@@ -1016,6 +1029,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 folders=folder_index,
                 retest=retest,
                 names=names_daily,
+                reembed=reembed,
             ),
             wiring,
         ),
@@ -1033,6 +1047,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 folders=folder_index,
                 retest=retest,
                 names=names_daily,
+                reembed=reembed,
             ),
         ),
     )
@@ -1104,15 +1119,34 @@ def _meaning(
     """Meaning search's model (F12 slice 3): the meaning job's host, if it can be reached.
 
     Behind our tunnel ``/v1/embeddings`` goes to the meaning model, with the host's own token and key.
+    Every meaning is kept and searched with the model's name and size (ADR-046 slice 5), so a host
+    whose size is not known yet (never tested) gives none: words only, said.
     """
     if host is None:
         print("dashboard: --meaning needs a model host (--model-url); documents are searched by words only.")
+        return None
+    model_of = meaning_model(host)
+    if model_of is None:
+        print("dashboard: the meaning host has not been tested yet, so documents are searched by words only.")
+        say(get_logger("agentzaaheen.knowledge"), "meaning_no_size", host=host.host)
         return None
     try:
         model = model_client(host, switches, timeout_s=MEANING_TIMEOUT_S, transport=transport)
     except NetError:
         return None  # the chat says why the address was refused
-    return Meaning(model)
+    return Meaning(model, model_of)
+
+
+async def _documents_open(gate: LiveGate) -> bool:
+    """Whether the knowledge bank's documents may go to the meaning host right now (``data_allowed``)."""
+    return await gate.host(EMBED_JOB, "documents") is not None
+
+
+async def _shelves(switches: LaptopSwitches, directory: WorkspaceDirectory) -> list[Shelf]:
+    """Every set of passages the re-reading job keeps at the active label: the Board's, each workspace's."""
+    found: list[Shelf] = [await switches.company_knowledge()]
+    found += [await switches.knowledge(workspace) for workspace in directory.all()]
+    return found
 
 
 def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more facts, the outside world
@@ -1181,9 +1215,10 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     folders: FolderIndex | None = None,
     retest: ModelRetest | None = None,
     names: NameRefresh | None = None,
+    reembed: Reembed | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks."""
-    every = (summaries, monitoring, sweep, docs, drift, company, folders, retest, names)
+    every = (summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed)
     jobs = [job for job in every if job is not None]
     if not jobs:
         return None
@@ -1208,12 +1243,15 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     folders: FolderIndex | None = None,
     retest: ModelRetest | None = None,
     names: NameRefresh | None = None,
+    reembed: Reembed | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
+        if reembed is not None:
+            await reembed.close()
         if names is not None:
             await names.close()
         if retest is not None:

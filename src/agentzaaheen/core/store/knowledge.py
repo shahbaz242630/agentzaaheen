@@ -23,6 +23,12 @@ blended: meaning leads (it counts twice), and a passage both find rises. Measure
 Board's 25 test questions: 19 found against 12 by words alone, and every project question
 still found (11/11). Without a meaning (the model unreachable) search is by words, as before.
 
+Each meaning is kept with its label, ``<model>@<size>`` (ADR-046 slice 5), and search compares only
+meanings with the label asked, so two models' numbers are never mixed. When the meaning model changes,
+:meth:`_Rows.remean` gives a document's passages new meanings without reading the document again: its
+passages are read back (:meth:`_Rows.passages`), read for meaning, and swapped in one transaction, only
+if the document has not changed meanwhile. Until then the old passages stay, found by their words.
+
 Log lines name only the kind of record and counts, never the text.
 """
 
@@ -58,6 +64,28 @@ WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND position = 0
 _UNMEANT = """
 SELECT DISTINCT source FROM agentzaaheen.knowledge_pieces
 WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND meaning_by IS DISTINCT FROM $4
+"""
+# Documents with a passage that has no meaning at all (read while the model could not be reached).
+_UNREAD = """
+SELECT DISTINCT source FROM agentzaaheen.knowledge_pieces
+WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND meaning_by IS NULL
+"""
+# How many passages have a meaning from model ``$4``, of how many.
+_TALLY = """
+SELECT count(*) FILTER (WHERE meaning_by = $4) AS meant, count(*) AS total FROM agentzaaheen.knowledge_pieces
+WHERE tenant_id = $1 AND project_id = $2 AND section = $3
+"""
+# One document's passages, in order, to be read for meaning again.
+_PASSAGES = """
+SELECT blob_sha, position, title, body, read_at FROM agentzaaheen.knowledge_pieces
+WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND source = $4
+ORDER BY position
+"""
+# One document's passages taken out to be put back with new meanings, only as read from blob ``$5``.
+_TAKE = """
+DELETE FROM agentzaaheen.knowledge_pieces
+WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND source = $4 AND blob_sha = $5
+RETURNING position, title, body, read_at
 """
 _DROP = """
 DELETE FROM agentzaaheen.knowledge_pieces
@@ -134,6 +162,24 @@ _BOARD_UNMEANT = """
 SELECT DISTINCT source FROM agentzaaheen.company_pieces
 WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND meaning_by IS DISTINCT FROM $4
 """
+_BOARD_UNREAD = """
+SELECT DISTINCT source FROM agentzaaheen.company_pieces
+WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND meaning_by IS NULL
+"""
+_BOARD_TALLY = """
+SELECT count(*) FILTER (WHERE meaning_by = $4) AS meant, count(*) AS total FROM agentzaaheen.company_pieces
+WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3
+"""
+_BOARD_PASSAGES = """
+SELECT blob_sha, position, title, body, read_at FROM agentzaaheen.company_pieces
+WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND source = $4
+ORDER BY position
+"""
+_BOARD_TAKE = """
+DELETE FROM agentzaaheen.company_pieces
+WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND source = $4 AND blob_sha = $5
+RETURNING position, title, body, read_at
+"""
 _BOARD_DROP = """
 DELETE FROM agentzaaheen.company_pieces
 WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND source = $4
@@ -205,9 +251,15 @@ class _Queries:
     openings: str
     meaning: str
     unmeant: str
+    unread: str
+    tally: str
+    passages: str
+    take: str
 
 
-_WORKSPACE = _Queries(_KNOWN, _DROP, _ADD, _SEARCH, _OVERVIEW, _OPENINGS, _MEANING, _UNMEANT)
+_WORKSPACE = _Queries(
+    _KNOWN, _DROP, _ADD, _SEARCH, _OVERVIEW, _OPENINGS, _MEANING, _UNMEANT, _UNREAD, _TALLY, _PASSAGES, _TAKE
+)
 _BOARD = _Queries(
     _BOARD_KNOWN,
     _BOARD_DROP,
@@ -217,6 +269,10 @@ _BOARD = _Queries(
     _BOARD_OPENINGS,
     _BOARD_MEANING,
     _BOARD_UNMEANT,
+    _BOARD_UNREAD,
+    _BOARD_TALLY,
+    _BOARD_PASSAGES,
+    _BOARD_TAKE,
 )
 
 
@@ -229,6 +285,27 @@ class Passage:
     title: str
     body: str
     read_at: datetime
+
+
+@dataclass(frozen=True)
+class Kept:
+    """One document's passages as kept: the blob they were read from, and each (title, body) in order."""
+
+    source: str
+    blob_sha: str
+    pieces: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class Tally:
+    """How many passages have a meaning with one label (``meant``), of how many there are (``total``)."""
+
+    meant: int
+    total: int
+
+
+class _ChangedError(Exception):
+    """Raised inside a transaction to undo a swap whose document changed while it was being read."""
 
 
 class _Rows:
@@ -250,6 +327,54 @@ class _Rows:
         async with self._scope.connection() as conn:
             rows = await conn.fetch(self._sql.unmeant, *self._key, meant_by)
         return {row["source"] for row in rows}
+
+    async def unread(self) -> set[str]:
+        """The kept documents with a passage that has no meaning at all (read while the model was down)."""
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(self._sql.unread, *self._key)
+        return {row["source"] for row in rows}
+
+    async def tally(self, meant_by: str) -> Tally:
+        """How many passages have a meaning from the model ``meant_by``, of how many."""
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(self._sql.tally, *self._key, meant_by)
+        return Tally(0, 0) if row is None else Tally(meant=row["meant"], total=row["total"])
+
+    async def passages(self, source: str) -> Kept | None:
+        """``source``'s passages as kept, or ``None`` when it has none (or they are not from one read)."""
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(self._sql.passages, *self._key, source)
+        if not rows or len({row["blob_sha"] for row in rows}) != 1:
+            return None
+        return Kept(source, rows[0]["blob_sha"], tuple((row["title"], row["body"]) for row in rows))
+
+    async def remean(self, kept: Kept, meanings: Sequence[Sequence[float]], meant_by: str) -> bool:
+        """Swap ``kept``'s passages for the same ones with ``meanings`` from ``meant_by``, in one transaction.
+
+        Only while the document is exactly as read (the same blob, the same passages in the same order,
+        read at one time); otherwise nothing changes and the answer is ``False`` (it was read again or
+        removed meanwhile). The passages keep when they were read. Rows are only deleted and added.
+        """
+        if not kept.pieces or len(meanings) != len(kept.pieces):
+            raise ValueError("one meaning per passage")
+        meant = [vector_text(m) for m in meanings]
+        titles = [title for title, _ in kept.pieces]
+        bodies = [body for _, body in kept.pieces]
+        expected = [(at, title, body) for at, (title, body) in enumerate(kept.pieces)]
+        try:
+            async with self._scope.write("a document's meanings") as conn:
+                taken = await conn.fetch(self._sql.take, *self._key, kept.source, kept.blob_sha)
+                found = sorted((row["position"], row["title"], row["body"]) for row in taken)
+                if found != expected or len({row["read_at"] for row in taken}) != 1:
+                    raise _ChangedError
+                read_at = taken[0]["read_at"]
+                await conn.execute(
+                    self._sql.add, *self._key, kept.source, kept.blob_sha, titles, bodies, read_at, meant,
+                    meant_by,
+                )  # fmt: skip
+        except _ChangedError:
+            return False
+        return True
 
     async def replace(  # noqa: PLR0913  # the document, its passages, when, and their meanings
         self,
@@ -320,6 +445,10 @@ class _Rows:
             for row in await conn.fetch(sql.openings, *self._key, limit + 1):
                 _add(found, row, limit)
         return found
+
+
+Shelf = _Rows
+"""Either kind of passages (a workspace's or the Board's): what the re-reading job works through."""
 
 
 class KnowledgeRows(_Rows):

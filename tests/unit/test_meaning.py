@@ -18,10 +18,9 @@ import pytest
 
 from agentzaaheen.core.llm_gateway.meaning import (
     BATCH,
-    DIMENSIONS,
-    EMBEDDING_GEMMA,
     MAX_TEXT,
     Meaning,
+    MeaningModel,
     passage_text,
     question_text,
 )
@@ -30,6 +29,10 @@ from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store.knowledge import MEANING_WEIGHT, WORD_WEIGHT, blend, vector_text
 from tools.dashboard_knowledge import RoundMeanings, _question_meaning
 from tools.knowledge_check import utf8_out
+
+GEMMA = MeaningModel("embeddinggemma-300m", 768)  # the default meaning model, at its full size
+DIMENSIONS = GEMMA.size
+EMBEDDING_GEMMA = GEMMA.label
 
 
 class Model:
@@ -61,7 +64,7 @@ def test_a_question_and_a_passage_are_worded_as_embeddinggemma_was_taught() -> N
 
 def test_a_questions_meaning_is_made_length_one() -> None:
     model = Model()
-    meaning = asyncio.run(Meaning(model).of_question("which budget?"))
+    meaning = asyncio.run(Meaning(model, GEMMA).of_question("which budget?"))
     assert meaning is not None
     assert meaning[:2] == [0.6, 0.8]
     assert math.isclose(sum(n * n for n in meaning), 1.0)
@@ -74,20 +77,20 @@ def test_passages_are_asked_in_batches_and_come_back_in_order(capsys: pytest.Cap
 
     model = Model(answer)
     pieces = [(f"T{i}", "b" * i) for i in range(BATCH + 3)]
-    found = asyncio.run(Meaning(model).of_passages(pieces))
+    found = asyncio.run(Meaning(model, GEMMA).of_passages(pieces))
     assert found is not None
     assert len(found) == BATCH + 3
     assert [len(batch) for batch in model.asked] == [BATCH, 3]
     assert found[0][0] < found[-1][0]  # longer text, bigger first number: the order held
     read = [e for e in events(capsys.readouterr().err) if e["event"] == "meaning_read"]
     assert read[0]["count"] == BATCH + 3
-    assert asyncio.run(Meaning(model).of_passages([])) == []
+    assert asyncio.run(Meaning(model, GEMMA).of_passages([])) == []
 
 
 def test_a_model_that_is_down_gives_none_and_says_so(capsys: pytest.CaptureFixture[str]) -> None:
     model = Model(fail=True)
-    assert asyncio.run(Meaning(model).of_question("q")) is None
-    assert asyncio.run(Meaning(model).of_passages([("t", "b")] * (BATCH + 1))) is None
+    assert asyncio.run(Meaning(model, GEMMA).of_question("q")) is None
+    assert asyncio.run(Meaning(model, GEMMA).of_passages([("t", "b")] * (BATCH + 1))) is None
     assert len(model.asked) == 2  # the passages stop at the first failed batch
     said = [e for e in events(capsys.readouterr().err) if e["event"] == "meaning_unavailable"]
     assert [(e["kind"], e["code"]) for e in said] == [
@@ -106,13 +109,30 @@ def test_a_model_that_is_down_gives_none_and_says_so(capsys: pytest.CaptureFixtu
     ],
 )
 def test_an_unusable_answer_gives_none_and_says_so(answer: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    assert asyncio.run(Meaning(Model(answer)).of_question("q")) is None
+    assert asyncio.run(Meaning(Model(answer), GEMMA).of_question("q")) is None
     assert [e["event"] for e in events(capsys.readouterr().err)] == ["meaning_wrong_shape"]
 
 
-def test_the_model_name_is_kept_with_each_meaning() -> None:
-    assert Meaning(Model()).name == EMBEDDING_GEMMA
-    assert Meaning(Model(), name="other-1").name == "other-1"
+def test_the_models_label_with_its_size_is_kept_with_each_meaning() -> None:
+    assert Meaning(Model(), GEMMA).name == "embeddinggemma-300m@768"
+    assert Meaning(Model(), MeaningModel("other-1", 384)).name == "other-1@384"
+    # EmbeddingGemma's shorter sizes are labels of their own: never compared with the full size.
+    assert MeaningModel("embeddinggemma-300m", 512).label != GEMMA.label
+
+
+@pytest.mark.parametrize(
+    ("name", "size"),
+    [("", 768), ("Upper", 768), ("has space", 768), ("a@b", 768), ("x" * 65, 768), ("ok", 0), ("ok", 2001)],
+)
+def test_a_meaning_model_needs_a_short_lowercase_name_and_a_size_of_1_to_2000(name: str, size: int) -> None:
+    with pytest.raises(ValueError, match="short lowercase name"):
+        MeaningModel(name, size)
+
+
+def test_a_meaning_of_another_size_is_refused_as_the_wrong_shape(capsys: pytest.CaptureFixture[str]) -> None:
+    small = Meaning(Model(), MeaningModel("embeddinggemma-300m", 256))  # the host gives 768
+    assert asyncio.run(small.of_question("q")) is None
+    assert [e["event"] for e in events(capsys.readouterr().err)] == ["meaning_wrong_shape"]
 
 
 # ---- the blend
@@ -163,7 +183,7 @@ def test_a_meaning_is_written_in_pgvectors_text_form_and_never_holds_odd_numbers
 
 def test_a_round_stops_asking_after_the_first_failure() -> None:
     model = Model(fail=True)
-    round_ = RoundMeanings(Meaning(model))
+    round_ = RoundMeanings(Meaning(model, GEMMA))
     assert round_.by == EMBEDDING_GEMMA
     assert asyncio.run(round_.of([("t", "b")])) is None
     assert round_.down
@@ -172,7 +192,7 @@ def test_a_round_stops_asking_after_the_first_failure() -> None:
 
 
 def test_a_round_counts_the_passages_given_a_meaning() -> None:
-    round_ = RoundMeanings(Meaning(Model()))
+    round_ = RoundMeanings(Meaning(Model(), GEMMA))
     asyncio.run(round_.of([("t", "b"), ("u", "c")]))
     asyncio.run(round_.of([("v", "d")]))
     assert round_.meant == 3
@@ -187,10 +207,10 @@ def test_without_a_model_a_round_asks_nothing() -> None:
 
 
 def test_a_chat_questions_meaning_comes_with_its_model_or_not_at_all() -> None:
-    meaning, by = asyncio.run(_question_meaning(Meaning(Model()), "q"))
+    meaning, by = asyncio.run(_question_meaning(Meaning(Model(), GEMMA), "q"))
     assert by == EMBEDDING_GEMMA
     assert meaning is not None
-    assert asyncio.run(_question_meaning(Meaning(Model(fail=True)), "q")) == (None, None)
+    assert asyncio.run(_question_meaning(Meaning(Model(fail=True), GEMMA), "q")) == (None, None)
     assert asyncio.run(_question_meaning(None, "q")) == (None, None)
 
 
@@ -200,7 +220,7 @@ def test_a_chat_question_waits_only_a_few_seconds_for_its_meaning(capsys: pytest
             await asyncio.sleep(10)
             return []
 
-    assert asyncio.run(_question_meaning(Meaning(Stuck()), "q", wait_s=0.05)) == (None, None)
+    assert asyncio.run(_question_meaning(Meaning(Stuck(), GEMMA), "q", wait_s=0.05)) == (None, None)
     said = [e for e in events(capsys.readouterr().err) if e["event"] == "meaning_unavailable"]
     assert [(e["kind"], e["code"]) for e in said] == [("question", "net.timeout")]
 

@@ -825,7 +825,13 @@ export const ModelHost = z.strictObject({
   imported: z.boolean(), // written once from --model-url
 });
 export type ModelHost = z.infer<typeof ModelHost>;
-export const ModelHosts = z.strictObject({ switches: z.boolean(), hosts: z.array(ModelHost) });
+// Documents being read again for a new meaning model (ADR-046 slice 5): passages done of how many.
+export const Rereading = z.strictObject({ done: z.number().int().nonnegative(), total: z.number().int().nonnegative() });
+export const ModelHosts = z.strictObject({
+  switches: z.boolean(),
+  hosts: z.array(ModelHost),
+  rereading: Rereading.nullable().optional(),
+});
 // Customize -> Customer names (white label G24): counts, sources and times only, never a name.
 const count = z.number().int().nonnegative();
 export const NameSource = z.strictObject({

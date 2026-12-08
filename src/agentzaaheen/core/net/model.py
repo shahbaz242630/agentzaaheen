@@ -38,7 +38,8 @@ person asking can simply ask again.
 passages that mean what a question means even in other words. Behind a tunnel
 that path may go to a separate meaning model; the same token and key go
 with it, under the same rules. The answer is not streamed (it is quick), and it
-must hold exactly one finite list of the same length per text, in order.
+must hold exactly one finite list of the same length (1 to 2,000 numbers) per
+text, in order.
 """
 
 from __future__ import annotations
@@ -75,7 +76,10 @@ _OPERATION = f"POST {CHAT_PATH}"
 EMBED_PATH = "/v1/embeddings"
 _EMBED_OPERATION = f"POST {EMBED_PATH}"
 MAX_EMBED_TEXTS = 32  # texts in one meaning request
-MAX_EMBED_BYTES = 4 * 1024 * 1024  # a meaning answer: 32 texts of 768 numbers is about 0.5 MB
+MAX_EMBED_NUMBERS = 2_000  # numbers in one meaning: the most a model host's Test accepts (ADR-046)
+# A meaning answer: 32 texts of up to 2,000 numbers, each at most ~40 bytes as JSON text with its comma
+# and spaces ("-1.2345678901234567e-05, "): about 2.5 MB. A bigger answer is refused, never half-read.
+MAX_EMBED_BYTES = MAX_EMBED_TEXTS * MAX_EMBED_NUMBERS * 40
 SEARCH_PATH = "/search"  # our own SearXNG on the model host, through the tunnel (F15 slice 3, ADR-SEC-014)
 _SEARCH_OPERATION = f"GET {SEARCH_PATH}"
 SEARCH_DEADLINE_S = 20.0
@@ -488,7 +492,11 @@ def _meanings(payload: dict[str, object], count: int) -> list[list[float]]:
             raise NetError(
                 NetErrorCode.BAD_RESPONSE, "the meaning answer's items are out of order", status=200
             )
-        if not isinstance(numbers, list) or not numbers or not all(_finite(n) for n in numbers):
+        if (
+            not isinstance(numbers, list)
+            or not 1 <= len(numbers) <= MAX_EMBED_NUMBERS
+            or not all(_finite(n) for n in numbers)
+        ):
             raise NetError(NetErrorCode.BAD_RESPONSE, "a meaning is not a list of numbers", status=200)
         by_index[index] = [float(n) for n in numbers]
     meanings = [by_index[i] for i in range(count)]

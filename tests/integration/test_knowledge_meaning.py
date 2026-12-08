@@ -22,7 +22,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from agentzaaheen.core.llm_gateway.meaning import DIMENSIONS, EMBEDDING_GEMMA, Meaning
+from agentzaaheen.core.llm_gateway.meaning import Meaning, MeaningModel
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import (
     CompanyRows,
@@ -44,6 +44,9 @@ from tools.dashboard_switches import LaptopSwitches
 __all__ = ["laptop_url"]  # the pytest fixture shared with the switches tests
 
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+GEMMA = MeaningModel("embeddinggemma-300m", 768)  # the default meaning model, at its full size
+DIMENSIONS = GEMMA.size
+EMBEDDING_GEMMA = GEMMA.label  # every meaning is kept with its model and size (ADR-046 slice 5)
 SHA_B = "b" * 40
 BY_SLUG = {w.slug: w for w in sample_install.LAPTOP_WORKSPACES}
 ZAAHEEN = BY_SLUG["zaaheen"]
@@ -110,27 +113,29 @@ def test_a_question_finds_a_passage_by_meaning_with_none_of_its_words(laptop_url
         try:
             rows = board(db)
             meanings = [meaning_of(f"{t} {b}") for t, b in PIECES]
-            await rows.replace("docs/budget.md", SHA_A, PIECES, at=NOW, meanings=meanings, meant_by="model-a")
+            await rows.replace(
+                "docs/budget.md", SHA_A, PIECES, at=NOW, meanings=meanings, meant_by="model-a@768"
+            )
             question = "which machine costs were agreed?"  # no word in common with either passage
             by_words = [p.title for p in await rows.search(question, limit=1)]
             by_meaning = [
                 p.title
                 for p in await rows.search(
-                    question, limit=1, meaning=meaning_of(question), meant_by="model-a"
+                    question, limit=1, meaning=meaning_of(question), meant_by="model-a@768"
                 )
             ]
             other_model = [
                 p.title
                 for p in await rows.search(
-                    "sign", limit=2, meaning=meaning_of("vps budget"), meant_by="model-b"
+                    "sign", limit=2, meaning=meaning_of("vps budget"), meant_by="model-b@768"
                 )
             ]
             return [
                 by_words,
                 by_meaning,
                 other_model,
-                await rows.unmeant("model-a"),
-                await rows.unmeant("model-b"),
+                await rows.unmeant("model-a@768"),
+                await rows.unmeant("model-b@768"),
             ]
         finally:
             await db.close()
@@ -159,12 +164,12 @@ def test_meaning_leads_but_a_passage_both_find_rises(laptop_url: SecretStr) -> N
                 pieces,
                 at=NOW,
                 meanings=[meaning_of(f"{t} {b}") for t, b in pieces],
-                meant_by="model-a",
+                meant_by="model-a@768",
             )
             asked = "hello passkey"  # words find Sign-in; meaning finds Sign-in too: it leads
-            found = await rows.search(asked, meaning=meaning_of(asked), meant_by="model-a")
+            found = await rows.search(asked, meaning=meaning_of(asked), meant_by="model-a@768")
             mixed = "spend on the dashboard"  # meaning: Money; words: Sign-in (dashboard)
-            both = await rows.search(mixed, meaning=meaning_of(mixed), meant_by="model-a")
+            both = await rows.search(mixed, meaning=meaning_of(mixed), meant_by="model-a@768")
             return [[p.title for p in found], [p.title for p in both]]
         finally:
             await db.close()
@@ -182,8 +187,10 @@ def test_passages_kept_without_meaning_are_found_by_words_and_listed_as_unmeant(
         try:
             rows = board(db)
             await rows.replace("docs/a.md", SHA_A, PIECES, at=NOW)
-            found = [p.title for p in await rows.search("hello", meaning=meaning_of("hello"), meant_by="m")]
-            return [found, await rows.unmeant("m")]
+            found = [
+                p.title for p in await rows.search("hello", meaning=meaning_of("hello"), meant_by="m@768")
+            ]
+            return [found, await rows.unmeant("m@768")]
         finally:
             await db.close()
 
@@ -198,20 +205,20 @@ def test_meanings_must_come_one_per_passage_with_their_model(laptop_url: SecretS
         refused: list[str] = []
         try:
             rows = board(db)
-            for meanings, by in [([meaning_of("x")], "m"), ([meaning_of("x")] * 2, None)]:
+            for meanings, by in [([meaning_of("x")], "m@768"), ([meaning_of("x")] * 2, None)]:
                 try:
                     await rows.replace("docs/a.md", SHA_A, PIECES, at=NOW, meanings=meanings, meant_by=by)
                 except ValueError:
                     refused.append("code")
-            try:  # the database's column has exactly 768 numbers
+            try:  # the database keeps a meaning only with a label of its own size
                 await rows.replace(
-                    "docs/a.md", SHA_A, PIECES[:1], at=NOW, meanings=[[1.0, 2.0]], meant_by="m"
+                    "docs/a.md", SHA_A, PIECES[:1], at=NOW, meanings=[[1.0, 2.0]], meant_by="m@768"
                 )
             except StoreError:
                 refused.append("database")
             try:
                 await rows.replace(
-                    "docs/a.md", SHA_A, PIECES[:1], at=NOW, meanings=[[float("nan")] * 768], meant_by="m"
+                    "docs/a.md", SHA_A, PIECES[:1], at=NOW, meanings=[[float("nan")] * 768], meant_by="m@768"
                 )
             except ValueError:
                 refused.append("not a number")
@@ -254,14 +261,19 @@ def test_a_workspace_never_finds_another_workspaces_passage_by_meaning(laptop_ur
         db = await opened(laptop_url)
         try:
             await project(db, "zaaheen").replace(
-                "README.md", SHA_A, PIECES, at=NOW, meanings=[meaning_of(b) for _, b in PIECES], meant_by="m"
+                "README.md",
+                SHA_A,
+                PIECES,
+                at=NOW,
+                meanings=[meaning_of(b) for _, b in PIECES],
+                meant_by="m@768",
             )
             await project(db, "sandoq-kin").replace(
                 "README.md", SHA_A, [("Sandoq Kin", "A family vault.")], at=NOW,
-                meanings=[meaning_of("vault")], meant_by="m",
+                meanings=[meaning_of("vault")], meant_by="m@768",
             )  # fmt: skip
             found = await project(db, "sandoq-kin").search(
-                "vps", meaning=meaning_of("vps budget"), meant_by="m"
+                "vps", meaning=meaning_of("vps budget"), meant_by="m@768"
             )
             return [p.body for p in found]
         finally:
@@ -328,13 +340,17 @@ def test_the_board_job_adds_meanings_to_documents_read_before_and_the_search_use
             await CompanySync(listed, switches.company_knowledge, clock=lambda: NOW, root=tmp_path).sync()
             before = await (await switches.company_knowledge()).unmeant(EMBEDDING_GEMMA)
             job = CompanySync(
-                listed, switches.company_knowledge, clock=lambda: NOW, root=tmp_path, meaning=Meaning(model)
+                listed,
+                switches.company_knowledge,
+                clock=lambda: NOW,
+                root=tmp_path,
+                meaning=Meaning(model, GEMMA),
             )
             await job.sync()  # unchanged files, but read again for their meanings
             after = await (await switches.company_knowledge()).unmeant(EMBEDDING_GEMMA)
             asked = len(model.asked)
             await job.sync()  # nothing to do now
-            search = LaptopCompanyKnowledge(switches.company_knowledge, meaning=Meaning(model))
+            search = LaptopCompanyKnowledge(switches.company_knowledge, meaning=Meaning(model, GEMMA))
             found = [p.source for p in await search.search("which machine costs were agreed?")]
             return [before, after, asked, len(model.asked), found]
         finally:
@@ -368,14 +384,14 @@ def test_while_the_model_is_down_documents_are_kept_by_words_and_meanings_follow
                 switches.company_knowledge,
                 clock=lambda: NOW,
                 root=tmp_path,
-                meaning=Meaning(model),
+                meaning=Meaning(model, GEMMA),
             )
             await job.sync()
             kept = sorted(await (await switches.company_knowledge()).known())
             asked_down = len(model.asked)
             await job.sync()  # still down: unchanged files are not written again
             asked_still = len(model.asked)
-            search = LaptopCompanyKnowledge(switches.company_knowledge, meaning=Meaning(model))
+            search = LaptopCompanyKnowledge(switches.company_knowledge, meaning=Meaning(model, GEMMA))
             found = [p.source for p in await search.search("doc b server")]
             model.down = False
             await job.sync()
@@ -420,13 +436,13 @@ def test_the_project_job_adds_meanings_and_the_project_search_uses_them(laptop_u
                 token=SecretStr("t" * 40),
                 clock=lambda: NOW,
                 transport=httpx.MockTransport(github),
-                meaning=Meaning(model),
+                meaning=Meaning(model, GEMMA),
             )
             await job.sync()
             first = list(github.reads)
             await job.sync()
             rows = await switches.knowledge(ZAAHEEN)
-            search = LaptopKnowledge(switches.knowledge, meaning=Meaning(model))
+            search = LaptopKnowledge(switches.knowledge, meaning=Meaning(model, GEMMA))
             found = await search.search(ZAAHEEN, "where do my notes live?")
             return [first, github.reads[len(first) :], await rows.unmeant(EMBEDDING_GEMMA), found]
         finally:
@@ -467,7 +483,7 @@ def test_the_test_set_scores_the_boards_questions_by_words_and_by_meaning(
 
     @asynccontextmanager
     async def pretend(url: SecretStr) -> AsyncIterator[Meaning | None]:
-        yield Meaning(model)
+        yield Meaning(model, GEMMA)
 
     monkeypatch.setattr(laptop_db, "prepare", prepare)
     questions = tmp_path / "board.yaml"
@@ -514,7 +530,7 @@ def _project_job(
         token=SecretStr("t" * 40),
         clock=lambda: NOW,
         transport=httpx.MockTransport(github),
-        meaning=Meaning(model) if model is not None else None,
+        meaning=Meaning(model, GEMMA) if model is not None else None,
     )
 
 
@@ -578,7 +594,7 @@ def test_a_project_question_finds_the_passage_that_means_it_among_several(laptop
                     meanings=[meaning_of(text)],
                     meant_by=EMBEDDING_GEMMA,
                 )
-            search = LaptopKnowledge(switches.knowledge, meaning=Meaning(model))
+            search = LaptopKnowledge(switches.knowledge, meaning=Meaning(model, GEMMA))
             return [p.source for p in await search.search(ZAAHEEN, "how much money is it?")]
         finally:
             await switches.close()
