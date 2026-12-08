@@ -142,7 +142,7 @@ def test_every_meaning_kept_before_gets_its_size_and_the_walls_come_back(server:
         found = run(body())
     finally:
         drop_database(server, name)
-    assert found["applied"] == [50]
+    assert found["applied"][0] == 50  # 50 first; later migrations may follow
     assert found["again"] == []
     assert found["labels"] == [("c", f"{GEMMA}@768", 768), ("k", f"{GEMMA}@768", 768)]
     assert found["unmeant"] == 1  # a passage without a meaning stays without one
