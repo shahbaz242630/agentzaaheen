@@ -31,6 +31,12 @@ from tools import path_guard
         "apps/dashboard/src/contract/sample.json",
         "apps/dashboard/public/favicon.svg",
         "apps/dashboard/public/theme-boot.js",
+        "deploy/Dockerfile",
+        "deploy/compose.yaml",
+        "deploy/README.md",
+        "deploy/install.sh",
+        "deploy/install.ps1",
+        "deploy/backup.ps1",
     ],
 )
 def test_code_is_allowed(path: str) -> None:
@@ -71,6 +77,13 @@ def test_code_is_allowed(path: str) -> None:
         "apps/dashboard/src/data/customers.json",
         "apps/dashboard/node_modules/react/index.js",
         "apps/dashboard/.env",
+        # the self-host bundle: its settings, backups and anything not named stay out
+        "deploy/.env",
+        "deploy/.env.new",
+        "deploy/notes.md",
+        "deploy/agentzaaheen-backup-2026-01-01-120000.age",
+        "deploy/extra.sh",
+        "deploy/sub/install.sh",
     ],
 )
 def test_everything_else_is_rejected(path: str) -> None:

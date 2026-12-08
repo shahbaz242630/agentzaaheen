@@ -1,0 +1,19 @@
+# What the image build may see (deploy/Dockerfile): nothing, except the files listed below.
+# An allowlist, so a settings file, a key, a doc or a local build can never slip into the image.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+!tools/
+!apps/dashboard/
+# ... and within those, never these.
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/.env.*
+**/*.key
+apps/dashboard/node_modules
+apps/dashboard/dist
+apps/dashboard/**/*.test.ts
+apps/dashboard/**/*.test.tsx

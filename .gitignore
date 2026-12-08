@@ -10,6 +10,8 @@
 !src/agentzaaheen/plugins/roles/*/ROLE.md
 !src/agentzaaheen/plugins/roles/*/authority.md
 !src/agentzaaheen/plugins/roles/*/instructions.md
+# The self-host bundle's guide for customers (ADR-044): this one file, nothing else under deploy/.
+!deploy/README.md
 docs/
 research/
 runbooks/
