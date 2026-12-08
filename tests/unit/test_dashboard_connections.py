@@ -102,6 +102,9 @@ def test_every_connector_with_a_connect_block_and_a_connect_py_gets_a_plan(found
     assert found.plans["paddle"].host == "api.paddle.com"  # the first egress host, never the sandbox
     assert found.headers["paddle"] == {"Paddle-Version": "1"}
     assert found.catalogue["healthchecks"].display_name == "Healthchecks"
+    # Every registry connector's words for "Add a service", sign-in ones too (they have no plan here).
+    assert found.about["stripe"].category == "Revenue"
+    assert "gmail" in found.about
 
 
 def test_a_connector_switched_off_or_without_a_usable_connect_py_is_left_out(

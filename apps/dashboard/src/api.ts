@@ -1013,6 +1013,9 @@ export const ConnectService = z.strictObject({
   mailbox: MailboxView.nullable().optional(),
   // Who a sign-in service signs in at ("google", "microsoft"), so the card names the right one.
   provider: z.string().nullable().optional(),
+  // The registry's words for it, for the "Add a service" list: its category and a one-line description.
+  category: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
 });
 export type ConnectService = z.infer<typeof ConnectService>;
 export const ProjectConnections = z.strictObject({ slug: item, name: z.string(), services: z.array(ConnectService) });

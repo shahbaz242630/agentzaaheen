@@ -32,7 +32,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, Protocol
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Path
@@ -138,6 +138,13 @@ class OAuthGuideView(_View):
     callback_path: str = CALLBACK_PATH
 
 
+class ServiceAbout(NamedTuple):
+    """A connector's category and one-line description, as its manifest's ``interface`` block says."""
+
+    category: str
+    description: str
+
+
 class ServiceView(_View):
     """One service a project can have, and how it stands. Nothing secret."""
 
@@ -158,6 +165,9 @@ class ServiceView(_View):
     mailbox: MailboxView | None = None  # a connected mailbox's card facts (sign-in services only)
     # Where a sign-in service signs in (``google``, ``microsoft``), so its card names the right one (ADR-045).
     provider: str | None = None
+    # The registry's words for it (``interface.category`` and ``.description``), for the "Add a service" list.
+    category: str | None = None
+    description: str | None = None
 
 
 class ProjectConnectionsView(_View):
@@ -392,16 +402,19 @@ def _settings_shown(stored: Mapping[str, object]) -> dict[str, str | tuple[str, 
     return out
 
 
-def services_view(
+def services_view(  # noqa: PLR0913  # the project, its catalogue and rows, then optional facts
     slug: str,
     catalogue: Mapping[str, ConnectSpec],
     rows: Sequence[ConnectionRow],
     key_ends: Mapping[str, datetime | None],
     mail: Mapping[str, MailStatus] | None = None,
+    *,
+    about: Mapping[str, ServiceAbout] | None = None,
 ) -> tuple[ServiceView, ...]:
     """Every service offered to ``slug``, and any connection it still has to a service no longer offered.
 
-    ``mail`` holds each connected mailbox's card facts (sign-in services, ADR-045), by connector.
+    ``mail`` holds each connected mailbox's card facts (sign-in services, ADR-045), by connector;
+    ``about`` each connector's category and one-line description, from the registry.
     """
     by_connector = {row.connector: row for row in rows}
     names = [c for c, spec in sorted(catalogue.items()) if offered(spec, slug)]
@@ -413,6 +426,9 @@ def services_view(
         proof: WriteProof = write_proof(spec)[0] if spec is not None else "probe"
         needs_key = spec is None or not (spec.keyless or spec.uses_oauth)
         provider = None if spec is None or spec.oauth is None else spec.oauth.provider
+        words = (about or {}).get(connector)
+        category = None if words is None else words.category
+        description = None if words is None else words.description
         row = by_connector.get(connector)
         if row is None or row.status == "removed":
             out.append(
@@ -423,6 +439,8 @@ def services_view(
                     write_proof=proof,
                     needs_key=needs_key,
                     provider=provider,
+                    category=category,
+                    description=description,
                 )
             )
             continue
@@ -444,6 +462,8 @@ def services_view(
                 needs_key=needs_key,
                 mailbox=mailbox_view(mail[connector], row) if mail and connector in mail else None,
                 provider=provider,
+                category=category,
+                description=description,
             )
         )
     return tuple(out)
@@ -565,6 +585,7 @@ class ConnectionsDesk:
     ``importer`` (F21 slice 7) is the banner that imports the keys kept in environment
     variables into the vault; without it the banner is not shown. ``oauth`` (ADR-045) is
     the services connected by signing in (Gmail): their manifests join the catalogue.
+    ``about`` is each connector's category and one-line description (the registry's words).
     """
 
     def __init__(  # noqa: PLR0913  # what can be connected, then each optional part
@@ -576,8 +597,10 @@ class ConnectionsDesk:
         importer: KeyImports | None = None,
         *,
         oauth: OAuthDesk | None = None,
+        about: Mapping[str, ServiceAbout] | None = None,
     ) -> None:
         self.catalogue = dict(catalogue) | ({} if oauth is None else oauth.catalogue)
+        self.about: dict[str, ServiceAbout] = dict(about or {})
         self.limiter = limiter or AttemptLimiter()
         self.importer = importer
         self.oauth = oauth
@@ -632,7 +655,7 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         if here.oauth is not None and any(row.connector in here.oauth.catalogue for row in rows):
             today = here.now().replace(hour=0, minute=0, second=0, microsecond=0)
             mail = await here.oauth.control(workspace, here.limiter).mail_status(rows, today)
-        services = services_view(workspace.slug, here.catalogue, rows, ends, mail)
+        services = services_view(workspace.slug, here.catalogue, rows, ends, mail, about=here.about)
         return ProjectConnectionsView(slug=workspace.slug, name=workspace.name, services=services)
 
     async def signed_in_service(

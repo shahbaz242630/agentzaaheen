@@ -57,7 +57,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api import Portfolio
 from agentzaaheen.core.api.connection_import import ImportOffer, OfferState
-from agentzaaheen.core.api.connections import ConnectionsDesk, ProjectConnections, control_maker
+from agentzaaheen.core.api.connections import ConnectionsDesk, ProjectConnections, ServiceAbout, control_maker
 from agentzaaheen.core.api.live import LivePortfolio, Offer
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
@@ -151,6 +151,8 @@ class Connectables:
 
     plans: Mapping[str, ConnectPlan] = field(default_factory=dict)
     headers: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    # Every registry connector's category and one-line description, for the tab's "Add a service" list.
+    about: Mapping[str, ServiceAbout] = field(default_factory=dict)
 
     @property
     def catalogue(self) -> dict[str, ConnectSpec]:
@@ -173,6 +175,7 @@ def connect_plans(
     """
     plans: dict[str, ConnectPlan] = {}
     headers: dict[str, Mapping[str, str]] = {}
+    about = {c.id: ServiceAbout(c.category, c.description) for c in registry.connectors}
     for connector in registry.connectors:
         folder = plugins_root / "connectors" / connector.id
         try:
@@ -196,7 +199,7 @@ def connect_plans(
         plan = ConnectPlan(connector.id, spec, connectable, connector.hosts[0], address_check=checks)
         plans[connector.id] = plan if key_headers is None else replace(plan, key_headers=key_headers)
         headers[connector.id] = {str(name): str(value) for name, value in dict(plain).items()}
-    return Connectables(plans, headers)
+    return Connectables(plans, headers, about)
 
 
 def public_hosts(spec: ConnectSpec, row: ConnectionRow) -> frozenset[str]:
@@ -689,6 +692,7 @@ class ConnectionsWiring:
             self._clock,
             importer=self.importer,
             oauth=None if self.email is None else self.email.desk(),
+            about=self.found.about,
         )
 
     # ---- started and stopped with the app
