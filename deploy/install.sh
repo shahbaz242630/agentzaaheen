@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Install (or start again) Agent Zaaheen on this Linux or macOS computer (ADR-044). Safe to run again:
+# an existing .env, the database secret (secrets/db_password) and every saved setting are kept.
+#
+#   ./install.sh
+#
+# Optional, only for the first run: AGENTZAAHEEN_PORT=9000 ./install.sh uses another port.
+
+WHO=install
+# shellcheck source=common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+
+need_docker
+say "Docker and Docker Compose are ready."
+
+# The database password lives in secrets/db_password, a Docker Compose secret (a file, never an
+# environment variable). Its folder is this user's only. The file itself must stay readable inside the
+# containers, which run as their own users, so it is not limited further than its folder.
+secret_dir="$BUNDLE_DIR/secrets"
+secret_file="$secret_dir/db_password"
+mkdir -p "$secret_dir"
+chmod 700 "$secret_dir"
+legacy=$(setting AGENTZAAHEEN_DB_PASSWORD)
+
+if [ -s "$secret_file" ]; then
+	say "found the database secret from an earlier install (secrets/db_password); keeping it."
+else
+	if [ -n "$legacy" ]; then
+		value=$legacy
+		say "moving the database password from .env (an older install) into secrets/db_password."
+	else
+		# 32 random bytes from the system, written as hex: no character needs quoting anywhere.
+		value=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+		[ "${#value}" -eq 64 ] || fail "could not make a random database secret (no /dev/urandom?)."
+		say "made a new random database secret in secrets/db_password (its folder is yours only)."
+	fi
+	printf '%s' "$value" >"$secret_file.new"
+	unset value
+	chmod 644 "$secret_file.new"
+	mv "$secret_file.new" "$secret_file"
+fi
+
+if [ -n "$legacy" ]; then
+	# Older installs kept it in .env; from now on only the secret file has it.
+	(
+		umask 077
+		grep -v -e '^AGENTZAAHEEN_DB_PASSWORD=' -e '^# The database password' "$BUNDLE_DIR/.env" >"$BUNDLE_DIR/.env.new" || true
+	)
+	mv "$BUNDLE_DIR/.env.new" "$BUNDLE_DIR/.env"
+	say "removed the database password from .env; it is only in secrets/db_password now."
+fi
+unset legacy
+
+if [ -f "$BUNDLE_DIR/.env" ]; then
+	say "found the settings file .env from an earlier install; keeping it."
+else
+	port=${AGENTZAAHEEN_PORT:-8765}
+	case "$port" in
+	'' | *[!0-9]*) fail "AGENTZAAHEEN_PORT must be a number between 1024 and 65535, not '$port'." ;;
+	esac
+	if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
+		fail "AGENTZAAHEEN_PORT must be between 1024 and 65535, not $port."
+	fi
+	(
+		umask 077 # only this user may read the file
+		cat >"$BUNDLE_DIR/.env.new" <<EOF
+# Agent Zaaheen's settings, written by install.sh. Keep this file private; it is never committed.
+# (The database password is not here: it is in secrets/db_password.)
+COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-agentzaaheen}
+# The page: http://localhost:PORT, on this computer only (127.0.0.1).
+AGENTZAAHEEN_PORT=$port
+AGENTZAAHEEN_BIND=127.0.0.1
+# 1 = print a one-time code for setting up a passkey (lost passkeys, or a page not on 127.0.0.1).
+AGENTZAAHEEN_RECOVER_OWNER=0
+EOF
+	)
+	mv "$BUNDLE_DIR/.env.new" "$BUNDLE_DIR/.env"
+	say "wrote the settings file .env (only you can read it)."
+fi
+
+say "starting Agent Zaaheen (the first time, Docker builds it first: this can take 5 to 15 minutes)..."
+compose up -d
+if ! wait_healthy; then
+	explain_unhealthy
+	exit 1
+fi
+
+address=$(page_address)
+say "Agent Zaaheen is running. Open $address in a browser on this computer."
+say "The first time, the page asks you to set up your passkey (Windows Hello, Touch ID or a security key)."
+say "Make a backup now and then: ./backup.sh /path/to/a/folder (see README.md)."

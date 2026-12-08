@@ -34,7 +34,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID, uuid5
@@ -283,22 +283,38 @@ def _refuse_foreign(request: Request) -> None:
         raise HTTPException(status_code=415, detail="chat.json_only")
 
 
-def _local_page_only(request: Request) -> None:
-    """Only this laptop's own page at ``http://localhost``: from this computer, with the browser's Origin.
+def _is_this_computer(client: str, local_peers: frozenset[IPv4Address | IPv6Address]) -> bool:
+    """Whether the caller's address is this computer: loopback, or one of the exact ``local_peers``."""
+    try:
+        caller = ip_address(client)
+    except ValueError:
+        return False
+    return caller.is_loopback or caller in local_peers
+
+
+def _local_page_only(
+    local_peers: frozenset[IPv4Address | IPv6Address] = frozenset(),
+) -> Callable[[Request], None]:
+    """Only this computer's own page at ``http://localhost``: from this computer, with the browser's Origin.
 
     For the first passkey with no code (ADR-SEC-015), on top of :func:`_refuse_foreign`: the Origin
     header must be there (a browser always sends it on a POST) and name localhost, and the caller must be
-    this computer. The dashboard also listens on 127.0.0.1 only and answers only local host names.
+    this computer. On the laptop the dashboard listens on 127.0.0.1 only, so this computer is loopback.
+
+    ``local_peers`` (the self-host bundle, ADR-044): inside a container the browser on the host does not
+    arrive from 127.0.0.1 but from the container network's gateway, the host's own end of the port
+    published on 127.0.0.1. Exactly those addresses also count as this computer; nothing else does.
     """
-    origin = request.headers.get("origin")
-    client = request.client.host if request.client else ""
-    try:
-        local_caller = ip_address(client).is_loopback
-    except ValueError:
-        local_caller = False
-    if origin is None or request.url.hostname != "localhost" or not local_caller:
-        say(get_logger("agentzaaheen.api"), "passkey_first_run_not_local")
-        raise HTTPException(status_code=403, detail="passkey.not_local")
+
+    def guard(request: Request) -> None:
+        origin = request.headers.get("origin")
+        client = request.client.host if request.client else ""
+        local_caller = _is_this_computer(client, local_peers)
+        if origin is None or request.url.hostname != "localhost" or not local_caller:
+            say(get_logger("agentzaaheen.api"), "passkey_first_run_not_local")
+            raise HTTPException(status_code=403, detail="passkey.not_local")
+
+    return guard
 
 
 async def _stored[T](call: Awaitable[T]) -> T:
@@ -351,7 +367,12 @@ def _registry_routes(app: FastAPI, page: RegistryPage, switches: RegistrySwitche
         return await change(lambda s: s.approve(request_id, answer.credential))
 
 
-def _passkey_routes(app: FastAPI, switches: RegistrySwitches | None, session: SessionGate | None) -> None:
+def _passkey_routes(
+    app: FastAPI,
+    switches: RegistrySwitches | None,
+    session: SessionGate | None,
+    local_peers: frozenset[IPv4Address | IPv6Address],
+) -> None:
     """The passkey (ADR-SEC-007): its status, the one-time set-up, and options to sign one approval.
 
     A new passkey also signs this browser in (ADR-SEC-010): it is how a lost one is recovered.
@@ -388,7 +409,7 @@ def _passkey_routes(app: FastAPI, switches: RegistrySwitches | None, session: Se
 
     # The first passkey on a fresh install, with no code (ADR-SEC-015): only while none exists, only from
     # this laptop's own page. It signs in too, like a set-up with the code.
-    first_run_guards = [Depends(_refuse_foreign), Depends(_local_page_only)]
+    first_run_guards = [Depends(_refuse_foreign), Depends(_local_page_only(local_peers))]
 
     @app.post("/api/passkey/first/options", dependencies=first_run_guards)
     async def first_run_options() -> PasskeyOptions:
@@ -520,6 +541,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     rereading: Rereading | None = None,
     name_check: NameCheckApi | None = None,
     own_passkeys: YourPasskeys | None = None,
+    local_peers: Sequence[str] = (),
     members: MembersApi | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
@@ -565,6 +587,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     invites, roles per scope and disabling; without it the page is empty and invites cannot be accepted.
     ``folder_passages`` finds passages in a workspace's Our server folders for its chat (F18 slice 3a);
     given only when the chat's model is our own server, so a passage can never reach a cloud model.
+    ``local_peers`` are exact addresses that also count as this computer for the first passkey with no
+    code (ADR-SEC-015): only the self-host bundle's container gateway (ADR-044); none on the laptop.
     ``on_start`` runs once the server is up, inside its event loop (the morning job starts there);
     ``on_close`` runs when the server stops (the laptop database's pool is closed there).
 
@@ -631,7 +655,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         return _connected(portfolio.models(), chat)
 
     _registry_routes(app, page, switches)
-    _passkey_routes(app, switches, session)
+    _passkey_routes(app, switches, session, frozenset(ip_address(peer) for peer in local_peers))
     session_routes(app, session, _refuse_foreign)
     agent_routes(app, agents, _refuse_foreign)
     removal_routes(app, removal, directory, _refuse_foreign)

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Restore Agent Zaaheen from a backup made by backup.sh. Everything in this install is replaced.
+#
+#   ./restore.sh /path/to/agentzaaheen-backup-....age
+#
+# On a new computer: run ./install.sh first (it starts an empty Agent Zaaheen), then this.
+# age asks for the backup's passphrase.
+
+WHO=restore
+# shellcheck source=common.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+
+archive=${1:-}
+[ -n "$archive" ] || fail "say which backup file to restore, for example: ./restore.sh /mnt/usb/agentzaaheen-backup-2026-01-01-120000.age"
+[ -f "$archive" ] || fail "there is no file '$archive'."
+[ -t 0 ] || fail "run this in a terminal: age asks you to type the backup passphrase."
+
+need_docker
+need_env
+[ -n "$(compose ps -q --status running app)" ] || fail "Agent Zaaheen is not running. Run ./install.sh first, then this again."
+
+say "this REPLACES everything in this install (projects, settings, passkeys, connected keys) with the backup."
+if [ "${AGENTZAAHEEN_YES:-}" != "1" ]; then
+	printf '%s: type RESTORE to go on: ' "$WHO"
+	read -r answer
+	[ "$answer" = "RESTORE" ] || fail "stopped; nothing was changed."
+fi
+
+cleanup() { compose run --rm --no-deps -T app python -m tools.bundle_backup clean >/dev/null 2>&1 || true; }
+
+compose exec -T app python -m tools.bundle_backup clean
+compose exec -T app python -m tools.bundle_backup take-backup <"$archive" || fail "the backup file could not be read in. Nothing was changed."
+compose exec app python -m tools.bundle_backup unpack || {
+	cleanup
+	fail "the backup was not opened. Nothing was changed."
+}
+trap cleanup EXIT
+
+say "stopping Agent Zaaheen while its data is replaced..."
+compose stop app
+say "replacing the database with the backup's (pg_restore, inside the database container)..."
+compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q \
+	-c "DROP DATABASE IF EXISTS agentzaaheen WITH (FORCE);"
+compose exec -T --user 10001:10001 db pg_restore -U postgres -d postgres --create --exit-on-error \
+	/backup-work/restore/db.dump ||
+	fail "the database could not be restored. Your backup file is unchanged: run this again with it."
+say "putting back the app data and its vault master key..."
+compose run --rm --no-deps -T app python -m tools.bundle_backup put-data ||
+	fail "the app data could not be put back. Your backup file is unchanged: run this again with it."
+
+compose up -d app
+if ! wait_healthy; then
+	explain_unhealthy
+	exit 1
+fi
+say "restored. Agent Zaaheen is running at $(page_address); sign in with a passkey from the backup."

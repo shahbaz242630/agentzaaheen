@@ -1,0 +1,103 @@
+# Install (or start again) Agent Zaaheen on this Windows computer with Docker Desktop (ADR-044).
+# Safe to run again: an existing .env, the database secret (secrets\db_password) and every saved
+# setting are kept.
+#
+#   .\install.ps1
+#
+# Optional, only for the first run: $env:AGENTZAAHEEN_PORT = '9000'; .\install.ps1 uses another port.
+# If Windows refuses to run scripts: powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+$Who = 'install'
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+Assert-Docker
+Write-Step 'Docker and Docker Compose are ready.'
+
+$secretDir = Join-Path $BundleDir 'secrets'
+$secretFile = Join-Path $secretDir 'db_password'
+$utf8 = New-Object System.Text.UTF8Encoding $false
+$user = "$($env:USERDOMAIN)\$($env:USERNAME)"
+
+# Only this Windows user may read or change the file (Docker Desktop reads it as this user).
+function Set-OwnerOnly([string]$Path, [string]$What) {
+    if (-not (Test-Program 'icacls' @($Path, '/inheritance:r', '/grant:r', "${user}:(R,W,D)"))) {
+        Write-Step "note: could not limit $What to your Windows user; it is still only in this folder."
+    }
+}
+
+# The database password lives in secrets\db_password, a Docker Compose secret (a file, never an
+# environment variable). Never replaced once made.
+if (-not (Test-Path -LiteralPath $secretDir)) { [void](New-Item -ItemType Directory -Path $secretDir) }
+$legacy = Get-Setting 'AGENTZAAHEEN_DB_PASSWORD'
+if ((Test-Path -LiteralPath $secretFile) -and (Get-Item -LiteralPath $secretFile).Length -gt 0) {
+    Write-Step 'found the database secret from an earlier install (secrets\db_password); keeping it.'
+} else {
+    if ($legacy) {
+        $value = $legacy
+        Write-Step 'moving the database password from .env (an older install) into secrets\db_password.'
+    } else {
+        # 32 random bytes from Windows' secure generator, written as hex: no character needs quoting.
+        $bytes = New-Object byte[] 32
+        $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        $generator.GetBytes($bytes)
+        $generator.Dispose()
+        $value = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+        Write-Step 'made a new random database secret in secrets\db_password (only you can read it).'
+    }
+    $new = "$secretFile.new"
+    [System.IO.File]::WriteAllText($new, $value, $utf8)
+    Remove-Variable value
+    Set-OwnerOnly $new 'the database secret'
+    Move-Item -LiteralPath $new -Destination $secretFile
+}
+if ($legacy) {
+    # Older installs kept it in .env; from now on only the secret file has it.
+    $kept = Get-Content -LiteralPath $EnvFile | Where-Object {
+        -not ($_.StartsWith('AGENTZAAHEEN_DB_PASSWORD=') -or $_.StartsWith('# The database password'))
+    }
+    [System.IO.File]::WriteAllText($EnvFile, ((@($kept) + '') -join "`n"), $utf8)
+    Write-Step 'removed the database password from .env; it is only in secrets\db_password now.'
+}
+Remove-Variable legacy
+
+if (Test-Path -LiteralPath $EnvFile) {
+    Write-Step 'found the settings file .env from an earlier install; keeping it.'
+} else {
+    $port = if ($env:AGENTZAAHEEN_PORT) { $env:AGENTZAAHEEN_PORT } else { '8765' }
+    $number = 0
+    if (-not [int]::TryParse($port, [ref]$number) -or $number -lt 1024 -or $number -gt 65535) {
+        Stop-WithMessage "AGENTZAAHEEN_PORT must be a number between 1024 and 65535, not '$port'."
+    }
+    $project = if ($env:COMPOSE_PROJECT_NAME) { $env:COMPOSE_PROJECT_NAME } else { 'agentzaaheen' }
+    $text = @(
+        "# Agent Zaaheen's settings, written by install.ps1. Keep this file private; it is never committed."
+        '# (The database password is not here: it is in secrets\db_password.)'
+        "COMPOSE_PROJECT_NAME=$project"
+        '# The page: http://localhost:PORT, on this computer only (127.0.0.1).'
+        "AGENTZAAHEEN_PORT=$number"
+        'AGENTZAAHEEN_BIND=127.0.0.1'
+        '# 1 = print a one-time code for setting up a passkey (lost passkeys, or a page not on 127.0.0.1).'
+        'AGENTZAAHEEN_RECOVER_OWNER=0'
+        ''
+    ) -join "`n"
+    $new = "$EnvFile.new"
+    # UTF-8 without a byte-order mark, so Docker Compose reads the first line correctly.
+    [System.IO.File]::WriteAllText($new, $text, $utf8)
+    Set-OwnerOnly $new '.env'
+    Move-Item -LiteralPath $new -Destination $EnvFile
+    Write-Step 'wrote the settings file .env (only you can read it).'
+}
+
+Write-Step 'starting Agent Zaaheen (the first time, Docker builds it first: this can take 5 to 15 minutes)...'
+if (-not (Invoke-Program 'docker' @('compose', 'up', '-d'))) {
+    Stop-WithMessage 'Docker could not start Agent Zaaheen; the lines above say why.'
+}
+if (-not (Wait-Healthy)) {
+    Show-Unhealthy
+    exit 1
+}
+
+$address = Get-PageAddress
+Write-Step "Agent Zaaheen is running. Open $address in a browser on this computer."
+Write-Step 'The first time, the page asks you to set up your passkey (Windows Hello or a security key).'
+Write-Step 'Make a backup now and then: .\backup.ps1 D:\Backups (see README.md).'

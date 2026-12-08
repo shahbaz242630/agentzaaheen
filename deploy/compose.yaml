@@ -1,0 +1,81 @@
+# Agent Zaaheen self-host bundle (ADR-044): the database and the app, on your own computer or server.
+#
+# Start it with install.sh (Linux, macOS) or install.ps1 (Windows): they write .env (the port and other
+# settings) and secrets/db_password (made at random) next to this file, then run "docker compose up -d".
+# The database password is a Compose secret: a file mounted at /run/secrets/db_password, never an
+# environment variable. See README.md.
+#
+# Safety:
+# - The database is never published: only the app reaches it, on the bundle's own network.
+# - The page is published on this computer only (127.0.0.1) unless AGENTZAAHEEN_BIND says otherwise.
+#   Change the address ONLY through AGENTZAAHEEN_BIND in .env, never in "ports" below: the app reads the
+#   same setting to decide whether the first passkey may be set up from the page without a code
+#   (ADR-SEC-015). Anything other than 127.0.0.1 makes the first passkey need the start-up code.
+# - Both containers run as users that are not root, with a read-only file system and no extra powers.
+
+name: agentzaaheen
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d
+    restart: unless-stopped
+    user: "999:999" # the postgres user inside the image
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50"]
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - backup-work:/backup-work # pg_dump writes, and pg_restore reads, a backup's database here
+    tmpfs:
+      - /var/run/postgresql:uid=999,gid=999,size=8m
+      - /tmp:size=64m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 200
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+      start_interval: 2s
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: ${COMPOSE_PROJECT_NAME:-agentzaaheen}-app:current
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    secrets: [db_password] # read from /run/secrets/db_password by tools/bundle_start.py
+    environment:
+      AGENTZAAHEEN_PORT: ${AGENTZAAHEEN_PORT:-8765}
+      AGENTZAAHEEN_PUBLISHED_ON: ${AGENTZAAHEEN_BIND:-127.0.0.1}
+      AGENTZAAHEEN_RECOVER_OWNER: ${AGENTZAAHEEN_RECOVER_OWNER:-0}
+    # The same port inside and out: a passkey belongs to one exact address (http://localhost:PORT).
+    ports:
+      - "${AGENTZAAHEEN_BIND:-127.0.0.1}:${AGENTZAAHEEN_PORT:-8765}:${AGENTZAAHEEN_PORT:-8765}"
+    volumes:
+      - app-data:/data # the vault master key, the customer-name key, the log files
+      - backup-work:/backup-work
+    tmpfs:
+      - /tmp:size=64m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 200
+    mem_limit: 1536m # age's passphrase key needs about 256 MB while a backup is sealed or opened
+
+secrets:
+  db_password:
+    file: ./secrets/db_password # made by install.sh / install.ps1; never committed
+
+volumes:
+  db-data:
+  app-data:
+  backup-work:

@@ -369,6 +369,66 @@ def test_the_first_run_set_up_answers_only_this_computers_own_page(
     assert switches.enrolled is False
 
 
+GATEWAY = "172.18.0.1"  # made up here: a container network's gateway, the host's end of the published port
+
+
+def bundle_client(switches: FakeSwitches, *, host: str, peers: tuple[str, ...] = (GATEWAY,)) -> TestClient:
+    """The self-host bundle's page (ADR-044): the app inside a container, asked from ``host``."""
+    app = create_app(
+        SamplePortfolio(NOW), registry=registry_page(REGISTRY, {}), switches=switches, local_peers=peers
+    )
+    return TestClient(app, base_url="http://localhost:8765", client=(host, 50000))
+
+
+def test_in_the_bundle_the_hosts_own_browser_arrives_from_the_gateway_and_counts_as_this_computer() -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    c = bundle_client(switches, host=GATEWAY)
+    assert c.post(f"{FIRST}/options", json={}, headers=HERE).status_code == 200
+    assert c.post(FIRST, json={"credential": {"id": "n"}}, headers=HERE).status_code == 200
+    assert switches.enrolled is True
+
+
+@pytest.mark.parametrize(
+    ("host", "peers"),
+    [
+        ("172.18.0.2", (GATEWAY,)),  # the database container, or any other on the same network
+        ("192.168.1.20", (GATEWAY,)),  # another computer, arriving with its own address
+        ("203.0.113.9", (GATEWAY,)),  # the internet
+        (GATEWAY, ()),  # the gateway, when the port is not published on this computer only
+        ("::ffff:172.18.0.1", (GATEWAY,)),  # the same number written as IPv6 is not the listed address
+    ],
+)
+def test_in_the_bundle_only_the_exact_gateway_counts_as_this_computer(
+    host: str, peers: tuple[str, ...]
+) -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    c = bundle_client(switches, host=host, peers=peers)
+    for path, body in ((f"{FIRST}/options", {}), (FIRST, {"credential": {"id": "n"}})):
+        response = c.post(path, json=body, headers=HERE)
+        assert (response.status_code, response.json()["detail"]) == (403, "passkey.not_local")
+    assert switches.calls == []
+
+
+@pytest.mark.parametrize(
+    ("headers", "base"),
+    [
+        ({REQUEST_HEADER: "1"}, "http://localhost:8765"),  # no Origin: not a browser page
+        ({REQUEST_HEADER: "1", "Origin": "http://127.0.0.1:8765"}, "http://127.0.0.1:8765"),  # not localhost
+    ],
+)
+def test_the_gateway_still_needs_the_local_page(headers: dict[str, str], base: str) -> None:
+    switches = FakeSwitches()
+    switches.first_run_open = True
+    app = create_app(
+        SamplePortfolio(NOW), registry=registry_page(REGISTRY, {}), switches=switches, local_peers=(GATEWAY,)
+    )
+    c = TestClient(app, base_url=base, client=(GATEWAY, 50000))
+    assert c.post(f"{FIRST}/options", json={}, headers=headers).status_code == 403
+    assert switches.calls == []
+
+
 def test_the_first_run_set_up_takes_only_a_credential() -> None:
     switches = FakeSwitches()
     switches.first_run_open = True
