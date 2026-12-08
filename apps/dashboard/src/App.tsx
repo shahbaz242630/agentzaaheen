@@ -15,6 +15,7 @@ import { BoardView } from "./components/BoardView";
 import { ChatPanel } from "./components/ChatPanel";
 import { OAuthReturnNote, readOAuthReturn } from "./components/ConnectorsPanel";
 import { CustomizeView } from "./components/CustomizeView";
+import { InviteScreen } from "./components/InviteScreen";
 import { LogsView } from "./components/LogsView";
 import { SignInScreen } from "./components/SignInScreen";
 import { type Tab, TAB_LABEL, WorkspaceView } from "./components/WorkspaceView";
@@ -38,6 +39,8 @@ export function App() {
   const [session, setSession] = useState<Session>("checking");
   // A fresh dashboard after each sign-in, so it reads everything again.
   const [round, setRound] = useState(0);
+  // An invite's link (ADR-042 slice 4) opens the joining screen, signed in or not.
+  const [joining, setJoining] = useState(() => window.location.pathname === "/invite");
 
   useEffect(() => {
     let live = true;
@@ -58,6 +61,17 @@ export function App() {
     };
   }, []);
 
+  if (joining) {
+    return (
+      <InviteScreen
+        onJoined={() => {
+          setJoining(false);
+          setRound((n) => n + 1);
+          setSession("signed_in");
+        }}
+      />
+    );
+  }
   if (session === "checking") return null;
   if (session === "signed_out" || session === "ended") {
     return (

@@ -61,6 +61,10 @@ _MEMBERSHIPS = """
 SELECT user_id, project_id, role, granted_by, granted_at, revoked_at FROM agentzaaheen.memberships
 WHERE tenant_id = $1 AND user_id = $2 ORDER BY granted_at, project_id NULLS FIRST
 """
+_ACTIVE_MEMBERSHIPS = """
+SELECT user_id, project_id, role, granted_by, granted_at, revoked_at FROM agentzaaheen.memberships
+WHERE tenant_id = $1 AND revoked_at IS NULL ORDER BY granted_at, user_id, project_id NULLS FIRST
+"""
 _ADD_USER = """
 INSERT INTO agentzaaheen.users (tenant_id, user_id, display_name, created_by, created_at)
 VALUES ($1, $2, $3, $4, $5)
@@ -208,6 +212,50 @@ class UserRows:
         require_aware(at)
         async with self._scope.write("a user's disabling") as conn:
             return changed(await conn.execute(_DISABLE, self._tenant, user_id, at))
+
+    async def active_memberships(self) -> list[MembershipRow]:
+        """Every active membership of the tenant, oldest first (for the Members page)."""
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_ACTIVE_MEMBERSHIPS, self._tenant)
+        return [MembershipRow(**dict(r)) for r in rows]
+
+    async def change(  # noqa: PLR0913  # who, where, to what, by whom, when, and its audit entry
+        self,
+        user_id: UUID,
+        project_id: UUID | None,
+        role: Role | None,
+        *,
+        by: str,
+        at: datetime,
+        audit: AuditBuild,
+    ) -> bool:
+        """Give ``user_id`` the role ``role`` in one scope (None: take their role there away), all or nothing.
+
+        Their active membership in that scope, if any, is revoked and a new one granted, with its audit
+        entry, in one transaction. False if nothing was there to take away. Taking away the tenant's last
+        active owner is refused when the change commits (``StoreError`` REJECTED).
+        """
+        require_aware(at)
+        async with self._scope.write("a person's role") as conn:
+            status = await conn.execute(_REVOKE, self._tenant, user_id, project_id, at)
+            if role is None and not changed(status):
+                return False
+            if role is not None:
+                await conn.execute(_GRANT, self._tenant, user_id, project_id, role, by, at)
+            await append_in(conn, self._tenant, audit)
+            return True
+
+    async def disable_with(self, user_id: UUID, *, at: datetime, audit: AuditBuild) -> bool:
+        """Disable a user for good with its audit entry, in one transaction. False if unknown or disabled.
+
+        Disabling the tenant's last active owner is refused when the change commits.
+        """
+        require_aware(at)
+        async with self._scope.write("a user's disabling") as conn:
+            if not changed(await conn.execute(_DISABLE, self._tenant, user_id, at)):
+                return False
+            await append_in(conn, self._tenant, audit)
+            return True
 
     async def link_legacy_owner(self, audit: AuditBuild) -> UUID | None:
         """Write the one audit entry that says ``user:chairman`` is now ``user:<uuid>``; once per tenant.

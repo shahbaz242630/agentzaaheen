@@ -36,6 +36,7 @@ OWNER_ONLY = {
     Operation.TRUST_MODEL_HOST,  # customer data may go to a model host: the owner's word (ADR-046)
     Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's word (ADR-SEC-002 rule 3)
     Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
+    Operation.CHANGE_ADMIN,  # who is an admin or owner is the owner's to say (ADR-042 slice 4)
 }
 
 
@@ -291,3 +292,12 @@ def test_only_the_owner_says_there_are_no_customer_names_and_an_admin_may_take_i
     ).allowed
     assert may_on_dashboard(Role.ADMIN, Operation.WITHDRAW_NO_CUSTOMER_NAMES, NOW)
     assert not may_on_dashboard(Role.MEMBER, Operation.WITHDRAW_NO_CUSTOMER_NAMES, NOW)
+
+
+def test_the_members_page_follows_the_direction_of_risk() -> None:
+    assert ACCESS[Operation.INVITE_PERSON] == Rule(Role.ADMIN, step_up=True)
+    assert ACCESS[Operation.RAISE_ROLE] == Rule(Role.ADMIN, step_up=True)
+    assert ACCESS[Operation.DISABLE_PERSON] == Rule(Role.ADMIN, step_up=True)  # for good: a passkey
+    assert ACCESS[Operation.REVOKE_INVITE] == Rule(Role.ADMIN, step_up=False)
+    assert ACCESS[Operation.LOWER_ROLE] == Rule(Role.ADMIN, step_up=False)
+    assert ACCESS[Operation.CHANGE_ADMIN] == Rule(Role.OWNER, step_up=True)

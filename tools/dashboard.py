@@ -185,6 +185,7 @@ from tools.dashboard_knowledge import (
     knowledge_settings,
 )
 from tools.dashboard_mcp import McpDriftCheck
+from tools.dashboard_members import LaptopMembers
 from tools.dashboard_models import (
     CHAT_TIMEOUT_S,
     GatedClassifier,
@@ -1038,6 +1039,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         name_check=name_check,
         own_passkeys=LaptopPasskeys(switches) if switches is not None else None,
         local_peers=tuple(ns.local_peer),
+        members=LaptopMembers(switches) if switches is not None else None,  # ADR-042 slice 4
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
         connections=wiring.desk() if wiring is not None else None,

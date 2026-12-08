@@ -771,6 +771,49 @@ export const PasskeysPage = z.strictObject({
 });
 export type PasskeysPage = z.infer<typeof PasskeysPage>;
 
+// The Members page (ADR-042 slice 4): people with their role per scope (`workspace` null: the whole tenant),
+// pending invites (never their token), and the signed-in person's own roles, so the page offers only what
+// they may do. The server checks every change again.
+const RoleName = z.enum(["owner", "admin", "member", "viewer"]);
+export type RoleName = z.infer<typeof RoleName>;
+const Uuid = z.string().regex(/^[0-9a-f-]{36}$/);
+export const MemberRoleOut = z.strictObject({
+  workspace: z.string().nullable(),
+  workspace_name: z.string().nullable(),
+  role: RoleName,
+});
+export type MemberRoleOut = z.infer<typeof MemberRoleOut>;
+export const MemberPerson = z.strictObject({
+  ref: Uuid,
+  name: z.string().max(60),
+  disabled: z.boolean(),
+  you: z.boolean(),
+  roles: z.array(MemberRoleOut),
+});
+export type MemberPerson = z.infer<typeof MemberPerson>;
+export const MemberInvite = z.strictObject({
+  ref: Uuid,
+  role: z.enum(["admin", "member", "viewer"]),
+  workspace: z.string().nullable(),
+  workspace_name: z.string().nullable(),
+  created_by_name: z.string().max(60),
+  created_at: z.string(),
+  expires_at: z.string(),
+});
+export type MemberInvite = z.infer<typeof MemberInvite>;
+export const MembersPage = z.strictObject({
+  switches: z.boolean(),
+  tenant_role: RoleName.nullable(),
+  workspaces: z.array(z.strictObject({ slug: z.string(), name: z.string(), role: RoleName })),
+  people: z.array(MemberPerson),
+  invites: z.array(MemberInvite),
+});
+export type MembersPage = z.infer<typeof MembersPage>;
+// A new invite's link, shown once: its token sits after the hash mark, so it never reaches a server or a Referer.
+const InviteLink = z.strictObject({ link: z.string().max(400), expires_at: z.string(), page: MembersPage });
+export type InviteLink = z.infer<typeof InviteLink>;
+const Accepted = z.strictObject({ signed_in: z.boolean() });
+
 // The Claude API key (ADR-033): only whether it is saved and when, never the key itself.
 export const ClaudeKeyStatus = z.strictObject({
   switches: z.boolean(),
@@ -1592,6 +1635,27 @@ export const api = {
     (await postJson(`/api/passkeys/${encodeURIComponent(ref)}/remove/options`, {}, PasskeyOptions)).options,
   removePasskey: (ref: string, credential?: unknown) =>
     postJson(`/api/passkeys/${encodeURIComponent(ref)}/remove`, { credential }, PasskeysPage),
+  // Members (ADR-042 slice 4): inviting, raising a role and disabling answer `members.needs_passkey` until your
+  // own passkey signs exactly that change; lowering a member's role and revoking an invite need none.
+  members: () => getJson("/api/members", MembersPage),
+  inviteOptions: async (role: string, workspace: string | null) =>
+    (await postJson("/api/members/invites/options", { role, workspace }, PasskeyOptions)).options,
+  invite: (role: string, workspace: string | null, credential?: unknown) =>
+    postJson("/api/members/invites", { role, workspace, credential }, InviteLink),
+  revokeInvite: (ref: string) => postJson(`/api/members/invites/${encodeURIComponent(ref)}/revoke`, {}, MembersPage),
+  roleOptions: async (ref: string, workspace: string | null, role: string | null) =>
+    (await postJson(`/api/members/${encodeURIComponent(ref)}/role/options`, { workspace, role }, PasskeyOptions))
+      .options,
+  changeRole: (ref: string, workspace: string | null, role: string | null, credential?: unknown) =>
+    postJson(`/api/members/${encodeURIComponent(ref)}/role`, { workspace, role, credential }, MembersPage),
+  disableOptions: async (ref: string) =>
+    (await postJson(`/api/members/${encodeURIComponent(ref)}/disable/options`, {}, PasskeyOptions)).options,
+  disableMember: (ref: string, credential?: unknown) =>
+    postJson(`/api/members/${encodeURIComponent(ref)}/disable`, { credential }, MembersPage),
+  // Joining with an invite's link: open (no account yet); the token goes in the body, never the address.
+  acceptOptions: async (token: string, display_name: string) =>
+    (await postJson("/api/invites/accept/options", { token, display_name }, PasskeyOptions)).options,
+  accept: (token: string, credential: unknown) => postJson("/api/invites/accept", { token, credential }, Accepted),
   // The first passkey on a fresh install, with no code (ADR-SEC-015): only while none exists.
   firstRunOptions: async () => (await postJson("/api/passkey/first/options", {}, PasskeyOptions)).options,
   firstRun: (credential: unknown) => postJson("/api/passkey/first", { credential }, PasskeyStatus),

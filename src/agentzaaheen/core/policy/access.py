@@ -164,6 +164,18 @@ class Operation(StrEnum):
     # passkey. Taking that word back holds replies again: an admin's, at once.
     CONFIRM_NO_CUSTOMER_NAMES = "confirm_no_customer_names"
     WITHDRAW_NO_CUSTOMER_NAMES = "withdraw_no_customer_names"
+    # ADR-042 slice 4, the Members page. Inviting someone, or giving a person a role (or a higher one), lets
+    # one more person in: an admin's, with their passkey, for members and viewers in their own scope.
+    # Taking a member's or viewer's role away, or revoking an invite, only closes doors (an admin's).
+    # Disabling a person is for good (a new invite makes a new person), so it needs a passkey too.
+    # Anything that gives, changes or takes away an admin's or owner's role (inviting an admin included,
+    # or disabling one) is the owner's alone.
+    INVITE_PERSON = "invite_person"
+    REVOKE_INVITE = "revoke_invite"
+    RAISE_ROLE = "raise_role"
+    LOWER_ROLE = "lower_role"
+    DISABLE_PERSON = "disable_person"
+    CHANGE_ADMIN = "change_admin"
 
 
 REDUCES_RISK = frozenset(
@@ -226,6 +238,11 @@ REDUCES_RISK = frozenset(
         Operation.FILL_NAME_CHECK,
         # Taking back the owner's word that there are no customer names: replies are held again.
         Operation.WITHDRAW_NO_CUSTOMER_NAMES,
+        # The Members page (ADR-042 slice 4): an invite revoked or a member's role taken away lets fewer in.
+        # Disabling a person lets fewer in too, but it is for good, so it is listed with the risky ones (like
+        # archiving a workspace): a passkey.
+        Operation.REVOKE_INVITE,
+        Operation.LOWER_ROLE,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
@@ -284,6 +301,8 @@ def _rules() -> dict[Operation, Rule]:
         Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
+    # Who is an admin or owner is the owner's to say (ADR-042 §2), with their passkey either way.
+    rules[Operation.CHANGE_ADMIN] = Rule(Role.OWNER, step_up=True)
     return rules
 
 

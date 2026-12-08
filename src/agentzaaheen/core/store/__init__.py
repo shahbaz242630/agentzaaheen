@@ -15,7 +15,8 @@ What it does:
     (F11), and the custom MCP servers the Chairman added with their last
     test (ADR-041), and each tenant's own settings (time zone, briefing
     times, meeting day, names; white label A3), and its users and their
-    memberships (ADR-042). Every table has a ``tenant_id`` and sits
+    memberships (ADR-042) and the invites that bring people in (ADR-042
+    slice 4). Every table has a ``tenant_id`` and sits
     behind a database wall (row-level security, forced): each transaction
     names its tenant, and for project-level tables its workspace, through
     :meth:`Database.scoped`; one that names none is refused. The app connects
@@ -87,6 +88,7 @@ from agentzaaheen.core.store.custom_plugins import (
 from agentzaaheen.core.store.db import Database, DatabaseSettings, Scoped
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 from agentzaaheen.core.store.folders import FolderRow, HostTie, IndexedFile, LeftLaptop, LeftRow, LocalFolders
+from agentzaaheen.core.store.invites import InviteRole, InviteRow, InviteRows, Joiner
 from agentzaaheen.core.store.knowledge import (
     COMPANY,
     PRODUCTS,
@@ -230,7 +232,11 @@ __all__ = [
     "HostTrust",
     "HostUse",
     "IndexedFile",
+    "InviteRole",
+    "InviteRow",
+    "InviteRows",
     "ItemKind",
+    "Joiner",
     "Kept",
     "KeptTurn",
     "KillSwitchRows",

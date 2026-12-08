@@ -17,7 +17,14 @@ Without a gate (our server's copy, tests) nothing is asked and
 A session says **who** signed in (the passkey's user, ADR-042). Every closed
 route looks that person's role up again and makes them the request's
 :class:`~agentzaaheen.core.policy.Principal` (``api.principal.acting``); a
-person since disabled, or with no tenant role any more, is signed out.
+person since disabled, or with no membership any more, is signed out.
+
+A person who belongs to some workspaces only (no tenant-wide role, ADR-042
+slice 4) reaches their workspaces' routes (the workspace door checks each one),
+their own account and the few pages every person needs
+(:data:`ANY_MEMBER_ROUTES`); every other route answers them 404, as if it were
+not there, so the tenant's other workspaces never show through a tenant-wide
+page.
 """
 
 from __future__ import annotations
@@ -32,6 +39,7 @@ from pydantic import BaseModel, ConfigDict
 
 from agentzaaheen.core.api.agents import StepUpOptions
 from agentzaaheen.core.api.principal import act_as
+from agentzaaheen.core.api.workspaces import uses_door
 from agentzaaheen.core.auth import LONGEST, PasskeyError, SessionCheck, Sessions, SignInWait
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.sdk import get_logger, say
@@ -55,11 +63,40 @@ OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # along. It decides nothing: it moves the state and code into the page's fragment, and the page sends
         # them, signed in, to POST /api/oauth/finish (ADR-045).
         ("GET", "/api/oauth/callback"),
+        # An invite's link (ADR-042 slice 4): the page, and accepting it, come before the person has an
+        # account. Accepting waits after 5 failures in 10 minutes; the token never names itself in a log.
+        ("GET", "/invite"),
+        ("POST", "/api/invites/accept/options"),
+        ("POST", "/api/invites/accept"),
     }
 )
+# (method, route template) that every signed-in person reaches, one with workspace roles only too: their own
+# account, the frame of the page (the product's name), the list of the workspaces they have a role in, and
+# the Members page (which shows and changes only what their role in each scope allows).
+ANY_MEMBER_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/workspaces"),
+        ("GET", "/api/models"),
+        ("GET", "/api/settings"),
+        ("GET", "/api/passkeys"),
+        ("POST", "/api/passkeys/add/step-up-options"),
+        ("POST", "/api/passkeys/add/options"),
+        ("POST", "/api/passkeys/add"),
+        ("POST", "/api/passkeys/{ref}/rename"),
+        ("POST", "/api/passkeys/{ref}/remove/options"),
+        ("POST", "/api/passkeys/{ref}/remove"),
+        ("GET", "/api/members"),
+        ("POST", "/api/members/invites/options"),
+        ("POST", "/api/members/invites"),
+        ("POST", "/api/members/invites/{invite_id}/revoke"),
+        ("POST", "/api/members/{user_id}/role/options"),
+        ("POST", "/api/members/{user_id}/role"),
+    }
+)
+NOT_HERE = "access.not_found"  # a tenant-wide route, asked by a person with workspace roles only
 BY_BUTTON = "session.by_button"
 REPLACED = "session.replaced"
-NO_ACCESS = "session.no_access"  # the person was disabled, or lost their tenant role, since signing in
+NO_ACCESS = "session.no_access"  # the person was disabled, or lost every role, since signing in
 
 
 class SignIns(Protocol):
@@ -128,7 +165,10 @@ class SessionGate:
         user = self._sessions.who(token)
         checked = self._sessions.check(token, active=request.headers.get(ACTIVE_HEADER) == "1")
         if checked is SessionCheck.LIVE and user is not None:
-            act_as(await self._principal(token, user))
+            principal = await self._principal(token, user)
+            if not reaches(request.method, route, request.scope.get("route"), principal):
+                raise HTTPException(status_code=404, detail=NOT_HERE)
+            act_as(principal)
             return
         if checked is not SessionCheck.NONE:
             await self._ended(checked.value, user)
@@ -227,6 +267,17 @@ class SessionGate:
             await self._fresh_chats()
         except StoreError as exc:
             say(get_logger("agentzaaheen.session"), "chats_end_failed", code=exc.code.value)
+
+
+def reaches(method: str, path: str | None, route: object, principal: Principal) -> bool:
+    """Whether ``principal`` may reach this route at all: a tenant-wide role reaches every route.
+
+    A person with workspace roles only reaches their workspaces' routes (the door then checks which
+    workspace) and :data:`ANY_MEMBER_ROUTES`.
+    """
+    if principal.tenant_role is not None or principal.user_id is None:
+        return True
+    return (method, path) in ANY_MEMBER_ROUTES or uses_door(route)
 
 
 def session_routes(app: FastAPI, gate: SessionGate | None, refuse_foreign: Callable[..., Any]) -> None:

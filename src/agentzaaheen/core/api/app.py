@@ -40,6 +40,7 @@ from typing import Any, Protocol
 from uuid import UUID, uuid5
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -65,6 +66,7 @@ from agentzaaheen.core.api.knowledge import (
     KnowledgeSearch,
 )
 from agentzaaheen.core.api.logs import LogReader, log_routes
+from agentzaaheen.core.api.members import MembersApi, member_routes
 from agentzaaheen.core.api.model_hosts import ModelHostsApi, Rereading, model_host_routes
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
 from agentzaaheen.core.api.name_check import NameCheckApi, name_check_routes
@@ -97,7 +99,7 @@ from agentzaaheen.core.api.views import (
     ProjectDetail,
     ProjectSummary,
 )
-from agentzaaheen.core.api.workspaces import SCOPE_KEY, InWorkspace, WorkspaceDirectory
+from agentzaaheen.core.api.workspaces import SCOPE_KEY, InWorkspace, WorkspaceDirectory, visible
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.policy import Verdict
@@ -540,6 +542,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     name_check: NameCheckApi | None = None,
     own_passkeys: YourPasskeys | None = None,
     local_peers: Sequence[str] = (),
+    members: MembersApi | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
@@ -580,6 +583,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     alone (with a database, white label G24); without it the panel says it needs the laptop database.
     ``own_passkeys`` is the "Your passkeys" page: the signed-in person lists, adds, renames and removes
     their own passkeys (with a database, ADR-042 slice 3); without it the list is empty and read-only.
+    ``members`` is the Members page and the invite door (with a database, ADR-042 slice 4): people,
+    invites, roles per scope and disabling; without it the page is empty and invites cannot be accepted.
     ``folder_passages`` finds passages in a workspace's Our server folders for its chat (F18 slice 3a);
     given only when the chat's model is our own server, so a passage can never reach a cloud model.
     ``local_peers`` are exact addresses that also count as this computer for the first passkey with no
@@ -636,9 +641,10 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         return portfolio.project(workspace.slug) or ProjectDetail(project=_no_data(workspace), cards=())
 
     @app.get("/api/workspaces")
-    def list_workspaces() -> tuple[ProjectSummary, ...]:
+    def list_workspaces(request: Request) -> tuple[ProjectSummary, ...]:
+        # Only the workspaces this person has a role in (ADR-042): the others are not listed at all.
         listed = {p.id: p for p in portfolio.projects()}
-        return tuple(listed.get(w.slug) or _no_data(w) for w in directory.all())
+        return tuple(listed.get(w.slug) or _no_data(w) for w in visible(request))
 
     @app.get("/api/workspaces/{slug}")
     def get_workspace(workspace: InWorkspace) -> ProjectDetail:
@@ -676,6 +682,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     model_host_routes(app, model_hosts, _refuse_foreign, rereading)
     name_check_routes(app, name_check, _refuse_foreign)
     passkey_routes(app, own_passkeys, _refuse_foreign)
+    member_routes(app, members, session, _refuse_foreign)
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:
         """The conversation going on in this chat, read from the records (never from the page)."""
@@ -825,8 +832,16 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         return await answer(question, facts, uses_sample(detail), workspace, Documents.of(found), more=more)
 
     if static_dir is not None:
-        if not (static_dir / "index.html").is_file():
+        index = static_dir / "index.html"
+        if not index.is_file():
             raise FileNotFoundError(f"no built web UI in {static_dir} (run the dashboard build first)")
+
+        # An invite's link (``/invite#<token>``, ADR-042 slice 4) opens the page itself; the token after ``#``
+        # never reaches this server.
+        @app.get("/invite", include_in_schema=False)
+        def invite_page() -> FileResponse:
+            return FileResponse(index)
+
         app.mount("/", StaticFiles(directory=static_dir, html=True), name="ui")
 
     return app
