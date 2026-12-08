@@ -173,12 +173,19 @@ class InboxFact(_View):
     """The workspace's emails put on the escalation ladder in the window (ADR-045 E3): counts by class only.
 
     ``severe`` is L4, ``high`` is L3, ``other`` is L0 to L2. Never a subject, a sender or a body.
+    When the morning email report made it (:func:`~agentzaaheen.core.api.email_report.inbox_of`), it
+    also says how many emails were read (``new``), how many L3/L4 emails still wait for a person,
+    how many mailboxes need reconnecting and whether replies are held; ``new`` is ``None`` otherwise.
     """
 
     severe: int = Field(ge=0)
     high: int = Field(ge=0)
     other: int = Field(ge=0)
     drafts: int = Field(default=0, ge=0)  # reply drafts waiting for a person (ADR-045 E4): a count only
+    new: int | None = Field(default=None, ge=0)  # emails read since the last report (the morning report)
+    waiting: int = Field(default=0, ge=0)  # L3/L4 emails with no reply approved yet
+    reconnect: int = Field(default=0, ge=0)  # mailboxes that need connecting again
+    held: bool = False  # replies are held: no usable customer-name list
 
 
 def inbox_fact(classes: dict[str, int], drafts: int = 0) -> InboxFact | None:
@@ -225,8 +232,11 @@ class DailySummary(_View):
 
     @property
     def emails_waiting(self) -> bool:
-        """A severe (L4) or high-priority (L3) email came in, or a reply draft waits for a person."""
-        return self.inbox is not None and bool(self.inbox.severe or self.inbox.high or self.inbox.drafts)
+        """An L4 or L3 email came in or waits for a person, a reply draft waits, or a mailbox stopped."""
+        inbox = self.inbox
+        return inbox is not None and bool(
+            inbox.severe or inbox.high or inbox.drafts or inbox.waiting or inbox.reconnect
+        )
 
 
 def summarise(  # noqa: PLR0913  # the workspace, its cards, and each other fact, then the window
@@ -337,8 +347,11 @@ def _count(count: int, one: str, many: str | None = None) -> str:
     return f"{count} {one}" if count == 1 else f"{count} {many or one + 's'}"
 
 
-def first_line(summary: DailySummary) -> str:
-    """The summary in one line, from counts and our own words (the Board card and the briefing)."""
+def first_line(summary: DailySummary, *, inbox: bool = True) -> str:
+    """The summary in one line, from counts and our own words (the Board card and the briefing).
+
+    ``inbox=False`` leaves the emails out (the briefing's own email line carries them).
+    """
     parts: list[str] = []
     if not summary.sources and not summary.unread:
         # Nothing real was read: say so, never just "unknown" (and never 0).
@@ -368,16 +381,56 @@ def first_line(summary: DailySummary) -> str:
         parts.append(f"scout recommends {_count(len(summary.scout.recommended), 'role')}")
     if summary.board is not None:
         parts.append(_board_week(summary.board))
-    if summary.inbox is not None:
+    if summary.inbox is not None and inbox:
         parts.append(_inbox(summary.inbox))
     return "; ".join(parts) + "."
+
+
+def _reported(summary: DailySummary) -> bool:
+    """Whether the morning email report made this summary's inbox counts."""
+    return summary.inbox is not None and summary.inbox.new is not None
+
+
+def email_line(summaries: Sequence[DailySummary]) -> str | None:
+    """The briefing's one email line: counts and workspace names only, never an email's words (ADR-031).
+
+    "Email: Zaaheen 12 new, 2 need you, 1 severe; 3 drafts waiting." ``None`` when no
+    workspace has a morning email report.
+    """
+    parts: list[str] = []
+    drafts = reconnect = 0
+    held = False
+    for summary in summaries:
+        inbox = summary.inbox
+        if inbox is None or inbox.new is None:
+            continue
+        words = f"{summary.name} {inbox.new} new"
+        words += f", {inbox.waiting} need you" if inbox.waiting else ""
+        words += f", {inbox.severe} severe" if inbox.severe else ""
+        parts.append(words)
+        drafts += inbox.drafts
+        reconnect += inbox.reconnect
+        held = held or inbox.held
+    if not parts:
+        return None
+    if drafts:
+        parts.append(f"{_count(drafts, 'draft')} waiting")
+    if reconnect:
+        verb = "needs" if reconnect == 1 else "need"
+        parts.append(f"{_count(reconnect, 'mailbox', 'mailboxes')} {verb} reconnecting")
+    if held:
+        parts.append("replies held (customer-name list)")
+    return "Email: " + "; ".join(parts) + "."
 
 
 def _inbox(inbox: InboxFact) -> str:
     """The emails' line: severe and high-priority counts first, never an email's words."""
     flagged = [f"{inbox.severe} severe"] if inbox.severe else []
     flagged += [f"{inbox.high} high priority"] if inbox.high else []
-    waiting = f"; {_count(inbox.drafts, 'draft')} waiting" if inbox.drafts else ""
+    waiting = f"; {inbox.waiting} need a person" if inbox.waiting else ""
+    waiting += f"; {_count(inbox.drafts, 'draft')} waiting" if inbox.drafts else ""
+    if inbox.reconnect:
+        waiting += f"; {_count(inbox.reconnect, 'mailbox', 'mailboxes')} to reconnect"
     total = inbox.severe + inbox.high + inbox.other
     if not total:
         return f"no new emails{waiting}"
@@ -444,6 +497,8 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     ``claude`` the Board's Claude lines (runs that did not run, caps at 80%), written by
     ``llm_gateway.claude_lines`` from fixed templates; both come right after the count line, keys first.
     ``stops`` are the stop switches that are on (:func:`stop_lines`): they come first of all.
+    The email line (:func:`email_line`) comes after them; a project it covers leaves its emails out
+    of its own line, so nothing is said twice.
     """
     title = f"Agent Zaaheen briefing, {day.strftime('%a')} {day.day} {day.strftime('%b')}"
     lines: list[str] = []
@@ -461,10 +516,13 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     lines.extend(stops)
     lines.extend(keys)
     lines.extend(claude)
+    email = email_line(summaries)
+    if email is not None:
+        lines.append(email)
     end = "Details on the dashboard."
     used = sum(_bytes(line) for line in lines) + _bytes(end)
     for index, summary in enumerate(_worst_first(summaries)):
-        line = f"{summary.name}: {first_line(summary)}"
+        line = f"{summary.name}: {first_line(summary, inbox=not _reported(summary))}"
         if used + _bytes(line) > MAX_MESSAGE_BYTES - 60:  # room left for the "more" line
             lines.append(f"... and {_count(len(summaries) - index, 'more project')}.")
             break

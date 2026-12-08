@@ -31,20 +31,25 @@ Gmail or Outlook to a project from the Connectors tab, signing in with their own
   approves a draft with their passkey, and which the reader calls after each poll to settle sends that may
   have gone out and to check each sender daily. The leak check reads the customer names fresh each time;
   with no name list, nothing is sent.
+- **The morning email report.** :meth:`EmailWiring.morning_report` is handed to the daily summaries: each
+  morning it writes each workspace's report on that workspace's own board, by code
+  (:class:`~agentzaaheen.core.api.email_morning.EmailReporting`), and returns it in counts for the briefing.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api.email_connect import OAuthDesk, ProjectOAuth
+from agentzaaheen.core.api.email_morning import EmailReporting
 from agentzaaheen.core.api.email_sends import EmailSendPages
 from agentzaaheen.core.api.summary import InboxFact, inbox_fact
 from agentzaaheen.core.broker import BrokerError, KeySealer, open_credential
@@ -66,7 +71,7 @@ from agentzaaheen.core.policy.email_connect import (
 )
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.policy.email_send import EmailSending, SendOutcome, SendPlan, SendsPage
-from agentzaaheen.core.policy.reply_names import NoNamesConfirmed
+from agentzaaheen.core.policy.reply_names import NoNamesConfirmed, ReplyNames, reply_names
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
@@ -400,6 +405,20 @@ class EmailWiring:
             return
         async with PushClient(self._topic, transport=self._transport) as push:
             await push.send(title, message, priority="high")
+
+    async def morning_report(
+        self, workspace: WorkspaceRow, day: date, zone: ZoneInfo, start: datetime
+    ) -> InboxFact | None:
+        """Write the workspace's morning email report on its board (once a day) and return it in counts."""
+        reporting = EmailReporting(
+            await self._db(), self._tenant, connectors=frozenset(self.plans), names=self._reply_names,
+            clock=self._clock,
+        )  # fmt: skip
+        return await reporting.morning(workspace, day=day, zone=zone, start=start)
+
+    async def _reply_names(self) -> ReplyNames:
+        """Whether replies are held now: the same check the drafts page and the send make (fresh)."""
+        return await reply_names(None if self._names is None else await self._names(), self._no_names)
 
     async def inbox_fact(self, workspace: WorkspaceRow, since: datetime) -> InboxFact | None:
         """The workspace's emails by class since ``since`` and drafts waiting (the briefing): counts only."""

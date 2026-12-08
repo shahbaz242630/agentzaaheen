@@ -362,3 +362,36 @@ def test_the_inbox_counts_reach_the_summary_and_a_failed_read_is_listed() -> Non
     assert failed.inbox is None
     assert ("Inbox", "store.unavailable") in [(u.title, u.reason) for u in failed.unread]
     assert run_(Store()).inbox is None  # no mailbox wiring: no inbox line
+
+
+# ---- the morning email report (8 Dec 2026) ---------------------------------------------------------------
+
+
+def test_the_morning_email_report_makes_the_inbox_counts_for_the_day_from_local_midnight() -> None:
+    asked: list[tuple[str, date, ZoneInfo, datetime]] = []
+    reported = InboxFact(severe=1, high=0, other=2, drafts=1, new=3, waiting=1)
+
+    async def report(w: WorkspaceRow, day: date, zone: ZoneInfo, start: datetime) -> InboxFact | None:
+        asked.append((w.slug, day, zone, start))
+        return reported
+
+    async def old_counts(_w: WorkspaceRow, _since: datetime) -> InboxFact | None:
+        raise AssertionError("the report's counts are used, not the old ones")
+
+    summary = run_(Store(), email_report=report, inbox=old_counts)
+    assert summary.inbox == reported
+    # 8 Dec... here 25 Oct: midnight in Dubai is 20:00 UTC the day before
+    assert asked == [("eva", NOW.date(), DUBAI, datetime(2026, 10, 24, 20, 0, tzinfo=UTC))]
+
+
+def test_an_email_report_that_fails_is_listed_never_a_quiet_inbox() -> None:
+    async def down(_w: WorkspaceRow, _d: date, _z: ZoneInfo, _s: datetime) -> InboxFact | None:
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+
+    async def none(_w: WorkspaceRow, _d: date, _z: ZoneInfo, _s: datetime) -> InboxFact | None:
+        return None
+
+    failed = run_(Store(), email_report=down)
+    assert failed.inbox is None
+    assert ("Email report", "store.unavailable") in [(u.title, u.reason) for u in failed.unread]
+    assert run_(Store(), email_report=none).inbox is None  # no connected mailbox: no inbox line

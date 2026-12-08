@@ -473,9 +473,11 @@ export const LeftLaptop = z.strictObject({
 });
 export type LeftLaptop = z.infer<typeof LeftLaptop>;
 
+// "email-report": the morning email report, written by code. The board's GET gives everyone its counts only
+// (detail_hidden: the emails waiting for a person were left out); owners and admins read them in full.
 export const BoardMessage = z.strictObject({
   id: z.uuid(),
-  author: z.enum(["agent", "chairman", "secretary"]),
+  author: z.enum(["agent", "chairman", "secretary", "email-report"]),
   role: z.string().nullable(),
   kind: z.enum(["request", "discussion"]),
   body: z.string(),
@@ -485,6 +487,7 @@ export const BoardMessage = z.strictObject({
   answers: z.boolean(),
   thread_closed: z.boolean(),
   customer_side: z.boolean(),
+  detail_hidden: z.boolean().optional(),
 });
 export type BoardMessage = z.infer<typeof BoardMessage>;
 export const Board = z.strictObject({ messages: z.array(BoardMessage) });
@@ -675,9 +678,20 @@ export const DailySummary = z.strictObject({
     })
     .nullable()
     .default(null),
-  // A connected mailbox's emails in the window by class (ADR-045 E3): severe L4, high L3, other L0-L2.
+  // A connected mailbox's emails in the window by class (ADR-045 E3): severe L4, high L3, other L0-L2; drafts
+  // waiting (E4); and from the morning email report: emails read, L3/L4 waiting for a person, mailboxes to
+  // reconnect, replies held (older summaries have none of these).
   inbox: z
-    .strictObject({ severe: z.int().nonnegative(), high: z.int().nonnegative(), other: z.int().nonnegative() })
+    .strictObject({
+      severe: z.int().nonnegative(),
+      high: z.int().nonnegative(),
+      other: z.int().nonnegative(),
+      drafts: z.int().nonnegative().default(0),
+      new: z.int().nonnegative().nullable().default(null),
+      waiting: z.int().nonnegative().default(0),
+      reconnect: z.int().nonnegative().default(0),
+      held: z.boolean().default(false),
+    })
     .nullable()
     .default(null),
 });
@@ -1402,6 +1416,10 @@ export const api = {
   // The Chairman's own message (F14 slice 2b): in a channel, or answering a conversation (which reopens it).
   postToBoard: async (slug: string, message: BoardPost) =>
     (await postJson(`${workspacePath(slug)}/board`, message, BoardPosted)).message,
+  // The morning email reports in full (a POST: the waiting emails' senders and subjects are a customer's
+  // words), for owners and admins only; everyone else gets 403 and keeps the counts.
+  readEmailReports: async (slug: string) =>
+    (await postJson(`${workspacePath(slug)}/board/email-reports/read`, {}, Board)).messages,
   proposalOptions: async (slug: string, id: string) =>
     (await postJson(`${proposalPath(slug, id)}/options`, {}, PasskeyOptions)).options,
   approveProposal: (slug: string, id: string, credential: unknown) =>

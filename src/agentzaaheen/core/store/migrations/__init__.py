@@ -69,6 +69,7 @@ from agentzaaheen.core.store.migrations import (
     m0049_invites,
     m0050_embedding_size,
     m0051_no_customer_names,
+    m0052_email_report,
 )
 
 
@@ -139,6 +140,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(50, m0050_embedding_size.NAME, m0050_embedding_size.SQL),
     # 49 is taken by a slice built at the same time; versions only need to rise.
     Migration(51, m0051_no_customer_names.NAME, m0051_no_customer_names.SQL),
+    Migration(52, m0052_email_report.NAME, m0052_email_report.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

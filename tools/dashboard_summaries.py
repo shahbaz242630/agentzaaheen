@@ -12,7 +12,10 @@ the times below are their defaults:
    an archived workspace is left out. On **Mondays** (``board=True``) each
    summary also carries the message board's week in counts, and the Board
    Secretary writes the week's minutes into the workspace's ``board`` channel
-   once (F14 slice 3, ADR-038).
+   once (F14 slice 3, ADR-038). Each workspace with a connected mailbox also
+   gets its morning email report on its own board, once a day
+   (``core.api.email_morning``); its counts become the summary's inbox, and the
+   briefing's one email line (counts and workspace names only).
 2. **07:00, brief:** one Board message is built from today's summaries, saved,
    then sent to the Chairman's phone through ntfy. If it cannot be sent, why
    is saved and it is tried again every 15 minutes that day. Once it is
@@ -65,6 +68,7 @@ from agentzaaheen.core.policy.board import BOARD_SEATS
 from agentzaaheen.core.scheduler import (
     Plan,
     Schedule,
+    day_start,
     is_meeting_day,
     local_day,
     meeting_start,
@@ -105,6 +109,9 @@ ClaudeLines = Callable[[datetime], Awaitable[tuple[str, ...]]]
 ScheduleSource = Callable[[], Awaitable[Schedule]]
 # A workspace's emails by class since a time (ADR-045 E3): counts only; None when none was classified.
 Inbox = Callable[[WorkspaceRow, datetime], Awaitable[InboxFact | None]]
+# The morning email report for a workspace on a day (its zone, and the local midnight starting it): written
+# on its board once a day, and returned in counts; None when the workspace has no connected mailbox.
+EmailMorning = Callable[[WorkspaceRow, date, ZoneInfo, datetime], Awaitable[InboxFact | None]]
 
 
 class AlertLog:
@@ -161,6 +168,7 @@ class LaptopSummaries:
         check_every_s: float = CHECK_EVERY_S,
         board: bool = False,
         inbox: Inbox | None = None,
+        email_report: EmailMorning | None = None,
     ) -> None:
         self._control = control
         self._portfolio = portfolio
@@ -183,6 +191,7 @@ class LaptopSummaries:
         self._check_every_s = check_every_s
         self._board = board
         self._inbox = inbox
+        self._email_report = email_report  # when given, it makes the inbox counts (and the report)
         self._gathered: date | None = None
         self._next_try: datetime | None = None
         self._task: asyncio.Task[None] | None = None
@@ -305,7 +314,7 @@ class LaptopSummaries:
         agents = await self._agents_fact(workspace, start, not_read)
         scout = await self._scout_fact(workspace, not_read)
         board = await self._board_fact(workspace, day, not_read)
-        inbox = await self._inbox_fact(workspace, start, not_read)
+        inbox = await self._inbox_fact(workspace, day, start, not_read)
         alerts = (
             self._alerts.count(workspace.slug, start)
             if self._alerts is not None and workspace.slug in self._watched
@@ -328,9 +337,22 @@ class LaptopSummaries:
         )
 
     async def _inbox_fact(
-        self, workspace: WorkspaceRow, start: datetime, not_read: list[Unread]
+        self, workspace: WorkspaceRow, day: date, start: datetime, not_read: list[Unread]
     ) -> InboxFact | None:
-        """The workspace's emails by class since the window began; never "none" when it could not be read."""
+        """The workspace's emails in counts; never "none" when they could not be read.
+
+        With the morning email report, its counts (since the last report) after it is written once
+        today; else the emails by class since the window began.
+        """
+        if self._email_report is not None:
+            zone = self._schedule.zone  # read at the start of this check
+            try:
+                return await self._email_report(workspace, day, zone, day_start(day, zone))
+            except (StoreError, ValidationError) as exc:
+                code = exc.code.value if isinstance(exc, StoreError) else UNMAKEABLE
+                say(self._log, "email_report_failed", workspace=workspace.slug, code=code)
+                not_read.append(Unread(title="Email report", reason=code))
+                return None
         if self._inbox is None:
             return None
         try:

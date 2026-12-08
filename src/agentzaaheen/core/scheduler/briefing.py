@@ -92,12 +92,17 @@ def week_start(day: date, zone: ZoneInfo, gather_at: time = GATHER_AT) -> dateti
     return datetime.combine(day - timedelta(days=7), gather_at, tzinfo=zone).astimezone(UTC)
 
 
+def day_start(day: date, zone: ZoneInfo) -> datetime:
+    """Midnight starting ``day``, local, in UTC: a morning email report written since then is today's."""
+    return datetime.combine(day, time(0, 0), tzinfo=zone).astimezone(UTC)
+
+
 def meeting_start(day: date, zone: ZoneInfo) -> datetime:
     """Midnight starting the meeting day, local, in UTC: minutes written since then are this week's.
 
     Never :func:`week_start`: last Monday's minutes, written after 05:00, fall after it.
     """
-    return datetime.combine(day, time(0, 0), tzinfo=zone).astimezone(UTC)
+    return day_start(day, zone)
 
 
 def plan(  # noqa: PLR0913  # the time, the zone, what was done, and the two times of day

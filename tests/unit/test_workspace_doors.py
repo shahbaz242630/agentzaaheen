@@ -106,6 +106,9 @@ DOORS = {
     # connection row the reader read (settling a maybe, the sender's daily check); each send, sender and
     # stored email is read and kept only behind that workspace's wall.
     "src/agentzaaheen/core/policy/email_send.py",
+    # The morning email report: the workspace comes from the server's own list (the morning job); each
+    # report reads only that workspace's mailboxes and is written only on that workspace's own board.
+    "src/agentzaaheen/core/api/email_morning.py",
 }
 
 
