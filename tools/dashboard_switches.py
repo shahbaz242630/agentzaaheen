@@ -78,6 +78,7 @@ from agentzaaheen.core.policy import (
     LifecycleVerdict,
     McpCaller,
     McpVerdict,
+    Members,
     ModelHost,
     ModelHostControl,
     ModelKeyControl,
@@ -273,6 +274,7 @@ class LaptopSwitches:
         self._model_key: ModelKeyControl | None = None
         self._tenant_settings: TenantSettingsControl | None = None
         self._own_passkeys: OwnPasskeys | None = None
+        self._members: Members | None = None
         self._custom_mcp: DashboardCustomMcp | None = None
         self._mcp_control: CustomMcpControl | None = None
         self._custom_plugins: DashboardCustomPlugins | None = None
@@ -698,6 +700,22 @@ class LaptopSwitches:
         if self._own_passkeys is None:
             self._own_passkeys = OwnPasskeys(self._db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock)
         return self._own_passkeys
+
+    # ---- the Members page and the invite door (ADR-042 slice 4)
+
+    @property
+    def site(self) -> Site:
+        """Where passkeys work, and so where an invite's link opens."""
+        return self._site
+
+    async def members(self) -> Members:
+        """People, invites, roles and accepting an invite (opens the database on first use)."""
+        passkeys = await self._passkeys_now()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        if self._members is None:
+            self._members = Members(self._db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock)
+        return self._members
 
     async def schedule(self, zone: ZoneInfo | None = None) -> Schedule:
         """The morning schedule from the saved settings; ``zone`` (given at start) wins over the saved one."""

@@ -787,6 +787,39 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="A signed-in person added, renamed or removed one of their passkeys on the Your passkeys "
         "page; the audit log keeps the same decision.",
     ),
+    "invite_created": LogEvent(
+        "info",
+        what="An invite for the role {role} was made by {actor}.",
+        why="An owner or admin made an invite on the Members page with their own passkey (ADR-042); its "
+        "link works once, for 72 hours, and only its hash is kept.",
+    ),
+    "invite_accepted": LogEvent(
+        "info",
+        what="An invite was used: {actor} joined, with a new passkey on their own device.",
+        why="Someone opened an invite's link, chose a name and made a passkey (ADR-042); the person, their "
+        "role and their passkey were saved together, and the invite cannot be used again.",
+        next="If nobody you invited just joined, disable that person on the Members page.",
+    ),
+    "invite_decided": LogEvent(
+        "warning",
+        what="Joining with an invite ({action}) was refused as {verdict}.",
+        why="The invite was unknown, already used, revoked, lapsed or no longer allowed, or the passkey "
+        "did not check out (ADR-042); every bad invite gets the same answer.",
+        next="Ask whoever invited you for a new link; if nobody is joining, someone may be guessing links.",
+    ),
+    "invite_waiting": LogEvent(
+        "warning",
+        what="Joining with an invite now waits 1 minute.",
+        why="Five tries to use an invite failed within 10 minutes (ADR-042), so tries pause to stop "
+        "guessing.",
+        next="If nobody is joining right now, someone may be guessing invite links; keep links private.",
+    ),
+    "members_decided": LogEvent(
+        "info",
+        what="A change on the Members page ({action}) ended as {verdict}.",
+        why="An owner or admin invited someone, revoked an invite, changed a role or disabled a person "
+        "(ADR-042); the audit log keeps the same decision.",
+    ),
     "passkey_first_run_set_up": LogEvent(
         "warning",
         what="The first passkey was set up on this computer's sign-in page, with no code.",

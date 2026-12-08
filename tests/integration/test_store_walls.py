@@ -35,6 +35,8 @@ from agentzaaheen.core.store import (
     DailySummaries,
     GivenMcpTool,
     IndexedFile,
+    InviteRow,
+    InviteRows,
     KillSwitchRows,
     KnowledgeRows,
     LocalFolders,
@@ -158,6 +160,18 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
                 created_by=CHAIRMAN,
                 created_at=NOW,
             ),
+        )
+        # An invite into this workspace (0049): only its token's hash, behind the tenant wall.
+        await InviteRows(db.scoped(TENANT)).add(
+            InviteRow(
+                invite_id=uuid4(),
+                role="member",
+                project_id=PROJECT,
+                token_sha256=b"h" * 32,
+                created_by="user:0f0f0f0f-0000-4000-8000-000000000001",
+                created_at=NOW,
+                expires_at=NOW + timedelta(hours=72),
+            )
         )
         await RoleVersionRows(db.scoped(TENANT)).put(
             RoleVersion("monitoring", "f" * 64, {"ROLE.md": "# Monitoring"}, "read", NOW)

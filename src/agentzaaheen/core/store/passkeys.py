@@ -110,6 +110,27 @@ class Recovered:
     revoked: int
 
 
+async def add_passkey_in(conn: Connection, tenant_id: UUID, row: PasskeyRow, user_id: UUID) -> object:
+    """Add ``row`` for ``user_id`` in the caller's transaction; its credential id, or None if already kept.
+
+    Used by the store's own writes and by accepting an invite (the person, their membership and their
+    first passkey in one transaction).
+    """
+    require_aware(row.created_at)
+    return await conn.fetchval(
+        _ADD,
+        tenant_id,
+        row.credential_id,
+        row.public_key,
+        row.sign_count,
+        row.created_by or f"user:{user_id}",  # empty: the person it belongs to added it
+        row.created_at,
+        row.rp_id,
+        user_id,
+        row.name,
+    )
+
+
 class PasskeyRows:
     """Repository for passkeys."""
 
@@ -135,18 +156,7 @@ class PasskeyRows:
         return None if record is None else PasskeyRow(**dict(record))
 
     async def _add_in(self, conn: Connection, row: PasskeyRow, user_id: UUID) -> object:
-        return await conn.fetchval(
-            _ADD,
-            self._tenant,
-            row.credential_id,
-            row.public_key,
-            row.sign_count,
-            row.created_by or f"user:{user_id}",  # empty: the person it belongs to added it
-            row.created_at,
-            row.rp_id,
-            user_id,
-            row.name,
-        )
+        return await add_passkey_in(conn, self._tenant, row, user_id)
 
     async def add_first(self, row: PasskeyRow, new_owner: UUID | None = None) -> bool:
         """Store the tenant's first passkey, for its owner (made now, as ``new_owner``, on a fresh install).

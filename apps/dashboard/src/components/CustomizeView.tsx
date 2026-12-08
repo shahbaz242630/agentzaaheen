@@ -35,6 +35,7 @@ import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
 import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
 import { SettingsPanel, settingsProblem } from "./SettingsPanel";
+import { MembersPanel } from "./MembersPanel";
 import { YourPasskeysPanel } from "./YourPasskeysPanel";
 import {
   FIELD_BOX,
@@ -57,7 +58,7 @@ type Shelf = "yours" | "discover";
 // The MCP tab holds custom MCP servers (ADR-041), and "keys" the passkey and the keys it guards (both only
 // with switches: they live in the laptop database). Settings are the tenant's own (white label A3): shown
 // always, changed only with switches.
-type Tab = Kind | "mcp" | "keys" | "settings";
+type Tab = Kind | "mcp" | "keys" | "members" | "settings";
 
 const TABS: { kind: Tab; label: string }[] = [
   { kind: "connector", label: "Connectors" },
@@ -65,6 +66,7 @@ const TABS: { kind: Tab; label: string }[] = [
   { kind: "plugin", label: "Plugins" },
   { kind: "mcp", label: "MCP" },
   { kind: "keys", label: "Passkeys" },
+  { kind: "members", label: "Members" },
   { kind: "settings", label: "Settings" },
 ];
 
@@ -199,14 +201,16 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
     // What is set up: the passkey, and each key saved with it.
     keys: [passkey?.enrolled, claudeKey?.saved, serverToken?.saved, modelKey?.saved].filter(Boolean).length,
     settings: 0, // not counted: there is always one set
+    members: 0, // counted on the tab itself
   };
-  const tabs = TABS.filter(({ kind }) => (kind !== "keys" && kind !== "mcp") || page.switches);
+  const tabs = TABS.filter(({ kind }) => (kind !== "keys" && kind !== "mcp" && kind !== "members") || page.switches);
   const shown = {
     connector: connectors.length,
     skill: skills.length,
     plugin: plugins.length,
     mcp: 0,
     keys: 0,
+    members: 0,
     settings: 0,
   }[tab];
   const problems = page.problems.filter((p) => p.kind === tab);
@@ -419,7 +423,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
               className={TAB}
             >
               {label}
-              {kind !== "settings" && (
+              {kind !== "settings" && kind !== "members" && (
                 <>
                   {" "}
                   <span className="ml-0.5 font-mono text-xs text-muted tabular">{counts[kind]}</span>
@@ -429,7 +433,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
           ))}
         </div>
       </div>
-      {tab !== "keys" && tab !== "mcp" && tab !== "settings" && (
+      {tab !== "keys" && tab !== "mcp" && tab !== "members" && tab !== "settings" && (
         <div className="flex flex-wrap items-center gap-3">
           <div role="group" aria-label="Show" className={SEG_GROUP}>
             {(["yours", "discover"] as const).map((value) => (
@@ -471,6 +475,10 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
           )}
           <ModelHostsPanel canSign={canSign} />
           <NameCheckPanel focus={focusNames} />
+        </div>
+      ) : tab === "members" ? (
+        <div className="max-w-[760px]">
+          <MembersPanel />
         </div>
       ) : tab === "mcp" ? (
         mcp !== null ? (

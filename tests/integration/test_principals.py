@@ -89,12 +89,15 @@ def test_a_persons_role_is_their_active_tenant_wide_membership(test_db: ScratchD
 
     assert _with_people(test_db, check) == [
         Principal(role=Role.OWNER, user_id=LEGACY_OWNER_ID),
-        Principal(role=Role.ADMIN, user_id=ADMIN_ID),  # the workspace membership gives no tenant role
+        # The workspace membership gives no tenant role; it is carried as a workspace role (ADR-042 slice 4).
+        Principal(role=Role.ADMIN, user_id=ADMIN_ID, workspace_roles=((EVA, Role.MEMBER),)),
         None,
     ]
 
 
-def test_a_disabled_person_or_one_with_only_a_workspace_role_is_nobody_here(test_db: ScratchDb) -> None:
+def test_a_disabled_person_is_nobody_and_one_with_only_a_workspace_role_sees_only_that_workspace(
+    test_db: ScratchDb,
+) -> None:
     worker, gone = uuid4(), uuid4()
 
     async def check(db: Database) -> list[Principal | None]:
@@ -111,7 +114,14 @@ def test_a_disabled_person_or_one_with_only_a_workspace_role_is_nobody_here(test
             await principal_of(db, TENANT, ADMIN_ID),
         ]
 
-    assert _with_people(test_db, check) == [Principal(role=Role.MEMBER, user_id=gone), None, None, None]
+    # Slice 4: someone with only a workspace role is somebody there (and a viewer of nothing else).
+    only_eva = ((EVA, Role.MEMBER),)
+    assert _with_people(test_db, check) == [
+        Principal(role=Role.MEMBER, user_id=gone),
+        None,
+        Principal(role=Role.VIEWER, user_id=worker, tenant_role=None, workspace_roles=only_eva),
+        Principal(role=Role.VIEWER, user_id=ADMIN_ID, tenant_role=None, workspace_roles=only_eva),
+    ]
 
 
 def test_the_owner_from_before_is_found_first_and_old_rows_show_under_their_name(test_db: ScratchDb) -> None:

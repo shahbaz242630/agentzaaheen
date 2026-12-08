@@ -66,6 +66,7 @@ from agentzaaheen.core.store.migrations import (
     m0045_folder_host_tie,
     m0047_email_triage_settings,
     m0048_email_sends,
+    m0049_invites,
     m0050_embedding_size,
     m0051_no_customer_names,
 )
@@ -134,6 +135,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     # 46 is taken by a slice built at the same time; versions only need to rise.
     Migration(47, m0047_email_triage_settings.NAME, m0047_email_triage_settings.SQL),
     Migration(48, m0048_email_sends.NAME, m0048_email_sends.SQL),
+    Migration(49, m0049_invites.NAME, m0049_invites.SQL),
     Migration(50, m0050_embedding_size.NAME, m0050_embedding_size.SQL),
     # 49 is taken by a slice built at the same time; versions only need to rise.
     Migration(51, m0051_no_customer_names.NAME, m0051_no_customer_names.SQL),
