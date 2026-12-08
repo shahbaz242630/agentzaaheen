@@ -925,6 +925,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The site address was removed: the dashboard now answers at localhost only.",
         why="The owner removed it on the Customize page, confirmed with their own passkey.",
     ),
+    "site_sessions_ended": LogEvent(
+        "info",
+        what="Sign-ins made at the old site address were ended ({count}).",
+        why="The owner moved or removed the site address, so sessions started there no longer count.",
+        next="Sign in again at the new address with a passkey made there.",
+    ),
+    "first_passkey_not_set_up": LogEvent(
+        "warning",
+        what="No passkey is set up yet: the first one is set up with no code from this computer's own page.",
+        why="Until the first passkey exists, whoever reaches that page first can make it (ADR-SEC-015).",
+        next="Open the dashboard at http://localhost on this computer and set up Windows Hello now, before "
+        "putting any tunnel or reverse proxy in front of it.",
+    ),
     "site_address_unusable": LogEvent(
         "warning",
         what="The saved site address was not used ({code}): the dashboard answers at localhost only.",

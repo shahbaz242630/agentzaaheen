@@ -19,13 +19,14 @@ from agentzaaheen.core.auth import (
     PasskeyUser,
     Site,
     approve_options,
+    challenge_of,
     credential_id_of,
     credential_ref,
     enrol_options,
     verify_approval,
     verify_enrol,
 )
-from agentzaaheen.core.auth.passkeys import USER_ID
+from agentzaaheen.core.auth.passkeys import MAX_MANY_CHALLENGES, USER_ID
 from tests.fixtures.soft_authenticator import SoftAuthenticator, b64url
 
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
@@ -240,3 +241,54 @@ def test_the_site_origin_must_be_a_plain_web_address() -> None:
     with pytest.raises(ValueError, match="should match pattern"):
         Site(origin="javascript:alert(1)")
     assert Site(origin="http://localhost:9000").rp_id == "localhost"
+
+
+def test_sign_in_challenges_stay_open_side_by_side_and_each_is_used_once() -> None:
+    # Asking for sign-in options in a loop never replaces the challenge someone is signing (ADR-042 §8).
+    clock = Clock()
+    challenges = Challenges(clock)
+    mine = challenges.issue_many(SIGN_IN)
+    for _ in range(50):
+        challenges.issue_many(SIGN_IN)
+    assert challenges.take_many(SIGN_IN, mine) == mine
+    with pytest.raises(PasskeyError, match=r"passkey.no_challenge"):
+        challenges.take_many(SIGN_IN, mine)  # used once
+    with pytest.raises(PasskeyError, match=r"passkey.no_challenge"):
+        challenges.take_many(SIGN_IN, b"x" * 32)  # one never issued
+    with pytest.raises(PasskeyError, match=r"passkey.no_challenge"):
+        challenges.take_many(SIGN_IN, None)
+    late = challenges.issue_many(SIGN_IN)
+    clock.now += CHALLENGE_TTL + timedelta(seconds=1)
+    with pytest.raises(PasskeyError, match=r"passkey.challenge_expired"):
+        challenges.take_many(SIGN_IN, late)
+
+
+def test_at_most_a_bounded_number_of_sign_in_challenges_are_kept() -> None:
+    challenges = Challenges(Clock())
+    first = challenges.issue_many(SIGN_IN)
+    for _ in range(MAX_MANY_CHALLENGES):
+        challenges.issue_many(SIGN_IN)
+    with pytest.raises(PasskeyError, match=r"passkey.no_challenge"):
+        challenges.take_many(SIGN_IN, first)  # the oldest made room
+
+
+def test_the_challenge_an_answer_signed_is_read_from_its_client_data() -> None:
+    challenge = b"s" * 32
+    answer = SoftAuthenticator().sign(approve_options(SITE, challenge, []))
+    assert challenge_of(answer) == challenge
+    assert challenge_of({}) is None
+    assert challenge_of({"response": {"clientDataJSON": "!!"}}) is None
+    assert challenge_of({"response": {"clientDataJSON": b64url(b"not json")}}) is None
+    assert challenge_of({"response": {"clientDataJSON": b64url(b'{"challenge": 5}')}}) is None
+
+
+def test_a_sign_in_answer_holds_only_for_the_challenge_it_signed() -> None:
+    challenges = Challenges(Clock())
+    device = SoftAuthenticator()
+    known = enrolled(device)
+    one, two = challenges.issue_many(SIGN_IN), challenges.issue_many(SIGN_IN)
+    answer = device.sign(approve_options(SITE, two, []))
+    taken = challenges.take_many(SIGN_IN, challenge_of(answer))
+    assert taken == two
+    assert verify_approval(SITE, taken, answer, [known])[0] == known
+    assert challenges.take_many(SIGN_IN, one) == one  # the other stays open until used

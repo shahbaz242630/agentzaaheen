@@ -7,18 +7,19 @@ passkey can never be made there (nor through any proxy), and a mailbox's redirec
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
-from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.api.app import REQUEST_HEADER, _local_page_only
 from agentzaaheen.core.api.registry import registry_page
-from agentzaaheen.core.api.session import COOKIE, SessionGate
-from agentzaaheen.core.api.sites import PROXY_HEADERS, SiteDoor, base_here, origin_here, secure_here
+from agentzaaheen.core.api.session import COOKIE, SITE_COOKIE, SessionGate
+from agentzaaheen.core.api.sites import PROXY_HEADERS, SITE_KEY, SiteDoor, base_here, origin_here, secure_here
 from agentzaaheen.core.auth import Site, Sites, current_site, site_of
 from agentzaaheen.core.policy import Principal, SavedSite, SiteVerdict
 from tests.unit.test_api_session import GOOD, NOW, Clock, FakeSignIns
@@ -151,13 +152,15 @@ def test_signing_in_at_the_site_sets_a_secure_strict_host_only_cookie(tmp_path: 
     client.post("/api/session/options", json={}, headers=AT_SITE)
     response = client.post("/api/session", json={"credential": GOOD}, headers=AT_SITE)
     assert response.status_code == 200
-    cookie = response.headers["set-cookie"].lower()
-    assert cookie.startswith(f"{COOKIE}=")
-    assert "; secure" in cookie
-    assert "samesite=strict" in cookie
-    assert "httponly" in cookie
-    assert "domain=" not in cookie  # the browser sends it back to this host only
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith(f"{SITE_COOKIE}=")  # __Host-: Secure, Path=/, no Domain, or the browser drops it
+    assert "; secure" in cookie.lower()
+    assert "path=/" in cookie.lower()
+    assert "samesite=strict" in cookie.lower()
+    assert "httponly" in cookie.lower()
+    assert "domain=" not in cookie.lower()  # the browser sends it back to this host only
     out = client.post("/api/session/sign-out", json={}, headers=AT_SITE)
+    assert out.headers["set-cookie"].startswith(f"{SITE_COOKIE}=")
     assert "; secure" in out.headers["set-cookie"].lower()
 
 
@@ -165,9 +168,10 @@ def test_signing_in_at_localhost_keeps_its_plain_http_cookie(tmp_path: Path) -> 
     client = at(app_with(tmp_path, sites()), "http://localhost:8765")
     client.post("/api/session/options", json={}, headers=AT_LOCAL)
     response = client.post("/api/session", json={"credential": GOOD}, headers=AT_LOCAL)
-    cookie = response.headers["set-cookie"].lower()
-    assert "; secure" not in cookie
-    assert "samesite=strict" in cookie
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith(f"{COOKIE}=")
+    assert "; secure" not in cookie.lower()
+    assert "samesite=strict" in cookie.lower()
 
 
 # ---- the first passkey: never at the site, never through a proxy
@@ -333,3 +337,88 @@ def test_without_a_database_the_site_address_is_read_only(tmp_path: Path) -> Non
     assert client.get("/api/settings/site").json()["switches"] is False
     refused = client.post("/api/settings/site", json={"address": SITE}, headers=AT_LOCAL)
     assert (refused.status_code, refused.json()["detail"]) == (503, "site.read_only")
+
+
+# ---- each host on its own: failed sign-ins, sessions (security review M1, L1)
+
+
+def test_failed_sign_ins_at_the_site_never_make_localhost_wait(tmp_path: Path) -> None:
+    app = app_with(tmp_path, sites())
+    remote, local = at(app, "https://team.example.com"), at(app, "http://localhost:8765")
+    for _ in range(5):
+        remote.post("/api/session/options", json={}, headers=AT_SITE)
+        assert (
+            remote.post("/api/session", json={"credential": {"id": "x"}}, headers=AT_SITE).status_code == 403
+        )
+    waiting = remote.post("/api/session/options", json={}, headers=AT_SITE)
+    assert (waiting.status_code, waiting.json()["detail"]) == (429, "session.wait")
+    assert local.post("/api/session/options", json={}, headers=AT_LOCAL).status_code == 200
+    assert local.post("/api/session", json={"credential": GOOD}, headers=AT_LOCAL).status_code == 200
+
+
+def build_with_gate(tmp_path: Path) -> tuple[FastAPI, SessionGate]:
+    (tmp_path / "index.html").write_text("<!doctype html>", encoding="utf-8")
+    gate = SessionGate(FakeSignIns(), Clock())
+    app = create_app(SamplePortfolio(NOW), static_dir=tmp_path, sites=sites(), session=gate)
+    return app, gate
+
+
+def test_a_session_counts_only_at_the_host_it_was_started_at(tmp_path: Path) -> None:
+    app, _gate = build_with_gate(tmp_path)
+    remote, local = at(app, "https://team.example.com"), at(app, "http://localhost:8765")
+    signed_in(remote, AT_SITE)
+    signed_in(local, AT_LOCAL)
+    site_token, local_token = remote.cookies.get(SITE_COOKIE), local.cookies.get(COOKIE)
+    assert site_token
+    assert local_token
+    assert remote.get("/api/workspaces").status_code == 200
+    assert local.get("/api/workspaces").status_code == 200
+    # A token copied to the other host, under either cookie name, is no session there.
+    for client, name, token in (
+        (at(app, "http://localhost:8765"), COOKIE, site_token),
+        (at(app, "https://team.example.com"), SITE_COOKIE, local_token),
+        (at(app, "https://team.example.com"), COOKIE, site_token),  # the site's token under the plain name
+    ):
+        client.cookies.set(name, token)
+        assert client.get("/api/workspaces").status_code == 401
+        assert client.get("/api/session").json()["signed_in"] is False
+    assert remote.get("/api/workspaces").status_code == 200  # the real sessions were not touched
+
+
+def test_moving_the_site_address_ends_every_session_made_there(tmp_path: Path) -> None:
+    app, gate = build_with_gate(tmp_path)
+    remote, local = at(app, "https://team.example.com"), at(app, "http://localhost:8765")
+    signed_in(remote, AT_SITE)
+    signed_in(local, AT_LOCAL)
+    assert asyncio.run(gate.end_at("team.example.com")) == 1
+    assert remote.get("/api/workspaces").status_code == 401
+    assert local.get("/api/workspaces").status_code == 200
+
+
+# ---- the first passkey is never made through a proxy speaking HTTP/1.0 (security review L4)
+
+
+def first_run_request(version: str) -> Request:
+    scope = {
+        "type": "http",
+        "http_version": version,
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/passkey/first",
+        "raw_path": b"/api/passkey/first",
+        "query_string": b"",
+        "headers": [(b"host", b"localhost:8765"), (b"origin", b"http://localhost:8765")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8765),
+        SITE_KEY: LOCAL,
+    }
+    return Request(scope)
+
+
+def test_the_first_passkey_is_never_made_over_http_1_0() -> None:
+    # nginx's plain `proxy_pass http://localhost:8765;` sends HTTP/1.0 with Host: localhost and no
+    # forwarding header; no browser speaks HTTP/1.0 to localhost.
+    _local_page_only(first_run_request("1.1"))
+    with pytest.raises(HTTPException) as refused:
+        _local_page_only(first_run_request("1.0"))
+    assert (refused.value.status_code, refused.value.detail) == (403, "passkey.not_local")

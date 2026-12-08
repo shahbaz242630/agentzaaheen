@@ -1029,7 +1029,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     page = registry_for(flagged, registry=registry, uptime=uptime, backends=backends, repos=repos)
     # The owner's site address (ADR-042 §8): only where sign-in is on. Without sign-in every request acts
     # as the owner, so such a copy must never answer anything but this computer's own address.
-    site_address = LaptopSiteAddress(switches, sites) if switches is not None and not ns.no_sign_in else None
+    sign_in_gate = _gate(switches, directory, clock) if not ns.no_sign_in else None
+    site_address = (
+        LaptopSiteAddress(switches, sites, end_sessions_at=sign_in_gate.end_at)
+        if switches is not None and sign_in_gate is not None
+        else None
+    )
     app = create_app(
         chosen,
         static_dir=static_dir,
@@ -1068,7 +1073,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         email_settings=LaptopEmailSettings(switches) if switches is not None else None,  # ADR-045 E3 lists
         board=LaptopBoard(switches) if switches is not None else None,
         folders=laptop_folders,
-        session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
+        session=sign_in_gate,
         owner=switches.owner if switches is not None else None,  # who acts when nobody signs in
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
         if switches is not None and listed_docs

@@ -45,7 +45,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from agentzaaheen.core.api.agents import StepUpOptions
 from agentzaaheen.core.api.connections import ConnectionsPage
 from agentzaaheen.core.api.principal import acting
-from agentzaaheen.core.api.session import COOKIE
+from agentzaaheen.core.api.session import session_token
 from agentzaaheen.core.api.sites import base_here
 from agentzaaheen.core.api.workspaces import InWorkspace, WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError
@@ -340,7 +340,7 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
             lambda: control.start(
                 connector, body.client_id.strip(), body.client_secret, body.credential, principal=acting(),
                 channel=Channel.DASHBOARD, now=now(), redirect_uri=redirect_uri,
-                binding=session_binding(request.cookies.get(COOKIE)), tenant=_tenant(body),
+                binding=session_binding(session_token(request)), tenant=_tenant(body),
             )
         )  # fmt: skip
         if outcome.verdict is not OAuthVerdict.STARTED or outcome.url is None:
@@ -369,7 +369,7 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         outcome = await guarded(
             lambda: control.start_sender(
                 connector, body.credential, principal=acting(), channel=Channel.DASHBOARD, now=now(),
-                redirect_uri=redirect_uri, binding=session_binding(request.cookies.get(COOKIE)),
+                redirect_uri=redirect_uri, binding=session_binding(session_token(request)),
             )
         )  # fmt: skip
         if outcome.verdict is not OAuthVerdict.SENDER_STARTED or outcome.url is None:
@@ -419,7 +419,7 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         outcome = await guarded(
             lambda: control.finish(
                 body.state, body.code, body.error, principal=acting(), channel=Channel.DASHBOARD, now=at,
-                binding=session_binding(request.cookies.get(COOKIE)),
+                binding=session_binding(session_token(request)),
             )
         )  # fmt: skip
         if outcome.verdict in DONE or outcome.verdict in PROVEN:

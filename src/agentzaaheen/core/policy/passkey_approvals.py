@@ -2,7 +2,7 @@
 
 Set-up with a code works only while the dashboard was started with a one-time
 code (``--recover-owner``, or its old name ``--enrol-passkey``; it must be sent
-back); five wrong codes close it until the next start. With no passkey yet it
+back); five wrong codes at one host close it there until the next start. With no passkey yet it
 sets up the first one. Once passkeys exist it is **recovery** (ADR-042 §10):
 the start-up code printed at the host's terminal stays the root of trust, so
 it adds a new passkey for an owner and, unless the start said to keep them,
@@ -62,6 +62,7 @@ from agentzaaheen.core.auth import (
     SignInWait,
     Site,
     approve_options,
+    challenge_of,
     credential_id_of,
     current_site,
     enrol_options,
@@ -147,7 +148,7 @@ class PasskeyApprovals:
         self._code = enrol_code
         self._recover_user = recover_user
         self._keep_others = keep_others
-        self._wrong = 0
+        self._wrong: dict[str, int] = {}  # wrong codes per host: 5 at the site never close localhost
         self._clock = clock
         self._challenges_by: dict[str, Challenges] = {}  # each host's own open challenges
         self._first_run = first_run
@@ -200,8 +201,12 @@ class PasskeyApprovals:
 
         The passkey is found by the credential id the answer names, among the tenant's active passkeys,
         and must have been made for this host. Raises :class:`PasskeyError` when it does not hold.
+        Sign-in keeps several challenges open at once, so the one this answer signed is the one taken.
         """
-        challenge = self._challenges.take(key)
+        if key == SIGN_IN:
+            challenge = self._challenges.take_many(SIGN_IN, challenge_of(answer))
+        else:
+            challenge = self._challenges.take(key)
         credential_id = credential_id_of(answer)
         row = None if credential_id is None else await self._rows.by_credential(credential_id)
         if row is None:
@@ -232,17 +237,21 @@ class PasskeyApprovals:
         row = await self._rows.active()
         return PasskeyOverview(
             enrolled=row is not None,
-            enrolment_open=self._code is not None and self._wrong < MAX_WRONG_CODES,
+            enrolment_open=self._code is not None and self._wrong_here() < MAX_WRONG_CODES,
             first_run_open=self._first_run and row is None and is_local(self.site),
             set_up_at=None if row is None else row.created_at,
             keeps_others=self._keep_others,
         )
 
+    def _wrong_here(self) -> int:
+        """Wrong start-up codes typed at the host this request came through (each host counts its own)."""
+        return self._wrong.get(self.site.rp_id, 0)
+
     def _check_code(self, code: str) -> None:
-        if self._code is None or self._wrong >= MAX_WRONG_CODES:
+        if self._code is None or self._wrong_here() >= MAX_WRONG_CODES:
             raise PasskeyError("passkey.enrol_closed")
         if not hmac.compare_digest(code.encode(), self._code.encode()):
-            self._wrong += 1
+            self._wrong[self.site.rp_id] = self._wrong_here() + 1
             raise PasskeyError("passkey.wrong_code")
 
     async def _for_whom(self) -> PasskeyUser:
@@ -462,7 +471,7 @@ class PasskeyApprovals:
         """Options for Windows Hello to sign in (ADR-SEC-010): no list, the device offers its own passkeys."""
         if not await self._any():
             raise PasskeyError(Verdict.NO_PASSKEY.value)
-        return approve_options(self.site, self._challenges.issue(SIGN_IN), [])
+        return approve_options(self.site, self._challenges.issue_many(SIGN_IN), [])
 
     async def sign_in(self, answer: dict[str, object]) -> UUID | None:
         """Who signed the open sign-in challenge (the passkey's user), or None; audited either way."""

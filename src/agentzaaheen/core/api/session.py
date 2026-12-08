@@ -7,8 +7,12 @@ the sign-in screen can always load.
 Signing in is one Windows Hello touch; the session lives in a cookie that holds
 a random token, HttpOnly and SameSite=Strict, kept here only as a hash; Secure
 at the owner's https site address (ADR-042 §8) and whenever served over https.
-The cookie names no domain, so a browser sends it only to the host that set it:
-a sign-in at localhost is not one at the site address, and the other way round.
+The cookie names no domain, so a browser sends it only to the host that set it;
+at the site address it is named ``__Host-az_session``. Each session also keeps
+the host it was started at and counts only there, so a token copied to the
+other host is no session; moving or removing the site address ends every
+session started at it. Failed sign-ins are counted per host: failures at the
+site address never make sign-in wait at localhost.
 
 A call counts as a person's action, and so restarts the 3 idle hours, only
 when the page marks it with ``X-AgentZaaheen-Active: 1``; anything automatic
@@ -42,14 +46,17 @@ from pydantic import BaseModel, ConfigDict
 
 from agentzaaheen.core.api.agents import StepUpOptions
 from agentzaaheen.core.api.principal import act_as
+from agentzaaheen.core.api.sites import remote_here, secure_here, site_here
 from agentzaaheen.core.api.workspaces import uses_door
-from agentzaaheen.core.api.sites import secure_here
-from agentzaaheen.core.auth import LONGEST, PasskeyError, SessionCheck, Sessions, SignInWait
+from agentzaaheen.core.auth import LOCAL_RP_ID, LONGEST, PasskeyError, SessionCheck, Sessions, SignInWait
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import StoreError
 
 COOKIE = "az_session"
+# At the site address: a browser keeps a __Host- cookie only if Secure, Path=/ and with no Domain, so it can
+# never be set for, or by, another host name (ADR-042 §8).
+SITE_COOKIE = "__Host-az_session"
 ACTIVE_HEADER = "X-AgentZaaheen-Active"
 # (method, route template) that answer without a session: everything needed to get one.
 OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
@@ -101,6 +108,23 @@ NOT_HERE = "access.not_found"  # a tenant-wide route, asked by a person with wor
 BY_BUTTON = "session.by_button"
 REPLACED = "session.replaced"
 NO_ACCESS = "session.no_access"  # the person was disabled, or lost every role, since signing in
+SITE_CHANGED = "session.site_changed"  # the site address it was started at was moved or removed
+
+
+def host_here(request: Request) -> str:
+    """The host name (passkey ``rp_id``) this request came through: ``localhost`` or the site address's."""
+    site = site_here(request)
+    return LOCAL_RP_ID if site is None else site.rp_id
+
+
+def cookie_name(request: Request) -> str:
+    """The session cookie's name here: ``__Host-az_session`` at the site address, else ``az_session``."""
+    return SITE_COOKIE if remote_here(request) else COOKIE
+
+
+def session_token(request: Request) -> str | None:
+    """The session token this request's cookie holds at this host (the other host's cookie never counts)."""
+    return request.cookies.get(cookie_name(request))
 
 
 class SignIns(Protocol):
@@ -153,19 +177,34 @@ class SessionGate:
         """``fresh_chats`` ends every chat conversation; it runs whenever a sign-in starts or ends (F19)."""
         self._sign_ins = sign_ins
         self._fresh_chats = fresh_chats
+        self._clock = clock
         self._sessions = Sessions(clock)
-        self._wait = SignInWait(clock)
+        self._waits: dict[str, SignInWait] = {}  # one per host: failures at the site never block localhost
+
+    def _wait(self, request: Request) -> SignInWait:
+        """The wait after failed sign-ins at the host this request came through."""
+        here = host_here(request)
+        found = self._waits.get(here)
+        if found is None:
+            found = self._waits[here] = SignInWait(self._clock)
+        return found
+
+    def _token(self, request: Request) -> str | None:
+        """This request's session token, if it names a session started at this very host (else None)."""
+        token = session_token(request)
+        return token if self._sessions.host_of(token) == host_here(request) else None
 
     async def require(self, request: Request) -> None:
         """Let the request through only with a live session (or to an open route); else 401.
 
         With a live session, the person who signed in, with their role now, is who the request acts for.
+        A session counts only at the host it was started at: a token taken to the other host is no session.
         """
         act_as(None)
         route = getattr(request.scope.get("route"), "path", None)
         if (request.method, route) in OPEN_ROUTES:
             return
-        token = request.cookies.get(COOKIE)
+        token = self._token(request)
         user = self._sessions.who(token)
         checked = self._sessions.check(token, active=request.headers.get(ACTIVE_HEADER) == "1")
         if checked is SessionCheck.LIVE and user is not None:
@@ -194,11 +233,11 @@ class SessionGate:
 
     def signed_in(self, request: Request) -> bool:
         """Whether this request carries a live session (does not count as a person's action)."""
-        return self._sessions.check(request.cookies.get(COOKIE), active=False) is SessionCheck.LIVE
+        return self._sessions.check(self._token(request), active=False) is SessionCheck.LIVE
 
-    async def options(self) -> dict[str, Any]:
-        """Options for the sign-in signature, unless sign-in must wait."""
-        if self._wait.waiting():
+    async def options(self, request: Request) -> dict[str, Any]:
+        """Options for the sign-in signature, unless sign-in must wait at this host."""
+        if self._wait(request).waiting():
             raise HTTPException(status_code=429, detail="session.wait")
         try:
             return await self._sign_ins.sign_in_options()
@@ -209,7 +248,8 @@ class SessionGate:
 
     async def sign_in(self, request: Request, response: Response, credential: dict[str, Any]) -> None:
         """Check the signed answer; if it holds, start a session and set its cookie. Else 403 (or 429)."""
-        if self._wait.waiting():
+        wait = self._wait(request)
+        if wait.waiting():
             raise HTTPException(status_code=429, detail="session.wait")
         try:
             who = await self._sign_ins.sign_in(credential)
@@ -218,23 +258,27 @@ class SessionGate:
         if who is None:
             log = get_logger("agentzaaheen.session")
             say(log, "sign_in_failed")
-            if self._wait.failed():
+            if wait.failed():
                 say(log, "sign_in_waiting")
             raise HTTPException(status_code=403, detail="session.sign_in_failed")
-        self._wait.succeeded()
+        wait.succeeded()
         await self.start(request, response, who)
 
     async def start(self, request: Request, response: Response, user_id: UUID) -> None:
-        """Start a session for ``user_id``, just proven by Windows Hello (sign-in or a new passkey)."""
+        """Start a session for ``user_id``, just proven by Windows Hello (sign-in or a new passkey).
+
+        It counts at this host only. At the site address the cookie is ``__Host-`` named: the browser keeps
+        it only as Secure, for this exact host, at Path=/.
+        """
         self.end_cookie(request)  # a browser holds one session at most
-        started = self._sessions.start(user_id)
+        started = self._sessions.start(user_id, host_here(request))
         say(get_logger("agentzaaheen.session"), "session_started", actor=f"user:{user_id}")
         if started.ended_oldest:  # this person's oldest sign-in made room for this one, audited as theirs
             await self._ended(REPLACED, user_id)
         else:
             await self._end_chats()  # a new sign-in starts every chat afresh (after a restart, too)
         response.set_cookie(
-            COOKIE,
+            cookie_name(request),
             started.token,
             max_age=int(LONGEST.total_seconds()),
             path="/",
@@ -245,16 +289,26 @@ class SessionGate:
 
     def end_cookie(self, request: Request) -> bool:
         """End the session this request carries, without auditing; whether one was live."""
-        return self._sessions.end(request.cookies.get(COOKIE))
+        return self._sessions.end(self._token(request))
 
     async def sign_out(self, request: Request, response: Response) -> None:
         """End this browser's session (audited if one was live) and clear its cookie."""
-        user = self._sessions.who(request.cookies.get(COOKIE))
+        user = self._sessions.who(self._token(request))
         if self.end_cookie(request):
             await self._ended(BY_BUTTON, user)
         response.delete_cookie(
-            COOKIE, path="/", secure=secure_here(request), httponly=True, samesite="strict"
+            cookie_name(request), path="/", secure=secure_here(request), httponly=True, samesite="strict"
         )
+
+    async def end_at(self, rp_id: str) -> int:
+        """End every session started at the host ``rp_id`` (the site address moved or was removed); how many.
+
+        Each is audited as that person's, ``session.site_changed``.
+        """
+        ended = self._sessions.end_at(rp_id)
+        for user_id in ended:
+            await self._ended(SITE_CHANGED, user_id)
+        return len(ended)
 
     async def _ended(self, reason: str, user_id: UUID | None = None) -> None:
         log = get_logger("agentzaaheen.session")
@@ -301,8 +355,8 @@ def session_routes(app: FastAPI, gate: SessionGate | None, refuse_foreign: Calla
         return SessionOut(required=True, signed_in=gate.signed_in(request))
 
     @app.post("/api/session/options", dependencies=[Depends(refuse_foreign)])
-    async def options() -> StepUpOptions:
-        return StepUpOptions(options=await ready().options())
+    async def options(request: Request) -> StepUpOptions:
+        return StepUpOptions(options=await ready().options(request))
 
     @app.post("/api/session", dependencies=[Depends(refuse_foreign)])
     async def sign_in(answer: SignInAnswer, request: Request, response: Response) -> SessionOut:

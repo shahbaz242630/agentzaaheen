@@ -20,7 +20,8 @@ no restart.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+import inspect
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -87,9 +88,12 @@ class SiteAddressControl:
         *,
         passkeys: PasskeyApprovals,
         clock: Callable[[], datetime],
-        on_change: Callable[[str | None], None] | None = None,
+        on_change: Callable[[str | None], Awaitable[object] | None] | None = None,
     ) -> None:
-        """``on_change`` is told the address saved (or ``None``), so the web door answers it at once."""
+        """``on_change`` is told each address saved (``None``: removed); it may be a coroutine.
+
+        The web door then answers it at once, and sessions started at an address no longer used end.
+        """
         self._tenant_id = tenant_id
         self._rows = TenantSettingsRows(db.scoped(tenant_id))
         self._ledger = Ledger(db, tenant_id)
@@ -131,7 +135,9 @@ class SiteAddressControl:
             return await self._decided(SiteVerdict.PASSKEY_FAILED, now, principal, cleared=cleared)
         await self._rows.put_site(address, changed_by=principal.actor, changed_at=now, step_up_at=signed_at)
         if self._on_change is not None:
-            self._on_change(address)
+            told = self._on_change(address)
+            if inspect.isawaitable(told):
+                await told
         log = get_logger("agentzaaheen.settings")
         if cleared:
             say(log, "site_address_cleared")

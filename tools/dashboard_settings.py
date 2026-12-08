@@ -54,15 +54,41 @@ class LaptopSettings:
 class LaptopSiteAddress:
     """The site address routes' view of the database (ADR-042 §8); a save is answered at once by ``sites``."""
 
-    def __init__(self, switches: LaptopSwitches, sites: Sites) -> None:
+    def __init__(
+        self,
+        switches: LaptopSwitches,
+        sites: Sites,
+        end_sessions_at: Callable[[str], Awaitable[int]] | None = None,
+    ) -> None:
+        """``end_sessions_at`` ends every session started at a host (the sign-in gate's ``end_at``)."""
         self._switches = switches
         self._sites = sites
+        self._end_sessions_at = end_sessions_at
 
     async def _control(self) -> SiteAddressControl:
-        return await self._switches.site_address_control(self._sites.set_remote)
+        return await self._switches.site_address_control(self._changed)
+
+    async def _changed(self, address: str | None) -> None:
+        """Answer the new address at once; sessions started at an address no longer in use end."""
+        old = self._sites.remote
+        self._sites.set_remote(address)
+        new = self._sites.remote
+        if old is not None and (new is None or new.rp_id != old.rp_id) and self._end_sessions_at is not None:
+            ended = await self._end_sessions_at(old.rp_id)
+            say(get_logger("agentzaaheen.settings"), "site_sessions_ended", count=ended)
 
     async def load(self) -> None:
-        """At start: answer the saved site address, if any (one the rules now refuse is left out, said)."""
+        """At start: answer the saved site address, if any (one the rules now refuse is left out, said).
+
+        With no passkey yet it also warns: the first one must be made at this computer before any tunnel
+        or proxy is put in front (a proxy that adds no header of its own would look like this computer).
+        """
+        if not (await self._switches.passkey()).enrolled:
+            say(get_logger("agentzaaheen.settings"), "first_passkey_not_set_up")
+            print(
+                "dashboard: no passkey is set up yet. Set up the first one now, at http://localhost on this "
+                "computer, before putting any tunnel or reverse proxy in front of the dashboard."
+            )
         saved = await (await self._control()).read()
         if saved.address is None:
             return

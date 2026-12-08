@@ -137,6 +137,48 @@ def test_a_challenge_made_at_one_host_is_never_answered_at_the_other(test_db: Sc
     assert ("session.sign_in", "deny", "passkey.no_challenge") in audit(test_db, "session.sign_in")
 
 
+def test_asking_for_sign_in_options_in_a_loop_never_replaces_the_one_being_signed(test_db: ScratchDb) -> None:
+    async def body() -> bool:
+        clock, local = Clock(), SoftAuthenticator()
+        async with open_db(test_db.app_url) as db:
+            passkeys = passkeys_on(db, clock)
+            owner = await enrol(passkeys, local)
+            remote = await site_passkey(db, clock)
+            later = passkeys_on(db, clock, code=None)
+            with through(REMOTE):
+                mine = await later.sign_in_options()
+                for _ in range(20):  # someone else at the site address, asking again and again
+                    await later.sign_in_options()
+                return await later.sign_in(remote.sign(mine)) == owner.user_id
+
+    assert run(body()) is True
+
+
+def test_wrong_codes_at_the_site_never_close_recovery_at_localhost(test_db: ScratchDb) -> None:
+    async def body() -> list[object]:
+        clock, local = Clock(), SoftAuthenticator()
+        async with open_db(test_db.app_url) as db:
+            await enrol(passkeys_on(db, clock), local)
+            recovery = passkeys_on(db, clock, keep_others=True)
+            shown: list[object] = []
+            with through(REMOTE):
+                for _ in range(5):
+                    try:
+                        await recovery.enrol_options("ffffffff")
+                    except PasskeyError as exc:
+                        shown.append(exc.code)
+                try:
+                    await recovery.enrol_options(CODE)
+                except PasskeyError as exc:
+                    shown.append(exc.code)
+                shown.append((await recovery.overview()).enrolment_open)
+            shown.append((await recovery.overview()).enrolment_open)  # still open at localhost
+            shown.append("challenge" in await recovery.enrol_options(CODE))
+            return shown
+
+    assert run(body()) == [*["passkey.wrong_code"] * 5, "passkey.enrol_closed", False, True, True]
+
+
 def test_the_tenants_first_passkey_is_never_made_at_the_site_address(test_db: ScratchDb) -> None:
     async def body() -> list[object]:
         clock = Clock()

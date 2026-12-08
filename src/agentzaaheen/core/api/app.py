@@ -310,7 +310,9 @@ def _local_page_only(
     header must be there (a browser always sends it on a POST) and name localhost, and the caller must be
     this computer. On the laptop the dashboard listens on 127.0.0.1 only, so this computer is loopback.
     Never at the site address, and never a request a reverse proxy or tunnel passed on (its headers show
-    it): through one, every request seems to come from this computer (ADR-042 §8).
+    it): through one, every request seems to come from this computer (ADR-042 §8). Nor over HTTP/1.0:
+    no browser speaks it to localhost, while nginx's ``proxy_pass`` does by default, even with no
+    forwarding header set (the dashboard also warns at start until the first passkey exists).
 
     ``local_peers`` (the self-host bundle, ADR-044): inside a container the browser on the host does not
     arrive from 127.0.0.1 but from the container network's gateway, the host's own end of the port
@@ -329,6 +331,7 @@ def _local_page_only(
             or not local_caller
             or (site is not None and not is_local(site))
             or proxied(request)
+            or request.scope.get("http_version") == "1.0"
         ):
             say(get_logger("agentzaaheen.api"), "passkey_first_run_not_local")
             raise HTTPException(status_code=403, detail="passkey.not_local")

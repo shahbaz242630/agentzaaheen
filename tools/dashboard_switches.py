@@ -692,7 +692,9 @@ class LaptopSwitches:
             )
         return self._tenant_settings
 
-    async def site_address_control(self, on_change: Callable[[str | None], None]) -> SiteAddressControl:
+    async def site_address_control(
+        self, on_change: Callable[[str | None], Awaitable[object] | None]
+    ) -> SiteAddressControl:
         """The owner's site address (ADR-042 §8), with the same passkeys; ``on_change`` hears each save."""
         passkeys = await self._passkeys_now()
         if self._db is None:  # pragma: no cover  # _open always sets it
