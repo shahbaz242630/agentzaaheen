@@ -144,6 +144,8 @@ def test_a_read_names_nobody_so_it_answers_the_count_only() -> None:
         "sending": SENDING_LATER,
         "drafts": [],
         "name_check": None,
+        "names": None,
+        "no_names_at": None,
     }
     assert fake.calls == [("page", None)]
 
@@ -157,6 +159,8 @@ def test_a_member_sees_the_count_only() -> None:
         "sending": SENDING_LATER,
         "drafts": [],
         "name_check": None,
+        "names": None,
+        "no_names_at": None,
     }
 
 

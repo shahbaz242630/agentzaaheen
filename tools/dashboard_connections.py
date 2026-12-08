@@ -91,6 +91,7 @@ from agentzaaheen.core.policy.connections import (
     recheck_probe,
 )
 from agentzaaheen.core.policy.custom_mcp import StepUp
+from agentzaaheen.core.policy.reply_names import NoNamesConfirmed
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
@@ -825,12 +826,14 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
     classifier: Classifier | None = None,
     sender_names: SenderNames | None = None,
     names: Callable[[], Awaitable[NameSource | None]] | None = None,
+    no_names: NoNamesConfirmed | None = None,
 ) -> ConnectionsWiring | None:
     """The wiring for this run: only with ``--switches`` (the laptop database); otherwise ``None``.
 
     ``classifier`` sorts new emails with the chat's model; it asks ``data_allowed`` for each email (ADR-046
     slice 4, ``GatedClassifier``), and with none emails are sorted by code rules alone (ADR-045 E3).
-    ``sender_names`` takes the names email senders gave, for the customer-name check (G24).
+    ``sender_names`` takes the names email senders gave, for the customer-name check (G24); ``no_names`` is
+    the owner's word that there are no customer names (without it an empty list holds every reply).
     """
     if laptop is None:
         return None
@@ -855,6 +858,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         topic=topic,
         sender_names=sender_names,
         names=names,  # the send's leak check reads the customer names fresh (ADR-SEC-002)
+        no_names=no_names,
     )
     return ConnectionsWiring(
         found,

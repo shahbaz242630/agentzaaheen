@@ -4,11 +4,14 @@
 // many codes it holds, which services fed it last and what each said, and when. An admin turns it on (the key
 // is made on this computer, used at once with no restart), reads a project's Paddle and Stripe again, or adds
 // names typed one per line (the text goes to the server once and is cleared from the page).
+// While the list holds no names, every email reply is held (Chairman, 8 Dec 2026): the panel says so plainly, and
+// the owner alone may confirm "we have no customer names" with their own passkey; an admin can take it back.
 import { CircleCheck, Fingerprint, Plus, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type NameCheck, type NameProject } from "../api";
 import { ago } from "../format";
+import { PASSKEY_PROBLEM, PasskeyProblem, confirmNoNamesWithPasskey } from "../passkey";
 import { BADGE, BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_ALERT, NOTE_PLAIN, NOTE_WARN } from "./ui/controlStyles";
 import { Panel } from "./ui/Panel";
 import { StateTag } from "./ui/StateTag";
@@ -26,11 +29,72 @@ const PROBLEM: Record<string, string> = {
   "name_check.bad_names": "The names could not be sent. Please try again.",
   "name_check.read_only": "The name check needs the laptop database. Start the dashboard with --switches.",
   "name_check.store_unavailable": "The laptop database did not answer. Try again in a moment.",
+  "name_check.has_names": "The list already holds names, so there is nothing to confirm: replies are checked against them.",
+  "name_check.passkey_failed": "Windows Hello did not confirm it, so nothing changed.",
+  "name_check.no_vault": "There is no passkey here to confirm with. Set up your passkey first.",
 };
 
-function explain(failure: unknown): string {
-  const known = failure instanceof ApiError && failure.code !== null ? PROBLEM[failure.code] : undefined;
+// Saying there are no customer names is the owner's alone (with their own passkey).
+const CONFIRM_PROBLEM: Record<string, string> = {
+  "name_check.not_allowed": "Only the owner can confirm that there are no customer names, with their own passkey.",
+  "passkey.no_passkey": "There is no passkey here to confirm with. Set up your passkey first.",
+};
+
+function explain(failure: unknown, extra: Record<string, string> = {}): string {
+  if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
+  const code = failure instanceof ApiError ? failure.code : null;
+  const known = code !== null ? (extra[code] ?? PROBLEM[code]) : undefined;
   return known ?? "That did not work. Please try again.";
+}
+
+function day(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+}
+
+interface EmptyListProps {
+  page: NameCheck;
+  busy: boolean;
+  onConfirm: () => void;
+  onWithdraw: () => void;
+}
+
+// While the list is empty: replies are held, or the owner confirmed there are no customer names (and when).
+function EmptyList({ page, busy, onConfirm, onWithdraw }: EmptyListProps) {
+  if (page.replies_held) {
+    return (
+      <div className="mx-4 mt-3 flex flex-col gap-2">
+        <p className={NOTE_WARN}>
+          <strong>Empty list: email replies are held.</strong> No customer names are in the list yet, so the check
+          could not catch another customer's name in a reply. Every email reply draft is held and nothing is sent
+          until names are added (from Paddle, Stripe, email senders or typed below), or the owner confirms you have
+          no customer names.
+        </p>
+        <div>
+          <button type="button" className={BUTTON} disabled={busy} onClick={onConfirm}>
+            <Fingerprint className="size-4" aria-hidden="true" />
+            Confirm we have no customer names
+          </button>
+        </div>
+        <p className="text-[12.5px] text-muted">
+          The owner only, with their own passkey. Once any name is added, the list is used again.
+        </p>
+      </div>
+    );
+  }
+  if (page.no_names_at === null) return null;
+  return (
+    <div className="mx-4 mt-3 flex flex-col gap-2">
+      <p className={NOTE_PLAIN}>
+        Owner confirmed no customer names on {day(page.no_names_at)}. Email replies are not held for the empty list;
+        they are still checked for secrets and customer details, and once any name is added the list is used.
+      </p>
+      <div>
+        <button type="button" className={BUTTON_GHOST} disabled={busy} onClick={onWithdraw}>
+          Take it back and hold replies again
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function codes(n: number): string {
@@ -181,7 +245,11 @@ export function NameCheckPanel({ focus = false }: { focus?: boolean }) {
     if (focus && node !== null && "scrollIntoView" in node) node.scrollIntoView({ block: "start" });
   }, [focus]);
 
-  async function change(call: () => Promise<NameCheck>, said: string | null = null): Promise<boolean> {
+  async function change(
+    call: () => Promise<NameCheck>,
+    said: string | null = null,
+    problems: Record<string, string> = {},
+  ): Promise<boolean> {
     setBusy(true);
     setProblem(null);
     setDone(null);
@@ -190,7 +258,7 @@ export function NameCheckPanel({ focus = false }: { focus?: boolean }) {
       setDone(said);
       return true;
     } catch (failure) {
-      setProblem(explain(failure));
+      setProblem(explain(failure, problems));
       return false;
     } finally {
       setBusy(false);
@@ -234,6 +302,18 @@ export function NameCheckPanel({ focus = false }: { focus?: boolean }) {
           <p className="mx-4 mt-3 text-[13px] text-body" role="status">
             {done}
           </p>
+        )}
+        {page !== null && page.switches && page.on && (
+          <EmptyList
+            page={page}
+            busy={busy}
+            onConfirm={() => {
+              void change(confirmNoNamesWithPasskey, "Confirmed: you have no customer names.", CONFIRM_PROBLEM);
+            }}
+            onWithdraw={() => {
+              void change(() => api.withdrawNoNames(), "Taken back: email replies are held while the list is empty.");
+            }}
+          />
         )}
         {found === null ? (
           <p className="px-4 py-3 text-[13px] text-muted">Loading the customer-name check…</p>

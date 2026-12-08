@@ -35,6 +35,7 @@ OWNER_ONLY = {
     Operation.EDIT_POLICY,
     Operation.TRUST_MODEL_HOST,  # customer data may go to a model host: the owner's word (ADR-046)
     Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's word (ADR-SEC-002 rule 3)
+    Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
 }
 
 
@@ -278,3 +279,15 @@ def test_email_triage_lists_follow_the_direction_of_risk() -> None:
     assert not unsigned.allowed
     assert may_on_dashboard(Role.ADMIN, Operation.LOWER_EMAIL_TRIAGE, NOW)
     assert not may_on_dashboard(Role.MEMBER, Operation.RAISE_EMAIL_TRIAGE, NOW)
+
+
+def test_only_the_owner_says_there_are_no_customer_names_and_an_admin_may_take_it_back() -> None:
+    assert ACCESS[Operation.CONFIRM_NO_CUSTOMER_NAMES] == Rule(Role.OWNER, step_up=True)
+    assert ACCESS[Operation.WITHDRAW_NO_CUSTOMER_NAMES] == Rule(Role.ADMIN, step_up=False)
+    assert not may_on_dashboard(Role.ADMIN, Operation.CONFIRM_NO_CUSTOMER_NAMES, NOW)
+    assert may_on_dashboard(Role.OWNER, Operation.CONFIRM_NO_CUSTOMER_NAMES, NOW)
+    assert not authorize(
+        Role.OWNER, Operation.CONFIRM_NO_CUSTOMER_NAMES, Channel.DASHBOARD, step_up_at=None, now=NOW
+    ).allowed
+    assert may_on_dashboard(Role.ADMIN, Operation.WITHDRAW_NO_CUSTOMER_NAMES, NOW)
+    assert not may_on_dashboard(Role.MEMBER, Operation.WITHDRAW_NO_CUSTOMER_NAMES, NOW)

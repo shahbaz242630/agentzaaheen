@@ -23,6 +23,14 @@ More names only make every check stricter, so none of this needs a passkey;
 it is an admin's (``TURN_ON_NAME_CHECK``, ``FILL_NAME_CHECK``). Logs and audit
 entries carry counts and codes only. The last fill of each project is read
 back from its audit entry (``name_check.filled``), so no table is needed.
+
+- **No customer names** (Chairman, 8 Dec 2026): while the list is empty, email
+  replies are held as with no list (:mod:`~agentzaaheen.core.policy.reply_names`).
+  :meth:`NameCheck.confirm_no_names` lets the owner say "we have no customer
+  names" for the key in use (the owner's alone, with their own passkey:
+  ``CONFIRM_NO_CUSTOMER_NAMES``), only while the list is empty;
+  :meth:`NameCheck.withdraw_no_names` takes it back at once (an admin's). Both
+  are audited (``name_check.no_names_confirmed``, ``name_check.no_names_withdrawn``).
 """
 
 from __future__ import annotations
@@ -36,18 +44,32 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID, uuid4
 
+from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.llm_gateway import KeyedPrinter, NameKey, prints_of
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome, DetailValue
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
+from agentzaaheen.core.policy.reply_names import NoNamesRead
 from agentzaaheen.core.sdk import SourceError, get_logger, say
-from agentzaaheen.core.store import AuditRows, Database, NamePrints, StoreError, WorkspaceRow, WorkspaceRows
+from agentzaaheen.core.store import (
+    AllNamePrints,
+    AuditRows,
+    Database,
+    NamePrints,
+    NoNamesRow,
+    NoNamesRows,
+    StoreError,
+    WorkspaceRow,
+    WorkspaceRows,
+)
 
 TURNED_ON = "name_check.turned_on"
 FILLED = "name_check.filled"
 EMAIL_NAMES = "name_check.email_names"
 TYPED = "name_check.typed"
+NO_NAMES_CONFIRMED = "name_check.no_names_confirmed"  # the owner said there are no customer names
+NO_NAMES_WITHDRAWN = "name_check.no_names_withdrawn"  # that word was taken back: replies are held again
 REFUSED = "name_check.refresh_refused"  # a Refresh that was not allowed, or came while the check was off
 SYSTEM = "system:name-check"  # the daily fill and the mailbox reader act as this
 MAX_TYPED_NAMES = 5_000  # lines in one typed batch
@@ -67,6 +89,22 @@ class NameCheckVerdict(StrEnum):
     KEY_UNUSABLE = "name_check.key_unusable"  # a key file is there, but it could not be read
     NO_NAMES = "name_check.no_names"  # the typed box held no line
     TOO_MANY = "name_check.too_many"  # more than MAX_TYPED_NAMES lines or MAX_TYPED_CHARS characters
+    HAS_NAMES = "name_check.has_names"  # the list holds names: there is nothing to confirm
+    NEEDS_PASSKEY = "name_check.needs_passkey"  # sign it with the owner's own passkey, then send it again
+    PASSKEY_FAILED = "name_check.passkey_failed"
+    NO_VAULT = "name_check.no_vault"  # no passkeys here to sign with
+
+
+class NoNamesSigner(Protocol):
+    """The owner's own passkey signing one exact change (``PasskeyApprovals`` in real use)."""
+
+    async def step_up_options(self, purpose: str, by: Principal | None = None) -> dict[str, object]:
+        """Options to sign exactly ``purpose``, offering only ``by``'s own passkeys."""
+        ...
+
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
+        """When ``by``'s good signature for exactly ``purpose`` was checked, or ``None``."""
+        ...
 
 
 class KeyFile(Protocol):
@@ -135,10 +173,21 @@ class ProjectNames:
 
 @dataclass(frozen=True)
 class NameCheckStatus:
-    """Whether the check is on, and each active project's counts."""
+    """Whether the check is on, each active project's counts, and where the whole list stands.
+
+    ``codes``: the fingerprints email replies are checked against (every project, archived ones too).
+    ``no_names``: the owner's word that there are no customer names, for the key in use (``None``: not given).
+    """
 
     on: bool
     projects: tuple[ProjectNames, ...]
+    codes: int = 0
+    no_names: NoNamesRow | None = None
+
+
+def no_names_purpose(tenant_id: UUID, key_id: str) -> str:
+    """The challenge's purpose: the owner's word for exactly this tenant and this name key."""
+    return f"step:no_customer_names:{tenant_id}:{key_id}"
 
 
 class NameCheck:
@@ -153,6 +202,7 @@ class NameCheck:
         key_file: KeyFile,
         feeds: NameFeeds = no_feeds,
         clock: Callable[[], datetime],
+        passkeys: Callable[[], Awaitable[NoNamesSigner | None]] | None = None,
     ) -> None:
         self._database = database
         self._tenant = tenant_id
@@ -160,6 +210,8 @@ class NameCheck:
         self._file = key_file
         self._feeds = feeds
         self._clock = clock
+        self._passkeys = passkeys  # the owner's own passkey, for saying there are no customer names
+        self._no_names = NoNamesRead(database, tenant_id, key)
         self._lock = asyncio.Lock()  # one fill at a time: the daily one and a button never interleave
         self._log = get_logger("agentzaaheen.name_check")
 
@@ -199,7 +251,104 @@ class NameCheck:
                     typed_at=None if typed is None else typed.at,
                 )
             )
-        return NameCheckStatus(on=printer is not None, projects=tuple(projects))
+        if printer is None:
+            return NameCheckStatus(on=False, projects=tuple(projects))
+        return NameCheckStatus(
+            on=True,
+            projects=tuple(projects),
+            codes=await self._codes(printer),
+            no_names=await self._no_names.confirmed(),
+        )
+
+    async def _codes(self, printer: KeyedPrinter) -> int:
+        """How many fingerprints email replies are checked against (as the leak check reads them)."""
+        db = await self._database()
+        return len(await AllNamePrints(db.scoped(self._tenant)).made_with(printer.key_id))
+
+    # ---- the owner's word that there are no customer names (Chairman, 8 Dec 2026)
+
+    async def _confirmable(self, principal: Principal, now: datetime) -> KeyedPrinter | NameCheckVerdict:
+        """The key the owner may confirm for now, or why not (as if signing at ``now``)."""
+        if not authorize(
+            principal.role, Operation.CONFIRM_NO_CUSTOMER_NAMES, Channel.DASHBOARD, step_up_at=now, now=now
+        ).allowed:
+            return NameCheckVerdict.NOT_ALLOWED
+        printer = self._key.printer
+        if printer is None:
+            return NameCheckVerdict.OFF
+        if await self._codes(printer):
+            return NameCheckVerdict.HAS_NAMES
+        return printer
+
+    async def _signer(self) -> NoNamesSigner | None:
+        return None if self._passkeys is None else await self._passkeys()
+
+    async def no_names_options(self, principal: Principal) -> dict[str, object]:
+        """Options for the owner's own passkey to confirm there are no customer names; refused if not now."""
+        found = await self._confirmable(principal, self._clock())
+        if isinstance(found, NameCheckVerdict):
+            raise PasskeyError(found.value)
+        signer = await self._signer()
+        if signer is None:
+            raise PasskeyError(NameCheckVerdict.NO_VAULT.value)
+        return await signer.step_up_options(no_names_purpose(self._tenant, found.key_id), by=principal)
+
+    async def confirm_no_names(
+        self, credential: dict[str, object] | None, principal: Principal
+    ) -> NameCheckVerdict:
+        """Save the owner's word that there are no customer names, once their own passkey signed it."""
+        now = self._clock()
+        verdict = await self._confirmed(credential, principal, now)
+        if verdict is not NameCheckVerdict.NEEDS_PASSKEY:
+            say(self._log, "name_check_no_names_decided", action="confirm", verdict=verdict.value)
+            await self._audit(NO_NAMES_CONFIRMED, verdict, principal.actor, now, None, {})
+        return verdict
+
+    async def _confirmed(  # noqa: PLR0911  # one return per rule
+        self, credential: dict[str, object] | None, principal: Principal, now: datetime
+    ) -> NameCheckVerdict:
+        found = await self._confirmable(principal, now)
+        if isinstance(found, NameCheckVerdict):
+            return found
+        signer = await self._signer()
+        if signer is None or principal.user_id is None:
+            return NameCheckVerdict.NO_VAULT
+        if credential is None:
+            return NameCheckVerdict.NEEDS_PASSKEY
+        signed = await signer.step_up(no_names_purpose(self._tenant, found.key_id), credential, by=principal)
+        if signed is None:
+            return NameCheckVerdict.PASSKEY_FAILED
+        # Judged again at the signature (made after this request began): still the owner, with a fresh
+        # signature, the same key, and still no names (a name added meanwhile makes the word moot).
+        if not authorize(
+            principal.role,
+            Operation.CONFIRM_NO_CUSTOMER_NAMES,
+            Channel.DASHBOARD,
+            step_up_at=signed,
+            now=max(self._clock(), signed),
+        ).allowed:
+            return NameCheckVerdict.NOT_ALLOWED
+        again = await self._confirmable(principal, signed)
+        if isinstance(again, NameCheckVerdict):
+            return again
+        if again.key_id != found.key_id:
+            return NameCheckVerdict.OFF
+        row = NoNamesRow(key_id=found.key_id, confirmed_by=principal.actor, confirmed_at=now)
+        await NoNamesRows((await self._database()).scoped(self._tenant)).put(row, step_up_at=signed)
+        return NameCheckVerdict.DONE
+
+    async def withdraw_no_names(self, principal: Principal) -> NameCheckVerdict:
+        """Take back the word that there are no customer names: while the list is empty, replies are held."""
+        now = self._clock()
+        removed = False
+        if not self._may(principal, Operation.WITHDRAW_NO_CUSTOMER_NAMES, now):
+            verdict = NameCheckVerdict.NOT_ALLOWED
+        else:
+            verdict = NameCheckVerdict.DONE
+            removed = await NoNamesRows((await self._database()).scoped(self._tenant)).clear()
+        say(self._log, "name_check_no_names_decided", action="withdraw", verdict=verdict.value)
+        await self._audit(NO_NAMES_WITHDRAWN, verdict, principal.actor, now, None, {"removed": removed})
+        return verdict
 
     # ---- turning it on
 
@@ -421,6 +570,8 @@ __all__ = [
     "MAX_TYPED_CHARS",
     "MAX_TYPED_NAMES",
     "NOT_SAVED",
+    "NO_NAMES_CONFIRMED",
+    "NO_NAMES_WITHDRAWN",
     "REFUSED",
     "SOURCE_FAILED",
     "SOURCE_READ",
@@ -433,8 +584,10 @@ __all__ = [
     "NameCheckVerdict",
     "NameFeed",
     "NameFeeds",
+    "NoNamesSigner",
     "ProjectNames",
     "SourceFill",
     "TypedCount",
     "no_feeds",
+    "no_names_purpose",
 ]

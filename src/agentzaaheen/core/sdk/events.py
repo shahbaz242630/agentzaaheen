@@ -1949,6 +1949,27 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "fingerprints.",
         why="An admin typed customer names; each was turned into a code at once and the text was not kept.",
     ),
+    "name_check_no_names_decided": LogEvent(
+        "info",
+        what="The owner's word that there are no customer names ({action}) ended as {verdict}.",
+        why="While the customer-name list is empty, email replies are held unless the owner confirms, with "
+        "their own passkey, that there are no customer names; an admin can take that back at once. The "
+        "audit log keeps the same decision.",
+    ),
+    "reply_names_empty": LogEvent(
+        "info",
+        what="An email reply was held because the customer-name list is empty ({reason}).",
+        why="An empty list can catch no customer's name, so email replies are held as if there were no list, "
+        "until names are added or the owner confirms there are no customer names.",
+        next="Add names, or have the owner confirm there are none, under Customize, Customer names.",
+    ),
+    "reply_names_unconfirmable": LogEvent(
+        "warning",
+        what="An email reply was held because the owner's word that there are no customer names could not "
+        "be read ({reason}).",
+        why="The laptop database did not answer; without that word an empty name list holds every reply.",
+        next=_SEE_DASHBOARD,
+    ),
     "name_check_daily_failed": LogEvent(
         "warning",
         what="The daily refresh of customer names failed ({kind}).",

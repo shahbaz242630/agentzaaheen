@@ -20,6 +20,12 @@ The Agents tab's grant (``.../agents/{id}/email-draft``) is signed with the
 person's passkey for that agent and ``email.draft`` (:mod:`~agentzaaheen.core.policy.tool_grants`);
 taking it away (``.../email-draft/remove``) is done at once.
 
+The customer-name list is read fresh through
+:func:`~agentzaaheen.core.policy.reply_names.reply_names` for every page, edit and copy: with no list, an
+**empty** list the owner has not confirmed (Chairman, 8 Dec 2026), or one that cannot be read, every draft
+shows as held (``no_name_list``) and cannot be copied; the page says why and links to Customize, Customer
+names.
+
 Audit entries name references and codes only: ``email.draft_edited``,
 ``email.proposal_rejected``, ``email.draft_copied`` (and the runner's
 ``email.draft_proposed``). Never an address, a subject or a body.
@@ -52,6 +58,7 @@ from agentzaaheen.core.policy import (
     authorize,
 )
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT, EMAIL_THREAD, MAX_DRAFT_CHARS, body_problem
+from agentzaaheen.core.policy.reply_names import NoNamesConfirmed, ReplyNames, ReplyNamesState, reply_names
 from agentzaaheen.core.policy.tool_grants import GrantVerdict
 from agentzaaheen.core.runner.leak import CustomerScope, checked_action, reply_leak_check
 from agentzaaheen.core.sdk import Action, ActionLevel, ActionStatus, get_logger, say
@@ -132,6 +139,10 @@ class EmailDraftsOut(_View):
     # Whether the customer-name check is set up (G24); told to owners and admins only. Off: every draft is
     # held ("no_name_list") until it is turned on under Customize, Customer names.
     name_check: bool | None = None
+    # Where the name list stands for replies (``ReplyNamesState``): "empty" holds every draft until names are
+    # added or the owner confirms there are none; "confirmed_none" since ``no_names_at``. Approvers only.
+    names: str | None = None
+    no_names_at: datetime | None = None
 
 
 class DraftStepOut(_View):
@@ -193,11 +204,13 @@ class EmailDraftDesk:
         clock: Callable[[], datetime],
         link_hosts: Collection[str] = (),
         name_check: Callable[[], bool] | None = None,
+        no_names: NoNamesConfirmed | None = None,
     ) -> None:
         self._database = database
         self._tenant = tenant_id
         self._names = names
         self._name_check = name_check  # whether the name key is in use now (G24)
+        self._no_names = no_names  # the owner's word that there are no customer names (8 Dec 2026)
         self._clock = clock
         self._link_hosts = frozenset(h.lower() for h in link_hosts)
         self._log = get_logger("agentzaaheen.email")
@@ -213,14 +226,9 @@ class EmailDraftDesk:
             principal.role, operation, Channel.DASHBOARD, step_up_at=None, now=self._clock()
         ).allowed
 
-    async def _known_names(self) -> KnownNames | None:
-        if self._names is None:
-            return None
-        try:
-            return await self._names.known_names()
-        except Exception:  # noqa: BLE001  # without the list every draft is held (fails closed)
-            say(self._log, "leak_names_unreadable")
-            return None
+    async def _reply_names(self) -> ReplyNames:
+        """The names to check replies with now, or held (no list, an unconfirmed empty one, or unreadable)."""
+        return await reply_names(self._names, self._no_names)
 
     async def page(self, workspace_id: UUID, principal: Principal | None) -> EmailDraftsOut:
         """The count for everyone; the drafts themselves for owners and admins only (nobody: the count)."""
@@ -230,13 +238,20 @@ class EmailDraftDesk:
             return EmailDraftsOut(waiting=waiting, may_read=False)
         actions = await records.actions([ActionStatus.PROPOSED], limit=MAX_DRAFTS_SHOWN, kind=EMAIL_THREAD)
         emails = await self._emails(workspace_id)
-        names = await self._known_names()
+        names = await self._reply_names()
         drafts = []
         for action in actions:
             email = await emails.one(UUID(action.target_ref)) if _is_uuid(action.target_ref) else None
-            drafts.append(_draft_out(action, email, names))
+            drafts.append(_draft_out(action, email, names.names))
         check_on = self._name_check() if self._name_check is not None else self._names is not None
-        return EmailDraftsOut(waiting=waiting, may_read=True, drafts=tuple(drafts), name_check=check_on)
+        return EmailDraftsOut(
+            waiting=waiting,
+            may_read=True,
+            drafts=tuple(drafts),
+            name_check=check_on,
+            names=names.state.value,
+            no_names_at=names.confirmed_at if names.state is ReplyNamesState.CONFIRMED_NONE else None,
+        )
 
     async def _draft(self, workspace_id: UUID, action_id: UUID) -> tuple[Records, Action | None]:
         records = await self._records(workspace_id)
@@ -288,7 +303,7 @@ class EmailDraftDesk:
             target_ref=action.target_ref,
             data_classes=list(action.data_classes),
             idempotency_key=f"edit:{action.id}:{said}",
-            names=await self._known_names(),
+            names=(await self._reply_names()).names,
             tainted=action.tainted,  # it still answers an outsider's words
             customer=CustomerScope(email.sender),
         )
@@ -321,8 +336,8 @@ class EmailDraftDesk:
             step = DraftStep(DraftVerdict.NOT_ALLOWED)
         elif action is None:
             step = DraftStep(DraftVerdict.UNKNOWN)
-        elif not action.leak_check_passed:
-            step = DraftStep(DraftVerdict.HELD)
+        elif not action.leak_check_passed or (await self._reply_names()).held:
+            step = DraftStep(DraftVerdict.HELD)  # held when made, or held now (no usable name list)
         elif action.status is not ActionStatus.PROPOSED:
             step = DraftStep(DraftVerdict.ALREADY_DECIDED)
         else:
@@ -382,7 +397,8 @@ def _draft_out(action: Action, email: EmailForReview | None, names: KnownNames |
         body=text,
         edited_by=edited_by if isinstance(edited_by, str) else None,
         tainted=action.tainted,
-        held=not action.leak_check_passed,
+        # Held when it was made, or held now: no usable name list (none, an unconfirmed empty one, unread).
+        held=not action.leak_check_passed or names is None,
         leak_hits=hits,
         email=None if email is None else _out(email),
     )

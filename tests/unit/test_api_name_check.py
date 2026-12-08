@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.name_check import EXPLAINS, MAX_BODY_BYTES, label_of
+from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.name_check import (
     SOURCE_READ,
@@ -26,7 +27,7 @@ from agentzaaheen.core.policy.name_check import (
     SourceFill,
     TypedCount,
 )
-from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
+from agentzaaheen.core.store import NoNamesRow, StoreError, StoreErrorCode, WorkspaceRow
 from tests.fixtures.principals import ADMIN
 
 NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
@@ -43,13 +44,33 @@ class FakeCheck:
         self.broken = False
         self.calls: list[tuple[str, str]] = []
         self.texts: list[str] = []
+        self.codes = 6
+        self.no_names: NoNamesRow | None = None
+        self.refuse_options: str | None = None
 
     async def status(self) -> NameCheckStatus:
         if self.broken:
             raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
         shop = WorkspaceRow(uuid4(), SLUG, "Shop")
         fills = (SourceFill("paddle", SOURCE_READ, 3, 2), SourceFill("stripe", "source.auth", 0, 0))
-        return NameCheckStatus(True, (ProjectNames(shop, 6, NOW, fills, None, NOW),))
+        projects = (ProjectNames(shop, self.codes, NOW, fills, None, NOW),)
+        return NameCheckStatus(True, projects, codes=self.codes, no_names=self.no_names)
+
+    async def no_names_options(self, principal: Principal) -> dict[str, object]:
+        self.calls.append(("no_names_options", principal.actor))
+        if self.refuse_options is not None:
+            raise PasskeyError(self.refuse_options)
+        return {"challenge": "abc"}
+
+    async def confirm_no_names(
+        self, credential: dict[str, object] | None, principal: Principal
+    ) -> NameCheckVerdict:
+        self.calls.append(("confirm_no_names", principal.actor))
+        return self.verdict
+
+    async def withdraw_no_names(self, principal: Principal) -> NameCheckVerdict:
+        self.calls.append(("withdraw_no_names", principal.actor))
+        return self.verdict
 
     async def turn_on(self, principal: Principal) -> NameCheckVerdict:
         self.calls.append(("turn_on", principal.actor))
@@ -88,6 +109,9 @@ def test_without_a_database_the_panel_says_so_and_nothing_changes() -> None:
         "on": False,
         "explains": EXPLAINS,
         "projects": [],
+        "codes": 0,
+        "replies_held": False,
+        "no_names_at": None,
     }
     assert post(c, "/api/name-check/turn-on").json() == {"detail": "name_check.read_only"}
     assert post(c, f"/api/workspaces/{SLUG}/name-check/refresh").status_code == 503
@@ -197,3 +221,49 @@ def test_typed_names_refused_by_the_policy_answer_its_code() -> None:
 
 def test_a_source_is_named_as_people_know_it() -> None:
     assert (label_of("paddle"), label_of("stripe"), label_of("email")) == ("Paddle", "Stripe", "Email")
+
+
+def test_an_empty_list_says_replies_are_held_until_the_owner_confirms_there_are_no_names() -> None:
+    check = FakeCheck()
+    check.codes = 0
+    page = client(check).get("/api/name-check").json()
+    assert (page["codes"], page["replies_held"], page["no_names_at"]) == (0, True, None)
+    check.no_names = NoNamesRow("names-test", f"user:{uuid4()}", NOW)
+    page = client(check).get("/api/name-check").json()
+    assert page["replies_held"] is False
+    assert page["no_names_at"] == NOW.isoformat().replace("+00:00", "Z")
+
+
+def test_the_owners_word_is_shown_only_while_the_list_is_empty() -> None:
+    check = FakeCheck()
+    check.no_names = NoNamesRow("names-test", f"user:{uuid4()}", NOW)  # given, then names came
+    page = client(check).get("/api/name-check").json()
+    assert (page["codes"], page["replies_held"], page["no_names_at"]) == (6, False, None)
+
+
+def test_confirming_and_withdrawing_answer_the_panel_or_a_code() -> None:
+    check = FakeCheck()
+    c = client(check)
+    assert post(c, "/api/name-check/no-names/options").json() == {"options": {"challenge": "abc"}}
+    assert post(c, "/api/name-check/no-names/confirm", json={"credential": {"id": "x"}}).json()["on"]
+    assert post(c, "/api/name-check/no-names/withdraw").json()["on"]
+    assert [call for call, _ in check.calls] == ["no_names_options", "confirm_no_names", "withdraw_no_names"]
+    check.refuse_options = NameCheckVerdict.HAS_NAMES.value
+    refused = post(c, "/api/name-check/no-names/options")
+    assert (refused.status_code, refused.json()) == (409, {"detail": "name_check.has_names"})
+    for verdict, status in (
+        (NameCheckVerdict.NOT_ALLOWED, 403),
+        (NameCheckVerdict.NEEDS_PASSKEY, 409),
+        (NameCheckVerdict.PASSKEY_FAILED, 403),
+        (NameCheckVerdict.HAS_NAMES, 409),
+        (NameCheckVerdict.NO_VAULT, 503),
+    ):
+        check.verdict = verdict
+        answer = post(c, "/api/name-check/no-names/confirm", json={"credential": None})
+        assert (answer.status_code, answer.json()) == (status, {"detail": verdict.value})
+
+
+def test_the_owners_word_needs_our_own_page() -> None:
+    c = client(FakeCheck())
+    for path in ("/api/name-check/no-names/confirm", "/api/name-check/no-names/withdraw"):
+        assert c.post(path, json={}).status_code == 403

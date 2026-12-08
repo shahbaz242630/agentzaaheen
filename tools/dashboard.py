@@ -830,7 +830,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # each project's connected Paddle and Stripe, its email senders and names typed by hand.
     name_check = (
         NameCheck(switches.database, laptop_db.LAPTOP_TENANT, key=switches.name_key,
-                  key_file=KeyFileOnDisk(ns.names_key), clock=clock)
+                  key_file=KeyFileOnDisk(ns.names_key), clock=clock, passkeys=switches.passkey_signer)
         if switches is not None
         else None
     )  # fmt: skip
@@ -842,6 +842,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         classifier=GatedClassifier(classifier, gate.chat_open) if classifier is not None else None,
         sender_names=name_check.seen if name_check is not None else None,
         names=switches.name_source if switches is not None else None,
+        no_names=switches.no_names if switches is not None else None,
     )  # fmt: skip
     names_daily = _names_daily(name_check, switches, wiring, transport)
     email = wiring.email if wiring is not None else None

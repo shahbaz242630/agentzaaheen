@@ -354,6 +354,24 @@ describe("EmailDraftsPanel and the customer-name check (white label G24)", () =>
     expect(screen.queryByText(/is not set up, so every draft is held/)).toBeNull();
   });
 
+  it("says an empty list holds every reply and links to Customer names (8 Dec 2026)", async () => {
+    const setUp = vi.fn();
+    serve(1, { ...page([held]), name_check: true, names: "empty" });
+    render(<EmailDraftsPanel slug="eva" name="Eva" onSetUpNames={setUp} />);
+    expect(await screen.findByText(/The customer-name list is empty, so every email reply is held/)).toBeInTheDocument();
+    expect(screen.getByText("Held by the leak check: the customer-name list is empty")).toBeInTheDocument();
+    expect(screen.queryByText(/is not set up, so every draft is held/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open Customer names" }));
+    expect(setUp).toHaveBeenCalledOnce();
+  });
+
+  it("says nothing about an empty list once the owner confirmed there are no customer names", async () => {
+    serve(1, { ...page([draft]), name_check: true, names: "confirmed_none", no_names_at: "2026-12-08T10:00:00+00:00" });
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Leak check passed")).toBeInTheDocument();
+    expect(screen.queryByText(/customer-name list is empty/)).toBeNull();
+  });
+
   it("shows the banner without a link when there is nowhere to go", async () => {
     serve(1, { ...page([held]), name_check: false });
     render(<EmailDraftsPanel slug="eva" name="Eva" />);

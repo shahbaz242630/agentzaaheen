@@ -17,14 +17,18 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.llm_gateway import HeldNames, KeyedPrinter, NameKey
 from agentzaaheen.core.policy import AuditDraft
 from agentzaaheen.core.policy import name_check as module
+from agentzaaheen.core.policy import reply_names as reply_module
 from agentzaaheen.core.policy.name_check import (
     EMAIL_NAMES,
     FILLED,
     MAX_TYPED_CHARS,
     MAX_TYPED_NAMES,
+    NO_NAMES_CONFIRMED,
+    NO_NAMES_WITHDRAWN,
     NOT_SAVED,
     REFUSED,
     SOURCE_FAILED,
@@ -37,9 +41,11 @@ from agentzaaheen.core.policy.name_check import (
     NameFeed,
     SourceFill,
     no_feeds,
+    no_names_purpose,
 )
+from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
-from agentzaaheen.core.store import Scoped, StoreError, StoreErrorCode, WorkspaceRow
+from agentzaaheen.core.store import NoNamesRow, Scoped, StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.core.vault import MasterKey, NamePrinter
 from tests.fixtures.principals import ADMIN, MEMBER, OWNER
 from tests.unit.test_dashboard_model_hosts import run
@@ -77,6 +83,8 @@ class World:
         self.drafts: list[AuditDraft] = []
         self.add_fails: set[int] = set()  # the n-th add (from 1) fails
         self.adds = 0
+        self.no_names: NoNamesRow | None = None  # the owner's word that there are no customer names
+        self.signed_at: datetime | None = None
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         world = self
@@ -119,7 +127,31 @@ class World:
             async def record(self, draft: AuditDraft) -> None:
                 world.drafts.append(draft)
 
+        class AllPrints:
+            def __init__(self, scope: Scoped) -> None:
+                del scope
+
+            async def made_with(self, key_id: str) -> set[tuple[str, bytes]]:
+                return {(k, v) for kept in world.prints.values() for k, v, key in kept if key == key_id}
+
+        class NoNames:
+            def __init__(self, scope: Scoped) -> None:
+                del scope
+
+            async def get(self) -> NoNamesRow | None:
+                return world.no_names
+
+            async def put(self, row: NoNamesRow, *, step_up_at: datetime) -> None:
+                world.no_names, world.signed_at = row, step_up_at
+
+            async def clear(self) -> bool:
+                gone, world.no_names = world.no_names is not None, None
+                return gone
+
         monkeypatch.setattr(module, "NamePrints", Prints)
+        monkeypatch.setattr(module, "AllNamePrints", AllPrints)
+        monkeypatch.setattr(module, "NoNamesRows", NoNames)
+        monkeypatch.setattr(reply_module, "NoNamesRows", NoNames)
         monkeypatch.setattr(module, "AuditRows", Audit)
         monkeypatch.setattr(module, "WorkspaceRows", Workspaces)
         monkeypatch.setattr(module, "Ledger", Ledger)
@@ -175,12 +207,34 @@ class Clock:
         return self.now
 
 
-def make(
+class Hello:
+    """The owner's own passkey: signs exactly the purpose it was asked for, unless ``refuse``."""
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        self.purposes: list[str] = []
+        self.refuse = False
+        self.clock = clock
+        self.during: Any = None  # something that happens while the person touches the key
+
+    async def step_up_options(self, purpose: str, by: Principal | None = None) -> dict[str, object]:
+        self.purposes.append(purpose)
+        return {"purpose": purpose, "by": None if by is None else by.actor}
+
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
+        if self.during is not None:
+            self.during()
+        if self.refuse or answer.get("purpose") != purpose:
+            return None
+        return NOW
+
+
+def make(  # each is a separate stand-in
     monkeypatch: pytest.MonkeyPatch,
     *,
     key: NameKey | None = None,
     key_file: KeyFile | None = None,
     feeds: dict[UUID, list[NameFeed]] | None = None,
+    hello: Hello | None = None,
 ) -> tuple[NameCheck, World, NameKey, KeyFile, Clock]:
     world, held, file, clock = World(), key or NameKey(), key_file or KeyFile(), Clock()
     world.install(monkeypatch)
@@ -192,7 +246,18 @@ def make(
     async def listed(workspace_id: UUID) -> Sequence[NameFeed]:
         return (feeds or {}).get(workspace_id, [])
 
-    check = NameCheck(database, TENANT, key=held, key_file=file, feeds=listed, clock=clock)  # type: ignore[arg-type]
+    async def signer() -> Hello | None:
+        return hello
+
+    check = NameCheck(
+        database,  # type: ignore[arg-type]
+        TENANT,
+        key=held,
+        key_file=file,
+        feeds=listed,
+        clock=clock,
+        passkeys=signer,
+    )
     return check, world, held, file, clock
 
 
@@ -465,3 +530,114 @@ def test_a_fill_read_back_skips_anything_that_is_not_ours() -> None:
     )
     assert fills == (SourceFill("paddle", SOURCE_READ, 2, 0), SourceFill("stripe", "source.auth", 0, 0))
     assert module._fills_of({"sources": 3}) == ()
+
+
+# --- the owner's word that there are no customer names (Chairman, 8 Dec 2026) -------------------------
+
+
+def _signed(purpose: str) -> dict[str, object]:
+    return {"purpose": purpose}
+
+
+def test_the_owner_confirms_an_empty_list_with_their_own_passkey_and_it_is_audited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hello = Hello()
+    check, world, key, _, _ = make(monkeypatch, key=on_key(), hello=hello)
+    assert key.printer is not None
+    purpose = no_names_purpose(TENANT, key.printer.key_id)
+
+    options = run(check.no_names_options(OWNER))
+    assert options == {"purpose": purpose, "by": OWNER.actor}  # only the owner's own passkeys are offered
+    assert run(check.confirm_no_names(None, OWNER)) is NameCheckVerdict.NEEDS_PASSKEY
+    assert world.no_names is None
+    assert run(check.confirm_no_names(_signed(purpose), OWNER)) is NameCheckVerdict.DONE
+
+    assert world.no_names == NoNamesRow(key.printer.key_id, OWNER.actor, NOW)
+    assert world.signed_at == NOW
+    assert world.actions() == [NO_NAMES_CONFIRMED]
+    assert world.drafts[-1].actor == OWNER.actor
+    assert world.drafts[-1].reason_code == NameCheckVerdict.DONE.value
+    status = run(check.status())
+    assert (status.codes, status.no_names) == (0, world.no_names)
+
+
+def test_an_admin_may_not_confirm_there_are_no_customer_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    hello = Hello()
+    check, world, key, _, _ = make(monkeypatch, key=on_key(), hello=hello)
+    assert key.printer is not None
+    with pytest.raises(PasskeyError, match=NameCheckVerdict.NOT_ALLOWED.value):
+        run(check.no_names_options(ADMIN))
+    purpose = no_names_purpose(TENANT, key.printer.key_id)
+    assert run(check.confirm_no_names(_signed(purpose), ADMIN)) is NameCheckVerdict.NOT_ALLOWED
+    assert world.no_names is None
+    assert world.drafts[-1].reason_code == NameCheckVerdict.NOT_ALLOWED.value
+    assert hello.purposes == []
+
+
+def test_nothing_to_confirm_while_off_or_once_the_list_holds_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    check, world, _, _, _ = make(monkeypatch, hello=Hello())
+    with pytest.raises(PasskeyError, match=NameCheckVerdict.OFF.value):
+        run(check.no_names_options(OWNER))
+    assert run(check.confirm_no_names({}, OWNER)) is NameCheckVerdict.OFF
+
+    check, world, key, _, _ = make(monkeypatch, key=on_key(), hello=Hello())
+    run(check.add_typed(SHOP, made_up(3), ADMIN))
+    with pytest.raises(PasskeyError, match=NameCheckVerdict.HAS_NAMES.value):
+        run(check.no_names_options(OWNER))
+    assert key.printer is not None
+    purpose = no_names_purpose(TENANT, key.printer.key_id)
+    assert run(check.confirm_no_names(_signed(purpose), OWNER)) is NameCheckVerdict.HAS_NAMES
+    assert world.no_names is None
+
+
+def test_a_name_added_while_the_owner_signs_makes_the_word_moot_so_it_is_not_saved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hello = Hello()
+    check, world, key, _, _ = make(monkeypatch, key=on_key(), hello=hello)
+    assert key.printer is not None
+    printer = key.printer
+    hello.during = lambda: world.prints.setdefault(SHOP.workspace_id, set()).add(
+        ("single", printer("someone"), printer.key_id)
+    )
+    purpose = no_names_purpose(TENANT, printer.key_id)
+    assert run(check.confirm_no_names(_signed(purpose), OWNER)) is NameCheckVerdict.HAS_NAMES
+    assert world.no_names is None
+
+
+def test_a_failed_or_missing_passkey_saves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    hello = Hello()
+    hello.refuse = True
+    check, world, key, _, _ = make(monkeypatch, key=on_key(), hello=hello)
+    assert key.printer is not None
+    purpose = no_names_purpose(TENANT, key.printer.key_id)
+    assert run(check.confirm_no_names(_signed(purpose), OWNER)) is NameCheckVerdict.PASSKEY_FAILED
+    assert run(check.confirm_no_names(_signed("step:other"), OWNER)) is NameCheckVerdict.PASSKEY_FAILED
+    assert world.no_names is None
+
+    check, world, _, _, _ = make(monkeypatch, key=on_key(), hello=None)
+    with pytest.raises(PasskeyError, match=NameCheckVerdict.NO_VAULT.value):
+        run(check.no_names_options(OWNER))
+    assert run(check.confirm_no_names(_signed(purpose), OWNER)) is NameCheckVerdict.NO_VAULT
+    assert world.no_names is None
+
+
+def test_an_admin_takes_the_word_back_at_once_and_a_member_cannot(monkeypatch: pytest.MonkeyPatch) -> None:
+    check, world, key, _, _ = make(monkeypatch, key=on_key(), hello=Hello())
+    assert key.printer is not None
+    world.no_names = NoNamesRow(key.printer.key_id, OWNER.actor, NOW)
+
+    assert run(check.withdraw_no_names(MEMBER)) is NameCheckVerdict.NOT_ALLOWED
+    assert world.no_names is not None
+    assert run(check.withdraw_no_names(ADMIN)) is NameCheckVerdict.DONE
+    assert world.no_names is None
+    assert world.actions() == [NO_NAMES_WITHDRAWN, NO_NAMES_WITHDRAWN]
+    assert [d.details["removed"] for d in world.drafts] == [False, True]
+    assert run(check.status()).no_names is None
+
+
+def test_a_word_given_for_another_key_does_not_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    check, world, _, _, _ = make(monkeypatch, key=on_key(), hello=Hello())
+    world.no_names = NoNamesRow("an-older-key", OWNER.actor, NOW - timedelta(days=3))
+    assert run(check.status()).no_names is None
