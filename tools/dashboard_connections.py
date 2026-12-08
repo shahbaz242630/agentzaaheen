@@ -23,6 +23,7 @@ restart:
   started with the app and stopped with it: each read opens its key from the
   vault for that read only; the daily re-check runs the write probe again and a
   key that can now write is stopped and pushed to the phone (with an ntfy topic).
+  A database that does not answer at start is tried again until it does.
 - **No key.** A connector with ``key_format: none`` (uptime) is connected with
   its settings alone; each read goes through a status-only probe limited to the
   connection's own addresses, every one checked public and pinned.
@@ -117,6 +118,7 @@ from agentzaaheen.core.store import (
 )
 from agentzaaheen.core.vault import CredentialSlot, Keyring
 from tools.dashboard_email import EmailWiring, oauth_specs
+from tools.dashboard_retry import Sleep, when_ready
 from tools.dashboard_uptime import ntfy_topic
 
 type Held = frozenset[tuple[str, str]]  # (project slug, connector) pairs whose key is in the vault
@@ -632,7 +634,9 @@ class ConnectionsWiring:
         env: Mapping[str, str] | None = None,
         resolver: Resolver = resolve,
         email: EmailWiring | None = None,
+        sleep: Sleep = asyncio.sleep,
     ) -> None:
+        self._sleep = sleep  # the waits between tries at the database
         self.found = found
         self.email = email if email else None
         self._resolver = resolver
@@ -698,17 +702,25 @@ class ConnectionsWiring:
         if self._keyring is None:
             print("dashboard: no vault master key, so connected services are not read.")
             return
-        try:
-            db = await self._laptop.database()
-        except StoreError as exc:
-            print(
-                f"dashboard: connected services are not read: the laptop database failed ({exc.code.value})."
-            )
-            return
-        self._manager = ConnectorManager(
+        self._task = asyncio.create_task(self._read(self._board), name="connector-manager")
+        names = ", ".join(plan.spec.display_name for _, plan in sorted(self.found.plans.items()))
+        print(f"dashboard: services connected on the Customize page ({names}) are read from the vault.")
+
+    async def _read(self, board: LivePortfolio) -> None:
+        """Wait for the database (tried again until it answers), then read until stopped."""
+
+        async def made() -> ConnectorManager:
+            return self._made_manager(await self._laptop.database(), board)
+
+        self._manager = await when_ready("connector reader", made, sleep=self._sleep)
+        await self._manager.run()
+
+    def _made_manager(self, db: Database, board: LivePortfolio) -> ConnectorManager:
+        """The connector reader over the open database."""
+        return ConnectorManager(
             KeyedLedger(db.scoped(self._tenant), frozenset(self.found.plans)),
             {c: Plug.from_spec(plan.connectable, plan.spec) for c, plan in self.found.plans.items()},
-            self._board,
+            board,
             open_key=self._open_key,
             client_for=reader_client(self.found, self._transport),
             recheck=self._recheck,
@@ -716,9 +728,6 @@ class ConnectionsWiring:
             clock=self._clock,
             keyless_client=keyless_client(self.found, self._transport, self._resolver),
         )
-        self._task = asyncio.create_task(self._manager.run(), name="connector-manager")
-        names = ", ".join(plan.spec.display_name for _, plan in sorted(self.found.plans.items()))
-        print(f"dashboard: services connected on the Customize page ({names}) are read from the vault.")
 
     async def close(self) -> None:
         """Stop every reader."""

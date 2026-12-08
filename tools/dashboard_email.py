@@ -16,7 +16,8 @@ Gmail or Outlook to a project from the Connectors tab, signing in with their own
   one set of sign-ins in flight (10 minutes, single use) and the Connect flow's limiter.
 - **The reader.** A :class:`~agentzaaheen.core.runner.email_poll.MailPoller` started
   with the app and stopped with it: every five minutes, each live mailbox's tokens are
-  opened from the vault for that round only.
+  opened from the vault for that round only. It starts with no mailbox connected (each round
+  lists the live ones), and a database that does not answer at start is tried again until it does.
 - **Triage (E3).** After each poll, :class:`~agentzaaheen.core.runner.email_triage.TriageJob`
   puts the new emails on the escalation ladder: code rules, and the chat's model only while
   ``data_allowed`` says it may have customer data, asked for each email (the caller hands in a
@@ -71,9 +72,10 @@ from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
 from agentzaaheen.core.runner.email_poll import MailPoller, Reader, SenderNames, StoreMail
 from agentzaaheen.core.runner.email_triage import Classifier, StoreTriage, TriageJob
-from agentzaaheen.core.store import ConnectionRow, Database, Records, SlotKey, StoreError, WorkspaceRow
+from agentzaaheen.core.store import ConnectionRow, Database, Records, SlotKey, WorkspaceRow
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError
+from tools.dashboard_retry import Sleep, when_ready
 
 Clock = Callable[[], datetime]
 
@@ -302,7 +304,9 @@ class EmailWiring:
         sender_names: SenderNames | None = None,
         names: Callable[[], Awaitable[NameSource | None]] | None = None,
         no_names: NoNamesConfirmed | None = None,
+        sleep: Sleep = asyncio.sleep,
     ) -> None:
+        self._sleep = sleep  # the waits between rounds and between tries at the database
         self.plans, self.readers = provider_plans(specs, resolver=resolver, transport=transport)
         self.send_plans = send_plans(specs, resolver=resolver, transport=transport)
         self._names = names  # the customer names for the send's leak check (none: nothing is sent)
@@ -329,35 +333,17 @@ class EmailWiring:
         return OAuthDesk({c: plan.spec for c, plan in self.plans.items()}, self._control_for, self.states)
 
     async def start(self) -> None:
-        """Start reading every live mailbox (needs the vault's master key to open their tokens)."""
+        """Start reading every live mailbox (needs the vault's master key to open their tokens).
+
+        The reader starts whether or not a mailbox is connected yet (each round lists the live ones), and
+        a database that does not answer yet is tried again until it does (:func:`when_ready`).
+        """
         if not self.plans:
             return
         if self._keyring is None:
             print("dashboard: no vault master key, so connected mailboxes are not read.")
             return
-        try:
-            db = await self._db()
-        except StoreError as exc:
-            print(
-                f"dashboard: connected mailboxes are not read: the laptop database failed ({exc.code.value})."
-            )
-            return
-        store = StoreMail(
-            db.scoped(self._tenant), Ledger(db, self._tenant), self.open_secret, frozenset(self.plans),
-            sealer=self._sealer,
-        )  # fmt: skip
-        alert = self.alert if self._topic is not None else None
-        triage = TriageJob(StoreTriage(db.scoped(self._tenant), Ledger(db, self._tenant)), self._classifier,
-                           alert, clock=self._clock)  # fmt: skip
-        poller = MailPoller(
-            store,
-            self.readers,
-            clock=self._clock,
-            triage=triage,
-            sender_names=self._sender_names,
-            sends=await self.sending(),
-        )
-        self._task = asyncio.create_task(poller.run(), name="mailbox-reader")
+        self._task = asyncio.create_task(self._read(), name="mailbox-reader")
         print("dashboard: mailboxes connected on the Customize page are read every five minutes.")
         # Fixed wording only: nothing from the model host's row goes into a printed line.
         if self._classifier is None:
@@ -367,6 +353,31 @@ class EmailWiring:
                 "dashboard: new emails are sorted by code rules, and by the chat's model host while it may "
                 "have customer data (asked for each email)."
             )
+
+    async def _read(self) -> None:
+        """Wait for the database, then read every five minutes until stopped."""
+        poller = await when_ready("mailbox reader", self._poller, sleep=self._sleep)
+        await poller.run()
+
+    async def _poller(self) -> MailPoller:
+        """The reader, made once the database answers (raises ``StoreError`` until then)."""
+        db = await self._db()
+        store = StoreMail(
+            db.scoped(self._tenant), Ledger(db, self._tenant), self.open_secret, frozenset(self.plans),
+            sealer=self._sealer,
+        )  # fmt: skip
+        alert = self.alert if self._topic is not None else None
+        triage = TriageJob(StoreTriage(db.scoped(self._tenant), Ledger(db, self._tenant)), self._classifier,
+                           alert, clock=self._clock)  # fmt: skip
+        return MailPoller(
+            store,
+            self.readers,
+            clock=self._clock,
+            sleep=self._sleep,
+            triage=triage,
+            sender_names=self._sender_names,
+            sends=await self.sending(),
+        )
 
     async def sending(self) -> EmailSending:
         """The core's sender of approved replies (ADR-SEC-002), made once the database is open."""

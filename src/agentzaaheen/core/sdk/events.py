@@ -1669,6 +1669,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "time.",
         next="Nothing to do unless it keeps happening; then check that the database is up.",
     ),
+    # ---- the dashboard's background jobs that need the laptop database (8 Dec 2026)
+    "dashboard_job_waiting": LogEvent(
+        "warning",
+        what="The {job} has not started yet: the laptop database did not answer ({code}).",
+        why="The database may still be starting; the job tries again on its own, first in {delay_s} "
+        "seconds and then every few minutes, and says when it starts.",
+        next="Nothing to do if it starts within a few minutes; otherwise check the laptop database is "
+        "running (uv run python -m tools.laptop_db status).",
+    ),
+    "dashboard_job_started": LogEvent(
+        "info",
+        what="The {job} started (try {attempt}).",
+        why="It needs the laptop database, and the database answered.",
+    ),
     "connector_import_started": LogEvent(
         "info",
         what="Importing {count} connector keys from the {kind} into the vault was started by {actor}.",

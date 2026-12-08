@@ -503,19 +503,60 @@ def test_without_the_vaults_master_key_the_reader_does_not_start(
     run(wiring.close())
 
 
-def test_a_database_that_fails_at_start_leaves_the_cards_unread(
+def test_a_database_not_ready_at_start_is_tried_again_until_the_reader_starts(
     found: Connectables, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """8 Dec 2026: the database was still starting and the reader gave up for good; now it keeps trying."""
+    waits: list[float] = []
+
+    class _Starting(_Laptop):
+        tries = 0
+
+        async def database(self) -> Database:
+            self.tries += 1
+            if self.tries <= 2:
+                raise StoreError(StoreErrorCode.UNAVAILABLE, "starting")
+            return self.db
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    async def go() -> bool:
+        wiring = ConnectionsWiring(
+            found, _Starting(), TENANT, WorkspaceDirectory([]), keyring=RING, clock=lambda: NOW, sleep=sleep
+        )
+        wiring.board(SamplePortfolio(NOW))
+        await wiring.start()
+        for _ in range(10):
+            await asyncio.sleep(0)
+        started = wiring._manager is not None and wiring._task is not None and not wiring._task.done()
+        await wiring.close()
+        return started
+
+    assert run(go())
+    assert waits == [10.0, 30.0]
+    printed = capsys.readouterr()
+    assert "are read from the vault" in printed.out
+    assert "connector reader is waiting for the laptop database" in printed.out
+    assert "connector reader started" in printed.out
+
+
+def test_closing_while_the_database_is_not_ready_stops_the_waiting(found: Connectables) -> None:
     class _Down(_Laptop):
         async def database(self) -> Database:
             raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
 
-    wiring = ConnectionsWiring(
-        found, _Down(), TENANT, WorkspaceDirectory([]), keyring=RING, clock=lambda: NOW
-    )
-    wiring.board(SamplePortfolio(NOW))
-    run(wiring.start())
-    assert "connected services are not read" in capsys.readouterr().out
+    async def go() -> bool:
+        wiring = ConnectionsWiring(
+            found, _Down(), TENANT, WorkspaceDirectory([]), keyring=RING, clock=lambda: NOW
+        )
+        wiring.board(SamplePortfolio(NOW))
+        await wiring.start()
+        await asyncio.sleep(0)
+        await wiring.close()
+        return wiring._manager is None and wiring._task is None
+
+    assert run(go())
 
 
 def test_without_a_vault_key_no_connection_key_opens_for_the_name_check(found: Connectables) -> None:
