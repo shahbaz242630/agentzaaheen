@@ -65,6 +65,7 @@ from agentzaaheen.core.policy.email_connect import (
 )
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.policy.email_send import EmailSending, SendOutcome, SendPlan, SendsPage
+from agentzaaheen.core.policy.reply_names import NoNamesConfirmed
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
@@ -300,10 +301,12 @@ class EmailWiring:
         topic: SecretStr | None = None,
         sender_names: SenderNames | None = None,
         names: Callable[[], Awaitable[NameSource | None]] | None = None,
+        no_names: NoNamesConfirmed | None = None,
     ) -> None:
         self.plans, self.readers = provider_plans(specs, resolver=resolver, transport=transport)
         self.send_plans = send_plans(specs, resolver=resolver, transport=transport)
         self._names = names  # the customer names for the send's leak check (none: nothing is sent)
+        self._no_names = no_names  # the owner's word that there are none (an empty list otherwise holds)
         self._sending: EmailSending | None = None
         self.states = OAuthStates()
         self._database = database
@@ -371,7 +374,7 @@ class EmailWiring:
             names = None if self._names is None else await self._names()
             self._sending = EmailSending(
                 await self._db(), self._tenant, plans=self.send_plans.get, passkeys=self._passkeys,
-                names=names,
+                names=names, no_names=self._no_names,
                 opener=self.open_secret, sealer=self._sealer, clock=self._clock,
             )  # fmt: skip
         return self._sending

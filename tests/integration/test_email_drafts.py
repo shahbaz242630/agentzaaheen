@@ -46,7 +46,15 @@ from agentzaaheen.core.runner.agent import AgentResult
 from agentzaaheen.core.runner.door import ToolAnswer
 from agentzaaheen.core.runner.run import RunCode
 from agentzaaheen.core.sdk import RunOutcome
-from agentzaaheen.core.store import AuditRows, Database, Records, StoreError, StoreErrorCode, WorkspaceRow
+from agentzaaheen.core.store import (
+    AuditRows,
+    Database,
+    NoNamesRow,
+    Records,
+    StoreError,
+    StoreErrorCode,
+    WorkspaceRow,
+)
 from agentzaaheen.core.store.email import EmailMessages, start_in
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 from agentzaaheen.core.store.tool_grants import ToolGrant, ToolGrantRows
@@ -465,6 +473,53 @@ def test_reject_and_copy_are_audited_with_references_only(test_db: ScratchDb, li
                 assert row.target_ref.startswith("action:")
             copied = next(r for r in mine if r.reason_code == "email_draft.copied")
             assert copied.details["copies"] == 1
+
+    run(body())
+
+
+class _Word:
+    """The owner's word that there are no customer names (Chairman, 8 Dec 2026), read fresh."""
+
+    def __init__(self) -> None:
+        self.row: NoNamesRow | None = None
+
+    async def confirmed(self) -> NoNamesRow | None:
+        return self.row
+
+
+def test_an_empty_name_list_holds_every_draft_until_the_owner_confirms_there_are_no_names(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            ready, _held, _ = await _drafted(db, library)
+
+            async def database() -> Database:
+                return db
+
+            word = _Word()
+            desk = EmailDraftDesk(
+                database, TENANT, names=FixedNames(KnownNames.empty()), clock=lambda: NOW, no_names=word
+            )
+            page = await desk.page(SHOP, OWNER)
+            assert (page.names, page.no_names_at) == ("empty", None)
+            shown = {d.id: d for d in page.drafts}
+            assert shown[ready].held  # it passed when drafted, but the list is empty now
+            assert "no_name_list" in shown[ready].leak_hits
+            assert (await desk.copied(SHOP, ready, OWNER)).verdict is DraftVerdict.HELD
+
+            word.row = NoNamesRow("names-test", OWNER.actor, NOW)  # a moment ago: it counts at once
+            page = await desk.page(SHOP, OWNER)
+            assert (page.names, page.no_names_at) == ("confirmed_none", NOW)
+            assert not {d.id: d for d in page.drafts}[ready].held
+            assert (await desk.copied(SHOP, ready, OWNER)).verdict is DraftVerdict.COPIED
+
+            word.row = None  # taken back: an edit made now is held, as with no list
+            edited = await desk.edit(SHOP, ready, "My own words.", OWNER)
+            assert edited.new_id is not None
+            new = await Records(db.scoped(TENANT, SHOP)).get_action(edited.new_id)
+            assert new is not None
+            assert not new.leak_check_passed
 
     run(body())
 

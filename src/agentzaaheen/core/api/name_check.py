@@ -9,6 +9,10 @@
   connected Paddle and Stripe again now.
 - ``POST /api/workspaces/{slug}/name-check/names``: names typed one per line,
   fingerprinted in this request at once.
+- ``POST /api/name-check/no-names/options`` and ``.../no-names/confirm``: the
+  owner says "we have no customer names" with their own passkey, only while the
+  list is empty (Chairman, 8 Dec 2026: until then an empty list holds every email
+  reply). ``.../no-names/withdraw``: an admin takes it back at once.
 
 The typed names are read from the raw body by hand, on purpose: a field the
 framework checked could echo the text back in a refusal. Every refusal here is
@@ -29,6 +33,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
+from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.name_check import (
     MAX_TYPED_CHARS,
@@ -54,6 +59,10 @@ _STATUS = {
     NameCheckVerdict.KEY_UNUSABLE: 409,
     NameCheckVerdict.NO_NAMES: 422,
     NameCheckVerdict.TOO_MANY: 422,
+    NameCheckVerdict.HAS_NAMES: 409,
+    NameCheckVerdict.NEEDS_PASSKEY: 409,
+    NameCheckVerdict.PASSKEY_FAILED: 403,
+    NameCheckVerdict.NO_VAULT: 503,
 }
 BAD_NAMES = "name_check.bad_names"
 
@@ -87,12 +96,32 @@ class ProjectNamesOut(_View):
 
 
 class NameCheckOut(_View):
-    """The panel. ``switches``: there is a database, so the check can be set up here."""
+    """The panel. ``switches``: there is a database, so the check can be set up here.
+
+    ``codes``: the fingerprints email replies are checked against. While there are none, ``replies_held``
+    says every email reply is held, unless the owner confirmed there are no customer names
+    (``no_names_at``, Chairman 8 Dec 2026).
+    """
 
     switches: bool
     on: bool
     explains: str = EXPLAINS
     projects: tuple[ProjectNamesOut, ...] = ()
+    codes: int = 0
+    replies_held: bool = False
+    no_names_at: AwareDatetime | None = None
+
+
+class SignedIn(_View):
+    """The owner's passkey's signed answer (``None``: ask for the options first)."""
+
+    credential: dict[str, Any] | None = None
+
+
+class OptionsOut(_View):
+    """WebAuthn options for the owner's own passkey to sign the confirmation."""
+
+    options: dict[str, Any]
 
 
 class TypedOut(_View):
@@ -123,6 +152,20 @@ class NameCheckApi(Protocol):
         self, workspace: WorkspaceRow, text: str, principal: Principal
     ) -> tuple[NameCheckVerdict, TypedCount]:
         """Fingerprint names typed one per line, at once."""
+        ...
+
+    async def no_names_options(self, principal: Principal) -> dict[str, object]:
+        """Options for the owner's own passkey to confirm there are no customer names."""
+        ...
+
+    async def confirm_no_names(
+        self, credential: dict[str, object] | None, principal: Principal
+    ) -> NameCheckVerdict:
+        """Save the owner's word that there are no customer names, once signed."""
+        ...
+
+    async def withdraw_no_names(self, principal: Principal) -> NameCheckVerdict:
+        """Take that word back: an empty list holds every email reply again."""
         ...
 
 
@@ -163,8 +206,17 @@ def _project_out(project: ProjectNames) -> ProjectNamesOut:
 
 
 def page_of(status: NameCheckStatus) -> NameCheckOut:
-    """The panel for ``status``."""
-    return NameCheckOut(switches=True, on=status.on, projects=tuple(_project_out(p) for p in status.projects))
+    """The panel for ``status``. The owner's word shows only while it matters (the list is empty)."""
+    empty = status.on and status.codes == 0
+    confirmed = status.no_names if empty else None
+    return NameCheckOut(
+        switches=True,
+        on=status.on,
+        projects=tuple(_project_out(p) for p in status.projects),
+        codes=status.codes,
+        replies_held=empty and confirmed is None,
+        no_names_at=None if confirmed is None else confirmed.confirmed_at,
+    )
 
 
 async def typed_text(request: Request) -> str:
@@ -195,6 +247,8 @@ def name_check_routes(app: FastAPI, check: NameCheckApi | None, refuse_foreign: 
             return await call
         except StoreError:
             raise HTTPException(status_code=503, detail="name_check.store_unavailable") from None
+        except PasskeyError as exc:
+            raise HTTPException(status_code=409, detail=exc.code) from None
 
     def judged(verdict: NameCheckVerdict) -> None:
         if verdict is not NameCheckVerdict.DONE:
@@ -219,6 +273,20 @@ def name_check_routes(app: FastAPI, check: NameCheckApi | None, refuse_foreign: 
         judged(await stored(ready().refresh(workspace, acting())))
         return await page()
 
+    @app.post("/api/name-check/no-names/options", dependencies=[Depends(refuse_foreign)])
+    async def no_names_options() -> OptionsOut:
+        return OptionsOut(options=await stored(ready().no_names_options(acting())))
+
+    @app.post("/api/name-check/no-names/confirm", dependencies=[Depends(refuse_foreign)])
+    async def confirm_no_names(signed: SignedIn) -> NameCheckOut:
+        judged(await stored(ready().confirm_no_names(signed.credential, acting())))
+        return await page()
+
+    @app.post("/api/name-check/no-names/withdraw", dependencies=[Depends(refuse_foreign)])
+    async def withdraw_no_names() -> NameCheckOut:
+        judged(await stored(ready().withdraw_no_names(acting())))
+        return await page()
+
     @app.post("/api/workspaces/{slug}/name-check/names", dependencies=[Depends(refuse_foreign)])
     async def add_names(workspace: InWorkspace, request: Request) -> TypedOut:
         desk, principal = ready(), acting()
@@ -234,6 +302,8 @@ __all__ = [
     "EXPLAINS",
     "NameCheckApi",
     "NameCheckOut",
+    "OptionsOut",
+    "SignedIn",
     "TypedOut",
     "label_of",
     "name_check_routes",

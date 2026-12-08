@@ -174,6 +174,9 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # A sender and each send (0048): added, then only their status moves (column grants), never deleted.
         "email_senders": read_add,
         "email_sends": read_add,
+        # The owner's word that there are no customer names (0051): given, given again for a new key, and
+        # taken back (deleted); the audit log keeps the history.
+        "no_customer_names": {"SELECT", "INSERT", "UPDATE", "DELETE"},
     }
 
 

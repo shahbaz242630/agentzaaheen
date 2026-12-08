@@ -159,6 +159,11 @@ class Operation(StrEnum):
     # check stricter, so neither needs a passkey; both are an admin's, as running the place.
     TURN_ON_NAME_CHECK = "turn_on_name_check"
     FILL_NAME_CHECK = "fill_name_check"
+    # Chairman, 8 Dec 2026: while the name list is empty, email replies are held as with no list. Saying "we
+    # have no customer names" lets them through, so it lowers safety: the owner's alone, with their own
+    # passkey. Taking that word back holds replies again: an admin's, at once.
+    CONFIRM_NO_CUSTOMER_NAMES = "confirm_no_customer_names"
+    WITHDRAW_NO_CUSTOMER_NAMES = "withdraw_no_customer_names"
 
 
 REDUCES_RISK = frozenset(
@@ -219,6 +224,8 @@ REDUCES_RISK = frozenset(
         # The customer-name check (G24): turning it on and adding names only hold back more text.
         Operation.TURN_ON_NAME_CHECK,
         Operation.FILL_NAME_CHECK,
+        # Taking back the owner's word that there are no customer names: replies are held again.
+        Operation.WITHDRAW_NO_CUSTOMER_NAMES,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
@@ -274,6 +281,7 @@ def _rules() -> dict[Operation, Rule]:
         Operation.EDIT_POLICY,
         Operation.TRUST_MODEL_HOST,
         Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's own word (ADR-SEC-002)
+        Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     return rules

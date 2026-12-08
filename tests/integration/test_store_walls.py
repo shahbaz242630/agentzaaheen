@@ -49,6 +49,8 @@ from agentzaaheen.core.store import (
     NamePrints,
     NewAgent,
     NewPlugin,
+    NoNamesRow,
+    NoNamesRows,
     PasskeyRow,
     PasskeyRows,
     Records,
@@ -139,6 +141,9 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await TenantSettingsRows(db.scoped(TENANT)).put(  # the tenant's own settings (white label A3)
             SettingsRow("Asia/Dubai", time(5), time(7), "monday", "Chairman", "Agent Zaaheen", CHAIRMAN, NOW),
             step_up_at=NOW,
+        )
+        await NoNamesRows(db.scoped(TENANT)).put(  # the owner's word that there are no customer names (0051)
+            NoNamesRow("k1", f"user:{UUID(int=7)}", NOW), step_up_at=NOW
         )
         await Ledger(db, TENANT).record(draft(0))
         registry = RegistrySwitchRows(db.scoped(TENANT))

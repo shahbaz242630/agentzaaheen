@@ -17,7 +17,9 @@ approves one ``email.draft`` proposal (an ``email_reply``) on the drafts page.
 3. **The switches and the lists.** STOP ALL, the workspace's freeze and the drafting
    agent's pause; the sender and the reader both live and the sender's address the
    mailbox's; the customer-scoped leak check again with the **current** name list,
-   and no list at all refuses (``email.names_check_off``); the daily caps.
+   and no list at all refuses (``email.names_check_off``), as does an empty list
+   the owner has not confirmed (``email.names_list_empty``, Chairman 8 Dec 2026;
+   :func:`~agentzaaheen.core.policy.reply_names.reply_names`); the daily caps.
 4. **The passkey.** That person's own passkey signs
    ``step:email:{action-id}:{sha256(recipient, subject, body, thread ref)}``: one
    touch sends exactly that email once.
@@ -54,7 +56,7 @@ from uuid import UUID, uuid4
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.llm_gateway import KnownNames, NameSource
+from agentzaaheen.core.llm_gateway import NameSource
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.connections import ENVIRONMENT, Sealer
@@ -69,6 +71,7 @@ from agentzaaheen.core.policy.email_connect import (
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT, EMAIL_THREAD, body_problem
 from agentzaaheen.core.policy.ledger import Ledger, load_kill_switches
 from agentzaaheen.core.policy.principal import Principal
+from agentzaaheen.core.policy.reply_names import NoNamesConfirmed, ReplyNamesState, reply_names
 from agentzaaheen.core.runner.leak import reply_leak_check
 from agentzaaheen.core.sdk import Action, ActionStatus, SourceError, get_logger, say
 from agentzaaheen.core.sdk.email import ScopeVerdict, TokenGrant, judge_grant
@@ -128,6 +131,7 @@ class SendCode(StrEnum):
     WORKSPACE_FROZEN = "email.workspace_frozen"
     AGENT_PAUSED = "email.agent_paused"
     NAMES_OFF = "email.names_check_off"
+    NAMES_EMPTY = "email.names_list_empty"  # the list is empty and the owner has not confirmed there are none
     LEAK = "email.leak_check_failed"
     WORKSPACE_CAP = "email.workspace_cap"
     RECIPIENT_CAP = "email.recipient_cap"
@@ -190,6 +194,9 @@ SAYS: dict[SendCode, str] = {
     SendCode.AGENT_PAUSED: "The agent that drafted this reply is paused, so its reply is not sent.",
     SendCode.NAMES_OFF: "The customer-name check is off (no name list), so no reply may be sent: it could "
     f"name another customer. Set up the name list first. {_COPY}",
+    SendCode.NAMES_EMPTY: "The customer-name list is empty, so no reply may be sent: the check could not "
+    "catch another customer's name. Add your customers' names under Customize, Customer names, or have the "
+    f"owner confirm there that you have no customer names. {_COPY}",
     SendCode.LEAK: "The leak check with the current customer names failed: the reply may hold another "
     "customer's details or a secret. Edit it first.",
     SendCode.WORKSPACE_CAP: f"This project has sent {WORKSPACE_DAILY_CAP} replies in the last day, the most "
@@ -349,12 +356,14 @@ class EmailSending:
         sealer: Sealer | None,
         clock: Callable[[], datetime],
         link_hosts: Collection[str] = (),
+        no_names: NoNamesConfirmed | None = None,
     ) -> None:
         self._db = db
         self._tenant = tenant_id
         self._plans = plans
         self._passkeys = passkeys
         self._names = names
+        self._no_names = no_names  # the owner's word that there are no customer names (8 Dec 2026)
         self._opener = opener
         self._sealer = sealer
         self._clock = clock
@@ -476,9 +485,10 @@ class EmailSending:
         stopped = await self._stopped(workspace_id, action)
         if stopped is not None:
             return stopped
-        names = await self._known_names()
+        found = await reply_names(self._names, self._no_names)  # read fresh: a name added just now counts
+        names = found.names
         if names is None:
-            return SendCode.NAMES_OFF
+            return SendCode.NAMES_EMPTY if found.state is ReplyNamesState.EMPTY else SendCode.NAMES_OFF
         if reply_leak_check([built.reply.body, built.reply.recipient], built.reply.recipient, names).hits:
             return SendCode.LEAK
         today, to_recipient, in_flight = await EmailSends(scope).counts(
@@ -552,15 +562,6 @@ class EmailSending:
         if run is not None and run.agent in switches.paused_agents:
             return SendCode.AGENT_PAUSED
         return None
-
-    async def _known_names(self) -> KnownNames | None:
-        if self._names is None:
-            return None
-        try:
-            return await self._names.known_names()
-        except Exception:  # noqa: BLE001  # without the list nothing is sent (fails closed)
-            say(self._log, "leak_names_unreadable")
-            return None
 
     # ---- the tokens and the thread, with the network, before the send
 

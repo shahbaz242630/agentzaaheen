@@ -1,8 +1,14 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { NameCheck, NameProject } from "../api";
+import { ApiError, type NameCheck, type NameProject } from "../api";
 import { NameCheckPanel } from "./NameCheckPanel";
+
+const passkey = vi.hoisted(() => ({ confirm: vi.fn() }));
+vi.mock("../passkey", async (original) => ({
+  ...(await original<typeof import("../passkey")>()),
+  confirmNoNamesWithPasskey: passkey.confirm,
+}));
 
 const EXPLAINS =
   "Agents' findings and reply drafts are checked for your customers' names. Names are turned into codes at once; the names themselves are never kept.";
@@ -51,13 +57,23 @@ function serve(answers: Record<string, Answer[]>): Call[] {
   return calls;
 }
 
-const page = (on: boolean, projects: NameProject[] = []): Answer => ({
-  body: { switches: true, on, explains: EXPLAINS, projects } satisfies NameCheck,
+const page = (on: boolean, projects: NameProject[] = [], extra: Partial<NameCheck> = {}): Answer => ({
+  body: {
+    switches: true,
+    on,
+    explains: EXPLAINS,
+    projects,
+    codes: projects.reduce((sum, p) => sum + p.prints, 0),
+    replies_held: false,
+    no_names_at: null,
+    ...extra,
+  } satisfies NameCheck,
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  passkey.confirm.mockReset();
 });
 
 describe("the Customer names panel (white label G24)", () => {
@@ -186,5 +202,44 @@ describe("the Customer names panel (white label G24)", () => {
       if (before === undefined) Reflect.deleteProperty(Element.prototype, "scrollIntoView");
       else Object.defineProperty(Element.prototype, "scrollIntoView", before);
     }
+  });
+
+  it("says plainly that an empty list holds email replies, and the owner confirms there are no names", async () => {
+    const confirmed = new Date(2026, 11, 8, 10, 0).toISOString();
+    serve({ "GET /api/name-check": [page(true, [FRESH], { codes: 0, replies_held: true })] });
+    passkey.confirm.mockResolvedValue(page(true, [FRESH], { codes: 0, no_names_at: confirmed }).body);
+    render(<NameCheckPanel />);
+    expect(await screen.findByText("Empty list: email replies are held.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm we have no customer names" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Confirmed: you have no customer names.");
+    expect(passkey.confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Owner confirmed no customer names on 8 December 2026/)).toBeInTheDocument();
+    expect(screen.queryByText("Empty list: email replies are held.")).toBeNull();
+  });
+
+  it("tells an admin only the owner may confirm, and lets an admin take the word back", async () => {
+    const confirmed = new Date(2026, 11, 8, 10, 0).toISOString();
+    serve({ "GET /api/name-check": [page(true, [FRESH], { codes: 0, replies_held: true })] });
+    passkey.confirm.mockRejectedValue(new ApiError("/api/name-check/no-names/options", 409, "name_check.not_allowed"));
+    render(<NameCheckPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm we have no customer names" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only the owner can confirm");
+    cleanup();
+    const calls = serve({
+      "GET /api/name-check": [page(true, [FRESH], { codes: 0, no_names_at: confirmed })],
+      "POST /api/name-check/no-names/withdraw": [page(true, [FRESH], { codes: 0, replies_held: true })],
+    });
+    render(<NameCheckPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Take it back and hold replies again" }));
+    expect(await screen.findByText("Empty list: email replies are held.")).toBeInTheDocument();
+    expect(calls.filter((c) => c.path === "/api/name-check/no-names/withdraw")).toHaveLength(1);
+  });
+
+  it("says nothing about an empty list once the list holds names", async () => {
+    serve({ "GET /api/name-check": [page(true, [SHOP])] });
+    render(<NameCheckPanel />);
+    expect(await screen.findByText("6 codes")).toBeInTheDocument();
+    expect(screen.queryByText(/Empty list/)).toBeNull();
+    expect(screen.queryByText(/Owner confirmed/)).toBeNull();
   });
 });

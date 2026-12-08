@@ -112,6 +112,7 @@ from agentzaaheen.core.store.model_hosts import (
     RemoveOutcome,
 )
 from agentzaaheen.core.store.name_prints import AllNamePrints, NamePrints
+from agentzaaheen.core.store.no_customer_names import NoNamesRow, NoNamesRows
 from agentzaaheen.core.store.passkeys import MAX_ACTIVE as MAX_PASSKEYS
 from agentzaaheen.core.store.passkeys import PasskeyRow, PasskeyRows, Recovered
 from agentzaaheen.core.store.records import MAX_PAGE, AgentRun, Records
@@ -254,6 +255,8 @@ __all__ = [
     "NamePrints",
     "NewAgent",
     "NewPlugin",
+    "NoNamesRow",
+    "NoNamesRows",
     "Passage",
     "PasskeyRow",
     "PasskeyRows",

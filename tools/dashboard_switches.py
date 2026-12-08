@@ -110,6 +110,7 @@ from agentzaaheen.core.policy.email_settings import ChangeVerdict, EmailSettings
 from agentzaaheen.core.policy.folders import FolderControl, PrivateHost
 from agentzaaheen.core.policy.model_host_control import HostOpener, HostSecrets
 from agentzaaheen.core.policy.model_test import HostTestLimit, Probe
+from agentzaaheen.core.policy.reply_names import NoNamesRead
 from agentzaaheen.core.policy.tenant_settings import TenantSettingsControl
 from agentzaaheen.core.policy.tool_grants import GrantVerdict, ToolGrants
 from agentzaaheen.core.registry import Kind, PluginUpload, Registry
@@ -219,6 +220,17 @@ def off_connectors(standing: Standing, registry: Registry) -> frozenset[str]:
     return frozenset(c.id for c in registry.connectors) - standing.on(Kind.CONNECTOR)
 
 
+class _LaptopPrints:
+    """Every workspace's name prints, read from the laptop database only when asked (opening it then)."""
+
+    def __init__(self, database: Callable[[], Awaitable[Database]]) -> None:
+        self._database = database
+
+    async def made_with(self, key_id: str) -> set[tuple[str, bytes]]:
+        """Every ``(kind, print)`` made with ``key_id``, across the tenant's workspaces."""
+        return await AllNamePrints((await self._database()).scoped(LAPTOP_TENANT)).made_with(key_id)
+
+
 class LaptopSwitches:
     """The Customize page's switches and the chat's view of them, over one lazily opened pool."""
 
@@ -245,6 +257,8 @@ class LaptopSwitches:
         # The customer-name key in use now (G24): every leak check reads through it, so a key made from the
         # Customize page counts at once, with no restart. A bare printer (tests, tools) is held the same way.
         self.name_key = names if isinstance(names, NameKey) else NameKey(names)
+        # The owner's word that there are no customer names (8 Dec 2026), read fresh for each email reply.
+        self.no_names = NoNamesRead(self.database, LAPTOP_TENANT, self.name_key)
         self._settings = DatabaseSettings(dsn=url, min_size=1, max_size=4)
         self._library = library or RoleLibrary((), ())
         self._agents: DashboardAgents | None = None
@@ -399,6 +413,7 @@ class LaptopSwitches:
                     names=held,
                     clock=self._clock,
                     name_check=lambda: self.name_key.on,
+                    no_names=self.no_names,  # an empty list holds every draft unless the owner confirmed
                 )
         return self._switches
 
@@ -472,12 +487,17 @@ class LaptopSwitches:
             raise RuntimeError("the laptop database is not open")
         return self._email_drafts
 
-    async def name_source(self) -> NameSource | None:
-        """Our customers' names for the leak check, read fresh; None: the check is off (ADR-SEC-002)."""
-        if not self.name_key.on:  # read at each send: a key turned on a moment ago counts (G24)
-            return None
-        db = await self.database()
-        return HeldNames(AllNamePrints(db.scoped(LAPTOP_TENANT)), self.name_key)
+    async def name_source(self) -> NameSource:
+        """Our customers' names for an approved reply's leak check (ADR-SEC-002), read fresh at each send.
+
+        The key is asked at each read, not now: a key turned on after the sender was made counts at once
+        (G24), and with none the list is ``None``, so nothing is sent. The database opens only when read.
+        """
+        return HeldNames(_LaptopPrints(self.database), self.name_key)
+
+    async def passkey_signer(self) -> PasskeyApprovals:
+        """The passkeys that sign one exact change, a person's own (opens the database on first use)."""
+        return await self._passkeys_now()
 
     async def agent_control(self) -> AgentControl:
         """The agents' rules (opens the database on first use): asking an agent checks may_run first."""

@@ -29,7 +29,7 @@ from agentzaaheen.core.policy.email_send import (
 from agentzaaheen.core.sdk import Action, ActionLevel, DataClass, RunRecord
 from agentzaaheen.core.sdk.email import TokenAnswer, TokenGrant, TokenRefused
 from agentzaaheen.core.sdk.email_send import GMAIL_SEND, ReplyMail, SendAnswer, content_hash, send_purpose
-from agentzaaheen.core.store import Access, Database, SealedRow, SlotKey
+from agentzaaheen.core.store import Access, Database, NoNamesRow, SealedRow, SlotKey
 from tests.fixtures.principals import ADMIN, MEMBER, OWNER
 
 TENANT = UUID("00000000-0000-4000-8000-0000000051c1")
@@ -615,6 +615,33 @@ def test_a_name_list_that_cannot_be_read_means_no_send() -> None:
 
     world = _World(names=_Broken())
     refused_without_sending(world, SendCode.NAMES_OFF)
+
+
+class _Word:
+    """The owner's word that there are no customer names (Chairman, 8 Dec 2026), read at each send."""
+
+    def __init__(self, row: NoNamesRow | None) -> None:
+        self.row = row
+
+    async def confirmed(self) -> NoNamesRow | None:
+        return self.row
+
+
+def test_an_empty_name_list_the_owner_has_not_confirmed_means_no_send() -> None:
+    world = _World(names=FixedNames(KnownNames.empty()))
+    refused_without_sending(world, SendCode.NAMES_EMPTY)
+    assert "Customize, Customer names" in SAYS[SendCode.NAMES_EMPTY]
+    world = _World(names=FixedNames(KnownNames.empty()))
+    world.sending._no_names = _Word(None)
+    refused_without_sending(world, SendCode.NAMES_EMPTY)
+
+
+def test_an_empty_name_list_sends_once_the_owner_confirmed_there_are_no_customer_names() -> None:
+    world = _World(names=FixedNames(KnownNames.empty()))
+    word = _Word(None)
+    world.sending._no_names = word
+    word.row = NoNamesRow("names-test", f"user:{uuid4()}", NOW)  # a moment ago: it counts at once
+    assert world.send().code is SendCode.SENT
 
 
 def test_the_leak_check_runs_again_with_the_current_names() -> None:

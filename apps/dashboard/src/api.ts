@@ -330,6 +330,10 @@ export const EmailDrafts = z.strictObject({
   drafts: z.array(EmailDraft),
   // Whether the customer-name check is set up (white label G24); null when only the count is told.
   name_check: z.boolean().nullish(),
+  // Where the name list stands for replies (8 Dec 2026): "ready", "confirmed_none" (since no_names_at), or held:
+  // "off", "empty" (no names and the owner has not confirmed there are none), "unreadable".
+  names: z.string().nullish(),
+  no_names_at: time.nullish(),
 });
 export type EmailDrafts = z.infer<typeof EmailDrafts>;
 const DraftStepped = z.strictObject({ verdict: z.string(), detail: z.string().nullable(), page: EmailDrafts });
@@ -859,6 +863,11 @@ export const NameCheck = z.strictObject({
   on: z.boolean(),
   explains: z.string(),
   projects: z.array(NameProject),
+  // The codes email replies are checked against; with none, every reply is held unless the owner confirmed
+  // there are no customer names (no_names_at, Chairman 8 Dec 2026).
+  codes: count.default(0),
+  replies_held: z.boolean().default(false),
+  no_names_at: time.nullable().default(null),
 });
 export type NameCheck = z.infer<typeof NameCheck>;
 const TypedNames = z.strictObject({ names: count, prints: count, new: count, page: NameCheck });
@@ -1480,6 +1489,10 @@ export const api = {
   turnOnNameCheck: () => postJson("/api/name-check/turn-on", {}, NameCheck),
   refreshNames: (slug: string) => postJson(`${workspacePath(slug)}/name-check/refresh`, {}, NameCheck),
   addNames: (slug: string, names: string) => postJson(`${workspacePath(slug)}/name-check/names`, { names }, TypedNames),
+  // The owner's word that there are no customer names (owner only, their own passkey), and taking it back.
+  confirmNoNamesOptions: async () => (await postJson("/api/name-check/no-names/options", {}, PasskeyOptions)).options,
+  confirmNoNames: (credential?: unknown) => postJson("/api/name-check/no-names/confirm", { credential }, NameCheck),
+  withdrawNoNames: () => postJson("/api/name-check/no-names/withdraw", {}, NameCheck),
   saveSettings: (values: SettingsValues, credential?: unknown) =>
     postJson("/api/settings", { ...values, credential }, TenantSettings),
   settingsOptions: async (values: SettingsValues) =>

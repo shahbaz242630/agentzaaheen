@@ -67,15 +67,18 @@ function when(iso: string | null): string {
 }
 
 // Why a draft is held, in words (the leak check's kinds). "no_name_list": the customer-name check (G24) is not
-// set up, or its names could not be read just now.
-function heldWhy(hits: readonly string[], checkOn: boolean | null | undefined): string {
+// set up, its list is empty and the owner has not confirmed there are no customer names (8 Dec 2026), or its
+// names could not be read just now.
+function heldWhy(hits: readonly string[], checkOn: boolean | null | undefined, names?: string | null): string {
   if (hits.length === 0) return "it was held when it was drafted; edit it to check it again";
   return hits
     .map((hit) =>
       hit === "no_name_list"
         ? checkOn === false
           ? "the customer-name check is not set up"
-          : "the customer names could not be read"
+          : names === "empty"
+            ? "the customer-name list is empty"
+            : "the customer names could not be read"
         : hit,
     )
     .join(", ");
@@ -208,6 +211,20 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
             )}
           </div>
         )}
+        {page.may_read && page.name_check !== false && page.names === "empty" && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[13px] text-ink">
+            <TriangleAlert className="size-4 shrink-0 text-warn" strokeWidth={1.8} aria-hidden="true" />
+            <span>
+              The customer-name list is empty, so every email reply is held: the check could not catch another
+              customer's name. Add your customers' names, or have the owner confirm you have none.
+            </span>
+            {onSetUpNames !== undefined && (
+              <button type="button" className={BTN} onClick={onSetUpNames}>
+                Open Customer names
+              </button>
+            )}
+          </div>
+        )}
         {!page.may_read && page.waiting > 0 && (
           <p className="text-[13px] text-muted">Only owners and admins can read the drafts and the emails they answer.</p>
         )}
@@ -232,6 +249,7 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
               key={draft.id}
               draft={draft}
               checkOn={page.name_check}
+              names={page.names}
               busy={busy}
               canSend={canSend(draft)}
               onSend={() => void send(draft)}
@@ -273,6 +291,7 @@ function RecentSends({ sends }: { sends: EmailSend[] }) {
 interface ItemProps {
   draft: EmailDraft;
   checkOn?: boolean | null | undefined;
+  names?: string | null | undefined;
   busy: boolean;
   canSend: boolean;
   onSend: () => void;
@@ -281,7 +300,7 @@ interface ItemProps {
   onReject: () => void;
 }
 
-function DraftItem({ draft, checkOn, busy, canSend, onSend, onCopy, onEdit, onReject }: ItemProps) {
+function DraftItem({ draft, checkOn, names, busy, canSend, onSend, onCopy, onEdit, onReject }: ItemProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.body);
   const field = useId();
@@ -320,7 +339,7 @@ function DraftItem({ draft, checkOn, busy, canSend, onSend, onCopy, onEdit, onRe
           {draft.held ? (
             <span className="inline-flex items-center gap-1 rounded border border-alert-line bg-alert-soft px-2 py-px text-xs text-ink">
               <Ban className="size-3 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
-              Held by the leak check: {heldWhy(draft.leak_hits, checkOn)}
+              Held by the leak check: {heldWhy(draft.leak_hits, checkOn, names)}
             </span>
           ) : (
             <span className="rounded border border-line bg-raised px-2 py-px text-xs text-body">Leak check passed</span>
