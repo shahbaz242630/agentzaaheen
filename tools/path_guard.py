@@ -63,6 +63,22 @@ ALLOWED: tuple[str, ...] = (
     "apps/checker/wrangler.jsonc",
     "apps/checker/schema.sql",
     "apps/checker/src/*.ts",
+    # The self-host bundle (ADR-044): image, compose file, install/update/backup/restore scripts and the
+    # customer's guide. Exact names only, so no settings file, key or business doc can follow them in.
+    "deploy/Dockerfile",
+    "deploy/Dockerfile.dockerignore",
+    "deploy/compose.yaml",
+    "deploy/README.md",
+    "deploy/common.sh",
+    "deploy/install.sh",
+    "deploy/update.sh",
+    "deploy/backup.sh",
+    "deploy/restore.sh",
+    "deploy/common.ps1",
+    "deploy/install.ps1",
+    "deploy/update.ps1",
+    "deploy/backup.ps1",
+    "deploy/restore.ps1",
     # Project and tool configuration
     "pyproject.toml",
     "uv.lock",

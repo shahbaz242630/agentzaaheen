@@ -2,7 +2,12 @@
 
 Serves the built web UI and its read-only API on http://127.0.0.1:8765 only.
 It refuses any other address: the dashboard has no login yet, so it must
-never be reachable from the network.
+never be reachable from the network. The one exception is the self-host
+bundle's container (ADR-044, ``tools.bundle_start``): ``--listen-all`` listens
+on the container's own addresses, which Docker reaches only through the port
+the bundle publishes on the host's 127.0.0.1, and ``--local-peer`` names the
+container network's gateway (the host's end of that port) so the host's own
+browser still counts as this computer for the first passkey (ADR-SEC-015).
 
 With ``--paddle-key-env NAME`` it first reads Zaaheen's live Paddle account
 (GET only, through the core's one HTTP client) and shows those numbers on
@@ -99,6 +104,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import secrets
@@ -249,6 +255,9 @@ OWN_ROLES = UI_ROOT.parent.parent / "docs" / "hr" / "roles"
 ROLES_ROOT = OWN_ROLES if OWN_ROLES.is_dir() else STARTER_ROLES
 CONTRACT_TIME = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 HOST = "127.0.0.1"
+# Inside the self-host bundle's container only (ADR-044): the container's own addresses, which Docker
+# reaches through the port the bundle publishes on the host's 127.0.0.1 only.
+ALL_ADDRESSES = "0.0.0.0"  # noqa: S104  # nosec B104  # only with --listen-all, inside the container
 SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server's CPU
 ASK_TIMEOUT_S = 300.0  # one step of an asked agent: a short answer or one tool call
 TRIAGE_TIMEOUT_S = 90.0  # one email's class from the private model (longer: the email is L3)
@@ -509,6 +518,17 @@ def _currency(raw: str) -> str:
     return code
 
 
+def _local_peer(raw: str) -> str:
+    """One private address that may count as this computer (the bundle's container gateway)."""
+    try:
+        address = ipaddress.ip_address(raw.strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError("give one address, such as 172.18.0.1") from None
+    if not address.is_private or address.is_unspecified or address.is_loopback:
+        raise argparse.ArgumentTypeError("give the container network's gateway, a private address")
+    return str(address)
+
+
 def _parser() -> argparse.ArgumentParser:
     """The command-line options."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -640,6 +660,21 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--log-dir", type=Path, help="also keep every log line in this folder, one file a day, for 30 days"
     )
+    parser.add_argument(
+        "--listen-all",
+        action="store_true",
+        help="listen on every address: only inside the self-host bundle's container, whose port is"
+        " published on the host's 127.0.0.1 only (ADR-044); never on a laptop or server",
+    )
+    parser.add_argument(
+        "--local-peer",
+        type=_local_peer,
+        action="append",
+        default=[],
+        metavar="ADDRESS",
+        help="with --listen-all: this exact private address (the container network's gateway) also counts"
+        " as this computer for the first passkey with no code (ADR-SEC-015)",
+    )
     add_search_options(parser)
     add_tracing_options(parser)
     add_connection_options(parser)
@@ -671,6 +706,9 @@ def _recovery_problem(ns: argparse.Namespace) -> int | None:
     """1 (after saying why) if the recovery options cannot work together; else ``None``."""
     if ns.recover_owner is not None and not ns.switches:
         print("dashboard: --recover-owner needs --switches (passkeys are kept in the laptop database).")
+        return 1
+    if ns.local_peer and not ns.listen_all:
+        print("dashboard: --local-peer only goes with --listen-all (inside the self-host bundle container).")
         return 1
     if ns.keep_other_passkeys and ns.recover_owner is None:
         print("dashboard: --keep-other-passkeys only goes with --recover-owner.")
@@ -1001,6 +1039,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         rereading=reembed,
         name_check=name_check,
         own_passkeys=LaptopPasskeys(switches) if switches is not None else None,
+        local_peers=tuple(ns.local_peer),
         members=LaptopMembers(switches) if switches is not None else None,  # ADR-042 slice 4
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
@@ -1068,7 +1107,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         zone = ns.briefing_zone
         what += f" (in {zone}, set at start)" if zone else f" ({DEFAULT_ZONE} until changed)"
     print(f"dashboard: open http://localhost:{ns.port} ({what}; press Ctrl+C to stop)")
-    (serve or _serve)(app, HOST, ns.port)
+    (serve or _serve)(app, ALL_ADDRESSES if ns.listen_all else HOST, ns.port)
     return 0
 
 
