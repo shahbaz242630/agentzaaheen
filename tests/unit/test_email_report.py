@@ -126,7 +126,7 @@ def test_everyone_else_sees_only_the_counts() -> None:
     shown, hidden = public_part(text)
     assert hidden
     assert shown.endswith(HIDDEN_NOTE)
-    assert "example.com" in shown  # the mailbox's own address, as on its Connectors card
+    assert "Gmail (support@example.com), since" in shown  # the mailbox's own address, as on its card
     assert sender(1) not in shown
     assert "Refund" not in shown
     assert public_part("Weekly words.") == ("Weekly words.", False)
