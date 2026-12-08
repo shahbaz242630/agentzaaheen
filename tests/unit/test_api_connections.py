@@ -23,10 +23,12 @@ from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.connections import (
     ConnectionsDesk,
+    ServiceAbout,
     control_maker,
     key_prefix,
     page_code,
     probe_line,
+    services_view,
 )
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import AttemptLimiter, ConnectPlan, ConnectVerdict
@@ -251,6 +253,15 @@ def test_a_connection_to_a_service_no_longer_offered_still_shows_so_it_can_be_re
     services = world.client.get("/api/connections").json()["projects"][0]["services"]
     gone = next(s for s in services if s["connector"] == "gone")
     assert (gone["display_name"], gone["status"], gone["key_expires_at"]) == ("gone", "disconnected", None)
+
+
+def test_each_service_carries_its_category_and_description_for_the_add_a_service_list() -> None:
+    about = {"acme": ServiceAbout("Revenue", "Payments, read-only.")}
+    (acme,) = services_view("eva", {"acme": SPEC, "zonly": ONLY_ZAAHEEN}, [], {}, about=about)
+    assert (acme.status, acme.category) == ("not_connected", "Revenue")
+    assert acme.description == "Payments, read-only."
+    (plain,) = services_view("eva", {"acme": SPEC}, [], {})
+    assert (plain.category, plain.description) == (None, None)
 
 
 def test_the_guide_says_how_to_make_the_key() -> None:
