@@ -98,8 +98,10 @@ class EmailReportRows:
         name = check_connector(connector)
         async with self._scope.connection() as conn:
             waiting = await conn.fetch(_WAITING, *self._key, name, waiting_since, limit)
-            drafts = await conn.fetchrow(_DRAFTS, *self._key, name)
-            sends = await conn.fetchrow(_SENDS, *self._key, name, since)
+            # Both are aggregates with no GROUP BY: always exactly one row (0 and NULL when there is nothing).
+            drafts = await conn.fetch(_DRAFTS, *self._key, name)
+            sends = await conn.fetch(_SENDS, *self._key, name, since)
+        [counted], [ended] = drafts, sends
         return MailboxActivity(
             waiting=tuple(
                 WaitingRow(
@@ -111,11 +113,11 @@ class EmailReportRows:
                 for r in waiting
             ),
             waiting_total=int(waiting[0]["total"]) if waiting else 0,
-            drafts=int(drafts["drafts"]) if drafts is not None else 0,
-            oldest_draft_at=drafts["oldest"] if drafts is not None else None,
-            sent=int(sends["sent"]) if sends is not None else 0,
-            failed=int(sends["failed"]) if sends is not None else 0,
-            unsure=int(sends["unsure"]) if sends is not None else 0,
+            drafts=int(counted["drafts"]),
+            oldest_draft_at=counted["oldest"],
+            sent=int(ended["sent"]),
+            failed=int(ended["failed"]),
+            unsure=int(ended["unsure"]),
         )
 
 

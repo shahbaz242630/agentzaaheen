@@ -36,6 +36,7 @@ from agentzaaheen.core.store import (
     Records,
     WorkspaceRow,
 )
+from agentzaaheen.core.store.email_report import EmailReportRows
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.integration.test_email_sends import (
@@ -160,6 +161,34 @@ def test_a_disconnected_mailbox_is_left_out_and_nothing_is_written(test_db: Scra
             assert await _reporting(db).morning(SHOP_ROW, day=AT.date(), zone=DUBAI, start=START) is None
             assert await Board(here).newest(10) == []
             assert await _reporting(db).morning(NEXT_ROW, day=AT.date(), zone=DUBAI, start=START) is None
+
+    run(body())
+
+
+def test_the_reads_count_past_the_list_and_say_none_when_nothing_waits(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            rows = EmailReportRows(db.scoped(TENANT, SHOP))
+            floor = NOW - timedelta(days=30)
+            await _reader(db)
+            quiet = await rows.activity("gmail", since=floor, waiting_since=floor)
+            assert (quiet.waiting, quiet.waiting_total, quiet.drafts, quiet.oldest_draft_at) == (
+                (),
+                0,
+                0,
+                None,
+            )
+            assert (quiet.sent, quiet.failed, quiet.unsure) == (0, 0, 0)
+            await _inbox(db)
+            one = await rows.activity("gmail", since=floor, waiting_since=floor, limit=1)
+            assert (len(one.waiting), one.waiting_total) == (1, 3)  # one listed, all three counted
+            assert one.waiting[0].mail_class in {"L3", "L4"}
+            assert (one.drafts, one.oldest_draft_at is not None) == (1, True)
+            later = await rows.activity("gmail", since=floor, waiting_since=AT)  # none came after AT
+            assert (later.waiting, later.waiting_total) == ((), 0)
+            for wrong in (0, 11):
+                with pytest.raises(ValueError, match="list 1 to 10"):
+                    await rows.activity("gmail", since=floor, waiting_since=floor, limit=wrong)
 
     run(body())
 
