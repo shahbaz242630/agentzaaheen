@@ -418,7 +418,7 @@ def first_run_request(version: str) -> Request:
 def test_the_first_passkey_is_never_made_over_http_1_0() -> None:
     # nginx's plain `proxy_pass http://localhost:8765;` sends HTTP/1.0 with Host: localhost and no
     # forwarding header; no browser speaks HTTP/1.0 to localhost.
-    _local_page_only(first_run_request("1.1"))
+    _local_page_only()(first_run_request("1.1"))
     with pytest.raises(HTTPException) as refused:
-        _local_page_only(first_run_request("1.0"))
+        _local_page_only()(first_run_request("1.0"))
     assert (refused.value.status_code, refused.value.detail) == (403, "passkey.not_local")
