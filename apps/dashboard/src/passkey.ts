@@ -199,3 +199,16 @@ export function removePasskey(ref: string): Promise<PasskeysPage> {
     (credential) => api.removePasskey(ref, credential),
   );
 }
+
+// Join with an invite's link (ADR-042 slice 4): the server checks the invite, then Windows Hello makes a new
+// passkey on this device for the new person; the person, their role and the passkey are saved together.
+export async function joinWithInvite(token: string, name: string): Promise<{ signed_in: boolean }> {
+  ready();
+  const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(
+    (await api.acceptOptions(token, name)) as unknown as PublicKeyCredentialCreationOptionsJSON,
+  );
+  const made = asJson(await windowsHello(() => navigator.credentials.create({ publicKey })));
+  const done = await api.accept(token, made);
+  remember(made);
+  return done;
+}

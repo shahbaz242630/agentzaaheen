@@ -105,6 +105,17 @@ from agentzaaheen.core.policy.gate import (
 )
 from agentzaaheen.core.policy.identity import link_owner
 from agentzaaheen.core.policy.ledger import Ledger, load_kill_switches
+from agentzaaheen.core.policy.members import (
+    INVITE_LIFETIME,
+    InviteCode,
+    InviteMade,
+    MemberList,
+    MemberRole,
+    Members,
+    MemberVerdict,
+    PendingInvite,
+    Person,
+)
 from agentzaaheen.core.policy.model_host_control import (
     HostDraft,
     HostSecrets,
@@ -182,6 +193,7 @@ __all__ = [
     "DEFAULT_SETTINGS",
     "GENESIS_HASH",
     "INCREASES_RISK",
+    "INVITE_LIFETIME",
     "MAX_TOOLS_PER_AGENT",
     "MEMBER_OPS",
     "OTHER_USER",
@@ -235,6 +247,8 @@ __all__ = [
     "HostVerdict",
     "ImportItem",
     "ImportLine",
+    "InviteCode",
+    "InviteMade",
     "KeyImport",
     "KillSwitches",
     "Ledger",
@@ -244,6 +258,10 @@ __all__ = [
     "McpCaller",
     "McpToolChoice",
     "McpVerdict",
+    "MemberList",
+    "MemberRole",
+    "MemberVerdict",
+    "Members",
     "ModelHost",
     "ModelHostControl",
     "ModelHosts",
@@ -259,6 +277,8 @@ __all__ = [
     "PasskeyOverview",
     "PasskeyVerdict",
     "Pending",
+    "PendingInvite",
+    "Person",
     "PluginSkill",
     "PluginVerdict",
     "Principal",

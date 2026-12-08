@@ -160,6 +160,7 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # disabled_at of a user, and revoked_at of a membership, only (column grants).
         "users": read_add,
         "memberships": read_add,
+        "invites": read_add,  # plus UPDATE on the used and revoked columns only (0049): settled once, kept
         # Model hosts (ADR-046): added and removed, never deleted; plus UPDATE on the test columns and
         # removed_at only (column grants). A job moves to another host, never deleted.
         "model_hosts": read_add,
