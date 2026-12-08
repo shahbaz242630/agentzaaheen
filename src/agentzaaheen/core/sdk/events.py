@@ -1243,6 +1243,32 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "without the board's week.",
         next="Nothing to do if it was a short outage: press 'Make today's summaries now' on Monday to retry.",
     ),
+    "email_report_written": LogEvent(
+        "info",
+        what="Wrote this morning's email report on the {workspace} workspace's message board: {entries} "
+        "mailboxes, {count} new emails, {waiting} waiting for a person, {failing} to reconnect.",
+        why="Every morning, with the daily summaries, code writes one report per workspace with a connected "
+        "mailbox from the stored emails' counts, senders and subjects; no model reads them.",
+    ),
+    "email_report_kept": LogEvent(
+        "info",
+        what="This morning's email report for the {workspace} workspace was already on its board, so it was "
+        "not written again.",
+        why="One report a day: today's summaries were made again after it was written.",
+    ),
+    "email_report_section_skipped": LogEvent(
+        "info",
+        what="Left the {source} mailbox out of the {workspace} workspace's email report ({reason}).",
+        why="It is not connected now (email.not_connected), or its mailbox record is missing "
+        "(email.no_mailbox), so there is nothing of it to count.",
+        next="Nothing to do if it was disconnected on purpose; otherwise connect it again on Customize, "
+        "Connectors.",
+    ),
+    "email_report_failed": LogEvent(
+        "warning",
+        what="Could not write this morning's email report for the {workspace} workspace: {said}",
+        explains="code",
+    ),
     "summary_saved": LogEvent(
         "info",
         what="Saved today's summary for the {workspace} workspace.",

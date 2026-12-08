@@ -13,6 +13,11 @@ thread to agents after 10 messages or 24 hours; a person's message reopens it.
 
 On Mondays the Board Secretary (code) writes each project's weekly minutes into ``board``
 from :meth:`Board.week`'s counts (slice 3): never any message's words.
+
+Every morning the email report (code, migration 0052) writes one post per workspace with a
+connected mailbox: counts, and the emails waiting for a person (their senders and subjects). It
+holds outsiders' words, so it is customer side, in ``team-customers`` (never ``board``, which
+Claude-based heads read), and no agent is ever given it (:meth:`Board.readable` leaves it out).
 """
 
 from __future__ import annotations
@@ -30,12 +35,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from agentzaaheen.core.store.db import Scoped, require_aware
 
 MAX_MESSAGE_CHARS = 1000
+MAX_REPORT_CHARS = 4000  # the morning email report's own limit (migration 0052): only that author
 MAX_READ = 50  # newest messages one read returns at most
 THREAD_TURNS = 10  # messages a thread holds before it closes to agents (the database's own number)
 # A person's message: ``user:<uuid>`` (ADR-042), or ``user:chairman`` on messages kept before people had
 # ids (read and shown for good, never written again).
 PERSON_AUTHOR = r"user:(chairman|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
 SECRETARY = "system:board-secretary"  # the weekly minutes (slice 3): code, never a model
+EMAIL_REPORT = "system:email-report"  # the morning email report (migration 0052): code, never a model
 THREAD_CLOSED = "board_thread_open"  # the database's name for "this thread is closed"
 LEGACY_PERSON = "user:chairman"  # the owner on messages kept before people had ids
 _PERSON = re.compile(rf"^{PERSON_AUTHOR}$")
@@ -79,11 +86,13 @@ class BoardMessage(BaseModel):
     id: UUID
     tenant_id: UUID
     project_id: UUID
-    author: str = Field(pattern=rf"^(agent:[0-9a-f-]{{36}}|{PERSON_AUTHOR}|system:board-secretary)$")
+    author: str = Field(
+        pattern=rf"^(agent:[0-9a-f-]{{36}}|{PERSON_AUTHOR}|system:board-secretary|system:email-report)$"
+    )
     role: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     run_id: UUID | None = None
     kind: BoardKind
-    body: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    body: str = Field(min_length=1, max_length=MAX_REPORT_CHARS)  # 1000 unless the email report
     posted_at: datetime
     channel: BoardChannel = BoardChannel.PROJECT
     thread_id: UUID | None = None  # the thread's first message; ``None`` (or its own id): it starts one
@@ -115,6 +124,25 @@ class BoardMessage(BaseModel):
             raise ValueError("the Board Secretary only starts the minutes' conversation in board")
         return self
 
+    @model_validator(mode="after")
+    def _body_fits(self) -> Self:
+        if self.author != EMAIL_REPORT and len(self.body) > MAX_MESSAGE_CHARS:
+            raise ValueError(f"a message holds at most {MAX_MESSAGE_CHARS} characters")
+        return self
+
+    @model_validator(mode="after")
+    def _email_report_shape(self) -> Self:
+        if self.author == EMAIL_REPORT and (
+            self.channel is not BoardChannel.TEAM_CUSTOMERS
+            or self.is_answer
+            or not self.customer_side
+            or self.kind is not BoardKind.DISCUSSION
+            or self.role is not None
+            or self.run_id is not None
+        ):
+            raise ValueError("the email report only starts a customer-side conversation in team-customers")
+        return self
+
     @property
     def thread(self) -> UUID:
         """The thread this message belongs to (its own id when it starts one)."""
@@ -141,15 +169,16 @@ FROM agentzaaheen.board_messages
 """
 _NEWEST = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 ORDER BY seq DESC LIMIT $4"
 _ONE = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 AND id = $4"
+# What runs read: never the email report (it is for people, and it holds outsiders' words).
 _READABLE = (
     _COLUMNS
     + "WHERE tenant_id = $1 AND project_id = $2 AND channel = ANY($5::text[]) AND (NOT customer_side OR $6)"
-    + " ORDER BY seq DESC LIMIT $4"
+    + " AND author <> 'system:email-report' ORDER BY seq DESC LIMIT $4"
 )
 
 
 class BoardWeek(BaseModel):
-    """A workspace's board over a week, in counts only (the Secretary's own minutes not counted).
+    """A workspace's board over a week, in counts only (the minutes and the email reports not counted).
 
     ``board_notes`` counts the agents' notes in ``board`` by role (the heads' reports). Answers to
     earlier minutes are the heads' reports, so they count like any message; only the minutes do not.
@@ -171,7 +200,7 @@ _WEEK = """
 WITH week AS (
     SELECT id, thread_id, author, role, kind, channel, customer_side FROM agentzaaheen.board_messages
     WHERE tenant_id = $1 AND project_id = $2 AND posted_at >= $3 AND posted_at < $4
-        AND author <> 'system:board-secretary'
+        AND author NOT IN ('system:board-secretary', 'system:email-report')
 ), threads AS (SELECT DISTINCT thread_id FROM week)
 SELECT
     (SELECT count(*) FROM week) AS messages,
@@ -195,6 +224,15 @@ _MINUTES_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':minutes',
 _MINUTES_SINCE = """
 SELECT EXISTS (SELECT 1 FROM agentzaaheen.board_messages
     WHERE tenant_id = $1 AND project_id = $2 AND author = 'system:board-secretary' AND posted_at >= $3)
+"""
+_REPORT_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':email-report', 52))"
+_REPORT_SINCE = """
+SELECT EXISTS (SELECT 1 FROM agentzaaheen.board_messages
+    WHERE tenant_id = $1 AND project_id = $2 AND author = 'system:email-report' AND posted_at >= $3)
+"""
+_LAST_REPORT = """
+SELECT max(posted_at) FROM agentzaaheen.board_messages
+WHERE tenant_id = $1 AND project_id = $2 AND author = 'system:email-report' AND posted_at < $3
 """
 
 
@@ -266,6 +304,31 @@ class Board:
                 return False
             await conn.execute(INSERT_MESSAGE, *message_values(message))
         return True
+
+    async def add_email_report(self, message: BoardMessage, *, since: datetime) -> bool:
+        """Keep the morning email report unless one was kept since ``since``; ``False`` if so.
+
+        Like the minutes: the check and the write share one transaction under a per-workspace lock,
+        so the morning job and "make now" at once never write the day's report twice.
+        """
+        if message.author != EMAIL_REPORT:
+            raise ValueError("only the email report is kept here")
+        if (message.tenant_id, message.project_id) != self._key:
+            raise ValueError("a message belongs to the handle's own workspace")
+        require_aware(since)
+        async with self._scope.write("the morning email report") as conn:
+            await conn.execute(_REPORT_LOCK, str(message.project_id))
+            if await conn.fetchval(_REPORT_SINCE, *self._key, since):
+                return False
+            await conn.execute(INSERT_MESSAGE, *message_values(message))
+        return True
+
+    async def last_email_report(self, before: datetime) -> datetime | None:
+        """When the newest email report kept before ``before`` was written, or ``None`` (none yet)."""
+        require_aware(before)
+        async with self._scope.connection() as conn:
+            found: datetime | None = await conn.fetchval(_LAST_REPORT, *self._key, before)
+        return found
 
     async def week(self, since: datetime, until: datetime) -> BoardWeek:
         """The board from ``since`` to ``until``, in counts (the Secretary's own minutes left out)."""

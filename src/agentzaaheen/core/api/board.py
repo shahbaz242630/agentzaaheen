@@ -12,20 +12,31 @@ first: 422 ``board.held_back`` when it holds anything private. Agents write
 theirs only through the runner (after the leak check). Every message was
 written by an agent or the Chairman: the page shows it as plain text, never
 as markup.
+
+The morning email report (``author: "email-report"``, written by code) names
+emails waiting for a person: their senders and subjects are a customer's words.
+The GET gives everyone only its counts (``detail_hidden``: the rest was cut);
+``POST /api/workspaces/{slug}/board/email-reports/read`` gives the reports in
+full to the workspace's owners and admins (``read_email_draft``, as the drafts
+page), 403 ``board.not_allowed`` to anyone else.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentzaaheen.core.api.email_report import public_part
+from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
+from agentzaaheen.core.policy import Channel, Operation, authorize
 from agentzaaheen.core.store import (
+    EMAIL_REPORT,
     MAX_MESSAGE_CHARS,
     SECRETARY,
     BoardChannel,
@@ -46,7 +57,7 @@ class BoardMessageOut(_View):
     """One message on the page."""
 
     id: UUID
-    author: Literal["agent", "chairman", "secretary"]
+    author: Literal["agent", "chairman", "secretary", "email-report"]
     role: str | None
     kind: str
     body: str
@@ -56,6 +67,9 @@ class BoardMessageOut(_View):
     answers: bool  # it answers a thread rather than starting one
     thread_closed: bool
     customer_side: bool
+    detail_hidden: bool = (
+        False  # an email report's waiting emails were left out (owners and admins read them)
+    )
 
 
 class BoardOut(_View):
@@ -91,7 +105,7 @@ class WorkspaceBoard(Protocol):
         ...
 
 
-def _author(author: str) -> Literal["agent", "chairman", "secretary"]:
+def _author(author: str) -> Literal["agent", "chairman", "secretary", "email-report"]:
     """How the page names a message's author.
 
     A person, by ``user:<uuid>`` or the old ``user:chairman``, shows as the owner ("You") until the
@@ -99,16 +113,23 @@ def _author(author: str) -> Literal["agent", "chairman", "secretary"]:
     """
     if by_person(author):
         return "chairman"
+    if author == EMAIL_REPORT:
+        return "email-report"
     return "secretary" if author == SECRETARY else "agent"
 
 
-def _out(message: BoardMessage) -> BoardMessageOut:
+def _out(message: BoardMessage, *, full: bool = False) -> BoardMessageOut:
+    """The message for the page; an email report's waiting emails only when ``full`` (owners and admins)."""
+    body, hidden = message.body, False
+    if message.author == EMAIL_REPORT and not full:
+        body, hidden = public_part(message.body)
     return BoardMessageOut(
         id=message.id,
         author=_author(message.author),
         role=message.role,
         kind=message.kind.value,
-        body=message.body,
+        body=body,
+        detail_hidden=hidden,
         posted_at=message.posted_at,
         channel=message.channel.value,
         thread_id=message.thread,
@@ -134,6 +155,26 @@ def board_routes(app: FastAPI, board: WorkspaceBoard | None, refuse_foreign: Cal
         except StoreError:
             raise HTTPException(status_code=503, detail="board.store_unavailable") from None
         return BoardOut(messages=tuple(_out(m) for m in found))
+
+    @app.post("/api/workspaces/{slug}/board/email-reports/read", dependencies=[Depends(refuse_foreign)])
+    async def read_email_reports(workspace: InWorkspace) -> BoardOut:
+        # The waiting emails' senders and subjects: a customer's words, for owners and admins only.
+        principal = acting()
+        if not authorize(
+            principal.role,
+            Operation.READ_EMAIL_DRAFT,
+            Channel.DASHBOARD,
+            step_up_at=None,
+            now=datetime.now(UTC),
+        ).allowed:
+            raise HTTPException(status_code=403, detail="board.not_allowed")
+        if board is None:
+            return BoardOut(messages=())
+        try:
+            found = await board.newest(workspace.workspace_id, limit=SHOWN)
+        except StoreError:
+            raise HTTPException(status_code=503, detail="board.store_unavailable") from None
+        return BoardOut(messages=tuple(_out(m, full=True) for m in found if m.author == EMAIL_REPORT))
 
     @app.post("/api/workspaces/{slug}/board", status_code=201, dependencies=[Depends(refuse_foreign)])
     async def post_to_board(workspace: InWorkspace, posted: PostIn) -> PostOut:

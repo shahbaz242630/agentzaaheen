@@ -219,7 +219,7 @@ from tools.dashboard_sources import (
     utc_now,
 )
 from tools.dashboard_stripe import DEFAULT_CURRENCY, stripe_portfolio
-from tools.dashboard_summaries import AlertLog, Inbox, LaptopSummaries
+from tools.dashboard_summaries import AlertLog, EmailMorning, Inbox, LaptopSummaries
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
     Connected,
@@ -947,6 +947,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         clock=clock,
         transport=transport,
         inbox=email.inbox_fact if email is not None else None,
+        email_report=email.morning_report if email is not None else None,
     )
     monitoring = _monitoring(
         switches,
@@ -1389,6 +1390,7 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
     clock: Clock,
     transport: httpx.AsyncBaseTransport | None,
     inbox: Inbox | None = None,
+    email_report: EmailMorning | None = None,
 ) -> LaptopSummaries | None:
     """The daily summaries and the morning briefing, if there is a database to keep them in."""
     if switches is None:
@@ -1420,6 +1422,7 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
         transport=transport,
         board=True,  # Mondays: the board's week and the Secretary's minutes (F14 slice 3)
         inbox=inbox,  # a connected mailbox's emails by class (ADR-045 E3)
+        email_report=email_report,  # each morning's email report on the workspace's board (8 Dec 2026)
     )
 
 

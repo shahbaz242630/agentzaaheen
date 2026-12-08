@@ -73,6 +73,7 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "actor",
         "setting",
         "entries",
+        "waiting",  # a count: emails waiting for a person (the morning email report)
         "checked",
         "failing",
         "changes",

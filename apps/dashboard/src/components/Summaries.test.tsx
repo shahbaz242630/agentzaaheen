@@ -40,7 +40,7 @@ const SUMMARY: DailySummary = {
   agents: { agents: 3, on: 1, workspace_on: true, spent_minor: 40, cap_minor: 500, missed: [], missed_count: 0, skipped: [], skipped_count: 0 },
   scout: { state: "done", at: NOW, recommended: ["monitoring", "security"], reason: null },
   board: null,
-  inbox: { severe: 1, high: 0, other: 2 },
+  inbox: { severe: 1, high: 0, other: 2, drafts: 0, new: 3, waiting: 1, reconnect: 0, held: false },
 };
 const DAY: SummaryDay = { day: "2026-10-25", made_at: NOW, line: "Could not read Revenue; Needs you now.", summary: SUMMARY };
 const BRIEFING: Briefing = {

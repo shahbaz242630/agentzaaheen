@@ -56,8 +56,10 @@ from agentzaaheen.core.store.agents import (
 )
 from agentzaaheen.core.store.audit import AuditRow, AuditRows
 from agentzaaheen.core.store.board import (
+    EMAIL_REPORT,
     LEGACY_PERSON,
     MAX_MESSAGE_CHARS,
+    MAX_REPORT_CHARS,
     SECRETARY,
     THREAD_CLOSED,
     THREAD_TURNS,
@@ -165,6 +167,7 @@ from agentzaaheen.core.store.workspaces import (
 
 __all__ = [
     "COMPANY",
+    "EMAIL_REPORT",
     "IDENTITY",
     "INTERRUPTED",
     "LATEST_VERSION",
@@ -175,6 +178,7 @@ __all__ = [
     "MAX_MESSAGE_CHARS",
     "MAX_PAGE",
     "MAX_PASSKEYS",
+    "MAX_REPORT_CHARS",
     "MAX_ROWS",
     "MAX_SERVERS",
     "MAX_TURNS",
