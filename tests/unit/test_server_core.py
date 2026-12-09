@@ -193,3 +193,88 @@ def test_our_server_never_connects_laptop_folders(creds: Path, config: Path, sen
     """F18 (ADR-SEC-012): folders are the laptop's only; the server's dashboard never gets --folders."""
     argv, _env = plan(credentials(creds), creds / "vault_key", config, send=send)
     assert "--folders" not in argv
+
+
+def test_with_pages_sign_in_is_on(creds: Path, config: Path) -> None:
+    """ADR-SEC-010: the real UI is never served without a passkey."""
+    argv, _env = plan(credentials(creds), creds / "vault_key", config, send=False, pages=True)
+    assert "--no-sign-in" not in argv
+    assert "--switches" in argv
+
+
+def _ui(tmp_path: Path) -> Path:
+    ui = tmp_path / "ui"
+    ui.mkdir()
+    (ui / "index.html").write_text("<!doctype html><title>built</title>", encoding="utf-8")
+    return ui
+
+
+def _run(creds: Path, config: Path, extra: list[str]) -> tuple[int, dict[str, Any]]:
+    seen: dict[str, Any] = {}
+
+    def start(argv: list[str], **kw: Any) -> int:
+        seen.update(argv=argv, **kw)
+        return 0
+
+    code = server_core.main(
+        ["--config", str(config), *extra], environ={"CREDENTIALS_DIRECTORY": str(creds)}, start=start
+    )
+    return code, seen
+
+
+def test_main_with_ui_serves_it_with_sign_in(
+    creds: Path, config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ui = _ui(tmp_path)
+    code, seen = _run(creds, config, ["--ui", str(ui)])
+    assert code == 0
+    assert seen["static_dir"] == ui
+    assert "--no-sign-in" not in seen["argv"]
+    assert "--recover-owner" not in seen["argv"]
+    assert "the dashboard with sign-in" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("extra", "handed_on"),
+    [
+        (["--recover-owner"], ["--recover-owner"]),
+        (["--recover-owner", "--keep-other-passkeys"], ["--recover-owner", "--keep-other-passkeys"]),
+        (
+            ["--recover-owner", "9b2f6c1e-0000-4000-8000-000000000001", "--keep-other-passkeys"],
+            ["--recover-owner", "9b2f6c1e-0000-4000-8000-000000000001", "--keep-other-passkeys"],
+        ),
+    ],
+)
+def test_recovery_is_handed_on_with_ui(
+    creds: Path, config: Path, tmp_path: Path, extra: list[str], handed_on: list[str]
+) -> None:
+    code, seen = _run(creds, config, ["--ui", str(_ui(tmp_path)), *extra])
+    assert code == 0
+    argv = seen["argv"]
+    start = argv.index("--recover-owner")
+    assert argv[start : start + len(handed_on)] == handed_on
+
+
+@pytest.mark.parametrize(
+    ("extra", "said"),
+    [
+        (["--recover-owner"], "--recover-owner needs --ui"),
+        (["--keep-other-passkeys"], "only goes with --recover-owner"),
+    ],
+)
+def test_recovery_switches_are_refused_alone(
+    creds: Path, config: Path, extra: list[str], said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, seen = _run(creds, config, extra)
+    assert code == 1
+    assert seen == {}
+    assert said in capsys.readouterr().out
+
+
+def test_a_ui_folder_without_a_page_is_refused(
+    creds: Path, config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, seen = _run(creds, config, ["--ui", str(tmp_path)])
+    assert code == 1
+    assert seen == {}
+    assert "no built UI" in capsys.readouterr().out
