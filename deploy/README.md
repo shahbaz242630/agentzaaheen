@@ -16,7 +16,8 @@ Agent Zaaheen, can see them.
     until it says it is running.
   - Linux: [Docker Engine](https://docs.docker.com/engine/install/) with the Compose plugin.
 - About 2 GB of free memory and 5 GB of free disk.
-- A copy of this repository (download it, or `git clone` it, which makes updates easier).
+- A copy of this repository (download it, or `git clone` it, which makes updates easier). With a
+  ready-made image (see **Ready-made images**), this `deploy` folder is enough.
 
 ## Install
 
@@ -74,7 +75,8 @@ new passkey. Then set it back to `0` and run the install script again.
 | `./update.sh` | `.\update.ps1` |
 
 **Make a backup first.** The update gets the newest code (`git pull`), builds it, starts it and
-checks it answers. Database updates run by themselves when the new version starts. If the new
+checks it answers. (With a ready-made image it downloads and checks the image instead: see
+**Ready-made images**.) Database updates run by themselves when the new version starts. If the new
 version does not start, the script goes back to the version that ran before and tells you.
 
 - Downloaded a new release instead of using git? Unpack it over this folder (keep your `.env` and `secrets` folder) and
@@ -83,6 +85,85 @@ version does not start, the script goes back to the version that ran before and 
 
 Going back restores the program, not a database the new version already changed. If the version
 before cannot read it, restore your backup.
+
+## Ready-made images (signed)
+
+Instead of building Agent Zaaheen on your computer, you can run the ready-made image that the
+project's release workflow builds, signs and publishes on GitHub's container registry. It starts in
+a minute or two instead of 5 to 15, and you do not need the rest of the repository: this `deploy`
+folder is enough.
+
+Set it in `.env` (or the first time: `AGENTZAAHEEN_IMAGE=... ./install.sh`):
+
+```
+AGENTZAAHEEN_IMAGE=ghcr.io/OWNER/agentzaaheen:1.2.3
+```
+
+Use the address and version from the release you want (`OWNER` is the GitHub account that
+publishes it). The choices:
+
+| `AGENTZAAHEEN_IMAGE` | What install and update do |
+| --- | --- |
+| empty (the default) | build from the code in this folder, as above |
+| `...:1.2.3` | that exact release; to update, change the number and run the update |
+| `...:latest` | the newest release every time you run the update |
+| `...@sha256:...` | exactly that image and nothing else |
+
+Every time it gets an image, the script:
+
+1. downloads it and **pins it by its digest** (a fingerprint of its exact contents), so it cannot
+   change underneath you;
+2. if [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) is installed, **checks
+   its signature**: it must have been signed by the project's own release workflow
+   (`.github/workflows/images.yml`, on a release tag) and not changed since. If the check fails, the
+   image is not used and what runs now stays as it is. If cosign is not installed, it says that the
+   signature was not checked;
+3. keeps the version that ran before, to go back to if the new one does not start.
+
+Install cosign 3 or newer to have every image checked. To refuse any image that cannot be checked,
+set `AGENTZAAHEEN_REQUIRE_SIGNATURE=1` in `.env`. An image that is not on
+`ghcr.io/OWNER/NAME` (for example a copy in your own registry) needs `AGENTZAAHEEN_IMAGE_SIGNER` in
+`.env`: the pattern of the signer cosign must see, for example
+`^https://github\.com/OWNER/NAME/\.github/workflows/images\.yml@refs/tags/v[0-9]`.
+
+Each image also carries its **software bill of materials** (an SPDX list of everything inside it),
+signed the same way. To read it:
+
+```
+cosign verify-attestation --type spdxjson \
+  --certificate-identity-regexp '^https://github\.com/OWNER/agentzaaheen/\.github/workflows/images\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/OWNER/agentzaaheen:1.2.3
+```
+
+## A private model on this computer (optional)
+
+Agent Zaaheen can use a model that runs on the same computer, so nothing you ask leaves it. The
+bundle has an optional part for that, **off unless you turn it on**: `model`, which runs
+[llama.cpp](https://github.com/ggml-org/llama.cpp)'s server. It is reached only by Agent Zaaheen,
+at `http://model:8080`, and is never opened to your network.
+
+It needs a computer with **at least 8 GB of memory free** for the model (more for bigger models), on
+top of what Agent Zaaheen needs. It is much slower on a processor than on a graphics card.
+
+1. Make a folder called `models` in this `deploy` folder and put a model file in GGUF format in it
+   (for example one you downloaded from Hugging Face). Nothing is downloaded for you: you choose the
+   model, so check its licence allows your use.
+2. Add these lines to `.env` (use your file's name):
+
+   ```
+   COMPOSE_PROFILES=local-model
+   AGENTZAAHEEN_MODEL_FILE=your-model-file.gguf
+   ```
+
+   Optional: `AGENTZAAHEEN_MODEL_CONTEXT=16384` (how much text the model reads at once; Agent
+   Zaaheen needs at least 8192) and `AGENTZAAHEEN_MODEL_MEMORY=8g` (the most memory it may use).
+3. Run the install script again. Check it started: `docker compose ps` shows `model` as healthy.
+4. In the page, open **Customize, Models**, add a model host with the address `http://model:8080`
+   and press **Test**.
+
+To turn it off again, remove the `COMPOSE_PROFILES` line from `.env` and run
+`docker compose --profile local-model stop model`.
 
 ## Backup
 
@@ -143,7 +224,8 @@ It starts again by itself when the computer or Docker restarts.
    This removes Agent Zaaheen, **its database and its vault master key**. Without a backup, they are
    gone for good. Then remove the version kept for going back:
    `docker image rm agentzaaheen-app:previous` (an error saying there is none is fine).
-3. Delete the `.env` file, the `secrets` folder and this folder.
+3. Delete the `.env` file, the `secrets` folder (and the `models` folder, if you made one) and this
+   folder.
 
 To remove the program but keep the data (to install again later): `docker compose down`.
 
@@ -154,7 +236,8 @@ To remove the program but keep the data (to install again later): `docker compos
   `compose.yaml`; anything other than `127.0.0.1` means the first passkey needs the one-time code.
 - The database is never published outside Docker.
 - Both parts run as users that are not administrators, with read-only system files and no extra
-  powers. The images are pinned to exact versions.
+  powers. The images are pinned to exact versions. Ready-made Agent Zaaheen images are signed, and
+  their signature is checked before they are used when cosign is installed.
 - The database password is in `secrets/db_password`. Docker hands it to the two parts as a file
   (a Compose secret), never as a setting other programs can list. The `secrets` folder is yours
   only; neither it nor `.env` is ever part of the repository or a backup. Do not change the

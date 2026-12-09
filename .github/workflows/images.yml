@@ -1,0 +1,169 @@
+name: images
+
+# The self-host bundle's app image (ADR-044 slice 2).
+# - A release tag (v1.2.3): build it, start it once with a throwaway secret to prove it answers, then
+#   push it (linux/amd64 and linux/arm64) to GitHub's container registry as ghcr.io/<owner>/<repo>,
+#   sign the pushed digest with cosign (keyless: GitHub's OIDC identity of this workflow, no key to
+#   keep), and attach a software bill of materials (SPDX, by syft) as a signed cosign attestation.
+# - A pull request that changes the image: build it for both processors; nothing is pushed or signed.
+# Customers' install/update scripts check the signature against this file's name on a v-tag, so keep
+# this file's name, or change deploy/common.sh and deploy/common.ps1 with it.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/**"
+      - ".github/workflows/images.yml"
+
+permissions: {}
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: build both processors (pull request; nothing pushed)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build (linux/amd64 and linux/arm64; not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+
+  publish:
+    name: publish (release tag) - start once, push, sign, SBOM
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read # check out the code
+      packages: write # push the image to ghcr.io
+      id-token: write # cosign keyless signing: GitHub's OIDC token names this workflow as the signer
+    env:
+      AGENTZAAHEEN_PORT: "18765"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Image name and version (from the tag; refused unless it is v<number>.<number>.<number>)
+        id: names
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "the tag must be v<number>.<number>.<number>, so nothing was published"
+            exit 1
+          fi
+          {
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # 1. Prove it starts before anything is published: the bundle's own install.sh, a throwaway secret.
+      - name: Build for this runner (linux/amd64), kept locally
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: agentzaaheen-app:current
+      - name: Smoke start (install.sh makes a throwaway secret; the page must answer 200)
+        run: |
+          ./deploy/install.sh
+          status=$(curl -sS -o /dev/null -w '%{http_code}' "http://localhost:${AGENTZAAHEEN_PORT}/")
+          echo "the page answered $status"
+          test "$status" = 200
+      - name: The app's last log lines (only when the smoke start failed)
+        if: failure()
+        run: docker compose --project-directory deploy -f deploy/compose.yaml logs --tail 100
+      - name: Remove the smoke start (containers, volumes, throwaway secret)
+        if: always()
+        run: |
+          docker compose --project-directory deploy -f deploy/compose.yaml down --volumes --remove-orphans
+          rm -rf deploy/.env deploy/secrets
+
+      # 2. Publish: both processors, by digest.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (linux/amd64 and linux/arm64)
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.names.outputs.image }}:${{ steps.names.outputs.version }}
+            ${{ steps.names.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.names.outputs.version }}
+            org.opencontainers.image.title=Agent Zaaheen
+            org.opencontainers.image.licenses=NOASSERTION
+
+      # 3. Sign the digest, attach the SBOM as a signed attestation, and check both as a customer would.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the pushed digest (keyless)
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - name: Software bill of materials (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.names.outputs.image }}@${{ steps.push.outputs.digest }}
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: true
+          upload-release-assets: false
+      - name: Attach the SBOM as a signed attestation
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign attest --yes --type spdxjson --predicate sbom.spdx.json "${IMAGE}@${DIGEST}"
+      - name: Check the signature and the SBOM the way install/update do
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          signer="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/images.yml@${GITHUB_REF}"
+          issuer="https://token.actions.githubusercontent.com"
+          cosign verify --certificate-identity "$signer" --certificate-oidc-issuer "$issuer" "${IMAGE}@${DIGEST}" > /dev/null
+          cosign verify-attestation --type spdxjson --certificate-identity "$signer" \
+            --certificate-oidc-issuer "$issuer" "${IMAGE}@${DIGEST}" > /dev/null
+          {
+            echo "### Published"
+            echo ""
+            echo "- Image: \`${IMAGE}@${DIGEST}\`"
+            echo "- Signed by: \`${signer}\`"
+            echo "- SBOM: SPDX, attached as a cosign attestation (and as this run's artifact)"
+          } >> "$GITHUB_STEP_SUMMARY"
