@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.net import NetError, NetErrorCode, PushClient
-from agentzaaheen.core.notify import Alert, UptimeWatch, deliver
+from agentzaaheen.core.notify import Alert, UptimeWatch, alert_token, deliver
 from agentzaaheen.core.sdk import (
     SiteRule,
     SourceError,
@@ -390,3 +391,94 @@ def test_a_phone_message_holding_a_secret_is_never_sent(title: str, lines: list[
         asyncio.run(push(serve).send_lines(title, lines))
     assert caught.value.reason_code == NetErrorCode.BLOCKED.value
     assert "Q" * 24 not in str(caught.value)
+
+
+# A restart must not repeat a "down" alert the Chairman already had (9 Dec 2026).
+
+
+def test_a_restart_does_not_repeat_a_down_alert_he_already_had() -> None:
+    before = UptimeWatch(NAMES)
+    (alert,) = before.observe({"eva": report(a=404, b=200)})
+    assert alert.down
+    after = UptimeWatch(NAMES, told=before.told_now)  # the next start, given what the last one kept
+    assert after.told_now == before.told_now  # nothing seen yet: it keeps what it was given
+    assert after.observe({"eva": report(a=404, b=200)}) == []
+    assert after.told_now == before.told_now
+    (back,) = after.observe({"eva": report(a=200, b=200)})
+    assert not back.down
+    assert after.told_now == frozenset()
+
+
+def test_an_address_that_came_back_during_the_restart_gets_its_back_up_message() -> None:
+    before = UptimeWatch(NAMES)
+    before.observe({"eva": report(a=404, b=200)})
+    after = UptimeWatch(NAMES, told=before.told_now)
+    (back,) = after.observe({"eva": report(a=200, b=200)})
+    assert (back.down, back.title) == (False, "Agent Zaaheen: Eva is back up")
+
+
+def test_a_new_failure_at_the_first_round_is_still_reported_after_a_restart() -> None:
+    told = frozenset({alert_token("eva", A)})
+    watch = UptimeWatch(NAMES, told=told)
+    (alert,) = watch.observe({"eva": report(a=404, b=500)})  # a was told before, b is new
+    assert alert.message == "2 of 2 addresses down (server error). Details on the dashboard."
+
+
+def test_the_kept_codes_never_hold_an_address() -> None:
+    watch = UptimeWatch(NAMES)
+    watch.observe({"eva": report(a=404, b=500)})
+    for token in watch.told_now:
+        assert len(token) == 16
+        assert "example" not in token
+    assert alert_token("eva", A) != alert_token("zaaheen", A)
+
+
+def _down_server(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200) if request.method == "POST" else httpx.Response(503)
+
+
+def test_the_live_watch_keeps_what_it_told_across_a_restart(tmp_path: Path) -> None:
+    state = tmp_path / "uptime-alerted.json"
+    rules = {"eva": (SiteRule(url=A),)}
+    first = UptimeLive(rules, NAMES, clock=Clock(), transport=httpx.MockTransport(_down_server), state=state)
+    (alert,) = asyncio.run(first.round())
+    assert alert.down
+    assert json.loads(state.read_text(encoding="utf-8")) == {"alerted": [alert_token("eva", A)]}
+    assert "example" not in state.read_text(encoding="utf-8")
+    again = UptimeLive(rules, NAMES, clock=Clock(), transport=httpx.MockTransport(_down_server), state=state)
+    assert asyncio.run(again.round()) == []  # the restart stays quiet
+    assert asyncio.run(again.round()) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"not json", b'{"alerted": "x"}', b'{"alerted": ["NOT-A-CODE"]}', b"[]", b"x" * (64 * 1024 + 1)],
+    ids=["not-json", "not-a-list", "not-a-code", "not-an-object", "too-big"],
+)
+def test_an_odd_state_file_only_means_he_may_be_told_once_more(tmp_path: Path, content: bytes) -> None:
+    state = tmp_path / "uptime-alerted.json"
+    state.write_bytes(content)
+    rules = {"eva": (SiteRule(url=A),)}
+    live = UptimeLive(rules, NAMES, clock=Clock(), transport=httpx.MockTransport(_down_server), state=state)
+    (alert,) = asyncio.run(live.round())
+    assert alert.down
+    assert json.loads(state.read_text(encoding="utf-8")) == {"alerted": [alert_token("eva", A)]}
+
+
+def test_a_state_file_that_cannot_be_written_is_logged_and_kept_trying(tmp_path: Path) -> None:
+    state = tmp_path / "missing-folder" / "uptime-alerted.json"
+    rules = {"eva": (SiteRule(url=A),)}
+    live = UptimeLive(rules, NAMES, clock=Clock(), transport=httpx.MockTransport(_down_server), state=state)
+    (alert,) = asyncio.run(live.round())  # the alert still goes out
+    assert alert.down
+    assert not state.exists()
+    state.parent.mkdir()
+    assert asyncio.run(live.round()) == []
+    assert state.exists()  # saved on the next round once it can be
+
+
+def test_without_a_state_file_nothing_is_written(tmp_path: Path) -> None:
+    rules = {"eva": (SiteRule(url=A),)}
+    live = UptimeLive(rules, NAMES, clock=Clock(), transport=httpx.MockTransport(_down_server))
+    asyncio.run(live.round())
+    assert list(tmp_path.iterdir()) == []

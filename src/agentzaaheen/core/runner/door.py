@@ -234,7 +234,7 @@ class ToolDoor:
             if isinstance(plan, str):
                 return await self._said(spec.name, plan[:64])
             payload = dict(plan.payload)
-            customer = None if plan.recipient is None else CustomerScope(plan.recipient)
+            customer = None if plan.recipient is None else CustomerScope(plan.recipient, plan.recipient_name)
         sent = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
         key = hashlib.sha256(f"{self._state.run_id}:{spec.name}:{target.ref}:{sent}".encode()).hexdigest()
         action, check = checked_action(

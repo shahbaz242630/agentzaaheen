@@ -126,6 +126,24 @@ class KnownNames:
     def __len__(self) -> int:
         return len(self._full) + len(self._single)
 
+    def without_own(self, name: str) -> KnownNames:
+        """The list less one person's own name, for a reply to that person (ADR-045, Chairman 9 Dec 2026).
+
+        Leaves out the print of ``name`` whole and the one-word print of each of its words, so a reply may
+        greet them by their full name or any word of it (their first name alone). First-word hints stay:
+        another customer who shares a word with them ("Sarah Jones" for "Sarah Example") is still found
+        when written in full. ``name`` must come from code (the stored email), never from a model.
+        """
+        words = _words(name)[:MAX_NAME_WORDS]
+        if not words:
+            return self
+        full = self._printer(" ".join(words)) if len(words) > 1 else None
+        singles = {self._printer(word) for word in words}
+        kept = [NamePrint(PrintKind.FULL, p) for p in self._full if p != full]
+        kept += [NamePrint(PrintKind.FIRST, p) for p in self._first]
+        kept += [NamePrint(PrintKind.SINGLE, p) for p in self._single if p not in singles]
+        return KnownNames(kept, self._printer)
+
     def match_in(self, text: str) -> Found | None:
         """Which kind of our customers' names ``text`` holds, if any."""
         if not self._full and not self._single:

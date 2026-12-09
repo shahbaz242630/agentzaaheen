@@ -15,7 +15,9 @@ from a terminal; here a customer's admin does it alone:
   :data:`NameFeeds`) is read in turn. A source that fails says so in plain
   English and the others still run.
 - **Email senders** (:meth:`NameCheck.seen`): the name each sender gave, as
-  each email arrives (the mailbox reader hands them over and then drops them).
+  each email arrives (the mailbox reader hands them over; the list keeps only
+  the fingerprints, while the email itself keeps the name, blanked with its
+  body, so a reply to that sender may greet them by it: ``core.runner.leak``).
 - **Typed names** (:meth:`NameCheck.add_typed`): one per line, fingerprinted in
   the request at once. The text is never stored, logged or audited.
 

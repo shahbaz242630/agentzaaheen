@@ -79,7 +79,7 @@ _SKIPPABLE = frozenset({SourceErrorCode.TOO_MUCH_DATA, SourceErrorCode.BAD_RESPO
 ROTATING = frozenset({"microsoft"})  # providers whose refresh answers a new refresh token to keep
 
 Sleep = Callable[[float], Awaitable[None]]
-# The customer-name check (G24): the names senders gave, fingerprinted at once (never stored); new prints.
+# The customer-name check (G24): the names senders gave, fingerprinted at once (no names in the list).
 SenderNames = Callable[[UUID, Sequence[str]], Awaitable[int]]
 
 
@@ -360,7 +360,7 @@ class MailPoller:
                 say(self._log, "email_poller_failed", stage="settle sends", kind=type(exc).__name__)
 
     async def _names_seen(self, row: ConnectionRow, messages: Sequence[MailMessage], project: str) -> None:
-        """Hand the names the senders gave to the customer-name check; they are not kept here."""
+        """Hand the names the senders gave to the customer-name check (the list keeps fingerprints only)."""
         names = [m.sender_name for m in messages if m.sender_name]
         if self._sender_names is None or not names:
             return
