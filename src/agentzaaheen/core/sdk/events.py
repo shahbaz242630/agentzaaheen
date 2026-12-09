@@ -1409,6 +1409,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="An uptime round checked {checked} addresses: {failing} not up, {changes} changes to report.",
         why="The uptime check runs every 5 minutes.",
     ),
+    "uptime_state_unreadable": LogEvent(
+        "warning",
+        what="The list of addresses already reported down could not be read ({kind}); starting without it.",
+        why='It is kept so a restart does not repeat a "down" alert; without it, an address still down '
+        "may be reported to the phone once more.",
+        next="Nothing to do: the file is written again after the next uptime round.",
+    ),
+    "uptime_state_not_saved": LogEvent(
+        "warning",
+        what="The list of addresses already reported down could not be saved ({kind}).",
+        why='It is kept so a restart does not repeat a "down" alert; after the next restart one may repeat.',
+        next="Check that the log folder can be written to.",
+    ),
     "uptime_round_failed": LogEvent(
         "warning",
         what="One round of uptime re-checks could not run.",
