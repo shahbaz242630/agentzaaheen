@@ -102,7 +102,10 @@ def test_an_email_shows_its_class_and_the_senders_domain_only() -> None:
 
 def test_an_email_shows_the_name_to_greet_its_sender_by_and_never_the_rest_of_their_from() -> None:
     def named(name: str | None) -> StoredEmail:
-        return StoredEmail(uuid4(), "gmail", AT, "s.e@example.com", "Help", "Hi.", 0, "L2", sender_name=name)
+        # A fixed id: a random one sometimes holds "4111", which the last checks look for.
+        return StoredEmail(
+            UUID(int=0), "gmail", AT, "s.e@example.com", "Help", "Hi.", 0, "L2", sender_name=name
+        )
 
     assert "\nGreet the sender as: Sarah\nSubject: Help" in email_text(named("Sarah Example"))
     assert "Example" not in email_text(named("Sarah Example"))  # the first name only, when it is clear
