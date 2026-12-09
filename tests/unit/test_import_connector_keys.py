@@ -97,6 +97,12 @@ def test_the_keys_are_the_ones_the_server_reads_today(tmp_path: Path) -> None:
     assert server_keys({}, tmp_path, ["zaaheen"], repos) == []
 
 
+def test_the_stripe_key_is_imported_for_zaaheen_when_the_server_has_it(tmp_path: Path) -> None:
+    creds = {import_connector_keys.STRIPE_KEY: "rk_live_" + "x" * 24}
+    keys = server_keys(creds, tmp_path, ["zaaheen"], {})
+    assert [(k.id, k.env) for k in keys] == [("zaaheen/stripe", import_connector_keys.STRIPE_KEY)]
+
+
 def test_a_project_with_no_saved_repository_has_no_github_key_to_import(tmp_path: Path) -> None:
     creds = {server_core.GITHUB_TOKEN: GH_KEY}
     assert server_keys(creds, tmp_path, ["zaaheen"], {}) == []
