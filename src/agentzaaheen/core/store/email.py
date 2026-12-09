@@ -1,6 +1,10 @@
-"""Connected mailboxes and the emails read from them (migrations 0039, 0041, 0047, 0048; ADR-045 E1-E2).
+"""Connected mailboxes and the emails read from them (migrations 0039, 0041, 0047, 0048, 0054; ADR-045 E1-E2).
 
 Each email also keeps its own Message-ID header (0048), so an approved reply can thread (ADR-SEC-002).
+
+Each email keeps the name its sender gave in From (0054), so a reply greets them by it and the leak check lets
+that name, and only that one, through in a reply to them (Chairman, 9 Dec 2026). It is ``customer-pii`` and
+lives exactly as long as the body: blanked with it after 30 days, never back.
 
 Each email keeps its Reply-To beside its sender (0047): the first address and a flag when it named several
 or none readable. Like the sender, it is never blanked (only the body is) and goes with the workspace.
@@ -108,9 +112,9 @@ _ADD = """
 INSERT INTO agentzaaheen.email_messages (id, tenant_id, project_id, connector, provider_message_id,
     provider_thread_id, received_at, fetched_at, sender, subject, body, body_cut, body_expires_at,
     attachments, spf, dkim, dmarc, auto_submitted, list_id, precedence, reply_to, reply_to_flag,
-    internet_message_id)
+    internet_message_id, sender_name)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
-    $23)
+    $23, $24)
 ON CONFLICT (tenant_id, project_id, connector, provider_message_id) DO NOTHING
 RETURNING id
 """
@@ -119,7 +123,7 @@ SELECT count(*) FROM agentzaaheen.email_messages
 WHERE tenant_id = $1 AND project_id = $2 AND connector = $3 AND fetched_at >= $4
 """
 _BLANK = """
-UPDATE agentzaaheen.email_messages SET body = NULL, body_blanked_at = $3
+UPDATE agentzaaheen.email_messages SET body = NULL, sender_name = NULL, body_blanked_at = $3
 WHERE tenant_id = $1 AND project_id = $2 AND body IS NOT NULL AND body_expires_at <= $3
 """
 
@@ -134,6 +138,11 @@ def _cursor(cursor: str | None) -> str | None:
     if cursor is not None and not _CURSOR.fullmatch(cursor):
         raise ValueError("a sync cursor is 'skip:' or 'delta:' and a plain state token")
     return cursor
+
+
+def _kept_name(name: str | None) -> str | None:
+    """The sender's name as kept: ``None`` for none, an empty one or one holding an address (0054's floor)."""
+    return name if name and "@" not in name else None
 
 
 def _mailbox(record: asyncpg.Record) -> MailboxRow:
@@ -265,6 +274,7 @@ class EmailMessages:
             message.reply_to,
             message.reply_to_flag,
             message.internet_message_id,
+            _kept_name(message.sender_name),  # blanked with the body (0054)
         )
 
     async def read_since(self, connector: str, since: datetime) -> int:
@@ -274,7 +284,7 @@ class EmailMessages:
             return int(await conn.fetchval(_COUNT_SINCE, *self._key, check_connector(connector), since))
 
     async def blank_expired(self, now: datetime) -> int:
-        """Blank every body here whose 30 days are up; how many."""
+        """Blank every body here whose 30 days are up, and the sender's name with it; how many."""
         require_aware(now)
         async with self._scope.write("expired email bodies blanked") as conn:
             status = await conn.execute(_BLANK, *self._key, now)

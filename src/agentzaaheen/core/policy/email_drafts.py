@@ -21,6 +21,14 @@
   ``email.link_not_allowed``). No CC, BCC or attachments exist in the shape.
 - **Who may use it:** an agent whose frozen job card names it **and** to whom
   an owner or admin gave it with their passkey (:mod:`.tool_grants`).
+- **The greeting** (Chairman, 9 Dec 2026: "address the client with its name"):
+  the tool tells the model to open with the name ``email.read`` gives for the
+  sender ("Hi Sarah,"), or "Hello," when it gives none. :func:`greeting_name`
+  picks that name in code from the one the sender gave in From: the first
+  name when it is clear, else the whole name, and none at all when it does not
+  look like a name (digits, symbols, too long), so an outsider's From cannot
+  smuggle other words into the prompt that way. The leak check lets the
+  recipient's own name through in a reply to them (``core.runner.leak``).
 
 Codes only in logs and audit entries, never an address, a subject or a body.
 """
@@ -51,8 +59,10 @@ EMAIL_DRAFT_SPEC = ToolSpec(
     target_kind=EMAIL_THREAD,
     description='Draft a plain-text reply to one stored email, for a person to check: args {"email": '
     '"<the email id from email.read>", "body": "<the reply, plain text, at most 8000 characters>"}. '
-    "The reply goes only to that email's sender, set by Agent Zaaheen; you cannot choose an address, "
-    "copy anyone or attach anything, and links are not allowed. Nothing is sent: a person decides.",
+    'Open with a greeting that uses the name email.read gives for the sender ("Hi Sarah,"), or "Hello," '
+    "when it gives none. The reply goes only to that email's sender, set by Agent Zaaheen; you cannot "
+    "choose an address, copy anyone or attach anything, and links are not allowed. Nothing is sent: a "
+    "person decides.",
 )
 EMAIL_DRAFT_TOOLS: Mapping[str, ToolSpec] = {EMAIL_DRAFT: EMAIL_DRAFT_SPEC}
 
@@ -69,6 +79,22 @@ _BARE = re.compile(
 )
 _MARKUP = re.compile(r"<[A-Za-z/!?]")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# The greeting's name (:func:`greeting_name`): a few words of letters (any script); a word may join parts with
+# an apostrophe, hyphen or dot ("O'Brien", "Anne-Marie", "J.R.") and end in a dot ("Dr."). Nothing else.
+MAX_GREETING_CHARS = 60
+MAX_GREETING_WORDS = 4
+_LAST_FIRST = 2  # "Example, Sarah": two parts around one comma, the family name first
+_NAME_MARKS = "'\u2019.-"  # the apostrophe, the typographic one, the dot and the hyphen
+_NAME_WORD = re.compile(r"[^\W\d_]+(?:['\u2019.-][^\W\d_]+)*\.?")
+_TITLES = frozenset({"mr", "mrs", "ms", "miss", "mx", "dr", "prof", "sir", "madam", "dame", "lord", "lady"})
+# Words that say a sender is a team or a company, not a person: greet the whole name ("Hi Acme Support,").
+_NOT_A_PERSON = frozenset(
+    {
+        "team", "support", "service", "services", "sales", "billing", "accounts", "info", "admin", "help",
+        "helpdesk", "desk", "office", "customer", "customers", "notifications", "notification", "noreply",
+        "inc", "ltd", "llc", "plc", "gmbh", "fze", "fzco", "co", "company", "corp", "group", "hr",
+    }
+)  # fmt: skip
 
 
 def _host(link: str) -> str:
@@ -101,6 +127,45 @@ def _links_allowed(body: str, link_hosts: Collection[str]) -> bool:
     return all(host and host in allowed for host in hosts)  # the host exactly: never a part of a name
 
 
+def _cased(word: str) -> str:
+    """``word`` as a name is written: one in all capitals or all small letters gets a capital first."""
+    return word.title() if word.isupper() or word.islower() else word
+
+
+def greeting_name(given: str | None) -> str | None:
+    """The name a reply greets its recipient by, from the name they gave in From; ``None``: greet "Hello,".
+
+    The first name when it is clear ("Sarah Example" and "Example, Sarah" give "Sarah"); the whole name for a
+    title ("Dr Sarah Example"), an initial ("S. Example") or a team or company ("Acme Support"); ``None`` when
+    it is not plainly a name: empty, longer than :data:`MAX_GREETING_CHARS` characters or
+    :data:`MAX_GREETING_WORDS` words, or holding anything but letters and a name's own marks.
+    """
+    text = " ".join((given or "").split())
+    if not text or len(text) > MAX_GREETING_CHARS:
+        return None
+    parts = [part.split() for part in text.split(",")]
+    if len(parts) > _LAST_FIRST or not all(parts):
+        return None
+    words = parts[1] + parts[0] if len(parts) == _LAST_FIRST else parts[0]  # "Example, Sarah": Sarah first
+    if len(words) > MAX_GREETING_WORDS or not all(_name_word(w) for w in words):
+        return None
+    first = _cased(words[0])
+    title = first.rstrip(".").casefold() in _TITLES
+    initial = first.endswith(".") or len(first) == 1  # "S." or "S" is no first name to greet by
+    if len(words) == 1:
+        name = None if title or initial else first
+    elif title or initial or {w.rstrip(".").casefold() for w in words} & _NOT_A_PERSON:
+        name = " ".join(_cased(w) for w in text.split())  # the whole name, as they wrote it
+    else:
+        name = first
+    return name if name is None or len(name) <= MAX_GREETING_CHARS else None  # casing can lengthen ("ß")
+
+
+def _name_word(word: str) -> bool:
+    """One word of a name: letters (any script) and a name's own marks only, never a digit of any kind."""
+    return _NAME_WORD.fullmatch(word) is not None and all(c.isalpha() or c in _NAME_MARKS for c in word)
+
+
 def args_problem(args: Mapping[str, object], link_hosts: Collection[str] = ()) -> str | None:
     """The gate's argument check for ``email.draft`` after the email moved into the target: ``{"body"}``."""
     if set(args) != {"body"}:
@@ -115,7 +180,10 @@ __all__ = [
     "EMAIL_THREAD",
     "LINK_NOT_ALLOWED",
     "MAX_DRAFT_CHARS",
+    "MAX_GREETING_CHARS",
+    "MAX_GREETING_WORDS",
     "THREAD_ARG",
     "args_problem",
     "body_problem",
+    "greeting_name",
 ]

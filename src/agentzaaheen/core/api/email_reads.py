@@ -10,7 +10,9 @@ never touches a mailbox, a token or the network: only the stored copies.
   another project or mailbox.
 - Each email's subject and body are an outsider's words: the door fences the
   whole answer as untrusted (SECURITY §6.1). The sender is shown by domain only,
-  attachments by count only.
+  attachments by count only, and by the name to greet them with (Chairman, 9 Dec
+  2026), as code picks it from the name they gave (``greeting_name``: a plain
+  name or "none given", never other words of their From).
 - Its class is ``customer-pii``: after it, the gate's split-run rule refuses
   every outbound tool for the rest of the run, the run's model must be private,
   and nothing it found goes to ``board``.
@@ -28,7 +30,13 @@ from uuid import UUID
 
 from agentzaaheen.core.policy import RunTools, Target
 from agentzaaheen.core.policy.agent_mcp_tools import DraftPlan
-from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT, EMAIL_DRAFT_SPEC, EMAIL_THREAD, args_problem
+from agentzaaheen.core.policy.email_drafts import (
+    EMAIL_DRAFT,
+    EMAIL_DRAFT_SPEC,
+    EMAIL_THREAD,
+    args_problem,
+    greeting_name,
+)
 from agentzaaheen.core.sdk import (
     DataClass,
     SourceError,
@@ -84,14 +92,19 @@ def limit_of(args: Mapping[str, object]) -> int:
 
 
 def email_text(email: StoredEmail) -> str:
-    """One stored email as a run sees it: its class, when, the sender's domain, the subject and body."""
+    """One stored email as a run sees it: class, when, sender's domain and greeting name, subject, body."""
     domain = email.sender.rpartition("@")[2] or "unknown"
     mail_class = "not classified yet" if email.mail_class is None else _CLASS_WORDS[email.mail_class]
     body = email.body[:MAX_BODY_CHARS] if email.body is not None else "(blanked after 30 days)"
+    name = greeting_name(email.sender_name)
+    greet = (
+        f"Greet the sender as: {name}" if name else 'Sender\'s name: none given (greet them with "Hello,")'
+    )
     return "\n".join(
         (
             f"Email {email.id} | class: {mail_class} | received {email.received_at.isoformat()} | "
             f"from a sender at {domain} | attachments: {email.attachments}",
+            greet,
             f"Subject: {email.subject}",
             body,
         )
@@ -204,7 +217,11 @@ def draft_plan(
     problem = args_problem(args, link_hosts)
     if problem is not None:
         return problem
-    return DraftPlan(payload={"body": args["body"], "to": email.sender}, recipient=email.sender)
+    return DraftPlan(
+        payload={"body": args["body"], "to": email.sender},
+        recipient=email.sender,
+        recipient_name=email.sender_name,  # the name they gave, so a reply may greet them by it
+    )
 
 
 __all__ = [

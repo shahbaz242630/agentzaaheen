@@ -13,11 +13,19 @@ Every check is a status-only GET through the core's ``StatusProbe``: the page
 is never read, redirects are not followed, and only the listed hosts may be
 reached. :class:`UptimeLive` re-checks every 5 minutes while the dashboard
 runs and, given an ntfy topic, sends phone alerts (ADR-031).
+
+Given a ``state`` file (``--log-dir``'s ``uptime-alerted.json``), it keeps
+which addresses the Chairman has already been told are down, as short codes
+only, so a restart does not repeat the same "down" alert (9 Dec 2026). A
+missing or unreadable file only means he may be told once more.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
 import threading
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -44,6 +52,9 @@ RECHECK = timedelta(minutes=5)
 MAX_LIST_BYTES = 64 * 1024
 
 Clock = Callable[[], datetime]
+STATE_FILE = "uptime-alerted.json"
+MAX_STATE_BYTES = 64 * 1024
+_TOKEN = re.compile(r"^[0-9a-f]{16}$")
 
 
 class UptimeListError(Exception):
@@ -108,6 +119,7 @@ class UptimeLive:
         topic: SecretStr | None = None,
         interval_s: float = RECHECK.total_seconds(),
         on_alerts: Callable[[Sequence[Alert]], None] | None = None,
+        state: Path | None = None,
     ) -> None:
         self._rules = dict(rules)
         self._on_alerts = on_alerts  # the daily summaries count them (F17 slice 6)
@@ -115,9 +127,12 @@ class UptimeLive:
         self._transport = transport
         self._topic = topic
         self._interval_s = interval_s
-        self._watch = UptimeWatch(names)
         self._stop = threading.Event()
         self._log = get_logger("agentzaaheen.uptime")
+        self._state = state
+        told = self._read_state()
+        self._watch = UptimeWatch(names, told=told)
+        self._kept = told
         self.latest: dict[str, UptimeReport] = {}
 
     async def round(self) -> list[Alert]:
@@ -126,6 +141,7 @@ class UptimeLive:
             reports = await read_uptime(self._rules, self._clock(), self._transport)
             self.latest = {**self.latest, **reports}
             alerts = self._watch.observe(reports)
+            self._keep_state()
             current.set_attribute("agentzaaheen.count", len(alerts))
             if alerts and self._on_alerts is not None:
                 self._on_alerts(alerts)
@@ -138,6 +154,38 @@ class UptimeLive:
         for alert in alerts:
             print(f"dashboard: {alert.title}: {alert.message}")
         return alerts
+
+    def _read_state(self) -> frozenset[str]:
+        """The codes kept by the last run, or none (missing, unreadable or odd: he may be told once more)."""
+        if self._state is None or not self._state.exists():
+            return frozenset()
+        try:
+            raw = self._state.read_bytes()
+            data = json.loads(raw) if len(raw) <= MAX_STATE_BYTES else None
+            found = data.get("alerted") if isinstance(data, dict) else None
+            if not isinstance(found, list):
+                raise ValueError("not a list")  # one place says why
+            tokens = [t for t in found if isinstance(t, str) and _TOKEN.match(t)]
+            if len(tokens) != len(found):
+                raise ValueError("not a list of codes")  # one place says why
+        except (OSError, ValueError) as exc:
+            say(self._log, "uptime_state_unreadable", kind=type(exc).__name__)
+            return frozenset()
+        return frozenset(tokens)
+
+    def _keep_state(self) -> None:
+        """Write the codes when they changed (a new file swapped in, so a crash never leaves half a file)."""
+        told = self._watch.told_now
+        if self._state is None or told == self._kept:
+            return
+        part = self._state.with_name(self._state.name + ".part")
+        try:
+            part.write_text(json.dumps({"alerted": sorted(told)}), encoding="utf-8")
+            os.replace(part, self._state)
+        except OSError as exc:
+            say(self._log, "uptime_state_not_saved", kind=type(exc).__name__)
+            return
+        self._kept = told
 
     def start(self) -> threading.Thread:
         """Re-check in the background until :meth:`stop` (a daemon thread: it ends with the dashboard)."""
@@ -187,6 +235,7 @@ def start_watch(  # noqa: PLR0913  # the list, the names, where the topic is, an
     clock: Clock,
     transport: httpx.AsyncBaseTransport | None = None,
     on_alerts: Callable[[Sequence[Alert]], None] | None = None,
+    state: Path | None = None,
 ) -> UptimeLive | None:
     """The watcher after its first round; with ``topic_env``, alerts go to the phone (None if unusable)."""
     topic: SecretStr | None = None
@@ -195,7 +244,9 @@ def start_watch(  # noqa: PLR0913  # the list, the names, where the topic is, an
         if topic is None:
             print(f"dashboard: {topic_env} is not set (or not usable), so no alerts can be sent.")
             return None
-    watcher = UptimeLive(rules, names, clock=clock, transport=transport, topic=topic, on_alerts=on_alerts)
+    watcher = UptimeLive(
+        rules, names, clock=clock, transport=transport, topic=topic, on_alerts=on_alerts, state=state
+    )
     asyncio.run(watcher.round())
     if topic is not None:
         print("dashboard: uptime alerts go to your phone via ntfy (after 2 failed checks in a row).")
