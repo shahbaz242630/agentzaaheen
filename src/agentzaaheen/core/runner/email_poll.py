@@ -40,6 +40,7 @@ project's slug: never an address, a subject or a body.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -58,7 +59,7 @@ from agentzaaheen.core.policy.email_connect import (
     OAuthProvider,
 )
 from agentzaaheen.core.registry.connectors import OAUTH_SLOTS
-from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
+from agentzaaheen.core.sdk import SourceError, SourceErrorCode, elapsed_ms, get_logger, say
 from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenGrant, judge_grant
 from agentzaaheen.core.store import AllConnections, ConnectionRow, Connections, Scoped, SlotKey, WorkspaceRows
 from agentzaaheen.core.store.email import AllEmail, EmailMessages, Mailboxes, MailboxRow
@@ -329,6 +330,7 @@ class MailPoller:
 
     async def poll(self, row: ConnectionRow) -> None:
         """One mailbox: a fresh token (scopes checked again), then its new Inbox mail."""
+        started = time.monotonic()
         reader = self._readers[row.connector]
         project, now = await self._store.slug(row), self._clock()
         token = await self._token(row, reader, project, now)
@@ -348,10 +350,9 @@ class MailPoller:
             added = await self._store.save(row, messages, batch.history_id, now, skipped)
         else:
             added = await self._store.save(row, messages, None, now, skipped, cursor=batch.cursor)
-        if added or skipped:
-            say(
-                self._log, "email_polled", source=row.connector, project=project, count=added, skipped=skipped
-            )
+        # Every completed poll says so, quiet ones too: the line is how anyone sees the reader is alive.
+        say(self._log, "email_polled", source=row.connector, project=project, count=added, skipped=skipped,
+            duration_ms=elapsed_ms(started))  # fmt: skip
         await self._names_seen(row, messages, project)
         if self._sends is not None:
             try:  # with the same fresh read token: sends that may have left are settled, the sender checked
