@@ -67,7 +67,8 @@ LAN = HostDraft(
     uses=frozenset({"chat"}),
     auth="none",
 )
-CLOUDY = replace(LAN, label="cloudy", base_url="https://api.openai.com")
+# A known cloud used for chat needs the owner's price to be added (ADR-046 slice 6).
+CLOUDY = replace(LAN, label="cloudy", base_url="https://api.openai.com", price_in="1", price_out="2")
 OUR_SERVER = "https://llm.agentzaaheen.com"
 
 
@@ -455,7 +456,9 @@ def test_a_job_moves_only_to_a_host_used_for_it_whose_test_passed_with_a_passkey
         lan = await r.live("lan-ollama")
         move = r.control.assign
         assert await move("embed", "lan-ollama", None, principal=ADMIN) is HostVerdict.WRONG_USE
-        assert await move("level3", "lan-ollama", None, principal=ADMIN) is HostVerdict.BAD_JOB
+        assert await move("level9", "lan-ollama", None, principal=ADMIN) is HostVerdict.BAD_JOB
+        # level 3 is assignable from slice 6, but a cloud host without a price is not counted by the caps
+        assert await move("level3", "lan-ollama", None, principal=ADMIN) is HostVerdict.NEEDS_PRICE
         assert await move("level2", "nobody", None, principal=ADMIN) is HostVerdict.UNKNOWN_HOST
         assert await move("level2", "local-gemma", None, principal=ADMIN) is HostVerdict.NEEDS_TEST
         assert await move("level2", "lan-ollama", None, principal=MEMBER) is HostVerdict.NOT_ALLOWED
