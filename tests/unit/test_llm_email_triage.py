@@ -10,13 +10,18 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.llm_gateway.email_triage import (
+    ANSWER_EMPTY,
+    ANSWER_NOT_JSON,
+    ANSWER_NOT_OBJECT,
+    ANSWER_NOT_SCHEMA,
+    MAX_ANSWER_TOKENS,
     MAX_BODY_SENT,
     SYSTEM,
+    checked_answer,
     fenced,
-    read_answer,
     triage_messages,
 )
-from agentzaaheen.core.sdk.email_triage import MailClass
+from agentzaaheen.core.sdk.email_triage import MailClass, ModelVerdict
 
 REF = UUID("00000000-0000-4000-8000-0000000048a1")
 
@@ -54,21 +59,37 @@ def test_fenced_names_its_source_and_reference() -> None:
     ],
 )
 def test_an_answer_of_exactly_the_schema_is_read(answer: str) -> None:
-    verdict = read_answer(answer)
-    assert verdict is not None
+    verdict = checked_answer(answer)
+    assert isinstance(verdict, ModelVerdict)
     assert (verdict.mail_class, verdict.category, verdict.confidence) == (MailClass.L4, "money", 0.95)
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("answer", "code"),
     [
-        "L4 money",
-        "[1, 2]",
-        '{"class": "L4", "category": "money"}',
-        '{"class": "L7", "category": "money", "confidence": 0.9}',
-        '{"class": "L2", "category": "how_to", "confidence": 0.9, "send_to": "x@example.com"}',
-        "",
+        ("L4 money", ANSWER_NOT_JSON),
+        (
+            '{"class": "L4", "category": "money", "confidence": 0.9, "reasons": ["a refund is ask',
+            ANSWER_NOT_JSON,
+        ),
+        ("[1, 2]", ANSWER_NOT_OBJECT),
+        ('{"class": "L4", "category": "money"}', ANSWER_NOT_SCHEMA),
+        ('{"class": "L7", "category": "money", "confidence": 0.9}', ANSWER_NOT_SCHEMA),
+        (
+            '{"class": "L2", "category": "how_to", "confidence": 0.9, "send_to": "x@example.com"}',
+            ANSWER_NOT_SCHEMA,
+        ),
+        ("", ANSWER_EMPTY),
+        ("  \n ", ANSWER_EMPTY),
     ],
 )
-def test_anything_else_is_no_answer(answer: str) -> None:
-    assert read_answer(answer) is None
+def test_anything_else_is_no_answer_and_says_why_in_a_code(answer: str, code: str) -> None:
+    assert checked_answer(answer) == code  # a code only: never the answer's words
+
+
+def test_the_longest_answer_the_schema_allows_fits_the_token_cap() -> None:
+    """5 reasons of 300 characters: a cut answer is not JSON, so the cap must leave room for all of it."""
+    reasons = ", ".join(f'"{"w" * 300}"' for _ in range(5))
+    longest = f'{{"class": "L4", "category": "health_minors", "confidence": 0.95, "reasons": [{reasons}]}}'
+    assert isinstance(checked_answer(longest), ModelVerdict)
+    assert len(longest) / 4 < MAX_ANSWER_TOKENS  # about 4 characters a token in English

@@ -160,7 +160,7 @@ from agentzaaheen.core.policy.name_check import NameCheck
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import WorkspaceTools
-from agentzaaheen.core.runner.email_triage import ModelClassifier
+from agentzaaheen.core.runner.email_triage import MODEL_TIMEOUT_S, ModelClassifier
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
 from agentzaaheen.core.store import ScoutRun, Shelf, StoreError, WorkspaceRow
@@ -276,7 +276,7 @@ HOST = "127.0.0.1"
 ALL_ADDRESSES = "0.0.0.0"  # noqa: S104  # nosec B104  # only with --listen-all, inside the container
 SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server's CPU
 ASK_TIMEOUT_S = 300.0  # one step of an asked agent: a short answer or one tool call
-TRIAGE_TIMEOUT_S = 90.0  # one email's class from the private model (longer: the email is L3)
+TRIAGE_TIMEOUT_S = MODEL_TIMEOUT_S  # one email's class from the private model (a background job; ADR-045 E3)
 MEANING_TIMEOUT_S = 30.0  # 16 passages take about 4 s on the server; a question well under 1 s
 DEFAULT_PORT = 8765
 # Which card each connector feeds, on which projects (handoffs/CONNECTORS-CHECKLIST): the flags'
