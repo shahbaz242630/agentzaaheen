@@ -1205,6 +1205,11 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
                       Copy
                     </button>
                   </div>
+                  <p className="mt-1 text-xs text-muted">
+                    It is the address this page is open at. Connect from this same address: if you also open the
+                    dashboard at another one (localhost or your site address), add that address&apos;s redirect URI
+                    too, or connect from here.
+                  </p>
                 </div>
               )}
               <p className="mt-2 text-xs text-muted">

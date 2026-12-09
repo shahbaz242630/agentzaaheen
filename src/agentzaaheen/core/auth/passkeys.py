@@ -42,6 +42,7 @@ from webauthn.helpers.structs import (
 CHALLENGE_TTL = timedelta(minutes=2)
 MAX_ANSWER_BYTES = 16_384
 MAX_OPEN_CHALLENGES = 32
+MAX_MANY_CHALLENGES = 256  # sign-in challenges open at once (each 2 minutes)
 MAX_CREDENTIAL_ID_BYTES = 1023  # as the database allows
 # The WebAuthn user id of passkeys made before ADR-042 slice 3. They keep it; a new passkey carries its
 # person's uuid (``user_handle``). A passkey is found by its credential id, so both work.
@@ -97,6 +98,7 @@ class Challenges:
     def __init__(self, clock: Callable[[], datetime]) -> None:
         self._clock = clock
         self._open: dict[str, tuple[bytes, datetime]] = {}
+        self._many: dict[tuple[str, bytes], datetime] = {}  # several open at once (sign-in), by their bytes
 
     def issue(self, purpose: str) -> bytes:
         """A fresh challenge for ``purpose``; any earlier one for it is dropped."""
@@ -118,6 +120,50 @@ class Challenges:
         if self._clock() > expires:
             raise PasskeyError("passkey.challenge_expired")
         return challenge
+
+    def issue_many(self, purpose: str) -> bytes:
+        """A fresh challenge for ``purpose`` that does **not** replace the others open for it.
+
+        For sign-in: someone asking for options in a loop can never replace the challenge a person is
+        signing. At most ``MAX_MANY_CHALLENGES`` are kept (the expired first, then the oldest, drop out).
+        """
+        if not _valid_purpose(purpose):
+            raise ValueError("unknown challenge purpose")
+        now = self._clock()
+        self._many = {key: expires for key, expires in self._many.items() if expires >= now}
+        while len(self._many) >= MAX_MANY_CHALLENGES:
+            del self._many[min(self._many, key=self._many.__getitem__)]
+        challenge = secrets.token_bytes(32)
+        self._many[(purpose, challenge)] = now + CHALLENGE_TTL
+        return challenge
+
+    def take_many(self, purpose: str, challenge: bytes | None) -> bytes:
+        """The open ``purpose`` challenge equal to ``challenge`` (the one the answer signed), removed."""
+        expires = None if challenge is None else self._many.pop((purpose, challenge), None)
+        if challenge is None or expires is None:
+            raise PasskeyError("passkey.no_challenge")
+        if self._clock() > expires:
+            raise PasskeyError("passkey.challenge_expired")
+        return challenge
+
+
+def challenge_of(answer: dict[str, object]) -> bytes | None:
+    """The challenge a browser's answer says it signed (from its ``clientDataJSON``), or None.
+
+    Only finds which open challenge to check the answer against; the check itself is the library's.
+    """
+    response = answer.get("response")
+    raw = response.get("clientDataJSON") if isinstance(response, dict) else None
+    if not isinstance(raw, str) or not _CLIENT_DATA.fullmatch(raw):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+        text = data.get("challenge") if isinstance(data, dict) else None
+        if not isinstance(text, str) or not _B64URL.fullmatch(text):
+            return None
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except (ValueError, UnicodeDecodeError):
+        return None
 
 
 def _valid_purpose(purpose: str) -> bool:
@@ -231,6 +277,7 @@ def _b64url(raw: bytes) -> str:
 
 
 _B64URL = re.compile(r"^[A-Za-z0-9_-]{1,1400}$")
+_CLIENT_DATA = re.compile(r"^[A-Za-z0-9_-]{1,4096}$")  # a clientDataJSON, base64url
 
 
 def credential_id_of(answer: dict[str, object]) -> bytes | None:

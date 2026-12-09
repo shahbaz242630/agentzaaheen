@@ -45,13 +45,17 @@ class _View(BaseModel):
 
 
 class PasskeyOut(_View):
-    """One of the person's passkeys. ``here``: it was made for this address, so it works on this page."""
+    """One of the person's passkeys. ``here``: it was made for this address, so it works on this page.
+
+    ``site``: the host name it was made at (``localhost``, or the site address's), the only one it works at.
+    """
 
     ref: str = Field(pattern=_REF)
     name: str
     added_at: datetime
     last_used_at: datetime | None
     here: bool
+    site: str = Field(max_length=253)
 
 
 class PasskeysOut(_View):
@@ -123,7 +127,14 @@ def _out(found: PasskeyList) -> PasskeysOut:
     return PasskeysOut(
         switches=True,
         passkeys=tuple(
-            PasskeyOut(ref=p.ref, name=p.name, added_at=p.added_at, last_used_at=p.last_used_at, here=p.here)
+            PasskeyOut(
+                ref=p.ref,
+                name=p.name,
+                added_at=p.added_at,
+                last_used_at=p.last_used_at,
+                here=p.here,
+                site=p.site,
+            )
             for p in found.passkeys
         ),
         add_a_second=found.add_a_second,

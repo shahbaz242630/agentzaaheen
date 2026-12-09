@@ -63,7 +63,16 @@ page also asks for a Windows Hello sign-in before it shows anything
 (ADR-SEC-010; 3 hours idle, 12 hours at most, a restart signs out); a new
 passkey signs in too, and one made with the code is how a lost one is
 recovered. ``--no-sign-in`` turns that off (our server's copy, which serves no
-pages and answers only on 127.0.0.1). ``--uptime FILE``
+pages and answers only on 127.0.0.1). With sign-in on, the owner may save one
+https **site address** on the Customize page's Settings tab (ADR-042 §8): the
+dashboard still listens on 127.0.0.1 only, and also answers that address's host
+name when the owner's own tunnel or reverse proxy (Cloudflare Tunnel with
+Cloudflare Access in front is the advised gate) passes requests on to it.
+Each passkey works only at the address it was made at; the owner's first one
+for the site address comes from ``--recover-owner --keep-other-passkeys`` with
+the code typed at the site address (the tenant's very first passkey is made at
+localhost only). Proxy headers (``X-Forwarded-*``) are never trusted.
+``--uptime FILE``
 checks each project's public addresses once (status only, never the page)
 from the local list ``projects/uptime.yaml`` (``tools.dashboard_uptime``)
 and shows them on each project's Uptime card, re-checking every 5 minutes;
@@ -122,7 +131,7 @@ import uvicorn
 from fastapi import FastAPI
 from pydantic import SecretStr
 
-from agentzaaheen.core.api import LOCAL_HOSTS, ChatBackend, Portfolio, SamplePortfolio, create_app
+from agentzaaheen.core.api import ChatBackend, Portfolio, SamplePortfolio, create_app
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
 from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
@@ -132,7 +141,7 @@ from agentzaaheen.core.api.registry import RegistryPage, registry_page, uses_fro
 from agentzaaheen.core.api.session import SessionGate
 from agentzaaheen.core.api.uptime import CARD_ID as UPTIME_CARD
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
-from agentzaaheen.core.auth import Site
+from agentzaaheen.core.auth import Site, Sites
 from agentzaaheen.core.llm_gateway import NameKey, Tool
 from agentzaaheen.core.llm_gateway.meaning import Meaning
 from agentzaaheen.core.net import (
@@ -154,7 +163,7 @@ from agentzaaheen.core.runner import WorkspaceTools
 from agentzaaheen.core.runner.email_triage import ModelClassifier
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
-from agentzaaheen.core.store import ScoutRun, Shelf, WorkspaceRow
+from agentzaaheen.core.store import ScoutRun, Shelf, StoreError, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFile, LogFolder
 from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
 from agentzaaheen.plugins.roles import STARTER_ROLES
@@ -209,7 +218,7 @@ from tools.dashboard_reembed import Reembed
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_scout import LaptopScout
 from tools.dashboard_search import add_search_options, caps_usable, search_chain
-from tools.dashboard_settings import LaptopSettings, schedule_source
+from tools.dashboard_settings import LaptopSettings, LaptopSiteAddress, schedule_source
 from tools.dashboard_sources import (
     Clock,
     ListNotUsableError,
@@ -808,6 +817,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     ours = OurSearch(routes.search, transport, gate=gate.search_open) if routes.search is not None else None
     search = search_chain(ns, env, None if ours is None else ours.search, clock=clock, transport=transport)
     keyring = vault_key.load_keyring(ns.vault_key) if connected is not None else None
+    # Where the dashboard answers (ADR-042 §8): localhost, and the owner's https site address once one is
+    # saved (read at start, changed on save with no restart); the site only where sign-in is on.
+    sites = Sites(Site(origin=f"http://localhost:{ns.port}"))
     if connected is not None:
         code = secrets.token_hex(4) if ns.recover_owner is not None else None
         switches = LaptopSwitches(
@@ -815,7 +827,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             registry,
             uses_from_cards(chosen.project, wiring_for(uptime, backends, repos)),
             clock,
-            site=Site(origin=f"http://localhost:{ns.port}"),
+            site=sites.local,
             enrol_code=code,
             recover_user=_user_id(ns.recover_owner) if ns.recover_owner else None,
             keep_others=ns.keep_other_passkeys,
@@ -839,8 +851,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             print(
                 "dashboard: owner recovery is open: a new passkey is set up for the owner, and their other "
                 f"passkeys {kept} (with no passkey yet, this sets up the first). Type the code on the "
-                f"sign-in page or the Customize page's Passkeys tab. The code to type on the Customize "
-                f"page is {code}"
+                f"sign-in page or the Customize page's Passkeys tab, at localhost, or at your site address "
+                f"to make a passkey that works there. The code to type on the Customize page is {code}"
             )
     # Adding a project lists the repositories the GitHub token covers (unless GitHub is switched off),
     # and each workspace page shows what its repository is built with.
@@ -1015,10 +1027,19 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None
     )
     page = registry_for(flagged, registry=registry, uptime=uptime, backends=backends, repos=repos)
+    # The owner's site address (ADR-042 §8): only where sign-in is on. Without sign-in every request acts
+    # as the owner, so such a copy must never answer anything but this computer's own address.
+    sign_in_gate = _gate(switches, directory, clock) if not ns.no_sign_in else None
+    site_address = (
+        LaptopSiteAddress(switches, sites, end_sessions_at=sign_in_gate.end_at)
+        if switches is not None and sign_in_gate is not None
+        else None
+    )
     app = create_app(
         chosen,
         static_dir=static_dir,
-        allowed_hosts=LOCAL_HOSTS,
+        sites=sites,
+        site_address=site_address,
         chat=chat,
         registry=page,
         switches=switches,
@@ -1052,7 +1073,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         email_settings=LaptopEmailSettings(switches) if switches is not None else None,  # ADR-045 E3 lists
         board=LaptopBoard(switches) if switches is not None else None,
         folders=laptop_folders,
-        session=_gate(switches, directory, clock) if not ns.no_sign_in else None,
+        session=sign_in_gate,
         owner=switches.owner if switches is not None else None,  # who acts when nobody signs in
         knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
         if switches is not None and listed_docs
@@ -1061,20 +1082,23 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
         if switches is not None and our_docs
         else None,
-        on_start=joined_start(
-            _starter(
-                summaries,
-                monitoring,
-                sweep,
-                docs,
-                drift,
-                company=company,
-                folders=folder_index,
-                retest=retest,
-                names=names_daily,
-                reembed=reembed,
+        on_start=_site_first(
+            site_address,
+            joined_start(
+                _starter(
+                    summaries,
+                    monitoring,
+                    sweep,
+                    docs,
+                    drift,
+                    company=company,
+                    folders=folder_index,
+                    retest=retest,
+                    names=names_daily,
+                    reembed=reembed,
+                ),
+                wiring,
             ),
-            wiring,
         ),
         on_close=joined_close(
             wiring,
@@ -1622,8 +1646,32 @@ def _library(folder: Path) -> RoleLibrary:
     return library
 
 
+def _site_first(
+    site: LaptopSiteAddress | None, then: Callable[[], Awaitable[None]] | None
+) -> Callable[[], Awaitable[None]] | None:
+    """The app's start: the saved site address answered first (ADR-042 §8), then ``then``.
+
+    If the database cannot be read then, the dashboard answers at localhost only until the owner saves the
+    address again or the dashboard restarts: closed, never open.
+    """
+    if site is None:
+        return then
+
+    async def start() -> None:
+        try:
+            await site.load()
+        except StoreError as exc:
+            say(get_logger("agentzaaheen.settings"), "site_address_unreadable", code=exc.code.value)
+        if then is not None:
+            await then()
+
+    return start
+
+
 def _serve(app: FastAPI, host: str, port: int) -> None:  # pragma: no cover - starts a real server
-    uvicorn.run(app, host=host, port=port, log_level="warning", server_header=False)
+    # No proxy headers: X-Forwarded-* never changes the scheme or the caller's address. The owner's saved site
+    # address says what came through their proxy (ADR-042 §8, core.api.sites).
+    uvicorn.run(app, host=host, port=port, log_level="warning", server_header=False, proxy_headers=False)
 
 
 if __name__ == "__main__":

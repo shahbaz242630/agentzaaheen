@@ -36,6 +36,7 @@ import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCard
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
 import { SettingsPanel, settingsProblem } from "./SettingsPanel";
 import { MembersPanel } from "./MembersPanel";
+import { SiteAddressPanel } from "./SiteAddressPanel";
 import { YourPasskeysPanel } from "./YourPasskeysPanel";
 import {
   FIELD_BOX,
@@ -473,6 +474,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
           ) : (
             <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
           )}
+          <SiteAddressPanel canSign={canSign} />
           <ModelHostsPanel canSign={canSign} />
           <NameCheckPanel focus={focusNames} />
         </div>

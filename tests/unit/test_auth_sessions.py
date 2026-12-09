@@ -166,3 +166,22 @@ def test_a_good_sign_in_clears_the_count() -> None:
         wait.failed()
     wait.succeeded()
     assert not wait.failed()
+
+
+def test_a_session_keeps_the_host_it_was_started_at_and_ends_with_it() -> None:
+    other = UUID("0f0f0f0f-0000-4000-8000-0000000000bb")
+    sessions = Sessions(Clock())
+    here = sessions.start(USER).token
+    there = sessions.start(USER, "team.example.com").token
+    theirs = sessions.start(other, "team.example.com").token
+    assert [sessions.host_of(t) for t in (here, there, "nope", None)] == [
+        "localhost",
+        "team.example.com",
+        None,
+        None,
+    ]
+    assert sorted(sessions.end_at("team.example.com")) == sorted([USER, other])
+    assert sessions.check(there, active=False) is SessionCheck.NONE
+    assert sessions.check(theirs, active=False) is SessionCheck.NONE
+    assert sessions.check(here, active=False) is SessionCheck.LIVE  # localhost is untouched
+    assert sessions.end_at("team.example.com") == []

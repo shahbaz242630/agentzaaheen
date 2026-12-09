@@ -19,6 +19,13 @@ read probe) and only then seals it. Disconnecting a sign-in connection goes
 through the same Disconnect and Remove routes as every service
 (``core.api.connections``), which hand it here.
 
+The redirect address sent to the provider is this dashboard's own, as the
+browser reached it: the owner's saved site address when the request came
+through it (its ``Host`` is the site's), else ``http://localhost:<port>``.
+``X-Forwarded-*`` headers are never trusted for it: the address the owner
+saved is (``core.api.sites``). The Connect wizard shows the same address to
+register with the OAuth app.
+
 Every refusal is a plain ``connect.*`` code; the client secret, the code and
 every token are ``SecretStr`` and are never echoed, logged or sent back.
 """
@@ -38,7 +45,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from agentzaaheen.core.api.agents import StepUpOptions
 from agentzaaheen.core.api.connections import ConnectionsPage
 from agentzaaheen.core.api.principal import acting
-from agentzaaheen.core.api.session import COOKIE
+from agentzaaheen.core.api.session import session_token
+from agentzaaheen.core.api.sites import base_here
 from agentzaaheen.core.api.workspaces import InWorkspace, WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import AttemptLimiter, Channel, Principal
@@ -327,12 +335,12 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         here = ready()
         offered(here, workspace, connector)
         control = here.control(workspace, limiter())
-        redirect_uri = str(request.base_url).rstrip("/") + CALLBACK_PATH
+        redirect_uri = base_here(request) + CALLBACK_PATH
         outcome = await guarded(
             lambda: control.start(
                 connector, body.client_id.strip(), body.client_secret, body.credential, principal=acting(),
                 channel=Channel.DASHBOARD, now=now(), redirect_uri=redirect_uri,
-                binding=session_binding(request.cookies.get(COOKIE)), tenant=_tenant(body),
+                binding=session_binding(session_token(request)), tenant=_tenant(body),
             )
         )  # fmt: skip
         if outcome.verdict is not OAuthVerdict.STARTED or outcome.url is None:
@@ -357,11 +365,11 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         here = ready()
         offered(here, workspace, connector)
         control = here.control(workspace, limiter())
-        redirect_uri = str(request.base_url).rstrip("/") + CALLBACK_PATH
+        redirect_uri = base_here(request) + CALLBACK_PATH
         outcome = await guarded(
             lambda: control.start_sender(
                 connector, body.credential, principal=acting(), channel=Channel.DASHBOARD, now=now(),
-                redirect_uri=redirect_uri, binding=session_binding(request.cookies.get(COOKIE)),
+                redirect_uri=redirect_uri, binding=session_binding(session_token(request)),
             )
         )  # fmt: skip
         if outcome.verdict is not OAuthVerdict.SENDER_STARTED or outcome.url is None:
@@ -411,7 +419,7 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         outcome = await guarded(
             lambda: control.finish(
                 body.state, body.code, body.error, principal=acting(), channel=Channel.DASHBOARD, now=at,
-                binding=session_binding(request.cookies.get(COOKIE)),
+                binding=session_binding(session_token(request)),
             )
         )  # fmt: skip
         if outcome.verdict in DONE or outcome.verdict in PROVEN:

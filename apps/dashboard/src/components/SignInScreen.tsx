@@ -10,6 +10,7 @@ import { ApiError, api, type PasskeyStatus } from "../api";
 import {
   PASSKEY_PROBLEM,
   PasskeyProblem,
+  atSiteAddress,
   onPasskeyAddress,
   setUpFirstPasskey,
   setUpPasskey,
@@ -27,6 +28,8 @@ const SIGN_IN_PROBLEM: Record<string, string> = {
     "A passkey is already set up for Agent Zaaheen on this computer, so a new one can't be added here. Sign in with it instead.",
   "passkey.first_run_wait": "Too many tries that didn't work. Setting up waits one minute; then try again.",
   "passkey.not_local": "Windows Hello can only be set up from this computer, with the dashboard open at localhost.",
+  "passkey.first_at_localhost":
+    "The first passkey is set up on the computer the dashboard runs on, at localhost. Set it up there first.",
   "passkey.not_verified": "Windows Hello did not confirm it, so nothing was set up. Please try again.",
   "registry.store_unavailable": "Agent Zaaheen's database is not answering, so nothing could be set up. Is it running?",
   "session.store_unavailable": "The laptop database is not answering, so sign-in can't be checked. Is it running?",
@@ -117,6 +120,12 @@ export function SignInScreen({ ended, onSignedIn }: Props) {
                 ? "You were signed out: after 3 hours with nothing done, after 12 hours, by Sign out, or because the dashboard restarted."
                 : "Confirm it's you with Windows Hello to open the dashboard."}
           </p>
+          {atSiteAddress() && (
+            <p className="mt-2 text-[13px] text-muted">
+              Sign in at {window.location.hostname} with a passkey made here. A passkey made at localhost doesn&apos;t
+              work at this address.
+            </p>
+          )}
           {onAddress && firstRun ? (
             <button type="button" onClick={setUpFirst} disabled={busy} className={`${BUTTON_PRIMARY} mt-4 px-4 py-2`}>
               <ScanFace className="size-4" aria-hidden="true" />

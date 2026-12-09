@@ -12,14 +12,22 @@ export class PasskeyProblem extends Error {
 // What each problem means, in the Chairman's words (Customize and the sign-in screen).
 export const PASSKEY_PROBLEM: Record<PasskeyProblem["reason"], string> = {
   unsupported: "This browser can't use passkeys. Use Chrome or Edge (version 129 or newer).",
-  wrong_address: "Passkeys only work when the dashboard is opened at localhost.",
+  wrong_address: "Passkeys only work when the dashboard is opened at localhost or at your https site address.",
   cancelled:
     "Windows Hello was closed before confirming, so nothing changed. If Bitwarden or another password manager opened instead, choose its option to use another device.",
 };
 
-// Passkeys need a name, not an IP: the page must be opened at localhost.
+// Passkeys need a name, not an IP: the page must be opened at localhost, or at the owner's https site
+// address (ADR-042 §8; the dashboard answers no other name). Each passkey works only where it was made.
 export function onPasskeyAddress(): boolean {
-  return window.location.hostname === "localhost";
+  const { hostname, protocol } = window.location;
+  if (hostname === "localhost") return true;
+  return protocol === "https:" && !hostname.startsWith("[") && !/^[0-9.]+$/.test(hostname);
+}
+
+// Whether this page is open at the owner's site address rather than this computer's localhost.
+export function atSiteAddress(): boolean {
+  return window.location.hostname !== "localhost" && onPasskeyAddress();
 }
 
 function supported(): boolean {

@@ -9,6 +9,11 @@ at once; a new one beyond that ends that person's oldest.
 Each session knows who signed in: the user id of the passkey that signed it
 (ADR-042). A session cannot be started without one, and sessions are never
 kept across a restart, so there is no session that does not say who it is.
+
+Each session also keeps the host it was started at (``rp_id``: ``localhost`` or
+the owner's site address, ADR-042 §8). It counts only at that host, and moving
+or removing the site address ends every session started there
+(:meth:`Sessions.end_at`).
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ class _Live:
     started: datetime
     last_active: datetime
     user_id: UUID
+    rp_id: str = "localhost"  # the host it was started at, and counts at only
 
 
 @dataclass(frozen=True)
@@ -65,8 +71,8 @@ class Sessions:
         self._clock = clock
         self._live: dict[str, _Live] = {}
 
-    def start(self, user_id: UUID) -> Started:
-        """A new session for ``user_id`` from now; their oldest is ended if ``MAX_LIVE`` of theirs are kept.
+    def start(self, user_id: UUID, rp_id: str = "localhost") -> Started:
+        """A new session for ``user_id`` at ``rp_id`` from now; their oldest ends if ``MAX_LIVE`` are kept.
 
         Each person counts on their own (ADR-042): one person signing in on a fourth device never signs
         anyone else out.
@@ -79,7 +85,7 @@ class Sessions:
             del self._live[oldest]
             ended_oldest = True
         token = secrets.token_urlsafe(TOKEN_BYTES)
-        self._live[_key(token)] = _Live(started=now, last_active=now, user_id=user_id)
+        self._live[_key(token)] = _Live(started=now, last_active=now, user_id=user_id, rp_id=rp_id)
         return Started(token=token, ended_oldest=ended_oldest)
 
     def who(self, token: str | None) -> UUID | None:
@@ -89,6 +95,16 @@ class Sessions:
         """
         live = self._live.get(_key(token)) if token else None
         return None if live is None else live.user_id
+
+    def host_of(self, token: str | None) -> str | None:
+        """The host ``token``'s session was started at, or None if it names none."""
+        live = self._live.get(_key(token)) if token else None
+        return None if live is None else live.rp_id
+
+    def end_at(self, rp_id: str) -> list[UUID]:
+        """End every session started at ``rp_id``; whose each was (one entry per session ended)."""
+        ended = [key for key, live in self._live.items() if live.rp_id == rp_id]
+        return [self._live.pop(key).user_id for key in ended]
 
     def check(self, token: str | None, *, active: bool) -> SessionCheck:
         """Whether ``token`` is live now; ``active`` (a person did something) restarts the idle time."""

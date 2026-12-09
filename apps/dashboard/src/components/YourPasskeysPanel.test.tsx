@@ -12,8 +12,16 @@ const laptop = {
   added_at: "2026-12-01T09:00:00Z",
   last_used_at: "2026-12-05T09:00:00Z",
   here: true,
+  site: "localhost",
 };
-const phone = { ref: "cGhvbmU", name: "Phone", added_at: "2026-12-02T09:00:00Z", last_used_at: null, here: false };
+const phone = {
+  ref: "cGhvbmU",
+  name: "Phone",
+  added_at: "2026-12-02T09:00:00Z",
+  last_used_at: null,
+  here: false,
+  site: "team.example.com",
+};
 const one: PasskeysPage = { switches: true, passkeys: [laptop], add_a_second: true, most: 10 };
 const two: PasskeysPage = { switches: true, passkeys: [laptop, phone], add_a_second: false, most: 10 };
 
@@ -89,6 +97,8 @@ describe("your passkeys", () => {
     const row = await screen.findByRole("listitem", { name: "Phone" });
     expect(row).toHaveTextContent("never used");
     expect(within(row).getByText("Another address")).toBeInTheDocument();
+    expect(row).toHaveTextContent("Works at team.example.com only"); // each passkey's own site
+    expect(await screen.findByRole("listitem", { name: "Work laptop" })).toHaveTextContent("Works at localhost only");
     expect(screen.queryByRole("note")).toBeNull();
     expect(screen.queryByText("This device")).toBeNull();
   });
@@ -105,7 +115,7 @@ describe("your passkeys", () => {
     await screen.findByRole("listitem", { name: "Work laptop" });
     const add = screen.getByRole("button", { name: "Add a passkey" });
     expect(add).toBeDisabled(); // no name yet
-    await userEvent.type(screen.getByLabelText("Name for a new passkey on this device"), "  Phone ");
+    await userEvent.type(screen.getByLabelText(/Name for a new passkey on this device/), "  Phone ");
     await userEvent.click(add);
     expect(await screen.findByRole("listitem", { name: "Phone" })).toBeInTheDocument();
     expect(hello.get).toHaveBeenCalledOnce();
