@@ -27,6 +27,7 @@ from agentzaaheen.core.policy import AttemptLimiter
 from agentzaaheen.core.policy.access import Channel
 from agentzaaheen.core.policy.email_connect import OAuthVerdict
 from agentzaaheen.core.registry import load_registry
+from agentzaaheen.core.runner.email_triage import ModelFailure
 from agentzaaheen.core.store import Database, SlotKey, StoreError, StoreErrorCode, WorkspaceRow
 from agentzaaheen.core.vault import CredentialSlot, Keyring, MasterKey, seal
 from tests.fixtures.principals import OWNER
@@ -298,8 +299,8 @@ def test_a_mailbox_connected_after_the_reader_started_is_read() -> None:
 class _Classifier:
     label = "local-gemma"
 
-    async def classify(self, ref: object, subject: str, body: str | None) -> None:  # pragma: no cover
-        return None
+    async def classify(self, ref: object, subject: str, body: str | None) -> ModelFailure:  # pragma: no cover
+        return ModelFailure("error", "net.unavailable")
 
 
 def test_the_reader_says_how_new_emails_are_sorted(capsys: pytest.CaptureFixture[str]) -> None:

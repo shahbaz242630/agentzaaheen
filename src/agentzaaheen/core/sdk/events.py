@@ -2037,10 +2037,31 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "email_triaged": LogEvent(
         "info",
         what="Triage put {count} new email(s) of the {source} mailbox of {project} on the escalation ladder; "
-        "{entries} escalated (L3 or L4); the model ({model}) failed or was unsure on {failing}.",
+        "{entries} escalated (L3 or L4); the model ({model}) failed or was unsure on {failing}; {skipped} "
+        "left for the next poll.",
         why="After each poll, code rules and (only when it may read customer data) the customer's own "
         "private model give each email a class; the model can only raise a class, and anything unclear "
-        "becomes L3.",
+        "becomes L3. An email is left for the next poll when the model failed on it with tries left, or "
+        "the round used its time.",
+    ),
+    "email_model_failed": LogEvent(
+        "warning",
+        what="The private model ({model}) gave no usable class for an email of the {source} mailbox of "
+        "{project} ({kind}: {code}, try {attempt}); the email will be tried again at the next poll.",
+        why="The model timed out, failed ('error', with its reason code or error name), was not allowed "
+        "customer data right now ('closed'), or answered in a shape other than the expected one "
+        "('bad_answer'); an email is never given a class from a failed answer.",
+        next="Nothing to do if a later try works. If many emails time out, the model server is too busy "
+        "or slow for this load; if many answers are 'bad_answer', the model needs checking.",
+    ),
+    "email_model_gave_up": LogEvent(
+        "warning",
+        what="The private model ({model}) gave no usable class for an email of the {source} mailbox of "
+        "{project} ({kind}: {code}, try {attempt}); the email was kept as waiting for a person ({reason}).",
+        why="A failed model can only raise a class: after its last try (or at once, when the rules already "
+        "found the email severe) the email is kept at L3, or L4 when the rules said so.",
+        next="Read the email on the Connectors tab. If many emails end here, check the model server (the "
+        "email_model_failed lines say why each try failed).",
     ),
     "email_severe_alerted": LogEvent(
         "info",

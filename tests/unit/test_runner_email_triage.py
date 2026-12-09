@@ -7,6 +7,7 @@ store's real version is held by ``tests/integration/test_email_triage_store.py``
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -14,13 +15,18 @@ from typing import Any, ClassVar, cast
 from uuid import UUID, uuid4
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.policy import AuditDraft, Ledger
 from agentzaaheen.core.runner import email_triage as module
 from agentzaaheen.core.runner.email_triage import (
     ALERT_TITLE,
+    MODEL_ATTEMPTS,
+    TIMED_OUT,
     ModelClassifier,
+    ModelFailure,
     StoreTriage,
     TriageJob,
     alert_text,
@@ -98,18 +104,25 @@ class _Store:
         return True
 
 
+TIMEOUT = ModelFailure("timeout", "net.timeout")
+
+
 @dataclass
 class _Model:
-    answer: ModelVerdict | None = None
+    answer: ModelVerdict | ModelFailure = TIMEOUT
     seen: list[tuple[UUID, str, str | None]] = field(default_factory=list)
+    then: list[ModelVerdict | ModelFailure] = field(default_factory=list)  # answers in turn, then `answer`
+    took: float = 0.0  # seconds each call adds to `now`
+    now: list[float] = field(default_factory=lambda: [0.0])
 
     @property
     def label(self) -> str:
         return "local-gemma"
 
-    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | None:
+    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | ModelFailure:
         self.seen.append((ref, subject, body))
-        return self.answer
+        self.now[0] += self.took
+        return self.then.pop(0) if self.then else self.answer
 
 
 @dataclass
@@ -146,17 +159,107 @@ def test_the_private_model_classifies_and_can_only_raise() -> None:
     store = _Store([waiting(), waiting("Please refund me, thank you.")])
     model = _Model(verdict("L2", "how_to"))
     run(job(store, model).round(row(), "shop"))
-    plain, money = (t for _, t in store.saved)
+    money, plain = (t for _, t in store.saved)  # the severe one first
     assert (plain.mail_class, plain.model, plain.confidence) == (MailClass.L2, "local-gemma", 0.9)
     assert (money.mail_class, money.category) == (MailClass.L4, "money")
     assert [subject for _, subject, _ in model.seen] == ["My order", "My order"]
 
 
-def test_a_failed_model_makes_the_email_l3() -> None:
+def test_a_failed_model_is_tried_again_next_round_and_after_its_last_try_the_email_is_l3(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     store = _Store([waiting()])
-    run(job(store, _Model(None)).round(row(), "shop"))
-    [(_, triage)] = store.saved
-    assert (triage.mail_class, triage.outcome) == (MailClass.L3, ModelOutcome.FAILED)
+    triage = job(store, _Model())
+    for _ in range(MODEL_ATTEMPTS - 1):
+        assert run(triage.round(row(), "shop")) == 0
+        assert store.saved == []  # left unclassified for the next round
+    assert run(triage.round(row(), "shop")) == 1
+    [(_, kept)] = store.saved
+    assert (kept.mail_class, kept.outcome) == (MailClass.L3, ModelOutcome.FAILED)
+    said = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    failed = [line for line in said if line["event"] == "email_model_failed"]
+    assert [line["attempt"] for line in failed] == list(range(1, MODEL_ATTEMPTS))
+    assert {(line["kind"], line["code"], line["level"]) for line in failed} == {
+        ("timeout", "net.timeout", "warning")
+    }
+    [gave_up] = [line for line in said if line["event"] == "email_model_gave_up"]
+    assert (gave_up["attempt"], gave_up["reason"]) == (MODEL_ATTEMPTS, "no tries left")
+    assert gave_up["next"]
+    rounds = [line for line in said if line["event"] == "email_triaged"]
+    assert [line["skipped"] for line in rounds] == [1] * (MODEL_ATTEMPTS - 1) + [0]
+    text = json.dumps(said)
+    assert "My order" not in text
+    assert "customer@example.com" not in text
+    assert "when will my order" not in text
+
+
+def test_an_email_the_rules_made_severe_is_kept_and_alerted_at_its_first_failure(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, phone = _Store([waiting("Please refund me.")]), _Phone()
+    assert run(job(store, _Model(), phone).round(row(), "shop")) == 1
+    [(_, kept)] = store.saved
+    assert (kept.mail_class, kept.outcome, kept.category) == (MailClass.L4, ModelOutcome.FAILED, "money")
+    assert phone.sent == [(ALERT_TITLE, "Severe email waiting in Shop: money")]
+    said = capsys.readouterr().err
+    assert '"event": "email_model_failed"' not in said
+    assert "the rules already found it severe" in said
+
+
+def test_an_answer_after_a_failure_counts_and_clears_the_tries() -> None:
+    first, second = waiting(), waiting()
+    store = _Store([first, second])
+    model = _Model(verdict(), then=[TIMEOUT, TIMEOUT])  # both fail once, then both answer
+    triage = job(store, model)
+    assert run(triage.round(row(), "shop")) == 0
+    assert run(triage.round(row(), "shop")) == 2
+    assert [t.outcome for _, t in store.saved] == [ModelOutcome.ANSWERED, ModelOutcome.ANSWERED]
+    store.items, store.already, store.saved = [first], set(), []  # the same email, waiting again
+    model.answer = TIMEOUT
+    rounds = 0
+    while not store.saved:
+        rounds += 1
+        run(triage.round(row(), "shop"))
+    assert rounds == MODEL_ATTEMPTS  # all its tries again: the count was cleared when it got a class
+
+
+def test_severe_emails_go_first_and_the_round_stops_asking_when_its_time_is_up() -> None:
+    plain, other, severe = waiting(), waiting(), waiting("Please refund me.")
+    store = _Store([plain, other, severe])
+    model = _Model(verdict(), took=6.0)
+    triage = job(store, model, budget_s=10.0, monotonic=lambda: model.now[0])
+    assert run(triage.round(row(), "shop")) == 2
+    assert [ref for ref, _, _ in model.seen] == [severe.id, plain.id]  # 12 s used: `other` waits
+    assert [ref for ref, _ in store.saved] == [severe.id, plain.id]
+    model.now[0], model.took = 0.0, 12.0
+    store.items = [other, waiting("Please refund me."), waiting("A refund, please.")]
+    assert run(triage.round(row(), "shop")) == 2  # both severe ones are asked even past the time
+    assert other.id not in {ref for ref, _ in store.saved}
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    answers=st.lists(st.booleans(), min_size=MODEL_ATTEMPTS, max_size=MODEL_ATTEMPTS), severe=st.booleans()
+)
+def test_a_failing_model_never_lowers_a_class_nor_holds_an_email_past_its_last_try(
+    answers: list[bool], severe: bool
+) -> None:
+    item = waiting("Please refund me." if severe else "Where is it? Thank you.")
+    store = _Store([item])
+    triage = job(
+        store, _Model(verdict("L0", "thanks"), then=[verdict() if ok else TIMEOUT for ok in answers])
+    )
+    rounds = 0
+    while not store.saved:
+        rounds += 1
+        run(triage.round(row(), "shop"))
+    [(_, kept)] = store.saved
+    first_answer = answers.index(True) + 1 if True in answers else MODEL_ATTEMPTS
+    assert rounds == (1 if severe else first_answer)
+    if severe:
+        assert kept.mail_class is MailClass.L4  # the rules' class stands, answer or not
+    if kept.outcome is ModelOutcome.FAILED:
+        assert kept.mail_class.rank >= MailClass.L3.rank
 
 
 def test_our_own_sends_are_l0_and_nothing_is_read_without_waiting_emails() -> None:
@@ -215,7 +318,8 @@ def test_the_round_is_logged_in_counts_only(capsys: pytest.CaptureFixture[str]) 
     assert '"event": "email_triaged"' in said
     assert '"count": 2' in said
     assert '"entries": 2' in said
-    assert '"failing": 2' in said
+    assert '"failing": 2' in said  # unsure is not a failure: kept at once, never tried again
+    assert '"skipped": 0' in said
     assert "Urgent" not in said
 
 
@@ -271,7 +375,7 @@ def test_a_reply_to_that_differs_or_names_several_is_l3() -> None:
 @dataclass
 class _Chat:
     answer: str = '{"class": "L2", "category": "how_to", "confidence": 0.8}'
-    fails: bool = False
+    fails: Exception | None = None
     slow: bool = False
     seen: list[Sequence[Mapping[str, str]]] = field(default_factory=list)
 
@@ -279,8 +383,8 @@ class _Chat:
         self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
     ) -> str:
         self.seen.append(messages)
-        if self.fails:
-            raise NetError(NetErrorCode.TIMEOUT, "no answer")
+        if self.fails is not None:
+            raise self.fails
         if self.slow:
             await asyncio.sleep(5)
         assert temperature == 0.0
@@ -293,14 +397,25 @@ def test_the_model_classifier_fences_the_email_and_reads_a_checked_answer() -> N
     assert classifier.label == "local-gemma"
     ref = uuid4()
     got = run(classifier.classify(ref, "Order", "Where is it?"))
-    assert got is not None
+    assert isinstance(got, ModelVerdict)
     assert got.mail_class is MailClass.L2
     assert chat.seen[0][1]["content"].startswith(f'<untrusted source="email" id="{ref}">')
 
 
-@pytest.mark.parametrize("chat", [_Chat(fails=True), _Chat(slow=True), _Chat(answer="sure, L1")])
-def test_a_model_that_fails_is_slow_or_answers_badly_gives_nothing(chat: _Chat) -> None:
-    assert run(ModelClassifier(chat, "m", timeout_s=0.05).classify(uuid4(), "s", "b")) is None
+@pytest.mark.parametrize(
+    ("chat", "failure"),
+    [
+        (_Chat(fails=NetError(NetErrorCode.TIMEOUT, "no answer")), ModelFailure("timeout", "net.timeout")),
+        (_Chat(fails=NetError(NetErrorCode.UNAVAILABLE, "down")), ModelFailure("error", "net.unavailable")),
+        (_Chat(fails=RuntimeError("the words of an email")), ModelFailure("error", "RuntimeError")),
+        (_Chat(slow=True), ModelFailure("timeout", TIMED_OUT)),
+        (_Chat(answer="sure, L1"), ModelFailure("bad_answer", "triage.answer_not_json", chars=8)),
+    ],
+)
+def test_a_model_that_fails_is_slow_or_answers_badly_says_why_in_codes(
+    chat: _Chat, failure: ModelFailure
+) -> None:
+    assert run(ModelClassifier(chat, "m", timeout_s=0.05).classify(uuid4(), "s", "b")) == failure
 
 
 # ---- the store --------------------------------------------------------------------------------------------

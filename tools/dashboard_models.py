@@ -114,7 +114,7 @@ from agentzaaheen.core.policy.model_test import (
 )
 from agentzaaheen.core.policy.model_trust import probe_trust, tie_of
 from agentzaaheen.core.policy.server_token import ServiceToken, token_source
-from agentzaaheen.core.runner.email_triage import Classifier
+from agentzaaheen.core.runner.email_triage import DATA_CLOSED, Classifier, ModelFailure
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
 from agentzaaheen.core.sdk.email_triage import ModelVerdict
 from agentzaaheen.core.store import Database, DatabaseSettings, HostTie, ModelJob, StoreError
@@ -670,11 +670,11 @@ class GatedClassifier:
         """The model host's label, as records keep it."""
         return self._inner.label
 
-    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | None:
-        """The model's checked answer, or ``None`` (the ladder makes it L3) when its host is closed now."""
+    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | ModelFailure:
+        """The model's checked answer, or a failure (tried next round, then L3) when its host is closed."""
         if not await self._gate():
             say(self._log, "model_host_data_closed", use="email triage")
-            return None
+            return ModelFailure("closed", DATA_CLOSED)
         return await self._inner.classify(ref, subject, body)
 
 

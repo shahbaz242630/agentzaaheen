@@ -9,9 +9,10 @@ sender's address, the attachment names or anything else the reader kept.
 
 The caller sends this only to a model host that may have customer data
 (``policy.model_routes.data_allowed``); email is ``customer-pii`` and never goes
-to a cloud model. :func:`read_answer` gives a :class:`ModelVerdict` only when the
-answer is exactly the schema; anything else is ``None``, which the ladder treats
-as a failed model (L3).
+to a cloud model. :func:`checked_answer` gives a :class:`ModelVerdict` only when
+the answer is exactly the schema; anything else is a code saying why (empty, not
+JSON, not an object, not the schema), so the failure can be logged without the
+answer's words; the ladder treats it as a failed model (L3).
 """
 
 from __future__ import annotations
@@ -26,7 +27,13 @@ from pydantic import ValidationError
 from agentzaaheen.core.sdk.email_triage import CLASSES, ModelVerdict
 
 MAX_BODY_SENT = 6_000  # characters of a body sent to the model (a CPU model reads slowly)
-MAX_ANSWER_TOKENS = 200
+# The schema's longest answer: 5 reasons of 300 characters plus the fields, about 400 tokens (a cut
+# answer is not JSON, so it would fail). A usual answer is under 100 tokens and ends there.
+MAX_ANSWER_TOKENS = 512
+ANSWER_EMPTY = "triage.answer_empty"
+ANSWER_NOT_JSON = "triage.answer_not_json"  # also an answer cut at MAX_ANSWER_TOKENS
+ANSWER_NOT_OBJECT = "triage.answer_not_object"
+ANSWER_NOT_SCHEMA = "triage.answer_not_schema"
 SOURCE = "email"
 _CLASSES = ", ".join(c.value for c in CLASSES)
 _ANSWER_CATEGORIES = (
@@ -64,22 +71,35 @@ def triage_messages(ref: UUID, subject: str, body: str | None) -> Sequence[Mappi
     return ({"role": "system", "content": SYSTEM}, {"role": "user", "content": email})
 
 
-def read_answer(answer: str) -> ModelVerdict | None:
-    """The model's answer as a :class:`ModelVerdict`, or ``None`` when it is not exactly that shape."""
+def checked_answer(answer: str) -> ModelVerdict | str:
+    """The model's answer as a :class:`ModelVerdict`, or a code saying why it is not exactly that shape."""
     text = answer.strip()
+    if not text:
+        return ANSWER_EMPTY
     inner = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     if inner:
         text = inner.group(1)
     try:
         data = json.loads(text)
     except ValueError:
-        return None
+        return ANSWER_NOT_JSON
     if not isinstance(data, dict):
-        return None
+        return ANSWER_NOT_OBJECT
     try:
         return ModelVerdict.model_validate(data)
     except ValidationError:
-        return None
+        return ANSWER_NOT_SCHEMA
 
 
-__all__ = ["MAX_ANSWER_TOKENS", "MAX_BODY_SENT", "SYSTEM", "fenced", "read_answer", "triage_messages"]
+__all__ = [
+    "ANSWER_EMPTY",
+    "ANSWER_NOT_JSON",
+    "ANSWER_NOT_OBJECT",
+    "ANSWER_NOT_SCHEMA",
+    "MAX_ANSWER_TOKENS",
+    "MAX_BODY_SENT",
+    "SYSTEM",
+    "checked_answer",
+    "fenced",
+    "triage_messages",
+]
