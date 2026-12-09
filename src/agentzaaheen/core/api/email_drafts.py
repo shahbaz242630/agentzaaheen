@@ -305,7 +305,7 @@ class EmailDraftDesk:
             idempotency_key=f"edit:{action.id}:{said}",
             names=(await self._reply_names()).names,
             tainted=action.tainted,  # it still answers an outsider's words
-            customer=CustomerScope(email.sender),
+            customer=CustomerScope(email.sender, email.sender_name),  # both read from the stored email
         )
         if not await records.add_action(edited):
             return DraftStep(DraftVerdict.ALREADY_DECIDED)
@@ -389,7 +389,9 @@ def _draft_out(action: Action, email: EmailForReview | None, names: KnownNames |
     to = action.payload.get("to")
     edited_by = action.payload.get("edited_by")
     text, recipient = (body if isinstance(body, str) else ""), (to if isinstance(to, str) else "")
-    hits = reply_leak_check([text, recipient], recipient, names).hits if recipient else ("no_recipient",)
+    own_name = None if email is None else email.sender_name  # from the stored email, never the page
+    found = reply_leak_check([text, recipient], recipient, names, own_name) if recipient else None
+    hits = found.hits if found is not None else ("no_recipient",)
     return DraftOut(
         id=action.id,
         created_at=action.created_at,

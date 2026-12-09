@@ -489,7 +489,9 @@ class EmailSending:
         names = found.names
         if names is None:
             return SendCode.NAMES_EMPTY if found.state is ReplyNamesState.EMPTY else SendCode.NAMES_OFF
-        if reply_leak_check([built.reply.body, built.reply.recipient], built.reply.recipient, names).hits:
+        # The recipient's own name (as their stored email gave it) may greet them; any other name still fails.
+        texts = [built.reply.body, built.reply.recipient]
+        if reply_leak_check(texts, built.reply.recipient, names, target.sender_name).hits:
             return SendCode.LEAK
         today, to_recipient, in_flight = await EmailSends(scope).counts(
             target.connector, target.thread_ref, recipient_hash(built.reply.recipient), now

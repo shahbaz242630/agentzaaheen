@@ -270,7 +270,7 @@ async def cut_down(body: Mapping[str, object]) -> MailMessage | None:  # one ret
             thread_id=thread_id,
             received_at=received,
             sender=sender,
-            sender_name=display_name(sent_by),  # in memory only: the customer-name check (never stored)
+            sender_name=display_name(sent_by),  # the customer-name check, and the reply's greeting (0054)
             subject=one_line(_first(headers, "subject") or "", 998),
             body=kept,
             body_cut=cut,

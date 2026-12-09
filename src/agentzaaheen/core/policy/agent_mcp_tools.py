@@ -174,11 +174,13 @@ class DraftPlan:
     """What a draft tool's proposal holds, built by code from its checked target and arguments (ADR-045 E4).
 
     ``payload`` is frozen into the proposal as it is (e.g. the body and the recipient read from the stored
-    email). ``recipient``: the reply's own customer, for the customer-scoped leak check.
+    email). ``recipient``: the reply's own customer, for the customer-scoped leak check; ``recipient_name``:
+    the name they gave in that email's From, read by code (``customer-pii``: never logged, not in the repr).
     """
 
     payload: dict[str, object]
     recipient: str | None = None
+    recipient_name: str | None = field(default=None, repr=False)
 
 
 # A target kind's owner check: whether this target exists and belongs to the workspace.

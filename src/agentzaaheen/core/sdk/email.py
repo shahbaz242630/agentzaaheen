@@ -18,12 +18,13 @@ decision 1). What may be stored is decided here, in pure code:
   The tokens are ``SecretStr`` and never printed; a refusal keeps only the
   status and the provider's short error code.
 - :class:`MailMessage`: one email as kept, already cut down by code: ids, when
-  it arrived, the sender's address (and, in memory only, the name the sender
-  gave, :func:`display_name`, for the customer-name check), the subject, a plain-text body of at most
+  it arrived, the sender's address and the name the sender gave
+  (:func:`display_name`: fingerprinted for the customer-name check, and kept
+  with the body so a reply greets them by it), the subject, a plain-text body of at most
   :data:`MAX_BODY_BYTES`, attachment names, types and sizes only (never their
   content), the SPF/DKIM/DMARC verdicts and the loop headers. Every email is
-  ``customer-pii`` and untrusted; its body is blanked :data:`BODY_DAYS` after
-  it arrived.
+  ``customer-pii`` and untrusted; its body, and the sender's name with it, is
+  blanked :data:`BODY_DAYS` after it arrived.
 - :func:`reply_to_of`: the Reply-To an email named (E3's ``high.reply_to_differs``
   rule reads it): one bare address, and a flag when it named several or one that
   could not be read (both count as differing from the sender).
@@ -234,8 +235,9 @@ def plain_address(text: str) -> str | None:
 def display_name(text: str) -> str | None:
     """The name in a ``From`` header (``"Name" <a@b.example>`` → ``Name``); ``None`` if there is none.
 
-    For the customer-name check only (SDK 1.18.0): it is turned into a fingerprint at once and never
-    stored, logged or shown. A "name" that is an address is no name.
+    Fingerprinted for the customer-name check (SDK 1.18.0), and kept with the email's body for as long as
+    the body (migration 0054) so a reply greets the sender by it; never logged. A "name" that is an
+    address is no name.
     """
     if "<" not in text:
         return None
@@ -335,7 +337,8 @@ class MailMessage(_Shape):
     thread_id: str = Field(pattern=MESSAGE_ID)
     received_at: AwareDatetime
     sender: str = Field(min_length=3, max_length=MAX_ADDRESS_CHARS)
-    # The name the sender gave (SDK 1.18.0): held in memory only, for the customer-name check, never stored.
+    # The name the sender gave (SDK 1.18.0): fingerprinted for the customer-name check, and kept with the body
+    # (blanked with it, migration 0054) so a reply greets them by it. Never logged, not in the repr.
     sender_name: str | None = Field(default=None, max_length=MAX_NAME_CHARS, repr=False)
     subject: str = Field(max_length=MAX_SUBJECT_CHARS)
     body: str

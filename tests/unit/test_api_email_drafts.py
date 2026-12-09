@@ -21,11 +21,15 @@ from agentzaaheen.core.api.email_drafts import (
     DraftStep,
     DraftVerdict,
     EmailDraftsOut,
+    _draft_out,
 )
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.llm_gateway import KnownNames
 from agentzaaheen.core.policy import Principal, Role
 from agentzaaheen.core.policy.tool_grants import GrantVerdict
+from agentzaaheen.core.sdk import Action, ActionLevel, DataClass
 from agentzaaheen.core.store import StoreError, StoreErrorCode
+from agentzaaheen.core.store.email_triage import EmailForReview
 from agentzaaheen.core.store.tool_grants import ToolGrant
 
 NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
@@ -220,3 +224,25 @@ def test_a_grant_needs_options_then_a_signed_answer_and_taking_it_is_at_once() -
     again = post(c, f"/api/workspaces/eva/agents/{AGENT}/email-draft/remove")
     assert (again.status_code, again.json()["detail"]) == (409, "tool_grant.not_given")
     assert ("options", (AGENT, "email.draft")) in grants.calls
+
+
+# ---- the page's leak check knows the name the recipient gave (Chairman, 9 Dec 2026) ---------------------
+
+
+def _greeting_draft(email: EmailForReview | None) -> DraftOut:
+    action = Action(
+        tenant_id=OTHER, project_id=OTHER, run_id=AGENT, tool="email.draft", level=ActionLevel.DRAFT,
+        payload={"body": "Hi Sarah Example, thanks.", "to": "s.e@example.com"}, target_kind="email_thread",
+        target_ref=str(DRAFT), data_classes=(DataClass.CUSTOMER_PII,), leak_check_passed=True,
+        idempotency_key="greeting",
+    )  # fmt: skip
+    return _draft_out(action, email, KnownNames.of(["Sarah Example"], lambda text: text.encode()))
+
+
+def test_the_page_lets_the_recipients_own_name_through_only_from_their_stored_email() -> None:
+    email = EmailForReview(
+        id=DRAFT, received_at=NOW, sender="s.e@example.com", subject="Help", body="Hi.", attachments=0,
+        mail_class="L2", category="how_to", rule_ids=(), connector="gmail", sender_name="Sarah Example",
+    )  # fmt: skip
+    assert _greeting_draft(email).leak_hits == ()
+    assert _greeting_draft(None).leak_hits == ("known_customer_name",)  # the email is gone: no name to allow

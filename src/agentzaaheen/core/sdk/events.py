@@ -2066,8 +2066,9 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "name_check_email_names": LogEvent(
         "info",
         what="The names of {count} email senders became fingerprints; {changes} were new.",
-        why="Each sender's name is turned into a code as the email arrives, so reply drafts are checked for "
-        "it; the name itself is never kept.",
+        why="Each sender's name is turned into a code as the email arrives, so reply drafts to other people "
+        "are checked for it; the list keeps only the code (the email keeps the name, blanked with its body, "
+        "so a reply to that sender greets them by it).",
     ),
     "name_check_typed": LogEvent(
         "info",

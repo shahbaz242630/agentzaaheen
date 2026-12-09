@@ -22,11 +22,14 @@ thing found (``secret``, ``email``, ``known_customer_name``), never the text.
 - **A reply to a customer** (an ``email.draft``, ADR-045 E4) gets the
   **customer-scoped** variant (:func:`reply_leak_check`): it may hold the
   recipient's own address and the recipient's own name, as the address spells
-  it (``jane.doe@`` allows "Jane Doe" written together, in that order). Any
-  *other* email address, a phone, card, IBAN or payment customer ID, any other
-  of our customers' names, or a secret fails; so does a missing name list
-  (fails closed) and a text too long to check. The recipient comes from the
-  stored email (code), never from the model.
+  it (``jane.doe@`` allows "Jane Doe" written together, in that order) and as
+  they gave it in the email's From (Chairman, 9 Dec 2026: a reply greets its
+  recipient by name): "Sarah Example" allows "Sarah Example", "Sarah" or
+  "Example" (:meth:`KnownNames.without_own`). Any *other* email address, a
+  phone, card, IBAN or payment customer ID, any other of our customers' names
+  (one who shares a first name is still found in full), or a secret fails; so
+  does a missing name list (fails closed) and a text too long to check. The
+  recipient and their name come from the stored email (code), never from the model.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from agentzaaheen.core.llm_gateway import Found, KnownNames, customer_details_in
@@ -69,11 +72,18 @@ def _own_name(recipient: str) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![^\W\d_]){joined}(?![^\W\d_])", re.IGNORECASE)
 
 
-def reply_leak_check(texts: Sequence[str], recipient: str, names: KnownNames | None) -> LeakCheck:
-    """The customer-scoped check of a reply to ``recipient`` (see the module text). Kinds only."""
+def reply_leak_check(
+    texts: Sequence[str], recipient: str, names: KnownNames | None, recipient_name: str | None = None
+) -> LeakCheck:
+    """The customer-scoped check of a reply to ``recipient`` (see the module text). Kinds only.
+
+    ``recipient_name``: the name the recipient gave in the stored email's From (None: none kept).
+    """
     if sum(len(text) for text in texts) > MAX_CHECKED_CHARS:
         return LeakCheck((TOO_LONG,))
     hits: set[str] = set() if names is not None else {NO_NAME_LIST}
+    if names is not None and recipient_name:
+        names = names.without_own(recipient_name)
     own = recipient.casefold()
     name = _own_name(recipient)
     for text in texts:
@@ -98,9 +108,13 @@ def reply_leak_check(texts: Sequence[str], recipient: str, names: KnownNames | N
 
 @dataclass(frozen=True)
 class CustomerScope:
-    """A reply's own customer: the recipient code read from the stored email (never the model)."""
+    """A reply's own customer: the recipient and the name they gave, read from the stored email.
+
+    Never from a model. ``name`` is ``customer-pii``: never logged, and not in the ``repr``.
+    """
 
     recipient: str
+    name: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -224,7 +238,7 @@ def checked_action(  # noqa: PLR0913  # each is a separate field of the proposal
         # The words that would leave: the body and the address. The target and "edited by" are our own
         # ids (checked by code), and a UUID's digits could look like a card number to the second net.
         texts = [v for key in ("body", "to") if isinstance(v := payload.get(key), str)]
-        found = reply_leak_check(texts, customer.recipient, names)
+        found = reply_leak_check(texts, customer.recipient, names, customer.name)
         classes.add(DataClass.CUSTOMER_PII)  # it answers a customer: never to a cloud model
         passed = found.passed
     else:
