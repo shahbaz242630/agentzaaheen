@@ -69,6 +69,10 @@ if (Test-Path -LiteralPath $EnvFile) {
         Stop-WithMessage "AGENTZAAHEEN_PORT must be a number between 1024 and 65535, not '$port'."
     }
     $project = if ($env:COMPOSE_PROJECT_NAME) { $env:COMPOSE_PROJECT_NAME } else { 'agentzaaheen' }
+    $image = if ($env:AGENTZAAHEEN_IMAGE) { $env:AGENTZAAHEEN_IMAGE } else { '' }
+    if ($image -notmatch '^[A-Za-z0-9._:/@-]*$') {
+        Stop-WithMessage "AGENTZAAHEEN_IMAGE must be an image name such as ghcr.io/owner/agentzaaheen:1.2.3, not '$image'."
+    }
     $text = @(
         "# Agent Zaaheen's settings, written by install.ps1. Keep this file private; it is never committed."
         '# (The database password is not here: it is in secrets\db_password.)'
@@ -78,6 +82,11 @@ if (Test-Path -LiteralPath $EnvFile) {
         'AGENTZAAHEEN_BIND=127.0.0.1'
         '# 1 = print a one-time code for setting up a passkey (lost passkeys, or a page not on 127.0.0.1).'
         'AGENTZAAHEEN_RECOVER_OWNER=0'
+        '# Which Agent Zaaheen to run: empty = build it from the code in this folder; or a ready-made, signed'
+        '# image such as ghcr.io/OWNER/agentzaaheen:1.2.3 (see README.md, "Ready-made images").'
+        "AGENTZAAHEEN_IMAGE=$image"
+        '# 1 = refuse a ready-made image whose signature cannot be checked (needs cosign installed).'
+        'AGENTZAAHEEN_REQUIRE_SIGNATURE=0'
         ''
     ) -join "`n"
     $new = "$EnvFile.new"
@@ -88,7 +97,17 @@ if (Test-Path -LiteralPath $EnvFile) {
     Write-Step 'wrote the settings file .env (only you can read it).'
 }
 
-Write-Step 'starting Agent Zaaheen (the first time, Docker builds it first: this can take 5 to 15 minutes)...'
+$image = Get-Setting 'AGENTZAAHEEN_IMAGE'
+$current = "$(Get-ProjectName)-app:current"
+if (-not $image) {
+    Write-Step 'AGENTZAAHEEN_IMAGE in .env is empty, so Agent Zaaheen is built from the code in this folder.'
+    Write-Step 'starting Agent Zaaheen (the first time, Docker builds it first: this can take 5 to 15 minutes)...'
+} elseif (Test-Program 'docker' @('image', 'inspect', $current)) {
+    Write-Step "using the version already on this computer ($current); .\update.ps1 gets a newer one."
+} else {
+    Use-ReleaseImage $image $current
+    Write-Step 'starting Agent Zaaheen...'
+}
 if (-not (Invoke-Program 'docker' @('compose', 'up', '-d'))) {
     Stop-WithMessage 'Docker could not start Agent Zaaheen; the lines above say why.'
 }

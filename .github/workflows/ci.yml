@@ -126,21 +126,39 @@ jobs:
         run: npm audit --audit-level=low
 
   bundle:
-    name: self-host bundle (scripts, compose file, image build; nothing pushed)
+    name: self-host bundle (scripts, compose file, image build, smoke start; nothing pushed)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      AGENTZAAHEEN_PORT: "18765"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Shell scripts (shellcheck)
         run: shellcheck --external-sources --source-path=deploy deploy/*.sh
-      - name: Compose file is valid
-        run: docker compose -f deploy/compose.yaml config --quiet
-      - name: Build the image (local only; publishing and signing come in a later slice)
-        run: docker build --file deploy/Dockerfile --tag agentzaaheen-app:ci .
+      - name: Compose file is valid (with and without the local-model profile)
+        run: |
+          docker compose -f deploy/compose.yaml config --quiet
+          docker compose -f deploy/compose.yaml --profile local-model config --quiet
+      - name: Build the image (local only; images.yml publishes and signs on a release tag)
+        run: docker build --file deploy/Dockerfile --tag agentzaaheen-app:current .
       - name: The image runs as a user that is not root
-        run: test "$(docker image inspect --format '{{.Config.User}}' agentzaaheen-app:ci)" = "10001:10001"
+        run: test "$(docker image inspect --format '{{.Config.User}}' agentzaaheen-app:current)" = "10001:10001"
+      - name: Smoke start (install.sh makes a throwaway secret; the page must answer 200)
+        run: |
+          ./deploy/install.sh
+          status=$(curl -sS -o /dev/null -w '%{http_code}' "http://localhost:${AGENTZAAHEEN_PORT}/")
+          echo "the page answered $status"
+          test "$status" = 200
+      - name: The app's last log lines (only when the smoke start failed)
+        if: failure()
+        run: docker compose --project-directory deploy -f deploy/compose.yaml logs --tail 100
+      - name: Remove the smoke start (containers, volumes, throwaway secret)
+        if: always()
+        run: |
+          docker compose --project-directory deploy -f deploy/compose.yaml down --volumes --remove-orphans
+          rm -rf deploy/.env deploy/secrets
 
   secrets:
     name: secrets (full history scan)

@@ -38,6 +38,9 @@ BRD*
 *secret*
 # The self-host bundle's database password (a Docker Compose secret written at install).
 deploy/secrets/
+# The bundle's optional local model files (the local-model profile): large, and the owner's own choice.
+deploy/models/
+*.gguf
 *credential*
 !src/agentzaaheen/core/vault/**
 service-account*.json
