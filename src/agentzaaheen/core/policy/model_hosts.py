@@ -18,6 +18,14 @@ route every call (``core.policy.model_routes``):
   2b, meaning, and search when our server answers it) with one audit entry,
   actor ``system:model-import``, only while the tenant has no host at all, so
   every later start writes nothing.
+- An install whose meaning model and search answer at their own addresses
+  (our server: one llama-server for chat, one for meaning, and SearXNG, each
+  on its own loopback port) gives those as a :class:`JobAddress` each;
+  :func:`first_hosts` then makes one row per address (``local-gemma`` for
+  chat, ``local-meaning``, ``local-search``), each doing only its own jobs,
+  written together under the same one audit entry. From then on Customize →
+  Models is in charge: moving a job to another machine is a change there,
+  never in code.
 - :class:`ModelHosts` reads them back for the Customize page: the label,
   kind, host name, trust, uses, jobs and the last test. Never an address with
   a path, a key, or the slots' names.
@@ -25,9 +33,9 @@ route every call (``core.policy.model_routes``):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import get_args
+from typing import Literal, get_args
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -52,6 +60,9 @@ IMPORTER = "system:model-import"
 IMPORTED = "model_host.imported"  # the audit action, written once per tenant
 IMPORT_LABEL = "local-gemma"  # the label logs and records already use for this model
 IMPORT_UPSTREAM = "local"  # what is sent today as the model's name (llama-server ignores it)
+MEANING_LABEL = "local-meaning"  # the meaning model at its own address (our server's second llama-server)
+SEARCH_LABEL = "local-search"  # SearXNG at its own address
+SEARXNG_MODEL = "searxng"  # a search engine has no model: the row still names one (0037)
 KEY_REF = f"{KEY_CONNECTOR}/{KEY_NAME}"
 ACCESS_REF = f"{ACCESS_CONNECTOR}/{ACCESS_NAME}"
 USES: tuple[HostUse, ...] = get_args(HostUse)
@@ -95,7 +106,53 @@ def first_host(
     return row, jobs
 
 
-async def import_model_host(  # noqa: PLR0913  # the database, whose, the address, today's rule, when
+@dataclass(frozen=True)
+class JobAddress:
+    """One job's own address at the first start (already cleaned), and today's rule's trust for it."""
+
+    base_url: str
+    private: bool
+
+
+HostSet = list[tuple[ModelHostRow, tuple[ModelJob, ...]]]
+
+
+def first_hosts(  # noqa: PLR0913  # the chat's address, today's rule, when, and the two own addresses
+    base_url: str,
+    *,
+    private: bool,
+    search: bool,
+    now: datetime,
+    embed: JobAddress | None = None,
+    searcher: JobAddress | None = None,
+) -> HostSet:
+    """The hosts and jobs the first start amounts to: :func:`first_host`, less the jobs given their own.
+
+    With no own address this is exactly :func:`first_host`. ``embed`` moves meaning to its own host
+    (``local-meaning``, the same upstream name); ``searcher`` moves search to a SearXNG host
+    (``local-search``), whatever ``search`` says. Each own host follows the same slots rule (both over
+    https, none over plain http), has its own trust, and does only its one job.
+    """
+    chat, jobs = first_host(base_url, private=private, search=search and searcher is None, now=now)
+    hosts: HostSet = []
+    if embed is not None:
+        chat, jobs = replace(chat, uses=chat.uses - {"embed"}), tuple(j for j in jobs if j != "embed")
+        hosts.append(_own_host(embed, "embed", MEANING_LABEL, IMPORT_UPSTREAM, now))
+    if searcher is not None:
+        hosts.append(_own_host(searcher, "search", SEARCH_LABEL, SEARXNG_MODEL, now))
+    return [(chat, jobs), *hosts]
+
+
+def _own_host(
+    address: JobAddress, job: Literal["embed", "search"], label: str, upstream: str, now: datetime
+) -> tuple[ModelHostRow, tuple[ModelJob, ...]]:
+    """One job's own imported host: the slots rule of :func:`first_host`, its own label, kind and job."""
+    row, _ = first_host(address.base_url, private=address.private, search=False, now=now)
+    kind: HostKind = "searxng" if job == "search" else "openai_compatible"
+    return replace(row, label=label, kind=kind, upstream_model=upstream, uses=frozenset({job})), (job,)
+
+
+async def import_model_host(  # noqa: PLR0913  # the database, whose, the address, today's rule, when, own ones
     db: Database,
     tenant_id: UUID,
     base_url: str,
@@ -103,13 +160,17 @@ async def import_model_host(  # noqa: PLR0913  # the database, whose, the addres
     private: bool,
     search: bool,
     now: datetime,
+    embed: JobAddress | None = None,
+    searcher: JobAddress | None = None,
 ) -> bool:
-    """Write the tenant's first host from today's flags, once; True if written now.
+    """Write the tenant's first host (or hosts) from today's flags, once; True if written now.
 
     A tenant that has any host already (an earlier start, or one the owner added) gets nothing, and
-    nothing is logged.
+    nothing is logged. ``embed`` and ``searcher`` give meaning and search their own hosts
+    (:func:`first_hosts`); all are written together, under one audit entry, or none.
     """
-    row, jobs = first_host(base_url, private=private, search=search, now=now)
+    hosts = first_hosts(base_url, private=private, search=search, now=now, embed=embed, searcher=searcher)
+    row, jobs = hosts[0]
     draft = AuditDraft(
         at=now,
         actor=IMPORTER,
@@ -124,19 +185,20 @@ async def import_model_host(  # noqa: PLR0913  # the database, whose, the addres
             "uses": ",".join(u for u in USES if u in row.uses),
             "auth": row.auth,
             "jobs": ",".join(jobs),
+            # every host written, with its trust and jobs (one entry for the whole first set)
+            "hosts": ",".join(f"{host.label}:{host.trust}:{'+'.join(done)}" for host, done in hosts),
         },
     )
-    if not await ModelHostRows(db.scoped(tenant_id)).import_first(
-        row, jobs, Ledger(db, tenant_id).chained(draft)
-    ):
+    if not await ModelHostRows(db.scoped(tenant_id)).import_set(hosts, Ledger(db, tenant_id).chained(draft)):
         return False
-    say(
-        get_logger("agentzaaheen.model_hosts"),
-        "model_host_imported",
-        model=row.label,
-        kind=row.trust,
-        host=urlsplit(base_url).hostname or "",
-    )
+    for host, _ in hosts:
+        say(
+            get_logger("agentzaaheen.model_hosts"),
+            "model_host_imported",
+            model=host.label,
+            kind=host.trust,
+            host=urlsplit(host.base_url).hostname or "",
+        )
     return True
 
 
