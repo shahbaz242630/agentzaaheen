@@ -17,9 +17,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from pathlib import Path
 from uuid import UUID
 
 import pytest
+from fastapi.testclient import TestClient
+from httpx import Response
+from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError, Site, through
 from agentzaaheen.core.policy import (
@@ -36,8 +40,12 @@ from agentzaaheen.core.store import Database, PasskeyRows, StoreError, TenantSet
 from tests.fixtures.principals import ADMIN, OWNER
 from tests.fixtures.soft_authenticator import SoftAuthenticator
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
+from tests.integration.test_dashboard_switches import HERE, laptop_url, start, ui
 from tests.integration.test_passkey_approvals import CODE, SITE, Clock, enrol, registry
 from tests.integration.test_tenant_settings import WANTED
+from tools import laptop_db
+
+__all__ = ["laptop_url", "ui"]  # pytest fixtures shared with the switches tests
 
 TENANT = UUID("00000000-0000-4000-8000-0000000000f3")
 ADDRESS = "https://team.example.com"
@@ -426,3 +434,78 @@ def details(test_db: ScratchDb) -> list[object]:
         return [(r["details"], r["target_ref"]) for r in rows]
 
     return run(body())
+
+
+# ---- the whole dashboard over the laptop database: set it, answer it, restart, remove it
+
+
+def signed(client: TestClient, path: str, body: dict[str, object], device: SoftAuthenticator) -> Response:
+    """POST ``body`` to ``path`` once the owner's passkey signed the options it asked for."""
+    options = client.post(f"{path}/options", json=body, headers=HERE).json()["options"]
+    answer: Response = client.post(path, json={**body, "credential": device.sign(options)}, headers=HERE)
+    return answer
+
+
+def test_the_dashboard_sets_answers_keeps_and_removes_the_site_address(
+    ui: Path, laptop_url: SecretStr, capsys: pytest.CaptureFixture[str]
+) -> None:
+    owner, this_computer = SoftAuthenticator(), ("127.0.0.1", 50000)
+    with TestClient(
+        start(ui, laptop_url, sign_in=True), base_url="http://localhost:8765", client=this_computer
+    ) as c:
+        assert "no passkey is set up yet" in capsys.readouterr().out  # the start warns until the first exists
+        options = c.post("/api/passkey/first/options", json={}, headers=HERE).json()["options"]
+        assert (
+            c.post(
+                "/api/passkey/first", json={"credential": owner.register(options)}, headers=HERE
+            ).status_code
+            == 200
+        )
+        assert c.get("/api/settings/site").json() == {
+            "switches": True,
+            "address": None,
+            "opened_at": "http://localhost:8765",
+            "changed_at": None,
+        }
+        assert c.get(f"{ADDRESS}/").status_code == 400  # not answered yet
+        unsigned = c.post("/api/settings/site", json={"address": ADDRESS}, headers=HERE)
+        assert (unsigned.status_code, unsigned.json()) == (409, {"detail": "site.needs_passkey"})
+        saved = signed(c, "/api/settings/site", {"address": ADDRESS}, owner)
+        assert (saved.status_code, saved.json()["address"]) == (200, ADDRESS)
+        assert c.get(f"{ADDRESS}/").status_code == 200  # answered at once, no restart
+        assert c.get(f"{ADDRESS}/api/session").json() == {"required": True, "signed_in": False}
+
+    # A restart answers the saved address from the start, and no longer warns (a passkey exists).
+    with TestClient(
+        start(ui, laptop_url, sign_in=True), base_url="http://localhost:8765", client=this_computer
+    ) as c:
+        assert "no passkey is set up yet" not in capsys.readouterr().out
+        assert c.get(f"{ADDRESS}/").status_code == 200
+        options = c.post("/api/session/options", json={}, headers=HERE).json()["options"]
+        assert (
+            c.post("/api/session", json={"credential": owner.sign(options)}, headers=HERE).status_code == 200
+        )
+        removed = signed(c, "/api/settings/site", {"address": ""}, owner)
+        assert (removed.status_code, removed.json()["address"]) == (200, None)
+        assert c.get(f"{ADDRESS}/").status_code == 400  # localhost only again, at once
+        assert c.get("/api/session").json()["signed_in"] is True  # localhost's own sign-in is untouched
+
+    async def stored() -> object:
+        async with open_db(laptop_url.get_secret_value()) as db:
+            return await TenantSettingsRows(db.scoped(laptop_db.LAPTOP_TENANT)).site_address()
+
+    assert run(stored()) is None
+
+
+def test_a_saved_address_todays_rules_refuse_is_never_answered(ui: Path, laptop_url: SecretStr) -> None:
+    async def save_old() -> None:  # passes the database's floor, not today's rules (one label)
+        async with open_db(laptop_url.get_secret_value()) as db:
+            at = Clock().now
+            await TenantSettingsRows(db.scoped(laptop_db.LAPTOP_TENANT)).put_site(
+                "https://team", changed_by=OWNER.actor, changed_at=at, step_up_at=at
+            )
+
+    run(save_old())
+    with TestClient(start(ui, laptop_url, sign_in=True), base_url="http://localhost:8765") as c:
+        assert c.get("https://team/").status_code == 400
+        assert c.get("/").status_code == 200
