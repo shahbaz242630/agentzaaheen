@@ -903,6 +903,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="Saving our server model's key ended as {verdict}.",
         why="The Chairman saved it on the Customize page; the audit log keeps the same decision.",
     ),
+    "model_local_key_decided": LogEvent(
+        "info",
+        what="Giving the model servers on this machine our model's key ended as {verdict}.",
+        why="The server's one-time import (tools.import_connector_keys --model-key) sealed the key from its "
+        "own credentials and named it on the local model hosts; the audit log keeps the same decision.",
+    ),
     "tenant_settings_decided": LogEvent(
         "info",
         what="Saving the settings (time zone, briefing times, names) ended as {verdict}.",

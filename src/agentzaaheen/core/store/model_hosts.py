@@ -20,6 +20,9 @@ a host *is* never changes in place: changing its trust removes the row and
 adds a new one with a new id, and its jobs move with it),
 :meth:`~ModelHostRows.remove` (refused while a job still uses the host) and
 :meth:`~ModelHostRows.assign` (a job moves to another live host).
+:meth:`~ModelHostRows.key_in_place` is the server's one-time step that gives
+the model servers on its own machine their key: the sealed key and each
+replaced host, under one audit entry.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ import asyncpg
 
 from agentzaaheen.core.store.audit import AuditRow, append_in
 from agentzaaheen.core.store.db import Connection, Scoped, require_aware, written
+from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
+from agentzaaheen.core.store.sealed import SealedRow, put_in
 
 HostKind = Literal["openai_compatible", "anthropic", "openai_cloud", "searxng"]
 HostTrust = Literal["private", "cloud"]
@@ -224,6 +229,40 @@ class ModelHostRows:
             if await self._insert(conn, new) is None:  # pragma: no cover  # its label was freed just above
                 raise RuntimeError("the replacing model host could not be written")
             await conn.execute(_MOVE_JOBS, self._tenant, old, new.host_id, new.changed_by, new.changed_at)
+            await append_in(conn, self._tenant, audit)
+            return True
+
+    async def key_in_place(
+        self,
+        replacements: Sequence[tuple[UUID, ModelHostRow]],
+        key: SealedRow | None,
+        audit: AuditBuild,
+    ) -> bool:
+        """Seal ``key`` (if given) and :meth:`replace` each old host with its new row; one audit entry.
+
+        For giving the model servers on this machine our model's key (``tools.import_connector_keys
+        --model-key``): the sealed key, every replaced host with its jobs moved over, and the audit entry
+        are written together, or none of them. ``key`` must be a slot of this handle's own workspace.
+        False (nothing written) if any old host is no longer live.
+        """
+        require_aware(*(stamp for _, new in replacements for stamp in (new.changed_at, new.created_at)))
+        if key is not None and (key.slot.tenant_id, key.slot.project_id) != (
+            self._tenant,
+            self._scope.require_workspace(),
+        ):
+            raise StoreError(StoreErrorCode.DENIED, "a key slot of another workspace")
+        async with self._scope.write("the local model hosts given their key") as conn:
+            await conn.execute(_LOCK, self._tenant)
+            for old, _ in replacements:
+                if not await conn.fetchval(_LIVE, self._tenant, old):
+                    return written(None)
+            if key is not None:
+                await put_in(conn, key)
+            for old, new in replacements:
+                await conn.fetchval(_REMOVE, self._tenant, old, new.changed_at)
+                if await self._insert(conn, new) is None:  # pragma: no cover  # its label was just freed
+                    raise RuntimeError("the replacing model host could not be written")
+                await conn.execute(_MOVE_JOBS, self._tenant, old, new.host_id, new.changed_by, new.changed_at)
             await append_in(conn, self._tenant, audit)
             return True
 

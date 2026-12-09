@@ -172,11 +172,13 @@ class OwnAddresses:
 
     Our server runs the chat model, the meaning model and SearXNG on three loopback ports (through the
     tunnel one https address served all three). Either may be left out: that job stays with the chat's
-    host, as before.
+    host, as before. ``local_key`` (``--model-key-local``) says the model servers at ``127.0.0.1``
+    answer only calls with our server model's key, so the first start names that key's slot on them.
     """
 
     embed_url: str | None = None
     search_url: str | None = None
+    local_key: bool = False
 
     def embed(self) -> JobAddress | None:
         """The meaning model's own address, with today's trust rule's answer for it."""
@@ -222,6 +224,7 @@ def flag_routes(model_url: str | None, clock: Clock, own: OwnAddresses = NO_OWN)
         now=clock(),
         embed=own.embed(),
         searcher=own.search(),
+        local_key=own.local_key,
     )
 
 
@@ -261,6 +264,7 @@ def import_model_url(
                 now=clock(),
                 embed=own.embed(),
                 searcher=own.search(),
+                local_key=own.local_key,
             )
         finally:
             await db.close()
@@ -419,11 +423,16 @@ def model_reach(
 
     Over https the chat may reach our own server (``--model-url``'s back-compat) and a host the tenant
     added on the Models page, by its own name (the model client still allows only port 443); each slot
-    is opened for each call, and with no database none is, so the call is refused. Plain http (the
-    laptop's own model) carries nothing.
+    is opened for each call, and with no database none is, so the call is refused. Plain http (a model
+    on this machine, ``127.0.0.1`` only) reaches no named host and carries what its row names: our
+    server's own llama-servers answer only calls with their key, and loopback never leaves the machine
+    (a row naming Cloudflare's token there is refused by the model client, never sent).
     """
     if urlsplit(host.base_url).scheme != "https":
-        return frozenset(), None, None
+        if switches is None:
+            return frozenset(), None, None
+        access, key = host_slots(host, switches)
+        return frozenset(), access, key
     added = host.host_id is not None and not host.imported and bool(host.host)
     allowed = frozenset({OUR_MODEL_HOST, host.host}) if added else frozenset({OUR_MODEL_HOST})
     if switches is None:

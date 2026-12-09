@@ -14,10 +14,12 @@ from uuid import UUID
 import pytest
 from pydantic import SecretStr
 
+from agentzaaheen.core.broker import SealedSlot
 from agentzaaheen.core.policy import ConnectOutcome, ConnectVerdict, ImportLine
+from agentzaaheen.core.policy.model_local_key import LocalKeyResult, LocalKeyVerdict
 from agentzaaheen.core.registry import load_registry
-from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
-from tools import import_connector_keys, server_core, vault_key
+from agentzaaheen.core.store import Database, StoreError, StoreErrorCode, WorkspaceRow
+from tools import import_connector_keys, laptop_db, server_core, vault_key
 from tools.dashboard_connections import FlagKey, connect_plans
 from tools.import_connector_keys import Skipped, plan_items, said, server_keys
 
@@ -166,3 +168,138 @@ def test_each_result_is_said_in_plain_words_and_never_a_key(capsys: pytest.Captu
     assert said([], [], FOUND) == 0
     printed = capsys.readouterr().out
     assert GH_KEY not in out + printed
+
+
+# ---------------------------------------------------------------- Stripe on the owner's word
+
+
+STRIPE_KEY = "rk_live_" + "x" * 24  # built here, never a real key
+
+
+def test_the_owners_word_may_be_given_for_stripe_too() -> None:
+    ns = import_connector_keys._parser().parse_args(["--from-credentials", "--attest", "stripe"])
+    assert ns.attest == ["stripe"]
+    ns = import_connector_keys._parser().parse_args(
+        ["--from-credentials", "--attest", "paddle", "--attest", "stripe"]
+    )
+    assert frozenset(ns.attest) == {"paddle", "stripe"}
+    with pytest.raises(SystemExit):
+        import_connector_keys._parser().parse_args(["--from-credentials", "--attest", "github"])
+
+
+def test_stripe_with_the_owners_word_is_imported_as_attested_and_without_it_is_not() -> None:
+    key = [FlagKey("zaaheen", "stripe", "STRIPE_TEST")]
+    creds = {"STRIPE_TEST": STRIPE_KEY}
+    attested, _ = plan_items(
+        key, creds, workspaces=[ZAAHEEN], held=frozenset(), found=FOUND, attest=frozenset({"stripe"})
+    )
+    plain, _ = plan_items(key, creds, workspaces=[ZAAHEEN], held=frozenset(), found=FOUND, attest=frozenset())
+    assert [(i.connector, i.attested) for i in attested] == [("stripe", True)]
+    assert [(i.connector, i.attested) for i in plain] == [("stripe", False)]
+
+
+def test_main_hands_the_owners_word_for_stripe_to_the_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def fake_import(*_args: object, **kw: object) -> tuple[list[ImportLine], list[Skipped]]:
+        seen.update(kw)
+        return [], []
+
+    _fake_database(monkeypatch)
+    monkeypatch.setattr(import_connector_keys, "import_keys", fake_import)
+    env = {server_core.CREDENTIALS: str(_server_creds(tmp_path))}
+    argv = ["--from-credentials", "--attest", "stripe"]
+    assert import_connector_keys.main(argv, environ=env, prepare=_up, plugins_root=ROOT) == 0
+    assert seen["attest"] == frozenset({"stripe"})
+    assert "0 imported, 0 refused, 0 skipped." in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- our model's key (--model-key)
+
+
+MODEL_KEY = "a1" * 32  # built here, never the real one
+
+
+def _server_creds(tmp_path: Path, **more: str) -> Path:
+    key_file = tmp_path / "master.key"
+    vault_key.main(["make-key"], key_file=key_file)
+    return _creds(
+        tmp_path / "creds",
+        postgres_password=FAKE_DB_PASSWORD,
+        vault_key=key_file.read_text(encoding="ascii").strip(),
+        **more,
+    )
+
+
+async def _up(_admin: str) -> SecretStr:
+    return SecretStr("postgresql://pretend@127.0.0.1:1/none")
+
+
+def _fake_database(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    closed: list[str] = []
+
+    class FakeDb:
+        def scoped(self, tenant_id: UUID, workspace_id: UUID | None = None) -> tuple[UUID, UUID | None]:
+            return tenant_id, workspace_id
+
+        async def close(self) -> None:
+            closed.append("closed")
+
+    async def fake_open(_settings: object) -> FakeDb:
+        return FakeDb()
+
+    monkeypatch.setattr(Database, "open", fake_open)
+    return closed
+
+
+def test_the_model_key_needs_its_own_credential(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    env = {server_core.CREDENTIALS: str(_server_creds(tmp_path))}
+    assert import_connector_keys.main(["--from-credentials", "--model-key"], environ=env) == 1
+    assert "the credential llm_api_key is missing" in capsys.readouterr().out
+
+
+def test_the_model_key_is_sealed_from_its_credential_for_the_install_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def fake_key(
+        db: object, tenant: UUID, workspace: UUID, key: SecretStr, **kw: object
+    ) -> LocalKeyResult:
+        seen.update(tenant=tenant, workspace=workspace, key=key.get_secret_value(), **kw)
+        return LocalKeyResult(LocalKeyVerdict.DONE, sealed=True, hosts=("local-gemma", "local-meaning"))
+
+    closed = _fake_database(monkeypatch)
+    monkeypatch.setattr(import_connector_keys, "key_local_hosts", fake_key)
+    env = {server_core.CREDENTIALS: str(_server_creds(tmp_path, llm_api_key=f"{MODEL_KEY}\n"))}
+    assert import_connector_keys.main(["--from-credentials", "--model-key"], environ=env, prepare=_up) == 0
+    assert (seen["tenant"], seen["workspace"], seen["key"]) == (
+        laptop_db.LAPTOP_TENANT,
+        vault_key.CLAUDE_WORKSPACE,
+        MODEL_KEY,  # read from the very file the llama-servers read, its line end dropped
+    )
+    assert isinstance(seen["slot"], SealedSlot)
+    assert closed == ["closed"]
+    out = capsys.readouterr().out
+    assert "sealed the model's key in the vault" in out
+    assert "local-gemma, local-meaning now send the key with every call" in out
+    assert MODEL_KEY not in out
+
+
+@pytest.mark.parametrize(
+    ("result", "code", "words"),
+    [
+        (LocalKeyResult(LocalKeyVerdict.NOTHING_TO_DO), 0, "nothing to do"),
+        (LocalKeyResult(LocalKeyVerdict.BAD_KEY, why="it is too short"), 1, "(it is too short)"),
+        (LocalKeyResult(LocalKeyVerdict.CHANGED_MEANWHILE), 1, "run it again"),
+        (LocalKeyResult(LocalKeyVerdict.DONE, sealed=True), 0, "no local model host needed it"),
+        (LocalKeyResult(LocalKeyVerdict.DONE, hosts=("local-gemma",)), 0, "already held this very key"),
+    ],
+)
+def test_each_model_key_result_is_said_in_plain_words(
+    result: LocalKeyResult, code: int, words: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert import_connector_keys.said_model_key(result) == code
+    assert words in capsys.readouterr().out
