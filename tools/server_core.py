@@ -26,9 +26,17 @@ the CEO's accepted exception to Windows Hello, 5 Dec 2026). From the next start
 each imported key's flag says "already in the vault, ignored" and the
 connection serves its card; the credentials stay until a later release.
 
-There is no web page here yet: a one-line placeholder (written at start, since
-HTML files are never committed) is served instead of the built UI, so Node is
-not needed on the server.
+**Pages only with sign-in.** Without ``--ui`` there is no web page: a one-line
+placeholder (written at start, since HTML files are never committed) is served
+instead of the built UI, so Node is not needed on the server, and sign-in stays
+off (``--no-sign-in``: the copy answers only on 127.0.0.1 and shows nothing).
+With ``--ui DIR`` (the built UI, ``apps/dashboard/dist`` copied there) the real
+dashboard is served **and sign-in is always on**: a page is never shown without
+a passkey (ADR-SEC-010). The owner's first passkey is made at
+http://localhost through an SSH tunnel (``ssh -L 8765:127.0.0.1:8765``), and
+``--recover-owner [USER_ID]`` / ``--keep-other-passkeys`` are handed on as on
+the laptop, so the owner's passkey for the site address (ADR-042 §8) can be
+made with the code written to the service's log.
 """
 
 from __future__ import annotations
@@ -104,15 +112,20 @@ def private_copy(text: str, folder: Path) -> Path:
 
 
 def plan(
-    creds: Mapping[str, str], vault_key: Path, config: Path, *, send: bool
+    creds: Mapping[str, str], vault_key: Path, config: Path, *, send: bool, pages: bool = False
 ) -> tuple[list[str], dict[str, str]]:
-    """The dashboard's options and the environment it reads its keys from."""
+    """The dashboard's options and the environment it reads its keys from.
+
+    ``pages``: the real UI is served, so sign-in is on; otherwise none is (ADR-SEC-010).
+    """
     for needed in (DB_PASSWORD, VAULT_KEY):
         if not creds.get(needed):
             raise NotReadyError(f"the credential {needed} is missing")
     env = {name: value for name, value in creds.items() if ENV_NAME.match(name) and value}
-    # No sign-in: this copy serves no pages and answers only on 127.0.0.1 (ADR-SEC-010).
-    argv = ["--switches", "--no-sign-in", "--vault-key", str(vault_key), "--log-dir", str(LOG_DIR)]
+    argv = ["--switches", "--vault-key", str(vault_key), "--log-dir", str(LOG_DIR)]
+    if not pages:
+        # No sign-in: this copy serves no pages and answers only on 127.0.0.1 (ADR-SEC-010).
+        argv.insert(1, "--no-sign-in")
     for name, option in READERS.items():
         if name in env:
             argv += [option, name]
@@ -149,7 +162,34 @@ def main(
         default=CONFIG,
         help="the folder with uptime.yaml, supabase.yaml, keys.yaml, slo.yaml and checker-db.txt",
     )
+    parser.add_argument(
+        "--ui",
+        type=Path,
+        help="the built dashboard UI (a folder with index.html): serve it, with sign-in always on",
+    )
+    parser.add_argument(
+        "--recover-owner",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="USER_ID",
+        help="with --ui: a new owner passkey by a one-time code written to the log",
+    )
+    parser.add_argument(
+        "--keep-other-passkeys",
+        action="store_true",
+        help="with --recover-owner: keep the owner's other passkeys working",
+    )
     ns = parser.parse_args(argv)
+    if ns.recover_owner is not None and ns.ui is None:
+        print("server: not started: --recover-owner needs --ui (with no pages there is no sign-in page).")
+        return 1
+    if ns.keep_other_passkeys and ns.recover_owner is None:
+        print("server: not started: --keep-other-passkeys only goes with --recover-owner.")
+        return 1
+    if ns.ui is not None and not (ns.ui / "index.html").is_file():
+        print(f"server: not started: no built UI at {ns.ui} (copy apps/dashboard/dist there).")
+        return 1
     outer = os.environ if environ is None else environ
     try:
         if not outer.get(CREDENTIALS):
@@ -166,16 +206,25 @@ def main(
     with tempfile.TemporaryDirectory(prefix="agentzaaheen-") as private:  # 0700, removed on exit
         folder = Path(private)
         try:
-            options, env = plan(creds, folder / VAULT_KEY, ns.config, send=ns.send)
+            options, env = plan(creds, folder / VAULT_KEY, ns.config, send=ns.send, pages=ns.ui is not None)
         except NotReadyError as exc:
             print(f"server: not started: {exc}.")
             return 1
         private_copy(creds[VAULT_KEY], folder)
-        (folder / "index.html").write_text(PAGE, encoding="utf-8")
+        if ns.ui is None:
+            (folder / "index.html").write_text(PAGE, encoding="utf-8")
+            static = folder
+        else:
+            static = ns.ui
+            if ns.recover_owner is not None:
+                options += ["--recover-owner", *([ns.recover_owner] if ns.recover_owner else [])]
+                if ns.keep_other_passkeys:
+                    options.append("--keep-other-passkeys")
         print(
-            f"server: starting with {len(env)} keys; phone {'on' if ns.send else 'off (the laptop sends)'}."
+            f"server: starting with {len(env)} keys; phone {'on' if ns.send else 'off (the laptop sends)'}; "
+            f"{'the dashboard with sign-in' if ns.ui is not None else 'no pages, no sign-in'}."
         )
-        result: int = start(options, environ=env, static_dir=folder, prepare=prepare)
+        result: int = start(options, environ=env, static_dir=static, prepare=prepare)
     return result
 
 
