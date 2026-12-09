@@ -72,6 +72,7 @@ from agentzaaheen.core.sdk import SourceError
 
 Trust = Literal["private", "cloud"]
 
+OPENAI_HOST = "api.openai.com"  # the OpenAI door's one host (``core.net.openai_door`` speaks to it)
 REFUSED_PORTS = frozenset({22, 5432, 6379})  # SSH, Postgres, Redis: never a model host
 MODELS_PATH = "/v1/models"
 PROPS_PATH = "/props"
@@ -305,14 +306,21 @@ class ModelProbe:
         return None
 
     async def complete(self, model: str) -> str | None:
-        """One tiny completion with fixed words; the answer's ``model`` field (checked), never its text."""
+        """One tiny completion with fixed words; the answer's ``model`` field (checked), never its text.
+
+        OpenAI's own API (the OpenAI door, ADR-046 slice 6) is asked with its newer limit field and no
+        temperature: its reasoning models refuse ``max_tokens`` and any temperature but the default.
+        """
         body: dict[str, object] = {
             "model": check_model_name(model),
             "messages": [{"role": "user", "content": READY_PROMPT}],
-            "max_tokens": READY_MAX_TOKENS,
-            "temperature": 0,
             "stream": False,
         }
+        if self._address.host == OPENAI_HOST:
+            body["max_completion_tokens"] = READY_MAX_TOKENS
+        else:
+            body["max_tokens"] = READY_MAX_TOKENS
+            body["temperature"] = 0
         payload = await self._request(
             "POST", CHAT_PATH, body=body, limit=MAX_CHAT_BYTES, deadline_s=CHAT_DEADLINE_S
         )

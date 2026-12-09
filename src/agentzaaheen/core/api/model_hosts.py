@@ -15,7 +15,13 @@ The changes (each decided and audited by ``core.policy.model_host_control``):
 - ``POST /api/model-hosts`` (+ ``/options``): add a host (``cloud``), signed.
 - ``POST /api/model-hosts/{label}/trust`` (+ ``/options``): the owner marks it
   private, with the attestation, signed. ``.../distrust``: back to cloud.
-- ``POST /api/model-jobs/{job}`` (+ ``/options``): move a job to a host, signed.
+- ``POST /api/model-jobs/{job}`` (+ ``/options``): move a job to a host, signed
+  (levels 2, 2b, 3 and 4, meaning and search; slice 6 adds levels 3 and 4).
+
+Slice 6: the Add form may add the OpenAI door (kind ``openai_cloud``, no
+address: it is always ``https://api.openai.com``) and give any host the
+owner's price per million tokens (``price_in``, ``price_out``); the list shows
+each host's price.
 - ``POST /api/model-hosts/{label}/remove``: remove a host that does no job.
 
 A change that needs a passkey answers ``model_hosts.needs_passkey`` (409) until
@@ -52,6 +58,7 @@ _STATUS = {
     HostVerdict.BAD_AUTH: 422,
     HostVerdict.BAD_KEY: 422,
     HostVerdict.BAD_JOB: 422,
+    HostVerdict.BAD_PRICE: 422,
 }
 _BY_CODE = {verdict.value: status for verdict, status in _STATUS.items()}
 
@@ -77,6 +84,8 @@ class ModelHostOut(_View):
     data_allowed: bool
     known_cloud: bool
     imported: bool
+    price_in_usd: str | None = None
+    price_out_usd: str | None = None
 
 
 class RereadingOut(_View):
@@ -107,13 +116,15 @@ class DraftIn(_View):
 
     label: str
     kind: str
-    base_url: str
+    base_url: str = ""  # the OpenAI door has a fixed address, so the form sends none for it
     upstream_model: str = ""
     uses: tuple[str, ...]
     auth: str = "none"
     api_key: SecretStr | None = None
     access_id: SecretStr | None = None
     access_secret: SecretStr | None = None
+    price_in: str = ""  # USD per million tokens, as typed; checked by the policy layer (slice 6)
+    price_out: str = ""
 
     def draft(self) -> HostDraft:
         """The policy layer's draft."""
@@ -129,6 +140,8 @@ class DraftIn(_View):
                 access_id=None if self.access_id is None else self.access_id.get_secret_value(),
                 access_secret=self.access_secret,
             ),
+            price_in=self.price_in,
+            price_out=self.price_out,
         )
 
 
@@ -241,6 +254,8 @@ def _out(host: HostSummary) -> ModelHostOut:
         data_allowed=host.data_allowed,
         known_cloud=host.known_cloud,
         imported=host.imported,
+        price_in_usd=host.price_in_usd,
+        price_out_usd=host.price_out_usd,
     )
 
 

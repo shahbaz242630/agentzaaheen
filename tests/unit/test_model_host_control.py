@@ -425,7 +425,10 @@ def test_a_stale_test_or_a_known_cloud_is_never_trusted() -> None:
 
     async def body() -> list[HostVerdict]:
         await added(r)
-        await added(r, replace(LAN, label="cloudy", base_url="https://api.openai.com"))
+        cloud_host = replace(
+            LAN, label="cloudy", base_url="https://api.openai.com", price_in="1", price_out="2"
+        )
+        await added(r, cloud_host)
         cloud = await r.control.trust("cloudy", attested=True, credential=None, principal=OWNER)
         r.clock.now += timedelta(hours=2)
         with pytest.raises(PasskeyError, match=r"model_hosts\.needs_test"):

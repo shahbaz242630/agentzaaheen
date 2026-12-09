@@ -27,6 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -45,7 +46,7 @@ AuditBuild = Callable[[AuditRow | None], AuditRow]  # the policy layer's chain s
 _HOSTS = """
 SELECT host_id, label, kind, base_url, upstream_model, for_chat, for_embed, for_search, trust, auth,
     key_ref, access_ref, context_tokens, embed_dims, verdict, tested_at, answered_model, changed_by,
-    changed_at, step_up_at, created_at, removed_at
+    changed_at, step_up_at, created_at, removed_at, price_in_usd, price_out_usd
 FROM agentzaaheen.model_hosts WHERE tenant_id = $1 ORDER BY created_at, host_id
 """
 # The test's findings: the only columns the app may change on a host that is not removed (0037, 0043).
@@ -60,9 +61,9 @@ _ANY = "SELECT EXISTS (SELECT 1 FROM agentzaaheen.model_hosts WHERE tenant_id = 
 _ADD = """
 INSERT INTO agentzaaheen.model_hosts (tenant_id, host_id, label, kind, base_url, upstream_model, for_chat,
     for_embed, for_search, trust, auth, key_ref, access_ref, context_tokens, embed_dims, verdict, tested_at,
-    changed_by, changed_at, step_up_at, created_at, removed_at, answered_model)
+    changed_by, changed_at, step_up_at, created_at, removed_at, answered_model, price_in_usd, price_out_usd)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
-    $23)
+    $23, $24, $25)
 ON CONFLICT DO NOTHING
 RETURNING host_id
 """
@@ -102,6 +103,8 @@ class ModelHostRow:
 
     ``key_ref`` and ``access_ref`` name vault slots (``connector/name``), never secrets. The test fields
     are empty until the first test; ``step_up_at`` is empty for a row nobody signed (the importer).
+    ``price_in_usd`` / ``price_out_usd`` are the owner's price per million tokens (both or neither, 0055):
+    empty for a host that costs nothing per call.
     """
 
     host_id: UUID
@@ -124,6 +127,8 @@ class ModelHostRow:
     answered_model: str | None = None
     step_up_at: datetime | None = None
     removed_at: datetime | None = None
+    price_in_usd: Decimal | None = None
+    price_out_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -264,6 +269,8 @@ class ModelHostRows:
             host.created_at,
             host.removed_at,
             host.answered_model,
+            host.price_in_usd,
+            host.price_out_usd,
         )
         return found
 

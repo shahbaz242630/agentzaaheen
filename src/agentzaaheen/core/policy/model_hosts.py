@@ -146,7 +146,7 @@ class HostSummary:
 
     From slice 4 the page also shows the last test's warnings, whether customer data may go to the host
     right now (``data_allowed``), whether it is a known cloud (never marked private) and whether it is
-    the host imported from ``--model-url``.
+    the host imported from ``--model-url``. From slice 6 it shows the owner's price, if the host has one.
     """
 
     label: str
@@ -163,6 +163,8 @@ class HostSummary:
     data_allowed: bool = False
     known_cloud: bool = False
     imported: bool = False
+    price_in_usd: str | None = None  # the owner's price per million tokens in (slice 6), as kept
+    price_out_usd: str | None = None
 
 
 class ModelHosts:

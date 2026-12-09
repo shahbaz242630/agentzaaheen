@@ -7,6 +7,7 @@ database and policy are behind them in ``tests/integration/test_model_host_contr
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -173,6 +174,8 @@ def test_each_host_shows_its_label_kind_host_name_trust_uses_jobs_and_last_test(
                 "data_allowed": True,
                 "known_cloud": False,
                 "imported": True,
+                "price_in_usd": None,
+                "price_out_usd": None,
             },
             {
                 "label": "office-gpu",
@@ -189,6 +192,8 @@ def test_each_host_shows_its_label_kind_host_name_trust_uses_jobs_and_last_test(
                 "data_allowed": False,
                 "known_cloud": False,
                 "imported": False,
+                "price_in_usd": None,
+                "price_out_usd": None,
             },
         ],
         "rereading": None,
@@ -384,3 +389,29 @@ def test_a_database_down_during_a_change_is_a_503() -> None:
 
     answer = client(Down([])).post("/api/model-hosts/office-gpu/remove")
     assert (answer.status_code, answer.json()) == (503, {"detail": "model_hosts.store_unavailable"})
+
+
+def test_the_openai_door_needs_no_address_and_its_price_reaches_the_policy_and_the_list() -> None:
+    priced = replace(TESTED, label="gpt", kind="openai_cloud", host="api.openai.com", known_cloud=True,
+                     price_in_usd="0.15", price_out_usd="0.6")  # fmt: skip
+    fake = FakeHosts([priced])
+    door = {"label": "gpt", "kind": "openai_cloud", "upstream_model": "gpt-model", "uses": ["chat"],
+            "auth": "bearer", "api_key": FAKE_KEY, "price_in": "0.15", "price_out": "0.6"}  # fmt: skip
+    page = client(fake)
+    assert page.post("/api/model-hosts/test", json=door).status_code == 200
+    ((_, draft),) = fake.calls
+    assert (draft.kind, draft.base_url, draft.price_in, draft.price_out) == (
+        "openai_cloud",
+        "",
+        "0.15",
+        "0.6",
+    )
+    shown = page.get("/api/model-hosts").json()["hosts"][0]
+    assert (shown["price_in_usd"], shown["price_out_usd"]) == ("0.15", "0.6")
+
+
+def test_a_bad_price_is_a_422_with_its_code() -> None:
+    fake = FakeHosts([])
+    fake.verdict, fake.report = HostVerdict.BAD_PRICE, None
+    answer = client(fake).post("/api/model-hosts/test", json={**DRAFT, "price_in": "free", "price_out": "1"})
+    assert (answer.status_code, answer.json()) == (422, {"detail": "model_hosts.bad_price"})

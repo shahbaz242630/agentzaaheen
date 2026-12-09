@@ -35,6 +35,14 @@ Slice 4 (Customize → Models):
 
 :class:`LaptopModelHosts` is the Models routes' view of the database, acting as
 the signed-in person.
+
+Slice 6 (the model map's levels on the owner's hosts): :func:`host_door` opens
+the door a level's call goes through: the OpenAI door (``core.net.OpenAIDoor``)
+for any OpenAI-compatible host and for ``api.openai.com``, its address checked
+and pinned on every call with the same rules as the Test's probe, or the one
+Claude door for the Anthropic kind; the key and token its row names, opened
+for each call. :func:`level_hosts` is the gateway's ``LevelHosts``: which host
+does each level, read from the rows at the moment of each ask.
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -53,13 +62,16 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.llm_gateway import ClaudeDoor
 from agentzaaheen.core.net import (
     AccessSource,
     AccessToken,
+    ClaudeClient,
     KeySource,
     ModelClient,
     ModelProbe,
     NetError,
+    OpenAIDoor,
     check_model_url,
 )
 from agentzaaheen.core.net.public import Resolver, resolve
@@ -85,7 +97,14 @@ from agentzaaheen.core.policy.model_host_control import (
     slot_of,
 )
 from agentzaaheen.core.policy.model_hosts import ACCESS_REF, KEY_REF
-from agentzaaheen.core.policy.model_routes import CHAT_JOB, NO_ROUTES, allowed_now, same_host
+from agentzaaheen.core.policy.model_routes import (
+    CHAT_JOB,
+    NO_ROUTES,
+    DoorOpener,
+    RowLevels,
+    allowed_now,
+    same_host,
+)
 from agentzaaheen.core.policy.model_test import (
     HostTestReport,
     ModelHostTest,
@@ -503,6 +522,53 @@ def model_client(
     )
 
 
+def host_door(
+    host: ModelHost,
+    slots: ModelSlots | None,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+    resolver: Resolver = resolve,
+) -> AbstractAsyncContextManager[ClaudeDoor]:
+    """The door one level's call to ``host`` goes through, for its own model name only. Raises ``NetError``.
+
+    The Anthropic kind is the one Claude door; every other host is reached through the OpenAI door, its
+    address checked and pinned on each call (strict rules for a known cloud, a customer's own machine's
+    for anything else: ``probe_trust``). The key and token are the ones the row names, opened for each
+    call; without ``slots`` (no database) a host whose row names one is refused as ``net.auth``.
+    """
+    if slots is None:
+        access: AccessSource | None = _unopened_token if host.access_ref else None
+        key: KeySource | None = _unopened_key if host.key_ref else None
+    else:
+        access, key = host_slots(host, slots)
+    models = frozenset({host.upstream_model})
+    if host.kind == "anthropic":
+        return ClaudeClient(key or _unopened_key, models=models, transport=transport)
+    return OpenAIDoor(
+        host.base_url,
+        trust=probe_trust(host),
+        models=models,
+        key=key,
+        access=access,
+        resolver=resolver,
+        transport=transport,
+    )
+
+
+def door_opener(
+    slots: ModelSlots | None,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+    resolver: Resolver = resolve,
+) -> DoorOpener:
+    """Opens :func:`host_door` for each ask, with these slots."""
+
+    def open_door(host: ModelHost) -> AbstractAsyncContextManager[ClaudeDoor]:
+        return host_door(host, slots, transport=transport, resolver=resolver)
+
+    return open_door
+
+
 RoutesNow = Callable[[], Awaitable[ModelRoutes | None]]
 
 
@@ -513,6 +579,19 @@ def rows_now(switches: LaptopSwitches) -> RoutesNow:
         return await read_routes(await switches.database(), LAPTOP_TENANT)
 
     return read
+
+
+def level_hosts(
+    switches: LaptopSwitches,
+    *,
+    clock: Clock,
+    transport: httpx.AsyncBaseTransport | None,
+    resolver: Resolver = resolve,
+) -> RowLevels:
+    """The gateway's ``LevelHosts`` on the laptop database: each level's host, read at each ask."""
+    return RowLevels(
+        rows_now(switches), door_opener(switches, transport=transport, resolver=resolver), clock=clock
+    )
 
 
 class LiveGate:

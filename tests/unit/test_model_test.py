@@ -471,7 +471,8 @@ def test_due_hosts() -> None:
     assert due(host(), NOW)
     assert not due(host(tested_at=NOW - timedelta(hours=1), verdict=PASSED), NOW)
     assert due(host(tested_at=NOW - timedelta(hours=23), verdict=PASSED), NOW)
-    assert not due(host(kind="openai_cloud", trust="cloud"), NOW)
+    assert not due(host(kind="anthropic", trust="cloud"), NOW)  # its own protocol: never tested here
+    assert due(host(kind="openai_cloud", trust="cloud"), NOW)  # the OpenAI door is tested (slice 6)
 
 
 def _row(**over: Any) -> ModelHostRow:

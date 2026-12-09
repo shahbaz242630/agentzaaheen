@@ -897,6 +897,9 @@ export const ModelHost = z.strictObject({
   data_allowed: z.boolean(), // customer data may go to it right now
   known_cloud: z.boolean(), // a public model API: never marked private
   imported: z.boolean(), // written once from --model-url
+  // The owner's price in USD per million tokens (ADR-046 slice 6), as kept; none for a host that costs nothing.
+  price_in_usd: z.string().nullable().optional(),
+  price_out_usd: z.string().nullable().optional(),
 });
 export type ModelHost = z.infer<typeof ModelHost>;
 // Documents being read again for a new meaning model (ADR-046 slice 5): passages done of how many.
@@ -958,9 +961,10 @@ export const HostTest = z.strictObject({
 });
 export type HostTest = z.infer<typeof HostTest>;
 // A host as the Add form gives it. The key and token go to the server once and are never kept on the page.
+// The OpenAI door (slice 6) has a fixed address, so its base_url is sent empty; a price is USD per million tokens.
 export interface HostDraftInput {
   label: string;
-  kind: "openai_compatible" | "searxng";
+  kind: "openai_compatible" | "searxng" | "openai_cloud";
   base_url: string;
   upstream_model: string;
   uses: HostUse[];
@@ -968,6 +972,8 @@ export interface HostDraftInput {
   api_key?: string;
   access_id?: string;
   access_secret?: string;
+  price_in?: string;
+  price_out?: string;
 }
 
 // Custom MCP servers (ADR-041 slice 1): added as requests, tested by listing their tools; nothing can use them.

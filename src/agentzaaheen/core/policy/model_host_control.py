@@ -18,8 +18,25 @@ Each change follows the direction of risk (ADR-042's access table):
   so this writes a **new row** (a new id) and removes the old one; its jobs move
   with it. Nothing that named the old row (a folder's approval) carries over.
 - **Stop trusting** (admin): the same, back to ``cloud``. It only takes power away.
-- **Move a job** (admin, with a passkey): level 2, level 2b, meaning or search
-  to a live host that is used for it and whose last test passed.
+- **Move a job** (admin, with a passkey): level 2, level 2b, level 3, level 4,
+  meaning or search to a live host that is used for it and whose last test
+  passed.
+
+Slice 6 (the model map's levels on the owner's hosts, the OpenAI door):
+
+- **The OpenAI door** (``openai_cloud``) may be added: always
+  ``https://api.openai.com``, chat only, a key, and the owner's **price** per
+  million tokens in and out. It is tested like any OpenAI-compatible host.
+- **No price, no cloud model.** A host on the known-cloud list used for chat
+  needs a price too (Decision 2: a generic cloud only with the owner's price).
+  The price is part of what the passkey signs and never changes in place.
+- **Levels 3 and 4** may be moved to a host used for chat whose last test
+  passed. A host customer data may not go to right now needs a price (the
+  caps count it); one that may (a private host, fresh test) costs nothing.
+  An unassigned level 3 or 4 stays "did not run".
+- **Levels 2 and 2b** are the dashboard's own chat, which the spend caps do
+  not count, so a paid host (a cloud door, or any host with a price) may not
+  do them.
 - **Remove** (admin): refused while a job still uses the host (move the job
   first); its own vault slots are deleted.
 
@@ -36,6 +53,7 @@ import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Literal, Protocol, get_args
 from urllib.parse import urlsplit
@@ -44,12 +62,21 @@ from uuid import UUID, uuid4
 from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.net import OPENAI_BASE
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome, DetailValue
 from agentzaaheen.core.policy.claude_key import KeySlot
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.model_hosts import HostSummary
-from agentzaaheen.core.policy.model_routes import PASSED, ModelHost, data_allowed, host_from_row
+from agentzaaheen.core.policy.model_routes import (
+    CLOUD_DOORS,
+    LEVEL_JOBS,
+    PASSED,
+    ModelHost,
+    data_allowed,
+    host_from_row,
+    host_price,
+)
 from agentzaaheen.core.policy.model_test import (
     WARN_CONTEXT,
     WARN_CONTEXT_NOT_MEASURED,
@@ -60,7 +87,12 @@ from agentzaaheen.core.policy.model_test import (
     Probe,
     record_test,
 )
-from agentzaaheen.core.policy.model_trust import host_is_known_cloud, short_hash, trust_purpose
+from agentzaaheen.core.policy.model_trust import (
+    host_is_known_cloud,
+    is_known_cloud,
+    short_hash,
+    trust_purpose,
+)
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.policy.server_token import sealed_token, token_problem
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, get_logger, say
@@ -74,12 +106,23 @@ from agentzaaheen.core.store import (
     StoreError,
 )
 
-AddableKind = Literal["openai_compatible", "searxng"]
-ADDABLE_KINDS: tuple[AddableKind, ...] = get_args(AddableKind)  # cloud doors come in a later slice
+AddableKind = Literal["openai_compatible", "searxng", "openai_cloud"]
+ADDABLE_KINDS: tuple[AddableKind, ...] = get_args(AddableKind)  # the Anthropic door: a later slice
 USES: tuple[HostUse, ...] = get_args(HostUse)
 JOBS: tuple[ModelJob, ...] = get_args(ModelJob)
-ASSIGNABLE: tuple[ModelJob, ...] = ("level2", "level2b", "embed", "search")  # levels 3 and 4: slice 6
-JOB_USE: dict[ModelJob, HostUse] = {"level2": "chat", "level2b": "chat", "embed": "embed", "search": "search"}
+ASSIGNABLE: tuple[ModelJob, ...] = ("level2", "level2b", "level3", "level4", "embed", "search")
+JOB_USE: dict[ModelJob, HostUse] = {
+    "level2": "chat",
+    "level2b": "chat",
+    "level3": "chat",
+    "level4": "chat",
+    "embed": "embed",
+    "search": "search",
+}
+CHAT_LEVELS: frozenset[ModelJob] = frozenset({"level2", "level2b"})  # the dashboard chat: not counted by caps
+CAPPED_LEVELS: frozenset[ModelJob] = frozenset(LEVEL_JOBS[level] for level in LEVEL_JOBS) - CHAT_LEVELS
+MAX_PRICE = Decimal(1000)  # USD per million tokens: the database's own ceiling (0055)
+PRICE_PLACES = Decimal("0.0001")
 SEARXNG_MODEL = "searxng"  # a search engine has no model: the row still names one (0037)
 LABEL_RULE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 _URL_RULE = re.compile(r"^https?://[a-z0-9.\[\]:-]+$")  # the database's own check (0037)
@@ -124,6 +167,9 @@ class HostVerdict(StrEnum):
     BAD_JOB = "model_hosts.bad_job"
     WRONG_USE = "model_hosts.wrong_use"  # the host is not used for that job
     ALREADY_ASSIGNED = "model_hosts.already_assigned"
+    BAD_PRICE = "model_hosts.bad_price"  # both prices, each above 0 and at most 1,000, 4 decimals at most
+    NEEDS_PRICE = "model_hosts.needs_price"  # a cloud model needs the owner's price, so the caps count it
+    PAID_CHAT = "model_hosts.paid_chat"  # levels 2 and 2b are not counted by the caps: no paid host there
 
 
 @dataclass(frozen=True)
@@ -146,6 +192,8 @@ class HostDraft:
     uses: frozenset[str]
     auth: str
     secrets: HostSecrets = field(default_factory=HostSecrets)
+    price_in: str = ""  # USD per million tokens, as typed: both or neither (slice 6)
+    price_out: str = ""
 
 
 class HostSlot(KeySlot, Protocol):
@@ -248,13 +296,55 @@ def _secrets_problem(auth: str, secrets: HostSecrets) -> HostVerdict | None:
     return None
 
 
+def parse_price(raw: str) -> Decimal | None:
+    """A price as typed (USD per million tokens), or ``None``: above 0, at most 1,000, 4 decimals at most."""
+    try:
+        value = Decimal(raw.strip())
+    except InvalidOperation:
+        return None
+    if not value.is_finite() or not Decimal(0) < value <= MAX_PRICE or value != value.quantize(PRICE_PLACES):
+        return None
+    return value
+
+
+def draft_prices(draft: HostDraft) -> tuple[Decimal, Decimal] | HostVerdict | None:
+    """The draft's two prices, ``None`` when it has none, or ``BAD_PRICE`` (one alone, or not a price)."""
+    given_in, given_out = draft.price_in.strip(), draft.price_out.strip()
+    if not given_in and not given_out:
+        return None
+    price_in, price_out = parse_price(given_in), parse_price(given_out)
+    if price_in is None or price_out is None:
+        return HostVerdict.BAD_PRICE
+    return price_in, price_out
+
+
+def _base_of(draft: HostDraft) -> str | None:
+    """The address as kept: the OpenAI door's fixed one (nothing else may be typed for it), or cleaned."""
+    if draft.kind == "openai_cloud":
+        return OPENAI_BASE if draft.base_url.strip().rstrip("/") in ("", OPENAI_BASE) else None
+    return clean_base_url(draft.base_url)
+
+
+def _door_problem(draft: HostDraft, base: str, prices: tuple[Decimal, Decimal] | None) -> HostVerdict | None:
+    """What the OpenAI door, or a known cloud, needs beyond any host: chat only, a key, and a price."""
+    if draft.kind == "openai_cloud":
+        if draft.uses != {"chat"}:
+            return HostVerdict.BAD_USES
+        if draft.auth != "bearer":
+            return HostVerdict.BAD_AUTH
+    known = draft.kind == "openai_cloud" or is_known_cloud(urlsplit(base).hostname or "")
+    if known and "chat" in draft.uses and prices is None:
+        return HostVerdict.NEEDS_PRICE
+    return None
+
+
 def normalized(draft: HostDraft) -> HostDraft | HostVerdict:  # noqa: PLR0911  # one return per reason
     """The draft as it would be kept (address cleaned, a search engine's model named), or why not."""
     if not LABEL_RULE.match(draft.label):
         return HostVerdict.BAD_LABEL
     if draft.kind not in ADDABLE_KINDS:
         return HostVerdict.BAD_KIND
-    base = clean_base_url(draft.base_url)
+    base = _base_of(draft)
     if base is None:
         return HostVerdict.BAD_ADDRESS
     model = SEARXNG_MODEL if draft.kind == "searxng" else draft.upstream_model.strip()
@@ -264,10 +354,14 @@ def normalized(draft: HostDraft) -> HostDraft | HostVerdict:  # noqa: PLR0911  #
         return HostVerdict.BAD_USES
     if draft.kind == "searxng" and draft.uses != {"search"}:
         return HostVerdict.BAD_USES
-    problem = _secrets_problem(draft.auth, draft.secrets)
+    prices = draft_prices(draft)
+    if isinstance(prices, HostVerdict):
+        return prices
+    problem = _door_problem(draft, base, prices) or _secrets_problem(draft.auth, draft.secrets)
     if problem is not None:
         return problem
-    return replace(draft, base_url=base, upstream_model=model)
+    shown_in, shown_out = ("", "") if prices is None else (str(prices[0]), str(prices[1]))
+    return replace(draft, base_url=base, upstream_model=model, price_in=shown_in, price_out=shown_out)
 
 
 # A key made fresh for each run: a fingerprint only has to match within this process (a passed Test, then
@@ -297,6 +391,7 @@ def fingerprint(draft: HostDraft) -> str:
         _secret_hash(draft.secrets.api_key),
         _secret_hash(draft.secrets.access_id),
         _secret_hash(draft.secrets.access_secret),
+        f"{draft.price_in}/{draft.price_out}",
     ]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
@@ -311,15 +406,31 @@ def assign_purpose(job: str, host_id: UUID) -> str:
     return f"step:model-job:{job}:{host_id}"
 
 
+def _kind(kind: str) -> AddableKind:
+    if kind == "searxng":
+        return "searxng"
+    return "openai_cloud" if kind == "openai_cloud" else "openai_compatible"
+
+
+def _prices(draft: HostDraft) -> tuple[Decimal | None, Decimal | None]:
+    """A normalized draft's prices as kept (both or neither)."""
+    if not draft.price_in:
+        return None, None
+    return Decimal(draft.price_in), Decimal(draft.price_out)
+
+
 def draft_host(draft: HostDraft) -> ModelHost:
     """A (normalized) draft as the Test needs it: ``cloud``, not stored (no id), its secrets handed apart."""
+    price_in, price_out = _prices(draft)
     return ModelHost(
         label=draft.label,
-        kind="searxng" if draft.kind == "searxng" else "openai_compatible",
+        kind=_kind(draft.kind),
         base_url=draft.base_url,
         upstream_model=draft.upstream_model,
         trust="cloud",
         uses=frozenset(u for u in USES if u in draft.uses),
+        price_in_usd=price_in,
+        price_out_usd=price_out,
     )
 
 
@@ -350,6 +461,8 @@ def summary(row: ModelHostRow, assigned: dict[ModelJob, UUID], now: datetime) ->
         data_allowed=data_allowed(host, "customer_data", now=now),
         known_cloud=host_is_known_cloud(host),
         imported=host.imported,
+        price_in_usd=None if row.price_in_usd is None else str(row.price_in_usd),
+        price_out_usd=None if row.price_out_usd is None else str(row.price_out_usd),
     )
 
 
@@ -518,10 +631,11 @@ class ModelHostControl:
                 sealed_token(secrets.access_id, secrets.access_secret)
             )
             access_ref = slot_ref(host_id, ACCESS_NAME)
+        price_in, price_out = _prices(draft)
         return ModelHostRow(
             host_id=host_id,
             label=draft.label,
-            kind="searxng" if draft.kind == "searxng" else "openai_compatible",
+            kind=_kind(draft.kind),
             base_url=draft.base_url,
             upstream_model=draft.upstream_model,
             uses=frozenset(u for u in USES if u in draft.uses),
@@ -538,6 +652,8 @@ class ModelHostControl:
             changed_at=now,
             step_up_at=signed,
             created_at=now,
+            price_in_usd=price_in,
+            price_out_usd=price_out,
         )
 
     # ---------------------------------------------------------------- trust
@@ -636,7 +752,9 @@ class ModelHostControl:
 
     # ---------------------------------------------------------------- jobs
 
-    async def _assignable(self, job: str, label: str) -> tuple[ModelJob, ModelHostRow] | HostVerdict:
+    async def _assignable(  # noqa: PLR0911  # one return per reason
+        self, job: str, label: str
+    ) -> tuple[ModelJob, ModelHostRow] | HostVerdict:
         if job not in ASSIGNABLE:
             return HostVerdict.BAD_JOB
         known: ModelJob = next(j for j in ASSIGNABLE if j == job)
@@ -647,6 +765,9 @@ class ModelHostControl:
             return HostVerdict.WRONG_USE
         if row.verdict != PASSED:
             return HostVerdict.NEEDS_TEST
+        priced = _price_problem(known, host_from_row(row), self._clock())
+        if priced is not None:
+            return priced
         if (await self._rows.assignments()).get(known) == row.host_id:
             return HostVerdict.ALREADY_ASSIGNED
         return known, row
@@ -794,6 +915,20 @@ class ModelHostControl:
             actor=principal.actor)  # fmt: skip
 
 
+def _price_problem(job: ModelJob, host: ModelHost, now: datetime) -> HostVerdict | None:
+    """Whether ``host`` may do ``job`` as far as money goes (slice 6), or why not.
+
+    Levels 2 and 2b (the dashboard chat) are not counted by the spend caps, so no paid host does them.
+    Levels 3 and 4 are: a host customer data may not go to right now must carry a price there.
+    """
+    paid = host.kind in CLOUD_DOORS or host_price(host) is not None
+    if job in CHAT_LEVELS and paid:
+        return HostVerdict.PAID_CHAT
+    if job in CAPPED_LEVELS and host_price(host) is None and not data_allowed(host, "customer_data", now=now):
+        return HostVerdict.NEEDS_PRICE
+    return None
+
+
 def _auth(auth: str) -> HostAuth:
     if auth == "bearer_access":
         return "bearer_access"
@@ -822,6 +957,7 @@ __all__ = [
     "fingerprint",
     "normalized",
     "open_host_key",
+    "parse_price",
     "short_hash",
     "slot_connector",
     "slot_of",

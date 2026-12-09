@@ -30,19 +30,33 @@ using the host's **label**.
 Slice 5: :func:`meaning_model` says which meaning model the meaning host gives
 and its size (from the host's last test), so every meaning is kept and searched
 with ``<name>@<size>`` and two models' numbers are never compared (threat T6).
+
+Slice 6: the model map's levels run on the hosts the owner chose. Level 2 is
+the ``level2`` job, level 3 ``level3`` and level 4 ``level4`` (:data:`LEVEL_JOBS`).
+:class:`RowLevels` answers "which host does this level right now?" for the
+gateway's ``HostedAsk``, reading the rows **at the moment of the ask**; a level
+no host does is "did not run", never another level's host. :func:`level_entry`
+says what the gateway weighs: the host's label, whether it is ``cloud`` (any
+host customer data may not go to right now, by ``data_allowed``: fails closed)
+and its price (the owner's, or the pinned Claude price for the Anthropic door
+on a pinned Claude model).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from agentzaaheen.core.llm_gateway import MODELS, ClaudeDoor, ModelEntry, Price
 from agentzaaheen.core.llm_gateway.meaning import MeaningModel
 from agentzaaheen.core.policy.model_hosts import IMPORTER, first_host
+from agentzaaheen.core.sdk import ModelLevel, get_logger, say
 from agentzaaheen.core.store import (
     Database,
     HostKind,
@@ -51,6 +65,7 @@ from agentzaaheen.core.store import (
     ModelHostRow,
     ModelHostRows,
     ModelJob,
+    StoreError,
 )
 
 HostData = Literal["customer_data", "search_words", "documents"]
@@ -72,6 +87,17 @@ SEARCH_JOB: ModelJob = "search"
 # slice 5 was EmbeddingGemma's, at its full size, so that host keeps that name and needs no re-reading.
 IMPORTED_MEANING = "embeddinggemma-300m"
 IMPORTED_MEANING_SIZE = 768
+# The model map's levels and the job that says which host runs each (slice 6). Level 2b is a second chat
+# job of the same level (drafts); levels 0 and 1 have no host (plain code, and Laya, not built).
+LEVEL_JOBS: Mapping[ModelLevel, ModelJob] = {
+    ModelLevel.LOCAL: "level2",
+    ModelLevel.SONNET: "level3",
+    ModelLevel.OPUS: "level4",
+}
+# The pinned Claude ids and their prices: the Anthropic door's price when the owner typed none.
+_CLAUDE_PRICES: Mapping[str, Price] = {
+    entry.model_id: entry.price for entry in MODELS.values() if entry.cloud and entry.price is not None
+}
 
 
 @dataclass(frozen=True)
@@ -97,6 +123,8 @@ class ModelHost:
     embed_dims: int | None = field(default=None, compare=False)  # the last test's meaning size
     imported: bool = False
     host_id: UUID | None = field(default=None, compare=False)
+    price_in_usd: Decimal | None = field(default=None, compare=False)  # the owner's price, per million
+    price_out_usd: Decimal | None = field(default=None, compare=False)
 
     @property
     def host(self) -> str:
@@ -151,6 +179,8 @@ def host_from_row(row: ModelHostRow) -> ModelHost:
         embed_dims=row.embed_dims,
         imported=row.changed_by == IMPORTER and row.step_up_at is None,
         host_id=row.host_id,
+        price_in_usd=row.price_in_usd,
+        price_out_usd=row.price_out_usd,
     )
 
 
@@ -246,3 +276,88 @@ def allowed_now(  # the host in use, the rows now, the job, the data, when
     if current is None or not same_host(current, used):
         return None
     return current if data_allowed(current, data_class, now=now) else None
+
+
+def host_price(host: ModelHost) -> Price | None:
+    """What a call to ``host`` costs: the owner's price, else the pinned Claude price for the Anthropic door.
+
+    ``None`` when neither is known: such a host is free only while customer data may go to it (it is the
+    customer's own); as a cloud host the gateway refuses it, since the caps could not count it.
+    """
+    if host.price_in_usd is not None and host.price_out_usd is not None:
+        return Price.owner(host.price_in_usd, host.price_out_usd)
+    if host.kind == "anthropic":
+        return _CLAUDE_PRICES.get(host.upstream_model)
+    return None
+
+
+def level_entry(host: ModelHost, level: ModelLevel, *, now: datetime) -> ModelEntry:
+    """What the gateway weighs for ``level`` on ``host``: its label, whether it is cloud now, its price.
+
+    ``cloud`` is the opposite of ``data_allowed`` at this moment: a host whose test went stale, that is
+    not private, or is a cloud door, is cloud, so the gateway's customer-data check and the caps apply.
+    """
+    private = data_allowed(host, "customer_data", now=now)
+    return ModelEntry(level, host.label, cloud=not private, price=None if private else host_price(host))
+
+
+DoorOpener = Callable[[ModelHost], AbstractAsyncContextManager[ClaudeDoor]]
+"""Opens a door to one host for one ask (``tools.dashboard_models.door_opener`` in real use)."""
+
+
+@dataclass(frozen=True)
+class LevelHost:
+    """One level's host as the gateway asks it (``core.llm_gateway.Hosted``)."""
+
+    entry: ModelEntry
+    host: ModelHost
+    opener: DoorOpener = field(compare=False, repr=False)
+
+    def door(self) -> AbstractAsyncContextManager[ClaudeDoor]:
+        """A door to this host for one ask."""
+        return self.opener(self.host)
+
+
+class RowLevels:
+    """Which host does each level, read from the tenant's rows at the moment of each ask (slice 6).
+
+    ``read`` reads the rows now (``None``: no host does any job). A level is done only by a live host
+    assigned to its job, used for chat, whose last test passed; anything else, or rows that cannot be
+    read, is no host (the run did not run). Never another level's host.
+    """
+
+    def __init__(
+        self,
+        read: Callable[[], Awaitable[ModelRoutes | None]],
+        opener: DoorOpener,
+        *,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self._read = read
+        self._opener = opener
+        self._clock = clock
+        self._log = get_logger("agentzaaheen.model_hosts")
+
+    async def hosted(self, level: ModelLevel) -> LevelHost | None:
+        """The host doing ``level`` right now, or ``None``."""
+        job = LEVEL_JOBS.get(level)
+        if job is None:
+            return None
+        try:
+            routes = await self._read()
+        except StoreError as exc:
+            say(self._log, "model_level_unreadable", code=exc.code.value)
+            return None
+        host = None if routes is None else routes.host_for(job)
+        if host is None or "chat" not in host.uses or host.kind == "searxng" or host.verdict != PASSED:
+            return None
+        entry = level_entry(host, level, now=self._clock())
+        say(
+            self._log,
+            "model_level_resolved",
+            model_level=int(level),
+            model=host.label,
+            host=host.host,
+            kind="cloud" if entry.cloud else "private",
+        )
+        return LevelHost(entry, host, self._opener)

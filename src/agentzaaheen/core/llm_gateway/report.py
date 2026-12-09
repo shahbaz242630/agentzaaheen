@@ -40,6 +40,8 @@ WHY: dict[str, str] = {
     Refusal.ABOVE_ROLE.value: "it asked for a model above its role",
     Refusal.NO_USE.value: "it did not say what the call was for",
     Refusal.NO_MODEL.value: "its role uses no model",
+    Refusal.NO_HOST.value: "no model host is set for its level",
+    Refusal.NO_PRICE.value: "its cloud model host has no price, so the caps could not count it",
     UNREACHABLE: "Claude could not be reached",
     DECLINED: "Claude declined to answer",
 }

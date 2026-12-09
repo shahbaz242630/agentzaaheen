@@ -10,6 +10,12 @@ Three checks, in this order, each logged in plain English:
 3. **The spend caps** (cloud models only): the call's worst case must fit
    under its use's cap and the total this month.
 
+From ADR-046 slice 6 a level may run on a host the owner chose
+(:meth:`ModelGate.clear_hosted`): the same three checks, with the host's label
+as the model's name, its trust deciding "cloud" (anything not proven private
+right now is cloud), and the owner's price for the caps. A cloud host with no
+price is refused before anything else is weighed.
+
 The answer is a :class:`Clearance` naming the model to call, or a refusal
 code. A refused call is never sent to a weaker model instead: the caller
 marks its run "did not run" (ADR-033's fallback rule).
@@ -46,6 +52,8 @@ class Refusal(StrEnum):
     SECRET = "model.secret"  # noqa: S105  # nosec B105  # a reason code, not a password (F11 slice 3)
     USE_CAP = "model.use_cap_reached"
     TOTAL_STOP = "model.total_stop_reached"
+    NO_HOST = "model.no_host"  # no model host does this level (ADR-046 slice 6): the run did not run
+    NO_PRICE = "model.no_price"  # a cloud host with no price: the caps could not count it, so never sent
 
 
 @dataclass(frozen=True)
@@ -175,7 +183,56 @@ class ModelGate:
         use: Use | None = None,
     ) -> Clearance:
         """Whether ``role`` may call the ``wanted`` level's model with these prompt parts."""
-        entry = MODELS.get(wanted)
+        return await self._clear(
+            role=role,
+            role_level=role_level,
+            wanted=wanted,
+            entry=MODELS.get(wanted),
+            parts=parts,
+            max_output_tokens=max_output_tokens,
+            use=use,
+        )
+
+    async def clear_hosted(  # noqa: PLR0913  # each is a separate fact the gate checks
+        self,
+        *,
+        role: str,
+        role_level: ModelLevel,
+        model: ModelEntry,
+        parts: Sequence[PromptPart],
+        max_output_tokens: int,
+        use: Use | None = None,
+    ) -> Clearance:
+        """Whether ``role`` may call ``model``: a level's host the owner chose (ADR-046 slice 6).
+
+        ``model`` names the host by its label, says whether it is ``cloud`` (any host customer data may not
+        go to right now) and carries the owner's price. Level 0 has no model; a cloud host with no price is
+        refused (``model.no_price``), since the caps could not count what it costs.
+        """
+        if model.cloud and model.price is None and model.level > ModelLevel.CODE:
+            say(self._log, "model_no_price_refused", role=role, model_level=int(model.level))
+            return Clearance(Refusal.NO_PRICE)
+        return await self._clear(
+            role=role,
+            role_level=role_level,
+            wanted=model.level,
+            entry=None if model.level == ModelLevel.CODE else model,
+            parts=parts,
+            max_output_tokens=max_output_tokens,
+            use=use,
+        )
+
+    async def _clear(  # noqa: PLR0913  # each is a separate fact the gate checks
+        self,
+        *,
+        role: str,
+        role_level: ModelLevel,
+        wanted: ModelLevel,
+        entry: ModelEntry | None,
+        parts: Sequence[PromptPart],
+        max_output_tokens: int,
+        use: Use | None,
+    ) -> Clearance:
         if entry is None or wanted > role_level:
             refusal = Refusal.NO_MODEL if entry is None else Refusal.ABOVE_ROLE
             say(

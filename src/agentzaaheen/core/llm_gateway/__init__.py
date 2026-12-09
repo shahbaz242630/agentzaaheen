@@ -27,8 +27,9 @@ Public interface:
     ``NamePrint``, ``PrintKind``, ``Printer``, ``prints_of``,
     ``NameSource``, ``FixedNames``, ``StoreNames``, ``KeyedPrinter``, ``part_from``;
     ``NameKey``, ``HeldNames`` (the key in use now, swapped without a restart, G24);
-    ``CloudAsk``, ``ClaudeDoor``, ``Answer``; ``MissBook``, ``MemoryMisses``, ``StoreMisses``
-    (runs that did not run, for the briefing).
+    ``CloudAsk``, ``ClaudeDoor``, ``Answer``; ``HostedAsk``, ``Hosted``, ``LevelHosts``, ``DoorReply``,
+    ``ModelEntry``, ``Price`` (a level's own host, ADR-046 slice 6); ``MissBook``, ``MemoryMisses``,
+    ``StoreMisses`` (runs that did not run, for the briefing).
 
 How to test:
     ``uv run pytest tests/unit/test_llm_chat.py tests/unit/test_llm_tools.py`` (a fake model; no server).
@@ -46,6 +47,10 @@ from agentzaaheen.core.llm_gateway.ask import (
     Answer,
     ClaudeDoor,
     CloudAsk,
+    DoorReply,
+    Hosted,
+    HostedAsk,
+    LevelHosts,
     MemoryMisses,
     MissBook,
     StoreMisses,
@@ -72,7 +77,7 @@ from agentzaaheen.core.llm_gateway.cloud_check import (
     part_from,
     prints_of,
 )
-from agentzaaheen.core.llm_gateway.model_map import MODELS, Usage
+from agentzaaheen.core.llm_gateway.model_map import MODELS, ModelEntry, Price, Usage
 from agentzaaheen.core.llm_gateway.report import ThinkingEstimate, claude_lines, thinking_estimate
 from agentzaaheen.core.llm_gateway.route import (
     Clearance,
@@ -108,21 +113,27 @@ __all__ = [
     "ClaudeDoor",
     "Clearance",
     "CloudAsk",
+    "DoorReply",
     "Exchange",
     "FactChat",
     "FixedNames",
     "Found",
     "HeldNames",
+    "Hosted",
+    "HostedAsk",
     "Inspect",
     "KeyedPrinter",
     "KnownNames",
+    "LevelHosts",
     "MemoryBook",
     "MemoryMisses",
     "MissBook",
+    "ModelEntry",
     "ModelGate",
     "NameKey",
     "NamePrint",
     "NameSource",
+    "Price",
     "PrintKind",
     "Printer",
     "PromptPart",

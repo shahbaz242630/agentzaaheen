@@ -253,7 +253,14 @@ def test_a_good_host_with_any_upstream_name_is_kept(test_db: ScratchDb) -> None:
         for_search=True,
         base_url="http://searxng:8080",
     )
-    _add(test_db, label="claude", kind="anthropic", auth="bearer", key_ref="model:claude/api_key")
+    _add(  # the Anthropic door is always its fixed address (0055)
+        test_db,
+        label="claude",
+        kind="anthropic",
+        base_url="https://api.anthropic.com",
+        auth="bearer",
+        key_ref="model:claude/api_key",
+    )
     assert len(within(test_db, lambda db: ModelHostRows(db.scoped(TENANT)).hosts())) == 3
 
 
@@ -415,6 +422,8 @@ def test_the_dashboard_imports_at_start_once_and_lists_the_host(ui: Path, laptop
                     "data_allowed": True,  # the imported host, untested: today's trust until its first test
                     "known_cloud": False,
                     "imported": True,
+                    "price_in_usd": None,
+                    "price_out_usd": None,
                 }
             ],
             "rereading": None,
