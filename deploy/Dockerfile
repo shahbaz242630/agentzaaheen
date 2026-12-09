@@ -7,8 +7,9 @@
 # No secret is baked in: the database password arrives as a Compose secret file at start, the vault master key is
 # made on the first start inside the app data volume (/data).
 
-# ---- 1. The dashboard page: a plain Vite build, exact lockfile, no install scripts.
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS ui
+# ---- 1. The dashboard page: a plain Vite build, exact lockfile, no install scripts. Its output is the same
+# files on every processor, so it is built on the build machine's own (no emulation for the arm64 image).
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS ui
 WORKDIR /ui
 COPY apps/dashboard/package.json apps/dashboard/package-lock.json apps/dashboard/.npmrc ./
 RUN npm ci --ignore-scripts --no-audit --no-fund

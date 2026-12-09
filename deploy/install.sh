@@ -61,6 +61,10 @@ else
 	if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
 		fail "AGENTZAAHEEN_PORT must be between 1024 and 65535, not $port."
 	fi
+	image=${AGENTZAAHEEN_IMAGE:-}
+	case "$image" in
+	*[!A-Za-z0-9._:/@-]*) fail "AGENTZAAHEEN_IMAGE must be an image name such as ghcr.io/owner/agentzaaheen:1.2.3, not '$image'." ;;
+	esac
 	(
 		umask 077 # only this user may read the file
 		cat >"$BUNDLE_DIR/.env.new" <<EOF
@@ -72,13 +76,28 @@ AGENTZAAHEEN_PORT=$port
 AGENTZAAHEEN_BIND=127.0.0.1
 # 1 = print a one-time code for setting up a passkey (lost passkeys, or a page not on 127.0.0.1).
 AGENTZAAHEEN_RECOVER_OWNER=0
+# Which Agent Zaaheen to run: empty = build it from the code in this folder; or a ready-made, signed
+# image such as ghcr.io/OWNER/agentzaaheen:1.2.3 (see README.md, "Ready-made images").
+AGENTZAAHEEN_IMAGE=$image
+# 1 = refuse a ready-made image whose signature cannot be checked (needs cosign installed).
+AGENTZAAHEEN_REQUIRE_SIGNATURE=0
 EOF
 	)
 	mv "$BUNDLE_DIR/.env.new" "$BUNDLE_DIR/.env"
 	say "wrote the settings file .env (only you can read it)."
 fi
 
-say "starting Agent Zaaheen (the first time, Docker builds it first: this can take 5 to 15 minutes)..."
+image=$(setting AGENTZAAHEEN_IMAGE)
+current="$(project)-app:current"
+if [ -z "$image" ]; then
+	say "AGENTZAAHEEN_IMAGE in .env is empty, so Agent Zaaheen is built from the code in this folder."
+	say "starting Agent Zaaheen (the first time, Docker builds it first: this can take 5 to 15 minutes)..."
+elif docker image inspect "$current" >/dev/null 2>&1; then
+	say "using the version already on this computer ($current); ./update.sh gets a newer one."
+else
+	use_release_image "$image" "$current"
+	say "starting Agent Zaaheen..."
+fi
 compose up -d
 if ! wait_healthy; then
 	explain_unhealthy

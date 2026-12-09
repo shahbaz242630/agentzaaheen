@@ -81,3 +81,74 @@ explain_unhealthy() {
 	compose logs --tail 30 app || true
 	say "Fix what they say (or ask for help with them), then run this again."
 }
+
+# ---- Ready-made images (ADR-044 slice 2) ----
+# AGENTZAAHEEN_IMAGE in .env names a ready-made image (ghcr.io/OWNER/NAME:1.2.3 or ...@sha256:...);
+# empty means "build it from this folder's code". The app always runs the local tag <project>-app:current.
+
+SIGNER_ISSUER=https://token.actions.githubusercontent.com
+COSIGN_HELP=https://docs.sigstore.dev/cosign/system_config/installation/
+
+# The repository part of an image name: no tag, no digest (ghcr.io/owner/name:1.2.3 -> ghcr.io/owner/name).
+image_repo() {
+	local ref=${1%%@*} last
+	last=${ref##*/}
+	case "$last" in
+	*:*) ref=${ref%:*} ;;
+	esac
+	printf '%s' "$ref"
+}
+
+# Who must have signed an image, as a pattern for cosign: AGENTZAAHEEN_IMAGE_SIGNER from .env, else the
+# release workflow (.github/workflows/images.yml, on a v-tag) of the GitHub repository the image is
+# named after (ghcr.io/OWNER/NAME). Returns 1 when neither applies.
+image_signer() {
+	local repo=$1 signer path
+	signer=$(setting AGENTZAAHEEN_IMAGE_SIGNER)
+	if [ -n "$signer" ]; then
+		printf '%s' "$signer"
+		return 0
+	fi
+	case "$repo" in
+	ghcr.io/*/*/*) return 1 ;;
+	ghcr.io/?*/?*) path=${repo#ghcr.io/} ;;
+	*) return 1 ;;
+	esac
+	# (?i): the image name is lower case, the repository's own name may not be.
+	printf '(?i)^https://github\\.com/%s/\\.github/workflows/images\\.yml@refs/tags/v[0-9]' "${path//./\\.}"
+}
+
+# Download the image named $1, check who signed it (when cosign is installed), and tag that exact
+# digest as $2 (this install's "current" version). Says what it did and why. Stops before tagging,
+# so what runs now is unchanged, when the download or a signature check fails.
+use_release_image() {
+	local ref=$1 tag=$2 repo pinned signer out
+	repo=$(image_repo "$ref")
+	say "downloading the ready-made image $ref (named by AGENTZAAHEEN_IMAGE in .env)..."
+	docker pull --quiet "$ref" >/dev/null ||
+		fail "could not download $ref. Check the name in .env (AGENTZAAHEEN_IMAGE) and the internet connection. Nothing that runs was changed."
+	case "$ref" in
+	*@sha256:*) pinned="$repo@${ref##*@}" ;;
+	*) pinned=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -F "$repo@sha256:" | head -n 1 || true) ;;
+	esac
+	[ -n "$pinned" ] || fail "downloaded $ref but Docker did not give its digest, so it cannot be pinned. Nothing that runs was changed."
+	if ! command -v cosign >/dev/null 2>&1; then
+		[ "$(setting AGENTZAAHEEN_REQUIRE_SIGNATURE)" != 1 ] ||
+			fail "AGENTZAAHEEN_REQUIRE_SIGNATURE=1 in .env, but cosign is not installed, so the signature cannot be checked. Install cosign ($COSIGN_HELP) and run this again. Nothing that runs was changed."
+		say "NOTE: cosign is not installed, so this image's signature was NOT checked. To have it checked every time, install cosign: $COSIGN_HELP"
+	elif ! signer=$(image_signer "$repo"); then
+		[ "$(setting AGENTZAAHEEN_REQUIRE_SIGNATURE)" != 1 ] ||
+			fail "AGENTZAAHEEN_REQUIRE_SIGNATURE=1 in .env, but nobody is named to have signed $repo. Set AGENTZAAHEEN_IMAGE_SIGNER in .env (see README.md). Nothing that runs was changed."
+		say "NOTE: $repo is not a ghcr.io/OWNER/NAME image, so it is not known who should have signed it, and its signature was NOT checked. Set AGENTZAAHEEN_IMAGE_SIGNER in .env to have it checked."
+	else
+		say "checking the image's signature with cosign (it must come from $signer)..."
+		if out=$(cosign verify --certificate-oidc-issuer "$SIGNER_ISSUER" --certificate-identity-regexp "$signer" "$pinned" 2>&1); then
+			say "the signature is good: this image was built and signed by that release workflow, and nobody has changed it since."
+		else
+			printf '%s\n' "$out" | tail -n 5 >&2
+			fail "the image's signature did NOT check out, so it was not used: it may not come from that release workflow, or it was changed. What runs now is unchanged. ($pinned)"
+		fi
+	fi
+	docker image tag "$pinned" "$tag" || fail "could not tag $pinned as $tag. Nothing that runs was changed."
+	say "this install now uses $pinned (pinned by its digest, so it cannot change underneath)."
+}
