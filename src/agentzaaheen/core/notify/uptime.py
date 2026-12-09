@@ -4,7 +4,12 @@ Pure rules, no network: :class:`UptimeWatch` is fed each round of checks and
 returns the alerts to send. An address must fail ``threshold`` checks in a
 row before a "down" alert; one "back up" alert follows when it answers again;
 nothing repeats while it stays down. Addresses already down at the first
-round are reported once, so the Chairman learns of them.
+round are reported once, so the Chairman learns of them, unless ``told``
+says he was already told before a restart (9 Dec 2026: every restart of the
+server used to repeat the same "down" alert). An address in ``told`` that is
+up at the first round gets its one "back up" message. :attr:`UptimeWatch.told_now`
+is what to keep for the next start: tokens only (:func:`alert_token`), never
+an address.
 
 Every word of an alert comes from this module's fixed template: the project's
 display name, the parts' own short names (``api``, ``sign-in``: ours, from the
@@ -14,7 +19,8 @@ log or person wrote, and never a full address (ADR-031).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import hashlib
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 
 from agentzaaheen.core.sdk import UptimeReport
@@ -41,6 +47,11 @@ class Alert:
     priority: str
 
 
+def alert_token(project: str, url: str) -> str:
+    """A short fixed code for one alerted address: safe to keep in a file (the address cannot come back)."""
+    return hashlib.sha256(f"{project}\n{url}".encode()).hexdigest()[:16]
+
+
 def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}es"
 
@@ -51,6 +62,7 @@ class UptimeWatch:
 
     names: Mapping[str, str]
     threshold: int = DEFAULT_THRESHOLD
+    told: Collection[str] = ()  # tokens of addresses alerted "down" before this start (alert_token)
     _fails: dict[tuple[str, str], int] = field(default_factory=dict)
     _alerted: set[tuple[str, str]] = field(default_factory=set)
     _rounds: int = 0
@@ -58,6 +70,15 @@ class UptimeWatch:
     def __post_init__(self) -> None:
         if self.threshold < 1:
             raise ValueError("the threshold must be at least one check")
+        self._told_before = frozenset(self.told)
+
+    @property
+    def told_now(self) -> frozenset[str]:
+        """Codes of the addresses he was told are down and not yet back up (kept for the next start)."""
+        alerted = frozenset(alert_token(project, url) for project, url in self._alerted)
+        if self._rounds == 0:
+            return alerted | self._told_before  # nothing seen yet: keep what we were given
+        return alerted
 
     def observe(self, reports: Mapping[str, UptimeReport]) -> list[Alert]:
         """The alerts this round of checks calls for (at most one down and one back-up per project)."""
@@ -69,14 +90,17 @@ class UptimeWatch:
             back_up: list[str | None] = []
             for site in report.sites:
                 key = (project, site.url)
+                told_before = first and alert_token(project, site.url) in self._told_before
                 if site.up:
                     self._fails.pop(key, None)
-                    if key in self._alerted:
+                    if key in self._alerted or told_before:
                         self._alerted.discard(key)
                         back_up.append(site.part)
                     continue
                 self._fails[key] = self._fails.get(key, 0) + 1
-                if key not in self._alerted and (first or self._fails[key] >= self.threshold):
+                if told_before:
+                    self._alerted.add(key)  # still down, and he was told before the restart: no repeat
+                elif key not in self._alerted and (first or self._fails[key] >= self.threshold):
                     self._alerted.add(key)
                     newly_down.append((site.part, REASON_WORDS.get(site.reason, "not as expected")))
             if newly_down:

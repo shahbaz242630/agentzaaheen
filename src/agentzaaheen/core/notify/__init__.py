@@ -8,7 +8,7 @@ What it does (so far):
     raised, so an alert problem can never stop the dashboard.
 
 Public interface:
-    ``UptimeWatch``, ``Alert``, ``REASON_WORDS``, ``DEFAULT_THRESHOLD``, ``deliver``.
+    ``UptimeWatch``, ``Alert``, ``REASON_WORDS``, ``DEFAULT_THRESHOLD``, ``alert_token``, ``deliver``.
 
 How to test:
     ``uv run pytest tests/unit/test_notify_uptime.py`` (no real network).
@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol
 
-from agentzaaheen.core.notify.uptime import DEFAULT_THRESHOLD, REASON_WORDS, Alert, UptimeWatch
+from agentzaaheen.core.notify.uptime import DEFAULT_THRESHOLD, REASON_WORDS, Alert, UptimeWatch, alert_token
 from agentzaaheen.core.sdk import SourceError, get_logger, say
 
 
@@ -51,4 +51,4 @@ async def deliver(alerts: Sequence[Alert], pusher: Pusher) -> int:
     return sent
 
 
-__all__ = ["DEFAULT_THRESHOLD", "REASON_WORDS", "Alert", "Pusher", "UptimeWatch", "deliver"]
+__all__ = ["DEFAULT_THRESHOLD", "REASON_WORDS", "Alert", "Pusher", "UptimeWatch", "alert_token", "deliver"]

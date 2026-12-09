@@ -248,7 +248,14 @@ from tools.dashboard_switches import (
     off_connectors,
 )
 from tools.dashboard_tracing import TracingNotStartedError, add_tracing_options, tracing_from
-from tools.dashboard_uptime import UptimeLive, ntfy_topic, start_watch, uptime_list, uptime_portfolio
+from tools.dashboard_uptime import (
+    STATE_FILE,
+    UptimeLive,
+    ntfy_topic,
+    start_watch,
+    uptime_list,
+    uptime_portfolio,
+)
 from tools.dashboard_web import web_runs, web_tools
 from tools.fix_guides import Project, fixes_list
 from tools.key_dates import KeyDate, key_dates_list
@@ -411,6 +418,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
             clock=clock,
             transport=transport,
             on_alerts=alerts.add if alerts is not None else None,
+            state=ns.log_dir.expanduser() / STATE_FILE if ns.log_dir is not None else None,
         )
         if watcher is None:
             raise _NotStartedError
