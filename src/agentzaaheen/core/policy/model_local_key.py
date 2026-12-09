@@ -134,7 +134,8 @@ async def key_local_hosts(  # noqa: PLR0913  # the database, whose, where the ke
         say(log, "model_local_key_decided", verdict=LocalKeyVerdict.BAD_KEY.value)
         return LocalKeyResult(LocalKeyVerdict.BAD_KEY, why=problem)
     rows = ModelHostRows(db.scoped(tenant_id, workspace_id))
-    targets = [row for row in await rows.hosts() if needs_key(row)]
+    # By label, so the result, the audit entry and the log read the same on every run.
+    targets = sorted((row for row in await rows.hosts() if needs_key(row)), key=lambda row: row.label)
     same = await holds(slot, key)
     if same and not targets:
         say(log, "model_local_key_decided", verdict=LocalKeyVerdict.NOTHING_TO_DO.value)
