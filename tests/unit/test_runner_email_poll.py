@@ -7,6 +7,7 @@ version (``StoreMail``) is held by ``tests/integration/test_email_store.py``.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -255,6 +256,53 @@ def test_only_the_readers_connectors_are_polled() -> None:
     store = _Store(rows=[row("stripe")])
     run(poller(store).round())
     assert store.saved == []
+
+
+# ---- one email_polled line per mailbox per completed poll --------------------------------------------
+
+
+def polled_lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+    err = capsys.readouterr().err
+    return [json.loads(raw) for raw in err.splitlines() if '"email_polled"' in raw]
+
+
+def test_every_completed_poll_says_email_polled_quiet_mailboxes_too(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = _Store(rows=[row(), row()])
+    run(poller(store, gmail=_Gmail(history=_Ids((), "130"))).round())  # nothing new in either mailbox
+    lines = polled_lines(capsys)
+    assert len(lines) == 2  # one per mailbox, never one per email
+    for line in lines:
+        assert line["level"] == "info"
+        assert (line["source"], line["count"], line["skipped"]) == ("gmail", 0, 0)
+        assert isinstance(line["duration_ms"], int)
+        assert line["duration_ms"] >= 0
+        assert line["what"].startswith("Polled the gmail mailbox of ")
+        assert "0 new email(s)" in line["what"]
+        assert line["why"]
+        assert line["next"]
+
+
+def test_the_polled_line_counts_new_and_skipped_mail_and_names_no_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(poller(_Store(), gmail=_Gmail(messages={"m1": mail("m1"), "m2": None})).round())
+    [line] = polled_lines(capsys)
+    assert (line["count"], line["skipped"]) == (1, 1)
+    text = json.dumps(line)
+    for private in ("a@example.com", "support@example.com", "Words."):
+        assert private not in text  # never an address, a subject or an email's words
+
+
+def test_a_poll_that_did_not_complete_says_no_email_polled(capsys: pytest.CaptureFixture[str]) -> None:
+    run(poller(_Store(box=None)).round())
+    run(
+        poller(
+            _Store(), gmail=_Gmail(fails=NetError(NetErrorCode.RATE_LIMITED, "slow down", status=429))
+        ).round()
+    )
+    assert polled_lines(capsys) == []  # those say email_poll_failed instead
 
 
 # ---- the grant, re-checked at every refresh --------------------------------------------------------

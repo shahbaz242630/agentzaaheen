@@ -1985,9 +1985,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "email_polled": LogEvent(
         "info",
-        what="The {source} mailbox of {project} gave {count} new email(s); {skipped} could not be kept.",
-        why="The mailbox reader polls each connected Inbox every few minutes; an email that is gone, outside "
-        "the Inbox or unreadable is skipped and counted.",
+        what="Polled the {source} mailbox of {project} in {duration_ms} ms: {count} new email(s); {skipped} "
+        "could not be kept.",
+        why="The mailbox reader polls each connected Inbox every few minutes and writes one line per mailbox "
+        "per poll, quiet ones too, so a missing line means the reader stopped; an email that is gone, "
+        "outside the Inbox or unreadable is skipped and counted.",
+        next="Nothing to do. If these lines stop for a mailbox, look for email_poll_failed or "
+        "email_reconnect_needed for it.",
     ),
     "email_poll_failed": LogEvent(
         "warning",
