@@ -361,6 +361,7 @@ def test_the_dashboard_understands_every_option_the_server_hands_on(
         "http://127.0.0.1:8768",
     )
     assert dashboard._own_address_problem(ns) is None
+    assert not ns.model_key_local  # the list says nothing about a key: the model servers take none
 
 
 def test_with_none_of_the_new_lists_nothing_new_is_handed_on(creds: Path, config: Path) -> None:
@@ -415,6 +416,7 @@ def test_a_model_list_with_only_the_chat_leaves_meaning_and_search_with_it(creds
         ("chat: http://127.0.0.1:8766\nvoice: http://127.0.0.1:9000\n", "must name chat:"),
         ("chat: ''\n", "must name chat:"),
         ("chat: 8766\n", "must name chat:"),
+        ("chat: http://127.0.0.1:8766\nkey: 'yes'\n", "key: is true"),
     ],
 )
 def test_a_broken_model_list_stops_the_start_and_says_what_to_fix(
@@ -488,3 +490,15 @@ def test_main_with_a_broken_model_list_is_not_started(
     assert code == 1
     assert seen == {}
     assert "server: not started:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("said", "handed"), [("true", True), ("false", False)])
+def test_a_model_list_that_says_the_model_needs_its_key_hands_that_on(
+    creds: Path, config: Path, said: str, handed: bool
+) -> None:
+    (config / "model-hosts.yaml").write_text(f"{MODELS}key: {said}\n", encoding="utf-8")
+    argv, _env = plan(credentials(creds), creds / "vault_key", config, send=False)
+    assert ("--model-key-local" in argv) is handed
+    ns = dashboard._parser().parse_args(argv)
+    assert ns.model_key_local is handed
+    assert dashboard._own_address_problem(ns) is None

@@ -54,6 +54,9 @@ DOORS = {
     "src/agentzaaheen/core/api/email_drafts.py",
     # The Claude key's slot: always the fixed Agent Zaaheen workspace (Chairman, 25 Oct 2026), never chosen.
     "tools/vault_key.py",
+    # Our model's key, sealed by the server's one-time import (--model-key): that same fixed Agent Zaaheen
+    # workspace (vault_key.CLAUDE_WORKSPACE), handed in by the tool, never chosen by a caller.
+    "src/agentzaaheen/core/policy/model_local_key.py",
     # Chat records: the workspace comes from the API door's address, or is Agent Zaaheen's for the Board's
     # chat; the daily clean-up goes through the server's own list, one workspace at a time.
     "src/agentzaaheen/core/policy/chats.py",

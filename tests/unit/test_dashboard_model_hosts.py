@@ -38,6 +38,7 @@ from agentzaaheen.core.policy import (
     resolve,
 )
 from agentzaaheen.core.policy.model_host_control import slot_ref
+from agentzaaheen.core.policy.model_hosts import ACCESS_REF, KEY_REF
 from agentzaaheen.core.policy.model_routes import PASSED, allowed_now, same_host
 from agentzaaheen.core.policy.model_trust import url_hash
 from agentzaaheen.core.runner.email_triage import DATA_CLOSED, ModelFailure
@@ -46,9 +47,11 @@ from agentzaaheen.core.store import HostTie, ModelHostRow, StoreError, StoreErro
 from tests.fixtures.principals import ADMIN, OWNER, acting_as
 from tests.unit.test_log_door_lines import lines
 from tests.unit.test_model_routes import (
+    FAKE_KEY,
     FAKE_OWN_ID,
     FAKE_OWN_KEY,
     Switches,
+    _chat_once,
     _imported,
     _routes,
 )
@@ -62,6 +65,7 @@ from tools.dashboard_models import (
     host_opener,
     host_slots,
     model_reach,
+    probe_opener,
     rows_now,
 )
 
@@ -502,3 +506,66 @@ def test_the_models_routes_act_as_the_person_signed_in() -> None:
         ("assign", "level2", "office-gpu", {"id": "z"}, ADMIN),
         ("remove", "office-gpu", ADMIN),
     ]
+
+
+# ---------------------------------------------------------------- a model server on this machine, keyed
+
+
+def _local(**over: Any) -> ModelHost:
+    """Our server's own chat model at 127.0.0.1, imported with our model's key (``--model-key-local``)."""
+    host = ModelHost("local-gemma", "openai_compatible", "http://127.0.0.1:8766", "local", "private",
+                     frozenset({"chat"}), key_ref=KEY_REF, imported=True)  # fmt: skip
+    return replace(host, **over)
+
+
+async def loopback(host: str) -> Sequence[str]:
+    return ["127.0.0.1"]
+
+
+def test_a_model_server_on_this_machine_gets_our_model_s_key_for_each_call() -> None:
+    switches = Switches()
+    allowed, access, key = model_reach(_local(), switches)
+    assert allowed == frozenset()  # plain http reaches no named host
+    assert access is None
+    assert key is not None
+    request = _chat_once(_local(), switches)
+    assert str(request.url) == "http://127.0.0.1:8766/v1/chat/completions"
+    assert request.headers["Authorization"] == f"Bearer {FAKE_KEY}"
+    assert "CF-Access-Client-Secret" not in request.headers
+    assert switches.opened == ["key"]
+
+
+def test_a_model_server_on_this_machine_without_a_key_slot_or_a_database_carries_nothing() -> None:
+    assert model_reach(_local(key_ref=None), Switches()) == (frozenset(), None, None)
+    assert model_reach(_local(), None) == (frozenset(), None, None)
+    request = _chat_once(_local(key_ref=None), Switches())
+    assert "authorization" not in request.headers
+
+
+def test_cloudflare_s_token_named_on_a_model_server_on_this_machine_is_refused_never_sent() -> None:
+    with pytest.raises(NetError) as caught:
+        _chat_once(_local(access_ref=ACCESS_REF), Switches())
+    assert caught.value.net_code is NetErrorCode.BLOCKED
+
+
+def test_the_test_s_probe_sends_our_model_s_key_to_a_model_server_on_this_machine() -> None:
+    seen: list[httpx.Request] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"id": "local"}]})
+
+    switches = Switches()
+    opener = probe_opener(switches, transport=httpx.MockTransport(server), resolver=loopback)
+
+    async def body() -> None:
+        probe = await opener(_local())
+        try:
+            await probe.models()
+        finally:
+            await probe.aclose()
+
+    run(body())
+    assert seen[0].headers["Authorization"] == f"Bearer {FAKE_KEY}"
+    assert seen[0].url.port == 8766
+    assert switches.opened == ["key"]

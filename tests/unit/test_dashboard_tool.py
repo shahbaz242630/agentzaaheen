@@ -422,6 +422,7 @@ def test_meaning_and_search_at_their_own_addresses_are_used_from_the_first_start
     [
         (["--embed-url", "http://127.0.0.1:8767"], "--embed-url only goes with --model-url"),
         (["--search-url", "http://127.0.0.1:8768"], "--search-url only goes with --model-url"),
+        (["--model-key-local"], "--model-key-local only goes with --model-url"),
         (
             ["--model-url", "http://127.0.0.1:8766", "--search-url", "http://localhost:8768"],
             "--search-url http://localhost:8768 is not an address the model client accepts",

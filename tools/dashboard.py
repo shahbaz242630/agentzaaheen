@@ -44,7 +44,10 @@ search, and whether customer data may go to it (``tools.dashboard_models``,
 ADR-046). Where the meaning model and search answer at their own addresses
 (our server's loopback ports), ``--embed-url URL`` and ``--search-url URL``
 (each only with ``--model-url``) give them their own hosts in that first
-import; after that Customize → Models decides.
+import; after that Customize → Models decides. ``--model-key-local`` says the
+model servers at ``http://127.0.0.1`` answer only calls with our server
+model's key (our server's llama-servers), so that import names its vault slot
+on them; SearXNG takes none.
 
 The Customize page lists every connector, skill and plugin found on disk
 (read once at start). ``--bundles DIR`` also shows the plugin bundles under
@@ -587,6 +590,12 @@ def _parser() -> argparse.ArgumentParser:
         " (our server: http://127.0.0.1:8768); later, Customize, Models decides",
     )
     parser.add_argument(
+        "--model-key-local",
+        action="store_true",
+        help="with --model-url, on the first start only: the model servers at http://127.0.0.1 answer only"
+        " calls with our server model's key (the one sealed in the vault), so their hosts name it",
+    )
+    parser.add_argument(
         "--bundles", type=Path, action="append", default=[], help="show plugin bundles in DIR"
     )
     parser.add_argument(
@@ -746,6 +755,9 @@ def _preflight(ns: argparse.Namespace, static_dir: Path) -> int | None:
 
 def _own_address_problem(ns: argparse.Namespace) -> int | None:
     """1 (after saying why) if --embed-url or --search-url cannot be used; else ``None``."""
+    if ns.model_key_local and not ns.model_url:
+        print("dashboard: --model-key-local only goes with --model-url (it is that model's key).")
+        return 1
     for option, url in (("--embed-url", ns.embed_url), ("--search-url", ns.search_url)):
         if url and not ns.model_url:
             print(f"dashboard: {option} only goes with --model-url (it moves one of that model's jobs).")
@@ -817,7 +829,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     db_url = connected.url if connected else None
     # Once, with the database: today's address as the first model host; then the tenant's hosts decide
     # which host does each job (ADR-046 slice 2), or --model-url as before when there are none.
-    own = OwnAddresses(ns.embed_url, ns.search_url)
+    own = OwnAddresses(ns.embed_url, ns.search_url, local_key=ns.model_key_local)
     import_model_url(db_url, laptop_db.LAPTOP_TENANT, ns.model_url, clock=clock, own=own)
     routes = resolve_model_hosts(db_url, laptop_db.LAPTOP_TENANT, ns.model_url, clock=clock, own=own)
     projects, repos = install_projects(connected, clock)

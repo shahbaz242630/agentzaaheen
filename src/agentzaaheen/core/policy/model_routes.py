@@ -200,7 +200,7 @@ async def read_routes(db: Database, tenant_id: UUID) -> ModelRoutes | None:
     return resolve(await rows.hosts(), await rows.assignments())
 
 
-def from_model_url(  # noqa: PLR0913  # the address, today's rule, when, and the two own addresses
+def from_model_url(  # noqa: PLR0913  # the address, today's rule, when, the two own addresses, the key
     base_url: str,
     *,
     private: bool,
@@ -208,14 +208,18 @@ def from_model_url(  # noqa: PLR0913  # the address, today's rule, when, and the
     now: datetime,
     embed: JobAddress | None = None,
     searcher: JobAddress | None = None,
+    local_key: bool = False,
 ) -> ModelRoutes:
     """What ``--model-url`` meant before there were rows: the very hosts the one-time import writes.
 
     ``base_url`` is cleaned (or, when the model client refuses it, kept as given, so building a client
     still refuses it and says why); ``private`` and ``search`` are today's rule's answers. ``embed`` and
-    ``searcher`` give meaning and search their own hosts, as the import does (:func:`first_hosts`).
+    ``searcher`` give meaning and search their own hosts, as the import does (:func:`first_hosts`), and
+    ``local_key`` names our server model's key on the model servers at ``127.0.0.1``, as it does too.
     """
-    hosts = first_hosts(base_url, private=private, search=search, now=now, embed=embed, searcher=searcher)
+    hosts = first_hosts(
+        base_url, private=private, search=search, now=now, embed=embed, searcher=searcher, local_key=local_key
+    )
     return ModelRoutes({job: host_from_row(row) for row, jobs in hosts for job in jobs}, "model_url")
 
 

@@ -11,9 +11,12 @@ route every call (``core.policy.model_routes``):
   tunnel, or the laptop's own model at ``http://127.0.0.1``. Our server also
   answers web search. Over https the dashboard opens the server model's key
   and Cloudflare's token for every call (while either is unsaved a call stops
-  as ``net.auth``), so an https row names both vault slots, saved yet or not; a
-  key never goes over plain http, so a plain-http row names none. Nothing is
-  opened, copied or sealed again.
+  as ``net.auth``), so an https row names both vault slots, saved yet or not.
+  A plain-http row (a model on this machine, ``127.0.0.1``) names no Access
+  slot, ever: the token only means anything through the tunnel. It names the
+  key slot only when the install says its own model needs a key
+  (``local_key``: our server's llama-servers answer only calls that carry it;
+  loopback never leaves the machine). Nothing is opened, copied or sealed again.
 - :func:`import_model_host` writes that row and its jobs (chat at level 2 and
   2b, meaning, and search when our server answers it) with one audit entry,
   actor ``system:model-import``, only while the tenant has no host at all, so
@@ -65,29 +68,34 @@ SEARCH_LABEL = "local-search"  # SearXNG at its own address
 SEARXNG_MODEL = "searxng"  # a search engine has no model: the row still names one (0037)
 KEY_REF = f"{KEY_CONNECTOR}/{KEY_NAME}"
 ACCESS_REF = f"{ACCESS_CONNECTOR}/{ACCESS_NAME}"
+LOOPBACK = "127.0.0.1"  # the one plain-http address the model client accepts (never ``localhost``)
 USES: tuple[HostUse, ...] = get_args(HostUse)
 JOBS: tuple[ModelJob, ...] = get_args(ModelJob)
 
 
-def first_host(
+def first_host(  # noqa: PLR0913  # the address, today's rule, when, its id, and the local key
     base_url: str,
     *,
     private: bool,
     search: bool,
     now: datetime,
     host_id: UUID | None = None,
+    local_key: bool = False,
 ) -> tuple[ModelHostRow, tuple[ModelJob, ...]]:
     """The host row and jobs today's ``--model-url`` amounts to. ``base_url`` is already cleaned.
 
     ``private`` and ``search`` are today's rule's answers (our server, or the laptop's own model). Over
-    https both of today's vault slots are named (each is opened for each call, as before, saved or not);
-    a key is never sent over plain http, so a plain-http host names none.
+    https both of today's vault slots are named (each is opened for each call, as before, saved or not).
+    Over plain http the Access token is never named; the key slot is named only with ``local_key`` (the
+    install's own model answers only calls with its key) and only for ``127.0.0.1``, which never leaves
+    the machine.
     """
     uses: frozenset[HostUse] = frozenset({"chat", "embed", "search"} if search else {"chat", "embed"})
     jobs: tuple[ModelJob, ...] = (
         ("level2", "level2b", "embed", "search") if search else ("level2", "level2b", "embed")
     )
-    key = access = urlsplit(base_url).scheme == "https"
+    access = urlsplit(base_url).scheme == "https"
+    key = access or (local_key and is_local_http(base_url))
     row = ModelHostRow(
         host_id=host_id or uuid4(),
         label=IMPORT_LABEL,
@@ -106,6 +114,12 @@ def first_host(
     return row, jobs
 
 
+def is_local_http(base_url: str) -> bool:
+    """Whether ``base_url`` is plain http to this machine (``127.0.0.1``), where a key may go."""
+    parts = urlsplit(base_url)
+    return parts.scheme == "http" and parts.hostname == LOOPBACK
+
+
 @dataclass(frozen=True)
 class JobAddress:
     """One job's own address at the first start (already cleaned), and today's rule's trust for it."""
@@ -117,7 +131,7 @@ class JobAddress:
 HostSet = list[tuple[ModelHostRow, tuple[ModelJob, ...]]]
 
 
-def first_hosts(  # noqa: PLR0913  # the chat's address, today's rule, when, and the two own addresses
+def first_hosts(  # noqa: PLR0913  # the chat's address, today's rule, when, the own addresses, the key
     base_url: str,
     *,
     private: bool,
@@ -125,29 +139,40 @@ def first_hosts(  # noqa: PLR0913  # the chat's address, today's rule, when, and
     now: datetime,
     embed: JobAddress | None = None,
     searcher: JobAddress | None = None,
+    local_key: bool = False,
 ) -> HostSet:
     """The hosts and jobs the first start amounts to: :func:`first_host`, less the jobs given their own.
 
     With no own address this is exactly :func:`first_host`. ``embed`` moves meaning to its own host
     (``local-meaning``, the same upstream name); ``searcher`` moves search to a SearXNG host
     (``local-search``), whatever ``search`` says. Each own host follows the same slots rule (both over
-    https, none over plain http), has its own trust, and does only its one job.
+    https; over plain http the key slot only with ``local_key``), has its own trust, and does only its
+    one job. ``local_key`` names the key slot for the model servers only (chat and meaning): SearXNG
+    takes no key.
     """
-    chat, jobs = first_host(base_url, private=private, search=search and searcher is None, now=now)
+    chat, jobs = first_host(
+        base_url, private=private, search=search and searcher is None, now=now, local_key=local_key
+    )
     hosts: HostSet = []
     if embed is not None:
         chat, jobs = replace(chat, uses=chat.uses - {"embed"}), tuple(j for j in jobs if j != "embed")
-        hosts.append(_own_host(embed, "embed", MEANING_LABEL, IMPORT_UPSTREAM, now))
+        hosts.append(_own_host(embed, "embed", MEANING_LABEL, IMPORT_UPSTREAM, now, local_key=local_key))
     if searcher is not None:
-        hosts.append(_own_host(searcher, "search", SEARCH_LABEL, SEARXNG_MODEL, now))
+        hosts.append(_own_host(searcher, "search", SEARCH_LABEL, SEARXNG_MODEL, now, local_key=False))
     return [(chat, jobs), *hosts]
 
 
-def _own_host(
-    address: JobAddress, job: Literal["embed", "search"], label: str, upstream: str, now: datetime
+def _own_host(  # noqa: PLR0913  # the address, its job, label and model name, when, and the local key
+    address: JobAddress,
+    job: Literal["embed", "search"],
+    label: str,
+    upstream: str,
+    now: datetime,
+    *,
+    local_key: bool,
 ) -> tuple[ModelHostRow, tuple[ModelJob, ...]]:
     """One job's own imported host: the slots rule of :func:`first_host`, its own label, kind and job."""
-    row, _ = first_host(address.base_url, private=address.private, search=False, now=now)
+    row, _ = first_host(address.base_url, private=address.private, search=False, now=now, local_key=local_key)
     kind: HostKind = "searxng" if job == "search" else "openai_compatible"
     return replace(row, label=label, kind=kind, upstream_model=upstream, uses=frozenset({job})), (job,)
 
@@ -162,14 +187,18 @@ async def import_model_host(  # noqa: PLR0913  # the database, whose, the addres
     now: datetime,
     embed: JobAddress | None = None,
     searcher: JobAddress | None = None,
+    local_key: bool = False,
 ) -> bool:
     """Write the tenant's first host (or hosts) from today's flags, once; True if written now.
 
     A tenant that has any host already (an earlier start, or one the owner added) gets nothing, and
     nothing is logged. ``embed`` and ``searcher`` give meaning and search their own hosts
-    (:func:`first_hosts`); all are written together, under one audit entry, or none.
+    (:func:`first_hosts`); all are written together, under one audit entry, or none. ``local_key`` names
+    our server model's key slot on the model servers at ``127.0.0.1`` (:func:`first_host`).
     """
-    hosts = first_hosts(base_url, private=private, search=search, now=now, embed=embed, searcher=searcher)
+    hosts = first_hosts(
+        base_url, private=private, search=search, now=now, embed=embed, searcher=searcher, local_key=local_key
+    )
     row, jobs = hosts[0]
     draft = AuditDraft(
         at=now,

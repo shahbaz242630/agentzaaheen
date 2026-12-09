@@ -13,11 +13,15 @@ llama-server ignores it, but Ollama, vLLM and LM Studio need the real one.
 A model host may sit behind Cloudflare Access, which refuses every request
 without the laptop's service token. With ``access``, the token is opened fresh
 for each call (so a replaced token is used at once and nothing keeps a copy)
-and sent as Cloudflare's two headers; it is never sent over plain http. A token
-that cannot be opened ends the call as ``net.auth`` before anything is sent.
-The model itself answers only calls that carry its own key: with ``model_key``,
-that key is opened the same way for each call and sent as ``Authorization:
-Bearer``, under the same rules.
+and sent as Cloudflare's two headers; it is never sent over plain http (it
+only means anything through the tunnel). A token that cannot be opened ends the
+call as ``net.auth`` before anything is sent. The model itself answers only
+calls that carry its own key: with ``model_key``, that key is opened the same
+way for each call and sent as ``Authorization: Bearer``. The key (``model_key``
+or ``api_key``) may go over plain http, but only to ``127.0.0.1`` with a port,
+the one plain-http address this client accepts: loopback never leaves the
+machine (ADR-046 slice 3's rule, as in :mod:`~agentzaaheen.core.net.model_probe`).
+Our server's own llama-servers answer only calls that carry it.
 
 The answer is asked for as a stream (``stream: true``). Cloudflare drops a
 request whose answer has not started within about 100 seconds, and a long
@@ -238,8 +242,9 @@ class ModelClient:
     ) -> None:
         self._base = check_model_url(base_url, allowed_hosts)
         self._model = check_model_name(model)
-        if (api_key is not None or access is not None or model_key is not None) and _is_loopback(self._base):
-            raise NetError(NetErrorCode.BLOCKED, "a key is never sent over plain http")
+        if access is not None and _is_loopback(self._base):
+            # Cloudflare's token only means anything through the tunnel: never over plain http.
+            raise NetError(NetErrorCode.BLOCKED, "the access token is never sent over plain http")
         if api_key is not None and model_key is not None:
             raise NetError(NetErrorCode.BLOCKED, "the model key comes from one place only")
         self._access = access

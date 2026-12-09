@@ -10,8 +10,11 @@ key into the server's vault as a connection, exactly as the Connect page would:
   Code card, and each token the Supabase list (``supabase.yaml``) names;
 - each key runs the **full proof**: its shape, its settings, the read probe and
   the write probe (a key that is not proven read-only is not stored). Paddle
-  allows no write probe, so it is imported only with ``--attest paddle``: the
-  owner's word that the key was made with only the read permissions listed;
+  allows no write probe, and neither does Stripe (a restricted key's writes
+  cannot be tried safely), so each is imported only with ``--attest paddle`` /
+  ``--attest stripe``: the owner's word that the key was made with only the
+  read permissions listed (without it the import says
+  ``connections.needs_attestation`` and stores nothing);
 - a key that passes is sealed with the server's own vault master key, with its
   connection and its audit entry, in one transaction. Every item is audited as
   ``system:server-import``: there is no Windows Hello on the server, and this
@@ -23,8 +26,19 @@ Run it once, by hand, as the service's user with its credentials (systemd-run
 with the same ``LoadCredentialEncrypted=`` lines), then restart the service:
 each imported key's flag then says "already in the vault, ignored".
 
+``--model-key`` does the model's key instead of the connector keys
+(:mod:`agentzaaheen.core.policy.model_local_key`): our server's llama-servers
+are started with ``--api-key-file`` and answer only calls that carry the key,
+even from the server itself. It reads the credential ``llm_api_key`` (the same
+file the llama-servers read), seals it in our model's key slot and gives the
+imported model hosts at ``http://127.0.0.1`` that slot, with one audit entry,
+as ``system:server-import``. The key goes over plain http only to this machine.
+Running it again changes nothing and says so.
+
 Usage:
-    python -m tools.import_connector_keys --from-credentials [--attest paddle] [--config DIR]
+    python -m tools.import_connector_keys --from-credentials [--attest paddle] [--attest stripe]
+        [--config DIR]
+    python -m tools.import_connector_keys --from-credentials --model-key
 """
 
 from __future__ import annotations
@@ -52,6 +66,7 @@ from agentzaaheen.core.policy import (
     KeyImport,
     WorkspaceControl,
 )
+from agentzaaheen.core.policy.model_local_key import LocalKeyResult, LocalKeyVerdict, key_local_hosts
 from agentzaaheen.core.registry import load_registry
 from agentzaaheen.core.store import Database, DatabaseSettings, StoreError, WorkspaceRow, WorkspaceRows
 from agentzaaheen.core.vault import Keyring
@@ -72,6 +87,8 @@ PLUGINS_ROOT = Path(__file__).resolve().parent.parent / "src" / "agentzaaheen" /
 SUPABASE_LIST = "supabase.yaml"
 # The laptop's restricted read-only Stripe key, handed to the server as a credential of the same name.
 STRIPE_KEY = "STRIPE_READ_KEY_ZAAHEEN_COACHING"
+# Our model's own key: the systemd credential the server's llama-servers read with --api-key-file.
+MODEL_KEY = "llm_api_key"
 
 Clock = Callable[[], datetime]
 
@@ -216,6 +233,57 @@ def said(lines: Sequence[ImportLine], skipped: Sequence[Skipped], found: Connect
     return 1 if len(lines) > done else 0
 
 
+async def import_model_key(
+    db: Database, keyring: Keyring, creds: Mapping[str, str], *, tenant: UUID, clock: Clock
+) -> LocalKeyResult:
+    """Seal the ``llm_api_key`` credential as our model's key and name it on the local model hosts."""
+    return await key_local_hosts(
+        db,
+        tenant,
+        vault_key.CLAUDE_WORKSPACE,
+        SecretStr(creds.get(MODEL_KEY, "").strip()),
+        slot=vault_key.model_key_slot(db, keyring),
+        sealer=KeySealer(keyring),
+        now=clock(),
+    )
+
+
+def said_model_key(result: LocalKeyResult) -> int:
+    """Print what the model key step did, in plain words (never the key); 1 if it did not do it."""
+    if result.verdict is LocalKeyVerdict.BAD_KEY:
+        print(
+            f"model key: NOT imported: the credential {MODEL_KEY} is not a key our model could have"
+            f" ({result.why}). Nothing was changed; check the file the llama-servers read."
+        )
+        return 1
+    if result.verdict is LocalKeyVerdict.CHANGED_MEANWHILE:
+        print(
+            "model key: NOT imported: a model host changed while this ran (perhaps on the Models page)."
+            " Nothing was changed; run it again."
+        )
+        return 1
+    if result.verdict is LocalKeyVerdict.NOTHING_TO_DO:
+        print(
+            "model key: nothing to do: the same key is already in the vault and every local model host"
+            " already names it. Nothing was changed."
+        )
+        return 0
+    if result.sealed:
+        print("model key: sealed the model's key in the vault (our server model's key slot).")
+    else:
+        print("model key: the vault already held this very key; it was left as it is.")
+    if result.hosts:
+        print(
+            f"model key: {', '.join(result.hosts)} now send the key with every call (to 127.0.0.1 only;"
+            " it never leaves this machine). Each was replaced by a copy with its jobs, and is tested again"
+            " soon after the next start."
+        )
+    else:
+        print("model key: no local model host needed it (each already names the key, or none is imported).")
+    print("model key: one audit entry says so (system:server-import). Restart the service to use it.")
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -227,8 +295,15 @@ def _parser() -> argparse.ArgumentParser:
         "--attest",
         action="append",
         default=[],
-        choices=["paddle"],
-        help="your word that this service's key has only the read permissions listed (no write probe exists)",
+        choices=["paddle", "stripe"],
+        help="your word that this service's key has only the read permissions listed (no write probe exists"
+        " for Paddle or Stripe)",
+    )
+    parser.add_argument(
+        "--model-key",
+        action="store_true",
+        help=f"instead of the connector keys: seal our model's key (the credential {MODEL_KEY}) and give the"
+        " model hosts at http://127.0.0.1 that key (our llama-servers answer only calls with it)",
     )
     parser.add_argument(
         "--config", type=Path, default=server_core.CONFIG, help="the folder with supabase.yaml"
@@ -257,7 +332,8 @@ def main(  # noqa: PLR0913  # the real world (env, network, clock, database) is 
                 "no credentials from systemd; run this with the service's credentials"
             )
         creds = server_core.credentials(Path(outer[server_core.CREDENTIALS]))
-        for needed in (server_core.DB_PASSWORD, server_core.VAULT_KEY):
+        needs = (server_core.DB_PASSWORD, server_core.VAULT_KEY, *([MODEL_KEY] if ns.model_key else []))
+        for needed in needs:
             if not creds.get(needed):
                 raise server_core.NotReadyError(f"the credential {needed} is missing")
     except server_core.NotReadyError as exc:
@@ -271,10 +347,14 @@ def main(  # noqa: PLR0913  # the real world (env, network, clock, database) is 
         if keyring is None:
             return 1
 
-        async def run() -> tuple[list[ImportLine], list[Skipped]]:
+        async def run() -> tuple[list[ImportLine], list[Skipped]] | LocalKeyResult:
             url = await prepare(server_core.admin_url(creds[server_core.DB_PASSWORD]))
             db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=2))
             try:
+                if ns.model_key:
+                    return await import_model_key(
+                        db, keyring, creds, tenant=laptop_db.LAPTOP_TENANT, clock=clock
+                    )
                 return await import_keys(
                     db, keyring, creds, config=ns.config, attest=frozenset(ns.attest), found=found,
                     tenant=laptop_db.LAPTOP_TENANT, transport=transport, clock=clock,
@@ -283,12 +363,15 @@ def main(  # noqa: PLR0913  # the real world (env, network, clock, database) is 
                 await db.close()
 
         try:
-            lines, skipped = asyncio.run(run())
+            done = asyncio.run(run())
         except StoreError as exc:
             print(
                 f"import: the server's database could not be used ({exc.code.value}); nothing was imported."
             )
             return 1
+    if isinstance(done, LocalKeyResult):
+        return said_model_key(done)
+    lines, skipped = done
     return said(lines, skipped, found)
 
 

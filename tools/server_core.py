@@ -39,11 +39,16 @@ otherwise; the config folder is ``/opt/agentzaaheen/config`` unless ``--config``
       chat: http://127.0.0.1:8766     # required
       embed: http://127.0.0.1:8767    # the meaning model, if it has its own address
       search: http://127.0.0.1:8768   # our own SearXNG, if it has its own address
+      key: true                       # the model servers answer only calls with their key
 
   handed on as ``--model-url``, ``--embed-url`` and ``--search-url`` with
-  ``--meaning``. The dashboard writes them as the tenant's hosts **once**,
-  while it has none (loopback is private, so customer data, documents and
-  search words may go there); from then on Customize → Models decides, so
+  ``--meaning``; ``key: true`` adds ``--model-key-local``: the chat and meaning
+  hosts then name our server model's key slot (the llama-servers are started
+  with ``--api-key-file``; seal the key once with
+  ``tools.import_connector_keys --model-key``). SearXNG takes none. The
+  dashboard writes them as the tenant's hosts **once**, while it has none
+  (loopback is private, so customer data, documents and search words may go
+  there); from then on Customize → Models decides, so
   moving the model to another machine is a change on that page, never here.
   Keep the file: it still turns meaning search on.
 - ``otel.txt`` (``endpoint=…`` and ``user=…`` lines) with the credential
@@ -139,6 +144,7 @@ SENDERS = {
 }
 MODEL_HOSTS = "model-hosts.yaml"
 MODEL_JOBS = {"chat": "--model-url", "embed": "--embed-url", "search": "--search-url"}
+MODEL_KEY = "key"  # model-hosts.yaml's ``key: true``: the local model servers need our model's key
 OTEL = "otel.txt"
 OTEL_TOKEN = "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN"  # noqa: S105  # nosec B105  # a credential's name, not a secret
 COMPANY = "company-knowledge.yaml"
@@ -177,15 +183,17 @@ def model_options(path: Path) -> list[str]:
     """The first start's model hosts from ``model-hosts.yaml``, as the dashboard's options, with meaning on.
 
     The file names ``chat:`` (required) and may name ``embed:`` and ``search:``, one address each; the
-    dashboard checks each address itself. Anything else is refused, saying what to fix.
+    dashboard checks each address itself. ``key: true`` says the model servers answer only calls with
+    our server model's key (``--model-key-local``). Anything else is refused, saying what to fix.
     """
     try:
         listed = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError):
         raise NotReadyError(f"{path} could not be read as YAML; fix it or remove it") from None
+    listed = dict(listed) if isinstance(listed, dict) else {}
+    key = listed.pop(MODEL_KEY, False)
     if (
-        not isinstance(listed, dict)
-        or not set(listed) <= MODEL_JOBS.keys()
+        not set(listed) <= MODEL_JOBS.keys()
         or not all(isinstance(url, str) and url.strip() for url in listed.values())
         or "chat" not in listed
     ):
@@ -193,11 +201,13 @@ def model_options(path: Path) -> list[str]:
             f"{path} must name chat: and may name embed: and search:, one address each"
             " (for example chat: http://127.0.0.1:8766)"
         )
+    if not isinstance(key, bool):
+        raise NotReadyError(f"{path}: key: is true (the model servers need our model's key) or false")
     argv: list[str] = []
     for job, option in MODEL_JOBS.items():
         if job in listed:
             argv += [option, listed[job].strip()]
-    return [*argv, "--meaning"]
+    return [*argv, *(["--model-key-local"] if key else []), "--meaning"]
 
 
 def otel_options(path: Path, env: Mapping[str, str]) -> list[str]:

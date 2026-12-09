@@ -137,11 +137,17 @@ def test_refused_urls(url: str) -> None:
     assert caught.value.net_code is NetErrorCode.BLOCKED
 
 
-def test_a_key_is_never_sent_over_plain_http() -> None:
-    with pytest.raises(NetError) as caught:
-        ModelClient(LOCAL, model="local", api_key=SecretStr(FAKE_KEY))
-    assert caught.value.net_code is NetErrorCode.BLOCKED
-    assert FAKE_KEY not in str(caught.value)
+def test_a_key_goes_over_plain_http_to_this_machine_only() -> None:
+    # Loopback never leaves the machine: our server's own llama-servers answer only calls with the key.
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return answer("ok")(request)
+
+    assert ask(handler, api_key=SecretStr(FAKE_KEY)) == "ok"
+    assert str(seen[0].url) == "http://127.0.0.1:8766/v1/chat/completions"
+    assert seen[0].headers["Authorization"] == f"Bearer {FAKE_KEY}"
 
 
 # ---------------------------------------------------------------- failures
@@ -482,12 +488,29 @@ def test_a_model_key_that_cannot_be_opened_sends_nothing_and_is_an_auth_error() 
     assert seen == []
 
 
-def test_the_model_key_is_never_sent_over_plain_http() -> None:
+def test_the_model_key_goes_to_this_machines_own_model_for_each_call() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return answer("ok")(request)
+
     key, opened = model_keys(MODEL_KEY)
+    assert ask(handler, model_key=key) == "ok"
+    assert len(opened) == 1
+    assert seen[0].url.scheme == "http"
+    assert seen[0].url.host == "127.0.0.1"
+    assert seen[0].headers["Authorization"] == f"Bearer {MODEL_KEY}"
+    assert "CF-Access-Client-Secret" not in seen[0].headers
+
+
+def test_the_server_token_is_refused_over_plain_http_even_with_the_model_key() -> None:
+    key, opened_keys = model_keys(MODEL_KEY)
+    token, opened_tokens = tokens(TOKEN_SECRET)
     with pytest.raises(NetError) as caught:
-        ModelClient(LOCAL, model="local", model_key=key)
+        ModelClient(LOCAL, model="local", access=token, model_key=key)
     assert caught.value.net_code is NetErrorCode.BLOCKED
-    assert opened == []
+    assert opened_keys == opened_tokens == []
 
 
 def test_the_model_key_comes_from_one_place_only() -> None:
@@ -599,6 +622,20 @@ def test_meanings_carry_the_server_token_and_the_model_key_like_a_chat() -> None
     assert seen[0].headers["Authorization"] == f"Bearer {MODEL_KEY}"
     assert seen[0].headers["CF-Access-Client-Secret"] == TOKEN_SECRET
     assert str(seen[0].url) == f"https://{SERVER}/v1/embeddings"
+    assert len(opened) == 1
+
+
+def test_meanings_carry_the_model_key_to_this_machines_meaning_model() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return meanings([1.0])(request)
+
+    key, opened = model_keys(MODEL_KEY)
+    assert embed(handler, ["q"], "http://127.0.0.1:8767", model_key=key) == [[1.0]]
+    assert str(seen[0].url) == "http://127.0.0.1:8767/v1/embeddings"
+    assert seen[0].headers["Authorization"] == f"Bearer {MODEL_KEY}"
     assert len(opened) == 1
 
 

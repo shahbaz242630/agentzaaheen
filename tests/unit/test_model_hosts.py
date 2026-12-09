@@ -356,3 +356,43 @@ def test_the_routes_without_rows_are_the_hosts_the_import_writes() -> None:
         assert host.imported
         assert data_allowed(host, "customer_data", now=NOW)
     assert meaning_model(routes.embed) == MeaningModel(IMPORTED_MEANING, IMPORTED_MEANING_SIZE)
+
+
+# ---------------------------------------------------------------- the local model's own key
+
+
+def test_with_the_local_key_the_model_servers_on_this_machine_name_our_model_s_key() -> None:
+    hosts = first_hosts(
+        CHAT,
+        private=True,
+        search=False,
+        now=NOW,
+        embed=JobAddress(MEANING, private=True),
+        searcher=JobAddress(SEARXNG, private=True),
+        local_key=True,
+    )
+    (chat, _), (meaning, _), (search, _) = hosts
+    for row in (chat, meaning):  # the key goes over plain http only to this machine; never the token
+        assert (row.auth, row.key_ref, row.access_ref) == ("bearer", KEY_REF, None)
+    assert (search.auth, search.key_ref, search.access_ref) == ("none", None, None)  # SearXNG takes none
+    for row, _ in hosts:
+        assert (row.trust, row.changed_by, row.step_up_at) == ("private", IMPORTER, None)
+
+
+def test_the_local_key_changes_nothing_over_https_or_off_this_machine() -> None:
+    ours, _ = first_host(OUR_SERVER, private=True, search=True, now=NOW, local_key=True)
+    assert (ours.auth, ours.key_ref, ours.access_ref) == ("bearer_access", KEY_REF, ACCESS_REF)
+    named, _ = first_host("http://localhost:8766", private=False, search=False, now=NOW, local_key=True)
+    assert (named.auth, named.key_ref) == ("none", None)  # a name could be re-pointed: never a key
+
+
+def test_the_import_and_the_routes_hand_on_the_local_key() -> None:
+    caught = _own_import(CHAT, OwnAddresses(MEANING, SEARXNG, local_key=True))
+    assert caught["local_key"] is True
+    assert _own_import(CHAT, OwnAddresses())["local_key"] is False
+    routes = flag_routes(CHAT, lambda: NOW, OwnAddresses(MEANING, SEARXNG, local_key=True))
+    assert routes.chat is not None
+    assert routes.embed is not None
+    assert routes.search is not None
+    assert (routes.chat.key_ref, routes.embed.key_ref, routes.search.key_ref) == (KEY_REF, KEY_REF, None)
+    assert routes.chat.imported  # today's trust, as before
