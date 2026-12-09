@@ -11,6 +11,7 @@ address the client calls. The database is faked here; the real one is in
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -19,16 +20,29 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import SecretStr
 
-from agentzaaheen.core.policy import HostSummary, first_host
-from agentzaaheen.core.policy.model_hosts import ACCESS_REF, IMPORT_LABEL, IMPORT_UPSTREAM, IMPORTER, KEY_REF
+from agentzaaheen.core.llm_gateway.meaning import MeaningModel
+from agentzaaheen.core.policy import HostSummary, JobAddress, data_allowed, first_host, first_hosts
+from agentzaaheen.core.policy.model_hosts import (
+    ACCESS_REF,
+    IMPORT_LABEL,
+    IMPORT_UPSTREAM,
+    IMPORTER,
+    KEY_REF,
+    MEANING_LABEL,
+    SEARCH_LABEL,
+    SEARXNG_MODEL,
+)
+from agentzaaheen.core.policy.model_routes import IMPORTED_MEANING, IMPORTED_MEANING_SIZE, meaning_model
 from agentzaaheen.core.store import Database, StoreError, StoreErrorCode
 from tests.unit.test_log_door_lines import lines
 from tools import dashboard_models
 from tools.dashboard_models import (
     OUR_MODEL_HOST,
     LaptopModelHosts,
+    OwnAddresses,
     clean_model_url,
     flag_is_our_server,
+    flag_routes,
     import_model_url,
 )
 
@@ -214,3 +228,131 @@ def test_the_route_s_view_reads_through_the_switches() -> None:
             return [summary]
 
     assert asyncio.run(LaptopModelHosts(Switches()).read()) == [summary]  # type: ignore[arg-type]  # a stand-in
+
+
+# ---------------------------------------------------------------- jobs at their own addresses (our server)
+
+CHAT = "http://127.0.0.1:8766"
+MEANING = "http://127.0.0.1:8767"
+SEARXNG = "http://127.0.0.1:8768"
+
+
+def test_with_no_own_address_the_first_set_is_exactly_the_first_host() -> None:
+    ((row, jobs),) = first_hosts(OUR_SERVER, private=True, search=True, now=NOW)
+    before, before_jobs = first_host(OUR_SERVER, private=True, search=True, now=NOW)
+    assert replace(row, host_id=before.host_id) == before
+    assert jobs == before_jobs
+
+
+def test_meaning_and_search_at_their_own_loopback_ports_get_their_own_private_hosts() -> None:
+    hosts = first_hosts(
+        CHAT,
+        private=True,
+        search=False,
+        now=NOW,
+        embed=JobAddress(MEANING, private=True),
+        searcher=JobAddress(SEARXNG, private=True),
+    )
+    (chat, chat_jobs), (meaning, meaning_jobs), (search, search_jobs) = hosts
+    assert (chat.label, chat.base_url) == (IMPORT_LABEL, CHAT)
+    assert chat.uses == {"chat"}
+    assert chat_jobs == ("level2", "level2b")
+    assert (meaning.label, meaning.kind, meaning.base_url, meaning.upstream_model) == (
+        MEANING_LABEL,
+        "openai_compatible",
+        MEANING,
+        IMPORT_UPSTREAM,
+    )
+    assert meaning.uses == {"embed"}
+    assert meaning_jobs == ("embed",)
+    assert (search.label, search.kind, search.base_url, search.upstream_model) == (
+        SEARCH_LABEL,
+        "searxng",
+        SEARXNG,
+        SEARXNG_MODEL,
+    )
+    assert search.uses == {"search"}
+    assert search_jobs == ("search",)
+    for row, _ in hosts:  # loopback: private, no key ever over plain http, written by the importer
+        assert (row.trust, row.auth, row.key_ref, row.access_ref) == ("private", "none", None, None)
+        assert (row.changed_by, row.step_up_at, row.changed_at) == (IMPORTER, None, NOW)
+    assert len({row.host_id for row, _ in hosts}) == 3
+
+
+def test_search_at_its_own_address_takes_search_from_our_server_and_keeps_its_slots_rule() -> None:
+    (chat, chat_jobs), (search, search_jobs) = first_hosts(
+        OUR_SERVER, private=True, search=True, now=NOW, searcher=JobAddress(ELSEWHERE, private=False)
+    )
+    assert chat.uses == {"chat", "embed"}
+    assert chat_jobs == ("level2", "level2b", "embed")
+    assert (search.trust, search.auth, search.key_ref, search.access_ref) == (
+        "cloud",
+        "bearer_access",
+        KEY_REF,
+        ACCESS_REF,
+    )
+    assert search_jobs == ("search",)
+
+
+def _own_import(model_url: str, own: OwnAddresses) -> dict[str, Any]:
+    caught: dict[str, Any] = {}
+
+    async def fake_import(_db: object, tenant: UUID, base: str, **flags: Any) -> bool:
+        caught.update(tenant=tenant, base=base, **flags)
+        return True
+
+    async def fake_open(_settings: object) -> SimpleNamespace:
+        async def close() -> None:
+            return None
+
+        return SimpleNamespace(close=close)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dashboard_models, "import_model_host", fake_import)
+        patch.setattr(Database, "open", fake_open)
+        assert import_model_url(PRETEND_DB, TENANT, model_url, clock=lambda: NOW, own=own)
+    return caught
+
+
+def test_the_import_hands_on_the_own_addresses_cleaned_with_today_s_trust_rule() -> None:
+    caught = _own_import(CHAT, OwnAddresses(f"{MEANING}/", SEARXNG))
+    assert caught["embed"] == JobAddress(MEANING, private=True)  # cleaned as the model client cleans it
+    assert caught["searcher"] == JobAddress(SEARXNG, private=True)
+    assert (caught["base"], caught["private"], caught["search"]) == (CHAT, True, False)
+
+
+def test_without_own_addresses_the_import_is_as_before() -> None:
+    caught = _own_import(CHAT, OwnAddresses())
+    assert (caught["embed"], caught["searcher"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        (SEARXNG, JobAddress(SEARXNG, private=True)),  # this computer's own SearXNG
+        (OUR_SERVER, JobAddress(OUR_SERVER, private=True)),  # our server through the tunnel
+        (ELSEWHERE, JobAddress(ELSEWHERE, private=False)),  # any other https host: cloud
+        ("http://localhost:8768", JobAddress("http://localhost:8768", private=False)),  # refused: as given
+    ],
+)
+def test_each_own_address_gets_today_s_trust_rule(given: str, expected: JobAddress) -> None:
+    assert OwnAddresses(search_url=given).search() == expected
+    assert OwnAddresses(embed_url=given).embed() == expected
+
+
+def test_the_routes_without_rows_are_the_hosts_the_import_writes() -> None:
+    routes = flag_routes(CHAT, lambda: NOW, OwnAddresses(MEANING, SEARXNG))
+    assert routes.chat is not None
+    assert routes.embed is not None
+    assert routes.search is not None
+    assert (routes.chat.base_url, routes.embed.base_url, routes.search.base_url) == (CHAT, MEANING, SEARXNG)
+    assert routes.host_for("level2b") == routes.chat
+    assert (routes.embed.label, routes.search.label, routes.search.kind) == (
+        MEANING_LABEL,
+        SEARCH_LABEL,
+        "searxng",
+    )
+    for host in (routes.chat, routes.embed, routes.search):  # today's trust until a test says otherwise
+        assert host.imported
+        assert data_allowed(host, "customer_data", now=NOW)
+    assert meaning_model(routes.embed) == MeaningModel(IMPORTED_MEANING, IMPORTED_MEANING_SIZE)

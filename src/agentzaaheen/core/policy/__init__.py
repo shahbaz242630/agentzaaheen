@@ -122,7 +122,14 @@ from agentzaaheen.core.policy.model_host_control import (
     HostVerdict,
     ModelHostControl,
 )
-from agentzaaheen.core.policy.model_hosts import HostSummary, ModelHosts, first_host, import_model_host
+from agentzaaheen.core.policy.model_hosts import (
+    HostSummary,
+    JobAddress,
+    ModelHosts,
+    first_host,
+    first_hosts,
+    import_model_host,
+)
 from agentzaaheen.core.policy.model_key import (
     ModelKeyControl,
     ModelKeyStatus,
@@ -250,6 +257,7 @@ __all__ = [
     "ImportLine",
     "InviteCode",
     "InviteMade",
+    "JobAddress",
     "KeyImport",
     "KillSwitches",
     "Ledger",
@@ -327,6 +335,7 @@ __all__ = [
     "decide",
     "display_names",
     "first_host",
+    "first_hosts",
     "from_model_url",
     "give_purpose",
     "import_model_host",

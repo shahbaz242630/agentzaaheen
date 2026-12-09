@@ -1,8 +1,9 @@
 """Agent Zaaheen on our server (F17 slice 7): the dashboard program, run by systemd, on 127.0.0.1 only.
 
-The server is on all day, so the 05:00 summaries and the 07:00 briefing can be
-made there instead of on the laptop. This starts the same program the laptop
-runs (``tools.dashboard --switches``), with three differences:
+The server is on all day, and it is the only live copy (the laptop's copy is
+retired): it does everything the laptop's copy did. This starts the same
+program (``tools.dashboard --switches``) with what is in the config folder and
+the service's credentials, with these differences:
 
 - **Secrets come from systemd credentials**, never from files we write or
   from the environment: systemd decrypts each one into ``$CREDENTIALS_DIRECTORY``
@@ -13,10 +14,49 @@ runs (``tools.dashboard --switches``), with three differences:
 - **The database** is the server's Postgres on 127.0.0.1, set up the same way
   as the laptop's (roles, migrations, the tenant and the install's own workspace;
   our projects are already in it, and a fresh install starts with none).
-- **Nothing reaches the phone unless ``--send`` is given.** The laptop sends
-  the alerts and the briefing until the server has proved itself; two senders
-  would mean two of everything. With ``--send`` the ntfy topic and the
-  Healthchecks briefing ping are used, if their credentials are there.
+- **Nothing reaches the phone unless ``--send`` is given.** With ``--send`` the
+  ntfy topic and the Healthchecks briefing ping are used, if their credentials
+  are there.
+
+**What is read, and from where.** Each part is turned on only when what it
+needs is there, and left out (said once at start, when that is a surprise)
+otherwise; the config folder is ``/opt/agentzaaheen/config`` unless ``--config``:
+
+- ``uptime.yaml``, ``supabase.yaml``, ``keys.yaml``, ``domains.yaml``,
+  ``fixes.yaml``, ``healthchecks.yaml``, ``knowledge.yaml`` (each project's
+  product documents, read from its GitHub repository) and the ``briefs/``
+  folder: handed on as the laptop's options of the same names.
+- ``slo.yaml`` with ``checker-db.txt`` (``ACCOUNT_ID/DATABASE_ID``) and the
+  checker's D1 key: the uptime targets.
+- ``company-knowledge.yaml`` (our own documents, for the Board's chat): its
+  paths are read from the documents folder (``--docs-root``, by default
+  ``/opt/agentzaaheen/docs-root``, holding ``docs/…`` as the repository folder
+  does on the laptop), handed on as ``--company-root``. The app folder is a
+  clean copy of the code and our documents are never in git, so they get their
+  own folder rather than a path next to the list.
+- ``model-hosts.yaml``: the first start's model hosts (ADR-046)::
+
+      chat: http://127.0.0.1:8766     # required
+      embed: http://127.0.0.1:8767    # the meaning model, if it has its own address
+      search: http://127.0.0.1:8768   # our own SearXNG, if it has its own address
+
+  handed on as ``--model-url``, ``--embed-url`` and ``--search-url`` with
+  ``--meaning``. The dashboard writes them as the tenant's hosts **once**,
+  while it has none (loopback is private, so customer data, documents and
+  search words may go there); from then on Customize → Models decides, so
+  moving the model to another machine is a change on that page, never here.
+  Keep the file: it still turns meaning search on.
+- ``otel.txt`` (``endpoint=…`` and ``user=…`` lines) with the credential
+  ``GRAFANA_WRITE_TOKEN_AGENTZAAHEEN``: traces to Grafana.
+- The credentials ``HEALTHCHECKS_READ_KEY_AGENTZAAHEEN``,
+  ``EXA_API_KEY_AGENTZAAHEEN`` and ``TAVILY_API_KEY_AGENTZAAHEEN`` turn on
+  the Healthchecks reader and the two outside web searches.
+- **What the app keeps** (the customer-name key, made on the Customize page,
+  and the monthly search counts) goes in the state folder: ``$STATE_DIRECTORY``
+  (systemd's ``StateDirectory=agentzaaheen``), else ``--state``, by default
+  ``/var/lib/agentzaaheen``. The service's user has no home folder, so the
+  laptop's defaults cannot be used here.
+- **Never** ``--folders``: folders are the laptop's only (F18, ADR-SEC-012).
 
 **Keys move into the vault once (F21).** ``tools.import_connector_keys
 --from-credentials`` (run by hand, once) reads the same credentials, proves
@@ -50,21 +90,25 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from urllib.parse import quote
 
+import yaml
 from pydantic import SecretStr
 
 from tools import dashboard, laptop_db
 
 CREDENTIALS = "CREDENTIALS_DIRECTORY"
+STATE = "STATE_DIRECTORY"  # set by systemd when the unit says StateDirectory=agentzaaheen
 DB_PASSWORD = "postgres_password"  # noqa: S105  # nosec B105  # a credential's name, not a secret
 VAULT_KEY = "vault_key"
 DB_HOST = "127.0.0.1"
 DB_PORT = 5432
 CONFIG = Path("/opt/agentzaaheen/config")
+DOCS_ROOT = Path("/opt/agentzaaheen/docs-root")
+STATE_DIR = Path("/var/lib/agentzaaheen")
 LOG_DIR = Path("/var/log/agentzaaheen")
 PAGE = (
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Agent Zaaheen server</title></head>'
     "<body><p>Agent Zaaheen is running on the server: it makes the daily summaries and the morning"
-    " briefing. There is no dashboard page here yet; use the laptop's.</p></body></html>\n"
+    " briefing. There is no dashboard page here; start the service with --ui to serve it.</p></body></html>\n"
 )
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
 # Which credential turns on which reader; the Supabase tokens are named inside supabase.yaml.
@@ -73,13 +117,31 @@ GITHUB_TOKEN = "GITHUB_READ_TOKEN_AGENTZAAHEEN"  # noqa: S105  # nosec B105  # a
 READERS = {
     PADDLE_KEY: "--paddle-key-env",
     GITHUB_TOKEN: "--github-token-env",
+    "HEALTHCHECKS_READ_KEY_AGENTZAAHEEN": "--healthchecks-key-env",
+    "EXA_API_KEY_AGENTZAAHEEN": "--exa-key-env",
+    "TAVILY_API_KEY_AGENTZAAHEEN": "--tavily-key-env",
 }
+# Each list in the config folder that is handed on as it is, under the laptop's option of the same name.
+LISTS = (
+    ("--uptime", "uptime.yaml"),
+    ("--supabase", "supabase.yaml"),
+    ("--keys", "keys.yaml"),
+    ("--healthchecks", "healthchecks.yaml"),
+    ("--domains", "domains.yaml"),
+    ("--fixes", "fixes.yaml"),
+    ("--knowledge", "knowledge.yaml"),
+)
 # Uptime targets need the checker's D1 key, slo.yaml and which D1 (checker-db.txt: ACCOUNT_ID/DATABASE_ID).
 CHECKER_KEY = "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN"
 SENDERS = {
     "AGENTZAAHEEN_NTFY_TOPIC": "--ntfy-topic-env",
     "AGENTZAAHEEN_BRIEFING_PING_URL": "--briefing-ping-env",
 }
+MODEL_HOSTS = "model-hosts.yaml"
+MODEL_JOBS = {"chat": "--model-url", "embed": "--embed-url", "search": "--search-url"}
+OTEL = "otel.txt"
+OTEL_TOKEN = "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN"  # noqa: S105  # nosec B105  # a credential's name, not a secret
+COMPANY = "company-knowledge.yaml"
 
 
 class NotReadyError(Exception):
@@ -111,12 +173,76 @@ def private_copy(text: str, folder: Path) -> Path:
     return path
 
 
-def plan(
-    creds: Mapping[str, str], vault_key: Path, config: Path, *, send: bool, pages: bool = False
+def model_options(path: Path) -> list[str]:
+    """The first start's model hosts from ``model-hosts.yaml``, as the dashboard's options, with meaning on.
+
+    The file names ``chat:`` (required) and may name ``embed:`` and ``search:``, one address each; the
+    dashboard checks each address itself. Anything else is refused, saying what to fix.
+    """
+    try:
+        listed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        raise NotReadyError(f"{path} could not be read as YAML; fix it or remove it") from None
+    if (
+        not isinstance(listed, dict)
+        or not set(listed) <= MODEL_JOBS.keys()
+        or not all(isinstance(url, str) and url.strip() for url in listed.values())
+        or "chat" not in listed
+    ):
+        raise NotReadyError(
+            f"{path} must name chat: and may name embed: and search:, one address each"
+            " (for example chat: http://127.0.0.1:8766)"
+        )
+    argv: list[str] = []
+    for job, option in MODEL_JOBS.items():
+        if job in listed:
+            argv += [option, listed[job].strip()]
+    return [*argv, "--meaning"]
+
+
+def otel_options(path: Path, env: Mapping[str, str]) -> list[str]:
+    """Tracing to Grafana from ``otel.txt`` (``endpoint=`` and ``user=`` lines) and the write token.
+
+    Without the token credential tracing is left off and said; a file without both lines is refused.
+    """
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        values[name.strip()] = value.strip()
+    if not values.get("endpoint") or not values.get("user"):
+        raise NotReadyError(f"{path} must have an endpoint=... line and a user=... line; fix it or remove it")
+    if OTEL_TOKEN not in env:
+        _left_out(
+            f"traces are not sent: {path.name} is there but the credential {OTEL_TOKEN} is not; add it to"
+            " the unit (LoadCredentialEncrypted=) and restart to send them"
+        )
+        return []
+    return [
+        *("--otel-token-env", OTEL_TOKEN),
+        *("--otel-endpoint", values["endpoint"]),
+        *("--otel-user", values["user"]),
+    ]
+
+
+def _left_out(text: str) -> None:
+    """Say once at start that a part is left out, why, and what turns it on."""
+    print(f"server: {text}.")
+
+
+def plan(  # noqa: PLR0913  # the credentials, the vault key, the folders, and two switches
+    creds: Mapping[str, str],
+    vault_key: Path,
+    config: Path,
+    *,
+    send: bool,
+    pages: bool = False,
+    state: Path = STATE_DIR,
+    docs_root: Path = DOCS_ROOT,
 ) -> tuple[list[str], dict[str, str]]:
     """The dashboard's options and the environment it reads its keys from.
 
-    ``pages``: the real UI is served, so sign-in is on; otherwise none is (ADR-SEC-010).
+    ``pages``: the real UI is served, so sign-in is on; otherwise none is (ADR-SEC-010). ``state`` is
+    where the app keeps what it makes; ``docs_root`` is where our own documents are read from.
     """
     for needed in (DB_PASSWORD, VAULT_KEY):
         if not creds.get(needed):
@@ -126,25 +252,52 @@ def plan(
     if not pages:
         # No sign-in: this copy serves no pages and answers only on 127.0.0.1 (ADR-SEC-010).
         argv.insert(1, "--no-sign-in")
+    # The service's user has no home folder: what the app keeps lives in the state folder.
+    argv += ["--names-key", str(state / "keys" / "names.key")]
+    argv += ["--search-usage", str(state / "search" / "usage.json")]
     for name, option in READERS.items():
         if name in env:
             argv += [option, name]
-    for option, file in (
-        ("--uptime", "uptime.yaml"),
-        ("--supabase", "supabase.yaml"),
-        ("--keys", "keys.yaml"),
-    ):
-        if (config / file).is_file():
-            argv += [option, str(config / file)]
-    checker_db = config / "checker-db.txt"
-    if CHECKER_KEY in env and (config / "slo.yaml").is_file() and checker_db.is_file():
-        argv += ["--slo", str(config / "slo.yaml"), "--checker-db-key-env", CHECKER_KEY]
-        argv += ["--checker-db", checker_db.read_text(encoding="utf-8").strip()]
+    argv += _config_options(config, env, docs_root)
     if send:
         for name, option in SENDERS.items():
             if name in env:
                 argv += [option, name]
     return argv, env
+
+
+def _config_options(config: Path, env: Mapping[str, str], docs_root: Path) -> list[str]:
+    """What the config folder turns on: the lists, the briefs, our documents, the model, tracing, the SLOs."""
+    argv: list[str] = []
+    for option, file in LISTS:
+        if (config / file).is_file():
+            argv += [option, str(config / file)]
+    if (config / "briefs").is_dir():
+        argv += ["--briefs", str(config / "briefs")]
+    argv += _company(config / COMPANY, docs_root)
+    if (config / MODEL_HOSTS).is_file():
+        argv += model_options(config / MODEL_HOSTS)
+    if (config / OTEL).is_file():
+        argv += otel_options(config / OTEL, env)
+    checker_db = config / "checker-db.txt"
+    if CHECKER_KEY in env and (config / "slo.yaml").is_file() and checker_db.is_file():
+        argv += ["--slo", str(config / "slo.yaml"), "--checker-db-key-env", CHECKER_KEY]
+        argv += ["--checker-db", checker_db.read_text(encoding="utf-8").strip()]
+    return argv
+
+
+def _company(listed: Path, docs_root: Path) -> list[str]:
+    """Our own documents' list, read from the documents folder; left out (and said) without that folder."""
+    if not listed.is_file():
+        return []
+    if not docs_root.is_dir():
+        _left_out(
+            f"our own documents are not read for the Board's chat: {listed.name} is there but the documents"
+            f" folder {docs_root} is not; copy the documents there (the list's paths are read from it,"
+            " e.g. docs/...) and restart"
+        )
+        return []
+    return ["--company-knowledge", str(listed), "--company-root", str(docs_root)]
 
 
 def main(
@@ -160,7 +313,18 @@ def main(
         "--config",
         type=Path,
         default=CONFIG,
-        help="the folder with uptime.yaml, supabase.yaml, keys.yaml, slo.yaml and checker-db.txt",
+        help="the folder with the lists (uptime.yaml, model-hosts.yaml, otel.txt …; see the module's notes)",
+    )
+    parser.add_argument(
+        "--docs-root",
+        type=Path,
+        default=DOCS_ROOT,
+        help="the folder company-knowledge.yaml's paths are read from (it holds docs/...)",
+    )
+    parser.add_argument(
+        "--state",
+        type=Path,
+        help=f"where the app keeps what it makes (default: $STATE_DIRECTORY, else {STATE_DIR})",
     )
     parser.add_argument(
         "--ui",
@@ -199,6 +363,7 @@ def main(
         print(f"server: not started: {exc}.")
         return 1
     password = creds.get(DB_PASSWORD, "")
+    state = ns.state or Path(outer.get(STATE) or STATE_DIR)
 
     async def prepare() -> SecretStr | None:
         return await laptop_db.set_up(admin_url(password))
@@ -206,10 +371,23 @@ def main(
     with tempfile.TemporaryDirectory(prefix="agentzaaheen-") as private:  # 0700, removed on exit
         folder = Path(private)
         try:
-            options, env = plan(creds, folder / VAULT_KEY, ns.config, send=ns.send, pages=ns.ui is not None)
+            options, env = plan(
+                creds,
+                folder / VAULT_KEY,
+                ns.config,
+                send=ns.send,
+                pages=ns.ui is not None,
+                state=state,
+                docs_root=ns.docs_root,
+            )
         except NotReadyError as exc:
             print(f"server: not started: {exc}.")
             return 1
+        if not state.is_dir():
+            _left_out(
+                f"the state folder {state} is missing, so the customer-name key cannot be made and email"
+                " drafts are held; add StateDirectory=agentzaaheen to the unit (or give --state) and restart"
+            )
         private_copy(creds[VAULT_KEY], folder)
         if ns.ui is None:
             (folder / "index.html").write_text(PAGE, encoding="utf-8")
@@ -220,9 +398,14 @@ def main(
                 options += ["--recover-owner", *([ns.recover_owner] if ns.recover_owner else [])]
                 if ns.keep_other_passkeys:
                     options.append("--keep-other-passkeys")
+        model = (
+            "the first model hosts from model-hosts.yaml (used only while none is saved)"
+            if "--model-url" in options
+            else "no model-hosts.yaml (only the model hosts saved in Customize, Models)"
+        )
         print(
-            f"server: starting with {len(env)} keys; phone {'on' if ns.send else 'off (the laptop sends)'}; "
-            f"{'the dashboard with sign-in' if ns.ui is not None else 'no pages, no sign-in'}."
+            f"server: starting with {len(env)} keys; phone {'on' if ns.send else 'off (start with --send)'}; "
+            f"{'the dashboard with sign-in' if ns.ui is not None else 'no pages, no sign-in'}; {model}."
         )
         result: int = start(options, environ=env, static_dir=static, prepare=prepare)
     return result

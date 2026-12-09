@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-from tools import laptop_db, server_core
+from tools import dashboard, laptop_db, server_core
 from tools.server_core import NotReadyError, admin_url, credentials, plan
 
 ODD = "a@b/c:1"  # made up here: characters a database address must quote
@@ -278,3 +278,213 @@ def test_a_ui_folder_without_a_page_is_refused(
     assert code == 1
     assert seen == {}
     assert "no built UI" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- parity with the laptop's copy
+
+MORE_KEYS = {
+    "HEALTHCHECKS_READ_KEY_AGENTZAAHEEN": "hc_x",
+    "EXA_API_KEY_AGENTZAAHEEN": "exa_x",
+    "TAVILY_API_KEY_AGENTZAAHEEN": "tvly_x",
+    "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN": "glc_x",
+}
+MODELS = "chat: http://127.0.0.1:8766\nembed: http://127.0.0.1:8767\nsearch: http://127.0.0.1:8768\n"
+OTEL = "endpoint=https://otlp.example.com/otlp\nuser=123456\n"  # made up here
+
+
+@pytest.fixture
+def everything(creds: Path, config: Path, tmp_path: Path) -> Path:
+    """The config folder with every list, and the credentials with every key the laptop used."""
+    for name, value in MORE_KEYS.items():
+        (creds / name).write_text(value, encoding="utf-8")
+    for name in ("healthchecks", "domains", "fixes", "knowledge", "company-knowledge"):
+        (config / f"{name}.yaml").write_text("{}", encoding="utf-8")
+    (config / "briefs").mkdir()
+    (config / "model-hosts.yaml").write_text(MODELS, encoding="utf-8")
+    (config / "otel.txt").write_text(OTEL, encoding="utf-8")
+    (tmp_path / "docs-root" / "docs").mkdir(parents=True)
+    return config
+
+
+def _full_plan(creds: Path, config: Path, tmp_path: Path) -> list[str]:
+    argv, _env = plan(
+        credentials(creds),
+        creds / "vault_key",
+        config,
+        send=True,
+        state=tmp_path / "state",
+        docs_root=tmp_path / "docs-root",
+    )
+    return argv
+
+
+def test_the_server_hands_on_everything_the_laptop_did(creds: Path, everything: Path, tmp_path: Path) -> None:
+    argv = _full_plan(creds, everything, tmp_path)
+    options = options_of(argv)
+    for option, file in (
+        ("--healthchecks", "healthchecks.yaml"),
+        ("--domains", "domains.yaml"),
+        ("--fixes", "fixes.yaml"),
+        ("--knowledge", "knowledge.yaml"),
+        ("--company-knowledge", "company-knowledge.yaml"),
+    ):
+        assert options[option] == str(everything / file)
+    assert options["--briefs"] == str(everything / "briefs")
+    assert options["--company-root"] == str(tmp_path / "docs-root")
+    assert options["--healthchecks-key-env"] == "HEALTHCHECKS_READ_KEY_AGENTZAAHEEN"
+    assert options["--exa-key-env"] == "EXA_API_KEY_AGENTZAAHEEN"
+    assert options["--tavily-key-env"] == "TAVILY_API_KEY_AGENTZAAHEEN"
+    assert options["--model-url"] == "http://127.0.0.1:8766"
+    assert options["--embed-url"] == "http://127.0.0.1:8767"
+    assert options["--search-url"] == "http://127.0.0.1:8768"
+    assert "--meaning" in argv
+    assert options["--otel-token-env"] == "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN"
+    assert options["--otel-endpoint"] == "https://otlp.example.com/otlp"
+    assert options["--otel-user"] == "123456"
+    assert options["--names-key"] == str(tmp_path / "state" / "keys" / "names.key")
+    assert options["--search-usage"] == str(tmp_path / "state" / "search" / "usage.json")
+    assert "--folders" not in argv  # F18: never on our server
+
+
+def test_the_dashboard_understands_every_option_the_server_hands_on(
+    creds: Path, everything: Path, tmp_path: Path
+) -> None:
+    ns = dashboard._parser().parse_args(_full_plan(creds, everything, tmp_path))
+    assert ns.switches
+    assert ns.meaning
+    assert not ns.folders
+    assert ns.company_root == tmp_path / "docs-root"
+    assert ns.names_key == tmp_path / "state" / "keys" / "names.key"
+    assert (ns.model_url, ns.embed_url, ns.search_url) == (
+        "http://127.0.0.1:8766",
+        "http://127.0.0.1:8767",
+        "http://127.0.0.1:8768",
+    )
+    assert dashboard._own_address_problem(ns) is None
+
+
+def test_with_none_of_the_new_lists_nothing_new_is_handed_on(creds: Path, config: Path) -> None:
+    argv, _env = plan(credentials(creds), creds / "vault_key", config, send=False)
+    options = options_of(argv)
+    assert (
+        not {
+            "--healthchecks",
+            "--domains",
+            "--fixes",
+            "--knowledge",
+            "--briefs",
+            "--company-knowledge",
+            "--embed-url",
+            "--otel-endpoint",
+            "--exa-key-env",
+        }
+        & options.keys()
+    )
+    assert "--meaning" not in argv
+    assert options["--names-key"] == str(server_core.STATE_DIR / "keys" / "names.key")
+
+
+def test_our_own_documents_need_their_folder_and_say_so(
+    creds: Path, everything: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv, _env = plan(
+        credentials(creds), creds / "vault_key", everything, send=False, docs_root=tmp_path / "missing"
+    )
+    assert "--company-knowledge" not in argv
+    assert "--company-root" not in argv
+    out = capsys.readouterr().out
+    assert "our own documents are not read" in out
+    assert str(tmp_path / "missing") in out
+
+
+def test_a_model_list_with_only_the_chat_leaves_meaning_and_search_with_it(creds: Path, config: Path) -> None:
+    (config / "model-hosts.yaml").write_text("chat: ' http://127.0.0.1:8766 '\n", encoding="utf-8")
+    argv, _env = plan(credentials(creds), creds / "vault_key", config, send=False)
+    options = options_of(argv)
+    assert options["--model-url"] == "http://127.0.0.1:8766"
+    assert not {"--embed-url", "--search-url"} & options.keys()
+    assert "--meaning" in argv
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("chat: [", "could not be read as YAML"),
+        ("- http://127.0.0.1:8766\n", "must name chat:"),
+        ("embed: http://127.0.0.1:8767\n", "must name chat:"),
+        ("chat: http://127.0.0.1:8766\nvoice: http://127.0.0.1:9000\n", "must name chat:"),
+        ("chat: ''\n", "must name chat:"),
+        ("chat: 8766\n", "must name chat:"),
+    ],
+)
+def test_a_broken_model_list_stops_the_start_and_says_what_to_fix(
+    creds: Path, config: Path, text: str, said: str
+) -> None:
+    (config / "model-hosts.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(NotReadyError, match=said):
+        plan(credentials(creds), creds / "vault_key", config, send=False)
+
+
+def test_traces_without_their_token_are_left_off_and_said(
+    creds: Path, config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (config / "otel.txt").write_text(OTEL, encoding="utf-8")
+    argv, _env = plan(credentials(creds), creds / "vault_key", config, send=False)
+    assert "--otel-endpoint" not in argv
+    assert "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN is not" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text", ["user=123456\n", "endpoint=https://otlp.example.com/otlp\n", ""])
+def test_a_tracing_file_without_both_lines_stops_the_start(creds: Path, config: Path, text: str) -> None:
+    (config / "otel.txt").write_text(text, encoding="utf-8")
+    with pytest.raises(NotReadyError, match=r"endpoint=\.\.\. line and a user=\.\.\. line"):
+        plan(credentials(creds), creds / "vault_key", config, send=False)
+
+
+def test_main_keeps_what_the_app_makes_in_systemd_s_state_folder(
+    creds: Path, config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    seen: dict[str, Any] = {}
+
+    def start(argv: list[str], **kw: Any) -> int:
+        seen.update(argv=argv)
+        return 0
+
+    code = server_core.main(
+        ["--config", str(config)],
+        environ={"CREDENTIALS_DIRECTORY": str(creds), "STATE_DIRECTORY": str(state)},
+        start=start,
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert options_of(seen["argv"])["--names-key"] == str(state / "keys" / "names.key")
+    assert "state folder" not in out
+    assert "no model-hosts.yaml" in out
+
+
+def test_main_says_when_the_state_folder_is_missing(
+    creds: Path, everything: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, seen = _run(
+        creds,
+        everything,
+        ["--state", str(tmp_path / "no-state"), "--docs-root", str(tmp_path / "docs-root")],
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert options_of(seen["argv"])["--names-key"] == str(tmp_path / "no-state" / "keys" / "names.key")
+    assert "StateDirectory=agentzaaheen" in out
+    assert "the first model hosts from model-hosts.yaml" in out
+    assert options_of(seen["argv"])["--company-root"] == str(tmp_path / "docs-root")
+
+
+def test_main_with_a_broken_model_list_is_not_started(
+    creds: Path, config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (config / "model-hosts.yaml").write_text("- nope\n", encoding="utf-8")
+    code, seen = _run(creds, config, [])
+    assert code == 1
+    assert seen == {}
+    assert "server: not started:" in capsys.readouterr().out

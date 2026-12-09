@@ -313,9 +313,17 @@ def test_stopping_the_dashboard_cancels_a_run_half_way() -> None:
     control = Control()
 
     class Slow(Model):
+        """Thinks for a minute; ``thinking`` is set once the run is waiting on it (no query in flight)."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.thinking = asyncio.Event()
+
         async def chat(
             self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
         ) -> str:
+            self.sent.append(messages)
+            self.thinking.set()
             await asyncio.sleep(60)
             return GOOD
 
@@ -325,10 +333,15 @@ def test_stopping_the_dashboard_cancels_a_run_half_way() -> None:
     async def body() -> None:
         async with lab.open(slow) as laptop:
             await laptop.ask(SHOP)
-            await asyncio.sleep(0.5)
+            # Stop exactly while the model thinks, never at a fixed time: a fixed 0.5 s could land in the
+            # middle of a database query, and asyncpg's cancel request then leaves a socket behind whose
+            # ResourceWarning (an error here) fails whichever later test the garbage collector runs in.
+            await asyncio.wait_for(slow.thinking.wait(), timeout=60)
             await laptop.close()
 
     asyncio.run(body())
+    assert len(slow.sent) == 1
+    assert control.stages == ["thinking"]
     assert only(control)["state"] == "running"
 
 

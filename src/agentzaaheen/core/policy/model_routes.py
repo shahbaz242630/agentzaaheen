@@ -55,7 +55,7 @@ from uuid import UUID
 
 from agentzaaheen.core.llm_gateway import MODELS, ClaudeDoor, ModelEntry, Price
 from agentzaaheen.core.llm_gateway.meaning import MeaningModel
-from agentzaaheen.core.policy.model_hosts import IMPORTER, first_host
+from agentzaaheen.core.policy.model_hosts import IMPORTER, JobAddress, first_hosts
 from agentzaaheen.core.sdk import ModelLevel, get_logger, say
 from agentzaaheen.core.store import (
     Database,
@@ -200,15 +200,23 @@ async def read_routes(db: Database, tenant_id: UUID) -> ModelRoutes | None:
     return resolve(await rows.hosts(), await rows.assignments())
 
 
-def from_model_url(base_url: str, *, private: bool, search: bool, now: datetime) -> ModelRoutes:
-    """What ``--model-url`` meant before there were rows: the very host the one-time import writes.
+def from_model_url(  # noqa: PLR0913  # the address, today's rule, when, and the two own addresses
+    base_url: str,
+    *,
+    private: bool,
+    search: bool,
+    now: datetime,
+    embed: JobAddress | None = None,
+    searcher: JobAddress | None = None,
+) -> ModelRoutes:
+    """What ``--model-url`` meant before there were rows: the very hosts the one-time import writes.
 
     ``base_url`` is cleaned (or, when the model client refuses it, kept as given, so building a client
-    still refuses it and says why); ``private`` and ``search`` are today's rule's answers.
+    still refuses it and says why); ``private`` and ``search`` are today's rule's answers. ``embed`` and
+    ``searcher`` give meaning and search their own hosts, as the import does (:func:`first_hosts`).
     """
-    row, jobs = first_host(base_url, private=private, search=search, now=now)
-    host = host_from_row(row)
-    return ModelRoutes(dict.fromkeys(jobs, host), "model_url")
+    hosts = first_hosts(base_url, private=private, search=search, now=now, embed=embed, searcher=searcher)
+    return ModelRoutes({job: host_from_row(row) for row, jobs in hosts for job in jobs}, "model_url")
 
 
 def data_allowed(host: ModelHost | None, data_class: HostData, *, now: datetime) -> bool:

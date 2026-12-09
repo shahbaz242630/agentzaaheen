@@ -5,7 +5,8 @@ systemd hands it as credentials (``tools.server_core``). This moves each such
 key into the server's vault as a connection, exactly as the Connect page would:
 
 - the same keys the server reads today: ``PADDLE_LIVE_API_KEY_ZAAHEEN`` for
-  Zaaheen's Revenue card, ``GITHUB_READ_TOKEN_AGENTZAAHEEN`` for each project's
+  Zaaheen's Revenue card, ``STRIPE_READ_KEY_ZAAHEEN_COACHING`` for its Stripe card,
+  ``GITHUB_READ_TOKEN_AGENTZAAHEEN`` for each project's
   Code card, and each token the Supabase list (``supabase.yaml``) names;
 - each key runs the **full proof**: its shape, its settings, the read probe and
   the write probe (a key that is not proven read-only is not stored). Paddle
@@ -69,6 +70,8 @@ from tools.dashboard_supabase import supabase_list
 
 PLUGINS_ROOT = Path(__file__).resolve().parent.parent / "src" / "agentzaaheen" / "plugins"
 SUPABASE_LIST = "supabase.yaml"
+# The laptop's restricted read-only Stripe key, handed to the server as a credential of the same name.
+STRIPE_KEY = "STRIPE_READ_KEY_ZAAHEEN_COACHING"
 
 Clock = Callable[[], datetime]
 
@@ -98,6 +101,7 @@ def server_keys(
     return flag_keys(
         paddle_env=server_core.PADDLE_KEY if creds.get(server_core.PADDLE_KEY) else None,
         github_env=server_core.GITHUB_TOKEN if creds.get(server_core.GITHUB_TOKEN) else None,
+        stripe_env=STRIPE_KEY if creds.get(STRIPE_KEY) else None,
         repos={project: repo for project, repo in repos.items() if project in projects},
         backends=backends,
     )
