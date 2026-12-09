@@ -253,7 +253,14 @@ def test_a_good_host_with_any_upstream_name_is_kept(test_db: ScratchDb) -> None:
         for_search=True,
         base_url="http://searxng:8080",
     )
-    _add(test_db, label="claude", kind="anthropic", auth="bearer", key_ref="model:claude/api_key")
+    _add(  # the Anthropic door is always its fixed address (0055)
+        test_db,
+        label="claude",
+        kind="anthropic",
+        base_url="https://api.anthropic.com",
+        auth="bearer",
+        key_ref="model:claude/api_key",
+    )
     assert len(within(test_db, lambda db: ModelHostRows(db.scoped(TENANT)).hosts())) == 3
 
 

@@ -38,9 +38,9 @@ from datetime import datetime, timedelta
 from typing import Literal, Protocol
 from uuid import UUID
 
-from agentzaaheen.core.policy.model_routes import CLOUD_DOORS, PASSED, ModelHost, host_from_row
+from agentzaaheen.core.policy.model_routes import PASSED, ModelHost, host_from_row
 from agentzaaheen.core.sdk import SourceError, elapsed_ms, get_logger, say
-from agentzaaheen.core.store import Database, HostFindings, ModelHostRows
+from agentzaaheen.core.store import Database, HostFindings, HostKind, ModelHostRows
 
 MIN_CONTEXT = 8_192
 WARN_CONTEXT = 16_384
@@ -59,6 +59,9 @@ REFUSED_SMALL_CONTEXT = "model_host.refused_small_context"
 REFUSED_EMBED_SIZE = "model_host.refused_embed_size"
 REFUSED_KIND = "model_host.refused_kind"
 RATE_LIMITED = "model_host.rate_limited"  # not a verdict: nothing was tested
+# Not tested here: the Anthropic door speaks its own protocol. The OpenAI door speaks the OpenAI one, so it
+# is tested like any OpenAI-compatible host (slice 6).
+UNTESTED_KINDS: frozenset[HostKind] = frozenset({"anthropic"})
 # Reported, never written: an outage keeps the last result (until it is stale); a cloud door is not tested.
 NOT_WRITTEN = frozenset({REFUSED_UNAVAILABLE, REFUSED_KIND})
 
@@ -238,7 +241,7 @@ class ModelHostTest:
             return self._refused(
                 HostTestReport(host.label, host.host, None, "limit", code=RATE_LIMITED), source
             )
-        if host.kind in CLOUD_DOORS:
+        if host.kind in UNTESTED_KINDS:
             return self._refused(HostTestReport(host.label, host.host, REFUSED_KIND, "address"), source)
         say(self._log, "model_host_test_started", model=host.label, host=host.host, source=source)
         started = time.monotonic()
@@ -395,7 +398,7 @@ async def record_test(db: Database, tenant_id: UUID, host: ModelHost, report: Ho
 
 def due(host: ModelHost, now: datetime) -> bool:
     """Whether the daily re-test should test ``host`` now: never tested, or tested 23 hours ago or more."""
-    if host.kind in CLOUD_DOORS:
+    if host.kind in UNTESTED_KINDS:
         return False
     return host.tested_at is None or now - host.tested_at >= RETEST_AFTER
 

@@ -342,6 +342,26 @@ def test_the_tiny_completion_sends_fixed_words_and_keeps_only_the_models_name() 
     }
 
 
+def test_openais_own_api_is_asked_with_its_newer_limit_and_no_temperature() -> None:
+    seen: list[httpx.Request] = []
+    payload = {"model": "gpt-model-2026", "choices": [{"message": {"role": "assistant", "content": ""}}]}
+    answered = ask(
+        "https://api.openai.com",
+        json_answer(payload, seen),
+        lambda p: p.complete("gpt-model"),
+        trust="cloud",
+        key=_key,
+    )
+    assert answered == "gpt-model-2026"
+    body = json.loads(seen[0].content)
+    assert body == {
+        "model": "gpt-model",
+        "messages": [{"role": "user", "content": READY_PROMPT}],
+        "max_completion_tokens": READY_MAX_TOKENS,
+        "stream": False,
+    }
+
+
 @pytest.mark.parametrize("payload", [{"choices": []}, {"choices": [{"text": "x"}]}, {"choices": "x"}])
 def test_a_completion_without_a_message_is_bad(payload: object) -> None:
     def question(p: ModelProbe) -> Coroutine[Any, Any, object]:

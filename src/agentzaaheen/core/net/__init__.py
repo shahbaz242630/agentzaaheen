@@ -36,7 +36,7 @@ What it does:
 Public interface:
     ``JsonClient``, ``NetPolicy``, ``DownloadPolicy``, ``NetError``, ``NetErrorCode``,
     ``check_base_url``, ``check_path``, ``check_read_query``, ``ModelClient``, ``check_model_url``,
-    ``ModelProbe``,
+    ``ModelProbe``, ``OpenAIDoor``, ``HostReply``, ``OPENAI_HOST``, ``OPENAI_BASE``,
     ``StatusProbe``, ``check_probe_url``, ``PushClient``, ``NTFY_HOST``,
     ``OtlpSender``, ``check_otlp_endpoint``, ``HeartbeatClient``,
     ``HEALTHCHECKS_PING_HOST``, ``check_ping_url``, ``ClaudeClient``, ``ClaudeReply``,
@@ -90,7 +90,8 @@ from agentzaaheen.core.net.model import (
     ModelClient,
     check_model_url,
 )
-from agentzaaheen.core.net.model_probe import ModelProbe
+from agentzaaheen.core.net.model_probe import OPENAI_HOST, ModelProbe
+from agentzaaheen.core.net.openai_door import OPENAI_BASE, HostReply, OpenAIDoor
 from agentzaaheen.core.net.otlp import OtlpSender, check_otlp_endpoint
 from agentzaaheen.core.net.probe import PublicStatusProbe, StatusProbe, check_probe_url
 from agentzaaheen.core.net.public import public_url_problem
@@ -100,6 +101,8 @@ __all__ = [
     "CLAUDE_HOST",
     "HEALTHCHECKS_PING_HOST",
     "NTFY_HOST",
+    "OPENAI_BASE",
+    "OPENAI_HOST",
     "RETRY_BUSY",
     "RETRY_SERVER_ERROR",
     "AccessSource",
@@ -109,6 +112,7 @@ __all__ = [
     "ClaudeReply",
     "DownloadPolicy",
     "HeartbeatClient",
+    "HostReply",
     "JsonClient",
     "KeySource",
     "McpListing",
@@ -119,6 +123,7 @@ __all__ = [
     "NetError",
     "NetErrorCode",
     "NetPolicy",
+    "OpenAIDoor",
     "OtlpSender",
     "ProbeClient",
     "PublicStatusProbe",

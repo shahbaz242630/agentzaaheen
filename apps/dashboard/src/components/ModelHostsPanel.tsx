@@ -8,6 +8,11 @@
 // - Mark private: the owner alone, after a fresh test, with the attestation ticked and Windows Hello.
 // - Move a job (chat, meaning, web search) to another host, with Windows Hello.
 // - Remove a host that does no job; take a host's private trust away.
+//
+// Slice 6: the model map's levels 3 and 4 can be pointed at a host too (an unassigned one stays "did not run"),
+// the OpenAI door can be added (always api.openai.com, a key and a price), and any host can carry the owner's
+// price per million tokens, so the spend caps count it. A cloud model with no price is refused; levels 2 and 2b
+// (the dashboard chat, which the caps do not count) take no paid host.
 import { Cpu, FlaskConical, Globe, Lock, Plus, ScanFace, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
@@ -51,9 +56,31 @@ const JOB: Record<ModelJob, string> = {
 const MOVABLE: readonly [ModelJob, HostUse][] = [
   ["level2", "chat"],
   ["level2b", "chat"],
+  ["level3", "chat"],
+  ["level4", "chat"],
   ["embed", "embed"],
   ["search", "search"],
 ];
+
+/** A host that costs money per call: a cloud door, or any host with the owner's price. */
+export function paid(host: ModelHost): boolean {
+  return host.kind === "anthropic" || host.kind === "openai_cloud" || (host.price_in_usd ?? null) !== null;
+}
+
+/** Whether ``host`` may take ``job`` as far as money goes (the server decides again; slice 6). */
+export function fitsJob(job: ModelJob, host: ModelHost): boolean {
+  if (job === "level2" || job === "level2b") return !paid(host); // the caps do not count the dashboard chat
+  if (job === "level3" || job === "level4") return (host.price_in_usd ?? null) !== null || host.data_allowed;
+  return true;
+}
+
+/** The owner's price as the card shows it, or null when the host costs nothing per call. */
+export function priceWords(host: ModelHost): string | null {
+  const priceIn = host.price_in_usd ?? null;
+  const priceOut = host.price_out_usd ?? null;
+  if (priceIn === null || priceOut === null) return null;
+  return `Costs USD ${priceIn} in and ${priceOut} out per million tokens.`;
+}
 const KIND: Record<ModelHost["kind"], string> = {
   openai_compatible: "OpenAI-compatible",
   anthropic: "Anthropic",
@@ -109,6 +136,9 @@ const PROBLEM: Record<string, string> = {
   "model_hosts.bad_job": "That job can't be moved here.",
   "model_hosts.wrong_use": "That host is not used for this job.",
   "model_hosts.already_assigned": "That host already does this job.",
+  "model_hosts.bad_price": "Give both prices in USD per million tokens, each above 0 and at most 1,000.",
+  "model_hosts.needs_price": "A cloud model needs its price per million tokens, so the spend caps can count it.",
+  "model_hosts.paid_chat": "Levels 2 and 2b are not counted by the spend caps, so a paid host can't do them.",
   "model_hosts.store_unavailable": "The laptop database did not answer. Try again in a moment.",
 };
 
@@ -184,6 +214,7 @@ function HostCard({ host, canSign, busy, onRetest, onTrust, onDistrust, onRemove
         {host.jobs.length > 0 ? `Does: ${host.jobs.map((job) => JOB[job]).join(", ")}.` : "Does no job yet."}{" "}
         <span className="text-muted">{lastTest(host)}</span>
       </p>
+      {priceWords(host) !== null && <p className="text-[12.5px] text-muted">{priceWords(host)}</p>}
       {host.warnings.map((warning) => (
         <p key={warning} className="inline-flex items-start gap-1.5 text-[12.5px] text-body">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden="true" />
@@ -196,7 +227,7 @@ function HostCard({ host, canSign, busy, onRetest, onTrust, onDistrust, onRemove
         </p>
       )}
       <div className="mt-1 flex flex-wrap items-center gap-2">
-        {host.kind !== "anthropic" && host.kind !== "openai_cloud" && (
+        {host.kind !== "anthropic" && (
           <button type="button" className={BUTTON_GHOST} disabled={busy} onClick={onRetest}>
             <FlaskConical className="size-3.5" aria-hidden="true" />
             Test again
@@ -293,7 +324,9 @@ function AssignJobs({ hosts, busy, onMove }: JobsProps) {
       <div className="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-3">
         {MOVABLE.map(([job, use]) => {
           const current = hosts.find((host) => host.jobs.includes(job));
-          const fit = hosts.filter((host) => host.uses.includes(use) && host.verdict === "model_host.passed");
+          const fit = hosts.filter(
+            (host) => host.uses.includes(use) && host.verdict === "model_host.passed" && fitsJob(job, host),
+          );
           return (
             <label key={job} htmlFor={`${id}-${job}`} className="flex flex-col">
               <span className={LABEL}>{JOB[job]}</span>
@@ -322,7 +355,9 @@ function AssignJobs({ hosts, busy, onMove }: JobsProps) {
       </div>
       <p className="text-[12.5px] text-muted">
         Only a host used for the job whose last test passed is offered. Moving a job is confirmed with Windows
-        Hello; the chat uses the new host after the dashboard restarts.
+        Hello; the chat uses the new host after the dashboard restarts. Levels 3 and 4 use the new host at once; with
+        no host, a run that asks for them does not run (nothing answers in its place). A cloud host there needs a
+        price, and levels 2 and 2b take no paid host.
       </p>
     </div>
   );
@@ -337,19 +372,34 @@ const EMPTY: HostDraftInput = {
   auth: "none",
 };
 
-function cleanDraft(draft: HostDraftInput): HostDraftInput {
+const KIND_CHIP: Record<HostDraftInput["kind"], string> = {
+  openai_compatible: "Model (llama.cpp, vLLM, Ollama, LM Studio)",
+  openai_cloud: "OpenAI (paid, cloud)",
+  searxng: "Search (SearXNG)",
+};
+
+/** What the Add form sends: the OpenAI door has a fixed address, chat only and a key; a search engine searches. */
+export function cleanDraft(draft: HostDraftInput): HostDraftInput {
+  const door = draft.kind === "openai_cloud";
+  const auth = door ? "bearer" : draft.auth;
   const keep: HostDraftInput = {
     label: draft.label.trim(),
     kind: draft.kind,
-    base_url: draft.base_url.trim(),
+    base_url: door ? "" : draft.base_url.trim(),
     upstream_model: draft.kind === "searxng" ? "" : draft.upstream_model.trim(),
-    uses: draft.kind === "searxng" ? ["search"] : draft.uses,
-    auth: draft.auth,
+    uses: draft.kind === "searxng" ? ["search"] : door ? ["chat"] : draft.uses,
+    auth,
   };
-  if (draft.auth !== "none") keep.api_key = (draft.api_key ?? "").trim();
-  if (draft.auth === "bearer_access") {
+  if (auth !== "none") keep.api_key = (draft.api_key ?? "").trim();
+  if (auth === "bearer_access") {
     keep.access_id = (draft.access_id ?? "").trim();
     keep.access_secret = (draft.access_secret ?? "").trim();
+  }
+  const priceIn = (draft.price_in ?? "").trim();
+  const priceOut = (draft.price_out ?? "").trim();
+  if (draft.kind !== "searxng" && (priceIn !== "" || priceOut !== "")) {
+    keep.price_in = priceIn;
+    keep.price_out = priceOut;
   }
   return keep;
 }
@@ -368,6 +418,7 @@ function AddHost({ busy, canSign, onTest, onAdd, onClose }: AddProps) {
   const id = useId();
   const values = JSON.stringify(cleanDraft(draft));
   const result = tested !== null && tested.values === values ? tested.result : null;
+  const auth = cleanDraft(draft).auth; // the OpenAI door always carries a key
   const set = (change: Partial<HostDraftInput>) => {
     setDraft({ ...draft, ...change });
   };
@@ -378,7 +429,7 @@ function AddHost({ busy, canSign, onTest, onAdd, onClose }: AddProps) {
     <div className="flex flex-col gap-3 border-t border-line px-4 py-3">
       <p className="text-[13px] font-medium text-ink">Add a model host</p>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Kind">
-        {(["openai_compatible", "searxng"] as const).map((kind) => (
+        {(["openai_compatible", "openai_cloud", "searxng"] as const).map((kind) => (
           <button
             key={kind}
             type="button"
@@ -388,7 +439,7 @@ function AddHost({ busy, canSign, onTest, onAdd, onClose }: AddProps) {
               set({ kind });
             }}
           >
-            {kind === "openai_compatible" ? "Model (llama.cpp, vLLM, Ollama, LM Studio)" : "Search (SearXNG)"}
+            {KIND_CHIP[kind]}
           </button>
         ))}
       </div>
@@ -405,26 +456,28 @@ function AddHost({ busy, canSign, onTest, onAdd, onClose }: AddProps) {
             }}
           />
         </label>
-        <label htmlFor={`${id}-url`} className="flex flex-col">
-          <span className={LABEL}>Address (scheme, host and port)</span>
-          <input
-            id={`${id}-url`}
-            className={FIELD_MONO}
-            value={draft.base_url}
-            placeholder="http://ollama:11434"
-            onChange={(event) => {
-              set({ base_url: event.target.value });
-            }}
-          />
-        </label>
-        {draft.kind === "openai_compatible" && (
+        {draft.kind !== "openai_cloud" && (
+          <label htmlFor={`${id}-url`} className="flex flex-col">
+            <span className={LABEL}>Address (scheme, host and port)</span>
+            <input
+              id={`${id}-url`}
+              className={FIELD_MONO}
+              value={draft.base_url}
+              placeholder="http://ollama:11434"
+              onChange={(event) => {
+                set({ base_url: event.target.value });
+              }}
+            />
+          </label>
+        )}
+        {draft.kind !== "searxng" && (
           <label htmlFor={`${id}-model`} className="flex flex-col">
             <span className={LABEL}>Model name, as the host knows it</span>
             <input
               id={`${id}-model`}
               className={FIELD_MONO}
               value={draft.upstream_model}
-              placeholder="qwen3:8b"
+              placeholder={draft.kind === "openai_cloud" ? "gpt-4o-mini" : "qwen3:8b"}
               list={`${id}-models`}
               onChange={(event) => {
                 set({ upstream_model: event.target.value });
@@ -436,6 +489,36 @@ function AddHost({ busy, canSign, onTest, onAdd, onClose }: AddProps) {
               ))}
             </datalist>
           </label>
+        )}
+        {draft.kind !== "searxng" && (
+          <>
+            <label htmlFor={`${id}-price-in`} className="flex flex-col">
+              <span className={LABEL}>Price in, USD per million tokens</span>
+              <input
+                id={`${id}-price-in`}
+                inputMode="decimal"
+                className={FIELD_MONO}
+                value={draft.price_in ?? ""}
+                placeholder={draft.kind === "openai_cloud" ? "needed" : "none: it costs nothing"}
+                onChange={(event) => {
+                  set({ price_in: event.target.value });
+                }}
+              />
+            </label>
+            <label htmlFor={`${id}-price-out`} className="flex flex-col">
+              <span className={LABEL}>Price out, USD per million tokens</span>
+              <input
+                id={`${id}-price-out`}
+                inputMode="decimal"
+                className={FIELD_MONO}
+                value={draft.price_out ?? ""}
+                placeholder={draft.kind === "openai_cloud" ? "needed" : "none: it costs nothing"}
+                onChange={(event) => {
+                  set({ price_out: event.target.value });
+                }}
+              />
+            </label>
+          </>
         )}
       </div>
       {draft.kind === "openai_compatible" && (
@@ -455,22 +538,24 @@ function AddHost({ busy, canSign, onTest, onAdd, onClose }: AddProps) {
           ))}
         </div>
       )}
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Key type">
-        {(["none", "bearer", "bearer_access"] as const).map((auth) => (
-          <button
-            key={auth}
-            type="button"
-            className={MODE_CHIP}
-            aria-pressed={draft.auth === auth}
-            onClick={() => {
-              set({ auth });
-            }}
-          >
-            {AUTH[auth]}
-          </button>
-        ))}
-      </div>
-      {draft.auth !== "none" && (
+      {draft.kind !== "openai_cloud" && (
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Key type">
+          {(["none", "bearer", "bearer_access"] as const).map((choice) => (
+            <button
+              key={choice}
+              type="button"
+              className={MODE_CHIP}
+              aria-pressed={draft.auth === choice}
+              onClick={() => {
+                set({ auth: choice });
+              }}
+            >
+              {AUTH[choice]}
+            </button>
+          ))}
+        </div>
+      )}
+      {auth !== "none" && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-3">
           <label htmlFor={`${id}-key`} className="flex flex-col">
             <span className={LABEL}>Key</span>
@@ -486,7 +571,7 @@ function AddHost({ busy, canSign, onTest, onAdd, onClose }: AddProps) {
               }}
             />
           </label>
-          {draft.auth === "bearer_access" && (
+          {auth === "bearer_access" && (
             <>
               <label htmlFor={`${id}-access-id`} className="flex flex-col">
                 <span className={LABEL}>Cloudflare Access Client ID</span>
@@ -571,7 +656,9 @@ function AddHost({ busy, canSign, onTest, onAdd, onClose }: AddProps) {
       </div>
       <p className="text-[12.5px] text-muted">
         The test sends only fixed words, never customer data. A new host is "Cloud: no customer data" until the owner
-        marks it private.{canSign ? "" : " Set up your passkey first: adding a host is confirmed with Windows Hello."}
+        marks it private. A paid cloud model (OpenAI, or any public model API) needs its price, so the monthly spend
+        caps can count it.
+        {canSign ? "" : " Set up your passkey first: adding a host is confirmed with Windows Hello."}
       </p>
     </div>
   );

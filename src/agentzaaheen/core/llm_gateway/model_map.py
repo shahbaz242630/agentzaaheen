@@ -10,6 +10,10 @@ Prices are USD per million tokens, from Anthropic's published table (checked
 25 Oct 2026). Cache writes cost 1.25x input for the 5-minute cache and 2x for
 the 1-hour one; cache reads have their own price. A change of model or price
 is an edit here plus a note in ADR-033.
+
+From ADR-046 slice 6 the owner may point a level at a host of their own
+(``model_assignments``); a cloud host then costs what the owner typed for it
+(:meth:`Price.owner`), and this table stays the price of the pinned Claude ids.
 """
 
 from __future__ import annotations
@@ -37,6 +41,15 @@ class Price:
         """A price from the published input, output and cache-read rates; writes follow the multipliers."""
         base = Decimal(input_usd)
         return cls(base, Decimal(output_usd), Decimal(cache_read_usd), base * Decimal("1.25"), base * 2)
+
+    @classmethod
+    def owner(cls, input_usd: Decimal, output_usd: Decimal) -> Price:
+        """A price the owner typed for their own cloud host (ADR-046 slice 6): only input and output.
+
+        A host's cache prices are not known, so a cached token is counted at the full input price and a
+        cache write at the usual multipliers: spend is over-counted, never under-counted.
+        """
+        return cls(input_usd, output_usd, input_usd, input_usd * Decimal("1.25"), input_usd * 2)
 
 
 @dataclass(frozen=True)

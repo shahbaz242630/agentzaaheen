@@ -1096,7 +1096,56 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
             " {tokens_in} tokens in, {tokens_out} out, {cache_read} read from cache,"
             " {cache_write} written to cache; it cost {cost_usd} USD."
         ),
-        why="Every Claude call is logged with its counts and cost, never its text (ADR-033).",
+        why="Every cloud model call is logged with its counts and cost, never its text (ADR-033).",
+    ),
+    # ---- ADR-046 slice 6: the model map's levels on the hosts the owner chose, and the OpenAI door
+    "model_hosted_call_done": LogEvent(
+        "info",
+        what=(
+            "The {role} role's call to {model} for {use} (run {run_id}) finished ({stop}):"
+            " {tokens_in} tokens in, {tokens_out} out; it cost nothing, as it ran on a private model host."
+        ),
+        why="A level the owner pointed at their own private host is logged with its counts, never its text "
+        "(ADR-046).",
+    ),
+    "model_no_price_refused": LogEvent(
+        "warning",
+        what="A call from the {role} role to its level {model_level} model was refused: that cloud model "
+        "host has no price.",
+        why="The monthly spend caps can only count a cloud model whose price is known (ADR-046); nothing "
+        "was sent.",
+        next="Add the host again with its price on Customize -> Models, or point the level at another host.",
+    ),
+    "model_level_no_host": LogEvent(
+        "warning",
+        what="The {role} role's run {run_id} asked for a level {model_level} model, but no model host does "
+        "that level, so it did not run.",
+        why="Each level runs only on the host chosen for it on Customize -> Models (ADR-046); another "
+        "level's host never answers in its place.",
+        next="If the role needs that level, choose a host for it on Customize -> Models.",
+    ),
+    "model_level_resolved": LogEvent(
+        "info",
+        what="Level {model_level} runs on the model host {model} at {host} right now, treated as {kind}.",
+        why="Each level's host is read from the tenant's own settings at the moment of the call (ADR-046); "
+        "a cloud host gets the customer-data check and the spend caps.",
+    ),
+    "model_level_unreadable": LogEvent(
+        "warning",
+        what="The tenant's model hosts could not be read just now ({code}), so a model level did not run.",
+        why="Which host does a level is asked each time (ADR-046); a database that does not answer means "
+        "no call, never a guess.",
+        next="Check the laptop database; the next run asks again.",
+    ),
+    "model_door_answered": LogEvent(
+        "info",
+        what="The model host answered through the OpenAI door in {duration_ms} ms.",
+        why="A level's call was cleared by the model gate and sent to the host the owner chose (ADR-046).",
+    ),
+    "model_door_failed": LogEvent(
+        "warning",
+        what="The model host did not answer through the OpenAI door (http {status}): {said}",
+        explains="code",
     ),
     # ---- the scout (F17 slice 5b-2): it reads a repository and advises; it switches nothing on
     "scout_asked": LogEvent(
