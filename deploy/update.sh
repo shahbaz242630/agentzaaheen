@@ -5,6 +5,9 @@
 #   ./update.sh --no-pull   rebuild from the code already in this folder (a release you unpacked)
 #   ./update.sh --dry-run   only say what would be done
 #
+# With AGENTZAAHEEN_IMAGE set in .env, it downloads that ready-made image instead (no git, no build),
+# checks its cosign signature when cosign is installed, and pins it by digest.
+#
 # Database updates (migrations) run when the new version starts. Make a backup first (./backup.sh):
 # going back to the version before restores its program, not a database the new version changed.
 
@@ -34,8 +37,11 @@ need_docker
 need_env
 image="$(project)-app"
 repo=$(dirname -- "$BUNDLE_DIR")
+release=$(setting AGENTZAAHEEN_IMAGE)
 
-if [ "$pull" -eq 1 ]; then
+if [ -n "$release" ]; then
+	say "AGENTZAAHEEN_IMAGE in .env names a ready-made image, so the update downloads it instead of code."
+elif [ "$pull" -eq 1 ]; then
 	if git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		say "getting the newest code (git pull, fast-forward only)..."
 		run git -C "$repo" pull --ff-only || fail "git could not update the code (local changes?). Nothing else was changed."
@@ -51,10 +57,22 @@ if docker image inspect "$image:current" >/dev/null 2>&1; then
 	previous=1
 fi
 
-say "building the new version (this can take several minutes)..."
-run compose build app
+if [ -n "$release" ]; then
+	if [ "$dry" -eq 1 ]; then
+		say "(dry run) would download $release, check its signature with cosign (when installed) and tag it as $image:current"
+	else
+		use_release_image "$release" "$image:current"
+	fi
+	if [ "$previous" -eq 1 ] && [ "$dry" -eq 0 ] &&
+		[ "$(docker image inspect --format '{{.Id}}' "$image:current")" = "$(docker image inspect --format '{{.Id}}' "$image:previous")" ]; then
+		say "that is the version that runs now, so there is nothing new to start."
+	fi
+else
+	say "building the new version (this can take several minutes)..."
+	run compose build app
+fi
 say "starting the new version..."
-run compose up -d
+run compose up -d --no-build
 
 if [ "$dry" -eq 1 ]; then
 	say "(dry run) would then wait for it to be healthy; if not, would run:"

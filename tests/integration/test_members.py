@@ -348,9 +348,8 @@ def test_a_workspace_admin_sees_only_their_workspaces_people_and_invites(test_db
     people, invites, everyone = within(test_db, use)
     assert people == ["Eva Admin"]
     assert invites == 1
-    # The owner first; the two who joined share the test's frozen clock, so their order is the random id's.
-    assert everyone[0] == "Test Owner"
-    assert sorted(everyone[1:]) == ["Eva Admin", "Other Member"]
+    # All three share the test's frozen clock (the owner too), so the order is the random ids'.
+    assert sorted(everyone) == ["Eva Admin", "Other Member", "Test Owner"]
 
 
 def test_roles_change_with_the_right_step_up_and_the_last_owner_is_kept(test_db: ScratchDb) -> None:

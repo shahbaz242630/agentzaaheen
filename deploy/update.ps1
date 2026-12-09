@@ -4,6 +4,9 @@
 #   .\update.ps1 -NoPull     rebuild from the code already in this folder (a release you unpacked)
 #   .\update.ps1 -DryRun     only say what would be done
 #
+# With AGENTZAAHEEN_IMAGE set in .env, it downloads that ready-made image instead (no git, no build),
+# checks its cosign signature when cosign is installed, and pins it by digest.
+#
 # Database updates (migrations) run when the new version starts. Make a backup first (.\backup.ps1):
 # going back to the version before restores its program, not a database the new version changed.
 
@@ -24,8 +27,11 @@ Assert-Docker
 Assert-Installed
 $image = "$(Get-ProjectName)-app"
 $repo = Split-Path -Parent $BundleDir
+$release = Get-Setting 'AGENTZAAHEEN_IMAGE'
 
-if (-not $NoPull) {
+if ($release) {
+    Write-Step 'AGENTZAAHEEN_IMAGE in .env names a ready-made image, so the update downloads it instead of code.'
+} elseif (-not $NoPull) {
     if ((Get-Command git -ErrorAction SilentlyContinue) -and (Test-Program 'git' @('-C', $repo, 'rev-parse', '--is-inside-work-tree'))) {
         Write-Step 'getting the newest code (git pull, fast-forward only)...'
         if (-not (Invoke-Step 'git' @('-C', $repo, 'pull', '--ff-only'))) {
@@ -45,12 +51,23 @@ if (Test-Program 'docker' @('image', 'inspect', "${image}:current")) {
     $previous = $true
 }
 
-Write-Step 'building the new version (this can take several minutes)...'
-if (-not (Invoke-Step 'docker' @('compose', 'build', 'app'))) {
-    Stop-WithMessage 'the new version could not be built; the version that runs now is unchanged.'
+if ($release) {
+    if ($DryRun) {
+        Write-Step "(dry run) would download $release, check its signature with cosign (when installed) and tag it as ${image}:current"
+    } else {
+        Use-ReleaseImage $release "${image}:current"
+        if ($previous -and ((Get-ProgramOutput 'docker' @('image', 'inspect', '--format', '{{.Id}}', "${image}:current")) -eq (Get-ProgramOutput 'docker' @('image', 'inspect', '--format', '{{.Id}}', "${image}:previous")))) {
+            Write-Step 'that is the version that runs now, so there is nothing new to start.'
+        }
+    }
+} else {
+    Write-Step 'building the new version (this can take several minutes)...'
+    if (-not (Invoke-Step 'docker' @('compose', 'build', 'app'))) {
+        Stop-WithMessage 'the new version could not be built; the version that runs now is unchanged.'
+    }
 }
 Write-Step 'starting the new version...'
-[void](Invoke-Step 'docker' @('compose', 'up', '-d'))
+[void](Invoke-Step 'docker' @('compose', 'up', '-d', '--no-build'))
 
 if ($DryRun) {
     Write-Step '(dry run) would then wait for it to be healthy; if not, would run:'
