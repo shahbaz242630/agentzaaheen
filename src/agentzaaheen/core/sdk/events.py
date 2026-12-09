@@ -1414,6 +1414,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The list of addresses already reported down could not be read ({kind}); starting without it.",
         why='It is kept so a restart does not repeat a "down" alert; without it, an address still down '
         "may be reported to the phone once more.",
+        next="Nothing to do: the file is written again after the next uptime round.",
     ),
     "uptime_state_not_saved": LogEvent(
         "warning",
