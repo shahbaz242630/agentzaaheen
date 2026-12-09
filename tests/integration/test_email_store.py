@@ -207,6 +207,32 @@ def test_bodies_are_blanked_after_thirty_days_in_every_workspace_archived_ones_t
     assert run(_raw(test_db.admin_url, kept)) == "new"
 
 
+def test_the_senders_name_is_kept_with_the_body_and_blanked_with_it(test_db: ScratchDb) -> None:
+    # Migration 0054 (Chairman, 9 Dec 2026): a reply greets its recipient by the name they gave.
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            await _connect(db)
+            emails = [
+                message("old", NOW - timedelta(days=31), sender_name="Sarah Example"),
+                message("new", NOW - timedelta(days=1), sender_name="Omar Example"),
+                message("none", NOW),
+            ]
+            here = EmailMessages(db.scoped(TENANT, PROJECT))
+            await here.save_poll("gmail", emails, history_id=None, code="email.read_ok", at=NOW, audit=None)
+            assert await here.blank_expired(NOW) == 1
+
+    run(body())
+    names = (
+        "SELECT string_agg(provider_message_id || '=' || coalesce(sender_name, '-'), ','"
+        " ORDER BY provider_message_id) FROM agentzaaheen.email_messages"
+    )
+    assert run(_raw(test_db.admin_url, names)) == "new=Omar Example,none=-,old=-"
+    change = "UPDATE agentzaaheen.email_messages SET sender_name = $1 WHERE provider_message_id = $2"
+    for name, which in (("Someone Else", "new"), ("Back Again", "old"), ("Late Name", "none")):
+        with pytest.raises(asyncpg.CheckViolationError):  # changed, brought back, or written in later
+            run(_raw(test_db.app_url, change, name, which))
+
+
 @pytest.mark.parametrize(
     "statement",
     [

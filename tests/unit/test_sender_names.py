@@ -1,21 +1,37 @@
-"""The name each email sender gave, held in memory only for the customer-name check (white label G24).
+"""The name each email sender gave: for the customer-name check (white label G24) and the reply's greeting.
 
 Gmail's ``From`` header and Microsoft Graph's ``from.emailAddress.name`` give it; an address given as
-a name is no name; it is never in a message's repr and never stored (the store's columns do not have it).
+a name is no name; it is never in a message's repr. Since migration 0054 (Chairman, 9 Dec 2026) the
+store keeps it with the email's body and blanks it with the body; an empty one, or one holding an
+address, is kept as no name.
 """
 
 from __future__ import annotations
+
+from typing import cast
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
 
 from agentzaaheen.core.net import gmail, outlook
 from agentzaaheen.core.sdk.email import MAX_NAME_CHARS, display_name
+from agentzaaheen.core.store.db import Scoped
+from agentzaaheen.core.store.email import EmailMessages
 from tests.unit.test_net_gmail import PLAIN, full, headers
 from tests.unit.test_net_gmail import run as run_gmail
 from tests.unit.test_net_outlook import message_body
 from tests.unit.test_net_outlook import run as run_outlook
 from tests.unit.test_sdk_email import message
+
+
+class _Scope:
+    """Just enough of a workspace handle to build a row: no connection is ever opened."""
+
+    tenant_id = uuid4()
+
+    def require_workspace(self) -> UUID:
+        return uuid4()
 
 
 def test_the_name_is_taken_from_a_from_header() -> None:
@@ -56,3 +72,16 @@ def test_outlook_keeps_the_name_the_sender_gave_in_memory(name: object, kept: st
     found = run_outlook(outlook.cut_down(message_body(**{"from": sender})))
     assert found is not None
     assert found.sender_name == kept
+
+
+@pytest.mark.parametrize(
+    ("name", "stored"),
+    [("Sarah Example", "Sarah Example"), (None, None), ("", None), ("s@example.com", None)],
+)
+def test_the_store_keeps_the_name_last_in_the_row_and_never_an_empty_one_or_an_address(
+    name: str | None, stored: str | None
+) -> None:
+    store = EmailMessages(cast(Scoped, _Scope()))
+    row = store._row("gmail", message(sender_name=name), message().received_at)
+    assert row[-1] == stored
+    assert row[-2] is None  # the Message-ID before it, as the insert lists its columns

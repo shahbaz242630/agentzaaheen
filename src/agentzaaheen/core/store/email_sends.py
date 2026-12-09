@@ -90,8 +90,9 @@ class ReplyTarget:
     subject: str
     received_at: datetime
     mail_class: str | None  # L0-L4 from triage (None: not classified yet)
+    sender_name: str | None = None  # the name the sender gave (0054): the leak check lets it through to them
 
-    def __repr__(self) -> str:  # never an address or a subject
+    def __repr__(self) -> str:  # never an address, a name or a subject
         return f"ReplyTarget(id={self.id}, connector={self.connector!r}, class={self.mail_class!r})"
 
     __str__ = __repr__
@@ -194,7 +195,7 @@ RETURNING connector
 
 _TARGET = """
 SELECT m.id, m.connector, m.provider_message_id AS message_ref, m.provider_thread_id AS thread_ref,
-    m.internet_message_id, m.sender, m.subject, m.received_at, c.class AS mail_class
+    m.internet_message_id, m.sender, m.subject, m.received_at, c.class AS mail_class, m.sender_name
 FROM agentzaaheen.email_messages AS m
 LEFT JOIN agentzaaheen.email_classifications AS c
     ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id

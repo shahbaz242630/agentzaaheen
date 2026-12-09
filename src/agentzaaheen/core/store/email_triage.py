@@ -1,5 +1,7 @@
 """Each email's class on the escalation ladder (migration 0042, ADR-045 slice E3).
 
+The stored emails it reads back carry the name their sender gave (0054), so a reply can greet them by it.
+
 :class:`EmailTriageRows` works in the one workspace of its handle (ADR-039):
 
 - :meth:`~EmailTriageRows.waiting`: the emails of one mailbox not classified yet,
@@ -21,7 +23,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID, uuid4
 
@@ -96,7 +98,10 @@ class Classification:
 
 @dataclass(frozen=True)
 class StoredEmail:
-    """A stored email with its class (``None``: not classified yet), for ``email.read``. Untrusted."""
+    """A stored email with its class (``None``: not classified yet), for ``email.read``. Untrusted.
+
+    ``sender_name``: the name the sender gave (0054; ``None`` when none, or blanked with the body).
+    """
 
     id: UUID
     connector: str
@@ -106,6 +111,7 @@ class StoredEmail:
     body: str | None
     attachments: int
     mail_class: str | None
+    sender_name: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -125,11 +131,13 @@ class EmailForReview:
     category: str | None
     rule_ids: tuple[str, ...]
     connector: str = ""  # its mailbox, so the page knows whether that mailbox can send (ADR-SEC-002)
+    sender_name: str | None = field(default=None, repr=False)  # the name the sender gave (0054)
 
 
 _ONE = """
 SELECT m.id, m.received_at, m.sender, m.subject, m.body, jsonb_array_length(m.attachments) AS attachments,
-    m.connector, c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids
+    m.connector, c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids,
+    m.sender_name
 FROM agentzaaheen.email_messages AS m
 LEFT JOIN agentzaaheen.email_classifications AS c
     ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id
@@ -167,7 +175,7 @@ GROUP BY c.class
 """
 _NEWEST = """
 SELECT m.id, m.connector, m.received_at, m.sender, m.subject, m.body,
-    jsonb_array_length(m.attachments) AS attachments, c.class AS mail_class
+    jsonb_array_length(m.attachments) AS attachments, c.class AS mail_class, m.sender_name
 FROM agentzaaheen.email_messages AS m
 LEFT JOIN agentzaaheen.email_classifications AS c
     ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id

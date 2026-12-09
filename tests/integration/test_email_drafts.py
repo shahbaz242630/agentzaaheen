@@ -362,6 +362,49 @@ def test_a_granted_run_proposes_a_reply_frozen_to_the_emails_own_sender(
     run(body())
 
 
+def test_a_reply_may_greet_its_recipient_by_the_name_kept_with_their_email_and_no_one_else(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    # Chairman, 9 Dec 2026: the name the sender gave is kept with the email (0054); the leak check lets
+    # that name through in a reply to them, and still holds the same words in a reply to anyone else.
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            support = await _agent(db, library)
+            here = db.scoped(TENANT, SHOP)
+            async with here.connection() as inside:
+                await start_in(
+                    inside, here, "gmail", address="support@example.com", since=NOW, history_id="1"
+                )
+            named = message("m1", sender="o.h@example.com", sender_name="Omar Haddad")
+            both = [named, message("m2", sender="other@example.com")]
+            await EmailMessages(here).save_poll(
+                "gmail", both, history_id="2", code="email.read_ok", at=NOW, audit=None
+            )
+            emails = {e.sender: e.id for e in await EmailTriageRows(here).newest()}
+            grants = _grants(db)
+            assert await grants.give(SHOP, support, EMAIL_DRAFT, SIGNED, principal=OWNER) is GrantVerdict.DONE
+            greeting = {"body": "Hi Omar Haddad, your order ships today."}
+            agent = Drafting(
+                steps=tuple(
+                    (greeting, Target(kind=EMAIL_THREAD, ref=str(emails[sender])))
+                    for sender in ("o.h@example.com", "other@example.com")
+                )
+            )
+            await _runner(db, library, grants).run(SHOP, support, agent)
+            own, other = (a.proposal_id for a in agent.answers)
+            assert own is not None
+            assert other is not None
+            records = Records(here)
+            to_him, to_another = await records.get_action(own), await records.get_action(other)
+            assert to_him is not None
+            assert to_another is not None
+            assert to_him.leak_check_passed
+            assert to_him.payload == {"body": greeting["body"], "to": "o.h@example.com"}  # no name proposed
+            assert not to_another.leak_check_passed
+
+    run(body())
+
+
 # ---- the page: read, edit, reject, copy
 
 

@@ -651,6 +651,21 @@ def test_the_leak_check_runs_again_with_the_current_names() -> None:
     refused_without_sending(world, SendCode.LEAK)
 
 
+def test_a_reply_greeting_its_recipient_by_the_name_they_gave_is_sent_and_no_other_name_is() -> None:
+    # Chairman, 9 Dec 2026: the name comes from the stored email (code), never from the draft.
+    world = _World()
+    assert world.pool.action is not None
+    world.pool.target = target_row(sender_name="Zorblax Quentaro")
+    world.pool.action["payload"] = {"body": "Hi Zorblax Quentaro, your order is on its way.", "to": CUSTOMER}
+    assert world.send().code is SendCode.SENT
+    assert "Zorblax" not in str(world.pool.audits())
+    other = _World()
+    assert other.pool.action is not None
+    other.pool.target = target_row(sender_name="Someone Else")
+    other.pool.action["payload"] = {"body": "Hi Zorblax Quentaro, your order is on its way.", "to": CUSTOMER}
+    refused_without_sending(other, SendCode.LEAK)
+
+
 # ---- the passkey ----------------------------------------------------------------------------------------
 
 

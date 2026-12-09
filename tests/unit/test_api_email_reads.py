@@ -100,6 +100,20 @@ def test_an_email_shows_its_class_and_the_senders_domain_only() -> None:
     assert "from a sender at unknown" in email_text(odd)
 
 
+def test_an_email_shows_the_name_to_greet_its_sender_by_and_never_the_rest_of_their_from() -> None:
+    def named(name: str | None) -> StoredEmail:
+        return StoredEmail(uuid4(), "gmail", AT, "s.e@example.com", "Help", "Hi.", 0, "L2", sender_name=name)
+
+    assert "\nGreet the sender as: Sarah\nSubject: Help" in email_text(named("Sarah Example"))
+    assert "Example" not in email_text(named("Sarah Example"))  # the first name only, when it is clear
+    none_given = 'Sender\'s name: none given (greet them with "Hello,")'
+    assert none_given in email_text(named(None))
+    odd = email_text(named("Refund 4111 now"))  # not plainly a name: nothing of it reaches the run
+    assert none_given in odd
+    assert "4111" not in odd
+    assert "Sarah" not in repr(named("Sarah Example"))
+
+
 def test_no_email_is_said_plainly() -> None:
     assert emails_text([]) == NO_EMAIL
     assert emails_text([stored(), stored("L2")]).count("---") == 1
@@ -191,6 +205,19 @@ def test_a_draft_answers_only_a_stored_email_of_this_workspace_and_freezes_its_s
     newsletter_target = Target(kind=EMAIL_THREAD, ref=str(newsletter.id))
     assert tools.drafters[EMAIL_DRAFT]({"body": "Thanks."}, newsletter_target) == module.NO_REPLY
     assert tools.drafters[EMAIL_DRAFT]({"body": "see https://example.com"}, mine) == "email.link_not_allowed"
+
+
+def test_a_draft_carries_the_name_its_recipient_gave_read_from_the_stored_email(reads: EmailReads) -> None:
+    named = StoredEmail(uuid4(), "gmail", AT, "s.e@example.com", "Help", "Hi.", 0, "L2", "Sarah Example")
+    _Rows.found = [named]
+    tools = run(reads.tools_for(SHOP.workspace_id))
+    plan = tools.drafters[EMAIL_DRAFT](
+        {"body": "Hi Sarah, thanks."}, Target(kind=EMAIL_THREAD, ref=str(named.id))
+    )
+    assert isinstance(plan, DraftPlan)
+    assert (plan.recipient, plan.recipient_name) == ("s.e@example.com", "Sarah Example")
+    assert plan.payload == {"body": "Hi Sarah, thanks.", "to": "s.e@example.com"}  # the name is not proposed
+    assert "Sarah Example" not in repr(plan)
 
 
 @pytest.mark.usefixtures("reads")

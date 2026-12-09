@@ -242,3 +242,44 @@ def _finding(data_class: DataClass) -> Finding:
         trust=Trust.TRUSTED,
         data_class=data_class,
     )
+
+
+# ---- one person's own name left out, for a reply to them (Chairman, 9 Dec 2026) -----------------------
+
+GREETED = KnownNames.of(
+    ["Sarah Example", "Sarah Jones", "John Example", "Nadia", "Quill Marsh Example"], PRINTER
+)
+
+
+def test_a_reply_may_hold_its_recipients_own_name_whole_or_any_word_of_it() -> None:
+    own = GREETED.without_own("Sarah Example")
+    for text in ("Hi Sarah Example,", "Dear Sarah,", "Hello Ms Example,", "Hi SARAH EXAMPLE"):
+        assert own.match_in(text) is None, text
+    assert GREETED.match_in("Hi Sarah Example,") is Found.KNOWN_NAME  # the full list still finds her
+
+
+def test_another_customer_who_shares_a_word_with_the_recipient_is_still_found_in_full() -> None:
+    own = GREETED.without_own("Sarah Example")
+    assert own.match_in("Sarah Jones wrote too.") is Found.KNOWN_NAME  # same first name
+    assert own.match_in("John Example wrote too.") is Found.KNOWN_NAME  # same family name
+    assert own.match_in("Nadia wrote too.") is Found.KNOWN_SINGLE_NAME
+    assert own.match_in("Quill Marsh Example wrote too.") is Found.KNOWN_NAME
+
+
+def test_a_one_word_name_is_left_out_as_one_word_only() -> None:
+    own = GREETED.without_own("Nadia")
+    assert own.match_in("Hi Nadia,") is None
+    assert own.match_in("Sarah Example asked too.") is Found.KNOWN_NAME
+    assert len(own) == len(GREETED) - 1  # only her own print left the list
+
+
+def test_a_name_with_no_letters_leaves_the_list_as_it_is() -> None:
+    assert GREETED.without_own("1234 !!") is GREETED
+    assert GREETED.without_own("") is GREETED
+    assert NO_NAMES.without_own("Sarah Example").match_in("Sarah Example") is None
+
+
+def test_accents_and_case_do_not_matter_for_the_own_name() -> None:
+    own = KnownNames.of(["Zoë O'Brien", "Zoë Smith"], PRINTER).without_own("ZOE O'BRIEN")
+    assert own.match_in("Hi Zoë O'Brien,") is None
+    assert own.match_in("Zoe Smith too") is Found.KNOWN_NAME

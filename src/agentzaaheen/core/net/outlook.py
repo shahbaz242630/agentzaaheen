@@ -337,7 +337,7 @@ async def cut_down(body: Mapping[str, object], attachments: Sequence[Attachment]
             sender=sender,
             sender_name=_sender_name(
                 body.get("from")
-            ),  # in memory only: the customer-name check (never stored)
+            ),  # the customer-name check, and the reply's greeting (0054)
             subject=one_line(subject if isinstance(subject, str) else "", 998),
             body=kept,
             body_cut=cut,

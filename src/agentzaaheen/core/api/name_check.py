@@ -49,7 +49,8 @@ from agentzaaheen.core.store import StoreError, WorkspaceRow
 
 EXPLAINS = (
     "Agents' findings and reply drafts are checked for your customers' names. Names are turned into codes "
-    "at once; the names themselves are never kept."
+    "at once; this list never keeps the names themselves. A reply may still greet its own recipient by the "
+    "name they gave in their email."
 )
 MAX_BODY_BYTES = MAX_TYPED_CHARS * 4 + 1024  # every character at its widest in UTF-8, and the JSON around it
 _LABEL = {"paddle": "Paddle", "stripe": "Stripe"}
