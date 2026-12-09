@@ -11,9 +11,14 @@ For each live mailbox, after the reader's poll, :class:`TriageJob` takes up to
 2. **The local model**, only when one may read customer data
    (``policy.model_routes.data_allowed``; the wiring decides and hands in a
    :class:`ModelClassifier` or nothing). The email goes inside an untrusted
-   block; the answer must be exactly the schema. A failure, a timeout, a bad
-   answer or low confidence is **L3**. With no private model: rules only, and
-   anything no rule matched is **L3** (fail closed).
+   block; the answer must be exactly the schema. Low confidence is **L3**. A
+   failure (an error, a timeout, an answer not in the schema) is logged with
+   its kind and code (never the email or the answer) and the email is **left
+   unclassified for the next round**, up to :data:`MODEL_ATTEMPTS` tries in
+   all; then it is kept as **L3** (``triage.model_failed``). An email the rules
+   already made **L4** is never held back: its first failure keeps it at once
+   (and alerts). With no private model: rules only, and anything no rule
+   matched is **L3** (fail closed). A failed model can only raise a class.
 3. **The class is kept** with its audit entries in one transaction:
    ``email.classified`` (the email's reference, class, rule ids, model,
    confidence) and, for L3 and L4, ``email.escalated``. No words of the email
@@ -23,20 +28,27 @@ For each live mailbox, after the reader's poll, :class:`TriageJob` takes up to
    kept once per email, so the alert is sent once per email (never repeated,
    even when it failed: the briefing and the dashboard still count it).
 
+Each round handles the emails the rules made L4 first, and stops asking the
+model after :data:`ROUND_BUDGET_S` (the rest wait for the next poll), so one
+slow model never holds up reading the mailboxes for long. The tries are counted
+in memory by the job (one per process): a restart starts every email's count
+again, which at worst asks the model a few more times.
+
 This job never drafts and never sends an email.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.llm_gateway import ChatModel
-from agentzaaheen.core.llm_gateway.email_triage import MAX_ANSWER_TOKENS, read_answer, triage_messages
+from agentzaaheen.core.llm_gateway.email_triage import MAX_ANSWER_TOKENS, checked_answer, triage_messages
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger
 from agentzaaheen.core.sdk import SourceError, get_logger, say
 from agentzaaheen.core.sdk.email_triage import (
@@ -45,6 +57,7 @@ from agentzaaheen.core.sdk.email_triage import (
     MailFacts,
     ModelOutcome,
     ModelVerdict,
+    RuleVerdict,
     Triage,
     TriageSettings,
     alert_category,
@@ -57,12 +70,33 @@ from agentzaaheen.core.store.email_settings import EmailSettingsRows, settings_o
 from agentzaaheen.core.store.email_triage import Classification, EmailTriageRows, WaitingEmail
 
 PER_ROUND = 20  # emails classified per mailbox per poll (a CPU model reads slowly; the rest wait)
-MODEL_TIMEOUT_S = 90.0
+# One email's class from a CPU-only model shared with chat and meaning search (36 s on average, 85 s at
+# worst on 9 Dec 2026): a background job nobody waits on, so it may take its time.
+MODEL_TIMEOUT_S = 300.0
+MODEL_ATTEMPTS = 3  # rounds in which the model may fail on one email before it is kept as L3
+ROUND_BUDGET_S = 900.0  # model time per mailbox round; the emails not reached wait for the next poll
+TIMED_OUT = "triage.timeout"  # our own deadline for one email passed
+DATA_CLOSED = "triage.data_closed"  # the host may not read customer data now (the model was not asked)
+_NET_TIMEOUT = "net.timeout"  # core.net's NetErrorCode.TIMEOUT, read through the SDK's SourceError
 TRIAGE_ACTOR = "system:email-triage"
 ALERT_TITLE = "Severe email waiting"
 MAX_RULES_DETAIL = 200  # characters of rule ids in one audit detail (the rest are counted)
 
 Alert = Callable[[str, str], Awaitable[None]]  # title, message: sends to the owner's phone, or raises
+FailureKind = Literal["timeout", "error", "bad_answer", "closed"]
+
+
+@dataclass(frozen=True)
+class ModelFailure:
+    """Why the model gave no class: a kind and a code, never the email's or the answer's words.
+
+    ``code`` is a reason code (``net.timeout``, ``triage.answer_not_json``) or, for an error with
+    none, the exception's class name; ``chars`` is a bad answer's length (a cut answer is long).
+    """
+
+    kind: FailureKind
+    code: str
+    chars: int | None = None
 
 
 class Classifier(Protocol):
@@ -73,13 +107,13 @@ class Classifier(Protocol):
         """The model host's label, as records keep it."""
         ...
 
-    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | None:
-        """The model's checked answer, or ``None`` when it failed in any way."""
+    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | ModelFailure:
+        """The model's checked answer, or why there is none."""
         ...
 
 
 class ModelClassifier:
-    """Asks a private model host for one email's class; any failure is ``None`` (the ladder makes it L3)."""
+    """Asks a private model host for one email's class; any failure is a :class:`ModelFailure`."""
 
     def __init__(self, model: ChatModel, label: str, *, timeout_s: float = MODEL_TIMEOUT_S) -> None:
         self._model = model
@@ -91,15 +125,22 @@ class ModelClassifier:
         """The host's label."""
         return self._label
 
-    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | None:
-        """One email's class from the model, inside an untrusted block; ``None`` on any failure."""
+    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | ModelFailure:
+        """One email's class from the model, inside an untrusted block; on any failure, why."""
         messages = triage_messages(ref, subject, body)
         try:
             async with asyncio.timeout(self._timeout_s):
                 answer = await self._model.chat(messages, max_tokens=MAX_ANSWER_TOKENS, temperature=0.0)
-        except Exception:  # noqa: BLE001  # a model that fails or is slow only raises the class (fail closed)
-            return None
-        return read_answer(answer)
+        except TimeoutError:
+            return ModelFailure("timeout", TIMED_OUT)
+        except SourceError as exc:  # the model client's NetError: its reason code says why
+            return ModelFailure("timeout" if exc.reason_code == _NET_TIMEOUT else "error", exc.reason_code)
+        except Exception as exc:  # noqa: BLE001  # any other failure only raises the class; its name is logged
+            return ModelFailure("error", type(exc).__name__)
+        checked = checked_answer(answer)
+        if isinstance(checked, ModelVerdict):
+            return checked
+        return ModelFailure("bad_answer", checked, chars=len(answer))
 
 
 class TriageStore(Protocol):
@@ -153,7 +194,7 @@ def alert_text(workspace: str, triage: Triage) -> str:
 class TriageJob:
     """Classifies a mailbox's new emails after each poll; alerts the owner for L4."""
 
-    def __init__(  # the store, the model (or none), the phone (or none), the time, how many per round
+    def __init__(  # noqa: PLR0913  # the store, the model (or none), the phone (or none), then the timing
         self,
         store: TriageStore,
         classifier: Classifier | None,
@@ -161,12 +202,17 @@ class TriageJob:
         *,
         clock: Callable[[], datetime],
         per_round: int = PER_ROUND,
+        budget_s: float = ROUND_BUDGET_S,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._store = store
         self._classifier = classifier
         self._alert = alert
         self._clock = clock
         self._per_round = per_round
+        self._budget_s = budget_s
+        self._monotonic = monotonic
+        self._tries: dict[UUID, int] = {}  # email -> failed model tries so far (cleared once it has a class)
         self._log = get_logger("agentzaaheen.email")
 
     async def round(self, row: ConnectionRow, project: str) -> int:
@@ -178,9 +224,16 @@ class TriageJob:
         lists = await self._store.settings(row)
         settings = replace(lists, own_addresses=frozenset({own}) if own else frozenset())
         label = RULES_ONLY if self._classifier is None else self._classifier.label
-        kept = escalated = failed = 0
-        for item in items:
-            triage = await self._classify(item, settings)
+        ruled = [(item, rule_verdict(facts_of(item), settings)) for item in items]
+        ruled.sort(key=lambda pair: pair[1].mail_class is not MailClass.L4)  # severe first; else oldest first
+        started = self._monotonic()
+        kept = escalated = failed = later = 0
+        for item, rules in ruled:
+            late = self._monotonic() - started >= self._budget_s
+            triage = await self._classify(item, rules, settings, (row, project), late=late)
+            if triage is None:
+                later += 1  # the model failed with tries left, or the round's time is up: next poll
+                continue
             failed += triage.outcome in {ModelOutcome.FAILED, ModelOutcome.LOW_CONFIDENCE}
             if not await self._store.save(row, item.id, triage, self._clock()):
                 continue  # classified meanwhile: its alert, if any, was already sent
@@ -189,18 +242,42 @@ class TriageJob:
             if triage.mail_class is MailClass.L4:
                 await self._severe(row, project, triage)
         say(self._log, "email_triaged", source=row.connector, project=project, count=kept, entries=escalated,
-            failing=failed, model=label)  # fmt: skip
+            failing=failed, skipped=later, model=label)  # fmt: skip
         return kept
 
-    async def _classify(self, item: WaitingEmail, settings: TriageSettings) -> Triage:
-        rules = rule_verdict(facts_of(item), settings)
+    async def _classify(  # the email, what the rules found, the lists, where it is, the round's time is up
+        self,
+        item: WaitingEmail,
+        rules: RuleVerdict,
+        settings: TriageSettings,
+        where: tuple[ConnectionRow, str],
+        *,
+        late: bool,
+    ) -> Triage | None:
+        """The email's class, or ``None`` when it waits for the next round (never one the rules made L4)."""
         if self._classifier is None:
             return final_class(
                 rules, None, outcome=ModelOutcome.NO_MODEL, label=RULES_ONLY, settings=settings
             )
-        verdict = await self._classifier.classify(item.id, item.subject, item.body)
-        outcome = ModelOutcome.FAILED if verdict is None else ModelOutcome.ANSWERED
-        return final_class(rules, verdict, outcome=outcome, label=self._classifier.label, settings=settings)
+        severe = rules.mail_class is MailClass.L4
+        if late and not severe:
+            return None
+        label = self._classifier.label
+        answer = await self._classifier.classify(item.id, item.subject, item.body)
+        if isinstance(answer, ModelVerdict):
+            self._tries.pop(item.id, None)
+            return final_class(rules, answer, outcome=ModelOutcome.ANSWERED, label=label, settings=settings)
+        tries = self._tries.pop(item.id, 0) + 1
+        row, project = where
+        if tries < MODEL_ATTEMPTS and not severe:
+            self._tries[item.id] = tries
+            say(self._log, "email_model_failed", source=row.connector, project=project, model=label,
+                kind=answer.kind, code=answer.code, chars=answer.chars, attempt=tries)  # fmt: skip
+            return None
+        say(self._log, "email_model_gave_up", source=row.connector, project=project, model=label,
+            kind=answer.kind, code=answer.code, chars=answer.chars, attempt=tries,
+            reason="the rules already found it severe" if severe else "no tries left")  # fmt: skip
+        return final_class(rules, None, outcome=ModelOutcome.FAILED, label=label, settings=settings)
 
     async def _severe(self, row: ConnectionRow, project: str, triage: Triage) -> None:
         """Tell the owner at once, with no content; a failure is logged, never retried."""
@@ -288,10 +365,17 @@ class StoreTriage:
 
 __all__ = [
     "ALERT_TITLE",
+    "DATA_CLOSED",
+    "MODEL_ATTEMPTS",
+    "MODEL_TIMEOUT_S",
     "PER_ROUND",
+    "ROUND_BUDGET_S",
+    "TIMED_OUT",
     "Alert",
     "Classifier",
+    "FailureKind",
     "ModelClassifier",
+    "ModelFailure",
     "StoreTriage",
     "TriageJob",
     "TriageStore",

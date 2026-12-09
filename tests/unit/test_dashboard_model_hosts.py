@@ -40,8 +40,8 @@ from agentzaaheen.core.policy import (
 from agentzaaheen.core.policy.model_host_control import slot_ref
 from agentzaaheen.core.policy.model_routes import PASSED, allowed_now, same_host
 from agentzaaheen.core.policy.model_trust import url_hash
+from agentzaaheen.core.runner.email_triage import DATA_CLOSED, ModelFailure
 from agentzaaheen.core.sdk import SourceError
-from agentzaaheen.core.sdk.email_triage import ModelVerdict
 from agentzaaheen.core.store import HostTie, ModelHostRow, StoreError, StoreErrorCode
 from tests.fixtures.principals import ADMIN, OWNER, acting_as
 from tests.unit.test_log_door_lines import lines
@@ -220,9 +220,9 @@ class Model:
     def __init__(self) -> None:
         self.asked = 0
 
-    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelVerdict | None:
+    async def classify(self, ref: UUID, subject: str, body: str | None) -> ModelFailure:
         self.asked += 1
-        return None
+        return ModelFailure("error", "net.unavailable")
 
 
 def test_email_triage_asks_the_model_only_while_the_gate_is_open(capsys: pytest.CaptureFixture[str]) -> None:
@@ -234,7 +234,7 @@ def test_email_triage_asks_the_model_only_while_the_gate_is_open(capsys: pytest.
 
     classifier = GatedClassifier(model, gate)
     assert classifier.label == "office-gpu"
-    assert run(classifier.classify(uuid4(), "subject", "body")) is None
+    assert run(classifier.classify(uuid4(), "subject", "body")) == ModelFailure("closed", DATA_CLOSED)
     assert model.asked == 0
     assert lines(capsys, "model_host_data_closed")[-1]["use"] == "email triage"
     state["open"] = True
