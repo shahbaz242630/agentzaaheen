@@ -23,7 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from agentzaaheen.core.policy import Ledger, ModelHosts, first_host, import_model_host
+from agentzaaheen.core.policy import JobAddress, Ledger, ModelHosts, first_host, import_model_host
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.model_hosts import ACCESS_REF, IMPORTED, IMPORTER, KEY_REF
 from agentzaaheen.core.store import Database, ModelHostRows, SealedRow, SealedSecrets, SlotKey
@@ -141,6 +141,35 @@ def test_the_laptop_s_own_model_carries_no_key_even_when_one_is_saved(test_db: S
     assert host.uses == {"chat", "embed"}
     jobs = within(test_db, lambda db: ModelHostRows(db.scoped(TENANT)).assignments())
     assert set(jobs) == {"level2", "level2b", "embed"}
+
+
+def test_meaning_and_search_at_their_own_ports_are_imported_together_once(test_db: ScratchDb) -> None:
+    """Our server: chat, meaning and SearXNG on three loopback ports, three hosts, one audit entry."""
+    embed = JobAddress("http://127.0.0.1:8767", private=True)
+    searcher = JobAddress("http://127.0.0.1:8768", private=True)
+
+    def bring(db: Database) -> Awaitable[bool]:
+        return import_model_host(
+            db, TENANT, LAPTOP, private=True, search=False, now=NOW, embed=embed, searcher=searcher
+        )
+
+    assert within(test_db, bring)
+    assert not within(test_db, bring)  # the second start writes nothing
+    hosts = within(test_db, lambda db: ModelHostRows(db.scoped(TENANT)).hosts())
+    by_label = {host.label: host for host in hosts}
+    assert set(by_label) == {"local-gemma", "local-meaning", "local-search"}
+    assert by_label["local-search"].kind == "searxng"
+    assert all(h.trust == "private" and h.auth == "none" and h.changed_by == IMPORTER for h in hosts)
+    jobs = within(test_db, lambda db: ModelHostRows(db.scoped(TENANT)).assignments())
+    assert jobs == {
+        "level2": by_label["local-gemma"].host_id,
+        "level2b": by_label["local-gemma"].host_id,
+        "embed": by_label["local-meaning"].host_id,
+        "search": by_label["local-search"].host_id,
+    }
+    (entry,) = _audit(test_db)
+    assert "local-meaning:private:embed" in str(entry["details"])
+    assert within(test_db, lambda db: Ledger(db, TENANT).verify()).ok
 
 
 def test_each_tenant_imports_once_for_itself_and_never_sees_the_other_s(test_db: ScratchDb) -> None:

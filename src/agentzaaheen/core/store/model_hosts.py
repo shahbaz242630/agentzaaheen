@@ -175,14 +175,28 @@ class ModelHostRows:
         Checked and written under one lock, so two start-ups at once write it once. A tenant that has any
         host, removed ones too, is never imported into again.
         """
-        require_aware(host.changed_at, host.created_at)
+        return await self.import_set(((host, jobs),), audit)
+
+    async def import_set(
+        self, hosts: Sequence[tuple[ModelHostRow, Sequence[ModelJob]]], audit: AuditBuild
+    ) -> bool:
+        """:meth:`import_first` for a first set of hosts, each with its own jobs, under one audit entry.
+
+        For an install whose chat, meaning model and search answer at different addresses (our server's
+        own loopback ports): all of them are written, or none, and only while the tenant has no host.
+        Each host needs its own label (a live label is unique).
+        """
+        require_aware(*(stamp for host, _ in hosts for stamp in (host.changed_at, host.created_at)))
         async with self._scope.write("the first model host") as conn:
             await conn.execute(_IMPORT_LOCK, self._tenant)
             if await conn.fetchval(_ANY, self._tenant):
                 return written(None)
-            await self._insert(conn, host)
-            for job in jobs:
-                await conn.execute(_ASSIGN, self._tenant, job, host.host_id, host.changed_by, host.changed_at)
+            for host, jobs in hosts:
+                await self._insert(conn, host)
+                for job in jobs:
+                    await conn.execute(
+                        _ASSIGN, self._tenant, job, host.host_id, host.changed_by, host.changed_at
+                    )
             await append_in(conn, self._tenant, audit)
             return True
 

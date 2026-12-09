@@ -41,7 +41,10 @@ failed build's log (``tools.chat_tools``, ADR-029). With the laptop database
 the first such start writes the address as the tenant's first model host, and
 from then on the tenant's model hosts say which host does chat, meaning and
 search, and whether customer data may go to it (``tools.dashboard_models``,
-ADR-046).
+ADR-046). Where the meaning model and search answer at their own addresses
+(our server's loopback ports), ``--embed-url URL`` and ``--search-url URL``
+(each only with ``--model-url``) give them their own hosts in that first
+import; after that Customize → Models decides.
 
 The Customize page lists every connector, skill and plugin found on disk
 (read once at start). ``--bundles DIR`` also shows the plugin bundles under
@@ -186,6 +189,9 @@ from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domai
 from tools.dashboard_folders import FolderIndex
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
 from tools.dashboard_knowledge import (
+    ROOT as COMPANY_ROOT,
+)
+from tools.dashboard_knowledge import (
     CompanySync,
     KnowledgeSync,
     LaptopCompanyKnowledge,
@@ -201,6 +207,8 @@ from tools.dashboard_models import (
     LaptopModelHosts,
     LiveGate,
     ModelRetest,
+    OwnAddresses,
+    clean_model_url,
     gated_tools,
     host_opener,
     import_model_url,
@@ -569,6 +577,16 @@ def _parser() -> argparse.ArgumentParser:
         " (our server, through the tunnel; with --switches it sends the saved server token and model key)",
     )
     parser.add_argument(
+        "--embed-url",
+        help="with --model-url, on the first start only: the meaning model's own address when it is not at"
+        " --model-url (our server: http://127.0.0.1:8767); later, Customize, Models decides",
+    )
+    parser.add_argument(
+        "--search-url",
+        help="with --model-url, on the first start only: our own search's (SearXNG) own address"
+        " (our server: http://127.0.0.1:8768); later, Customize, Models decides",
+    )
+    parser.add_argument(
         "--bundles", type=Path, action="append", default=[], help="show plugin bundles in DIR"
     )
     parser.add_argument(
@@ -651,6 +669,13 @@ def _parser() -> argparse.ArgumentParser:
         help="our own documents (files and folders here) for the Board's chat only (needs --switches)",
     )
     parser.add_argument(
+        "--company-root",
+        type=Path,
+        default=COMPANY_ROOT,
+        help="the folder the --company-knowledge paths are read from (default: this repository's folder;"
+        " our server: the folder its documents are copied to)",
+    )
+    parser.add_argument(
         "--briefs",
         type=Path,
         help="each project's short brief (<workspace>.md in this folder), read first by its asked agents",
@@ -716,7 +741,22 @@ def _preflight(ns: argparse.Namespace, static_dir: Path) -> int | None:
     except (zoneinfo.ZoneInfoNotFoundError, ValueError):
         print(f"dashboard: {ns.briefing_zone!r} is not a time zone Agent Zaaheen knows (try Asia/Dubai).")
         return 1
-    return _recovery_problem(ns)
+    return _recovery_problem(ns) or _own_address_problem(ns)
+
+
+def _own_address_problem(ns: argparse.Namespace) -> int | None:
+    """1 (after saying why) if --embed-url or --search-url cannot be used; else ``None``."""
+    for option, url in (("--embed-url", ns.embed_url), ("--search-url", ns.search_url)):
+        if url and not ns.model_url:
+            print(f"dashboard: {option} only goes with --model-url (it moves one of that model's jobs).")
+            return 1
+        if url and clean_model_url(url) is None:
+            print(
+                f"dashboard: {option} {url} is not an address the model client accepts; give http://127.0.0.1"
+                " with a port (a model on this computer) or an https address, with no path."
+            )
+            return 1
+    return None
 
 
 def _recovery_problem(ns: argparse.Namespace) -> int | None:
@@ -777,8 +817,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     db_url = connected.url if connected else None
     # Once, with the database: today's address as the first model host; then the tenant's hosts decide
     # which host does each job (ADR-046 slice 2), or --model-url as before when there are none.
-    import_model_url(db_url, laptop_db.LAPTOP_TENANT, ns.model_url, clock=clock)
-    routes = resolve_model_hosts(db_url, laptop_db.LAPTOP_TENANT, ns.model_url, clock=clock)
+    own = OwnAddresses(ns.embed_url, ns.search_url)
+    import_model_url(db_url, laptop_db.LAPTOP_TENANT, ns.model_url, clock=clock, own=own)
+    routes = resolve_model_hosts(db_url, laptop_db.LAPTOP_TENANT, ns.model_url, clock=clock, own=own)
     projects, repos = install_projects(connected, clock)
     try:
         uptime = uptime_list(ns.uptime, projects)
@@ -1012,7 +1053,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # Our own listed documents, read at start and every 15 minutes, for the Board's chat only (F12 slice 2).
     company = (
         CompanySync(
-            our_docs, switches.company_knowledge, clock=clock, meaning=meaning, allowed=documents_open
+            our_docs,
+            switches.company_knowledge,
+            clock=clock,
+            root=ns.company_root,
+            meaning=meaning,
+            allowed=documents_open,
         )
         if switches is not None and our_docs
         else None

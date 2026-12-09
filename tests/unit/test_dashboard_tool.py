@@ -15,7 +15,7 @@ from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy.model_hosts import IMPORT_LABEL
 from agentzaaheen.core.store import WorkspaceRow
 from tests.fixtures import paddle_world as world
-from tools import dashboard, dashboard_sources
+from tools import dashboard, dashboard_knowledge, dashboard_sources
 from tools.dashboard_models import LiveGate, flag_routes, model_reach
 
 NOW = world.NOW
@@ -386,6 +386,65 @@ def test_meaning_search_without_a_model_address_says_it_searches_by_words(
     out = capsys.readouterr().out
     assert "--meaning needs a model host (--model-url)" in out
     assert "searched by meaning" not in out
+
+
+def test_meaning_and_search_at_their_own_addresses_are_used_from_the_first_start(
+    ui: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Our server: chat, meaning and SearXNG each on its own loopback port, all three on at once."""
+    seen: list[str] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"results": []})
+
+    apps: list[FastAPI] = []
+    code = dashboard.main(
+        [
+            *("--model-url", "http://127.0.0.1:8766"),
+            *("--embed-url", "http://127.0.0.1:8767"),
+            *("--search-url", "http://127.0.0.1:8768"),
+            "--meaning",
+        ],
+        static_dir=ui,
+        serve=lambda app, _h, _p: apps.append(app),
+        transport=httpx.MockTransport(server),
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "chat connected to your private model host" in out
+    assert "documents searched by meaning and words" in out
+    assert "web.search tries searxng" in out
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["--embed-url", "http://127.0.0.1:8767"], "--embed-url only goes with --model-url"),
+        (["--search-url", "http://127.0.0.1:8768"], "--search-url only goes with --model-url"),
+        (
+            ["--model-url", "http://127.0.0.1:8766", "--search-url", "http://localhost:8768"],
+            "--search-url http://localhost:8768 is not an address the model client accepts",
+        ),
+        (
+            ["--model-url", "http://127.0.0.1:8766", "--embed-url", "http://127.0.0.1:8767/v1"],
+            "--embed-url http://127.0.0.1:8767/v1 is not an address the model client accepts",
+        ),
+    ],
+)
+def test_an_own_address_that_cannot_be_used_stops_the_start(
+    ui: Path, argv: list[str], said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    served: list[FastAPI] = []
+    assert dashboard.main(argv, static_dir=ui, serve=lambda app, _h, _p: served.append(app)) == 1
+    assert served == []
+    assert said in capsys.readouterr().out
+
+
+def test_our_own_documents_are_read_from_the_repository_unless_told_otherwise(tmp_path: Path) -> None:
+    assert dashboard._parser().parse_args([]).company_root == dashboard_knowledge.ROOT
+    given = dashboard._parser().parse_args(["--company-root", str(tmp_path)])
+    assert given.company_root == tmp_path
 
 
 def test_the_meaning_model_is_reached_like_the_chat_model() -> None:

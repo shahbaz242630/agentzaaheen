@@ -675,7 +675,9 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The model address given at start is now the model host {model} at {host}, trusted as {kind}; "
         "the audit log says so once.",
         why="Model hosts now live in the tenant's own settings (ADR-046); the first start with --model-url "
-        "writes the same host there, and from then on that row routes chat, meaning and search.",
+        "writes the same host there (and --embed-url / --search-url, when given, their own hosts for meaning "
+        "and search), and from then on those rows route chat, meaning and search.",
+        next="Nothing to do; to move a job to another machine later, use Customize, Models.",
     ),
     "model_hosts_resolved": LogEvent(
         "info",
@@ -704,8 +706,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The model address given at start was not written as a model host: {reason}.",
         why="The one-time import only writes an address the model client accepts today, into a database "
         "that answers; chat, meaning and search still use the address as before.",
-        next="Check --model-url (http://127.0.0.1 with a port, or https to our server) and the laptop "
-        "database; the import is tried again at the next start.",
+        next="Check --model-url, --embed-url and --search-url (http://127.0.0.1 with a port, or https to "
+        "our server) and the laptop database; the import is tried again at the next start.",
     ),
     "model_host_test_started": LogEvent(
         "info",

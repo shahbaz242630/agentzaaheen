@@ -5,7 +5,14 @@ Split from ``tools.dashboard`` so it stays wiring only (ADR-046).
 - At start, with the laptop database, :func:`import_model_url` writes the
   address given with ``--model-url`` as the tenant's first model host, once
   (the policy layer decides the row and audits it), with the trust today's
-  rule gives it (:func:`flag_is_our_server`).
+  rule gives it (:func:`flag_is_our_server`). An install whose meaning model
+  and search answer at their own addresses (our server: llama-server for chat
+  on one loopback port, a second one for meaning, SearXNG on a third) gives
+  them with ``--embed-url`` and ``--search-url`` (:class:`OwnAddresses`):
+  each is written as its own host doing only that job, in the same one-time
+  import, with the same trust rule (loopback http, or our server, is
+  private). After that Customize → Models decides, so moving a job to another
+  machine is a change on that page, never in code.
 - Then :func:`resolve_model_hosts` reads the tenant's hosts and says which one
   does each job (slice 2): chat, meaning and our own search all use it, and
   every gate asks ``data_allowed`` about it. With no rows, or no database, it
@@ -51,7 +58,7 @@ import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from typing import Protocol
@@ -80,6 +87,7 @@ from agentzaaheen.core.policy import (
     HostDraft,
     HostSummary,
     HostVerdict,
+    JobAddress,
     ModelHost,
     ModelRoutes,
     RunTools,
@@ -158,11 +166,50 @@ def flag_is_our_server(model_url: str | None) -> bool:
     return parts.scheme == "https" and parts.hostname == OUR_MODEL_HOST
 
 
-def flag_routes(model_url: str | None, clock: Clock) -> ModelRoutes:
+@dataclass(frozen=True)
+class OwnAddresses:
+    """``--embed-url`` and ``--search-url``: meaning and search at their own addresses, for the first start.
+
+    Our server runs the chat model, the meaning model and SearXNG on three loopback ports (through the
+    tunnel one https address served all three). Either may be left out: that job stays with the chat's
+    host, as before.
+    """
+
+    embed_url: str | None = None
+    search_url: str | None = None
+
+    def embed(self) -> JobAddress | None:
+        """The meaning model's own address, with today's trust rule's answer for it."""
+        return _job_address(self.embed_url)
+
+    def search(self) -> JobAddress | None:
+        """Our own search's (SearXNG) own address, with today's trust rule's answer for it."""
+        return _job_address(self.search_url)
+
+
+NO_OWN = OwnAddresses()
+
+
+def _job_address(url: str | None) -> JobAddress | None:
+    """One job's own address: private on loopback http or our server (today's rule), else cloud.
+
+    An address the model client refuses is kept as given and is never private (the dashboard refuses to
+    start with one, so this is only a second guard).
+    """
+    if not url:
+        return None
+    base = clean_model_url(url)
+    if base is None:
+        return JobAddress(url, private=False)
+    return JobAddress(base, private=flag_is_our_server(url) or base.startswith(LOOPBACK_HTTP))
+
+
+def flag_routes(model_url: str | None, clock: Clock, own: OwnAddresses = NO_OWN) -> ModelRoutes:
     """What ``--model-url`` meant before there were rows: the host the import writes, or no model at all.
 
     An address the model client refuses is kept as it was given (as ``cloud``), so building the chat
-    still refuses it and says why, as before.
+    still refuses it and says why, as before. ``own`` gives meaning and search their own hosts, exactly
+    as the import writes them.
     """
     if not model_url:
         return NO_ROUTES
@@ -173,6 +220,8 @@ def flag_routes(model_url: str | None, clock: Clock) -> ModelRoutes:
         private=base is not None and (ours or base.startswith(LOOPBACK_HTTP)),
         search=base is not None and ours,
         now=clock(),
+        embed=own.embed(),
+        searcher=own.search(),
     )
 
 
@@ -182,12 +231,14 @@ def import_model_url(
     model_url: str | None,
     *,
     clock: Clock,
+    own: OwnAddresses = NO_OWN,
 ) -> bool:
     """Write ``model_url`` as the tenant's first model host if it has none; True if written now.
 
     Nothing to do without the database (``url``) or an address. It is ``private`` for our own server
     (today's rule) and for the laptop's own model. A refused address or a database that cannot be used
-    is said and skipped: the start goes on, and the import is tried again next time.
+    is said and skipped: the start goes on, and the import is tried again next time. ``own`` gives
+    meaning and search their own hosts in the same import (:class:`OwnAddresses`).
     """
     if url is None or not model_url:
         return False
@@ -208,6 +259,8 @@ def import_model_url(
                 private=ours or base.startswith(LOOPBACK_HTTP),
                 search=ours,
                 now=clock(),
+                embed=own.embed(),
+                searcher=own.search(),
             )
         finally:
             await db.close()
@@ -226,9 +279,10 @@ def resolve_model_hosts(
     model_url: str | None,
     *,
     clock: Clock,
+    own: OwnAddresses = NO_OWN,
 ) -> ModelRoutes:
     """:func:`model_routes`, at start (outside any event loop)."""
-    return asyncio.run(model_routes(url, tenant_id, model_url, clock=clock))
+    return asyncio.run(model_routes(url, tenant_id, model_url, clock=clock, own=own))
 
 
 async def model_routes(
@@ -237,14 +291,15 @@ async def model_routes(
     model_url: str | None,
     *,
     clock: Clock,
+    own: OwnAddresses = NO_OWN,
 ) -> ModelRoutes:
-    """Which host does each job: the tenant's own rows, or ``--model-url`` when there are none.
+    """Which host does each job: the tenant's own rows, or ``--model-url`` (and ``own``) when there are none.
 
     Without the database, or when it cannot be read, or while the tenant has no host doing any job, it
     is exactly what the flag meant before. Once the rows decide, a ``--model-url`` naming another
     address is said and not used (the flag only wrote the first host).
     """
-    fallback = flag_routes(model_url, clock)
+    fallback = flag_routes(model_url, clock, own)
     if url is None:
         return fallback
     log = get_logger("agentzaaheen.model_hosts")

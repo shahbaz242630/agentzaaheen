@@ -67,6 +67,7 @@ from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome, DetailValue
 from agentzaaheen.core.policy.claude_key import KeySlot
 from agentzaaheen.core.policy.ledger import Ledger
+from agentzaaheen.core.policy.model_hosts import SEARXNG_MODEL as SEARCH_MODEL
 from agentzaaheen.core.policy.model_hosts import HostSummary
 from agentzaaheen.core.policy.model_routes import (
     CLOUD_DOORS,
@@ -123,7 +124,7 @@ CHAT_LEVELS: frozenset[ModelJob] = frozenset({"level2", "level2b"})  # the dashb
 CAPPED_LEVELS: frozenset[ModelJob] = frozenset(LEVEL_JOBS[level] for level in LEVEL_JOBS) - CHAT_LEVELS
 MAX_PRICE = Decimal(1000)  # USD per million tokens: the database's own ceiling (0055)
 PRICE_PLACES = Decimal("0.0001")
-SEARXNG_MODEL = "searxng"  # a search engine has no model: the row still names one (0037)
+SEARXNG_MODEL = SEARCH_MODEL  # a search engine has no model: the row still names one (0037)
 LABEL_RULE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 _URL_RULE = re.compile(r"^https?://[a-z0-9.\[\]:-]+$")  # the database's own check (0037)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
