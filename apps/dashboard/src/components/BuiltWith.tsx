@@ -143,7 +143,12 @@ function Body({ loaded, slug, registry }: { loaded: Load } & Props) {
   if (loaded.state === "failed") return <Note alert>Could not load what this project is built with.</Note>;
   const profile = loaded.data;
   if (profile.state === "not_connected") {
-    return <Note>GitHub is not connected, so the languages and providers can't be read.</Note>;
+    return (
+      <Note>
+        GitHub is not connected for this project, so the languages and providers can't be read. Connect it on the
+        Customize page's Connectors tab.
+      </Note>
+    );
   }
   if (profile.state === "no_repo") return <Note>No code repository is connected yet.</Note>;
   if (profile.state === "failed") {

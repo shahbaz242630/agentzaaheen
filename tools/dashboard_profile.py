@@ -7,9 +7,11 @@ remembered profile is served; otherwise the tree, the languages and a few
 manifests are read again. So the page is up to date the moment it opens, at
 the cost of one call when nothing changed.
 
-The workspace's repository comes from the laptop database (the one saved for
-that workspace when it was added) or, without a database, the fixed list in
-``tools.laptop_db``. Nothing is written anywhere: the memory is this process's.
+The key and repository come from ``GitHubKeys`` (G25): the workspace's GitHub
+connection in the vault (its key and the repository it was made for), else the
+key given at start with the repository saved for the workspace (in the laptop
+database, or without one the fixed list in ``tools.laptop_db``). Nothing is
+written anywhere: the memory is this process's.
 """
 
 from __future__ import annotations
@@ -19,13 +21,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 
 import httpx
-from pydantic import SecretStr
 
-from agentzaaheen.core.api.profile import Checked
+from agentzaaheen.core.api.profile import Checked, NotConnectedError
 from agentzaaheen.core.sdk import RepoProfile, SourceError, get_logger, say
 from agentzaaheen.core.store import WorkspaceRow
 from agentzaaheen.plugins.connectors.github import GitHubProfile, Head
 from tools.dashboard_adding import with_github
+from tools.dashboard_github_keys import GitHubKeys
 
 # The repository each workspace reads, by its address (``LaptopSwitches.repos_in_use`` or the fixed list).
 Repos = Callable[[], Awaitable[Mapping[str, str]]]
@@ -36,12 +38,12 @@ class LaptopProfiles:
 
     def __init__(
         self,
-        token: SecretStr | None,
+        keys: GitHubKeys,
         repos: Repos,
         clock: Callable[[], datetime],
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._token = token
+        self._keys = keys
         self._repos = repos
         self._clock = clock
         self._transport = transport
@@ -51,19 +53,26 @@ class LaptopProfiles:
 
     @property
     def connected(self) -> bool:
-        """True if a GitHub token was given at start."""
-        return self._token is not None
+        """True if GitHub may be read at all (a key given at start, or a vault to connect it in)."""
+        return self._keys.possible
 
     async def profile(self, workspace: WorkspaceRow) -> Checked | None:
-        """The workspace's profile, read again only if its repository changed; ``None`` if it has none."""
-        repo = (await self._repos()).get(workspace.slug)
+        """The workspace's profile, read again only if its repository changed; ``None`` if it has none.
+
+        Raises ``NotConnectedError`` when GitHub is not connected for the workspace.
+        """
+        saved = (await self._repos()).get(workspace.slug)
+        read = await self._keys.for_workspace(workspace, saved, use="Built with panel")
+        if read is None:
+            raise NotConnectedError
+        repo = read.repo
         if repo is None:
             return None
         key = repo.lower()
         async with self._locks.setdefault(key, asyncio.Lock()):  # two quick opens read GitHub once
             try:
                 checked, fresh = await with_github(
-                    self._token, self._transport, lambda http: self._read(GitHubProfile(http, repo), key)
+                    read.key, self._transport, lambda http: self._read(GitHubProfile(http, repo), key)
                 )
             except SourceError as exc:
                 code = exc.code.value

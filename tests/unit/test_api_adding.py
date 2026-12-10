@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.adding import RepoOption
 from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.api.profile import NotConnectedError
 from agentzaaheen.core.policy import Added, LifecycleVerdict, slug_of
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
@@ -28,9 +29,12 @@ class FakeAdding:
         self.connected = True
         self.github_down = False
         self.store_down = False
+        self.no_key = False
         self.calls: list[tuple[str, str | None]] = []
 
     async def repos(self) -> list[RepoOption]:
+        if self.no_key:
+            raise NotConnectedError
         if self.github_down:
             raise SourceError(SourceErrorCode.UNAVAILABLE, "down")
         if self.store_down:
@@ -107,6 +111,12 @@ def test_without_a_token_no_repositories_are_offered() -> None:
     fake.connected = False
     assert client(fake).get("/api/github/repos").json() == {"repos": [], "connected": False}
     assert client(None).get("/api/github/repos").json() == {"repos": [], "connected": False}
+
+
+def test_with_a_vault_but_no_github_connected_yet_no_repositories_are_offered() -> None:
+    fake = FakeAdding()
+    fake.no_key = True  # GitHub could be connected on the page, but is not yet (G25)
+    assert client(fake).get("/api/github/repos").json() == {"repos": [], "connected": False}
 
 
 def test_without_a_database_nothing_can_be_added() -> None:

@@ -16,7 +16,7 @@ const REASON: Record<string, string> = {
   "workspaces.name_taken": "A project with that name exists (or did once). Choose another name.",
   "workspaces.repo_taken": "Another project already reads that repository.",
   "workspaces.repo_not_covered":
-    "Agent Zaaheen's read-only GitHub token can't read that repository. Add it to the token on GitHub first.",
+    "Agent Zaaheen's read-only GitHub keys can't read that repository. Add it to a key on GitHub first.",
   "source.unavailable": "GitHub did not answer. Please try again in a minute.",
 };
 
@@ -151,7 +151,8 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
         )}
         {repos.state === "ready" && !repos.data.connected && (
           <p className="text-[13px] text-muted">
-            GitHub is not connected on this run, so the project is added without a repository.
+            GitHub is not connected yet, so the project is added without a repository. Then connect GitHub for it on
+            the Customize page's Connectors tab: its documents and what it is built with are read from there.
           </p>
         )}
         {repos.state === "ready" && repos.data.connected && (
@@ -172,8 +173,8 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
               ))}
             </select>
             <p className="mt-1.5 text-[13px] text-muted">
-              Only repositories Agent Zaaheen's read-only token covers are listed. For another one, add it to the token on
-              GitHub first.
+              Only repositories Agent Zaaheen's read-only GitHub keys cover are listed. For another one, add it to a key on
+              GitHub first, or add the project without one and connect GitHub for it on the Connectors tab.
             </p>
           </>
         )}

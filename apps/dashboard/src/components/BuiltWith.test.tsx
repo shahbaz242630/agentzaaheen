@@ -119,7 +119,7 @@ describe("what a workspace is built with", () => {
   });
 
   it.each([
-    ["not_connected", "GitHub is not connected, so the languages and providers can't be read."],
+    ["not_connected", "GitHub is not connected for this project, so the languages and providers can't be read. Connect it on the Customize page's Connectors tab."],
     ["no_repo", "No code repository is connected yet."],
   ])("says plainly when it is %s", async (state, words) => {
     serve(200, { ...EMPTY, state });

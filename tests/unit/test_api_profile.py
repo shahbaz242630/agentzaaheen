@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
-from agentzaaheen.core.api.profile import Checked
+from agentzaaheen.core.api.profile import Checked, NotConnectedError
 from agentzaaheen.core.sdk import (
     Language,
     Provider,
@@ -103,6 +103,9 @@ def test_each_state_says_plainly_what_is_missing() -> None:
     offline.connected = False
     assert get(offline)["state"] == "not_connected"
     assert offline.asked == []
+    unconnected = FakeProfiles()
+    unconnected.fails = NotConnectedError()  # no GitHub connection for this workspace, no start key (G25)
+    assert get(unconnected)["state"] == "not_connected"
 
 
 def test_a_failure_gives_its_code_never_an_error_page() -> None:

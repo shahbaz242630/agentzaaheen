@@ -32,6 +32,7 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.api.profile import NotConnectedError
 from agentzaaheen.core.api.scout import Asked
 from agentzaaheen.core.llm_gateway import ChatModel
 from agentzaaheen.core.llm_gateway.scout import (
@@ -177,7 +178,7 @@ class LaptopScout:
             return None
         try:
             checked = await self._profiles.profile(workspace)
-        except SourceError:
+        except (SourceError, NotConnectedError):
             return None
         return None if checked is None else checked.profile
 

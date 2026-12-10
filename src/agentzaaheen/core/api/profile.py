@@ -7,7 +7,8 @@ says plainly which state it is in:
 - ``ready``: the languages (with shares that add up to exactly 100%) and the
   providers code found, each with its evidence;
 - ``no_repo``: the workspace has no repository connected;
-- ``not_connected``: no GitHub token was given at start;
+- ``not_connected``: GitHub is not connected for this workspace (no GitHub
+  connection in the vault for it, and no key given at start);
 - ``failed``: GitHub (or the laptop database, for the workspace's
   repository) could not be read just now; ``reason`` is the code.
 
@@ -29,6 +30,10 @@ from agentzaaheen.core.sdk import REPO_PATTERN, ProviderCategory, RepoProfile, S
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
 ProfileState = Literal["ready", "no_repo", "not_connected", "failed"]
+
+
+class NotConnectedError(LookupError):
+    """GitHub is not connected for this read: no GitHub connection in the vault for it, and no start key."""
 
 
 class _View(BaseModel):
@@ -78,11 +83,14 @@ class WorkspaceProfiles(Protocol):
 
     @property
     def connected(self) -> bool:
-        """True if a GitHub token was given, so repositories can be read."""
+        """True if GitHub may be read at all (a key given at start, or a vault to connect it in)."""
         ...
 
     async def profile(self, workspace: WorkspaceRow) -> Checked | None:
-        """The workspace's profile, or ``None`` if it has no repository. Raises ``SourceError``."""
+        """The workspace's profile, or ``None`` if it has no repository.
+
+        Raises ``SourceError``, or ``NotConnectedError`` when GitHub is not connected for the workspace.
+        """
         ...
 
 
@@ -115,6 +123,8 @@ def profile_routes(app: FastAPI, profiles: WorkspaceProfiles | None) -> None:
             return ProfileOut(state="not_connected")
         try:
             checked = await profiles.profile(workspace)
+        except NotConnectedError:
+            return ProfileOut(state="not_connected")
         except SourceError as exc:
             return ProfileOut(state="failed", reason=exc.code.value)
         except StoreError:

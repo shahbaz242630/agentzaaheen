@@ -60,7 +60,7 @@ describe("adding a project", () => {
     await openForm();
     const taken = await screen.findByRole<HTMLOptionElement>("option", { name: "owner/zaaheen (used by zaaheen)" });
     expect(taken.disabled).toBe(true);
-    expect(screen.getByText(/add it to the token on GitHub first/)).toBeTruthy();
+    expect(screen.getByText(/add it to a key on GitHub first/)).toBeTruthy();
   });
 
   it("adds a project without a repository when GitHub is not connected", async () => {
@@ -69,7 +69,7 @@ describe("adding a project", () => {
       "/api/workspaces": [[201, { slug: "notes", name: "Notes" }]],
     });
     const onAdded = await openForm();
-    expect(await screen.findByText(/GitHub is not connected on this run/)).toBeTruthy();
+    expect(await screen.findByText(/GitHub is not connected yet/)).toBeTruthy();
     expect(screen.queryByLabelText("GitHub repository (read-only)")).toBeNull();
     await userEvent.type(screen.getByLabelText("Project name"), "Notes");
     await userEvent.click(screen.getByRole("button", { name: "Add project" }));
@@ -89,7 +89,7 @@ describe("adding a project", () => {
       "A project with that name exists (or did once). Choose another name.",
     );
     await userEvent.click(screen.getByRole("button", { name: "Add project" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/Add it to the token on GitHub first/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Add it to a key on GitHub first/);
     expect(onAdded).not.toHaveBeenCalled();
   });
 
