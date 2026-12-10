@@ -218,3 +218,27 @@ def test_only_checked_action_ever_sets_leak_check_passed() -> None:
             if isinstance(node, ast.keyword) and node.arg == "leak_check_passed":
                 offenders.append(str(path.relative_to(ROOT)))
     assert offenders == []
+
+
+def test_the_runner_s_own_run_link_is_never_read_as_customer_details() -> None:
+    """About 1 run id in 480 reads as a card number; it is our id, not a model's words."""
+    digits_first = UUID("76143982-1fa5-4674-9631-54577d3953b9")  # its digits read as a valid card
+    linked = draft(data_class=DataClass.INTERNAL).model_copy(
+        update={
+            "evidence": (
+                Evidence(metric_id=f"agent_run:{digits_first}"),
+                Evidence(metric_id="tool:github.read"),
+            )
+        }
+    )
+    checked = check_findings([linked], NAMES)
+    assert (checked.kept, checked.retagged) == ((linked,), 0)
+
+
+def test_a_card_number_written_as_a_metric_link_still_moves_a_finding_up() -> None:
+    """Only the exact run link is skipped: anything else in a metric link is still checked."""
+    carded = draft(data_class=DataClass.INTERNAL).model_copy(
+        update={"evidence": (Evidence(metric_id="agent_run:4111 1111 1111 1111"),)}
+    )
+    (kept,) = check_findings([carded], NAMES).kept
+    assert kept.data_class is DataClass.CUSTOMER_PII
