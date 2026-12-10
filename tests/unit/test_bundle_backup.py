@@ -7,11 +7,13 @@ import json
 import os
 import tarfile
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import IO, Any
 
 import pytest
 
+from agentzaaheen.core.store.migrations import MIGRATIONS
 from tools import bundle_backup
 from tools.bundle_backup import BackupError, check_opened, clean, pack, put_data, take_backup, unpack
 
@@ -68,7 +70,13 @@ def test_a_backup_holds_the_manifest_the_dump_and_the_app_data(world: tuple[Path
     assert names[:2] == ["manifest.json", "db.dump"]
     assert "data/keys/vault.key" in names
     assert "data/logs/2026-01-01.log" in names
-    assert manifest == {"format": 1, "made_at": NOW.isoformat(), "parts": ["db.dump", "data"]}
+    assert manifest == {
+        "format": 1,
+        "made_at": NOW.isoformat(),
+        "app_version": bundle_backup.app_version(),
+        "schema_version": bundle_backup.schema_version(),  # a running app has applied all its migrations
+        "parts": ["db.dump", "data"],
+    }
 
 
 def test_age_is_asked_for_a_passphrase_and_never_given_one(world: tuple[Path, Path]) -> None:
@@ -215,3 +223,150 @@ def test_putting_the_data_back_says_the_copy_starts_in_standby(
     assert "put back the app data" in said
     assert "starts in standby" in said
     assert (data / "standby").is_file()
+
+
+# ---------------------------------------------------------------- ADR-047 slice 2: config and versions
+
+
+def test_the_config_folder_survives_a_backup_and_a_restore(world: tuple[Path, Path], tmp_path: Path) -> None:
+    data, work = world
+    config = data / "config"
+    (config / "briefs").mkdir(parents=True)
+    (config / "uptime.yaml").write_text("made-up: {}\n", encoding="utf-8")
+    (config / "model-hosts.yaml").write_text("chat: http://model:8080\n", encoding="utf-8")
+    (config / "briefs" / "a-project.md").write_text("a made-up brief\n", encoding="utf-8")
+    made_backup(data, work).rename(work / "restore.age")
+    unpack(work, run=FakeAge)
+    fresh = tmp_path / "fresh"
+    (fresh / "config").mkdir(parents=True)  # a new install's empty config folder
+    put_data(fresh, work)
+    assert (fresh / "config" / "uptime.yaml").read_text(encoding="utf-8") == "made-up: {}\n"
+    assert (fresh / "config" / "model-hosts.yaml").read_text(encoding="utf-8") == "chat: http://model:8080\n"
+    assert (fresh / "config" / "briefs" / "a-project.md").read_text(encoding="utf-8") == "a made-up brief\n"
+
+
+def test_the_backup_records_the_database_version_it_was_given(world: tuple[Path, Path]) -> None:
+    data, work = world
+    dumped(work)
+    sealed = pack(data, work, run=FakeAge, now=NOW, schema=42, app="1.2.3")
+    with tarfile.open(sealed) as tar:
+        manifest = json.loads(tar.extractfile("manifest.json").read())  # type: ignore[union-attr]
+    assert (manifest["app_version"], manifest["schema_version"]) == ("1.2.3", 42)
+
+
+def test_the_app_version_is_the_release_number_else_the_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert bundle_backup.app_version({"AGENTZAAHEEN_VERSION": " 1.4.0 "}) == "1.4.0"
+    assert bundle_backup.app_version({}) == version("agentzaaheen")
+    monkeypatch.setenv("AGENTZAAHEEN_VERSION", "2.0.0")
+    assert bundle_backup.app_version() == "2.0.0"
+
+    def not_installed(_name: str) -> str:
+        raise PackageNotFoundError
+
+    monkeypatch.setattr(bundle_backup, "version", not_installed)
+    assert bundle_backup.app_version({}) == "unknown"
+
+
+def test_the_installed_database_version_is_the_latest_migration() -> None:
+    assert bundle_backup.schema_version() == max(m.version for m in MIGRATIONS)
+
+
+@pytest.mark.parametrize("text", ["", "  ", "ERROR: no table", "-1", "4.5"])
+def test_a_database_version_that_is_not_a_number_stops_the_backup(text: str) -> None:
+    with pytest.raises(BackupError, match="database's version could not be read"):
+        bundle_backup.read_schema(text)
+
+
+def test_the_database_version_is_read_with_its_line_end() -> None:
+    assert bundle_backup.read_schema("55\n") == 55
+
+
+@pytest.mark.parametrize(
+    ("made_by", "schema"),
+    [
+        ("1.2.3", 56),  # a migration this app lacks
+        ("1.3.0", 55),  # a later release, same database
+        ("unknown", 56),  # no release number: the database version still decides
+    ],
+)
+def test_a_backup_from_a_newer_app_is_refused_and_names_the_version(made_by: str, schema: int) -> None:
+    manifest = {"format": 1, "app_version": made_by, "schema_version": schema}
+    with pytest.raises(BackupError, match="newer Agent Zaaheen") as raised:
+        bundle_backup.compare_versions(manifest, "1.2.3", 55)
+    named = f"version {made_by} or newer" if made_by != "unknown" else "the newest version"
+    assert f"Install {named} first" in str(raised.value)
+    assert "Nothing was changed" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("made_by", "schema"),
+    [
+        ("1.2.3", 54),  # an older database: the migrations bring it up
+        ("1.1.0", 55),  # an older release, same database
+        ("0.0.1", 50),
+    ],
+)
+def test_a_backup_from_an_older_app_is_restored_with_a_note(made_by: str, schema: int) -> None:
+    manifest = {"format": 1, "app_version": made_by, "schema_version": schema}
+    note = bundle_backup.compare_versions(manifest, "1.2.3", 55)
+    assert note is not None
+    assert "older Agent Zaaheen" in note
+    assert "brought up to date" in note
+
+
+def test_a_backup_from_the_same_app_needs_no_note() -> None:
+    manifest = {"format": 1, "app_version": "1.2.3", "schema_version": 55}
+    assert bundle_backup.compare_versions(manifest, "1.2.3", 55) is None
+    assert bundle_backup.compare_versions({**manifest, "app_version": "a-dev-build"}, "1.2.3", 55) is None
+
+
+@pytest.mark.parametrize("schema", [None, "55", True])
+def test_a_backup_from_before_versions_were_recorded_counts_as_older(schema: object) -> None:
+    manifest = {"format": 1} if schema is None else {"format": 1, "schema_version": schema}
+    note = bundle_backup.compare_versions(manifest, "1.2.3", 55)
+    assert note is not None
+    assert "before backups recorded their version" in note
+
+
+def test_restoring_a_newer_backup_stops_before_anything_is_replaced(world: tuple[Path, Path]) -> None:
+    data, work = world
+    dumped(work)
+    pack(data, work, run=FakeAge, now=NOW, schema=99, app="9.0.0").rename(work / "restore.age")
+    with pytest.raises(BackupError, match="newer Agent Zaaheen"):
+        unpack(work, run=FakeAge, app="1.0.0", schema=55)
+    assert (data / "keys" / "vault.key").read_text(encoding="ascii") == "vault-1:made-up-here\n"
+
+
+def test_restoring_an_older_backup_says_so_and_goes_on(
+    world: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, work = world
+    dumped(work)
+    pack(data, work, run=FakeAge, now=NOW, schema=50, app="1.0.0").rename(work / "restore.age")
+    opened = unpack(work, run=FakeAge, app="1.0.0", schema=55)
+    assert (opened / "db.dump").is_file()
+    err = capsys.readouterr().err
+    assert "backup: note: this backup was made by an older Agent Zaaheen" in err
+    assert "database version 50" in err
+
+
+def test_the_command_line_hands_the_database_version_to_pack(
+    world: tuple[Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, work = world
+    seen: dict[str, Any] = {}
+
+    def fake_pack(_data: Path, _work: Path, **kwargs: Any) -> Path:
+        seen.update(kwargs)
+        sealed = work / "backup.age"
+        sealed.write_bytes(b"x")
+        return sealed
+
+    monkeypatch.setattr(bundle_backup, "pack", fake_pack)
+    assert bundle_backup.main(["pack", "--schema", "55\n"], data=data, work=work) == 0
+    assert seen == {"schema": 55}
+    assert bundle_backup.main(["pack"], data=data, work=work) == 0
+    assert seen == {"schema": None}
+    capsys.readouterr()
+    assert bundle_backup.main(["pack", "--schema", ""], data=data, work=work) == 1
+    assert "stopped: the database's version could not be read" in capsys.readouterr().err

@@ -34,7 +34,10 @@ try {
     if (-not (Invoke-Program 'docker' @('compose', 'exec', '-T', '--user', '10001:10001', 'db', 'pg_dump', '-U', 'postgres', '-d', 'agentzaaheen', '-Fc', '-f', '/backup-work/db.dump'))) {
         Stop-WithMessage 'the database could not be copied. Nothing was saved.'
     }
-    if (-not (Invoke-Program 'docker' @('compose', 'exec', 'app', 'python', '-m', 'tools.bundle_backup', 'pack'))) {
+    # The database's version (its latest applied migration) goes in the backup, so a restore can check it.
+    $schema = Get-ProgramOutput 'docker' @('compose', 'exec', '-T', 'db', 'psql', '-U', 'postgres', '-d', 'agentzaaheen', '-tAq', '-c', 'SELECT max(version) FROM agentzaaheen.schema_migrations;')
+    if (-not $schema) { Stop-WithMessage "the database's version could not be read. Nothing was saved." }
+    if (-not (Invoke-Program 'docker' @('compose', 'exec', 'app', 'python', '-m', 'tools.bundle_backup', 'pack', '--schema', $schema))) {
         Stop-WithMessage 'the backup was not sealed. Nothing was saved.'
     }
     if (-not (Invoke-Program 'docker' @('compose', 'cp', 'app:/backup-work/backup.age', $target))) {

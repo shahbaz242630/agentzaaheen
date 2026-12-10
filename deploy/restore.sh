@@ -32,7 +32,7 @@ compose exec -T app python -m tools.bundle_backup clean
 compose exec -T app python -m tools.bundle_backup take-backup <"$archive" || fail "the backup file could not be read in. Nothing was changed."
 compose exec app python -m tools.bundle_backup unpack || {
 	cleanup
-	fail "the backup was not opened. Nothing was changed."
+	fail "the backup was not opened or not accepted (the line above says why). Nothing was changed."
 }
 trap cleanup EXIT
 

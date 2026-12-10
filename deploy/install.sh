@@ -76,6 +76,8 @@ AGENTZAAHEEN_PORT=$port
 AGENTZAAHEEN_BIND=127.0.0.1
 # 1 = print a one-time code for setting up a passkey (lost passkeys, or a page not on 127.0.0.1).
 AGENTZAAHEEN_RECOVER_OWNER=0
+# 1 = alerts and the morning briefing may go to the phone (off until you turn it on; see README.md).
+AGENTZAAHEEN_SEND=0
 # Which Agent Zaaheen to run: empty = build it from the code in this folder; or a ready-made, signed
 # image such as ghcr.io/OWNER/agentzaaheen:1.2.3 (see README.md, "Ready-made images").
 AGENTZAAHEEN_IMAGE=$image

@@ -10,8 +10,19 @@ the host). Every run ends by emptying the folder.
 **What a backup holds.** One ``age`` file (https://age-encryption.org) with a
 tar inside: ``manifest.json``, ``db.dump`` (``pg_dump -Fc`` of the database)
 and ``data/`` (the app data volume: the vault master key, the customer-name
-key, the log files). Without the vault master key the keys sealed in the
-database cannot be opened, so the two always travel together.
+key, the log files, and ``config/``, the server lists of ADR-047). Without the
+vault master key the keys sealed in the database cannot be opened, so the two
+always travel together.
+
+**Versions (ADR-047).** The manifest records the app version that made the
+backup (``app_version``) and the database version: the latest migration
+applied (``schema_version``, read from the database by the backup script and
+handed to ``pack --schema``). A restore compares them with the version
+installed: a backup from a **newer** app (a later migration, or a later
+release number) is refused before anything is replaced, saying which version
+to install first; one from an **older** app is restored with a warning (the
+migrations bring its database up to date when Agent Zaaheen starts). Backups
+made before versions were recorded count as older.
 
 **Why age, with a passphrase typed into it.** ``age -p`` encrypts with a key
 made from the passphrase by scrypt, and every 64 KiB is authenticated
@@ -24,7 +35,8 @@ file. The file opens anywhere age runs: ``age -d backup.age | tar x``.
 
 Commands:
     clean        empty the work folder
-    pack         seal db.dump (written by pg_dump) and the app data into backup.age (age asks)
+    pack         seal db.dump (written by pg_dump) and the app data into backup.age (age asks);
+                 --schema N is the database's latest applied migration
     take-backup  save the backup file read from standard input as restore.age
     unpack       open restore.age into the work folder (age asks for the passphrase)
     put-data     replace the app data with the opened copy (the app must be stopped), in standby
@@ -42,15 +54,19 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import IO, Protocol
+from typing import IO, Any, Protocol
 
+from agentzaaheen.core.store.migrations import MIGRATIONS
 from tools.standby_file import FILE_NAME as STANDBY_FILE
 from tools.standby_file import put_standby_file
 
@@ -64,6 +80,9 @@ MANIFEST = "manifest.json"
 FORMAT = 1
 CHUNK = 1 << 20
 WRONG_PASSPHRASE = "age could not open the backup: the passphrase is wrong, or the file was changed"  # noqa: S105  # nosec B105
+VERSION_ENV = "AGENTZAAHEEN_VERSION"  # set in a release image from its tag (deploy/Dockerfile)
+RELEASE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+UNKNOWN = "unknown"
 
 
 class Process(Protocol):
@@ -117,9 +136,77 @@ def take_backup(source: IO[bytes], work: Path = WORK) -> int:
     return size
 
 
-def write_tar(out: IO[bytes], data: Path, work: Path, now: datetime) -> None:
-    """The backup's tar, streamed to ``out``: the manifest, the dump, then the app data."""
-    manifest = json.dumps({"format": FORMAT, "made_at": now.isoformat(), "parts": [DUMP, "data"]}).encode()
+def app_version(environ: Mapping[str, str] | None = None) -> str:
+    """This app's version: the release number a release image carries, else the installed package's."""
+    env = os.environ if environ is None else environ
+    given = env.get(VERSION_ENV, "").strip()
+    if given:
+        return given
+    try:
+        return version("agentzaaheen")
+    except PackageNotFoundError:
+        return UNKNOWN
+
+
+def schema_version() -> int:
+    """The latest migration this app has: the newest database version it can run."""
+    return max(migration.version for migration in MIGRATIONS)
+
+
+def read_schema(text: str) -> int:
+    """The database version the backup script read from the database (its latest applied migration)."""
+    cleaned = text.strip()
+    if not cleaned.isdigit():
+        raise BackupError(
+            f"the database's version could not be read (got {cleaned[:40]!r}); is the database set up?"
+        )
+    return int(cleaned)
+
+
+def _release(text: object) -> tuple[int, ...] | None:
+    """``1.2.3`` as numbers to compare; ``None`` for anything else (it is then not compared)."""
+    found = RELEASE.match(text) if isinstance(text, str) else None
+    return tuple(int(part) for part in found.groups()) if found else None
+
+
+def compare_versions(manifest: Mapping[str, Any], installed_app: str, installed_schema: int) -> str | None:
+    """Refuse a backup made by a newer app; a warning (to say, then go on) for one made by an older app.
+
+    Newer means a later database version (a migration this app lacks) or a later release number. A
+    backup from before versions were recorded counts as older. ``None`` when both are the same.
+    """
+    schema, made_by = manifest.get("schema_version"), manifest.get("app_version", UNKNOWN)
+    if not isinstance(schema, int) or isinstance(schema, bool):
+        return (
+            "this backup was made before backups recorded their version, so it counts as made by an older"
+            f" Agent Zaaheen; it is restored, and its database is brought up to version {installed_schema}"
+            " when Agent Zaaheen starts"
+        )
+    made, here = _release(made_by), _release(installed_app)
+    backup_is = f"version {made_by}, database version {schema}"
+    this_is = f"version {installed_app}, database version {installed_schema}"
+    if schema > installed_schema or (made and here and made > here):
+        wanted = f"version {made_by} or newer" if made else "the newest version"
+        raise BackupError(
+            f"this backup was made by a newer Agent Zaaheen ({backup_is}) than the one installed here"
+            f" ({this_is}). Install {wanted} first (AGENTZAAHEEN_IMAGE in .env, then the update script),"
+            " then restore again. Nothing was changed"
+        )
+    if schema < installed_schema or (made and here and made < here):
+        return (
+            f"this backup was made by an older Agent Zaaheen ({backup_is}) than the one installed here"
+            f" ({this_is}); it is restored, and its database is brought up to date when Agent Zaaheen starts"
+        )
+    return None
+
+
+def write_tar(
+    out: IO[bytes], data: Path, work: Path, now: datetime, versions: Mapping[str, object] | None = None
+) -> None:
+    """The backup's tar, streamed to ``out``: the manifest (with the versions), the dump, the app data."""
+    manifest = json.dumps(
+        {"format": FORMAT, "made_at": now.isoformat(), **(versions or {}), "parts": [DUMP, "data"]}
+    ).encode()
     with tarfile.open(fileobj=out, mode="w|") as tar:
         info = tarfile.TarInfo(MANIFEST)
         info.size, info.mode, info.mtime = len(manifest), 0o600, int(now.timestamp())
@@ -128,10 +215,20 @@ def write_tar(out: IO[bytes], data: Path, work: Path, now: datetime) -> None:
         tar.add(data, arcname="data")
 
 
-def pack(
-    data: Path = DATA, work: Path = WORK, *, run: Run = subprocess.Popen, now: datetime | None = None
+def pack(  # noqa: PLR0913  # the folders, age, the time and the two versions are injectable for tests
+    data: Path = DATA,
+    work: Path = WORK,
+    *,
+    run: Run = subprocess.Popen,
+    now: datetime | None = None,
+    schema: int | None = None,
+    app: str | None = None,
 ) -> Path:
-    """Seal the dump and the app data into ``backup.age``; age asks the owner for the passphrase."""
+    """Seal the dump and the app data into ``backup.age``; age asks the owner for the passphrase.
+
+    ``schema`` is the database's latest applied migration (by default this app's latest, which a
+    running app has always applied); ``app`` this app's version (by default :func:`app_version`).
+    """
     dump = work / DUMP
     if not dump.is_file() or dump.stat().st_size == 0:
         raise BackupError("there is no database dump to seal; run the backup script again")
@@ -140,7 +237,11 @@ def pack(
     if age.stdin is None:  # pragma: no cover  # stdin=PIPE always gives one
         raise BackupError("age did not start")
     try:
-        write_tar(age.stdin, data, work, now or datetime.now(UTC))
+        versions = {
+            "app_version": app or app_version(),
+            "schema_version": schema_version() if schema is None else schema,
+        }
+        write_tar(age.stdin, data, work, now or datetime.now(UTC), versions)
     except BrokenPipeError:
         pass  # age stopped early; its exit code says why
     finally:
@@ -151,8 +252,14 @@ def pack(
     return target
 
 
-def unpack(work: Path = WORK, *, run: Run = subprocess.Popen) -> Path:
-    """Open ``restore.age`` into the work folder (age asks for the passphrase); the opened folder."""
+def unpack(
+    work: Path = WORK, *, run: Run = subprocess.Popen, app: str | None = None, schema: int | None = None
+) -> Path:
+    """Open ``restore.age`` into the work folder (age asks for the passphrase); the opened folder.
+
+    A backup made by a newer app than this one (``app``, ``schema``: by default this app's) is refused
+    here, before anything is replaced; one made by an older app is said, then used.
+    """
     sealed = work / INCOMING
     if not sealed.is_file():
         raise BackupError("there is no backup file to open; run the restore script again")
@@ -175,13 +282,16 @@ def unpack(work: Path = WORK, *, run: Run = subprocess.Popen) -> Path:
         raise BackupError(WRONG_PASSPHRASE) from damaged
     if damaged is not None:
         raise BackupError("the backup file is damaged or not an Agent Zaaheen backup") from damaged
-    check_opened(opened)
+    manifest = check_opened(opened)
+    warning = compare_versions(manifest, app or app_version(), schema_version() if schema is None else schema)
+    if warning:
+        tell(f"note: {warning}.")
     sealed.unlink()
     return opened
 
 
-def check_opened(opened: Path) -> None:
-    """Refuse an opened backup that is not ours or not complete."""
+def check_opened(opened: Path) -> dict[str, Any]:
+    """Refuse an opened backup that is not ours or not complete; its manifest."""
     try:
         manifest = json.loads((opened / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -190,6 +300,7 @@ def check_opened(opened: Path) -> None:
         raise BackupError("the backup was made by a version this one cannot read")
     if not (opened / DUMP).is_file() or not (opened / "data").is_dir():
         raise BackupError("the backup is missing its database dump or its app data")
+    return manifest
 
 
 def put_data(data: Path = DATA, work: Path = WORK) -> int:
@@ -226,15 +337,22 @@ def main(argv: Sequence[str] | None = None, *, data: Path = DATA, work: Path = W
     """Run one step; 0 when it worked, 1 (after saying why) when it did not."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("step", choices=["clean", "pack", "take-backup", "unpack", "put-data"])
-    step = parser.parse_args(argv).step
+    parser.add_argument(
+        "--schema",
+        metavar="N",
+        help="with pack: the database's latest applied migration, as the backup script read it",
+    )
+    ns = parser.parse_args(argv)
+    step = ns.step
     try:
         if step == "clean":
             clean(work)
         elif step == "take-backup":
             tell(f"received the backup file ({_size(take_backup(sys.stdin.buffer, work))}).")
         elif step == "pack":
+            schema = None if ns.schema is None else read_schema(ns.schema)
             tell("sealing the database and the app data. age now asks for the backup passphrase.")
-            sealed = pack(data, work)
+            sealed = pack(data, work, schema=schema)
             tell(f"sealed the backup ({_size(sealed.stat().st_size)}).")
         elif step == "unpack":
             tell("opening the backup. age now asks for the backup passphrase.")

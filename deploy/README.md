@@ -165,6 +165,46 @@ top of what Agent Zaaheen needs. It is much slower on a processor than on a grap
 To turn it off again, remove the `COMPOSE_PROFILES` line from `.env` and run
 `docker compose --profile local-model stop model`.
 
+## Server lists (optional)
+
+Agent Zaaheen can also watch your sites and keys from a few small list files: the same files a
+hand-made Agent Zaaheen server reads. They live in a `config` folder **inside the app data**
+(`/data/config`), so every backup carries them and a restore puts them back. Every file is optional;
+a part whose file is not there is simply off.
+
+| File in `config` | What it turns on |
+| --- | --- |
+| `uptime.yaml` | uptime checks of your sites |
+| `supabase.yaml` | the Supabase projects to read |
+| `keys.yaml` | key expiry dates to warn about |
+| `healthchecks.yaml` | the Healthchecks checks to show |
+| `domains.yaml` | domain expiry dates |
+| `fixes.yaml` | the fix guides shown with an alert |
+| `knowledge.yaml` | each project's product documents |
+| `briefs/` (a folder) | the project briefs |
+| `company-knowledge.yaml` | your own documents for the Board's chat, read from `/data/docs-root` |
+| `model-hosts.yaml` | the first model hosts (only while none is saved in **Customize, Models**) |
+| `otel.txt` | traces (needs a key the bundle cannot take yet, so it stays off) |
+| `slo.yaml` + `checker-db.txt` | uptime targets (need a key the bundle cannot take yet, so they stay off) |
+
+Copy your files in and restart. Run this in the `deploy` folder; `my-config` is your own folder with
+the files. The files go in as Agent Zaaheen's own user, so a later restore can replace them.
+
+| Linux or macOS | Windows |
+| --- | --- |
+| `tar -C my-config -cf - . \| docker compose exec -T app tar -C /data/config -xf -` | `cmd /c "tar -C my-config -cf - . \| docker compose exec -T app tar -C /data/config -xf -"` |
+
+Then `docker compose restart app`.
+
+At every start one line in `docker compose logs app` says which files were found and which were
+not. A file that is there but cannot be used (for example a broken `model-hosts.yaml`) stops the
+start and the log says what to fix.
+
+**Alerts to the phone.** Alerts and the morning briefing go to the phone only when you turn it on:
+set `AGENTZAAHEEN_SEND=1` in `.env` and run the install script again (it is `0`, off, by default).
+Until the alert keys can be given to the bundle (a later version), nothing is sent even when it is
+on; the log says so.
+
 ## Backup
 
 | Linux or macOS | Windows |
@@ -173,7 +213,8 @@ To turn it off again, remove the `COMPOSE_PROFILES` line from `.env` and run
 
 This makes **one file**, such as `agentzaaheen-backup-2026-01-01-120000.age`, in the folder you
 give. It holds the whole database and the app data, including the **vault master key** that unlocks
-the keys you connected. The file is encrypted with [age](https://age-encryption.org) using a
+the keys you connected and your **server lists** (`/data/config`). It also records which version of
+Agent Zaaheen made it, and its database version. The file is encrypted with [age](https://age-encryption.org) using a
 passphrase **you type** when asked (twice).
 
 - **The passphrase is never saved anywhere.** Keep it in a password manager. Without it, nobody can
@@ -211,6 +252,11 @@ is safe to restore onto a new computer while the old one still runs. When this c
 To keep a copy in standby on purpose (a practice copy), put `AGENTZAAHEEN_STANDBY=1` in `.env` and run
 `docker compose up -d app`: it then starts in standby every time, even after Go live. Remove the line
 to let it stay live.
+
+**Versions.** A backup made by a **newer** Agent Zaaheen than the one installed is refused, and
+nothing is replaced: install that version first (set `AGENTZAAHEEN_IMAGE` in `.env` to it and run
+the update), then restore again. A backup made by an **older** version is restored with a note; its
+database is brought up to date when Agent Zaaheen starts.
 
 You can also open a backup without Agent Zaaheen, with age itself:
 `age -d agentzaaheen-backup-....age | tar x` gives `db.dump` (a PostgreSQL custom-format dump) and

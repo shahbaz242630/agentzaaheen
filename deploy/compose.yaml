@@ -71,11 +71,12 @@ services:
       AGENTZAAHEEN_RECOVER_OWNER: ${AGENTZAAHEEN_RECOVER_OWNER:-0}
       # 1: start in standby every time (a practice copy): no mail read, nothing sent (ADR-047)
       AGENTZAAHEEN_STANDBY: ${AGENTZAAHEEN_STANDBY:-0}
+      AGENTZAAHEEN_SEND: ${AGENTZAAHEEN_SEND:-0} # 1 = alerts and the briefing may go to the phone
     # The same port inside and out: a passkey belongs to one exact address (http://localhost:PORT).
     ports:
       - "${AGENTZAAHEEN_BIND:-127.0.0.1}:${AGENTZAAHEEN_PORT:-8765}:${AGENTZAAHEEN_PORT:-8765}"
     volumes:
-      - app-data:/data # the vault master key, the customer-name key, the log files
+      - app-data:/data # the vault master key, the customer-name key, the logs, config/ (server lists)
       - backup-work:/backup-work
     tmpfs:
       - /tmp:size=64m

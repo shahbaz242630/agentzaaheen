@@ -11,7 +11,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from tools import bundle_start, laptop_db
+from tools import bundle_start, config_folder, dashboard, laptop_db, server_core
 from tools.bundle_start import (
     NotReadyError,
     admin_url,
@@ -251,7 +251,7 @@ def test_standby_in_env_leaves_the_standby_file_at_every_start(
     data, none = tmp_path / "data", tmp_path / "none"
     bundle_start.main([], environ=ENV, data=data, routes_file=none, secret_file=secret, start=start)
     assert not (data / "standby").exists()  # a live install stays live
-    assert "standby" not in capsys.readouterr().out
+    assert "starts in standby" not in capsys.readouterr().out  # (the test folder's own name says standby)
     standby = {**ENV, "AGENTZAAHEEN_STANDBY": "1"}
     bundle_start.main([], environ=standby, data=data, routes_file=none, secret_file=secret, start=start)
     assert "reads no mailbox, sends nothing" in (data / "standby").read_text(encoding="utf-8")
@@ -260,3 +260,158 @@ def test_standby_in_env_leaves_the_standby_file_at_every_start(
     bundle_start.main([], environ=standby, data=data, routes_file=none, secret_file=secret, start=start)
     assert (data / "standby").read_text(encoding="utf-8") == "kept\n"  # one already there is kept
     assert all(options_of(argv)["--standby-file"] == str(data / "standby") for argv in started)
+
+
+# ---------------------------------------------------------------- the config folder (ADR-047 slice 2)
+
+MODELS = "chat: http://model:8080\n"  # the bundle's own model service
+
+
+def started(*_args: Any, **_kwargs: Any) -> int:
+    return 0
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Path:
+    """/data/config with a few of the server's lists (all made up here)."""
+    folder = tmp_path / "config"
+    folder.mkdir()
+    (folder / "uptime.yaml").write_text("{}", encoding="utf-8")
+    (folder / "keys.yaml").write_text("[]", encoding="utf-8")
+    (folder / "briefs").mkdir()
+    (folder / "model-hosts.yaml").write_text(MODELS, encoding="utf-8")
+    return folder
+
+
+def test_the_config_folder_is_handed_on_as_our_server_hands_it_on(
+    tmp_path: Path, config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = plan(ENV, tmp_path, ROUTES)
+    options = options_of(argv)
+    assert options["--uptime"] == str(config / "uptime.yaml")
+    assert options["--keys"] == str(config / "keys.yaml")
+    assert options["--briefs"] == str(config / "briefs")
+    assert options["--model-url"] == "http://model:8080"
+    assert "--meaning" in argv
+    assert "--supabase" not in options
+    out = capsys.readouterr().out
+    assert "found uptime.yaml, keys.yaml, briefs/, model-hosts.yaml;" in out
+    assert "not there (skipped): supabase.yaml, healthchecks.yaml" in out
+    ns = dashboard._parser().parse_args(argv)  # the dashboard understands every option it is handed
+    assert ns.model_url == "http://model:8080"
+    assert ns.briefs == config / "briefs"
+
+
+def test_the_bundle_and_our_server_read_one_config_folder_the_same_way(tmp_path: Path, config: Path) -> None:
+    (config / "fixes.yaml").write_text("{}", encoding="utf-8")
+    bundle = plan(ENV, tmp_path, ROUTES)
+    creds = {"postgres_password": "made-up", "vault_key": "made-up"}
+    server, _env = server_core.plan(creds, tmp_path / "vault.key", config, send=False)
+    shared = config_folder.options(config, {}, tmp_path / "docs-root", left_out=print, add_key="")
+    assert "--fixes" in shared
+    for argv in (bundle, server):
+        assert " ".join(shared) in " ".join(argv)
+
+
+def test_no_config_folder_says_all_lists_are_optional(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = plan(ENV, tmp_path, ROUTES)
+    assert "--uptime" not in argv
+    assert "no config folder at" in capsys.readouterr().out
+
+
+def test_an_empty_config_folder_says_nothing_was_found(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "config").mkdir()
+    plan(ENV, tmp_path, ROUTES)
+    out = capsys.readouterr().out
+    assert "found nothing;" in out
+    assert "not there (skipped): uptime.yaml" in out
+
+
+def test_a_full_config_folder_says_nothing_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "config"
+    folder.mkdir()
+    for name in config_folder.EVERYTHING:
+        if name.endswith("/"):
+            (folder / name).mkdir()
+        else:
+            (folder / name).write_text("", encoding="utf-8")
+    (folder / "model-hosts.yaml").write_text(MODELS, encoding="utf-8")
+    (folder / "otel.txt").write_text("endpoint=https://otlp.example.com\nuser=1\n", encoding="utf-8")
+    plan(ENV, tmp_path, ROUTES)
+    assert "not there (skipped): nothing." in capsys.readouterr().out
+
+
+def test_a_list_that_needs_a_key_stays_off_and_says_so(
+    tmp_path: Path, config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (config / "otel.txt").write_text("endpoint=https://otlp.example.com\nuser=1\n", encoding="utf-8")
+    (config / "slo.yaml").write_text("", encoding="utf-8")
+    (config / "company-knowledge.yaml").write_text("{}", encoding="utf-8")
+    argv = plan(ENV, tmp_path, ROUTES)
+    assert not {"--otel-endpoint", "--slo", "--company-knowledge"} & set(argv)
+    out = capsys.readouterr().out
+    assert "traces are not sent" in out
+    assert "slo.yaml is there but checker-db.txt is not" in out
+    assert "the bundle cannot take that key yet" in out
+    assert str(tmp_path / "docs-root") in out  # our own documents are read from the data volume
+    (config / "checker-db.txt").write_text("a/b\n", encoding="utf-8")
+    (tmp_path / "docs-root").mkdir()
+    options = options_of(plan(ENV, tmp_path, ROUTES))
+    assert options["--company-root"] == str(tmp_path / "docs-root")
+    assert "--slo" not in options
+    assert "the key CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN is not" in capsys.readouterr().out
+
+
+def test_a_broken_list_stops_the_start_and_says_what_to_fix(
+    tmp_path: Path, config: Path, secret: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (config / "model-hosts.yaml").write_text("embed: http://model:8080\n", encoding="utf-8")
+    with pytest.raises(NotReadyError, match="must name chat"):
+        plan(ENV, tmp_path, ROUTES)
+    code = bundle_start.main(
+        [], environ=ENV, data=tmp_path, routes_file=tmp_path / "none", secret_file=secret, start=started
+    )
+    assert code == 1
+    assert "bundle: not started:" in capsys.readouterr().out
+
+
+def test_the_start_makes_the_config_folder_in_the_data_volume(tmp_path: Path, secret: Path) -> None:
+    data = tmp_path / "data"
+    bundle_start.main(
+        [], environ=ENV, data=data, routes_file=tmp_path / "none", secret_file=secret, start=started
+    )
+    assert (data / "config").is_dir()
+    if os.name == "posix":
+        assert (data / "config").stat().st_mode & 0o777 == 0o700
+
+
+def test_the_phone_switch_is_off_unless_env_says_1(tmp_path: Path) -> None:
+    keys = {"AGENTZAAHEEN_NTFY_TOPIC": "made-up", "AGENTZAAHEEN_BRIEFING_PING_URL": "https://example.com/x"}
+    assert "--ntfy-topic-env" not in plan(ENV, tmp_path, ROUTES, keys)
+    for odd in ("0", "yes", "true", ""):
+        assert "--ntfy-topic-env" not in plan({**ENV, "AGENTZAAHEEN_SEND": odd}, tmp_path, ROUTES, keys)
+    options = options_of(plan({**ENV, "AGENTZAAHEEN_SEND": "1"}, tmp_path, ROUTES, keys))
+    assert options["--ntfy-topic-env"] == "AGENTZAAHEEN_NTFY_TOPIC"
+    assert options["--briefing-ping-env"] == "AGENTZAAHEEN_BRIEFING_PING_URL"
+    only_topic = {"AGENTZAAHEEN_NTFY_TOPIC": "made-up"}
+    assert "--briefing-ping-env" not in plan({**ENV, "AGENTZAAHEEN_SEND": "1"}, tmp_path, ROUTES, only_topic)
+    assert "--ntfy-topic-env" not in plan({**ENV, "AGENTZAAHEEN_SEND": "1"}, tmp_path, ROUTES)  # no keys yet
+
+
+def test_the_start_says_whether_the_phone_is_on(
+    tmp_path: Path, secret: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(env: dict[str, str]) -> str:
+        bundle_start.main(
+            [], environ=env, data=tmp_path, routes_file=tmp_path / "none", secret_file=secret, start=started
+        )
+        return capsys.readouterr().out
+
+    assert "phone off (set AGENTZAAHEEN_SEND=1 in .env" in run(ENV)
+    assert "phone on (AGENTZAAHEEN_SEND=1); nothing is sent" in run({**ENV, "AGENTZAAHEEN_SEND": "1"})
