@@ -564,7 +564,7 @@ counts and the logs), locked to an age public key, so `restore.sh` takes it unch
 root on that server, from the app folder:
 
 ```sh
-VAULT=$(systemctl cat agentzaaheen-core | grep -E '^LoadCredential(Encrypted)?=vault_key:')
+VAULT=$(systemctl cat agentzaaheen-core | grep -E '^LoadCredential(Encrypted)?=vault_key(:|$)')
 systemd-run --wait --pipe --collect -p PrivateTmp=yes -p "$VAULT" \
   -p WorkingDirectory=/opt/agentzaaheen/app \
   /opt/agentzaaheen/app/.venv/bin/python -m tools.server_export \

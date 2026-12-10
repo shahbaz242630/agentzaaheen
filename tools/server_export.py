@@ -50,7 +50,7 @@ sealing worked. No key is ever printed.
 Run it as root (docker and every file above are root's to read) with the
 service's vault key credential, from the app folder::
 
-    VAULT=$(systemctl cat agentzaaheen-core | grep -E '^LoadCredential(Encrypted)?=vault_key:')
+    VAULT=$(systemctl cat agentzaaheen-core | grep -E '^LoadCredential(Encrypted)?=vault_key(:|$)')
     systemd-run --wait --pipe --collect -p PrivateTmp=yes -p "$VAULT" \
         -p WorkingDirectory=/opt/agentzaaheen/app \
         /opt/agentzaaheen/app/.venv/bin/python -m tools.server_export \
