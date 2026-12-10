@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
@@ -25,7 +26,7 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.alert_keys import alert_problem
 from agentzaaheen.core.store import StoreError, StoreErrorCode
-from tests.fixtures.principals import as_owner
+from tests.fixtures.principals import ADMIN, OWNER, as_owner
 
 NOW = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1"}
@@ -191,3 +192,16 @@ def test_a_database_that_does_not_answer_is_a_503() -> None:
     c = client_for(FakeAlertKeys(down=True))
     down = c.get("/api/alert-keys")
     assert (down.status_code, down.json()["detail"]) == (503, "alerts.store_unavailable")
+
+
+def test_only_the_owner_sees_the_last_characters_of_a_saved_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ntfy topic is itself the secret: an admin (signed in) sees that it is saved, never any of it."""
+    fake = FakeAlertKeys()
+    c = client_for(fake)
+    assert post(c, "/api/alert-keys/ntfy", {"value": TOPIC, "credential": SIGNED}).status_code == 200
+    monkeypatch.setattr("agentzaaheen.core.api.alert_keys.current", lambda: ADMIN)
+    (ntfy,) = [s for s in c.get("/api/alert-keys").json()["settings"] if s["setting"] == "ntfy"]
+    assert (ntfy["saved"], ntfy["ends_with"]) == (True, None)
+    monkeypatch.setattr("agentzaaheen.core.api.alert_keys.current", lambda: OWNER)
+    (mine,) = [s for s in c.get("/api/alert-keys").json()["settings"] if s["setting"] == "ntfy"]
+    assert mine["ends_with"] == TOPIC[-4:]

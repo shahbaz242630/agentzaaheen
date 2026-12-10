@@ -24,9 +24,9 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 from agentzaaheen.core.api.agents import StepUpOptions
-from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.api.principal import acting, current
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy import AlertKeysStatus, AlertSetting, AlertValue, AlertVerdict, Principal
+from agentzaaheen.core.policy import AlertKeysStatus, AlertSetting, AlertValue, AlertVerdict, Principal, Role
 from agentzaaheen.core.store import StoreError
 
 _MAX_ID = 200  # far above the checker id's own length: the policy layer gives the real reason
@@ -142,11 +142,14 @@ def alert_key_routes(app: FastAPI, keys: AlertKeysApi | None, refuse_foreign: Ca
         if keys is None:
             return AlertKeysOut(switches=False, vault=False, settings=[])
         now = await stored(keys.status())
+        # The ntfy topic is itself the secret: only the owner (or a page with sign-in off) sees any of it.
+        asking = current()
+        may_see_end = asking is None or asking.tenant_role == Role.OWNER
         shown = [
             AlertKeyOut(
                 setting=s.setting,
                 saved=s.saved,
-                ends_with=s.ends_with,
+                ends_with=s.ends_with if may_see_end else None,
                 saved_at=s.saved_at,
                 from_credential=s.from_credential,
                 changed=s.changed,
