@@ -61,6 +61,9 @@ DOORS = {
     # Our model's key, sealed by the server's one-time import (--model-key): that same fixed Agent Zaaheen
     # workspace (vault_key.CLAUDE_WORKSPACE), handed in by the tool, never chosen by a caller.
     "src/agentzaaheen/core/policy/model_local_key.py",
+    # The service and alert keys, sealed by the server's one-time import (--service-keys, ADR-SEC-018 §5):
+    # the install's own fixed workspace, handed in by the tool, never chosen by a caller.
+    "src/agentzaaheen/core/policy/service_key_import.py",
     # Chat records: the workspace comes from the API door's address, or is Agent Zaaheen's for the Board's
     # chat; the daily clean-up goes through the server's own list, one workspace at a time.
     "src/agentzaaheen/core/policy/chats.py",
