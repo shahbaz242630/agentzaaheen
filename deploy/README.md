@@ -554,6 +554,28 @@ You can also open a backup without Agent Zaaheen, with age itself:
 `age -d agentzaaheen-backup-....age | tar x` gives `db.dump` (a PostgreSQL custom-format dump) and
 `data/` (the vault master key and logs).
 
+### Moving a hand-made server onto the bundle (ours)
+
+Only for the project's own server, which still runs the older hand-made set-up (a systemd service,
+Postgres in its own docker container, files in `/opt/agentzaaheen`). `tools/server_export.py` turns it
+into **one backup in exactly this bundle's format** (the database, the vault master key from the
+service's `vault_key` credential, the customer-name key, the config folder, the documents, the search
+counts and the logs), locked to an age public key, so `restore.sh` takes it unchanged. Run it as
+root on that server, from the app folder:
+
+```sh
+VAULT=$(systemctl cat agentzaaheen-core | grep -E '^LoadCredential(Encrypted)?=vault_key(:|$)')
+systemd-run --wait --pipe --collect -p PrivateTmp=yes -p "$VAULT" \
+  -p WorkingDirectory=/opt/agentzaaheen/app \
+  /opt/agentzaaheen/app/.venv/bin/python -m tools.server_export \
+  --recipient /root/agentzaaheen-backup.pub --dest /root/agentzaaheen-moves
+```
+
+`--recipient` is the public key file (`age1...`; never the private key). It needs `age` and
+`docker` on the server and asks no question. Then restore the file in the bundle with
+`./restore.sh FILE --identity PRIVATE-KEY-FILE`: the copy starts in standby, so the old service
+keeps running until the owner presses Go live (after stopping the old service).
+
 ## Everyday commands
 
 Run these in this folder:

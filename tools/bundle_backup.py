@@ -196,19 +196,27 @@ def recipients(data: Path = DATA) -> Path | None:
     path = data / RECIPIENTS
     if not path.is_file():
         return None
+    return check_recipients(path, RECIPIENTS.as_posix(), " or remove it to use a passphrase")
+
+
+def check_recipients(path: Path, shown: str, other_fix: str = "") -> Path:
+    """``path`` when it holds only age public keys; refused, with the reason, otherwise.
+
+    ``shown`` is how the file is named to the owner; ``other_fix`` adds another way out to the advice.
+    Shared with ``tools.server_export``, which seals to a public key given on its command line.
+    """
     lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
     wanted = [line for line in lines if line and not line.startswith("#")]
     if any(mark in line for line in lines for mark in PRIVATE_MARKS):
         raise BackupError(
-            f"{RECIPIENTS.as_posix()} holds a PRIVATE key. Only the public key (age1...) may be on this"
+            f"{shown} holds a PRIVATE key. Only the public key (age1...) may be on this"
             " box: delete the file now, keep the private key in your password manager, and put only the"
             " public key back. Nothing was saved"
         )
     if not wanted or not all(PUBLIC_KEY.match(line) for line in wanted):
         raise BackupError(
-            f"{RECIPIENTS.as_posix()} does not hold an age public key (a line starting with age1). Fix the"
-            " file (age-keygen -y on the private key prints the public one) or remove it to use a"
-            " passphrase. Nothing was saved"
+            f"{shown} does not hold an age public key (a line starting with age1). Fix the"
+            f" file (age-keygen -y on the private key prints the public one){other_fix}. Nothing was saved"
         )
     return path
 
@@ -266,19 +274,50 @@ def compare_versions(manifest: Mapping[str, Any], installed_app: str, installed_
     return None
 
 
+def add_manifest(tar: tarfile.TarFile, now: datetime, versions: Mapping[str, object] | None = None) -> None:
+    """The backup's first entry: ``manifest.json`` with the format, the time and the versions.
+
+    Shared with ``tools.server_export``, so a backup it makes is read by a restore exactly as this one is.
+    """
+    manifest = json.dumps(
+        {"format": FORMAT, "made_at": now.isoformat(), **(versions or {}), "parts": [DUMP, "data"]}
+    ).encode()
+    info = tarfile.TarInfo(MANIFEST)
+    info.size, info.mode, info.mtime = len(manifest), 0o600, int(now.timestamp())
+    tar.addfile(info, io.BytesIO(manifest))
+
+
 def write_tar(
     out: IO[bytes], data: Path, work: Path, now: datetime, versions: Mapping[str, object] | None = None
 ) -> None:
     """The backup's tar, streamed to ``out``: the manifest (with the versions), the dump, the app data."""
-    manifest = json.dumps(
-        {"format": FORMAT, "made_at": now.isoformat(), **(versions or {}), "parts": [DUMP, "data"]}
-    ).encode()
     with tarfile.open(fileobj=out, mode="w|") as tar:
-        info = tarfile.TarInfo(MANIFEST)
-        info.size, info.mode, info.mtime = len(manifest), 0o600, int(now.timestamp())
-        tar.addfile(info, io.BytesIO(manifest))
+        add_manifest(tar, now, versions)
         tar.add(work / DUMP, arcname=DUMP)
         tar.add(data, arcname="data")
+
+
+def seal(target: Path, public: Path | None, write: Callable[[IO[bytes]], None], *, run: Run) -> None:
+    """Run ``age`` into ``target`` with the tar ``write`` streams in: to ``public``, else a passphrase.
+
+    The plain tar only ever passes through the pipe to age. Raises when age did not seal it (and waits
+    for age to end in every case, so none is left behind).
+    Shared with ``tools.server_export``.
+    """
+    lock = ["--recipients-file", str(public)] if public else ["--passphrase"]
+    age = run(["age", *lock, "--output", str(target)], stdin=subprocess.PIPE)
+    if age.stdin is None:  # pragma: no cover  # stdin=PIPE always gives one
+        raise BackupError("age did not start")
+    try:
+        write(age.stdin)
+    except BrokenPipeError:
+        pass  # age stopped early; its exit code says why
+    finally:
+        age.stdin.close()
+        code = age.wait()
+    if code != 0 or not target.is_file():
+        why = "is the public key right?" if public else "was the passphrase typed the same twice?"
+        raise BackupError(f"age did not seal the backup ({why})")
 
 
 def pack(  # noqa: PLR0913  # the folders, age, the time and the two versions are injectable for tests
@@ -300,23 +339,12 @@ def pack(  # noqa: PLR0913  # the folders, age, the time and the two versions ar
         raise BackupError("there is no database dump to seal; run the backup script again")
     target = work / SEALED
     public = recipients(data)
-    lock = ["--recipients-file", str(public)] if public else ["--passphrase"]
-    age = run(["age", *lock, "--output", str(target)], stdin=subprocess.PIPE)
-    if age.stdin is None:  # pragma: no cover  # stdin=PIPE always gives one
-        raise BackupError("age did not start")
-    try:
-        versions = {
-            "app_version": app or app_version(),
-            "schema_version": schema_version() if schema is None else schema,
-        }
-        write_tar(age.stdin, data, work, now or datetime.now(UTC), versions)
-    except BrokenPipeError:
-        pass  # age stopped early; its exit code says why
-    finally:
-        age.stdin.close()
-    if age.wait() != 0 or not target.is_file():
-        why = "is the public key right?" if public else "was the passphrase typed the same twice?"
-        raise BackupError(f"age did not seal the backup ({why})")
+    versions = {
+        "app_version": app or app_version(),
+        "schema_version": schema_version() if schema is None else schema,
+    }
+    when = now or datetime.now(UTC)
+    seal(target, public, lambda out: write_tar(out, data, work, when, versions), run=run)
     (work / DUMP).unlink()
     return target
 

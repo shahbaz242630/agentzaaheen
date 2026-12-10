@@ -551,3 +551,31 @@ def test_the_prune_plan_names_only_the_backups_the_rule_lets_go(
     assert bundle_backup.main(["prune-plan"], data=data, work=work) == 0
     # The 7 newest days stay (4-10); day 4 is also week 1's newest, day 10 January's: 1-3 go.
     assert capsys.readouterr().out.splitlines() == names[:3]
+
+
+def test_seal_waits_for_age_whatever_happens_while_writing(tmp_path: Path) -> None:
+    target = tmp_path / "sealed.age"
+    started: list[FakeAge] = []
+    waited: list[bool] = []
+
+    class Waiting(FakeAge):
+        def wait(self) -> int:
+            waited.append(True)
+            return super().wait()
+
+    def run(argv: list[str], **kwargs: Any) -> FakeAge:
+        started.append(Waiting(argv, refuse=True, **kwargs))
+        return started[-1]
+
+    def stops_early(out: IO[bytes]) -> None:
+        raise BrokenPipeError  # age ended before the tar was written
+
+    with pytest.raises(BackupError, match="is the public key right"):
+        bundle_backup.seal(target, tmp_path / "key.pub", stops_early, run=run)
+
+    def fails(out: IO[bytes]) -> None:
+        raise OSError("a file could not be read")
+
+    with pytest.raises(OSError, match="could not be read"):
+        bundle_backup.seal(target, None, fails, run=run)
+    assert waited == [True, True]  # age is never left behind
