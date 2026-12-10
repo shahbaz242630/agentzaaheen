@@ -413,7 +413,9 @@ def test_a_failed_upload_says_failed_why_and_next(
     assert SECRET not in said
 
 
-def test_upload_needs_the_name(world: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_upload_needs_the_name(
+    world: tuple[Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     data, work = world
-    with pytest.raises(SystemExit):
-        run_main(monkeypatch, ["upload"], data, work)
+    assert run_main(monkeypatch, ["upload"], data, work, FakeStore()) == 1
+    assert "is not a backup's name" in capsys.readouterr().err

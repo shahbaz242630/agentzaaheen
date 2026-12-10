@@ -474,11 +474,8 @@ def main(argv: Sequence[str] | None = None, *, data: Path = DATA, work: Path = W
                 tell(off)
             else:
                 tell(f"the store answered: {found} backups there. The settings and the key work.")
-        else:
-            if ns.name is None:
-                parser.error("upload needs the backup's file name")
-            if not upload(ns.name, data, work):
-                tell(off)
+        elif not upload(ns.name or "", data, work):
+            tell(off)
     except (OffsiteError, OSError) as exc:
         tell(f"off-box copy FAILED: {exc}. The backup on this box is not affected.")
         tell(
