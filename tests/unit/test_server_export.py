@@ -70,6 +70,7 @@ def server(tmp_path: Path) -> dict[str, Path]:
     for folder in (creds, state / "keys", state / "search", config / "briefs", docs / "docs", logs):
         folder.mkdir(parents=True)
     (creds / "vault_key").write_bytes(MasterKey.generate("vault-1").to_file_text().encode())
+    (creds / "vault_key").chmod(0o600)  # systemd hands a credential over readable by its owner only
     (state / "keys" / "names.key").write_bytes(MasterKey.generate("names-1").to_file_text().encode())
     (state / "search" / "usage.json").write_text('{"month": "2026-01"}', encoding="utf-8")
     (config / "uptime.yaml").write_text("targets: []\n", encoding="utf-8")
