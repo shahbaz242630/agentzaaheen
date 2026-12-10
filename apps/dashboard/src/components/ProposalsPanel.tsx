@@ -11,8 +11,8 @@ import { Panel } from "./ui/Panel";
 // written by an agent: shown as plain text, never as markup.
 
 const REASON: Record<string, string> = {
-  "proposals.read_only": "Proposals need the laptop database. Start the dashboard with --switches.",
-  "proposals.store_unavailable": "The laptop database did not answer. Is it running?",
+  "proposals.read_only": "Proposals need the database. Start the dashboard with --switches.",
+  "proposals.store_unavailable": "The database did not answer. Is it running?",
   "proposal.unknown": "That proposal is not in this project.",
   "proposal.already_decided": "That proposal was already decided.",
   "proposal.held": "This proposal would carry something that must not leave, so it can never be approved.",
@@ -20,7 +20,7 @@ const REASON: Record<string, string> = {
   "proposal.not_given": "The agent no longer has this tool (taken away, or its server changed). Nothing was sent.",
   "proposal.needs_passkey": "This needs Windows Hello.",
   "proposal.passkey_failed": "Windows Hello did not confirm it, so nothing was sent. Please try again.",
-  "proposal.not_allowed": "Approving needs the laptop database and your passkey.",
+  "proposal.not_allowed": "Approving needs the database and your passkey.",
   "proposal.not_failed": "Only a proposal whose send failed can be proposed again.",
   "passkey.no_passkey": "Set up your passkey first (start the dashboard with --enrol-passkey).",
 };

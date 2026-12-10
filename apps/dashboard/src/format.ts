@@ -90,8 +90,8 @@ export function centsFrom(text: string): number | null | "bad" {
 export const CONNECT_PROBLEM: Record<string, string> = {
   "connect.done": "Done.",
   "connect.accepted": "The key can read and cannot change anything, so it is connected.",
-  "connect.not_available": "Connecting services needs the laptop database: start the dashboard with --switches.",
-  "connect.store_unavailable": "The laptop database did not answer. Try again in a moment.",
+  "connect.not_available": "Connecting services needs the database: start the dashboard with --switches.",
+  "connect.store_unavailable": "The database did not answer. Try again in a moment.",
   "connect.not_allowed": "Only the owner, signed in on this dashboard, can connect services.",
   "connect.rate_limited": "There were 5 tries in the last 10 minutes. Wait a few minutes, then try again.",
   "connect.unknown_connector": "That service cannot be connected from the dashboard.",

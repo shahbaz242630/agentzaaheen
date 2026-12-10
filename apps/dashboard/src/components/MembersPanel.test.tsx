@@ -145,7 +145,7 @@ describe("MembersPanel", () => {
     expect(bodyOf(fetch, `/api/members/${OWNER_REF}/role`)).toEqual({ workspace: null, role: "admin" });
   });
 
-  it("shows nothing without the laptop database", async () => {
+  it("shows nothing without the database", async () => {
     serve({ "GET /api/members": [200, { ...ownerPage, switches: false, people: [], invites: [] }] });
     const { container } = render(<MembersPanel />);
     await vi.waitFor(() => {

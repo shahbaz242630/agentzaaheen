@@ -125,7 +125,7 @@ describe("the Models panel (ADR-046 slices 1 and 4)", () => {
     expect(await screen.findByText("No model connected: answers by search only.")).toBeInTheDocument();
   });
 
-  it("says the hosts live in the laptop database without one", async () => {
+  it("says the hosts live in the database without one", async () => {
     serve({ "GET /api/model-hosts": [{ body: { switches: false, hosts: [] } }] });
     render(<ModelHostsPanel />);
     expect(await screen.findByText(/start the dashboard with --switches/)).toBeInTheDocument();

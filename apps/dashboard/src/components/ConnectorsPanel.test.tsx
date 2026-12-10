@@ -194,7 +194,7 @@ describe("the Connectors grid", () => {
     expect(screen.getByRole("button", { name: "Connect Acme Billing on Eva" })).toBeEnabled();
   });
 
-  it("says when connecting needs the laptop database", async () => {
+  it("says when connecting needs the database", async () => {
     serve({ "GET /api/connections": [[200, { available: false, projects: [] }]] });
     render(<ConnectorsPanel canSign />);
     expect(await screen.findByText(said("connect.not_available"))).toBeInTheDocument();

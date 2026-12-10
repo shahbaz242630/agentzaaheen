@@ -19,7 +19,7 @@ const JOIN_PROBLEM: Record<string, string> = {
   "invite.bad_name": "Names are 1 to 60 characters, with nothing hidden in them.",
   "invite.passkey_failed": "Windows Hello did not confirm the new passkey, so you have not joined yet. Please try again.",
   "invite.wait": "Too many tries that didn't work. Joining waits one minute; then try again.",
-  "members.read_only": "Invites need the laptop database. Ask the owner to start the dashboard with it.",
+  "members.read_only": "Invites need the database. Ask the owner to start the dashboard with it.",
   "members.store_unavailable": "Agent Zaaheen's database is not answering, so you can't join right now. Try again soon.",
 };
 

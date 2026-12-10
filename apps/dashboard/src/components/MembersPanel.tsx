@@ -27,8 +27,8 @@ const PROBLEM: Record<string, string> = {
   "members.bad_role": "That role can't be given there. An owner is always for the whole team.",
   "members.last_owner": "Agent Zaaheen must always keep at least one owner. Make someone else an owner first.",
   "members.not_yourself": "You can't disable your own account.",
-  "members.read_only": "Members need the laptop database. Start the dashboard with --switches.",
-  "members.store_unavailable": "The laptop database did not answer. Is it running?",
+  "members.read_only": "Members need the database. Start the dashboard with --switches.",
+  "members.store_unavailable": "The database did not answer. Is it running?",
   "workspace.not_found": "That project is not one of yours.",
 };
 

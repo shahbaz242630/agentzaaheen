@@ -31,8 +31,8 @@ const PROBLEM: Record<string, string> = {
   "settings.bad_day": "Pick a day of the week for the meeting.",
   "settings.bad_name": "Names can't be empty, too long, or hold hidden characters.",
   "settings.passkey_failed": "Windows Hello did not confirm it, so nothing changed. Please try again.",
-  "settings.read_only": "Settings need the laptop database. Start the dashboard with --switches.",
-  "settings.store_unavailable": "The laptop database did not answer. Is it running?",
+  "settings.read_only": "Settings need the database. Start the dashboard with --switches.",
+  "settings.store_unavailable": "The database did not answer. Is it running?",
 };
 
 // A refusal of the settings in words; ``null`` when it was not about them.

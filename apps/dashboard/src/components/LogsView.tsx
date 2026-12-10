@@ -102,7 +102,7 @@ export function LogsView({ workspaces }: Props) {
         </h1>
         <p className="mt-1 max-w-[80ch] text-[13px] text-muted">
           Everything Agent Zaaheen did, newest first, in plain English: what happened, why, and what to do next. Kept on
-          this laptop for 30 days, with secrets and personal details removed.
+          this install for 30 days, with secrets and personal details removed.
         </p>
       </div>
 

@@ -38,8 +38,8 @@ const PROBLEM: Record<string, string> = {
   "passkeys.bad_name": "Names are 1 to 60 characters, with nothing hidden in them.",
   "passkeys.not_saved": "This device already has one of your passkeys.",
   "passkeys.unknown": "That passkey is no longer on your list. Reload the page.",
-  "passkeys.read_only": "Passkeys need the laptop database. Start the dashboard with --switches.",
-  "passkeys.store_unavailable": "The laptop database did not answer. Is it running?",
+  "passkeys.read_only": "Passkeys need the database. Start the dashboard with --switches.",
+  "passkeys.store_unavailable": "The database did not answer. Is it running?",
 };
 
 export function passkeysProblem(failure: unknown): string {

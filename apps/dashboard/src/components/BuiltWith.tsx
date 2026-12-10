@@ -63,7 +63,7 @@ const REASON: Record<string, string> = {
   "source.rate_limited": "GitHub asked us to slow down. Try again in a few minutes.",
   "source.unavailable": "GitHub did not answer. Try again in a moment.",
   "source.bad_response": "GitHub sent something we could not read.",
-  "workspaces.store_unavailable": "The laptop database did not answer. Is it running?",
+  "workspaces.store_unavailable": "The database did not answer. Is it running?",
 };
 
 export function percent(basisPoints: number): string {

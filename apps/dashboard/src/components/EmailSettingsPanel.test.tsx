@@ -149,7 +149,7 @@ describe("EmailSettingsPanel", () => {
     expect(screen.queryByLabelText("VIP senders")).toBeNull();
   });
 
-  it("says when the laptop database is off", async () => {
+  it("says when the database is off", async () => {
     serve({ [`${BASE}/read`]: [[503, { detail: "email_settings.read_only" }]] });
     render(<EmailSettingsPanel slug="eva" name="Eva" />);
     await userEvent.click(screen.getByRole("button", { name: "Show email triage settings" }));

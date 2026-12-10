@@ -13,10 +13,10 @@ import { Panel } from "./ui/Panel";
 // customer's and a model's): shown as plain text only, never as markup, never with links or images.
 
 const REASON: Record<string, string> = {
-  "email_send.not_available": "Sending needs the laptop database and a connected mailbox.",
-  "email_send.store_unavailable": "The laptop database did not answer. Is it running?",
-  "email_draft.read_only": "Email drafts need the laptop database. Start the dashboard with --switches.",
-  "email_draft.store_unavailable": "The laptop database did not answer. Is it running?",
+  "email_send.not_available": "Sending needs the database and a connected mailbox.",
+  "email_send.store_unavailable": "The database did not answer. Is it running?",
+  "email_draft.read_only": "Email drafts need the database. Start the dashboard with --switches.",
+  "email_draft.store_unavailable": "The database did not answer. Is it running?",
   "email_draft.not_allowed": "Only owners and admins can do that.",
   "email_draft.unknown": "That draft is not in this project.",
   "email_draft.already_decided": "That draft was already rejected or replaced.",
@@ -26,7 +26,7 @@ const REASON: Record<string, string> = {
   "email.not_plain_text": "A reply is plain text only: no markup.",
   "email.empty_draft": "A reply needs some words.",
   "email.draft_too_long": "A reply is at most 8,000 characters.",
-  "tool_grant.read_only": "This needs the laptop database. Start the dashboard with --switches.",
+  "tool_grant.read_only": "This needs the database. Start the dashboard with --switches.",
   "tool_grant.not_allowed": "Only owners and admins can change this, with their passkey.",
   "tool_grant.passkey_failed": "Windows Hello did not confirm it, so nothing changed. Please try again.",
   "tool_grant.not_on_card": "This agent's job card does not name email.draft.",

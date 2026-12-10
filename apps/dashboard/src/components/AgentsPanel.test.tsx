@@ -128,10 +128,10 @@ afterEach(() => {
 });
 
 describe("the Agents tab", () => {
-  it("without the laptop database says how to get agents, and offers nothing to press", async () => {
+  it("without the database says how to get agents, and offers nothing to press", async () => {
     serve({ ...empty, switches: false });
     render(<AgentsPanel slug="eva" name="Eva" />);
-    expect(await screen.findByText(/Agents need the laptop database/)).toBeInTheDocument();
+    expect(await screen.findByText(/Agents need the database/)).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 

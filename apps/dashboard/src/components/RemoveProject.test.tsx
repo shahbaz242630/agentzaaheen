@@ -177,7 +177,7 @@ describe("removing a project", () => {
 describe("the Board's archived projects", () => {
   const one = { workspaces: [{ slug: "eva", name: "Eva" }], switches: true };
 
-  it("without the laptop database shows nothing", async () => {
+  it("without the database shows nothing", async () => {
     const fetch = serve({ "/api/archived": [[200, { workspaces: [], switches: false }]] });
     const { container } = render(<ArchivedProjects onChanged={vi.fn()} />);
     await vi.waitFor(() => {

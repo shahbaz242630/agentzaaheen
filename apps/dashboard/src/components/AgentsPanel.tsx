@@ -26,8 +26,8 @@ export { capWords, centsFrom, money };
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
 
 const REASON: Record<string, string> = {
-  "agents.read_only": "Agents need the laptop database. Start the dashboard with --switches.",
-  "agents.store_unavailable": "The laptop database did not answer. Is it running?",
+  "agents.read_only": "Agents need the database. Start the dashboard with --switches.",
+  "agents.store_unavailable": "The database did not answer. Is it running?",
   "agents.already_given": "This workspace already has that agent.",
   "agents.unknown_role": "That role is not in the library any more.",
   "agents.unknown_agent": "That agent is not in this workspace.",
@@ -36,7 +36,7 @@ const REASON: Record<string, string> = {
   "agents.bad_cap": "A cap must be zero or more.",
   "registry.no_passkey": "Set up your passkey first (start the dashboard with --enrol-passkey).",
   "agent_tools.passkey_failed": "Windows Hello did not confirm it, so the tool was not given. Please try again.",
-  "agent_tools.not_allowed": "Giving tools needs the laptop database and your passkey.",
+  "agent_tools.not_allowed": "Giving tools needs the database and your passkey.",
   "agent_tools.unknown_agent": "That agent is not in this workspace.",
   "agent_tools.unknown_server": "That MCP server is not there any more.",
   "agent_tools.not_approved": "That server is not approved with this tool list any more. Look at the MCP tab.",

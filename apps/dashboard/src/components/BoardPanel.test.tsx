@@ -97,7 +97,7 @@ describe("BoardPanel", () => {
   it("says plainly when the board cannot be read", async () => {
     serve(503, { detail: "board.store_unavailable" });
     render(<BoardPanel slug="eva" name="Eva" />);
-    expect(await screen.findByRole("status")).toHaveTextContent("The laptop database did not answer.");
+    expect(await screen.findByRole("status")).toHaveTextContent("The database did not answer.");
   });
 
   it("keeps a conversation together, oldest first, and says when it is closed", async () => {

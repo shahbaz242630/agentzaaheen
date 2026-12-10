@@ -139,7 +139,7 @@ const PROBLEM: Record<string, string> = {
   "model_hosts.bad_price": "Give both prices in USD per million tokens, each above 0 and at most 1,000.",
   "model_hosts.needs_price": "A cloud model needs its price per million tokens, so the spend caps can count it.",
   "model_hosts.paid_chat": "Levels 2 and 2b are not counted by the spend caps, so a paid host can't do them.",
-  "model_hosts.store_unavailable": "The laptop database did not answer. Try again in a moment.",
+  "model_hosts.store_unavailable": "The database did not answer. Try again in a moment.",
 };
 
 function explain(failure: unknown): string {
@@ -748,7 +748,7 @@ export function ModelHostsPanel({ canSign = false }: { canSign?: boolean }) {
         <p className="px-4 py-3 text-[13px] text-muted">The model hosts could not be loaded. Reload the page to try again.</p>
       ) : !found.switches ? (
         <p className="px-4 py-3 text-[13px] text-muted">
-          Model hosts are kept in the laptop database: start the dashboard with --switches to see them.
+          Model hosts are kept in the database: start the dashboard with --switches to see them.
         </p>
       ) : (
         <>

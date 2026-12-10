@@ -50,7 +50,7 @@ const REASON: Record<string, string> = {
   "folders.already_picked": "That folder is already connected to this project.",
   "folders.no_such_folder": "That folder is not connected any more.",
   "folders.off": "This folder is set to Off: set it to Local only or Your model host (private) to look inside.",
-  "folders.store_unavailable": "The laptop database did not answer. Is it running?",
+  "folders.store_unavailable": "The database did not answer. Is it running?",
   "folders.not_here": "Folders can only be connected on your laptop's dashboard.",
   "bridge.mode_not_built": "Cloud comes in a later step. For now: Off, Local only or Your model host (private).",
   "bridge.folder_refused":

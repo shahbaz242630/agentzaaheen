@@ -32,7 +32,7 @@ const SIGN_IN_PROBLEM: Record<string, string> = {
     "The first passkey is set up on the computer the dashboard runs on, at localhost. Set it up there first.",
   "passkey.not_verified": "Windows Hello did not confirm it, so nothing was set up. Please try again.",
   "registry.store_unavailable": "Agent Zaaheen's database is not answering, so nothing could be set up. Is it running?",
-  "session.store_unavailable": "The laptop database is not answering, so sign-in can't be checked. Is it running?",
+  "session.store_unavailable": "The database is not answering, so sign-in can't be checked. Is it running?",
 };
 
 function explain(failure: unknown): string {

@@ -57,7 +57,7 @@ function explain(failure: unknown): string {
 
 type Shelf = "yours" | "discover";
 // The MCP tab holds custom MCP servers (ADR-041), and "keys" the passkey and the keys it guards (both only
-// with switches: they live in the laptop database). Settings are the tenant's own (white label A3): shown
+// with switches: they live in the database). Settings are the tenant's own (white label A3): shown
 // always, changed only with switches.
 type Tab = Kind | "mcp" | "keys" | "members" | "settings";
 

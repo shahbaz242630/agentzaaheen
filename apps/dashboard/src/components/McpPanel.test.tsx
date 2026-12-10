@@ -138,7 +138,7 @@ afterEach(() => {
 });
 
 describe("the MCP tab", () => {
-  it("is there only when switches are on (the laptop database)", () => {
+  it("is there only when switches are on (the database)", () => {
     serve({});
     render(<CustomizeView page={{ ...registry, switches: false }} projectName={(id) => id} onChange={vi.fn()} />);
     expect(screen.queryByRole("tab", { name: /MCP/ })).not.toBeInTheDocument();

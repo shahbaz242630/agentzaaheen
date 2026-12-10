@@ -151,7 +151,7 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
               </button>
             </>
           )}
-          <p className="mt-2.5 text-xs text-faint">Read-only · runs on this laptop</p>
+          <p className="mt-2.5 text-xs text-faint">Runs on your own machine</p>
         </div>
       </aside>
 

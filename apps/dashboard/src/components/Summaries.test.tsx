@@ -197,7 +197,7 @@ describe("a workspace's daily summary", () => {
     cleanup();
     serve({ [SUMMARIES]: { connected: false, days: [] } });
     render(<DailySummaryPanel slug="sage" />);
-    expect(await screen.findByText(/Not set up yet: daily summaries need the laptop database/)).toBeInTheDocument();
+    expect(await screen.findByText(/Not set up yet: daily summaries need the database/)).toBeInTheDocument();
     cleanup();
     serve({ [SUMMARIES]: new Response("{}", { status: 503 }) });
     render(<DailySummaryPanel slug="sage" />);
@@ -245,7 +245,7 @@ describe("the morning briefings", () => {
     });
     render(<BriefingsPanel onMade={vi.fn()} />);
     await userEvent.click(await screen.findByRole("button", { name: "Make today's summaries now" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("could not be made. Is the laptop database running?");
+    expect(await screen.findByRole("status")).toHaveTextContent("could not be made. Is the database running?");
     cleanup();
     serve({ "/api/briefings": { connected: false, briefings: [] } });
     const { container } = render(<BriefingsPanel onMade={vi.fn()} />);

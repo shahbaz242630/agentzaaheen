@@ -116,7 +116,7 @@ describe("the scout on the Agents tab", () => {
     serve({ [`GET ${SCOUT}`]: [[200, { ...NONE, connected: false, repo: null }]], [`GET ${AGENTS}`]: [[200, EMPTY]] });
     render(<AgentsPanel slug="sage" name="Sage" />);
     const box = await scoutBox();
-    expect(within(box).getByText(/needs the laptop database, the GitHub token and the local model/)).toBeInTheDocument();
+    expect(within(box).getByText(/needs the database, the GitHub token and the local model/)).toBeInTheDocument();
     expect(within(box).queryByRole("button")).not.toBeInTheDocument();
     expect(within(box).getByText("Folder: not connected yet")).toBeInTheDocument();
   });
@@ -262,7 +262,7 @@ describe("the scout on the Agents tab", () => {
     });
     render(<AgentsPanel slug="sage" name="Sage" />);
     await userEvent.click(within(await scoutBox()).getByRole("button", { name: "Create 2 agents" }));
-    expect(await screen.findByText(/1 of 2 agents were made. The laptop database did not answer/)).toBeInTheDocument();
+    expect(await screen.findByText(/1 of 2 agents were made. The database did not answer/)).toBeInTheDocument();
   });
 
   it("a failed run says why in words, and can be asked again", async () => {
