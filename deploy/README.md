@@ -337,7 +337,7 @@ a part whose file is not there is simply off.
 | `briefs/` (a folder) | the project briefs |
 | `company-knowledge.yaml` | your own documents for the Board's chat, read from `/data/docs-root` |
 | `model-hosts.yaml` | the first model hosts (only while none is saved in **Customize, Models**) |
-| `otel.txt` | traces (needs a key the bundle cannot take yet, so it stays off) |
+| `otel.txt` | traces: its `endpoint=` and `user=` lines, sent with the Grafana token saved on the page (see Service keys below) |
 | `slo.yaml` | uptime targets, read with the checker's D1 key and id saved on the page (see Alerts below); a `checker-db.txt` here wins over the saved id |
 
 Copy your files in and restart. Run this in the `deploy` folder; `my-config` is your own folder with
@@ -361,6 +361,16 @@ briefing) and, for `slo.yaml`, the checker's D1 read key with its `ACCOUNT_ID/DA
 locked in the vault, so every backup carries it; **Test** tries the saved value. Agent Zaaheen reads
 them when it starts, so run `docker compose restart app` after a change. One left unsaved is left
 off, and the log says so. A copy in standby sends nothing, not even a test.
+
+**Service keys.** The keys Agent Zaaheen uses at outside services are saved on the page too:
+**Customize, Settings, Service keys** (the owner, with their passkey): the Exa and Tavily web search
+keys (an agent's web search tries Exa, then Tavily), the Healthchecks **read-only** API key
+(Monitoring reads your checks with it) and the Grafana **send-only** token (traces, with `otel.txt`
+above). Each is locked in the vault, so every backup carries it. Only the Healthchecks key has a
+**Test** (one read-only list of your checks); a search costs money and a test trace would land in
+your trace store, so the others have none. Agent Zaaheen reads them when it starts, so run
+`docker compose restart app` after a change. One left unsaved only turns its part off, and the log
+says so.
 
 ## Backup
 

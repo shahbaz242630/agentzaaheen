@@ -179,7 +179,7 @@ from agentzaaheen.core.runner.email_triage import MODEL_TIMEOUT_S, ModelClassifi
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
 from agentzaaheen.core.store import ScoutRun, Shelf, StoreError, WorkspaceRow
-from agentzaaheen.core.telemetry import LogFile, LogFolder
+from agentzaaheen.core.telemetry import LogFile, LogFolder, Tracing
 from agentzaaheen.core.vault import Keyring, NamePrinter, VaultError, load_master_key
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import dashboard_sources, laptop_db, name_prints, vault_key
@@ -241,6 +241,12 @@ from tools.dashboard_reembed import Reembed
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_scout import LaptopScout
 from tools.dashboard_search import add_search_options, caps_usable, search_chain
+from tools.dashboard_service_keys import (
+    LaptopServiceKeys,
+    LiveServiceTester,
+    saved_services_at_start,
+    with_service_keys,
+)
 from tools.dashboard_settings import LaptopSettings, LaptopSiteAddress, schedule_source
 from tools.dashboard_sources import (
     Clock,
@@ -529,12 +535,7 @@ def main(  # noqa: PLR0913  # the real world (files, server, env, network, clock
     log_file = _log_file(ns.log_dir)
     if log_file is False:
         return 1
-    try:
-        tracing = tracing_from(ns, env)
-    except TracingNotStartedError:
-        if log_file is not None:
-            log_file.stop()
-        return 1
+    traced: list[Tracing] = []  # started by _start once the traces token may come from the vault
     try:
         return _start(
             ns,
@@ -545,12 +546,28 @@ def main(  # noqa: PLR0913  # the real world (files, server, env, network, clock
             clock=clock,
             prepare=prepare,
             when_live=when_live,
+            traced=traced,
         )
     finally:
-        if tracing is not None:
+        for tracing in traced:
             tracing.shutdown()
         if log_file is not None:
             log_file.stop()
+
+
+def _traced(ns: argparse.Namespace, env: Mapping[str, str], traced: list[Tracing]) -> bool:
+    """Start tracing as asked, into ``traced``; False once it said why it cannot start.
+
+    Started once the keys are filled in, so its token may come from the vault (ADR-047 slice 5b-1); it
+    covers the start's reads that follow.
+    """
+    try:
+        tracing = tracing_from(ns, env)
+    except TracingNotStartedError:
+        return False
+    if tracing is not None:
+        traced.append(tracing)
+    return True
 
 
 def _log_file(folder: Path | None) -> LogFile | Literal[False] | None:
@@ -856,8 +873,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     clock: Clock,
     prepare: Prepare,
     when_live: Callable[[], Awaitable[None]] | None = None,
+    traced: list[Tracing],
 ) -> int:
-    """Read what was asked for, wire the switches and the chat, then serve."""
+    """Read what was asked for, wire the switches and the chat, then serve.
+
+    ``traced`` receives the tracing started here, for the caller to shut down after the serve.
+    """
     registry = load_plugins([b.expanduser() for b in ns.bundles])
     # Standby (ADR-047): one gate for everything that reaches outward or runs on a timer (dashboard_standby).
     standby = Standby(ns.standby_file.expanduser() if ns.standby_file is not None else None)
@@ -869,6 +890,11 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # The alert keys saved on the page (ADR-047 slice 2): a credential wins; one found nowhere is left off.
     alerting = with_alert_keys(ns, env, saved_at_start(db_url, keyring))
     ns, env = alerting.ns, alerting.env
+    # The service keys saved on the page (ADR-047 slice 5b-1), the same way: search, Healthchecks, traces.
+    servicing = with_service_keys(ns, env, saved_services_at_start(db_url, keyring))
+    ns, env = servicing.ns, servicing.env
+    if not _traced(ns, env, traced):
+        return 1
     # Once, with the database: today's address as the first model host; then the tenant's hosts decide
     # which host does each job (ADR-046 slice 2), or --model-url as before when there are none.
     own = OwnAddresses(ns.embed_url, ns.search_url, local_key=ns.model_key_local)
@@ -1181,6 +1207,15 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         )
         if switches is not None
         else None,  # ADR-047 slice 2
+        service_keys=LaptopServiceKeys(
+            switches,
+            keyring,
+            tester=LiveServiceTester(clock, transport),
+            clock=clock,
+            from_credential=servicing.from_credential,
+        )
+        if switches is not None
+        else None,  # ADR-047 slice 5b-1
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
         connections=wiring.desk() if wiring is not None else None,

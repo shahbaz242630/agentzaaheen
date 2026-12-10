@@ -58,6 +58,7 @@ from agentzaaheen.core.policy.alert_keys import (
     PING_SLOT,
     open_saved,
 )
+from agentzaaheen.core.policy.claude_key import KeySlot
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, DatabaseSettings, StoreError
 from agentzaaheen.core.vault import Keyring
@@ -82,20 +83,31 @@ def alert_slots(db: Database, keyring: Keyring | None) -> dict[str, SealedSlot]:
     return {name: vault_key.alert_slot(db, keyring, name) for name in ALL_SLOTS}
 
 
-def saved_at_start(url: SecretStr | None, keyring: Keyring | None) -> dict[str, SecretStr]:
-    """At start, before the app runs: the saved alert values, by slot (none without a database or vault)."""
-    if url is None or keyring is None:
-        return {}
+SlotsOf = Callable[[Database, Keyring | None], Mapping[str, KeySlot]]
+
+
+def open_at_start(url: SecretStr, keyring: Keyring, slots_of: SlotsOf) -> dict[str, SecretStr]:
+    """Every value saved in ``slots_of``'s slots that opens, by slot; raises ``StoreError``.
+
+    Run once at start, before the app's own event loop (the alert keys and the service keys use it).
+    """
 
     async def read() -> dict[str, SecretStr]:
         db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=1))
         try:
-            return await open_saved(alert_slots(db, keyring))
+            return await open_saved(slots_of(db, keyring))
         finally:
             await db.close()
 
+    return asyncio.run(read())
+
+
+def saved_at_start(url: SecretStr | None, keyring: Keyring | None) -> dict[str, SecretStr]:
+    """At start, before the app runs: the saved alert values, by slot (none without a database or vault)."""
+    if url is None or keyring is None:
+        return {}
     try:
-        return asyncio.run(read())
+        return open_at_start(url, keyring, alert_slots)
     except StoreError as exc:
         say(get_logger("agentzaaheen.alerts"), "alert_keys_unreadable", code=exc.code.value)
         return {}

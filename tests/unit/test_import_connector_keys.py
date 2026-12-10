@@ -9,14 +9,16 @@ Every key here is made up.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import pytest
 from pydantic import SecretStr
 
-from agentzaaheen.core.broker import SealedSlot
+from agentzaaheen.core.broker import KeySealer, SealedSlot
 from agentzaaheen.core.policy import ConnectOutcome, ConnectVerdict, ImportLine
 from agentzaaheen.core.policy.model_local_key import LocalKeyResult, LocalKeyVerdict
+from agentzaaheen.core.policy.service_key_import import ImportedKey, ImportVerdict, WantedKey
 from agentzaaheen.core.registry import load_registry
 from agentzaaheen.core.store import Database, StoreError, StoreErrorCode, WorkspaceRow
 from tools import import_connector_keys, laptop_db, server_core, vault_key
@@ -303,3 +305,123 @@ def test_each_model_key_result_is_said_in_plain_words(
 ) -> None:
     assert import_connector_keys.said_model_key(result) == code
     assert words in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- the credential-only keys (--service-keys)
+
+TOPIC = "made-up-topic-" + "t" * 10  # each built here, never a real one
+PING = "https://hc-ping.com/" + "0" * 8 + "-0000-4000-8000-" + "0" * 12
+D1 = "cf" + "k" * 38
+CHECKER = "a" * 32 + "/12345678-90ab-cdef-1234-567890abcdef"
+EXA = "made-up-exa-" + "e" * 20
+ALL_SEVEN = {
+    "AGENTZAAHEEN_NTFY_TOPIC": TOPIC,
+    "AGENTZAAHEEN_BRIEFING_PING_URL": PING,
+    "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN": D1,
+    "EXA_API_KEY_AGENTZAAHEEN": EXA,
+    "TAVILY_API_KEY_AGENTZAAHEEN": "made-up-tvly-" + "t" * 20,
+    "HEALTHCHECKS_READ_KEY_AGENTZAAHEEN": "made-up-hc-" + "h" * 21,
+    "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN": "made-up-glc-" + "g" * 40,
+}
+
+
+def test_every_credential_only_key_present_is_wanted_for_the_pages_own_setting(tmp_path: Path) -> None:
+    (tmp_path / "checker-db.txt").write_text(f"{CHECKER}\n", encoding="utf-8")
+    wanted, notes = import_connector_keys.service_keys_wanted(ALL_SEVEN, tmp_path)
+    assert notes == []
+    assert [(key.label, key.problem) for key in wanted] == [
+        ("alerts:ntfy", None),
+        ("alerts:healthchecks", None),
+        ("alerts:checker", None),
+        ("services:exa", None),
+        ("services:tavily", None),
+        ("services:healthchecks", None),
+        ("services:traces", None),
+    ]
+    checker = wanted[2]
+    assert {name: value.get_secret_value() for name, value in checker.values.items()} == {
+        "checker_key": D1,
+        "checker_db": CHECKER,  # its line end dropped
+    }
+    assert checker.source == "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN + checker-db.txt"
+    assert not any(secret in repr(wanted) for secret in ALL_SEVEN.values())
+
+
+def test_a_key_not_there_or_unusable_is_said_and_never_sealed(tmp_path: Path) -> None:
+    creds = {"CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN": D1, "EXA_API_KEY_AGENTZAAHEEN": "short"}
+    wanted, notes = import_connector_keys.service_keys_wanted(creds, tmp_path)
+    assert [(key.label, key.problem) for key in wanted] == [("services:exa", "services.bad_key")]
+    assert "AGENTZAAHEEN_NTFY_TOPIC is not among the credentials" in notes
+    assert any("checker-db.txt is not, so the checker's id is unknown" in note for note in notes)
+    assert len(notes) == 6  # two alert keys, the checker, three service keys: each said once
+
+
+def test_each_service_key_result_is_said_in_plain_words_and_never_a_value(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    done = [
+        ImportedKey("alerts:ntfy", "AGENTZAAHEEN_NTFY_TOPIC", ImportVerdict.IMPORTED),
+        ImportedKey("services:exa", "EXA_API_KEY_AGENTZAAHEEN", ImportVerdict.ALREADY),
+        ImportedKey(
+            "services:tavily", "TAVILY_API_KEY_AGENTZAAHEEN", ImportVerdict.BAD_VALUE, "services.bad_key"
+        ),
+    ]
+    notes = ["GRAFANA_WRITE_TOKEN_AGENTZAAHEEN is not there"]
+    assert import_connector_keys.said_service_keys(done, notes) == 1
+    out = capsys.readouterr().out
+    assert "sealed alerts:ntfy (from AGENTZAAHEEN_NTFY_TOPIC) into the page's own slot." in out
+    assert "services:exa (from EXA_API_KEY_AGENTZAAHEEN) is already in the vault, ignored" in out
+    assert "NOT imported services:tavily (from TAVILY_API_KEY_AGENTZAAHEEN) (services.bad_key)" in out
+    assert "skipped: GRAFANA_WRITE_TOKEN_AGENTZAAHEEN is not there." in out
+    assert "1 sealed, 1 already in the vault, 1 refused, 1 skipped." in out
+    assert "system:server-import" in out
+    assert import_connector_keys.said_service_keys(done[1:2], []) == 0
+    assert "system:server-import" not in capsys.readouterr().out
+
+
+def test_the_model_key_and_the_service_keys_go_one_at_a_time(capsys: pytest.CaptureFixture[str]) -> None:
+    argv = ["--from-credentials", "--model-key", "--service-keys"]
+    assert import_connector_keys.main(argv, environ={}) == 2
+    assert "one at a time" in capsys.readouterr().out
+
+
+def test_the_service_keys_are_sealed_from_the_credentials_for_the_install_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def fake_import(
+        db: object, tenant: UUID, workspace: UUID, wanted: list[WantedKey], **kw: object
+    ) -> list[ImportedKey]:
+        seen.update(tenant=tenant, workspace=workspace, labels=[key.label for key in wanted], **kw)
+        return [ImportedKey(key.label, key.source, ImportVerdict.IMPORTED) for key in wanted]
+
+    closed = _fake_database(monkeypatch)
+    monkeypatch.setattr(import_connector_keys, "import_server_keys", fake_import)
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "checker-db.txt").write_text(CHECKER, encoding="utf-8")
+    env = {server_core.CREDENTIALS: str(_server_creds(tmp_path, **ALL_SEVEN))}
+    argv = ["--from-credentials", "--service-keys", "--config", str(config)]
+    assert import_connector_keys.main(argv, environ=env, prepare=_up) == 0
+    assert (seen["tenant"], seen["workspace"]) == (laptop_db.LAPTOP_TENANT, vault_key.CLAUDE_WORKSPACE)
+    assert len(cast("list[str]", seen["labels"])) == 7
+    assert isinstance(seen["sealer"], KeySealer)
+    assert closed == ["closed"]
+    out = capsys.readouterr().out
+    assert "7 sealed, 0 already in the vault, 0 refused, 0 skipped." in out
+    assert not any(secret in out for secret in ALL_SEVEN.values())
+
+
+def test_with_no_credential_only_key_nothing_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def never(*_args: object, **_kw: object) -> list[ImportedKey]:
+        raise AssertionError("nothing to import, so the database is not written")
+
+    _fake_database(monkeypatch)
+    monkeypatch.setattr(import_connector_keys, "import_server_keys", never)
+    env = {server_core.CREDENTIALS: str(_server_creds(tmp_path))}
+    argv = ["--from-credentials", "--service-keys", "--config", str(tmp_path)]
+    assert import_connector_keys.main(argv, environ=env, prepare=_up) == 0
+    assert "0 sealed, 0 already in the vault, 0 refused, 7 skipped." in capsys.readouterr().out

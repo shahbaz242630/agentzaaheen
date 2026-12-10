@@ -31,8 +31,7 @@ bundle's settings instead of by hand:
   carries it. Missing files are skipped; one line at start says what was found
   and what was not. ``company-knowledge.yaml`` reads its documents from
   ``/data/docs-root``. ``slo.yaml`` reads the checker's D1 key and id saved on
-  the page; ``otel.txt`` needs a key the bundle cannot take yet, so it stays
-  off and says so.
+  the page; ``otel.txt`` sends traces with the Grafana token saved on the page.
 - **The Cloudflare Tunnel** (ADR-047 slice 3, ``tools.bundle_tunnel``): every
   start first takes back the token handed to the ``tunnel`` service, so a copy
   in standby never runs the tunnel; a live copy hands it over once its page is
@@ -44,6 +43,10 @@ bundle's settings instead of by hand:
   sealed in the vault, so every backup carries them (ADR-047 slice 2). No
   secret is handed in from ``.env``: the dashboard reads them from the vault at
   start, so a change is used after ``docker compose restart app``.
+- **The service keys** (the Exa and Tavily web search keys, the Healthchecks
+  read key, the Grafana traces token) are saved the same way (Customize,
+  Settings, Service keys; ADR-047 slice 5b-1). One not saved leaves its part
+  off, and the log says so.
 
 **The first passkey with no code (ADR-SEC-015) is this computer's only.** On
 the laptop "this computer" is a caller from 127.0.0.1. Inside a container the
@@ -96,9 +99,6 @@ STANDBY = "AGENTZAAHEEN_STANDBY"
 SEND = "AGENTZAAHEEN_SEND"
 CONFIG = "config"  # the config folder, inside the app data volume
 DOCS_ROOT = "docs-root"  # company-knowledge.yaml's documents, inside the app data volume
-# How a key a config file needs is given in the bundle: the tracing token cannot be given yet (the alert
-# keys can: they are saved on the page and read from the vault).
-ADD_KEY = "the bundle cannot take that key yet, so this part stays off"
 DEFAULT_DB_HOST = "db"
 DEFAULT_PORT = dashboard.DEFAULT_PORT
 DB_TRIES = 10  # the database container says it is ready a moment before it takes logins
@@ -214,11 +214,8 @@ def _left_out(text: str) -> None:
     print(f"bundle: {text}.")
 
 
-def config_options(data: Path, keys: Mapping[str, str]) -> list[str]:
-    """What ``/data/config`` turns on, after one line saying which files were found and which were not.
-
-    ``keys`` is the environment handed to the dashboard (none yet in the bundle).
-    """
+def config_options(data: Path) -> list[str]:
+    """What ``/data/config`` turns on, after one line saying which files were found and which were not."""
     config = data / CONFIG
     if not config.is_dir():
         print(
@@ -232,7 +229,7 @@ def config_options(data: Path, keys: Mapping[str, str]) -> list[str]:
         f" not there (skipped): {', '.join(missing) or 'nothing'}."
     )
     try:
-        return config_folder.options(config, keys, data / DOCS_ROOT, left_out=_left_out, add_key=ADD_KEY)
+        return config_folder.options(config, data / DOCS_ROOT, left_out=_left_out)
     except config_folder.ConfigError as exc:
         raise NotReadyError(str(exc)) from None
 
@@ -242,9 +239,8 @@ def send_on(env: Mapping[str, str]) -> bool:
     return env.get(SEND, "").strip() == "1"
 
 
-def plan(env: Mapping[str, str], data: Path, routes: str, keys: Mapping[str, str] | None = None) -> list[str]:
-    """The dashboard's options in the bundle; ``keys`` is the environment the dashboard is handed."""
-    keys = {} if keys is None else keys
+def plan(env: Mapping[str, str], data: Path, routes: str) -> list[str]:
+    """The dashboard's options in the bundle (no key among them: the dashboard reads keys from the vault)."""
     argv = [
         "--switches",
         "--port",
@@ -263,7 +259,8 @@ def plan(env: Mapping[str, str], data: Path, routes: str, keys: Mapping[str, str
     ]
     if env.get(RECOVER_OWNER, "").strip() == "1":
         argv.append("--recover-owner")
-    argv += config_options(data, keys)
+    argv += config_folder.service_key_options()
+    argv += config_options(data)
     argv += config_folder.sender_options(send=send_on(env))
     return argv
 
@@ -324,7 +321,7 @@ def main(  # noqa: PLR0913  # the outside world (files, env, the dashboard) is i
         admin = admin_url(env, read_secret(secret_file))
         routes = routes_file.read_text(encoding="ascii") if routes_file.is_file() else ""
         (data / CONFIG).mkdir(mode=0o700, parents=True, exist_ok=True)
-        options = plan(env, data, routes, keys)
+        options = plan(env, data, routes)
         vault_key_ready(data / "keys" / "vault.key")
         standby_ready(env, data)
         bundle_tunnel.withdraw(tunnel_run)  # only a live copy hands it over again, once its page is up

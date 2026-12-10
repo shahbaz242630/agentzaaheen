@@ -910,6 +910,30 @@ export type AlertKeys = z.infer<typeof AlertKeys>;
 export const AlertTest = z.strictObject({ passed: z.boolean(), verdict: code });
 export type AlertTest = z.infer<typeof AlertTest>;
 
+// The service keys (ADR-047 slice 5b-1): the Exa and Tavily web search keys, the Healthchecks read key and
+// the Grafana traces token, sealed in the vault like the alert keys. Never a value: at most its last four
+// characters (to the owner). `testable`: a free, harmless test exists (only the Healthchecks read key).
+export const ServiceSetting = z.enum(["exa", "tavily", "healthchecks", "traces"]);
+export type ServiceSetting = z.infer<typeof ServiceSetting>;
+export const ServiceKey = z.strictObject({
+  setting: ServiceSetting,
+  saved: z.boolean(),
+  ends_with: z.string().max(4).nullable(),
+  saved_at: time.nullable(),
+  from_credential: z.boolean(),
+  changed: z.boolean(),
+  testable: z.boolean(),
+});
+export type ServiceKey = z.infer<typeof ServiceKey>;
+export const ServiceKeys = z.strictObject({
+  switches: z.boolean(),
+  vault: z.boolean(),
+  settings: z.array(ServiceKey).max(4),
+});
+export type ServiceKeys = z.infer<typeof ServiceKeys>;
+export const ServiceTest = z.strictObject({ passed: z.boolean(), verdict: code });
+export type ServiceTest = z.infer<typeof ServiceTest>;
+
 // Standby (ADR-047): a restored or practice copy that reads no mailbox, sends nothing and runs no timed job
 // until the owner goes live with their passkey. `may_go_live`: the person looking may press Go live.
 export const Standby = z.strictObject({
@@ -1421,6 +1445,7 @@ async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
 
 const workspacePath = (slug: string) => `/api/workspaces/${encodeURIComponent(slug)}`;
 const alertKeyPath = (setting: AlertSetting) => `/api/alert-keys/${encodeURIComponent(setting)}`;
+const serviceKeyPath = (setting: ServiceSetting) => `/api/service-keys/${encodeURIComponent(setting)}`;
 const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/proposals/${encodeURIComponent(id)}`;
 const draftPath = (slug: string, id: string) => `${workspacePath(slug)}/email-drafts/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
@@ -1645,6 +1670,17 @@ export const api = {
   removeAlertKeyOptions: async (setting: AlertSetting) =>
     (await postJson(`${alertKeyPath(setting)}/remove/options`, {}, PasskeyOptions)).options,
   testAlertKey: (setting: AlertSetting) => postJson(`${alertKeyPath(setting)}/test`, {}, AlertTest),
+  // The service keys, the same way: `services.needs_passkey` until the owner's passkey signs that change.
+  serviceKeys: () => getJson("/api/service-keys", ServiceKeys),
+  saveServiceKey: (setting: ServiceSetting, value: string, credential?: unknown) =>
+    postJson(serviceKeyPath(setting), { value, credential }, ServiceKeys),
+  serviceKeyOptions: async (setting: ServiceSetting, value: string) =>
+    (await postJson(`${serviceKeyPath(setting)}/options`, { value }, PasskeyOptions)).options,
+  removeServiceKey: (setting: ServiceSetting, credential?: unknown) =>
+    postJson(`${serviceKeyPath(setting)}/remove`, { credential }, ServiceKeys),
+  removeServiceKeyOptions: async (setting: ServiceSetting) =>
+    (await postJson(`${serviceKeyPath(setting)}/remove/options`, {}, PasskeyOptions)).options,
+  testServiceKey: (setting: ServiceSetting) => postJson(`${serviceKeyPath(setting)}/test`, {}, ServiceTest),
   // Standby (ADR-047): going live answers `standby.needs_passkey` until the owner's own passkey signs it.
   standby: () => getJson("/api/standby", Standby),
   goLive: (credential?: unknown) => postJson("/api/standby/live", { credential }, Standby),

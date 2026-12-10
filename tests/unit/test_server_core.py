@@ -389,10 +389,12 @@ def test_with_none_of_the_new_lists_nothing_new_is_handed_on(creds: Path, config
             "--company-knowledge",
             "--embed-url",
             "--otel-endpoint",
-            "--exa-key-env",
         }
         & options.keys()
     )
+    # The service keys are always named: a credential, else the vault, else the dashboard leaves them off.
+    assert options["--exa-key-env"] == "EXA_API_KEY_AGENTZAAHEEN"
+    assert options["--healthchecks-key-env"] == "HEALTHCHECKS_READ_KEY_AGENTZAAHEEN"
     assert "--meaning" not in argv
     assert options["--names-key"] == str(server_core.STATE_DIR / "keys" / "names.key")
 
@@ -439,13 +441,13 @@ def test_a_broken_model_list_stops_the_start_and_says_what_to_fix(
         plan(credentials(creds), creds / "vault_key", config, send=False)
 
 
-def test_traces_without_their_token_are_left_off_and_said(
-    creds: Path, config: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_traces_without_their_credential_name_the_token_for_the_vault(creds: Path, config: Path) -> None:
     (config / "otel.txt").write_text(OTEL, encoding="utf-8")
-    argv, _env = plan(credentials(creds), creds / "vault_key", config, send=False)
-    assert "--otel-endpoint" not in argv
-    assert "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN is not" in capsys.readouterr().out
+    argv, env = plan(credentials(creds), creds / "vault_key", config, send=False)
+    options = options_of(argv)
+    assert options["--otel-token-env"] == "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN"
+    assert options["--otel-endpoint"] == "https://otlp.example.com/otlp"
+    assert "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN" not in env  # the dashboard reads it from the vault at start
 
 
 @pytest.mark.parametrize("text", ["user=123456\n", "endpoint=https://otlp.example.com/otlp\n", ""])

@@ -30,6 +30,7 @@ from agentzaaheen.core.policy import (
     model_host_control,
     model_key,
     server_token,
+    service_keys,
 )
 from agentzaaheen.core.store import Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError, load_master_key
@@ -130,6 +131,19 @@ def alert_slot(db: Database, keyring: Keyring | None, name: str) -> SealedSlot:
         environment="production",
     )
     # It reaches the owner's phone (or reads the checker): not a key we can call read-only.
+    return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
+
+
+def service_slot(db: Database, keyring: Keyring | None, name: str) -> SealedSlot:
+    """One service key's sealed slot (``services`` / ``exa_key`` …, ADR-047 slice 5b-1) in Agent Zaaheen's."""
+    slot = CredentialSlot(
+        tenant_id=LAPTOP_TENANT,
+        project_id=CLAUDE_WORKSPACE,
+        connector=service_keys.CONNECTOR,
+        name=name,
+        environment="production",
+    )
+    # Each spends at, reads from or writes to an outside service: not a key we can call read-only.
     return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
 
 
