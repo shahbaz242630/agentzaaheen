@@ -173,9 +173,8 @@ def test_a_host_the_owner_added_and_a_job_they_moved_are_theirs(test_db: Scratch
         )  # fmt: skip
         assert await rows.add(owned, Ledger(db, TENANT).chained(_draft("model_host.added")))
         for job in ("level2", "level2b"):
-            assert await rows.assign(
-                job, owned.host_id, by="user:owner", at=NOW, audit=Ledger(db, TENANT).chained(_draft(job))
-            )
+            moved = Ledger(db, TENANT).chained(_draft("model_assignment.move"))
+            assert await rows.assign(job, owned.host_id, by="user:owner", at=NOW, audit=moved)
 
     within(test_db, owner)
     before = _live(test_db)
@@ -196,7 +195,7 @@ def test_a_job_whose_imported_host_the_owner_removed_is_left_alone(test_db: Scra
             changed_by="user:owner", step_up_at=NOW,
         )  # fmt: skip
         assert await rows.add(owned, Ledger(db, TENANT).chained(_draft("model_host.added")))
-        mover = Ledger(db, TENANT).chained(_draft("search"))
+        mover = Ledger(db, TENANT).chained(_draft("model_assignment.move"))
         assert await rows.assign("search", owned.host_id, by="user:owner", at=NOW, audit=mover)
         remover = Ledger(db, TENANT).chained(_draft("model_host.removed"))
         assert await rows.remove(live["local-search"].host_id, at=NOW, audit=remover) == "removed"
