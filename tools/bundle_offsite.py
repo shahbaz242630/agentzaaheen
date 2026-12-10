@@ -407,10 +407,6 @@ def new_client() -> httpx.Client:
     return httpx.Client(timeout=TIMEOUT, follow_redirects=False)
 
 
-def _where(store: Store) -> str:
-    return f"{store.bucket}/{store.prefix} at {store.host}"
-
-
 def upload(
     name: str,
     data: Path = DATA,
@@ -431,7 +427,13 @@ def upload(
     when = now or datetime.now(UTC)
     with client or new_client() as http:
         size = put(http, store, name, source, when)
-        tell(f"copied {name} ({size / (1 << 20):.1f} MB) off this box to {_where(store)}.")
+        where = read_settings(data)  # the plain settings, never the store that holds the opened secret
+        place = (
+            f"{where['bucket']}/{where['prefix']} at {urlsplit(where['endpoint']).netloc}"
+            if where
+            else "the bucket"
+        )
+        tell(f"copied {name} ({size / (1 << 20):.1f} MB) off this box to {place}.")
         if store.prune:
             gone = prune(http, store, when)
             if gone:
@@ -465,9 +467,9 @@ def main(argv: Sequence[str] | None = None, *, data: Path = DATA, work: Path = W
     )
     try:
         if ns.command == "set-secret":
-            target = set_secret(sys.stdin.readline(), data)
+            set_secret(sys.stdin.readline(), data)
             tell(f"saved the secret key, sealed with the vault master key, in {SECRET.as_posix()}.")
-            tell(f"({target.stat().st_size} bytes; the key itself is not shown or kept in plain text.)")
+            tell("(the key itself is not shown or kept in plain text.)")
         elif ns.command == "check":
             found = check(data)
             if found is None:
