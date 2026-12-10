@@ -208,8 +208,16 @@ def _texts_of(draft: FindingDraft) -> list[str]:
     texts = [draft.title, draft.body]
     texts += [f"{key} {value}" for key, value in draft.metric_refs.items()]
     texts += [e.url for e in draft.evidence if e.url is not None]
-    texts += [e.metric_id for e in draft.evidence if e.metric_id is not None]
+    texts += [
+        e.metric_id for e in draft.evidence if e.metric_id is not None and not _OUR_RUN.fullmatch(e.metric_id)
+    ]
     return texts
+
+
+# The runner's own link to the run (``agent_run:<uuid>``, ``tool_loop``): our id, never a model's words. A
+# random uuid reads as a valid card number about 1 time in 480, so checking it moved those runs' findings
+# up to customer data for nothing (and made a test flaky).
+_OUR_RUN = re.compile(r"agent_run:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def checked_action(  # noqa: PLR0913  # each is a separate field of the proposal
