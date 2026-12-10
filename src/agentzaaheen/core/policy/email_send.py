@@ -146,6 +146,7 @@ class SendCode(StrEnum):
     UNREACHABLE = "email.provider_unreachable"
     ALREADY_ANSWERED = "email.already_answered"
     THREAD_UNREADABLE = "email.thread_unreadable"
+    STANDBY = "email.standby"  # this copy is in standby (ADR-047): it sends nothing until the owner goes live
     # How a send ended (``core.sdk.email_send``)
     SENT = "email.sent"
     PROVIDER_REFUSED = "email.provider_refused"
@@ -221,6 +222,8 @@ SAYS: dict[SendCode, str] = {
     SendCode.ALREADY_ANSWERED: "Someone already replied in this conversation from the mailbox since this "
     "email came, so this reply was not sent. Read the thread first.",
     SendCode.THREAD_UNREADABLE: "The conversation could not be found at the provider, so nothing was sent.",
+    SendCode.STANDBY: "This copy is in standby, so it sends nothing. The owner presses Go live at the top of "
+    f"the page when this copy should take over. {_COPY}",
     SendCode.SENT: "Sent.",
     SendCode.PROVIDER_REFUSED: "The provider refused the reply, so it was not sent. Copy the text and send "
     "it yourself if it still matters.",

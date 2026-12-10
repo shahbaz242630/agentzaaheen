@@ -127,6 +127,8 @@ def test_a_backup_restores_the_dump_and_the_app_data(world: tuple[Path, Path], t
     assert (fresh / "keys" / "vault.key").read_text(encoding="ascii") == "vault-1:made-up-here\n"
     assert (fresh / "logs" / "2026-01-01.log").is_file()
     assert not (fresh / "stray.txt").exists()
+    # A restored copy starts in standby (ADR-047): no mail read, nothing sent, until the owner goes live.
+    assert "reads no mailbox" in (fresh / "standby").read_text(encoding="utf-8")
     if os.name == "posix":
         assert (fresh / "keys" / "vault.key").stat().st_mode & 0o777 == 0o600
         assert (fresh / "keys").stat().st_mode & 0o777 == 0o700
@@ -200,3 +202,16 @@ def test_the_command_line_says_what_happened(
     assert "stopped: there is no opened app data" in capsys.readouterr().err
     assert bundle_backup.main(["clean"], data=data, work=work) == 0
     assert list(work.iterdir()) == []
+
+
+def test_putting_the_data_back_says_the_copy_starts_in_standby(
+    world: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, work = world
+    made_backup(data, work).rename(work / "restore.age")
+    unpack(work, run=FakeAge)
+    assert bundle_backup.main(["put-data"], data=data, work=work) == 0
+    said = capsys.readouterr().err
+    assert "put back the app data" in said
+    assert "starts in standby" in said
+    assert (data / "standby").is_file()

@@ -200,6 +200,18 @@ in with a passkey you had when the backup was made.
 
 A wrong passphrase or a changed file is refused, and nothing is replaced.
 
+**A restored copy starts in standby.** It shows the dashboard and its checks, but it reads no
+mailbox, sends nothing (no email replies, no phone alerts, no briefing) and runs no timed job. So it
+is safe to restore onto a new computer while the old one still runs. When this copy should take over:
+
+1. Switch the old copy off (or put it in standby), so only one copy reads your mail.
+2. Open the new copy's dashboard and press **Go live** in the banner at the top. The owner confirms
+   with their passkey. It goes live at once, with no restart.
+
+To keep a copy in standby on purpose (a practice copy), put `AGENTZAAHEEN_STANDBY=1` in `.env` and run
+`docker compose up -d app`: it then starts in standby every time, even after Go live. Remove the line
+to let it stay live.
+
 You can also open a backup without Agent Zaaheen, with age itself:
 `age -d agentzaaheen-backup-....age | tar x` gives `db.dump` (a PostgreSQL custom-format dump) and
 `data/` (the vault master key and logs).

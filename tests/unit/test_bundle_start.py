@@ -91,6 +91,7 @@ def test_the_plan_keeps_everything_in_the_data_volume(tmp_path: Path) -> None:
     assert options["--local-peer"] == "172.18.0.1"
     assert "--recover-owner" not in argv
     assert "--recover-owner" in plan({**ENV, "AGENTZAAHEEN_RECOVER_OWNER": "1"}, tmp_path, ROUTES)
+    assert options["--standby-file"] == str(tmp_path / "standby")  # honoured whenever it is there
 
 
 @pytest.mark.parametrize("port", ["80", "70000", "web", ""])
@@ -236,3 +237,26 @@ def test_health_is_the_page_answering(capsys: pytest.CaptureFixture[str]) -> Non
 
     assert health(ENV, down) == 1
     assert health({"AGENTZAAHEEN_PORT": "1"}, ok) == 1
+
+
+def test_standby_in_env_leaves_the_standby_file_at_every_start(
+    tmp_path: Path, secret: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started: list[list[str]] = []
+
+    def start(argv: list[str], **_: Any) -> int:
+        started.append(argv)
+        return 0
+
+    data, none = tmp_path / "data", tmp_path / "none"
+    bundle_start.main([], environ=ENV, data=data, routes_file=none, secret_file=secret, start=start)
+    assert not (data / "standby").exists()  # a live install stays live
+    assert "standby" not in capsys.readouterr().out
+    standby = {**ENV, "AGENTZAAHEEN_STANDBY": "1"}
+    bundle_start.main([], environ=standby, data=data, routes_file=none, secret_file=secret, start=start)
+    assert "reads no mailbox, sends nothing" in (data / "standby").read_text(encoding="utf-8")
+    assert "starts in standby" in capsys.readouterr().out
+    (data / "standby").write_text("kept\n", encoding="utf-8")
+    bundle_start.main([], environ=standby, data=data, routes_file=none, secret_file=secret, start=start)
+    assert (data / "standby").read_text(encoding="utf-8") == "kept\n"  # one already there is kept
+    assert all(options_of(argv)["--standby-file"] == str(data / "standby") for argv in started)

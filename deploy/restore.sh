@@ -54,3 +54,4 @@ if ! wait_healthy; then
 	exit 1
 fi
 say "restored. Agent Zaaheen is running at $(page_address); sign in with a passkey from the backup."
+say "it starts in standby: it reads no mailbox and sends nothing. When this copy should take over, switch the old one off, then press Go live on the dashboard (the owner's passkey)."

@@ -502,3 +502,35 @@ def test_a_model_list_that_says_the_model_needs_its_key_hands_that_on(
     ns = dashboard._parser().parse_args(argv)
     assert ns.model_key_local is handed
     assert dashboard._own_address_problem(ns) is None
+
+
+def test_standby_writes_its_file_in_the_state_folder_and_the_file_is_always_honoured(
+    creds: Path, config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    seen: dict[str, Any] = {}
+
+    def start(argv: list[str], **kw: Any) -> int:
+        seen.update(argv=argv)
+        return 0
+
+    env = {"CREDENTIALS_DIRECTORY": str(creds), "STATE_DIRECTORY": str(state)}
+    assert server_core.main(["--config", str(config)], environ=env, start=start) == 0
+    assert options_of(seen["argv"])["--standby-file"] == str(state / "standby")
+    assert not (state / "standby").exists()  # a live server stays live
+    capsys.readouterr()
+    assert server_core.main(["--config", str(config), "--standby"], environ=env, start=start) == 0
+    assert "starts in standby" in capsys.readouterr().out
+    assert "reads no mailbox" in (state / "standby").read_text(encoding="utf-8")
+    ns = dashboard._parser().parse_args(seen["argv"])
+    assert ns.standby_file == state / "standby"
+
+
+def test_standby_without_its_state_folder_is_not_started(
+    creds: Path, config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, seen = _run(creds, config, ["--standby", "--state", str(tmp_path / "no-state")])
+    assert code == 1
+    assert seen == {}
+    assert "--standby keeps its file in the state folder" in capsys.readouterr().out

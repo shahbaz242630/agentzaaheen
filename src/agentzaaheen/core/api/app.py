@@ -92,6 +92,7 @@ from agentzaaheen.core.api.server_token import ServerTokens, server_token_routes
 from agentzaaheen.core.api.session import SessionGate, session_routes
 from agentzaaheen.core.api.settings import SiteAddressApi, TenantSettingsApi, settings_routes
 from agentzaaheen.core.api.sites import SiteDoor, origin_here, proxied, remote_here, site_here
+from agentzaaheen.core.api.standby import StandbyApi, standby_routes
 from agentzaaheen.core.api.summaries import WorkspaceSummaries, summary_routes
 from agentzaaheen.core.api.views import (
     ChatAnswer,
@@ -571,6 +572,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     own_passkeys: YourPasskeys | None = None,
     local_peers: Sequence[str] = (),
     members: MembersApi | None = None,
+    standby: StandbyApi | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
@@ -618,6 +620,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     invites, roles per scope and disabling; without it the page is empty and invites cannot be accepted.
     ``folder_passages`` finds passages in a workspace's Our server folders for its chat (F18 slice 3a);
     given only when the chat's model is our own server, so a passage can never reach a cloud model.
+    ``standby`` says whether this copy is in standby and lets the owner take it out, with their passkey
+    (ADR-047 slice 1); without it this copy is live.
     ``local_peers`` are exact addresses that also count as this computer for the first passkey with no
     code (ADR-SEC-015): only the self-host bundle's container gateway (ADR-044); none on the laptop.
     ``on_start`` runs once the server is up, inside its event loop (the morning job starts there);
@@ -714,6 +718,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     name_check_routes(app, name_check, _refuse_foreign)
     passkey_routes(app, own_passkeys, _refuse_foreign)
     member_routes(app, members, session, _refuse_foreign)
+    standby_routes(app, standby, _refuse_foreign)
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:
         """The conversation going on in this chat, read from the records (never from the page)."""

@@ -27,7 +27,14 @@ Commands:
     pack         seal db.dump (written by pg_dump) and the app data into backup.age (age asks)
     take-backup  save the backup file read from standard input as restore.age
     unpack       open restore.age into the work folder (age asks for the passphrase)
-    put-data     replace the app data with the opened copy (the app must be stopped)
+    put-data     replace the app data with the opened copy (the app must be stopped), in standby
+
+**A restored copy starts in standby (ADR-047).** ``put-data`` always leaves the
+standby file (``/data/standby``, ``tools.standby_file``) in the app data it puts
+back, so the copy shows its page and checks but reads no mailbox, sends nothing
+and runs no timed job until the owner presses Go live with their passkey. The
+file is written here, the one step every restore runs, before the app starts
+again: a restored copy can never start live by surprise next to the old one.
 """
 
 from __future__ import annotations
@@ -43,6 +50,9 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Protocol
+
+from tools.standby_file import FILE_NAME as STANDBY_FILE
+from tools.standby_file import put_standby_file
 
 DATA = Path("/data")
 WORK = Path("/backup-work")
@@ -183,7 +193,10 @@ def check_opened(opened: Path) -> None:
 
 
 def put_data(data: Path = DATA, work: Path = WORK) -> int:
-    """Replace everything in the app data with the opened copy; how many top-level entries were put back."""
+    """Replace everything in the app data with the opened copy, in standby; how many entries were put back.
+
+    The count is of the backup's own top-level entries (the standby file left after is not counted).
+    """
     restored = work / OPENED / "data"
     if not restored.is_dir():
         raise BackupError("there is no opened app data; run the restore script again")
@@ -201,6 +214,7 @@ def put_data(data: Path = DATA, work: Path = WORK) -> int:
         keys.chmod(0o700)
         for key in keys.glob("*.key"):
             key.chmod(0o600)  # the vault refuses a key file anyone else can read
+    put_standby_file(data / STANDBY_FILE)  # a restored copy starts in standby (ADR-047)
     return moved
 
 
@@ -228,6 +242,10 @@ def main(argv: Sequence[str] | None = None, *, data: Path = DATA, work: Path = W
             tell("opened the backup and checked it is complete.")
         else:
             tell(f"put back the app data ({put_data(data, work)} items), with its vault master key.")
+            tell(
+                "the restored copy starts in standby: it reads no mailbox and sends nothing until the owner"
+                " presses Go live on the dashboard, with their passkey."
+            )
     except (BackupError, OSError) as exc:
         tell(f"stopped: {exc}")
         return 1

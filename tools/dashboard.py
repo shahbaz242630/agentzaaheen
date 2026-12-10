@@ -97,7 +97,9 @@ every log line (redacted, as on screen) is also kept in DIR, one file a day,
 for 30 days, and the Logs page reads them (ADR-034; on the laptop: ``~/AppData/Local/AgentZaaheen/logs``).
 With ``--exa-key-env NAME`` and ``--tavily-key-env NAME`` an agent's ``web.search`` tries Exa, then
 Tavily, then our own SearXNG, each outside service stopped for the month before its free allowance
-runs out (``tools.dashboard_search``).
+runs out (``tools.dashboard_search``). With ``--standby-file FILE`` the copy starts in standby while
+FILE exists (ADR-047, ``tools.dashboard_standby``): the page and its checks work, but no mailbox is
+read, nothing is sent and no timed job runs until the owner presses Go live with their passkey.
 
 Usage:
     cd apps/dashboard && npm ci && npm run build     # once, and after UI changes
@@ -238,6 +240,7 @@ from tools.dashboard_sources import (
     usable_secret,
     utc_now,
 )
+from tools.dashboard_standby import LaptopStandby, Standby, StandbySends
 from tools.dashboard_stripe import DEFAULT_CURRENCY, stripe_portfolio
 from tools.dashboard_summaries import AlertLog, EmailMorning, Inbox, LaptopSummaries
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
@@ -378,6 +381,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     slo: SloBook | None = None,
     vaulted: Vaulted | None = None,
     repos: Mapping[str, str] | None = None,
+    may_send: Callable[[], bool] | None = None,
 ) -> tuple[Portfolio | None, list[str]]:
     """The portfolio with every requested real source laid over the sample, and what is real.
 
@@ -385,6 +389,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     key already in the vault (``vaulted``: its connection serves the card, F21). GitHub reads
     ``repos`` (each project's saved repository; without it, ``GITHUB_REPOS``: none).
     Paddle, GitHub and Supabase are read again every hour (uptime has its own 5-minute watch).
+    ``may_send`` is asked before an uptime alert goes to the phone (none in standby, ADR-047).
     """
     vaulted = vaulted or Vaulted()
     repos = vaulted.repos(dashboard_sources.GITHUB_REPOS if repos is None else repos, ns.github_token_env)
@@ -430,6 +435,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
             transport=transport,
             on_alerts=alerts.add if alerts is not None else None,
             state=ns.log_dir.expanduser() / STATE_FILE if ns.log_dir is not None else None,
+            may_send=may_send,
         )
         if watcher is None:
             raise _NotStartedError
@@ -726,6 +732,13 @@ def _parser() -> argparse.ArgumentParser:
         help="with --listen-all: this exact private address (the container network's gateway) also counts"
         " as this computer for the first passkey with no code (ADR-SEC-015)",
     )
+    parser.add_argument(
+        "--standby-file",
+        type=Path,
+        help="start in standby while this file exists (a restored or rehearsal copy, ADR-047): the page and"
+        " its checks work, but no mailbox is read, nothing is sent and no timed job runs until the owner"
+        " presses Go live with their passkey, which removes the file",
+    )
     add_search_options(parser)
     add_tracing_options(parser)
     add_connection_options(parser)
@@ -823,6 +836,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
 ) -> int:
     """Read what was asked for, wire the switches and the chat, then serve."""
     registry = load_plugins([b.expanduser() for b in ns.bundles])
+    # Standby (ADR-047): one gate for everything that reaches outward or runs on a timer (dashboard_standby).
+    standby = Standby(ns.standby_file.expanduser() if ns.standby_file is not None else None)
     connected = connect(registry, prepare) if ns.switches else None
     if ns.switches and connected is None:
         return 1
@@ -864,6 +879,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 slo=slo,
                 vaulted=in_vault(connected.url if connected else None, laptop_db.LAPTOP_TENANT),
                 repos=repos,
+                may_send=standby.may_send,
             )
     except (_NotStartedError, ListNotUsableError):
         return 1
@@ -1128,13 +1144,15 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         own_passkeys=LaptopPasskeys(switches) if switches is not None else None,
         local_peers=tuple(ns.local_peer),
         members=LaptopMembers(switches) if switches is not None else None,  # ADR-042 slice 4
+        standby=LaptopStandby(standby, switches, clock) if ns.standby_file is not None else None,
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
         connections=wiring.desk() if wiring is not None else None,
         custom_plugins=LaptopCustomPlugins(switches) if switches is not None else None,
         proposals=LaptopProposals(switches) if switches is not None else None,
         email_drafts=LaptopEmailDrafts(switches) if switches is not None else None,  # ADR-045 E4
-        email_sends=email.sends() if email is not None else None,  # ADR-SEC-002 (E5): approve and send
+        # ADR-SEC-002 (E5): approve and send; refused while this copy is in standby (ADR-047)
+        email_sends=StandbySends(email.sends(), standby) if email is not None else None,
         draft_grants=LaptopToolGrants(switches) if switches is not None else None,
         email_settings=LaptopEmailSettings(switches) if switches is not None else None,  # ADR-045 E3 lists
         board=LaptopBoard(switches) if switches is not None else None,
@@ -1148,22 +1166,25 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
         if switches is not None and our_docs
         else None,
+        # In standby every job and reader below is kept, not started, until the owner goes live (ADR-047).
         on_start=_site_first(
             site_address,
-            joined_start(
-                _starter(
-                    summaries,
-                    monitoring,
-                    sweep,
-                    docs,
-                    drift,
-                    company=company,
-                    folders=folder_index,
-                    retest=retest,
-                    names=names_daily,
-                    reembed=reembed,
-                ),
-                wiring,
+            standby.gate(
+                joined_start(
+                    _starter(
+                        summaries,
+                        monitoring,
+                        sweep,
+                        docs,
+                        drift,
+                        company=company,
+                        folders=folder_index,
+                        retest=retest,
+                        names=names_daily,
+                        reembed=reembed,
+                    ),
+                    wiring,
+                )
             ),
         ),
         on_close=joined_close(
@@ -1192,13 +1213,23 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     if switches is not None:
         what += "; switches remembered in the laptop database"
         what += "; sign-in is off" if ns.no_sign_in else "; sign in with Windows Hello"
-    if summaries is not None:
-        what += "; daily summaries and the briefing at the times saved in Customize, Settings"
-        zone = ns.briefing_zone
-        what += f" (in {zone}, set at start)" if zone else f" ({DEFAULT_ZONE} until changed)"
+    what += _jobs_wording(standby, summaries, ns.briefing_zone)
     print(f"dashboard: open http://localhost:{ns.port} ({what}; press Ctrl+C to stop)")
     (serve or _serve)(app, ALL_ADDRESSES if ns.listen_all else HOST, ns.port)
     return 0
+
+
+def _jobs_wording(standby: Standby, summaries: LaptopSummaries | None, zone: str | None) -> str:
+    """The start line's words for the timed jobs: held in standby (ADR-047), else the daily summaries."""
+    if standby.on:
+        return (
+            "; IN STANDBY: no mailbox is read, nothing is sent and no timed job runs until the owner presses"
+            " Go live on the page"
+        )
+    if summaries is None:
+        return ""
+    when = f" (in {zone}, set at start)" if zone else f" ({DEFAULT_ZONE} until changed)"
+    return "; daily summaries and the briefing at the times saved in Customize, Settings" + when
 
 
 def _chat_wording(routes: ModelRoutes, now: datetime) -> str:

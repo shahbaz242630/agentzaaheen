@@ -19,6 +19,11 @@ bundle's settings instead of by hand:
   (white label G15): no command to run. It is saved inside every backup.
 - **The page listens on the container's own addresses** (``--listen-all``);
   the bundle publishes it on the host's 127.0.0.1 only.
+- **Standby (ADR-047)**: while the app data holds the file ``standby``, the
+  copy serves its page and checks but reads no mailbox, sends nothing and runs
+  no timed job (``tools.dashboard_standby``). A restore always leaves the file;
+  ``AGENTZAAHEEN_STANDBY=1`` in ``.env`` writes it at every start (a rehearsal
+  copy). Go live on the page (the owner's passkey) removes it.
 
 **The first passkey with no code (ADR-SEC-015) is this computer's only.** On
 the laptop "this computer" is a caller from 127.0.0.1. Inside a container the
@@ -57,6 +62,8 @@ from pydantic import SecretStr
 from agentzaaheen.core.store import StoreError
 from tools import dashboard, laptop_db, vault_key
 from tools.name_prints import make_key
+from tools.standby_file import FILE_NAME as STANDBY_FILE
+from tools.standby_file import put_standby_file
 
 DATA = Path("/data")
 ROUTES = Path("/proc/net/route")
@@ -65,6 +72,7 @@ DB_HOST = "AGENTZAAHEEN_DB_HOST"
 PORT = "AGENTZAAHEEN_PORT"
 PUBLISHED_ON = "AGENTZAAHEEN_PUBLISHED_ON"
 RECOVER_OWNER = "AGENTZAAHEEN_RECOVER_OWNER"
+STANDBY = "AGENTZAAHEEN_STANDBY"
 DEFAULT_DB_HOST = "db"
 DEFAULT_PORT = dashboard.DEFAULT_PORT
 DB_TRIES = 10  # the database container says it is ready a moment before it takes logins
@@ -131,6 +139,18 @@ def local_peers(env: Mapping[str, str], routes: str) -> list[str]:
     return ["--local-peer", found]
 
 
+def standby_ready(env: Mapping[str, str], data: Path) -> None:
+    """With ``AGENTZAAHEEN_STANDBY=1``, leave the standby file in the app data, after saying why."""
+    if env.get(STANDBY, "").strip() != "1":
+        return
+    put_standby_file(data / STANDBY_FILE)
+    print(
+        f"bundle: {STANDBY}=1, so this copy starts in standby: it reads no mailbox, sends nothing and runs no"
+        " timed job. The owner presses Go live on the page to take over; remove the setting from .env to"
+        " stay live after the next restart."
+    )
+
+
 def vault_key_ready(path: Path) -> None:
     """Make the vault master key in the app data volume on the first start (G15); keep one already there."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -177,6 +197,9 @@ def plan(env: Mapping[str, str], data: Path, routes: str) -> list[str]:
         str(data / "logs"),
         "--listen-all",
         *local_peers(env, routes),
+        # Honoured whenever the file is there: a restore leaves it, and so does AGENTZAAHEEN_STANDBY=1.
+        "--standby-file",
+        str(data / STANDBY_FILE),
     ]
     if env.get(RECOVER_OWNER, "").strip() == "1":
         argv.append("--recover-owner")
@@ -238,6 +261,7 @@ def main(  # noqa: PLR0913  # the outside world (files, env, the dashboard) is i
         routes = routes_file.read_text(encoding="ascii") if routes_file.is_file() else ""
         options = plan(env, data, routes)
         vault_key_ready(data / "keys" / "vault.key")
+        standby_ready(env, data)
     except (NotReadyError, OSError) as exc:
         print(f"bundle: not started: {exc}.")
         return 1

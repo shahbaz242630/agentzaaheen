@@ -62,6 +62,11 @@ otherwise; the config folder is ``/opt/agentzaaheen/config`` unless ``--config``
   ``/var/lib/agentzaaheen``. The service's user has no home folder, so the
   laptop's defaults cannot be used here.
 - **Never** ``--folders``: folders are the laptop's only (F18, ADR-SEC-012).
+- **Standby (ADR-047)**: while the state folder holds the file ``standby``, the
+  copy serves its page and checks but reads no mailbox, sends nothing and runs
+  no timed job (``tools.dashboard_standby``), so a rehearsal copy can run next
+  to the live one. ``--standby`` writes the file before the start; Go live on
+  the page (the owner's passkey) removes it, with no restart.
 
 **Keys move into the vault once (F21).** ``tools.import_connector_keys
 --from-credentials`` (run by hand, once) reads the same credentials, proves
@@ -99,6 +104,8 @@ import yaml
 from pydantic import SecretStr
 
 from tools import dashboard, laptop_db
+from tools.standby_file import FILE_NAME as STANDBY_FILE
+from tools.standby_file import put_standby_file
 
 CREDENTIALS = "CREDENTIALS_DIRECTORY"
 STATE = "STATE_DIRECTORY"  # set by systemd when the unit says StateDirectory=agentzaaheen
@@ -265,6 +272,7 @@ def plan(  # noqa: PLR0913  # the credentials, the vault key, the folders, and t
     # The service's user has no home folder: what the app keeps lives in the state folder.
     argv += ["--names-key", str(state / "keys" / "names.key")]
     argv += ["--search-usage", str(state / "search" / "usage.json")]
+    argv += ["--standby-file", str(state / STANDBY_FILE)]  # honoured whenever the file is there (ADR-047)
     for name, option in READERS.items():
         if name in env:
             argv += [option, name]
@@ -308,6 +316,23 @@ def _company(listed: Path, docs_root: Path) -> list[str]:
         )
         return []
     return ["--company-knowledge", str(listed), "--company-root", str(docs_root)]
+
+
+def _state_ready(state: Path, *, standby: bool) -> None:
+    """Say a missing state folder; with ``standby`` leave the standby file there (raises if it cannot)."""
+    if not state.is_dir():
+        if standby:
+            raise NotReadyError(f"--standby keeps its file in the state folder {state}, which is missing")
+        _left_out(
+            f"the state folder {state} is missing, so the customer-name key cannot be made and email"
+            " drafts are held; add StateDirectory=agentzaaheen to the unit (or give --state) and restart"
+        )
+    elif standby:
+        put_standby_file(state / STANDBY_FILE)
+        print(
+            "server: --standby, so this copy starts in standby: it reads no mailbox, sends nothing and"
+            " runs no timed job until the owner presses Go live on the page."
+        )
 
 
 def main(
@@ -354,6 +379,12 @@ def main(
         action="store_true",
         help="with --recover-owner: keep the owner's other passkeys working",
     )
+    parser.add_argument(
+        "--standby",
+        action="store_true",
+        help="start in standby (a rehearsal copy): no mailbox read, nothing sent, no timed job, until the"
+        " owner presses Go live on the page",
+    )
     ns = parser.parse_args(argv)
     if ns.recover_owner is not None and ns.ui is None:
         print("server: not started: --recover-owner needs --ui (with no pages there is no sign-in page).")
@@ -390,14 +421,10 @@ def main(
                 state=state,
                 docs_root=ns.docs_root,
             )
+            _state_ready(state, standby=ns.standby)
         except NotReadyError as exc:
             print(f"server: not started: {exc}.")
             return 1
-        if not state.is_dir():
-            _left_out(
-                f"the state folder {state} is missing, so the customer-name key cannot be made and email"
-                " drafts are held; add StateDirectory=agentzaaheen to the unit (or give --state) and restart"
-            )
         private_copy(creds[VAULT_KEY], folder)
         if ns.ui is None:
             (folder / "index.html").write_text(PAGE, encoding="utf-8")

@@ -61,3 +61,4 @@ if (-not (Wait-Healthy)) {
     exit 1
 }
 Write-Step "restored. Agent Zaaheen is running at $(Get-PageAddress); sign in with a passkey from the backup."
+Write-Step "it starts in standby: it reads no mailbox and sends nothing. When this copy should take over, switch the old one off, then press Go live on the dashboard (the owner's passkey)."
