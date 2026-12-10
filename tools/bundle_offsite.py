@@ -75,7 +75,7 @@ DATA = Path("/data")
 WORK = Path("/backup-work")
 SEALED = "backup.age"
 CONFIG = Path("config") / "offsite.yaml"
-SECRET = Path("config") / "offsite-secret.sealed"
+SEALED_KEY_FILE = Path("config") / "offsite-secret.sealed"
 VAULT_KEY = Path("keys") / "vault.key"
 MAX_PUT = 5 * 1000**3  # one PUT may carry up to 5 GB on S3 and R2
 CHUNK = 1 << 20
@@ -201,7 +201,7 @@ def set_secret(text: str, data: Path = DATA) -> Path:
     if not secret or any(ch.isspace() for ch in secret):
         raise OffsiteError("no secret key was given (paste it as one line, then press Enter)")
     sealed = seal(SecretStr(secret), SLOT, keyring(data))
-    target = data / SECRET
+    target = data / SEALED_KEY_FILE
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix(".new")
     temporary.unlink(missing_ok=True)
@@ -216,7 +216,7 @@ def load_store(data: Path = DATA) -> Store | None:
     settings = read_settings(data)
     if settings is None:
         return None
-    path = data / SECRET
+    path = data / SEALED_KEY_FILE
     if not path.is_file():
         raise OffsiteError(
             f"{CONFIG.as_posix()} is there but the secret key is not: run"
@@ -227,8 +227,8 @@ def load_store(data: Path = DATA) -> Store | None:
         secret = open_secret(sealed, SLOT, keyring(data))
     except (ValidationError, VaultError) as exc:
         raise OffsiteError(
-            f"the sealed secret key ({SECRET.as_posix()}) could not be opened with this box's vault master"
-            " key; run set-secret again"
+            f"the sealed secret key ({SEALED_KEY_FILE.as_posix()}) could not be opened with this box's"
+            " vault master key; run set-secret again"
         ) from exc
     return Store(secret=secret, **settings)
 
@@ -468,7 +468,7 @@ def main(argv: Sequence[str] | None = None, *, data: Path = DATA, work: Path = W
     try:
         if ns.command == "set-secret":
             set_secret(sys.stdin.readline(), data)
-            tell(f"saved the secret key, sealed with the vault master key, in {SECRET.as_posix()}.")
+            tell(f"saved the secret key, sealed with the vault master key, in {SEALED_KEY_FILE.as_posix()}.")
             tell("(the key itself is not shown or kept in plain text.)")
         elif ns.command == "check":
             found = check(data)

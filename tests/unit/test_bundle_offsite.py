@@ -22,7 +22,7 @@ from tools import bundle_offsite
 from tools.bundle_offsite import OffsiteError, Store, load_store, read_settings, set_secret, sign, upload
 
 NOW = datetime(2026, 1, 20, 3, 30, tzinfo=UTC)
-SECRET = "made-up-secret-key-for-tests-0123456789"  # nosec B105  # made up here
+SEALED_KEY_FILE = "made-up-secret-key-for-tests-0123456789"  # nosec B105  # made up here
 SETTINGS = """\
 endpoint: https://store.example.test
 bucket: made-up-bucket
@@ -47,7 +47,7 @@ def world(tmp_path: Path) -> tuple[Path, Path]:
     if os.name == "posix":
         key_file.chmod(0o600)
     (data / "config" / "offsite.yaml").write_text(SETTINGS, encoding="utf-8")
-    set_secret(SECRET + "\n", data)
+    set_secret(SEALED_KEY_FILE + "\n", data)
     work.mkdir()
     (work / "backup.age").write_bytes(b"age-encryption.org/v1 made up " * 100)
     return data, work
@@ -95,8 +95,8 @@ class FakeStore:
 
 def no_secret_in(requests: list[httpx.Request]) -> None:
     for request in requests:
-        assert SECRET not in str(request.url)
-        assert all(SECRET not in value for value in request.headers.values())
+        assert SEALED_KEY_FILE not in str(request.url)
+        assert all(SEALED_KEY_FILE not in value for value in request.headers.values())
 
 
 # ---- the signature: AWS's own published examples ---------------------------------------------------
@@ -213,13 +213,13 @@ def test_a_settings_file_that_is_not_a_mapping_is_refused(tmp_path: Path, text: 
 def test_the_secret_is_sealed_never_kept_in_plain_text_and_opens_again(world: tuple[Path, Path]) -> None:
     data, _ = world
     sealed = data / "config" / "offsite-secret.sealed"
-    assert SECRET.encode() not in sealed.read_bytes()
+    assert SEALED_KEY_FILE.encode() not in sealed.read_bytes()
     if os.name == "posix":
         assert sealed.stat().st_mode & 0o777 == 0o600
     store = load_store(data)
     assert store is not None
-    assert store.secret.get_secret_value() == SECRET
-    assert SECRET not in repr(store)
+    assert store.secret.get_secret_value() == SEALED_KEY_FILE
+    assert SEALED_KEY_FILE not in repr(store)
     assert store.host == "store.example.test"
 
 
@@ -251,7 +251,7 @@ def test_no_vault_key_is_said(world: tuple[Path, Path]) -> None:
     data, _ = world
     (data / "keys" / "vault.key").unlink()
     with pytest.raises(OffsiteError, match="vault master key could not be used"):
-        set_secret(SECRET, data)
+        set_secret(SEALED_KEY_FILE, data)
 
 
 # ---- the copy, and the keep rule in the bucket -----------------------------------------------------
@@ -307,7 +307,7 @@ def test_a_store_that_says_no_is_named_with_its_code_never_the_secret(world: tup
     store = FakeStore(fail=403)
     with pytest.raises(OffsiteError, match=r"answered 403 \(AccessDenied\)") as caught:
         upload(backup_name(20), data, work, client=store.client(), now=NOW)
-    assert SECRET not in str(caught.value)
+    assert SEALED_KEY_FILE not in str(caught.value)
 
 
 def test_a_store_that_cannot_be_reached_is_named(world: tuple[Path, Path]) -> None:
@@ -410,7 +410,7 @@ def test_a_failed_upload_says_failed_why_and_next(
     assert "AccessDenied" in said
     assert "The backup on this box is not affected" in said
     assert "Next:" in said
-    assert SECRET not in said
+    assert SEALED_KEY_FILE not in said
 
 
 def test_upload_needs_the_name(
