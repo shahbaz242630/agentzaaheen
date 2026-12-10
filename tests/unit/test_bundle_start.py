@@ -307,10 +307,11 @@ def test_the_bundle_and_our_server_read_one_config_folder_the_same_way(tmp_path:
     bundle = plan(ENV, tmp_path, ROUTES)
     creds = {"postgres_password": "made-up", "vault_key": "made-up"}
     server, _env = server_core.plan(creds, tmp_path / "vault.key", config, send=False)
-    shared = config_folder.options(config, {}, tmp_path / "docs-root", left_out=print, add_key="")
+    shared = config_folder.options(config, tmp_path / "docs-root", left_out=print)
     assert "--fixes" in shared
     for argv in (bundle, server):
         assert " ".join(shared) in " ".join(argv)
+        assert " ".join(config_folder.service_key_options()) in " ".join(argv)
 
 
 def test_no_config_folder_says_all_lists_are_optional(
@@ -347,18 +348,26 @@ def test_a_full_config_folder_says_nothing_is_missing(
     assert "not there (skipped): nothing." in capsys.readouterr().out
 
 
-def test_a_list_that_needs_a_key_stays_off_and_says_so(
+def test_a_list_that_needs_a_key_names_it_for_the_vault_and_one_without_its_folder_says_so(
     tmp_path: Path, config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (config / "otel.txt").write_text("endpoint=https://otlp.example.com\nuser=1\n", encoding="utf-8")
     (config / "slo.yaml").write_text("", encoding="utf-8")
     (config / "company-knowledge.yaml").write_text("{}", encoding="utf-8")
     argv = plan(ENV, tmp_path, ROUTES)
-    assert not {"--otel-endpoint", "--company-knowledge", "--checker-db"} & set(argv)
+    assert not {"--company-knowledge", "--checker-db"} & set(argv)
     out = capsys.readouterr().out
-    assert "traces are not sent" in out
-    assert "the bundle cannot take that key yet" in out
     assert str(tmp_path / "docs-root") in out  # our own documents are read from the data volume
+    # The traces token and the service keys are named: the dashboard reads them from the vault at start.
+    named = options_of(argv)
+    assert (named["--otel-token-env"], named["--otel-endpoint"], named["--otel-user"]) == (
+        "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN",
+        "https://otlp.example.com",
+        "1",
+    )
+    assert named["--exa-key-env"] == "EXA_API_KEY_AGENTZAAHEEN"
+    assert named["--tavily-key-env"] == "TAVILY_API_KEY_AGENTZAAHEEN"
+    assert named["--healthchecks-key-env"] == "HEALTHCHECKS_READ_KEY_AGENTZAAHEEN"
     # The SLO list names the D1 key: the dashboard reads it (and the checker's id) from the vault.
     assert options_of(argv)["--checker-db-key-env"] == "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN"
     (config / "checker-db.txt").write_text("a/b\n", encoding="utf-8")

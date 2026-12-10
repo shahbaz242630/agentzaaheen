@@ -16,8 +16,10 @@ Every file is optional: a part whose file is not there is simply off.
   that folder is missing.
 - ``model-hosts.yaml``: the first start's model hosts (``--model-url``,
   ``--embed-url``, ``--search-url``, ``--model-key-local``) with ``--meaning``.
-- ``otel.txt`` (``endpoint=`` and ``user=`` lines) with the key
-  ``GRAFANA_WRITE_TOKEN_AGENTZAAHEEN``: traces to Grafana.
+- ``otel.txt`` (``endpoint=`` and ``user=`` lines): traces to Grafana, sent
+  with the key ``GRAFANA_WRITE_TOKEN_AGENTZAAHEEN``, which may instead be
+  saved on the page (the address and the stack id are not secrets: they stay
+  in this file, so the backups carry them and there is one place for them).
 - ``slo.yaml``: the uptime targets, read with the checker's D1 key
   ``CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN`` and ``checker-db.txt``
   (``ACCOUNT_ID/DATABASE_ID``), each of which may instead be saved on the page.
@@ -29,11 +31,15 @@ the ntfy topic's and the Healthchecks briefing ping's names.
 checker's id) are saved by the owner on the page (Customize, Settings, Alerts),
 sealed in the vault (ADR-047 slice 2), and read by the dashboard at start. A
 value given here instead (a server credential, or ``checker-db.txt``) wins.
+**The service keys** (Exa, Tavily, the Healthchecks read key, the Grafana
+traces token) work the same way (Customize, Settings, Service keys; ADR-047
+slice 5b-1); the first three are always named (:func:`service_key_options`),
+and the dashboard says at start which are not set up.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 
 import yaml
@@ -61,6 +67,15 @@ CHECKER_KEY = "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN"
 NTFY_TOPIC = "AGENTZAAHEEN_NTFY_TOPIC"
 BRIEFING_PING = "AGENTZAAHEEN_BRIEFING_PING_URL"
 SENDERS = {NTFY_TOPIC: "--ntfy-topic-env", BRIEFING_PING: "--briefing-ping-env"}
+EXA_KEY = "EXA_API_KEY_AGENTZAAHEEN"
+TAVILY_KEY = "TAVILY_API_KEY_AGENTZAAHEEN"
+HEALTHCHECKS_KEY = "HEALTHCHECKS_READ_KEY_AGENTZAAHEEN"
+# The service keys the dashboard is always told the names of (a credential, else the vault, else off).
+SERVICE_KEYS = {
+    EXA_KEY: "--exa-key-env",
+    TAVILY_KEY: "--tavily-key-env",
+    HEALTHCHECKS_KEY: "--healthchecks-key-env",
+}
 # Everything the folder may hold, in the order it is listed to the owner (a folder ends in "/").
 EVERYTHING = (
     *(file for _, file in LISTS),
@@ -120,11 +135,11 @@ def model_options(path: Path) -> list[str]:
     return [*argv, *(["--model-key-local"] if key else []), "--meaning"]
 
 
-def otel_options(path: Path, env: Mapping[str, str], left_out: LeftOut, add_key: str) -> list[str]:
-    """Tracing to Grafana from ``otel.txt`` (``endpoint=`` and ``user=`` lines) and the write token.
+def otel_options(path: Path) -> list[str]:
+    """Tracing to Grafana from ``otel.txt`` (``endpoint=`` and ``user=`` lines), with the write token's name.
 
-    Without the token tracing is left off and said (``add_key`` says how to give it); a file without
-    both lines is refused.
+    The token is read from a credential or else from the vault, where the owner saved it on the page; the
+    dashboard says at start when neither has it and leaves tracing off. A file without both lines is refused.
     """
     values: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -132,9 +147,6 @@ def otel_options(path: Path, env: Mapping[str, str], left_out: LeftOut, add_key:
         values[name.strip()] = value.strip()
     if not values.get("endpoint") or not values.get("user"):
         raise ConfigError(f"{path} must have an endpoint=... line and a user=... line; fix it or remove it")
-    if OTEL_TOKEN not in env:
-        left_out(f"traces are not sent: {path.name} is there but the key {OTEL_TOKEN} is not; {add_key}")
-        return []
     return [
         *("--otel-token-env", OTEL_TOKEN),
         *("--otel-endpoint", values["endpoint"]),
@@ -170,14 +182,11 @@ def slo_options(config: Path) -> list[str]:
     return argv
 
 
-def options(
-    config: Path, env: Mapping[str, str], docs_root: Path, *, left_out: LeftOut, add_key: str
-) -> list[str]:
+def options(config: Path, docs_root: Path, *, left_out: LeftOut) -> list[str]:
     """What the config folder turns on: the lists, the briefs, our documents, the model, tracing, the SLOs.
 
-    ``env`` is the environment the dashboard is handed (its keys, by name); ``add_key`` says, in the
-    left-out lines, how a missing key is given on this kind of install. Raises :class:`ConfigError`
-    for a file that is there but cannot be used.
+    No key is read here: the dashboard finds each in its environment or the vault at start. Raises
+    :class:`ConfigError` for a file that is there but cannot be used.
     """
     argv: list[str] = []
     for option, file in LISTS:
@@ -189,7 +198,7 @@ def options(
     if (config / MODEL_HOSTS).is_file():
         argv += model_options(config / MODEL_HOSTS)
     if (config / OTEL).is_file():
-        argv += otel_options(config / OTEL, env, left_out, add_key)
+        argv += otel_options(config / OTEL)
     argv += slo_options(config)
     return argv
 
@@ -203,3 +212,12 @@ def sender_options(*, send: bool) -> list[str]:
     if not send:
         return []
     return [part for name, option in SENDERS.items() for part in (option, name)]
+
+
+def service_key_options() -> list[str]:
+    """The service keys, by their names: Exa, Tavily and the Healthchecks read key.
+
+    Each is read from the dashboard's environment (a server credential) or else from the vault, where the
+    owner saved it on the page; the dashboard says at start which are not set up and leaves those off.
+    """
+    return [part for name, option in SERVICE_KEYS.items() for part in (option, name)]

@@ -16,6 +16,7 @@ in a workspace that exists.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -23,6 +24,7 @@ from uuid import UUID
 
 import asyncpg
 
+from agentzaaheen.core.store.audit import AuditRow, append_in
 from agentzaaheen.core.store.db import Connection, Scoped, written
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 from agentzaaheen.core.store.workspaces import WorkspaceRows
@@ -35,6 +37,17 @@ ON CONFLICT (tenant_id, project_id, connector, name, environment) DO UPDATE SET
     format_version = EXCLUDED.format_version, master_key_id = EXCLUDED.master_key_id,
     wrapped_dek = EXCLUDED.wrapped_dek, ciphertext = EXCLUDED.ciphertext,
     expires_at = EXCLUDED.expires_at, access = EXCLUDED.access, updated_at = now()
+"""
+_INSERT_NEW = """
+INSERT INTO agentzaaheen.sealed_secrets (tenant_id, project_id, connector, name, environment, format_version,
+    master_key_id, wrapped_dek, ciphertext, expires_at, access)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (tenant_id, project_id, connector, name, environment) DO NOTHING
+RETURNING name
+"""
+_HELD = """
+SELECT 1 FROM agentzaaheen.sealed_secrets
+WHERE tenant_id = $1 AND project_id = $2 AND connector = $3 AND name = $4 AND environment = $5
 """
 _GET = """
 SELECT tenant_id, project_id, connector, name, environment, format_version, master_key_id, wrapped_dek,
@@ -60,6 +73,7 @@ ORDER BY connector, name, environment
 """
 
 Access = Literal["read_only", "read_write", "unknown"]
+AuditBuild = Callable[[AuditRow | None], AuditRow]  # the policy layer's chain step (``Ledger.chained``)
 
 
 @dataclass(frozen=True)
@@ -159,6 +173,41 @@ class SealedSecrets:
         self._check(row.slot)
         async with self._scope.write("a sealed secret") as conn:
             await put_in(conn, row)
+
+    async def put_absent(self, groups: Sequence[tuple[Sequence[SealedRow], AuditBuild]]) -> list[bool]:
+        """Store each group whose slots are all still empty, with its audit entry; all in one transaction.
+
+        For the server's one-time import of its credential-only keys (``tools.import_connector_keys
+        --service-keys``): a group is one setting (one slot, or a key with its id), written whole with
+        exactly one audit entry, or not at all when any of its slots already holds a value (that value
+        was saved on the page or by an earlier run, and is never replaced). One bool per group: written.
+        """
+        for rows, _ in groups:
+            for row in rows:
+                self._check(row.slot)
+        done: list[bool] = []
+        async with self._scope.write("the server's keys imported into the vault") as conn:
+            for rows, audit in groups:
+                held = [await conn.fetchval(_HELD, *row.slot.params()) for row in rows]
+                if any(held):
+                    done.append(False)
+                    continue
+                for row in rows:
+                    inserted = await conn.fetchval(
+                        _INSERT_NEW,
+                        *row.slot.params(),
+                        row.format_version,
+                        row.master_key_id,
+                        row.wrapped_dek,
+                        row.ciphertext,
+                        row.expires_at,
+                        row.access,
+                    )
+                    if inserted is None:  # pragma: no cover  # checked just above, in this transaction
+                        raise StoreError(StoreErrorCode.CONFLICT, "a slot was filled while it was imported")
+                await append_in(conn, self._key[0], audit)
+                done.append(True)
+        return done
 
     async def get(self, slot: SlotKey) -> SealedRow | None:
         """The credential in one slot, or None."""

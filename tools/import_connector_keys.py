@@ -35,10 +35,29 @@ imported model hosts at ``http://127.0.0.1`` that slot, with one audit entry,
 as ``system:server-import``. The key goes over plain http only to this machine.
 Running it again changes nothing and says so.
 
+``--service-keys`` does the keys our server holds **only** as systemd
+credentials instead (ADR-047 slice 5b-1,
+:mod:`agentzaaheen.core.policy.service_key_import`), so a move to the
+self-host bundle, which has no credentials, keeps them: the Exa and Tavily
+search keys, the Healthchecks read key and the Grafana write token (the
+service keys), and the ntfy topic, the briefing ping and the checker's D1 read
+key with its id from ``checker-db.txt`` in ``--config`` (the alert keys). Each
+one present is checked by the page's own rule and sealed into exactly the slot
+the page uses (Customize, Settings, Service keys / Alerts), in one
+transaction, with one audit entry per key; one already in the vault is left as
+it is ("already in the vault, ignored"), so running it twice changes nothing
+and a value saved on the page is never replaced. No value is ever printed.
+This is the **third and last** use of ``system:server-import``, accepted by the
+CEO in ADR-SEC-018 §5 (10 Dec 2026): these values are already trusted on this
+box as root-provided credentials. Afterwards the credentials still win at
+start (nothing changes on the server); they can be removed from the unit once
+the page shows each key saved.
+
 Usage:
     python -m tools.import_connector_keys --from-credentials [--attest paddle] [--attest stripe]
         [--config DIR]
     python -m tools.import_connector_keys --from-credentials --model-key
+    python -m tools.import_connector_keys --from-credentials --service-keys [--config DIR]
 """
 
 from __future__ import annotations
@@ -52,6 +71,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import httpx
@@ -66,11 +86,21 @@ from agentzaaheen.core.policy import (
     KeyImport,
     WorkspaceControl,
 )
+from agentzaaheen.core.policy.alert_keys import AlertSetting, AlertValue
 from agentzaaheen.core.policy.model_local_key import LocalKeyResult, LocalKeyVerdict, key_local_hosts
+from agentzaaheen.core.policy.service_key_import import (
+    ImportedKey,
+    ImportVerdict,
+    WantedKey,
+    alert_wanted,
+    import_server_keys,
+    service_wanted,
+)
+from agentzaaheen.core.policy.service_keys import ServiceSetting
 from agentzaaheen.core.registry import load_registry
 from agentzaaheen.core.store import Database, DatabaseSettings, StoreError, WorkspaceRow, WorkspaceRows
 from agentzaaheen.core.vault import Keyring
-from tools import laptop_db, server_core, vault_key
+from tools import config_folder, laptop_db, server_core, vault_key
 from tools.dashboard_connections import (
     Connectables,
     FlagKey,
@@ -91,6 +121,17 @@ STRIPE_KEY = "STRIPE_READ_KEY_ZAAHEEN_COACHING"
 MODEL_KEY = "llm_api_key"
 
 Clock = Callable[[], datetime]
+# The credential-only keys that become page settings (--service-keys): the credential, and its setting.
+SERVICE_CREDENTIALS = (
+    (config_folder.EXA_KEY, ServiceSetting.EXA),
+    (config_folder.TAVILY_KEY, ServiceSetting.TAVILY),
+    (config_folder.HEALTHCHECKS_KEY, ServiceSetting.HEALTHCHECKS),
+    (config_folder.OTEL_TOKEN, ServiceSetting.TRACES),
+)
+ALERT_CREDENTIALS = (
+    (config_folder.NTFY_TOPIC, AlertSetting.NTFY),
+    (config_folder.BRIEFING_PING, AlertSetting.HEALTHCHECKS),
+)
 
 
 def utc_now() -> datetime:
@@ -284,6 +325,87 @@ def said_model_key(result: LocalKeyResult) -> int:
     return 0
 
 
+def service_keys_wanted(creds: Mapping[str, str], config: Path) -> tuple[list[WantedKey], list[str]]:
+    """The credential-only keys present in ``creds`` (the checker's with ``checker-db.txt``), and notes.
+
+    The notes say, in plain words, each key that is not there and why it is not tried. Never a value.
+    """
+    wanted: list[WantedKey] = []
+    notes: list[str] = []
+    for name, alert in ALERT_CREDENTIALS:
+        if raw := creds.get(name, "").strip():
+            wanted.append(alert_wanted(alert, AlertValue(SecretStr(raw)), name))
+        else:
+            notes.append(f"{name} is not among the credentials")
+    checker_key = creds.get(config_folder.CHECKER_KEY, "").strip()
+    checker_file = config / config_folder.CHECKER_DB
+    if not checker_key:
+        notes.append(f"{config_folder.CHECKER_KEY} is not among the credentials")
+    elif not checker_file.is_file():
+        notes.append(
+            f"{config_folder.CHECKER_KEY} is there but {checker_file} is not, so the checker's id is unknown"
+        )
+    else:
+        checker_db = checker_file.read_text(encoding="utf-8").strip()
+        source = f"{config_folder.CHECKER_KEY} + {config_folder.CHECKER_DB}"
+        checker = AlertValue(SecretStr(checker_key), checker_db)
+        wanted.append(alert_wanted(AlertSetting.CHECKER, checker, source))
+    for name, service in SERVICE_CREDENTIALS:
+        if raw := creds.get(name, "").strip():
+            wanted.append(service_wanted(service, SecretStr(raw), name))
+        else:
+            notes.append(f"{name} is not among the credentials")
+    return wanted, notes
+
+
+async def import_service_keys(  # noqa: PLR0913  # the database, the vault, the keys, where, whose, when
+    db: Database,
+    keyring: Keyring,
+    creds: Mapping[str, str],
+    *,
+    config: Path,
+    tenant: UUID,
+    clock: Clock,
+) -> tuple[list[ImportedKey], list[str]]:
+    """Seal every credential-only key present into the page's own slot in the install's workspace."""
+    wanted, notes = service_keys_wanted(creds, config)
+    if not wanted:
+        return [], notes
+    done = await import_server_keys(
+        db, tenant, vault_key.CLAUDE_WORKSPACE, wanted, sealer=KeySealer(keyring), now=clock()
+    )
+    return done, notes
+
+
+def said_service_keys(done: Sequence[ImportedKey], notes: Sequence[str]) -> int:
+    """Print what the service keys step did, in plain words (never a value); 1 if a key was refused."""
+    for key in done:
+        where = f"{key.label} (from {key.source})"
+        if key.verdict is ImportVerdict.IMPORTED:
+            print(f"service keys: sealed {where} into the page's own slot.")
+        elif key.verdict is ImportVerdict.ALREADY:
+            print(f"service keys: {where} is already in the vault, ignored (the saved value is kept).")
+        else:
+            print(
+                f"service keys: NOT imported {where} ({key.problem}): the page's rule refuses it."
+                " Nothing was sealed for it; check the credential."
+            )
+    for note in notes:
+        print(f"service keys: skipped: {note}.")
+    imported = sum(1 for key in done if key.verdict is ImportVerdict.IMPORTED)
+    refused = sum(1 for key in done if key.verdict is ImportVerdict.BAD_VALUE)
+    print(
+        f"service keys: {imported} sealed, {len(done) - imported - refused} already in the vault,"
+        f" {refused} refused, {len(notes)} skipped."
+    )
+    if imported:
+        print(
+            "service keys: one audit entry per sealed key (system:server-import). The credentials still"
+            " win at start, so nothing changes on this server; the page now shows each key saved."
+        )
+    return 1 if refused else 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -306,9 +428,30 @@ def _parser() -> argparse.ArgumentParser:
         " model hosts at http://127.0.0.1 that key (our llama-servers answer only calls with it)",
     )
     parser.add_argument(
-        "--config", type=Path, default=server_core.CONFIG, help="the folder with supabase.yaml"
+        "--service-keys",
+        action="store_true",
+        help="instead of the connector keys: seal the keys held only as credentials (Exa, Tavily,"
+        " Healthchecks read, Grafana write, ntfy topic, briefing ping, the checker's D1 key with"
+        " checker-db.txt) into the page's own slots, once",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=server_core.CONFIG,
+        help="the folder with supabase.yaml (and checker-db.txt for --service-keys)",
     )
     return parser
+
+
+def _asked(ns: argparse.Namespace) -> int | None:
+    """2 (after saying why) when the options ask for nothing this can do; else ``None``."""
+    if not ns.from_credentials:
+        print("import: say where the keys are: --from-credentials (the systemd credentials).")
+        return 2
+    if ns.model_key and ns.service_keys:
+        print("import: one at a time: --model-key or --service-keys, not both.")
+        return 2
+    return None
 
 
 def main(  # noqa: PLR0913  # the real world (env, network, clock, database) is injectable for tests
@@ -322,9 +465,8 @@ def main(  # noqa: PLR0913  # the real world (env, network, clock, database) is 
 ) -> int:
     """Import the server's keys into its vault; 1 (after saying why) if it could not, or a key was refused."""
     ns = _parser().parse_args(argv)
-    if not ns.from_credentials:
-        print("import: say where the keys are: --from-credentials (the systemd credentials).")
-        return 2
+    if (asked := _asked(ns)) is not None:
+        return asked
     outer = os.environ if environ is None else environ
     try:
         if not outer.get(server_core.CREDENTIALS):
@@ -347,13 +489,19 @@ def main(  # noqa: PLR0913  # the real world (env, network, clock, database) is 
         if keyring is None:
             return 1
 
-        async def run() -> tuple[list[ImportLine], list[Skipped]] | LocalKeyResult:
+        async def run() -> (
+            tuple[list[ImportLine], list[Skipped]] | LocalKeyResult | tuple[list[ImportedKey], list[str]]
+        ):
             url = await prepare(server_core.admin_url(creds[server_core.DB_PASSWORD]))
             db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=2))
             try:
                 if ns.model_key:
                     return await import_model_key(
                         db, keyring, creds, tenant=laptop_db.LAPTOP_TENANT, clock=clock
+                    )
+                if ns.service_keys:
+                    return await import_service_keys(
+                        db, keyring, creds, config=ns.config, tenant=laptop_db.LAPTOP_TENANT, clock=clock
                     )
                 return await import_keys(
                     db, keyring, creds, config=ns.config, attest=frozenset(ns.attest), found=found,
@@ -369,9 +517,22 @@ def main(  # noqa: PLR0913  # the real world (env, network, clock, database) is 
                 f"import: the server's database could not be used ({exc.code.value}); nothing was imported."
             )
             return 1
+    return _said_all(done, service_keys=ns.service_keys, found=found)
+
+
+def _said_all(
+    done: tuple[list[ImportLine], list[Skipped]] | LocalKeyResult | tuple[list[ImportedKey], list[str]],
+    *,
+    service_keys: bool,
+    found: Connectables,
+) -> int:
+    """Print what the step that ran did (the model key, the service keys or the connector keys)."""
     if isinstance(done, LocalKeyResult):
         return said_model_key(done)
-    lines, skipped = done
+    if service_keys:
+        keys, notes = cast("tuple[list[ImportedKey], list[str]]", done)
+        return said_service_keys(keys, notes)
+    lines, skipped = cast("tuple[list[ImportLine], list[Skipped]]", done)
     return said(lines, skipped, found)
 
 

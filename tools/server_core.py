@@ -60,11 +60,17 @@ self-host bundle (ADR-047), so the bundle reads the same files the same way:
   there); from then on Customize → Models decides, so
   moving the model to another machine is a change on that page, never here.
   Keep the file: it still turns meaning search on.
-- ``otel.txt`` (``endpoint=…`` and ``user=…`` lines) with the credential
+- ``otel.txt`` (``endpoint=…`` and ``user=…`` lines) with the key
   ``GRAFANA_WRITE_TOKEN_AGENTZAAHEEN``: traces to Grafana.
-- The credentials ``HEALTHCHECKS_READ_KEY_AGENTZAAHEEN``,
+- The keys ``HEALTHCHECKS_READ_KEY_AGENTZAAHEEN``,
   ``EXA_API_KEY_AGENTZAAHEEN`` and ``TAVILY_API_KEY_AGENTZAAHEEN`` turn on
   the Healthchecks reader and the two outside web searches.
+- **The service keys** (those four: ADR-047 slice 5b-1) work like the alert
+  keys: each from its credential if there is one (**a credential always
+  wins**), else as the owner saved it on the page (Customize, Settings,
+  Service keys: sealed in the vault), else that part is off and the log says
+  so. ``tools.import_connector_keys --service-keys`` seals the credentials'
+  values into the page's slots once, so a move to the bundle keeps them.
 - **What the app keeps** (the customer-name key, made on the Customize page,
   and the monthly search counts) goes in the state folder: ``$STATE_DIRECTORY``
   (systemd's ``StateDirectory=agentzaaheen``), else ``--state``, by default
@@ -134,15 +140,8 @@ ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
 # Which credential turns on which reader; the Supabase tokens are named inside supabase.yaml.
 PADDLE_KEY = "PADDLE_LIVE_API_KEY_ZAAHEEN"
 GITHUB_TOKEN = "GITHUB_READ_TOKEN_AGENTZAAHEEN"  # noqa: S105  # nosec B105  # a credential's name, not a secret
-READERS = {
-    PADDLE_KEY: "--paddle-key-env",
-    GITHUB_TOKEN: "--github-token-env",
-    "HEALTHCHECKS_READ_KEY_AGENTZAAHEEN": "--healthchecks-key-env",
-    "EXA_API_KEY_AGENTZAAHEEN": "--exa-key-env",
-    "TAVILY_API_KEY_AGENTZAAHEEN": "--tavily-key-env",
-}
-# How a missing key is given here, said when a file in the config folder needs one.
-ADD_KEY = "add it to the unit as a credential (LoadCredentialEncrypted=) and restart"
+# The service keys (Exa, Tavily, Healthchecks read) are always named: ``config_folder.service_key_options``.
+READERS = {PADDLE_KEY: "--paddle-key-env", GITHUB_TOKEN: "--github-token-env"}
 
 
 class NotReadyError(Exception):
@@ -209,15 +208,16 @@ def plan(  # noqa: PLR0913  # the credentials, the vault key, the folders, and t
     for name, option in READERS.items():
         if name in env:
             argv += [option, name]
-    argv += _config_options(config, env, docs_root)
+    argv += config_folder.service_key_options()
+    argv += _config_options(config, docs_root)
     argv += config_folder.sender_options(send=send)
     return argv, env
 
 
-def _config_options(config: Path, env: Mapping[str, str], docs_root: Path) -> list[str]:
+def _config_options(config: Path, docs_root: Path) -> list[str]:
     """What the config folder turns on (``tools.config_folder``, shared with the bundle)."""
     try:
-        return config_folder.options(config, env, docs_root, left_out=_left_out, add_key=ADD_KEY)
+        return config_folder.options(config, docs_root, left_out=_left_out)
     except config_folder.ConfigError as exc:
         raise NotReadyError(str(exc)) from None
 

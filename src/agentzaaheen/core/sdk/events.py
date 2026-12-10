@@ -960,6 +960,39 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The database or the vault did not answer when the dashboard started.",
         next="Check the database is running, then restart Agent Zaaheen; credentials given to it still work.",
     ),
+    # ---- the service keys sealed in the vault from the page (ADR-047 slice 5b-1)
+    "service_key_decided": LogEvent(
+        "info",
+        what="The {setting} service key: {action} ended as {verdict}.",
+        why="The owner saved, removed or tested it on Customize, Settings, Service keys (saving and removing "
+        "need their own passkey); the audit log keeps the same decision, never the key.",
+    ),
+    "service_key_in_use": LogEvent(
+        "info",
+        what="The {setting} service key is used, from {source}.",
+        why="It was found at start: a server credential or environment variable wins over the one saved on "
+        "the page.",
+    ),
+    "service_key_missing": LogEvent(
+        "info",
+        what="The {setting} service key is not set up, so that part is off.",
+        why="It is neither saved on the page nor given as a credential; everything else works without it.",
+        next="To turn it on, save the key on Customize, Settings, Service keys (the owner, with their "
+        "passkey), then restart Agent Zaaheen.",
+    ),
+    "service_keys_unreadable": LogEvent(
+        "warning",
+        what="The service keys saved on the page could not be read at start ({code}).",
+        why="The database or the vault did not answer when the dashboard started.",
+        next="Check the database is running, then restart Agent Zaaheen; credentials given to it still work.",
+    ),
+    "server_key_imported": LogEvent(
+        "info",
+        what="The server's {setting} key: the one-time import into the vault ended as {verdict}.",
+        why="The server's one-time import (tools.import_connector_keys --service-keys) seals each key it "
+        "holds only as a systemd credential into the page's own slot, so a move to the bundle keeps it; "
+        "one already in the vault is left as it is.",
+    ),
     # ---- standby start (ADR-047 slice 1): a restored or rehearsal copy that cannot clash with the live one
     "standby_started": LogEvent(
         "warning",

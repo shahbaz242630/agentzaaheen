@@ -35,6 +35,7 @@ import { NameCheckPanel } from "./NameCheckPanel";
 import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
 import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
+import { ServiceKeysPanel } from "./ServiceKeysPanel";
 import { SettingsPanel, settingsProblem } from "./SettingsPanel";
 import { MembersPanel } from "./MembersPanel";
 import { SiteAddressPanel } from "./SiteAddressPanel";
@@ -477,6 +478,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
           )}
           <SiteAddressPanel canSign={canSign} />
           <AlertKeysPanel canSign={canSign} />
+          <ServiceKeysPanel canSign={canSign} />
           <ModelHostsPanel canSign={canSign} />
           <NameCheckPanel focus={focusNames} />
         </div>
