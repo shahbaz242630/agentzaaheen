@@ -50,6 +50,11 @@ def _refusal_code(status: int) -> NetErrorCode:
     return NetErrorCode.CLIENT_ERROR
 
 
+def usable_topic(topic: str) -> bool:
+    """Whether ``topic`` can be our ntfy topic: 16-64 letters, digits, ``-`` or ``_`` (hard to guess)."""
+    return _TOPIC.fullmatch(topic) is not None
+
+
 def _plain_line(text: str, limit: int) -> str:
     if not text or len(text.encode()) > limit or not text.isprintable():
         raise NetError(NetErrorCode.BLOCKED, "a push message must be one short printable line")
@@ -68,7 +73,7 @@ class PushClient:
         timeout_s: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        if not _TOPIC.fullmatch(topic.get_secret_value()):
+        if not usable_topic(topic.get_secret_value()):
             raise NetError(NetErrorCode.BLOCKED, "the ntfy topic must be 16-64 letters, digits, - or _")
         self._host = check_host(host, NetPolicy(allowed_hosts=allowed_hosts))
         self._topic = topic

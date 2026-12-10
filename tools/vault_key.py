@@ -23,7 +23,14 @@ from pathlib import Path
 from uuid import UUID
 
 from agentzaaheen.core.broker import SealedSlot
-from agentzaaheen.core.policy import claude_key, custom_mcp, model_host_control, model_key, server_token
+from agentzaaheen.core.policy import (
+    alert_keys,
+    claude_key,
+    custom_mcp,
+    model_host_control,
+    model_key,
+    server_token,
+)
 from agentzaaheen.core.store import Database
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError, load_master_key
 from tools.laptop_db import INSTALL_WORKSPACE, LAPTOP_TENANT
@@ -110,6 +117,19 @@ def model_host_slot(db: Database, keyring: Keyring | None, host_id: UUID, name: 
         environment="production",
     )
     # Someone else's model server: we cannot know what its key allows, so it is not called read-only.
+    return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
+
+
+def alert_slot(db: Database, keyring: Keyring | None, name: str) -> SealedSlot:
+    """One alert setting's sealed slot (``alerts`` / ``ntfy_topic`` …, ADR-047 slice 2) in Agent Zaaheen's."""
+    slot = CredentialSlot(
+        tenant_id=LAPTOP_TENANT,
+        project_id=CLAUDE_WORKSPACE,
+        connector=alert_keys.CONNECTOR,
+        name=name,
+        environment="production",
+    )
+    # It reaches the owner's phone (or reads the checker): not a key we can call read-only.
     return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
 
 

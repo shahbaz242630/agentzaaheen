@@ -18,11 +18,17 @@ Every file is optional: a part whose file is not there is simply off.
   ``--embed-url``, ``--search-url``, ``--model-key-local``) with ``--meaning``.
 - ``otel.txt`` (``endpoint=`` and ``user=`` lines) with the key
   ``GRAFANA_WRITE_TOKEN_AGENTZAAHEEN``: traces to Grafana.
-- ``slo.yaml`` with ``checker-db.txt`` (``ACCOUNT_ID/DATABASE_ID``) and the key
-  ``CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN``: the uptime targets.
+- ``slo.yaml``: the uptime targets, read with the checker's D1 key
+  ``CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN`` and ``checker-db.txt``
+  (``ACCOUNT_ID/DATABASE_ID``), each of which may instead be saved on the page.
 
-The phone switch (``--send``) is here too: with it on, the ntfy topic and the
-Healthchecks briefing ping are handed on when their keys are there.
+The phone switch (``--send``) is here too: with it on, the dashboard is told
+the ntfy topic's and the Healthchecks briefing ping's names.
+
+**The alert keys** (the ntfy topic, the briefing ping, the D1 key and the
+checker's id) are saved by the owner on the page (Customize, Settings, Alerts),
+sealed in the vault (ADR-047 slice 2), and read by the dashboard at start. A
+value given here instead (a server credential, or ``checker-db.txt``) wins.
 """
 
 from __future__ import annotations
@@ -52,10 +58,9 @@ OTEL_TOKEN = "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN"  # noqa: S105  # nosec B105  # a
 SLO = "slo.yaml"
 CHECKER_DB = "checker-db.txt"
 CHECKER_KEY = "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN"
-SENDERS = {
-    "AGENTZAAHEEN_NTFY_TOPIC": "--ntfy-topic-env",
-    "AGENTZAAHEEN_BRIEFING_PING_URL": "--briefing-ping-env",
-}
+NTFY_TOPIC = "AGENTZAAHEEN_NTFY_TOPIC"
+BRIEFING_PING = "AGENTZAAHEEN_BRIEFING_PING_URL"
+SENDERS = {NTFY_TOPIC: "--ntfy-topic-env", BRIEFING_PING: "--briefing-ping-env"}
 # Everything the folder may hold, in the order it is listed to the owner (a folder ends in "/").
 EVERYTHING = (
     *(file for _, file in LISTS),
@@ -151,25 +156,18 @@ def company_options(listed: Path, docs_root: Path, left_out: LeftOut) -> list[st
     return ["--company-knowledge", str(listed), "--company-root", str(docs_root)]
 
 
-def slo_options(config: Path, env: Mapping[str, str], left_out: LeftOut, add_key: str) -> list[str]:
-    """The uptime targets: ``slo.yaml``, ``checker-db.txt`` and the checker's D1 key, all three or none."""
+def slo_options(config: Path) -> list[str]:
+    """The uptime targets: ``slo.yaml``, with the checker's D1 key and ``checker-db.txt`` when it is there.
+
+    The key and the checker's id may instead be saved on the page (Customize, Settings, Alerts); the
+    dashboard looks there at start, and says when neither has them (the numbers then say "not connected").
+    """
     if not (config / SLO).is_file():
         return []
-    checker_db = config / CHECKER_DB
-    if not checker_db.is_file():
-        left_out(
-            f"the uptime targets are not read: {SLO} is there but {CHECKER_DB} is not; add it and restart"
-        )
-        return []
-    if CHECKER_KEY not in env:
-        left_out(
-            f"the uptime targets are not read: {SLO} is there but the key {CHECKER_KEY} is not; {add_key}"
-        )
-        return []
-    return [
-        *("--slo", str(config / SLO), "--checker-db-key-env", CHECKER_KEY),
-        *("--checker-db", checker_db.read_text(encoding="utf-8").strip()),
-    ]
+    argv = ["--slo", str(config / SLO), "--checker-db-key-env", CHECKER_KEY]
+    if (config / CHECKER_DB).is_file():
+        argv += ["--checker-db", (config / CHECKER_DB).read_text(encoding="utf-8").strip()]
+    return argv
 
 
 def options(
@@ -192,16 +190,16 @@ def options(
         argv += model_options(config / MODEL_HOSTS)
     if (config / OTEL).is_file():
         argv += otel_options(config / OTEL, env, left_out, add_key)
-    argv += slo_options(config, env, left_out, add_key)
+    argv += slo_options(config)
     return argv
 
 
-def sender_options(env: Mapping[str, str], *, send: bool) -> list[str]:
-    """With the phone switch on, the ntfy topic and the briefing ping whose keys are in ``env``."""
+def sender_options(*, send: bool) -> list[str]:
+    """With the phone switch on, the ntfy topic and the briefing ping, by their names.
+
+    Each is read from the dashboard's environment (a server credential) or else from the vault, where the
+    owner saved it on the page; the dashboard says at start when neither has one and leaves that part off.
+    """
     if not send:
         return []
-    argv: list[str] = []
-    for name, option in SENDERS.items():
-        if name in env:
-            argv += [option, name]
-    return argv
+    return [part for name, option in SENDERS.items() for part in (option, name)]

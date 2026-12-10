@@ -30,11 +30,16 @@ bundle's settings instead of by hand:
   (``tools.config_folder``). It is inside the app data volume, so every backup
   carries it. Missing files are skipped; one line at start says what was found
   and what was not. ``company-knowledge.yaml`` reads its documents from
-  ``/data/docs-root``. Files that also need a key (``otel.txt``, ``slo.yaml``)
-  stay off and say so: the bundle hands the dashboard no keys yet.
+  ``/data/docs-root``. ``slo.yaml`` reads the checker's D1 key and id saved on
+  the page; ``otel.txt`` needs a key the bundle cannot take yet, so it stays
+  off and says so.
 - **The phone switch**: ``AGENTZAAHEEN_SEND=1`` in ``.env`` is our server's
-  ``--send`` (off by default): alerts and the briefing may go to the phone,
-  once their keys are given.
+  ``--send`` (off by default): alerts and the briefing may go to the phone.
+- **The alert keys** (ntfy topic, Healthchecks briefing ping, the checker's D1
+  key and id) are saved by the owner on the page (Customize, Settings, Alerts),
+  sealed in the vault, so every backup carries them (ADR-047 slice 2). No
+  secret is handed in from ``.env``: the dashboard reads them from the vault at
+  start, so a change is used after ``docker compose restart app``.
 
 **The first passkey with no code (ADR-SEC-015) is this computer's only.** On
 the laptop "this computer" is a caller from 127.0.0.1. Inside a container the
@@ -87,7 +92,8 @@ STANDBY = "AGENTZAAHEEN_STANDBY"
 SEND = "AGENTZAAHEEN_SEND"
 CONFIG = "config"  # the config folder, inside the app data volume
 DOCS_ROOT = "docs-root"  # company-knowledge.yaml's documents, inside the app data volume
-# How a key a config file needs is given in the bundle: not yet (a later slice seals it from the page).
+# How a key a config file needs is given in the bundle: the tracing token cannot be given yet (the alert
+# keys can: they are saved on the page and read from the vault).
 ADD_KEY = "the bundle cannot take that key yet, so this part stays off"
 DEFAULT_DB_HOST = "db"
 DEFAULT_PORT = dashboard.DEFAULT_PORT
@@ -254,7 +260,7 @@ def plan(env: Mapping[str, str], data: Path, routes: str, keys: Mapping[str, str
     if env.get(RECOVER_OWNER, "").strip() == "1":
         argv.append("--recover-owner")
     argv += config_options(data, keys)
-    argv += config_folder.sender_options(keys, send=send_on(env))
+    argv += config_folder.sender_options(send=send_on(env))
     return argv
 
 
@@ -322,7 +328,8 @@ def main(  # noqa: PLR0913  # the outside world (files, env, the dashboard) is i
     print(
         "bundle: phone "
         + (
-            f"on ({SEND}=1); nothing is sent until the alert keys are given (not possible yet)."
+            f"on ({SEND}=1): alerts and the briefing use the ntfy topic and the Healthchecks ping saved on"
+            " the page (Customize, Settings, Alerts)."
             if send_on(env)
             else f"off (set {SEND}=1 in .env to send alerts and the briefing)."
         )

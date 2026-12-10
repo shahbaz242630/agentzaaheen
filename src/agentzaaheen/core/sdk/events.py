@@ -933,6 +933,33 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The site address was removed: the dashboard now answers at localhost only.",
         why="The owner removed it on the Customize page, confirmed with their own passkey.",
     ),
+    # ---- the alert keys sealed in the vault from the page (ADR-047 slice 2)
+    "alert_key_decided": LogEvent(
+        "info",
+        what="The {setting} alert setting: {action} ended as {verdict}.",
+        why="The owner saved, removed or tested it on Customize, Settings, Alerts (saving and removing need "
+        "their own passkey); the audit log keeps the same decision, never the value.",
+    ),
+    "alert_key_in_use": LogEvent(
+        "info",
+        what="The {setting} alert setting is used, from {source}.",
+        why="It was found at start: a server credential or environment variable wins over the one saved on "
+        "the page.",
+    ),
+    "alert_key_missing": LogEvent(
+        "warning",
+        what="The {setting} alert setting is left out: it is neither saved on the page nor given as a "
+        "credential.",
+        why="This copy was started with alerts on, but nothing tells it where to send or read them.",
+        next="Save it on Customize, Settings, Alerts (the owner, with their passkey), then restart Agent "
+        "Zaaheen.",
+    ),
+    "alert_keys_unreadable": LogEvent(
+        "warning",
+        what="The alert settings saved on the page could not be read at start ({code}).",
+        why="The database or the vault did not answer when the dashboard started.",
+        next="Check the database is running, then restart Agent Zaaheen; credentials given to it still work.",
+    ),
     # ---- standby start (ADR-047 slice 1): a restored or rehearsal copy that cannot clash with the live one
     "standby_started": LogEvent(
         "warning",

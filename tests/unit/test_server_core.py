@@ -105,11 +105,23 @@ def test_a_reader_without_its_key_or_file_is_left_out(creds: Path, tmp_path: Pat
     assert "--slo" not in options
 
 
-@pytest.mark.parametrize("missing", ["key", "slo.yaml", "checker-db.txt"])
-def test_the_uptime_targets_need_their_key_list_and_database(creds: Path, config: Path, missing: str) -> None:
-    (creds / "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN" if missing == "key" else config / missing).unlink()
+def test_the_uptime_targets_need_their_list(creds: Path, config: Path) -> None:
+    (config / "slo.yaml").unlink()
     options = options_of(plan(credentials(creds), creds / "vault_key", config, send=False)[0])
     assert not {"--slo", "--checker-db", "--checker-db-key-env"} & options.keys()
+
+
+@pytest.mark.parametrize("missing", ["key", "checker-db.txt"])
+def test_the_key_and_the_checker_id_may_come_from_the_page_instead(
+    creds: Path, config: Path, missing: str
+) -> None:
+    # Without the credential or the file the list is still handed on, naming the key: the dashboard looks
+    # in the vault for what the owner saved on the page (ADR-047 slice 2), and says when it finds nothing.
+    (creds / "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN" if missing == "key" else config / missing).unlink()
+    options = options_of(plan(credentials(creds), creds / "vault_key", config, send=False)[0])
+    assert options["--slo"] == str(config / "slo.yaml")
+    assert options["--checker-db-key-env"] == "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN"
+    assert ("--checker-db" in options) is (missing == "key")
 
 
 @pytest.mark.parametrize("missing", ["postgres_password", "vault_key"])

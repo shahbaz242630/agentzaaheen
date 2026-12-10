@@ -23,6 +23,7 @@ import {
   setUpPasskey,
   withPasskeyIfNeeded,
 } from "../passkey";
+import { AlertKeysPanel } from "./AlertKeysPanel";
 import { ClaudeKeyPanel } from "./ClaudeKeyPanel";
 import { ConnectorsPanel } from "./ConnectorsPanel";
 import { CustomPluginsPanel } from "./CustomPluginsPanel";
@@ -475,6 +476,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
             <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
           )}
           <SiteAddressPanel canSign={canSign} />
+          <AlertKeysPanel canSign={canSign} />
           <ModelHostsPanel canSign={canSign} />
           <NameCheckPanel focus={focusNames} />
         </div>

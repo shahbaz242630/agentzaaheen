@@ -354,18 +354,19 @@ def test_a_list_that_needs_a_key_stays_off_and_says_so(
     (config / "slo.yaml").write_text("", encoding="utf-8")
     (config / "company-knowledge.yaml").write_text("{}", encoding="utf-8")
     argv = plan(ENV, tmp_path, ROUTES)
-    assert not {"--otel-endpoint", "--slo", "--company-knowledge"} & set(argv)
+    assert not {"--otel-endpoint", "--company-knowledge", "--checker-db"} & set(argv)
     out = capsys.readouterr().out
     assert "traces are not sent" in out
-    assert "slo.yaml is there but checker-db.txt is not" in out
     assert "the bundle cannot take that key yet" in out
     assert str(tmp_path / "docs-root") in out  # our own documents are read from the data volume
+    # The SLO list names the D1 key: the dashboard reads it (and the checker's id) from the vault.
+    assert options_of(argv)["--checker-db-key-env"] == "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN"
     (config / "checker-db.txt").write_text("a/b\n", encoding="utf-8")
     (tmp_path / "docs-root").mkdir()
     options = options_of(plan(ENV, tmp_path, ROUTES))
     assert options["--company-root"] == str(tmp_path / "docs-root")
-    assert "--slo" not in options
-    assert "the key CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN is not" in capsys.readouterr().out
+    assert options["--slo"] == str(config / "slo.yaml")
+    assert options["--checker-db"] == "a/b"  # the file wins over an id saved on the page
 
 
 def test_a_broken_list_stops_the_start_and_says_what_to_fix(
@@ -392,16 +393,13 @@ def test_the_start_makes_the_config_folder_in_the_data_volume(tmp_path: Path, se
 
 
 def test_the_phone_switch_is_off_unless_env_says_1(tmp_path: Path) -> None:
-    keys = {"AGENTZAAHEEN_NTFY_TOPIC": "made-up", "AGENTZAAHEEN_BRIEFING_PING_URL": "https://example.com/x"}
-    assert "--ntfy-topic-env" not in plan(ENV, tmp_path, ROUTES, keys)
+    assert "--ntfy-topic-env" not in plan(ENV, tmp_path, ROUTES)
     for odd in ("0", "yes", "true", ""):
-        assert "--ntfy-topic-env" not in plan({**ENV, "AGENTZAAHEEN_SEND": odd}, tmp_path, ROUTES, keys)
-    options = options_of(plan({**ENV, "AGENTZAAHEEN_SEND": "1"}, tmp_path, ROUTES, keys))
+        assert "--ntfy-topic-env" not in plan({**ENV, "AGENTZAAHEEN_SEND": odd}, tmp_path, ROUTES)
+    # On, both are named with no key handed in: the dashboard reads them from the vault (ADR-047 slice 2).
+    options = options_of(plan({**ENV, "AGENTZAAHEEN_SEND": "1"}, tmp_path, ROUTES))
     assert options["--ntfy-topic-env"] == "AGENTZAAHEEN_NTFY_TOPIC"
     assert options["--briefing-ping-env"] == "AGENTZAAHEEN_BRIEFING_PING_URL"
-    only_topic = {"AGENTZAAHEEN_NTFY_TOPIC": "made-up"}
-    assert "--briefing-ping-env" not in plan({**ENV, "AGENTZAAHEEN_SEND": "1"}, tmp_path, ROUTES, only_topic)
-    assert "--ntfy-topic-env" not in plan({**ENV, "AGENTZAAHEEN_SEND": "1"}, tmp_path, ROUTES)  # no keys yet
 
 
 def test_the_start_says_whether_the_phone_is_on(
@@ -414,4 +412,6 @@ def test_the_start_says_whether_the_phone_is_on(
         return capsys.readouterr().out
 
     assert "phone off (set AGENTZAAHEEN_SEND=1 in .env" in run(ENV)
-    assert "phone on (AGENTZAAHEEN_SEND=1); nothing is sent" in run({**ENV, "AGENTZAAHEEN_SEND": "1"})
+    assert "phone on (AGENTZAAHEEN_SEND=1): alerts and the briefing use" in run(
+        {**ENV, "AGENTZAAHEEN_SEND": "1"}
+    )
