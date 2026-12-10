@@ -12,14 +12,16 @@ workspace directory is read again, so the new address answers at once.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentzaaheen.core.api.principal import current
 from agentzaaheen.core.api.profile import NotConnectedError
 from agentzaaheen.core.api.workspaces import SLUG, WorkspaceDirectory
-from agentzaaheen.core.policy import Added, LifecycleVerdict
+from agentzaaheen.core.policy import Added, LifecycleVerdict, Operation, may_on_dashboard
 from agentzaaheen.core.sdk import REPO_PATTERN, SourceError
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
@@ -88,6 +90,14 @@ def adding_routes(
 ) -> None:
     """The routes for adding a project."""
 
+    def _may_add() -> bool:
+        """Only someone who may add a project sees the repositories every workspace's key can read."""
+        asking = current()
+        if asking is None:  # sign-in off: this computer's owner
+            return True
+        role = asking.tenant_role
+        return role is not None and may_on_dashboard(role, Operation.ADD_WORKSPACE, datetime.now(UTC))
+
     def ready() -> WorkspaceAdding:
         if adding is None:
             raise HTTPException(status_code=503, detail="workspaces.read_only")
@@ -95,7 +105,7 @@ def adding_routes(
 
     @app.get("/api/github/repos")
     async def list_repos() -> RepoList:
-        if adding is None or not adding.connected:
+        if adding is None or not adding.connected or not _may_add():
             return RepoList(repos=(), connected=False)
         try:
             return RepoList(repos=tuple(await adding.repos()), connected=True)

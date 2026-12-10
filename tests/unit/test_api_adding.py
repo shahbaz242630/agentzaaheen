@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
@@ -15,6 +16,7 @@ from agentzaaheen.core.api.profile import NotConnectedError
 from agentzaaheen.core.policy import Added, LifecycleVerdict, slug_of
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
+from tests.fixtures.principals import ADMIN, MEMBER, OWNER, VIEWER
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -148,3 +150,14 @@ def test_an_oversized_request_is_refused_before_the_rules() -> None:
     assert post(c, {"name": "x" * 201}).status_code == 422
     assert post(c, {"name": "Shop", "extra": 1}).status_code == 422
     assert fake.calls == []
+
+
+def test_only_someone_who_may_add_a_project_sees_the_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list joins every workspace's GitHub key, so a member or viewer never sees it."""
+    c = client(FakeAdding())
+    for who in (MEMBER, VIEWER):
+        monkeypatch.setattr("agentzaaheen.core.api.adding.current", lambda who=who: who)
+        assert c.get("/api/github/repos").json() == {"repos": [], "connected": False}
+    for who in (OWNER, ADMIN):
+        monkeypatch.setattr("agentzaaheen.core.api.adding.current", lambda who=who: who)
+        assert c.get("/api/github/repos").json()["connected"] is True
