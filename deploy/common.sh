@@ -1,4 +1,4 @@
-# Shared by install.sh, update.sh, backup.sh and restore.sh (ADR-044). Not run on its own.
+# Shared by install.sh, update.sh, backup.sh, restore.sh and test-restore.sh (ADR-044). Not run on its own.
 # shellcheck shell=bash
 
 set -euo pipefail
@@ -7,9 +7,18 @@ BUNDLE_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 HEALTH_WAIT_S=${AGENTZAAHEEN_HEALTH_WAIT_S:-300}
 WHO=${WHO:-bundle}
 
-say() { printf '%s: %s\n' "$WHO" "$*"; }
+# LOG_FILE (set by backup.sh and test-restore.sh): every line is also kept there, with the time, so a
+# backup that ran at night without a person can be read about in the morning.
+log_line() {
+	[ -z "${LOG_FILE:-}" ] || printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WHO" "$1" >>"$LOG_FILE" 2>/dev/null || true
+}
+say() {
+	printf '%s: %s\n' "$WHO" "$*"
+	log_line "$*"
+}
 fail() {
 	printf '%s: %s\n' "$WHO" "$*" >&2
+	log_line "$*"
 	exit 1
 }
 
@@ -23,8 +32,16 @@ need_docker() {
 		fail "Docker Compose v2 ('docker compose') is missing. Install the Compose plugin from https://docs.docker.com/compose/install/ and run this again."
 }
 
-# Every compose command runs against this folder's compose.yaml and .env.
-compose() { docker compose --project-directory "$BUNDLE_DIR" -f "$BUNDLE_DIR/compose.yaml" "$@"; }
+# Every compose command runs against this folder's compose.yaml and .env. AGENTZAAHEEN_TEST_COPY (set
+# only by test-restore.sh) names a throwaway copy's own Compose project: "-p" beats every other way of
+# naming one, so a test restore can never touch the live install's database or app data.
+compose() {
+	if [ -n "${AGENTZAAHEEN_TEST_COPY:-}" ]; then
+		docker compose -p "$AGENTZAAHEEN_TEST_COPY" --project-directory "$BUNDLE_DIR" -f "$BUNDLE_DIR/compose.yaml" "$@"
+	else
+		docker compose --project-directory "$BUNDLE_DIR" -f "$BUNDLE_DIR/compose.yaml" "$@"
+	fi
+}
 
 # One value from .env ("" when it is not there).
 setting() {
@@ -47,6 +64,7 @@ project() {
 page_address() {
 	local port
 	port=$(setting AGENTZAAHEEN_PORT)
+	[ -z "${AGENTZAAHEEN_TEST_COPY:-}" ] || port=${AGENTZAAHEEN_PORT:-$port} # a test copy has its own port
 	printf 'http://localhost:%s' "${port:-8765}"
 }
 

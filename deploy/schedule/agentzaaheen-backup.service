@@ -1,0 +1,23 @@
+# Agent Zaaheen's nightly backup on Linux (ADR-047 slice 4): what the timer next to this file starts.
+# A template: change the three CHANGE lines, then (as root):
+#   cp agentzaaheen-backup.service agentzaaheen-backup.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now agentzaaheen-backup.timer
+# Needs the public-key mode first (README, "Nightly backups"): no one is there to type a passphrase.
+# What happened each night: journalctl -u agentzaaheen-backup, or agentzaaheen-backup.log in the folder.
+
+[Unit]
+Description=Agent Zaaheen nightly backup (sealed to the owner's public key, copied off the box when set up)
+Wants=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+# CHANGE: a user that may use Docker (in the docker group) and owns the backup folder.
+User=agentzaaheen-admin
+# CHANGE: the bundle's deploy folder, and CHANGE: the backup folder (best on another disk).
+ExecStart=/opt/agentzaaheen/deploy/backup.sh /var/backups/agentzaaheen --prune
+TimeoutStartSec=2h
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Agent Zaaheen's nightly backup on a Mac (ADR-047 slice 4), every night at 03:30.
+  A template: change the two CHANGE paths (the bundle's deploy folder and the backup folder), then:
+    cp com.agentzaaheen.backup.plist ~/Library/LaunchAgents/
+    launchctl load ~/Library/LaunchAgents/com.agentzaaheen.backup.plist
+  Needs the public-key mode first (README, "Nightly backups"), and Docker Desktop running for this user.
+  A night missed while the Mac slept runs when it wakes. What happened: agentzaaheen-backup.log in the folder.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agentzaaheen.backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/CHANGE/agentzaaheen/deploy/backup.sh</string>
+    <string>/Users/CHANGE/AgentZaaheenBackups</string>
+    <string>--prune</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/agentzaaheen-backup.out</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/agentzaaheen-backup.err</string>
+</dict>
+</plist>

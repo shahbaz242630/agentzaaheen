@@ -1,4 +1,4 @@
-# Shared by install.ps1, update.ps1, backup.ps1 and restore.ps1 (ADR-044). Not run on its own.
+# Shared by install.ps1, update.ps1, backup.ps1 and restore.ps1 (ADR-044, ADR-047). Not run on its own.
 # Works in Windows PowerShell 5.1 and PowerShell 7. Every script runs from this folder, so
 # "docker compose" finds compose.yaml and .env here.
 
@@ -10,10 +10,28 @@ $EnvFile = Join-Path $BundleDir '.env'
 $HealthWaitS = if ($env:AGENTZAAHEEN_HEALTH_WAIT_S) { [int]$env:AGENTZAAHEEN_HEALTH_WAIT_S } else { 300 }
 Set-Location -LiteralPath $BundleDir
 
-function Write-Step([string]$Text) { Write-Host "${Who}: $Text" }
+# $LogFile (set by backup.ps1): every line is also kept there, with the time, so a backup that ran at
+# night without a person can be read about in the morning.
+$LogFile = ''
+
+function Write-LogLine([string]$Text) {
+    if (-not $LogFile) { return }
+    try {
+        $time = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        Add-Content -LiteralPath $LogFile -Value "$time ${Who}: $Text" -Encoding UTF8
+    } catch {
+        Write-Host "${Who}: (could not write to the log file $LogFile)"
+    }
+}
+
+function Write-Step([string]$Text) {
+    Write-Host "${Who}: $Text"
+    Write-LogLine $Text
+}
 
 function Stop-WithMessage([string]$Text) {
     Write-Host "${Who}: $Text" -ForegroundColor Yellow
+    Write-LogLine $Text
     exit 1
 }
 

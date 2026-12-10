@@ -1,0 +1,13 @@
+# Starts agentzaaheen-backup.service every night (ADR-047 slice 4). See that file for how to install both.
+# Persistent=true: a night missed while the box was off is made up soon after it starts again.
+
+[Unit]
+Description=Agent Zaaheen nightly backup, every night at about 03:30 (this box's time zone)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

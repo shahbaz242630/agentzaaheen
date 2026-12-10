@@ -2,18 +2,38 @@
 # Restore Agent Zaaheen from a backup made by backup.sh. Everything in this install is replaced.
 #
 #   ./restore.sh /path/to/agentzaaheen-backup-....age
+#   ./restore.sh /path/to/agentzaaheen-backup-....age --identity /path/to/private-key.txt
 #
 # On a new computer: run ./install.sh first (it starts an empty Agent Zaaheen), then this.
-# age asks for the backup's passphrase.
+# A backup locked with a passphrase: age asks for it. One locked to a public key (nightly backups): give
+# the private key file with --identity. It is read once and handed to age through a pipe; it is never
+# copied onto this box. To keep it off the disk here too, read it straight from a password manager,
+# for example: --identity <(your-password-manager-command)
 
 WHO=restore
 # shellcheck source=common.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
 archive=${1:-}
+identity=
+if [ $# -gt 0 ]; then shift; fi
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--identity)
+		[ $# -ge 2 ] || fail "--identity needs the private key file after it."
+		identity=$2
+		shift 2
+		;;
+	*) fail "unknown option '$1'. Use: ./restore.sh BACKUP-FILE [--identity PRIVATE-KEY-FILE]" ;;
+	esac
+done
 [ -n "$archive" ] || fail "say which backup file to restore, for example: ./restore.sh /mnt/usb/agentzaaheen-backup-2026-01-01-120000.age"
 [ -f "$archive" ] || fail "there is no file '$archive'."
-[ -t 0 ] || fail "run this in a terminal: age asks you to type the backup passphrase."
+if [ -n "$identity" ]; then
+	[ -r "$identity" ] || fail "the private key file '$identity' cannot be read."
+else
+	[ -t 0 ] || fail "run this in a terminal: age asks you to type the backup passphrase (or give the private key with --identity)."
+fi
 
 need_docker
 need_env
@@ -22,7 +42,7 @@ need_env
 say "this REPLACES everything in this install (projects, settings, passkeys, connected keys) with the backup."
 if [ "${AGENTZAAHEEN_YES:-}" != "1" ]; then
 	printf '%s: type RESTORE to go on: ' "$WHO"
-	read -r answer
+	read -r answer || answer=
 	[ "$answer" = "RESTORE" ] || fail "stopped; nothing was changed."
 fi
 
@@ -30,7 +50,12 @@ cleanup() { compose run --rm --no-deps -T app python -m tools.bundle_backup clea
 
 compose exec -T app python -m tools.bundle_backup clean
 compose exec -T app python -m tools.bundle_backup take-backup <"$archive" || fail "the backup file could not be read in. Nothing was changed."
-compose exec app python -m tools.bundle_backup unpack || {
+if [ -n "$identity" ]; then
+	opened() { compose exec -T app python -m tools.bundle_backup unpack --identity-stdin <"$identity"; }
+else
+	opened() { compose exec app python -m tools.bundle_backup unpack; } # age asks for the passphrase
+fi
+opened || {
 	cleanup
 	fail "the backup was not opened or not accepted (the line above says why). Nothing was changed."
 }

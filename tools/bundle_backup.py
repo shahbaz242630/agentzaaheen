@@ -24,6 +24,19 @@ to install first; one from an **older** app is restored with a warning (the
 migrations bring its database up to date when Agent Zaaheen starts). Backups
 made before versions were recorded count as older.
 
+**Two ways to lock it: a public key (for backups without a person) or a passphrase.**
+When ``/data/config/backup-recipient.txt`` holds an age public key (a line
+``age1...``; ADR-047 slice 4), the backup is sealed to that key: no passphrase
+is asked, so a timer can make it at night. Only the matching private key
+(``AGE-SECRET-KEY-1...``), kept off the box in the owner's password manager,
+opens it: the box itself can make backups but never read one. A private key
+found in that file is refused (it must never live on the box). The file sits
+in the app data, so a backup and a move carry it. Without the file, the
+passphrase mode below is used, as before. A restore takes either: the
+passphrase typed into age, or the private key file read from standard input
+(``unpack --identity-stdin``) and handed to age through a pipe, never written
+to a disk.
+
 **Why age, with a passphrase typed into it.** ``age -p`` encrypts with a key
 made from the passphrase by scrypt, and every 64 KiB is authenticated
 (ChaCha20-Poly1305), so a changed or cut-short file is refused, not restored.
@@ -35,11 +48,15 @@ file. The file opens anywhere age runs: ``age -d backup.age | tar x``.
 
 Commands:
     clean        empty the work folder
-    pack         seal db.dump (written by pg_dump) and the app data into backup.age (age asks);
-                 --schema N is the database's latest applied migration
+    mode         say how a backup is locked: "key" (to the public key, no person needed) or "passphrase"
+    pack         seal db.dump (written by pg_dump) and the app data into backup.age (to the public key,
+                 or age asks for a passphrase); --schema N is the database's latest applied migration
     take-backup  save the backup file read from standard input as restore.age
-    unpack       open restore.age into the work folder (age asks for the passphrase)
+    unpack       open restore.age into the work folder (age asks for the passphrase; with
+                 --identity-stdin the private key file is read from standard input instead)
     put-data     replace the app data with the opened copy (the app must be stopped), in standby
+    prune-plan   read backup file names (one a line) on standard input; write those the 7 daily /
+                 4 weekly / 6 monthly rule lets go (tools.bundle_retention)
 
 **A restored copy starts in standby (ADR-047).** ``put-data`` always leaves the
 standby file (``/data/standby``, ``tools.standby_file``) in the app data it puts
@@ -67,6 +84,7 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 
 from agentzaaheen.core.store.migrations import MIGRATIONS
+from tools.bundle_retention import to_remove
 from tools.standby_file import FILE_NAME as STANDBY_FILE
 from tools.standby_file import put_standby_file
 
@@ -80,9 +98,15 @@ MANIFEST = "manifest.json"
 FORMAT = 1
 CHUNK = 1 << 20
 WRONG_PASSPHRASE = "age could not open the backup: the passphrase is wrong, or the file was changed"  # noqa: S105  # nosec B105
+WRONG_KEY = "age could not open the backup: it was not sealed to that private key, or the file was changed"
 VERSION_ENV = "AGENTZAAHEEN_VERSION"  # set in a release image from its tag (deploy/Dockerfile)
 RELEASE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 UNKNOWN = "unknown"
+RECIPIENTS = Path("config") / "backup-recipient.txt"  # in the app data: the age public key(s)
+PUBLIC_KEY = re.compile(r"^(age1[0-9a-z]{20,}|ssh-(ed25519|rsa) \S+)")
+PRIVATE_MARKS = ("AGE-SECRET-KEY-", "PRIVATE KEY")
+IDENTITY_MARKS = ("AGE-SECRET-KEY-1", "-----BEGIN OPENSSH PRIVATE KEY-----")
+MAX_IDENTITY = 16 * 1024
 
 
 class Process(Protocol):
@@ -163,6 +187,48 @@ def read_schema(text: str) -> int:
     return int(cleaned)
 
 
+def recipients(data: Path = DATA) -> Path | None:
+    """The public-key file backups are sealed to; ``None`` when there is none (passphrase mode).
+
+    Refused, with the reason, when it holds a private key (that must never be on the box) or no
+    public key at all.
+    """
+    path = data / RECIPIENTS
+    if not path.is_file():
+        return None
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+    wanted = [line for line in lines if line and not line.startswith("#")]
+    if any(mark in line for line in lines for mark in PRIVATE_MARKS):
+        raise BackupError(
+            f"{RECIPIENTS.as_posix()} holds a PRIVATE key. Only the public key (age1...) may be on this"
+            " box: delete the file now, keep the private key in your password manager, and put only the"
+            " public key back. Nothing was saved"
+        )
+    if not wanted or not all(PUBLIC_KEY.match(line) for line in wanted):
+        raise BackupError(
+            f"{RECIPIENTS.as_posix()} does not hold an age public key (a line starting with age1). Fix the"
+            " file (age-keygen -y on the private key prints the public one) or remove it to use a"
+            " passphrase. Nothing was saved"
+        )
+    return path
+
+
+def read_identity(text: bytes) -> bytes:
+    """Check a private key file handed in for a restore; its bytes (refused with the reason if unusable)."""
+    if not text.strip():
+        raise BackupError("no private key was given (the key file was empty)")
+    if len(text) > MAX_IDENTITY:
+        raise BackupError("that is not an age private key file (it is far too big)")
+    decoded = text.decode("utf-8", errors="replace")
+    if not any(mark in decoded for mark in IDENTITY_MARKS):
+        raise BackupError(
+            "that is not an age private key file (no line starting AGE-SECRET-KEY-1). A key file locked"
+            " with its own passphrase cannot be used here: open it first on your own computer"
+            " (age -d key.age > key.txt)"
+        )
+    return text
+
+
 def _release(text: object) -> tuple[int, ...] | None:
     """``1.2.3`` as numbers to compare; ``None`` for anything else (it is then not compared)."""
     found = RELEASE.match(text) if isinstance(text, str) else None
@@ -224,7 +290,7 @@ def pack(  # noqa: PLR0913  # the folders, age, the time and the two versions ar
     schema: int | None = None,
     app: str | None = None,
 ) -> Path:
-    """Seal the dump and the app data into ``backup.age``; age asks the owner for the passphrase.
+    """Seal the dump and the app data into ``backup.age``: to the public key, else age asks for a passphrase.
 
     ``schema`` is the database's latest applied migration (by default this app's latest, which a
     running app has always applied); ``app`` this app's version (by default :func:`app_version`).
@@ -233,7 +299,9 @@ def pack(  # noqa: PLR0913  # the folders, age, the time and the two versions ar
     if not dump.is_file() or dump.stat().st_size == 0:
         raise BackupError("there is no database dump to seal; run the backup script again")
     target = work / SEALED
-    age = run(["age", "--passphrase", "--output", str(target)], stdin=subprocess.PIPE)
+    public = recipients(data)
+    lock = ["--recipients-file", str(public)] if public else ["--passphrase"]
+    age = run(["age", *lock, "--output", str(target)], stdin=subprocess.PIPE)
     if age.stdin is None:  # pragma: no cover  # stdin=PIPE always gives one
         raise BackupError("age did not start")
     try:
@@ -247,15 +315,42 @@ def pack(  # noqa: PLR0913  # the folders, age, the time and the two versions ar
     finally:
         age.stdin.close()
     if age.wait() != 0 or not target.is_file():
-        raise BackupError("age did not seal the backup (was the passphrase typed the same twice?)")
+        why = "is the public key right?" if public else "was the passphrase typed the same twice?"
+        raise BackupError(f"age did not seal the backup ({why})")
     (work / DUMP).unlink()
     return target
 
 
+def _start_age(sealed: Path, run: Run, identity: bytes | None) -> Process:
+    """Start ``age --decrypt``: with the passphrase (age asks), or with the private key through a pipe.
+
+    The key goes to age as ``/dev/fd/N``, a pipe this process wrote it into, so it never touches a disk.
+    """
+    if identity is None:
+        return run(["age", "--decrypt", str(sealed)], stdout=subprocess.PIPE)
+    read_end, write_end = os.pipe()
+    try:
+        try:
+            view = memoryview(identity)
+            while view:  # a key file is far smaller than a pipe's buffer, so this never waits
+                view = view[os.write(write_end, view) :]
+        finally:
+            os.close(write_end)
+        argv = ["age", "--decrypt", "--identity", f"/dev/fd/{read_end}", str(sealed)]
+        return run(argv, stdout=subprocess.PIPE, pass_fds=(read_end,))
+    finally:
+        os.close(read_end)  # age holds its own copy once started
+
+
 def unpack(
-    work: Path = WORK, *, run: Run = subprocess.Popen, app: str | None = None, schema: int | None = None
+    work: Path = WORK,
+    *,
+    run: Run = subprocess.Popen,
+    app: str | None = None,
+    schema: int | None = None,
+    identity: bytes | None = None,
 ) -> Path:
-    """Open ``restore.age`` into the work folder (age asks for the passphrase); the opened folder.
+    """Open ``restore.age`` into the work folder (the passphrase, or the private key ``identity``).
 
     A backup made by a newer app than this one (``app``, ``schema``: by default this app's) is refused
     here, before anything is replaced; one made by an older app is said, then used.
@@ -267,7 +362,7 @@ def unpack(
     if opened.exists():
         shutil.rmtree(opened)
     opened.mkdir(mode=0o700)
-    age = run(["age", "--decrypt", str(sealed)], stdout=subprocess.PIPE)
+    age = _start_age(sealed, run, identity)
     if age.stdout is None:  # pragma: no cover  # stdout=PIPE always gives one
         raise BackupError("age did not start")
     damaged: tarfile.TarError | None = None
@@ -278,8 +373,8 @@ def unpack(
         damaged = exc
     finally:
         age.stdout.close()  # before waiting, so age is never left blocked on a full pipe
-    if age.wait() != 0:  # age refused (wrong passphrase, or a changed file): nothing it gave is used
-        raise BackupError(WRONG_PASSPHRASE) from damaged
+    if age.wait() != 0:  # age refused (wrong passphrase or key, or a changed file): nothing it gave is used
+        raise BackupError(WRONG_PASSPHRASE if identity is None else WRONG_KEY) from damaged
     if damaged is not None:
         raise BackupError("the backup file is damaged or not an Agent Zaaheen backup") from damaged
     manifest = check_opened(opened)
@@ -333,10 +428,38 @@ def _size(size: int) -> str:
     return f"{size / (1 << 20):.1f} MB"
 
 
+def _pack_step(schema_text: str | None, data: Path, work: Path) -> None:
+    schema = None if schema_text is None else read_schema(schema_text)
+    if recipients(data):
+        tell(f"sealing the database and the app data to the public key in {RECIPIENTS.as_posix()}.")
+    else:
+        tell("sealing the database and the app data. age now asks for the backup passphrase.")
+    sealed = pack(data, work, schema=schema)
+    tell(f"sealed the backup ({_size(sealed.stat().st_size)}).")
+
+
+def _unpack_step(identity_on_stdin: bool, work: Path) -> None:
+    if identity_on_stdin:
+        identity = read_identity(sys.stdin.buffer.read(MAX_IDENTITY + 1))
+        tell("opening the backup with the private key given.")
+        unpack(work, identity=identity)
+    else:
+        tell("opening the backup. age now asks for the backup passphrase.")
+        unpack(work)
+    tell("opened the backup and checked it is complete.")
+
+
 def main(argv: Sequence[str] | None = None, *, data: Path = DATA, work: Path = WORK) -> int:
     """Run one step; 0 when it worked, 1 (after saying why) when it did not."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("step", choices=["clean", "pack", "take-backup", "unpack", "put-data"])
+    parser.add_argument(
+        "step", choices=["clean", "mode", "pack", "take-backup", "unpack", "put-data", "prune-plan"]
+    )
+    parser.add_argument(
+        "--identity-stdin",
+        action="store_true",
+        help="with unpack: read the private key file from standard input instead of asking for a passphrase",
+    )
     parser.add_argument(
         "--schema",
         metavar="N",
@@ -347,17 +470,17 @@ def main(argv: Sequence[str] | None = None, *, data: Path = DATA, work: Path = W
     try:
         if step == "clean":
             clean(work)
+        elif step == "mode":
+            print("key" if recipients(data) else "passphrase")
+        elif step == "prune-plan":
+            for name in to_remove(line.strip() for line in sys.stdin):
+                print(name)
         elif step == "take-backup":
             tell(f"received the backup file ({_size(take_backup(sys.stdin.buffer, work))}).")
         elif step == "pack":
-            schema = None if ns.schema is None else read_schema(ns.schema)
-            tell("sealing the database and the app data. age now asks for the backup passphrase.")
-            sealed = pack(data, work, schema=schema)
-            tell(f"sealed the backup ({_size(sealed.stat().st_size)}).")
+            _pack_step(ns.schema, data, work)
         elif step == "unpack":
-            tell("opening the backup. age now asks for the backup passphrase.")
-            unpack(work)
-            tell("opened the backup and checked it is complete.")
+            _unpack_step(ns.identity_stdin, work)
         else:
             tell(f"put back the app data ({put_data(data, work)} items), with its vault master key.")
             tell(

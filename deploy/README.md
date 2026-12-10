@@ -226,7 +226,101 @@ passphrase **you type** when asked (twice).
   shows it once: write it down.
 - Keep backups **off this computer**: a USB disk, another computer, or cloud storage. The file is
   encrypted, so cloud storage is fine.
-- Back up before every update, and regularly (for example weekly).
+- Back up before every update, and regularly (for example weekly), or let it run every night by
+  itself (next section).
+- Every backup writes what it did, in plain words, to `agentzaaheen-backup.log` in the same folder.
+
+## Nightly backups (without a person)
+
+A backup that needs someone to type a passphrase cannot run at night. So Agent Zaaheen can also lock
+backups to a **public key**: this computer can then make backups by itself, but **cannot open
+them**. Only the matching **private key**, which you keep somewhere else (your password manager, a
+USB stick in a drawer), opens them. If this computer is stolen, its backups stay closed.
+
+**1. Make the key pair, on your own computer (not the server).** Install
+[age](https://age-encryption.org) there, then:
+
+```
+age-keygen -o agentzaaheen-backup-key.txt
+```
+
+It prints the **public key** (`age1...`). The file holds the **private key**
+(`AGE-SECRET-KEY-1...`): put the whole file in your password manager. Without it, nobody can open
+these backups, not even us. Never copy the private key to the server: the backup refuses to run if it
+finds one there.
+
+**2. Give Agent Zaaheen the public key** (run in this `deploy` folder; paste your `age1...` key):
+
+```
+echo age1yourpublickey | docker compose exec -T app sh -c 'mkdir -p /data/config && cat > /data/config/backup-recipient.txt'
+```
+
+From now on every backup (by hand too) is locked to that key and asks for no passphrase. To go back
+to passphrases, remove the file: `docker compose exec app rm /data/config/backup-recipient.txt`.
+
+**3. Run it every night.** `--prune` (Windows: `-Prune`) also keeps the folder tidy: it keeps the
+newest backup of each of the last **7 days**, **4 weeks** and **6 months** that have one, and removes
+the rest. Only files named like `agentzaaheen-backup-....age` are ever removed. Templates are in the
+`schedule` folder; change the paths marked `CHANGE` first.
+
+| Computer | How |
+| --- | --- |
+| Linux (systemd) | `schedule/agentzaaheen-backup.service` + `.timer`; the steps are at the top of the `.service` file |
+| macOS (launchd) | `schedule/com.agentzaaheen.backup.plist`; the steps are at its top |
+| Windows (Task Scheduler) | one line in PowerShell, below |
+
+```
+schtasks /Create /TN "Agent Zaaheen backup" /SC DAILY /ST 03:30 /TR "powershell -NoProfile -ExecutionPolicy Bypass -File C:\path\to\deploy\backup.ps1 D:\Backups -Prune"
+```
+
+(Docker Desktop must be running at that time. Change both paths.)
+
+**4. A copy off this computer (strongly advised).** A backup kept only on the computer it protects is
+lost with it. Agent Zaaheen can copy each backup to a bucket in any S3-compatible storage **in your
+own account**: Cloudflare R2, Amazon S3, Backblaze B2, Wasabi, MinIO. The files are encrypted before
+they leave, so the storage company cannot read them.
+
+1. In your storage account, make a bucket, and an access key that may only read, write and delete
+   in that bucket.
+2. Write `offsite.yaml` with your own values and copy it in:
+
+   ```
+   endpoint: https://YOUR-ACCOUNT-ID.r2.cloudflarestorage.com   # the storage's address, nothing after it
+   bucket: your-bucket-name
+   region: auto                 # R2: auto. Amazon S3: the bucket's region, such as eu-central-1
+   prefix: agentzaaheen/        # the folder inside the bucket
+   access_key_id: YOUR-ACCESS-KEY-ID
+   prune: true                  # keep 7 daily / 4 weekly / 6 monthly in the bucket too
+   ```
+
+   | Linux or macOS | Windows |
+   | --- | --- |
+   | `docker compose exec -T app sh -c 'mkdir -p /data/config && cat > /data/config/offsite.yaml' < offsite.yaml` | `Get-Content offsite.yaml \| docker compose exec -T app sh -c 'mkdir -p /data/config && cat > /data/config/offsite.yaml'` |
+3. Give it the **secret** access key. It is locked with the vault master key straight away, so it is
+   never kept in plain text, not even inside a backup, and never shown in a log. Run this and paste
+   the secret, then press Enter:
+
+   `docker compose exec -T app python -m tools.bundle_offsite set-secret`
+4. Check it: `docker compose exec -T app python -m tools.bundle_offsite check` says how many backups
+   are in the bucket, or what is wrong.
+
+From then on every backup is copied there right after it is made. If the copy fails, the backup on
+this computer is kept, the log says why, and the script ends with an error (so the timer shows it);
+the next backup tries again. One copy may be up to 5 GB.
+
+**5. Test a restore once a month.** A backup you have never restored is a hope, not a backup. This
+restores the newest backup into a **throwaway copy** of Agent Zaaheen (its own database and data, on
+port 8799, in standby so it reads no mail and sends nothing), checks its page answers and its database
+version, then removes it. Your live install is not touched. It needs the private key, so a person runs
+it (Linux and macOS; on Windows, restore onto a spare computer instead):
+
+```
+./test-restore.sh /var/backups/agentzaaheen --identity <(your-password-manager-command)
+```
+
+`<( ... )` hands the key over without saving it on the server. A file works too:
+`--identity /media/usb/agentzaaheen-backup-key.txt`. The test needs about as much free memory as
+Agent Zaaheen itself. It ends with `test restore PASSED` or `test restore FAILED` and why.
 
 ## Restore
 
@@ -243,7 +337,11 @@ It asks you to type `RESTORE` (because it **replaces everything** in this instal
 passphrase. It puts back the database and the vault master key, and starts Agent Zaaheen again. Sign
 in with a passkey you had when the backup was made.
 
-A wrong passphrase or a changed file is refused, and nothing is replaced.
+A backup locked to a public key (nightly backups) needs the private key instead of a passphrase:
+add `--identity /path/to/agentzaaheen-backup-key.txt` (Windows: `-Identity E:\agentzaaheen-backup-key.txt`).
+The key is handed to age through a pipe and is not copied into Agent Zaaheen.
+
+A wrong passphrase, a wrong key or a changed file is refused, and nothing is replaced.
 
 **A restored copy starts in standby.** It shows the dashboard and its checks, but it reads no
 mailbox, sends nothing (no email replies, no phone alerts, no briefing) and runs no timed job. So it
