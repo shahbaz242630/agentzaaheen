@@ -15,7 +15,8 @@ Every file is optional: a part whose file is not there is simply off.
   from the documents folder (``--company-root``); left out, and said, when
   that folder is missing.
 - ``model-hosts.yaml``: the first start's model hosts (``--model-url``,
-  ``--embed-url``, ``--search-url``, ``--model-key-local``) with ``--meaning``.
+  ``--embed-url``, ``--search-url``, ``--model-key-local``) with ``--meaning``;
+  later, a new address for a host it wrote that nobody changed on the page.
 - ``otel.txt`` (``endpoint=`` and ``user=`` lines): traces to Grafana, sent
   with the key ``GRAFANA_WRITE_TOKEN_AGENTZAAHEEN``, which may instead be
   saved on the page (the address and the stack id are not secrets: they stay

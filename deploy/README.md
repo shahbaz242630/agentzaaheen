@@ -242,7 +242,14 @@ Check from the app's container (no key needed for this one):
 prints `200`. A refused or timed-out connection means the listener or the firewall rule is not
 right yet.
 
-**5. Re-point the hosts in the page**, Customize, Models, one host at a time:
+**5. Re-point the hosts.** If the hosts were written by the first start (from `model-hosts.yaml`
+or the start flags) and nobody changed them in the page, put the new addresses in
+`config/model-hosts.yaml` (`chat: http://host.docker.internal:8766`, `embed: ...:8767`,
+`search: ...:8768`, `key: true` as before) and restart: each such host follows its new address with
+the same trust and key, its jobs with it, one audit entry each (`model_host.repointed`), and is
+tested again. A move that would change a host's trust or key is refused and logged
+(`model_host_repoint_refused`); a host you added or changed in the page never moves by itself.
+Otherwise, in the page, Customize, Models, one host at a time:
 
 1. **Add** a host: address `http://host.docker.internal:8766` (chat; `:8767` for meaning; `:8768`
    kind SearXNG for search), trust **private**, the same upstream model name, and the model key
@@ -336,7 +343,7 @@ a part whose file is not there is simply off.
 | `knowledge.yaml` | each project's product documents |
 | `briefs/` (a folder) | the project briefs |
 | `company-knowledge.yaml` | your own documents for the Board's chat, read from `/data/docs-root` |
-| `model-hosts.yaml` | the first model hosts (only while none is saved in **Customize, Models**) |
+| `model-hosts.yaml` | the first model hosts; later, a new address for a host it wrote that nobody changed in **Customize, Models** |
 | `otel.txt` | traces: its `endpoint=` and `user=` lines, sent with the Grafana token saved on the page (see Service keys below) |
 | `slo.yaml` | uptime targets, read with the checker's D1 key and id saved on the page (see Alerts below); a `checker-db.txt` here wins over the saved id |
 
