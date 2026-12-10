@@ -709,6 +709,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Check --model-url, --embed-url and --search-url (http://127.0.0.1 with a port, or https to "
         "our server) and the laptop database; the import is tried again at the next start.",
     ),
+    "model_host_repointed": LogEvent(
+        "info",
+        what="The model host {model} now answers at {host} (it was at {old_host}), as the start-up settings "
+        "say; the audit log says so once.",
+        why="The start-up settings (model-hosts.yaml, or --model-url, --embed-url and --search-url) name a "
+        "new address for a host the first start wrote, and nobody changed that host on the Models page, so "
+        "it follows them with the same trust and key (ADR-047).",
+        next="Nothing to do; the host is tested again at the next start or by the daily re-test.",
+    ),
+    "model_host_repoint_refused": LogEvent(
+        "warning",
+        what="The model host {model} was not moved to {host}: {reason}; it stays at its old address.",
+        why="A host the first start wrote follows the start-up settings only when its trust and key stay the "
+        "same; any other change is the owner's, signed with their passkey.",
+        next="Change the host on Customize, Models, or put its old address back in the start-up settings "
+        "(model-hosts.yaml); it is checked again at the next start.",
+    ),
     "model_host_test_started": LogEvent(
         "info",
         what="The model host {model} at {host} is being tested ({source}).",

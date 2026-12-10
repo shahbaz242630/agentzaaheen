@@ -627,12 +627,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--embed-url",
         help="with --model-url, on the first start only: the meaning model's own address when it is not at"
-        " --model-url (our server: http://127.0.0.1:8767); later, Customize, Models decides",
+        " --model-url (our server: http://127.0.0.1:8767); later, Customize, Models decides (a host written"
+        " from it that nobody changed there follows a new address)",
     )
     parser.add_argument(
         "--search-url",
         help="with --model-url, on the first start only: our own search's (SearXNG) own address"
-        " (our server: http://127.0.0.1:8768); later, Customize, Models decides",
+        " (our server: http://127.0.0.1:8768); later, Customize, Models decides (a host written from it that"
+        " nobody changed there follows a new address)",
     )
     parser.add_argument(
         "--model-key-local",

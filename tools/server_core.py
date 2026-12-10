@@ -58,8 +58,10 @@ self-host bundle (ADR-047), so the bundle reads the same files the same way:
   dashboard writes them as the tenant's hosts **once**, while it has none
   (loopback is private, so customer data, documents and search words may go
   there); from then on Customize → Models decides, so
-  moving the model to another machine is a change on that page, never here.
-  Keep the file: it still turns meaning search on.
+  moving the model to another machine is a change on that page. The one
+  exception: a host written from here that nobody changed on the page follows
+  a new address here, at the next start, when its trust and key stay the same
+  (ADR-047 slice 5d). Keep the file: it still turns meaning search on.
 - ``otel.txt`` (``endpoint=…`` and ``user=…`` lines) with the key
   ``GRAFANA_WRITE_TOKEN_AGENTZAAHEEN``: traces to Grafana.
 - The keys ``HEALTHCHECKS_READ_KEY_AGENTZAAHEEN``,

@@ -55,6 +55,7 @@ LOG_FIELDS: frozenset[str] = frozenset(
         "priority",
         "model",
         "host",
+        "old_host",  # a model host's host name before it followed the start-up settings (ADR-047)
         "download_host",
         "attempt",
         "delay_s",

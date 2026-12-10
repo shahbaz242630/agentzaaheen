@@ -12,7 +12,10 @@ Split from ``tools.dashboard`` so it stays wiring only (ADR-046).
   each is written as its own host doing only that job, in the same one-time
   import, with the same trust rule (loopback http, or our server, is
   private). After that Customize → Models decides, so moving a job to another
-  machine is a change on that page, never in code.
+  machine is a change on that page, never in code. The one exception: a host
+  the importer wrote and nobody changed follows a new address in the start-up
+  settings when its trust and key stay the same (ADR-047 slice 5d: our
+  server's model servers seen from inside the bundle, ``host.docker.internal``).
 - Then :func:`resolve_model_hosts` reads the tenant's hosts and says which one
   does each job (slice 2): chat, meaning and our own search all use it, and
   every gate asks ``data_allowed`` about it. With no rows, or no database, it
@@ -81,6 +84,7 @@ from agentzaaheen.core.net import (
     OpenAIDoor,
     check_model_url,
 )
+from agentzaaheen.core.net.host_gateway import HOST_GATEWAY_NAME, GatewaySource, this_machine
 from agentzaaheen.core.net.public import Resolver, resolve
 from agentzaaheen.core.policy import (
     HostData,
@@ -95,6 +99,7 @@ from agentzaaheen.core.policy import (
     from_model_url,
     import_model_host,
     read_routes,
+    repoint_model_hosts,
 )
 from agentzaaheen.core.policy.agent_mcp_tools import McpToolRun
 from agentzaaheen.core.policy.model_host_control import (
@@ -104,7 +109,7 @@ from agentzaaheen.core.policy.model_host_control import (
     open_host_key,
     slot_of,
 )
-from agentzaaheen.core.policy.model_hosts import ACCESS_REF, KEY_REF
+from agentzaaheen.core.policy.model_hosts import ACCESS_REF, KEY_REF, is_this_machine_http
 from agentzaaheen.core.policy.model_routes import (
     CHAT_JOB,
     NO_ROUTES,
@@ -129,7 +134,6 @@ from agentzaaheen.core.store import Database, DatabaseSettings, HostTie, ModelJo
 from tools.dashboard_switches import LaptopSwitches
 from tools.laptop_db import LAPTOP_TENANT
 
-LOOPBACK_HTTP = "http://127.0.0.1:"  # the laptop's own model: the only plain http the model client accepts
 # Back-compat only (ADR-046 slice 2): ``--model-url`` may still name our own server, and over https the
 # model client may still reach only it, as before. The address rules widen in slice 3, and the name
 # leaves the code with ``--model-url`` in slice 9; the core itself no longer names any host.
@@ -141,15 +145,17 @@ RETEST_EVERY_S = 60 * 60.0  # then hourly: each host is tested when its last tes
 Clock = Callable[[], datetime]
 
 
-def clean_model_url(model_url: str) -> str | None:
+def clean_model_url(model_url: str, *, gateway: GatewaySource = this_machine) -> str | None:
     """The address as the model client cleans it (scheme, host, port), or ``None`` if it refuses it.
 
     Any https host is accepted here (the model client itself reaches only our server); the rules on
-    credentials, paths, ports and plain http are the client's own.
+    credentials, paths, ports and plain http are the client's own: ``http://host.docker.internal`` only
+    inside the bundle's container, where ``gateway`` knows this machine's number (ADR-SEC-018 §6).
     """
     try:
         host = urlsplit(model_url).hostname or ""
-        return check_model_url(model_url, frozenset({host}))
+        number = gateway() if host == HOST_GATEWAY_NAME else None
+        return check_model_url(model_url, frozenset({host}), gateway=number)
     except (NetError, ValueError):  # ValueError: a port that is not a number
         return None
 
@@ -203,7 +209,7 @@ def _job_address(url: str | None) -> JobAddress | None:
     base = clean_model_url(url)
     if base is None:
         return JobAddress(url, private=False)
-    return JobAddress(base, private=flag_is_our_server(url) or base.startswith(LOOPBACK_HTTP))
+    return JobAddress(base, private=flag_is_our_server(url) or is_this_machine_http(base))
 
 
 def flag_routes(model_url: str | None, clock: Clock, own: OwnAddresses = NO_OWN) -> ModelRoutes:
@@ -219,7 +225,7 @@ def flag_routes(model_url: str | None, clock: Clock, own: OwnAddresses = NO_OWN)
     base = clean_model_url(model_url)
     return from_model_url(
         base or model_url,
-        private=base is not None and (ours or base.startswith(LOOPBACK_HTTP)),
+        private=base is not None and (ours or is_this_machine_http(base)),
         search=base is not None and ours,
         now=clock(),
         embed=own.embed(),
@@ -241,7 +247,9 @@ def import_model_url(
     Nothing to do without the database (``url``) or an address. It is ``private`` for our own server
     (today's rule) and for the laptop's own model. A refused address or a database that cannot be used
     is said and skipped: the start goes on, and the import is tried again next time. ``own`` gives
-    meaning and search their own hosts in the same import (:class:`OwnAddresses`).
+    meaning and search their own hosts in the same import (:class:`OwnAddresses`). On every later start
+    the importer's own hosts follow these addresses instead (``repoint_model_hosts``: same trust and key
+    only; a host the owner changed is left alone); False then too.
     """
     if url is None or not model_url:
         return False
@@ -255,17 +263,34 @@ def import_model_url(
     async def write() -> bool:
         db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=1))
         try:
-            return await import_model_host(
+            at = clock()
+            embed, searcher = own.embed(), own.search()
+            private = ours or is_this_machine_http(base)
+            if await import_model_host(
                 db,
                 tenant_id,
                 base,
-                private=ours or base.startswith(LOOPBACK_HTTP),
+                private=private,
                 search=ours,
-                now=clock(),
-                embed=own.embed(),
-                searcher=own.search(),
+                now=at,
+                embed=embed,
+                searcher=searcher,
+                local_key=own.local_key,
+            ):
+                return True
+            # Not the first start: the importer's own hosts follow the settings (ADR-047 slice 5d).
+            await repoint_model_hosts(
+                db,
+                tenant_id,
+                base,
+                private=private,
+                search=ours,
+                now=at,
+                embed=embed,
+                searcher=searcher,
                 local_key=own.local_key,
             )
+            return False
         finally:
             await db.close()
 

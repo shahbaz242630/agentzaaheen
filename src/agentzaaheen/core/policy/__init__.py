@@ -137,6 +137,7 @@ from agentzaaheen.core.policy.model_hosts import (
     first_host,
     first_hosts,
     import_model_host,
+    repoint_model_hosts,
 )
 from agentzaaheen.core.policy.model_key import (
     ModelKeyControl,
@@ -379,6 +380,7 @@ __all__ = [
     "owner_of",
     "principal_of",
     "read_routes",
+    "repoint_model_hosts",
     "resolve",
     "settings_problem",
     "slug_of",
