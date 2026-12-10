@@ -191,6 +191,7 @@ from tools.dashboard_connections import (
     joined_close,
     joined_start,
 )
+from tools.dashboard_email import LaptopEmailRetriage
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_folders import FolderIndex
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
@@ -1169,6 +1170,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         email_sends=StandbySends(email.sends(), standby) if email is not None else None,
         draft_grants=LaptopToolGrants(switches) if switches is not None else None,
         email_settings=LaptopEmailSettings(switches) if switches is not None else None,  # ADR-045 E3 lists
+        # Another look by the private model at emails it never classified (0056); the reader takes it
+        email_retriage=(
+            LaptopEmailRetriage(switches.database, laptop_db.LAPTOP_TENANT, clock=clock)
+            if switches is not None
+            else None
+        ),
         board=LaptopBoard(switches) if switches is not None else None,
         folders=laptop_folders,
         session=sign_in_gate,

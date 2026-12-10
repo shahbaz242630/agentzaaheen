@@ -2155,6 +2155,48 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Set the ntfy topic (--ntfy-topic-env) so severe emails reach the phone, and check the "
         "Connectors tab for waiting emails.",
     ),
+    # ---- re-triage (0056): another look by the private model at emails it never classified
+    "email_retriage_asked": LogEvent(
+        "info",
+        what="Someone ({actor}) asked the private model to look again at {count} email(s) of workspace "
+        "{project_id} it never classified ({verdict}).",
+        why="Emails the model failed on, or sorted while no private model could read customer data, keep "
+        "the class the rules gave them; another look may only raise a class, never lower it.",
+        next="Nothing to do: the mailbox reader looks at a few of them after each poll, once no new email "
+        "is waiting.",
+    ),
+    "email_retriaged": LogEvent(
+        "info",
+        what="The private model ({model}) looked again at {count} email(s) of the {source} mailbox of "
+        "{project}: {entries} raised, {failing} failed and kept their class; {skipped} left for the next "
+        "poll.",
+        why="Someone asked for another look at emails the model never classified; it runs only with the "
+        "time new mail did not need, a few emails per poll, and can only raise a class.",
+    ),
+    "email_retriage_failed": LogEvent(
+        "warning",
+        what="The private model ({model}) gave no usable class on another look at an email of the {source} "
+        "mailbox of {project} ({kind}: {code}); the email keeps its class.",
+        why="The model timed out, failed or answered in a shape other than the expected one; a failed "
+        "look never changes a class, and the email's mark is taken off so it is not asked again by itself.",
+        next="Ask again from the Email triage panel later. If many looks fail, check the model server.",
+    ),
+    "email_retriage_closed": LogEvent(
+        "info",
+        what="Another look at {count} email(s) of the {source} mailbox of {project} waits: the private "
+        "model ({model}) may not read customer data right now.",
+        why="Emails go only to a private model while it may have customer data (ADR-023/026); the "
+        "marked emails stay marked and are looked at in a later poll.",
+        next="Nothing to do unless it lasts; check the model host on the Models tab.",
+    ),
+    "email_retriage_severe_old": LogEvent(
+        "warning",
+        what="Another look found an email of the {source} mailbox of {project} severe (L4); it arrived more "
+        "than 24 hours ago, so the owner's phone was not alerted.",
+        why="A phone alert means 'act now'; an older email newly found severe is shown with its class on "
+        "the drafts page instead of being alerted late.",
+        next="Open the project's email drafts and read the severe email.",
+    ),
     "email_tool_read": LogEvent(
         "info",
         what="An agent in {project} read {count} stored email(s) with {tool}.",

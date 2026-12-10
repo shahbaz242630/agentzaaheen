@@ -14,6 +14,12 @@ The stored emails it reads back carry the name their sender gave (0054), so a re
   counts only, for the Connectors card and the briefing.
 - :meth:`~EmailTriageRows.newest`: the newest stored emails with their class,
   for an asked agent's ``email.read`` (its answer is fenced as untrusted).
+- Re-triage (0056): :meth:`~EmailTriageRows.retriage_counts` (how many emails the model never
+  classified, and how many of them wait for another look), :meth:`~EmailTriageRows.ask_retriage`
+  (mark a bounded batch, audited in the same transaction), :meth:`~EmailTriageRows.asked` (one
+  mailbox's marked emails, newest first) and :meth:`~EmailTriageRows.save_retriage` (what the other
+  look found, or only that it was taken, with its audit entries). The database itself lets a class
+  only go up, and only on a row the model never classified.
 
 A class row holds no words of the email. Log lines name only the kind of
 record, never an address, a subject or a body.
@@ -22,7 +28,7 @@ record, never an address, a subject or a body.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -40,6 +46,9 @@ MAX_RULES = 32
 MODEL_OUTCOMES: frozenset[str] = frozenset(
     {"triage.model_answered", "triage.model_unsure", "triage.model_failed", "triage.rules_only"}
 )
+# The outcomes of an email the model never classified: the only ones that may be looked at again (0056).
+UNREAD_BY_MODEL: tuple[str, ...] = ("triage.model_failed", "triage.rules_only")
+MAX_ASK = 100  # emails marked for another look per ask (ask again for more)
 RULES_ONLY = "rules-only"
 _CATEGORY = re.compile(r"^[a-z][a-z_]{0,39}$")
 _RULE = re.compile(r"^[a-z][a-z_]{0,31}\.[a-z][a-z_]{0,31}$")
@@ -134,6 +143,25 @@ class EmailForReview:
     sender_name: str | None = field(default=None, repr=False)  # the name the sender gave (0054)
 
 
+@dataclass(frozen=True)
+class AskedEmail:
+    """An email waiting for another look (0056): what the rules read, and its class until now. Untrusted."""
+
+    email: WaitingEmail
+    received_at: datetime
+    mail_class: str
+    category: str
+    rule_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RetriageCounts:
+    """How many emails the model never classified here: not asked about yet, and waiting for a look."""
+
+    unread: int
+    asked: int
+
+
 _ONE = """
 SELECT m.id, m.received_at, m.sender, m.subject, m.body, jsonb_array_length(m.attachments) AS attachments,
     m.connector, c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids,
@@ -183,6 +211,51 @@ WHERE m.tenant_id = $1 AND m.project_id = $2
 ORDER BY m.received_at DESC, m.id DESC
 LIMIT $3
 """
+_RETRIAGE_COUNTS = """
+SELECT count(*) FILTER (WHERE retriage_asked_at IS NULL) AS unread,
+    count(*) FILTER (WHERE retriage_asked_at IS NOT NULL) AS asked
+FROM agentzaaheen.email_classifications
+WHERE tenant_id = $1 AND project_id = $2 AND model_outcome = ANY($3::text[])
+"""
+_ASK = """
+UPDATE agentzaaheen.email_classifications SET retriage_asked_at = $3
+WHERE tenant_id = $1 AND project_id = $2 AND retriage_asked_at IS NULL AND model_outcome = ANY($4::text[])
+    AND id IN (SELECT id FROM agentzaaheen.email_classifications
+        WHERE tenant_id = $1 AND project_id = $2 AND retriage_asked_at IS NULL
+            AND model_outcome = ANY($4::text[])
+        ORDER BY classified_at DESC, id LIMIT $5)
+RETURNING id
+"""
+_ASKED = """
+SELECT m.id, m.connector, m.sender, m.subject, m.body, jsonb_array_length(m.attachments) AS attachments,
+    m.spf, m.dkim, m.dmarc, m.auto_submitted, m.list_id, m.precedence, m.reply_to, m.reply_to_flag,
+    (SELECT count(*) FROM agentzaaheen.email_messages AS t
+        WHERE t.tenant_id = m.tenant_id AND t.project_id = m.project_id AND t.connector = m.connector
+            AND t.provider_thread_id = m.provider_thread_id AND t.received_at <= m.received_at)
+        AS thread_position,
+    m.received_at, c.class AS mail_class, c.category, c.rule_ids
+FROM agentzaaheen.email_classifications AS c
+JOIN agentzaaheen.email_messages AS m
+    ON m.tenant_id = c.tenant_id AND m.project_id = c.project_id AND m.id = c.message_id
+WHERE c.tenant_id = $1 AND c.project_id = $2 AND m.connector = $3 AND c.retriage_asked_at IS NOT NULL
+    AND c.model_outcome = ANY($4::text[])
+ORDER BY m.received_at DESC, m.id
+LIMIT $5
+"""
+_RETRIAGED = """
+UPDATE agentzaaheen.email_classifications
+SET class = $4, category = $5, rule_ids = $6, model = $7, model_outcome = $8, confidence = $9,
+    retriage_asked_at = NULL, retriaged_at = $10
+WHERE tenant_id = $1 AND project_id = $2 AND message_id = $3 AND retriage_asked_at IS NOT NULL
+    AND model_outcome = ANY($11::text[])
+RETURNING id
+"""
+_LOOKED = """
+UPDATE agentzaaheen.email_classifications SET retriage_asked_at = NULL, retriaged_at = $4
+WHERE tenant_id = $1 AND project_id = $2 AND message_id = $3 AND retriage_asked_at IS NOT NULL
+RETURNING id
+"""
+_ASKED_FIELDS = ("received_at", "mail_class", "category", "rule_ids")
 
 
 def _limit(limit: int, most: int) -> int:
@@ -197,6 +270,15 @@ def _waiting(record: asyncpg.Record) -> WaitingEmail:
 
 def _stored(record: asyncpg.Record) -> StoredEmail:
     return StoredEmail(**dict(record))
+
+
+def _asked(record: asyncpg.Record) -> AskedEmail:
+    found = dict(record)
+    kept = {name: found.pop(name) for name in _ASKED_FIELDS}
+    return AskedEmail(
+        email=WaitingEmail(**found), received_at=kept["received_at"], mail_class=kept["mail_class"],
+        category=kept["category"], rule_ids=tuple(kept["rule_ids"]),
+    )  # fmt: skip
 
 
 class EmailTriageRows:
@@ -247,14 +329,75 @@ class EmailTriageRows:
         async with self._scope.connection() as conn:
             return [_stored(r) for r in await conn.fetch(_NEWEST, *self._key, most)]
 
+    async def retriage_counts(self) -> RetriageCounts:
+        """How many emails here the model never classified: not asked about yet, and asked about."""
+        async with self._scope.connection() as conn:
+            record = await conn.fetchrow(_RETRIAGE_COUNTS, *self._key, list(UNREAD_BY_MODEL))
+        if record is None:  # pragma: no cover  # an aggregate always answers one row
+            return RetriageCounts(0, 0)
+        return RetriageCounts(unread=int(record["unread"]), asked=int(record["asked"]))
+
+    async def ask_retriage(
+        self, at: datetime, audit: Callable[[int], AuditBuild], limit: int = MAX_ASK
+    ) -> int:
+        """Mark up to ``limit`` emails the model never classified (newest first); how many, audited at once.
+
+        ``audit`` is handed the count and gives the entry written in the same transaction.
+        """
+        require_aware(at)
+        most = _limit(limit, MAX_ASK)
+        async with self._scope.write("an ask to look at emails again") as conn:
+            marked = await conn.fetch(_ASK, *self._key, at, list(UNREAD_BY_MODEL), most)
+            await append_in(conn, self._key[0], audit(len(marked)))
+        return len(marked)
+
+    async def asked(self, connector: str, limit: int) -> list[AskedEmail]:
+        """Up to ``limit`` emails of ``connector`` waiting for another look, newest first."""
+        name, most = check_connector(connector), _limit(limit, MAX_WAITING)
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_ASKED, *self._key, name, list(UNREAD_BY_MODEL), most)
+        return [_asked(r) for r in rows]
+
+    async def save_retriage(
+        self,
+        message_id: UUID,
+        found: Classification | None,
+        at: datetime,
+        audits: Sequence[AuditBuild] = (),
+    ) -> bool:
+        """Keep what another look found (``None``: only that it was taken), audited; False if not asked.
+
+        ``found`` replaces the class (the database refuses a lower one); its ``classified_at`` is ignored:
+        the first class's time stays, and ``at`` is kept as the time of this look.
+        """
+        require_aware(at)
+        async with self._scope.write("another look at an email's class") as conn:
+            if found is None:
+                done = await conn.fetchval(_LOOKED, *self._key, message_id, at)
+            else:
+                done = await conn.fetchval(
+                    _RETRIAGED, *self._key, message_id, found.mail_class, found.category,
+                    list(found.rule_ids), found.model, found.model_outcome, found.confidence, at,
+                    list(UNREAD_BY_MODEL),
+                )  # fmt: skip
+            if not written(done):
+                return False
+            for audit in audits:
+                await append_in(conn, self._key[0], audit)
+        return True
+
 
 __all__ = [
     "CLASS_NAMES",
+    "MAX_ASK",
     "MAX_NEWEST",
     "MAX_WAITING",
+    "UNREAD_BY_MODEL",
+    "AskedEmail",
     "Classification",
     "EmailForReview",
     "EmailTriageRows",
+    "RetriageCounts",
     "StoredEmail",
     "WaitingEmail",
 ]

@@ -30,7 +30,10 @@ For each live mailbox, after the reader's poll, :class:`TriageJob` takes up to
 
 Each round handles the emails the rules made L4 first, and stops asking the
 model after :data:`ROUND_BUDGET_S` (the rest wait for the next poll), so one
-slow model never holds up reading the mailboxes for long. The tries are counted
+slow model never holds up reading the mailboxes for long. Only when no new
+email is left waiting and the round has time left does it hand that time to
+``leftover`` (re-triage, ``core.runner.email_retriage``): another look at the
+emails someone asked about, so asking never slows the new mail down. The tries are counted
 in memory by the job (one per process): a restart starts every email's count
 again, which at worst asks the model a few more times.
 
@@ -75,6 +78,7 @@ PER_ROUND = 20  # emails classified per mailbox per poll (a CPU model reads slow
 MODEL_TIMEOUT_S = 300.0
 MODEL_ATTEMPTS = 3  # rounds in which the model may fail on one email before it is kept as L3
 ROUND_BUDGET_S = 900.0  # model time per mailbox round; the emails not reached wait for the next poll
+LEFTOVER_S = 300.0  # at most this much of a round's spare time goes to re-triage (one model timeout)
 TIMED_OUT = "triage.timeout"  # our own deadline for one email passed
 DATA_CLOSED = "triage.data_closed"  # the host may not read customer data now (the model was not asked)
 _NET_TIMEOUT = "net.timeout"  # core.net's NetErrorCode.TIMEOUT, read through the SDK's SourceError
@@ -97,6 +101,14 @@ class ModelFailure:
     kind: FailureKind
     code: str
     chars: int | None = None
+
+
+class Leftover(Protocol):
+    """What may use a round's spare model time (``core.runner.email_retriage.RetriageJob``)."""
+
+    async def round(self, row: ConnectionRow, project: str, *, budget_s: float) -> int:
+        """Use at most about ``budget_s`` of model time on this mailbox; how many emails it finished."""
+        ...
 
 
 class Classifier(Protocol):
@@ -191,6 +203,23 @@ def alert_text(workspace: str, triage: Triage) -> str:
     return f"Severe email waiting in {workspace}: {alert_category(triage)}"
 
 
+async def tell_owner(
+    alert: Alert | None, workspace_name: Callable[[], Awaitable[str]], row: ConnectionRow, project: str,
+    triage: Triage,
+) -> None:  # fmt: skip
+    """Tell the owner's phone about a severe email at once, with no content; a failure is only logged."""
+    log = get_logger("agentzaaheen.email")
+    if alert is None:
+        say(log, "email_severe_not_alerted", source=row.connector, project=project, code="briefing.no_topic")
+        return
+    try:
+        await alert(ALERT_TITLE, alert_text(await workspace_name(), triage))
+    except SourceError as exc:
+        say(log, "email_severe_not_alerted", source=row.connector, project=project, code=exc.reason_code)
+        return
+    say(log, "email_severe_alerted", source=row.connector, project=project)
+
+
 class TriageJob:
     """Classifies a mailbox's new emails after each poll; alerts the owner for L4."""
 
@@ -204,7 +233,9 @@ class TriageJob:
         per_round: int = PER_ROUND,
         budget_s: float = ROUND_BUDGET_S,
         monotonic: Callable[[], float] = time.monotonic,
+        leftover: Leftover | None = None,
     ) -> None:
+        self._leftover = leftover  # re-triage: only the time new mail did not need
         self._store = store
         self._classifier = classifier
         self._alert = alert
@@ -216,17 +247,30 @@ class TriageJob:
         self._log = get_logger("agentzaaheen.email")
 
     async def round(self, row: ConnectionRow, project: str) -> int:
-        """Classify up to :data:`PER_ROUND` waiting emails of one mailbox; how many got a class now."""
+        """Classify up to :data:`PER_ROUND` waiting emails of one mailbox; how many got a class now.
+
+        With ``leftover``, the round's spare time then goes to it, but only when no new email was left
+        waiting (a full batch may mean more are waiting: then nothing is handed on).
+        """
+        started = self._monotonic()
         items = await self._store.waiting(row, self._per_round)
-        if not items:
-            return 0
+        kept, later = (await self._classify_all(row, project, items, started)) if items else (0, 0)
+        if self._leftover is not None and later == 0 and len(items) < self._per_round:
+            spare = self._budget_s - (self._monotonic() - started)
+            if spare > 0:
+                await self._leftover.round(row, project, budget_s=min(spare, LEFTOVER_S))
+        return kept
+
+    async def _classify_all(
+        self, row: ConnectionRow, project: str, items: Sequence[WaitingEmail], started: float
+    ) -> tuple[int, int]:
+        """Classify ``items`` within the round's time; how many got a class, and how many wait."""
         own = await self._store.own_address(row)
         lists = await self._store.settings(row)
         settings = replace(lists, own_addresses=frozenset({own}) if own else frozenset())
         label = RULES_ONLY if self._classifier is None else self._classifier.label
         ruled = [(item, rule_verdict(facts_of(item), settings)) for item in items]
         ruled.sort(key=lambda pair: pair[1].mail_class is not MailClass.L4)  # severe first; else oldest first
-        started = self._monotonic()
         kept = escalated = failed = later = 0
         for item, rules in ruled:
             late = self._monotonic() - started >= self._budget_s
@@ -243,7 +287,7 @@ class TriageJob:
                 await self._severe(row, project, triage)
         say(self._log, "email_triaged", source=row.connector, project=project, count=kept, entries=escalated,
             failing=failed, skipped=later, model=label)  # fmt: skip
-        return kept
+        return kept, later
 
     async def _classify(  # the email, what the rules found, the lists, where it is, the round's time is up
         self,
@@ -281,17 +325,7 @@ class TriageJob:
 
     async def _severe(self, row: ConnectionRow, project: str, triage: Triage) -> None:
         """Tell the owner at once, with no content; a failure is logged, never retried."""
-        if self._alert is None:
-            say(self._log, "email_severe_not_alerted", source=row.connector, project=project,
-                code="briefing.no_topic")  # fmt: skip
-            return
-        try:
-            await self._alert(ALERT_TITLE, alert_text(await self._store.workspace_name(row), triage))
-        except SourceError as exc:
-            say(self._log, "email_severe_not_alerted", source=row.connector, project=project,
-                code=exc.reason_code)  # fmt: skip
-            return
-        say(self._log, "email_severe_alerted", source=row.connector, project=project)
+        await tell_owner(self._alert, lambda: self._store.workspace_name(row), row, project, triage)
 
 
 def _rules_detail(rule_ids: Sequence[str]) -> str:
@@ -366,6 +400,7 @@ class StoreTriage:
 __all__ = [
     "ALERT_TITLE",
     "DATA_CLOSED",
+    "LEFTOVER_S",
     "MODEL_ATTEMPTS",
     "MODEL_TIMEOUT_S",
     "PER_ROUND",
@@ -374,6 +409,7 @@ __all__ = [
     "Alert",
     "Classifier",
     "FailureKind",
+    "Leftover",
     "ModelClassifier",
     "ModelFailure",
     "StoreTriage",
@@ -381,4 +417,5 @@ __all__ = [
     "TriageStore",
     "alert_text",
     "facts_of",
+    "tell_owner",
 ]

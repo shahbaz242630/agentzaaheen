@@ -16,6 +16,7 @@ import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { AgentAsk } from "./AgentAsk";
 import { BoardPanel } from "./BoardPanel";
 import { EmailDraftGrant, EmailDraftsPanel } from "./EmailDraftsPanel";
+import { EmailRetriagePanel } from "./EmailRetriagePanel";
 import { EmailSettingsPanel } from "./EmailSettingsPanel";
 import { ProposalsPanel } from "./ProposalsPanel";
 import { ScoutPanel } from "./ScoutPanel";
@@ -316,6 +317,7 @@ export function AgentsPanel({ slug, name, askScout = false, onSetUpNames }: Prop
           <ProposalsPanel key={`proposals-${slug}`} slug={slug} name={name} />
           <EmailDraftsPanel key={`email-drafts-${slug}`} slug={slug} name={name} onSetUpNames={onSetUpNames} />
           <EmailSettingsPanel key={`email-settings-${slug}`} slug={slug} name={name} />
+          <EmailRetriagePanel key={`email-retriage-${slug}`} slug={slug} name={name} />
           <BoardPanel key={`board-${slug}`} slug={slug} name={name} />
         </div>
       </div>
