@@ -162,8 +162,76 @@ top of what Agent Zaaheen needs. It is much slower on a processor than on a grap
 4. In the page, open **Customize, Models**, add a model host with the address `http://model:8080`
    and press **Test**.
 
-To turn it off again, remove the `COMPOSE_PROFILES` line from `.env` and run
+(If `.env` already has a `COMPOSE_PROFILES` line, add to it with a comma: `COMPOSE_PROFILES=tunnel,local-model`.)
+
+To turn it off again, take `local-model` out of the `COMPOSE_PROFILES` line in `.env` and run
 `docker compose --profile local-model stop model`.
+
+## Cloudflare Tunnel (optional)
+
+A [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
+lets people open the page at your own `https://` address (for example `https://app.example.com`)
+with **nothing opened** on your router or firewall: the bundle's `tunnel` part (Cloudflare's own
+`cloudflared`, pinned to an exact version) only dials **out** to Cloudflare. Because the address
+points at the tunnel, not at a computer, moving to another computer needs no DNS change: the tunnel
+goes wherever the live copy is. It is **off unless you turn it on**.
+
+**Once, in Cloudflare** (a free account works; a person does this, the scripts never change your
+Cloudflare account):
+
+1. Zero Trust, **Networks, Tunnels, Create a tunnel**, type **Cloudflared**, give it a name. This is a
+   *remotely-managed* tunnel: its addresses are set in Cloudflare, not in a file here.
+2. On the install page Cloudflare shows a command with `--token eyJ...`. Copy the long text after
+   `--token`: that is the **tunnel token**. Treat it like a password.
+3. **Public hostnames, Add**: your address (for example `app.example.com`), service type **HTTP**,
+   URL **`app:8765`** (that is `http://app:8765`: the bundle's own name for the page; use your
+   `AGENTZAAHEEN_PORT` if you changed it). Not `localhost`: inside the bundle, `localhost` is the
+   tunnel itself.
+4. Strongly recommended: put the address behind **Cloudflare Access** (Zero Trust, Access,
+   Applications) so only your people reach the sign-in page.
+
+**On this computer**, give the token to the install script on its standard input (it is never on a
+command line, in `.env` or in a log):
+
+```
+./install.sh --tunnel-token-stdin                         # it asks; paste, press Enter (not shown)
+.\install.ps1 -TunnelTokenStdin                           # Windows
+```
+
+This saves the token **sealed with the vault master key** in the app data (`config/tunnel.sealed`),
+so every backup carries it, adds `tunnel` to `COMPOSE_PROFILES` in `.env`, and starts the tunnel.
+Then, on this computer's `http://localhost:8765`, save your address in **Customize, Settings, Site
+address** (until then the page answers only at localhost). A passkey belongs to one address, so set
+up a passkey at the new address too. Check: `docker compose logs --tail 20 tunnel` says
+`Registered tunnel connection`.
+
+Other commands: `./install.sh --tunnel` turns the tunnel on with the token already saved (one a
+restore brought); `./install.sh --no-tunnel` turns it off (the token stays saved); to remove the
+token: `docker compose exec -T app python -m tools.bundle_tunnel forget`; to see where it stands:
+`docker compose exec -T app python -m tools.bundle_tunnel status`.
+
+**Only a live copy runs the tunnel.** Two copies running one tunnel would split your visitors
+between two computers. So the token is handed to `cloudflared` only by a **live** copy, through a
+small folder kept in memory (never on disk, never in a backup). A copy in **standby** (after a
+restore, or with `AGENTZAAHEEN_STANDBY=1`) hands it nothing: `docker compose ps` shows `tunnel` as
+*restarting*, which is expected: it stops at once without a token and Docker tries again, waiting up
+to a minute. When the owner presses **Go live**, the copy hands the token over and the tunnel
+connects by itself within about a minute: no command to run.
+
+### Moving the tunnel to another computer
+
+`cloudflared` reads the token only when it starts, so the **old computer lets go first**:
+
+1. On the **old** computer: make the last backup, then switch it off: `docker compose down`
+   (or, to keep it as a spare in standby: put `AGENTZAAHEEN_STANDBY=1` in `.env`, run
+   `docker compose up -d app`, then `docker compose restart tunnel`: it now waits, held).
+2. On the **new** computer: `./install.sh --tunnel`, then `./restore.sh` with that backup. The token
+   comes with the backup; the restored copy is in standby, so its tunnel waits.
+3. On the new copy's page, press **Go live**. Within about a minute the tunnel connects from here.
+   Your address, DNS and Cloudflare Access stay exactly as they were.
+
+To go back, do the same the other way round. (Never run both copies live: if both connect, Cloudflare
+sends each visitor to either one.)
 
 ## Server lists (optional)
 
@@ -431,3 +499,6 @@ To remove the program but keep the data (to install again later): `docker compos
   password file: the database keeps the password it was made with.
 - The vault master key is made the first time Agent Zaaheen starts, inside its own Docker volume,
   and is saved only in your encrypted backups.
+- The Cloudflare Tunnel's token (when you use one) is kept sealed with the vault master key. Opened,
+  it exists only in a small in-memory folder that the app and the tunnel share, readable by them
+  only, and only while this copy is live. The tunnel publishes nothing on this computer.

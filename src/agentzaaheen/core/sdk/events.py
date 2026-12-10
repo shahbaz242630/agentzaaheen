@@ -990,6 +990,25 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Delete the file named standby in the app data folder, or this copy starts in standby again "
         "after a restart.",
     ),
+    # ---- the bundle's Cloudflare Tunnel (ADR-047 slice 3): only a live copy hands the tunnel its token
+    "tunnel_handed": LogEvent(
+        "info",
+        what="The Cloudflare Tunnel was handed its token: it connects within about a minute, and the site's "
+        "public address then reaches this copy.",
+        why="This copy is live (it started live, or the owner pressed Go live), and a tunnel token is saved "
+        "in its app data.",
+        next="Make sure no other copy of this install still runs the same tunnel: there, put it in standby "
+        "and run docker compose restart tunnel (or switch that box off).",
+    ),
+    "tunnel_not_handed": LogEvent(
+        "error",
+        what="The Cloudflare Tunnel could not be handed its token ({kind}), so the site's public address "
+        "does not reach this copy.",
+        why="The saved token could not be opened with this box's vault master key, or the tunnel's in-memory "
+        "folder could not be written.",
+        next="Save the token again with install.sh --tunnel-token-stdin (or install.ps1 -TunnelTokenStdin), "
+        "then restart: docker compose restart app.",
+    ),
     "standby_send_held": LogEvent(
         "info",
         what="A message was not sent ({kind}), because this copy is in standby.",

@@ -110,6 +110,23 @@ function Get-Setting([string]$Name) {
     return $value
 }
 
+# Whether the Compose profile $Name is on in .env's COMPOSE_PROFILES.
+function Test-ProfileOn([string]$Name) {
+    return (@((Get-Setting 'COMPOSE_PROFILES') -split ',' | ForEach-Object { $_.Trim() }) -contains $Name)
+}
+
+# Turn one Compose profile on or off in .env's COMPOSE_PROFILES, keeping the others as they are.
+# Docker Compose reads COMPOSE_PROFILES from .env, so every later "docker compose up" follows it.
+function Set-ComposeProfile([string]$Name, [bool]$On) {
+    $kept = @((Get-Setting 'COMPOSE_PROFILES') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne $Name })
+    if ($On) { $kept += $Name }
+    $lines = @(Get-Content -LiteralPath $EnvFile | Where-Object { -not $_.StartsWith('COMPOSE_PROFILES=') })
+    $lines += "COMPOSE_PROFILES=$($kept -join ',')"
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    # Written in place, so the file keeps the owner-only access install.ps1 gave it.
+    [System.IO.File]::WriteAllText($EnvFile, (($lines + '') -join "`n"), $utf8)
+}
+
 function Get-ProjectName {
     $name = Get-Setting 'COMPOSE_PROJECT_NAME'
     if ($name) { return $name } else { return 'agentzaaheen' }

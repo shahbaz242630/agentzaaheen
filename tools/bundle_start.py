@@ -33,6 +33,10 @@ bundle's settings instead of by hand:
   ``/data/docs-root``. ``slo.yaml`` reads the checker's D1 key and id saved on
   the page; ``otel.txt`` needs a key the bundle cannot take yet, so it stays
   off and says so.
+- **The Cloudflare Tunnel** (ADR-047 slice 3, ``tools.bundle_tunnel``): every
+  start first takes back the token handed to the ``tunnel`` service, so a copy
+  in standby never runs the tunnel; a live copy hands it over once its page is
+  up, and Go live does the same. One line at start says which.
 - **The phone switch**: ``AGENTZAAHEEN_SEND=1`` in ``.env`` is our server's
   ``--send`` (off by default): alerts and the briefing may go to the phone.
 - **The alert keys** (ntfy topic, Healthchecks briefing ping, the checker's D1
@@ -76,7 +80,7 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.store import StoreError
-from tools import config_folder, dashboard, laptop_db, vault_key
+from tools import bundle_tunnel, config_folder, dashboard, laptop_db, vault_key
 from tools.name_prints import make_key
 from tools.standby_file import FILE_NAME as STANDBY_FILE
 from tools.standby_file import put_standby_file
@@ -306,6 +310,7 @@ def main(  # noqa: PLR0913  # the outside world (files, env, the dashboard) is i
     routes_file: Path = ROUTES,
     secret_file: Path = SECRET_FILE,
     start: Callable[..., int] = dashboard.main,
+    tunnel_run: Path = bundle_tunnel.RUN,
 ) -> int:
     """Start Agent Zaaheen in the bundle; 1 (after saying why) if a setting is missing."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -322,6 +327,7 @@ def main(  # noqa: PLR0913  # the outside world (files, env, the dashboard) is i
         options = plan(env, data, routes, keys)
         vault_key_ready(data / "keys" / "vault.key")
         standby_ready(env, data)
+        bundle_tunnel.withdraw(tunnel_run)  # only a live copy hands it over again, once its page is up
     except (NotReadyError, OSError) as exc:
         print(f"bundle: not started: {exc}.")
         return 1
@@ -335,11 +341,15 @@ def main(  # noqa: PLR0913  # the outside world (files, env, the dashboard) is i
         )
     )
 
+    print(f"bundle: {bundle_tunnel.start_line(data)}")
+
     async def prepare() -> SecretStr | None:
         return await set_up_with_tries(admin)
 
     # No secret is handed on: the dashboard reads keys from the vault, set up in the page.
-    result: int = start(options, environ=keys, prepare=prepare)
+    result: int = start(
+        options, environ=keys, prepare=prepare, when_live=bundle_tunnel.when_live(data, tunnel_run)
+    )
     return result
 
 

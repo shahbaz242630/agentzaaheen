@@ -49,6 +49,32 @@ setting() {
 	sed -n "s/^$1=//p" "$BUNDLE_DIR/.env" | tail -n 1
 }
 
+# Turn one Compose profile ($1) on or off ($2) in .env's COMPOSE_PROFILES, keeping the others as they are.
+# Docker Compose reads COMPOSE_PROFILES from .env, so every later "docker compose up" follows it.
+set_profile() {
+	local now kept='' p list
+	now=$(setting COMPOSE_PROFILES)
+	IFS=, read -ra list <<<"$now"
+	for p in "${list[@]}"; do
+		[ -z "$p" ] || [ "$p" = "$1" ] || kept="${kept:+$kept,}$p"
+	done
+	[ "$2" = off ] || kept="${kept:+$kept,}$1"
+	(
+		umask 077 # only this user may read the file
+		grep -v '^COMPOSE_PROFILES=' "$BUNDLE_DIR/.env" >"$BUNDLE_DIR/.env.new" || true
+		printf 'COMPOSE_PROFILES=%s\n' "$kept" >>"$BUNDLE_DIR/.env.new"
+	)
+	mv "$BUNDLE_DIR/.env.new" "$BUNDLE_DIR/.env"
+}
+
+# Whether the Compose profile $1 is on in .env.
+profile_on() {
+	case ",$(setting COMPOSE_PROFILES)," in
+	*",$1,"*) return 0 ;;
+	esac
+	return 1
+}
+
 need_env() {
 	[ -f "$BUNDLE_DIR/.env" ] || fail "there is no .env next to compose.yaml, so Agent Zaaheen is not installed here. Run ./install.sh first."
 	[ -s "$BUNDLE_DIR/secrets/db_password" ] ||

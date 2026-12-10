@@ -512,8 +512,13 @@ def main(  # noqa: PLR0913  # the real world (files, server, env, network, clock
     transport: httpx.AsyncBaseTransport | None = None,
     clock: Clock = utc_now,
     prepare: Prepare = laptop_db.prepare,
+    when_live: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
-    """Start the dashboard; 1 if the UI is not built, a read failed, or a token or the database is missing."""
+    """Start the dashboard; 1 if the UI is not built, a read failed, or a token or the database is missing.
+
+    ``when_live`` runs once this copy is live: at start, or at Go live when it started in standby (ADR-047;
+    the bundle hands its Cloudflare Tunnel the token this way, ``tools.bundle_tunnel``).
+    """
     ns = _parser().parse_args(argv)
     done = _preflight(ns, static_dir)
     if done is not None:
@@ -532,7 +537,14 @@ def main(  # noqa: PLR0913  # the real world (files, server, env, network, clock
         return 1
     try:
         return _start(
-            ns, env, static_dir=static_dir, serve=serve, transport=transport, clock=clock, prepare=prepare
+            ns,
+            env,
+            static_dir=static_dir,
+            serve=serve,
+            transport=transport,
+            clock=clock,
+            prepare=prepare,
+            when_live=when_live,
         )
     finally:
         if tracing is not None:
@@ -843,6 +855,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     transport: httpx.AsyncBaseTransport | None,
     clock: Clock,
     prepare: Prepare,
+    when_live: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
     """Read what was asked for, wire the switches and the chat, then serve."""
     registry = load_plugins([b.expanduser() for b in ns.bundles])
@@ -1199,20 +1212,23 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         on_start=_site_first(
             site_address,
             standby.gate(
-                joined_start(
-                    _starter(
-                        summaries,
-                        monitoring,
-                        sweep,
-                        docs,
-                        drift,
-                        company=company,
-                        folders=folder_index,
-                        retest=retest,
-                        names=names_daily,
-                        reembed=reembed,
+                _live_first(
+                    when_live,
+                    joined_start(
+                        _starter(
+                            summaries,
+                            monitoring,
+                            sweep,
+                            docs,
+                            drift,
+                            company=company,
+                            folders=folder_index,
+                            retest=retest,
+                            names=names_daily,
+                            reembed=reembed,
+                        ),
+                        wiring,
                     ),
-                    wiring,
                 )
             ),
         ),
@@ -1815,6 +1831,21 @@ def _library(folder: Path) -> RoleLibrary:
     for problem in library.problems:
         print(f"dashboard: role {problem.id or folder.name} not used: {problem.message}.")
     return library
+
+
+def _live_first(
+    first: Callable[[], Awaitable[None]] | None, then: Callable[[], Awaitable[None]] | None
+) -> Callable[[], Awaitable[None]] | None:
+    """The live copy's start: ``first`` (the bundle's tunnel hand-over), then the jobs (ADR-047)."""
+    if first is None:
+        return then
+
+    async def start() -> None:
+        await first()
+        if then is not None:
+            await then()
+
+    return start
 
 
 def _site_first(

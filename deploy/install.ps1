@@ -6,9 +6,33 @@
 #
 # Optional, only for the first run: $env:AGENTZAAHEEN_PORT = '9000'; .\install.ps1 uses another port.
 # If Windows refuses to run scripts: powershell -ExecutionPolicy Bypass -File .\install.ps1
+#
+# Cloudflare Tunnel (optional; README.md, "Cloudflare Tunnel"), at any run:
+#   .\install.ps1 -TunnelTokenStdin   save the tunnel's token (pasted, or piped in) and turn the tunnel on
+#   .\install.ps1 -Tunnel             turn the tunnel on with the token already saved (one a restore brought)
+#   .\install.ps1 -NoTunnel           turn the tunnel off (the saved token is kept)
+# The token is read from standard input only, never from the command line, and never shown or logged.
+
+param([switch]$TunnelTokenStdin, [switch]$Tunnel, [switch]$NoTunnel)
 
 $Who = 'install'
 . (Join-Path $PSScriptRoot 'common.ps1')
+
+if ($NoTunnel -and ($Tunnel -or $TunnelTokenStdin)) {
+    Stop-WithMessage 'choose -NoTunnel or -Tunnel / -TunnelTokenStdin, not both. Nothing was changed.'
+}
+$token = ''
+if ($TunnelTokenStdin) {
+    # Read first, before anything else could use standard input. Not shown when typed or pasted.
+    if ([Console]::IsInputRedirected) {
+        $token = [Console]::In.ReadLine()
+    } else {
+        $secure = Read-Host -AsSecureString "${Who}: paste the tunnel token (it starts with eyJ; it is not shown), then press Enter"
+        $token = (New-Object System.Net.NetworkCredential('', $secure)).Password
+        Remove-Variable secure
+    }
+    if (-not $token -or -not $token.Trim()) { Stop-WithMessage 'no tunnel token was given on standard input. Nothing was changed.' }
+}
 
 Assert-Docker
 Write-Step 'Docker and Docker Compose are ready.'
@@ -99,8 +123,17 @@ if (Test-Path -LiteralPath $EnvFile) {
     Write-Step 'wrote the settings file .env (only you can read it).'
 }
 
+if ($Tunnel -or $TunnelTokenStdin) {
+    Set-ComposeProfile 'tunnel' $true
+    Write-Step 'the Cloudflare Tunnel is on (COMPOSE_PROFILES in .env); only a live copy hands it its token.'
+} elseif ($NoTunnel) {
+    Set-ComposeProfile 'tunnel' $false
+    Write-Step 'the Cloudflare Tunnel is off (COMPOSE_PROFILES in .env); its saved token is kept.'
+    [void](Test-Program 'docker' @('compose', '--profile', 'tunnel', 'rm', '--stop', '--force', 'tunnel'))
+}
+
 $image = Get-Setting 'AGENTZAAHEEN_IMAGE'
-$current = "$(Get-ProjectName)-app:current"
+$current ="$(Get-ProjectName)-app:current"
 if (-not $image) {
     Write-Step 'AGENTZAAHEEN_IMAGE in .env is empty, so Agent Zaaheen is built from the code in this folder.'
     Write-Step 'starting Agent Zaaheen (the first time, Docker builds it first: this can take 5 to 15 minutes)...'
@@ -116,6 +149,25 @@ if (-not (Invoke-Program 'docker' @('compose', 'up', '-d'))) {
 if (-not (Wait-Healthy)) {
     Show-Unhealthy
     exit 1
+}
+
+if ($token) {
+    # Through a pipe into the app, so the token is never on a command line.
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $token.Trim() | & docker compose exec -T app python -m tools.bundle_tunnel set
+        $ok = ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $saved
+    }
+    $token = ''
+    if (-not $ok) { Stop-WithMessage 'the tunnel token was not saved (the line above says why). Agent Zaaheen itself is running.' }
+}
+if (Test-ProfileOn 'tunnel') {
+    $port = Get-Setting 'AGENTZAAHEEN_PORT'
+    if (-not $port) { $port = '8765' }
+    Write-Step "Cloudflare Tunnel: in Cloudflare (Zero Trust, Networks, Tunnels, this tunnel, Public hostnames), each address must point to the service http://app:$port. Then save that https address as the site address on the page."
 }
 
 $address = Get-PageAddress

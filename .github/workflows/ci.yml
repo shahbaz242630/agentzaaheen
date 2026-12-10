@@ -137,10 +137,11 @@ jobs:
           persist-credentials: false
       - name: Shell scripts (shellcheck)
         run: shellcheck --external-sources --source-path=deploy deploy/*.sh
-      - name: Compose file is valid (with and without the local-model profile)
+      - name: Compose file is valid (with and without the local-model and tunnel profiles)
         run: |
           docker compose -f deploy/compose.yaml config --quiet
           docker compose -f deploy/compose.yaml --profile local-model config --quiet
+          docker compose -f deploy/compose.yaml --profile tunnel config --quiet
       - name: Build the image (local only; images.yml publishes and signs on a release tag)
         run: docker build --file deploy/Dockerfile --tag agentzaaheen-app:current .
       - name: The image runs as a user that is not root

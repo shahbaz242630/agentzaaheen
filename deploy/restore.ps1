@@ -75,5 +75,15 @@ if (-not (Wait-Healthy)) {
     Show-Unhealthy
     exit 1
 }
+if (Test-ProfileOn 'tunnel') {
+    # cloudflared reads its token only when it starts: restarted now, it finds none (a restored copy is in
+    # standby) and waits, so this box can never take visitors from the live one. Go live hands it the token.
+    Write-Step 'restarting the Cloudflare Tunnel so it lets go: it waits, held, until Go live on the page.'
+    if (-not (Invoke-Program 'docker' @('compose', 'restart', 'tunnel'))) {
+        Write-Step 'NOTE: the tunnel could not be restarted; run: docker compose restart tunnel'
+    }
+} else {
+    Write-Step 'if the old box ran the Cloudflare Tunnel, the backup brought its token: .\install.ps1 -Tunnel turns it on here (held until Go live).'
+}
 Write-Step "restored. Agent Zaaheen is running at $(Get-PageAddress); sign in with a passkey from the backup."
 Write-Step "it starts in standby: it reads no mailbox and sends nothing. When this copy should take over, switch the old one off, then press Go live on the dashboard (the owner's passkey)."
