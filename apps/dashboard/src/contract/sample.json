@@ -1057,7 +1057,7 @@
         "where": "local",
         "available": false,
         "default": true,
-        "note": "Free and open. Runs on hardware you own, never in the cloud."
+        "note": "Free and open."
       },
       {
         "id": "cloud-claude",

@@ -61,7 +61,7 @@ class SamplePortfolio:
                     where="local",
                     available=False,
                     default=True,
-                    note="Free and open. Runs on hardware you own, never in the cloud.",
+                    note="Free and open.",
                 ),
                 ModelChoice(
                     id="cloud-claude",
