@@ -167,6 +167,91 @@ top of what Agent Zaaheen needs. It is much slower on a processor than on a grap
 To turn it off again, take `local-model` out of the `COMPOSE_PROFILES` line in `.env` and run
 `docker compose --profile local-model stop model`.
 
+## Model on this machine, core in the bundle (Linux, advanced)
+
+For a server that **already runs** its model servers (llama.cpp's `llama-server`) and SearXNG
+outside Docker, and wants Agent Zaaheen itself in the bundle **without a second copy of the model**
+(a large model holds most of the memory). Most people want the `local-model` part above instead.
+
+Inside the bundle, `127.0.0.1` is the app's own container, not this computer. The app reaches this
+computer at **`host.docker.internal`** instead. A model key may go there over plain `http`, but only
+when that name is the app container's **own gateway**: the very computer it runs on (ADR-SEC-018
+§6). Agent Zaaheen checks this itself, every time: the name must be exactly `host.docker.internal`,
+the app must be in a container, the container must have exactly one default route, and every
+address the name looks up to must be that route's gateway. The model's requests are then sent to
+that gateway's number itself. Cloudflare Access's token never goes over plain `http`.
+
+Docker's own `host-gateway` is the default bridge (`docker0`, usually `172.17.0.1`), but the bundle's
+app sits on the bundle's network, whose gateway is another address. So you tell the bundle which one,
+and your model servers listen there. One address for everything: simplest, and the only one that
+passes the check.
+
+**Not on Windows or macOS yet:** Docker Desktop's `host.docker.internal` is the desktop computer,
+not the container's gateway inside Desktop's virtual machine, so this setup is refused there
+(ADR-047 slice 7 decides).
+
+**1. Find the bundle network's gateway and bridge** (the bundle must have started once):
+
+```
+GW=$(docker network inspect agentzaaheen_default --format '{{(index .IPAM.Config 0).Gateway}}')
+BR=br-$(docker network inspect agentzaaheen_default --format '{{.Id}}' | cut -c1-12)
+echo "$GW $BR"          # for example: 172.18.0.1 br-0123456789ab
+```
+
+It stays the same while the bundle's network exists (updates and restarts keep it). Only removing
+the network (`docker compose down`, uninstall) can change it: then do steps 1 to 4 again.
+
+**2. Tell the bundle.** Add to `.env`, then run `docker compose up -d app`:
+
+```
+AGENTZAAHEEN_HOST_GATEWAY=172.18.0.1        # your $GW
+```
+
+**3. Make the model servers listen on that address, never on `0.0.0.0`.** `llama-server` listens on
+exactly one address (`--host`), so it moves from `127.0.0.1` to `$GW`: in each llama-server's
+service, change `--host 127.0.0.1` to `--host 172.18.0.1` (your `$GW`), keep `--port` and
+`--api-key-file` as they are. In systemd, add `After=docker.service` and `Restart=on-failure` to the
+unit: the bridge address exists only once Docker has started. Then anything else on this computer
+that used `127.0.0.1:<port>` must use `$GW:<port>`; on our kind of server that is **the host's own
+`cloudflared`**: change its ingress for the model (`service: http://127.0.0.1:8766`, and `:8767`)
+to `http://172.18.0.1:8766` (and `:8767`) and restart it. It still reaches the address: it is on
+this computer. (A second listener on `127.0.0.1` would need an extra relay program; one address is
+simpler and nothing else needs loopback.)
+
+**SearXNG** in its own Docker project (for example `compose-searxng-1`, published on
+`127.0.0.1:8768`): Docker can publish one port on two addresses, so keep loopback and **add** the
+gateway in that project's compose file, then `docker compose up -d` there:
+
+```
+    ports:
+      - "127.0.0.1:8768:8080"
+      - "172.18.0.1:8768:8080"      # your $GW
+```
+
+**4. The firewall keeps the ports off every other interface.** A computer may accept a packet for
+any of its addresses on any interface, so with `ufw` (default: deny incoming) allow these ports only
+**from the bridge**, to the gateway:
+
+```
+sudo ufw allow in on "$BR" to "$GW" port 8766:8768 proto tcp comment 'Agent Zaaheen bundle to host models'
+sudo ufw status numbered                    # no rule may open 8766-8768 on the public interface
+```
+
+Check from the app's container (no key needed for this one):
+`docker compose exec -T app python -c "import urllib.request as u; print(u.urlopen('http://host.docker.internal:8766/health').status)"`
+prints `200`. A refused or timed-out connection means the listener or the firewall rule is not
+right yet.
+
+**5. Re-point the hosts in the page**, Customize, Models, one host at a time:
+
+1. **Add** a host: address `http://host.docker.internal:8766` (chat; `:8767` for meaning; `:8768`
+   kind SearXNG for search), trust **private**, the same upstream model name, and the model key
+   (SearXNG takes none). Press **Test**: it must pass. "A key goes over plain http only to this
+   machine or a compose service" means step 1 or 2 is not right (`AGENTZAAHEEN_HOST_GATEWAY` must
+   be exactly the bundle's gateway).
+2. **Move the jobs** (chat levels, meaning, search) from the old `127.0.0.1` host to the new one.
+3. **Remove** the old `127.0.0.1` host: from inside the bundle it never answered.
+
 ## Cloudflare Tunnel (optional)
 
 A [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)
@@ -502,3 +587,7 @@ To remove the program but keep the data (to install again later): `docker compos
 - The Cloudflare Tunnel's token (when you use one) is kept sealed with the vault master key. Opened,
   it exists only in a small in-memory folder that the app and the tunnel share, readable by them
   only, and only while this copy is live. The tunnel publishes nothing on this computer.
+- A model key goes over plain `http` only to the app's own container (`127.0.0.1`), a part of the
+  bundle (`http://model:8080`), or `host.docker.internal` when that name is the container's own
+  gateway, this very computer ("Model on this machine, core in the bundle"). Anything else needs
+  `https`. Cloudflare Access's token never goes over plain `http`.

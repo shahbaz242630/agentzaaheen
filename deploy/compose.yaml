@@ -79,6 +79,13 @@ services:
     # The same port inside and out: a passkey belongs to one exact address (http://localhost:PORT).
     ports:
       - "${AGENTZAAHEEN_BIND:-127.0.0.1}:${AGENTZAAHEEN_PORT:-8765}:${AGENTZAAHEEN_PORT:-8765}"
+    # "host.docker.internal" is this computer, for a model server or SearXNG running outside the bundle
+    # (README.md, "Model on this machine, core in the bundle"). Docker Desktop has the name already; on
+    # Linux this adds it. host-gateway is Docker's default bridge (docker0); a key goes to the name only
+    # when it is this container's own gateway (ADR-SEC-018 section 6), so a Linux server with a keyed
+    # model sets AGENTZAAHEEN_HOST_GATEWAY in .env to the bundle network's gateway address.
+    extra_hosts:
+      - "host.docker.internal:${AGENTZAAHEEN_HOST_GATEWAY:-host-gateway}"
     volumes:
       - app-data:/data # the vault master key, the customer-name key, the logs, config/ (server lists)
       - backup-work:/backup-work

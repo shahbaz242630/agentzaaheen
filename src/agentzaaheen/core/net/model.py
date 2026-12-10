@@ -18,10 +18,17 @@ only means anything through the tunnel). A token that cannot be opened ends the
 call as ``net.auth`` before anything is sent. The model itself answers only
 calls that carry its own key: with ``model_key``, that key is opened the same
 way for each call and sent as ``Authorization: Bearer``. The key (``model_key``
-or ``api_key``) may go over plain http, but only to ``127.0.0.1`` with a port,
-the one plain-http address this client accepts: loopback never leaves the
-machine (ADR-046 slice 3's rule, as in :mod:`~agentzaaheen.core.net.model_probe`).
-Our server's own llama-servers answer only calls that carry it.
+or ``api_key``) may go over plain http, but only to ``127.0.0.1`` with a port:
+loopback never leaves the machine (ADR-046 slice 3's rule, as in
+:mod:`~agentzaaheen.core.net.model_probe`). Our server's own llama-servers
+answer only calls that carry it. The one other plain-http address is
+``http://host.docker.internal:<port>`` (ADR-SEC-018 §6): the bundle's app, in
+Docker, reaching a model server or SearXNG running natively on the same
+machine. It is accepted only inside a container whose default-route gateway
+is known (``core.net.host_gateway``), and every request then goes to that
+gateway's number itself, never to whatever the name looks up to, so neither
+the key nor the words can go anywhere but the machine the container runs on.
+The Access token never goes over plain http, to either.
 
 The answer is asked for as a stream (``stream: true``). Cloudflare drops a
 request whose answer has not started within about 100 seconds, and a long
@@ -71,6 +78,8 @@ from agentzaaheen.core.net.client import (
     refuse_status,
 )
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
+from agentzaaheen.core.net.host_gateway import HOST_GATEWAY_NAME, GatewaySource, is_this_machine, this_machine
+from agentzaaheen.core.net.public import Resolver, resolve
 from agentzaaheen.core.sdk import SourceError, elapsed_ms, get_logger, say, span
 
 LOOPBACK = "127.0.0.1"
@@ -186,10 +195,11 @@ AccessSource = Callable[[], Awaitable[AccessToken]]
 KeySource = Callable[[], Awaitable[SecretStr]]
 
 
-def check_model_url(base_url: str, allowed_hosts: frozenset[str]) -> str:
+def check_model_url(base_url: str, allowed_hosts: frozenset[str], *, gateway: str | None = None) -> str:
     """Return the cleaned base url, or raise ``NetError(BLOCKED)``.
 
-    Plain http is allowed only to ``127.0.0.1`` with an explicit port; anything
+    Plain http is allowed only to ``127.0.0.1`` with an explicit port, or to ``host.docker.internal``
+    with an explicit port when ``gateway`` (this container's default-route gateway) is known; anything
     else must be https to a named, allowlisted host.
     """
     parts = urlsplit(base_url)
@@ -198,9 +208,15 @@ def check_model_url(base_url: str, allowed_hosts: frozenset[str]) -> str:
     if parts.query or parts.fragment or parts.path.strip("/"):
         raise NetError(NetErrorCode.BLOCKED, "a model url is just a scheme, host and port")
     if parts.scheme == "http":
-        if parts.hostname != LOOPBACK or parts.port is None:
+        try:
+            port = parts.port
+        except ValueError:
+            raise NetError(NetErrorCode.BLOCKED, "the port is not a number") from None
+        if port is not None and parts.hostname == HOST_GATEWAY_NAME and gateway is not None:
+            return f"http://{HOST_GATEWAY_NAME}:{port}"
+        if parts.hostname != LOOPBACK or port is None:
             raise NetError(NetErrorCode.BLOCKED, "plain http is only for 127.0.0.1 with a port")
-        return f"http://{LOOPBACK}:{parts.port}"
+        return f"http://{LOOPBACK}:{port}"
     if parts.scheme != "https":
         raise NetError(NetErrorCode.BLOCKED, "only https (or http to 127.0.0.1) is allowed")
     if parts.port is not None and parts.port != 443:
@@ -216,12 +232,12 @@ def check_model_name(model: str) -> str:
     return model
 
 
-def _is_loopback(base: str) -> bool:
-    host = urlsplit(base).hostname or ""
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+def _target(base: str, gateway: str | None) -> str:
+    """Where requests go: ``base`` itself, or for ``host.docker.internal`` the gateway's number (pinned)."""
+    parts = urlsplit(base)
+    if parts.hostname == HOST_GATEWAY_NAME and gateway is not None:
+        return f"http://{ipaddress.ip_address(gateway)}:{parts.port}"
+    return base
 
 
 class ModelClient:
@@ -239,10 +255,15 @@ class ModelClient:
         timeout_s: float = 180.0,
         max_response_bytes: int = 1024 * 1024,
         transport: httpx.AsyncBaseTransport | None = None,
+        gateway: GatewaySource = this_machine,
+        resolver: Resolver = resolve,
     ) -> None:
-        self._base = check_model_url(base_url, allowed_hosts)
+        number = gateway() if urlsplit(base_url).hostname == HOST_GATEWAY_NAME else None
+        self._base = check_model_url(base_url, allowed_hosts, gateway=number)
+        self._target = _target(self._base, number)  # what requests connect to; ``_base`` names it in logs
+        self._resolver = resolver
         self._model = check_model_name(model)
-        if access is not None and _is_loopback(self._base):
+        if access is not None and urlsplit(self._base).scheme == "http":
             # Cloudflare's token only means anything through the tunnel: never over plain http.
             raise NetError(NetErrorCode.BLOCKED, "the access token is never sent over plain http")
         if api_key is not None and model_key is not None:
@@ -334,12 +355,13 @@ class ModelClient:
         params = {"q": words, "format": "json", "safesearch": "1"}
         try:
             with span(f"GET {host}", kind="client", attributes={"server.address": host}):
+                await self._on_this_machine()
                 headers = await self._access_headers()
                 try:
                     async with (
                         asyncio.timeout(SEARCH_DEADLINE_S),
                         self._http.stream(
-                            "GET", self._base + SEARCH_PATH, params=params, headers=headers
+                            "GET", self._target + SEARCH_PATH, params=params, headers=headers
                         ) as response,
                     ):
                         refuse_status(response.status_code)
@@ -368,11 +390,12 @@ class ModelClient:
 
     async def _post(self, path: str, body: dict[str, object], limit: int) -> bytes:
         """One plain (not streamed) POST to ``path``; the capped body of a 200 answer."""
+        await self._on_this_machine()
         headers = await self._access_headers() | await self._key_header()
         try:
             async with (
                 asyncio.timeout(self._deadline_s),
-                self._http.stream("POST", self._base + path, json=body, headers=headers) as response,
+                self._http.stream("POST", self._target + path, json=body, headers=headers) as response,
             ):
                 refuse_status(response.status_code)
                 return await read_capped(response, limit)
@@ -382,9 +405,10 @@ class ModelClient:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the model server") from None
 
     async def _ask(self, body: dict[str, object]) -> str:
+        await self._on_this_machine()
         headers = await self._access_headers() | await self._key_header()
         try:
-            url = self._base + CHAT_PATH
+            url = self._target + CHAT_PATH
             async with (
                 asyncio.timeout(self._deadline_s),
                 self._http.stream("POST", url, json=body, headers=headers) as response,
@@ -398,6 +422,23 @@ class ModelClient:
         except httpx.TransportError:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the model server") from None
         return _first_answer(decode_object(raw))
+
+    async def _on_this_machine(self) -> None:
+        """For ``host.docker.internal``, before each call: the name must still mean the gateway (§6).
+
+        Requests go to the gateway's number whatever the name says; this keeps the address the owner
+        tested (the Test's probe follows the name) and the one the calls reach the same machine.
+        """
+        if self._target == self._base:
+            return
+        try:
+            numbers = await self._resolver(HOST_GATEWAY_NAME)
+        except (OSError, UnicodeError):
+            raise NetError(NetErrorCode.UNAVAILABLE, "the name could not be found") from None
+        if not is_this_machine(numbers, urlsplit(self._target).hostname):
+            raise NetError(
+                NetErrorCode.BLOCKED, "host.docker.internal is not the machine this container runs on"
+            )
 
     async def _access_headers(self) -> dict[str, str]:
         """Cloudflare's two headers for this one call, or none without ``access``."""

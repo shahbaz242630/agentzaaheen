@@ -12,6 +12,11 @@ address is checked (:func:`check_address`, then :func:`pin`):
   single-label compose name such as ``ollama`` follows the same rule).
 - A key or token goes over plain http only to this machine (every address
   loopback) or to a compose service name (one label, every address private).
+  One more case for the model key alone (ADR-SEC-018 §6): the bundle's app,
+  in Docker, reaching a model server running natively on the same machine at
+  exactly ``host.docker.internal``, when every address that name resolves to
+  is the container's own default-route gateway (``core.net.host_gateway``).
+  The Cloudflare Access token never goes there over plain http.
 - Never: a user or password in the address, a path, query or fragment, the
   ports of SSH, Postgres or Redis (22, 5432, 6379), a cloud metadata name, or
   a link-local or metadata address.
@@ -47,6 +52,7 @@ import httpx
 
 from agentzaaheen.core.net.client import decode_object, read_capped, refuse_status
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
+from agentzaaheen.core.net.host_gateway import HOST_GATEWAY_NAME, GatewaySource, is_this_machine, this_machine
 from agentzaaheen.core.net.model import (
     ACCESS_ID_HEADER,
     ACCESS_SECRET_HEADER,
@@ -109,6 +115,7 @@ class CheckedAddress:
     port: int
     trust: Trust
     carries_key: bool
+    carries_access: bool = False  # Cloudflare Access's token (``carries_key`` is true with it too)
 
     @property
     def host_header(self) -> str:
@@ -122,8 +129,14 @@ class CheckedAddress:
         return "." not in self.host and not is_ip_literal(self.host)
 
 
-def check_address(base_url: str, trust: Trust, *, carries_key: bool) -> CheckedAddress:
-    """The address's shape for this trust class, or ``NetError(BLOCKED)``; no lookup is made here."""
+def check_address(
+    base_url: str, trust: Trust, *, carries_key: bool, carries_access: bool = False
+) -> CheckedAddress:
+    """The address's shape for this trust class, or ``NetError(BLOCKED)``; no lookup is made here.
+
+    ``carries_key`` is true when anything secret goes with the requests (a key or the Access token);
+    ``carries_access`` says the Access token is among it.
+    """
     parts = urlsplit(base_url)
     try:
         port = parts.port
@@ -156,14 +169,19 @@ def check_address(base_url: str, trust: Trust, *, carries_key: bool) -> CheckedA
         host=host,
         port=port,
         trust=trust,
-        carries_key=carries_key,
+        carries_key=carries_key or carries_access,
+        carries_access=carries_access,
     )
 
 
-async def pin(address: CheckedAddress, resolver: Resolver) -> tuple[AddressClass, str]:
+async def pin(
+    address: CheckedAddress, resolver: Resolver, *, gateway: GatewaySource | None = None
+) -> tuple[AddressClass, str]:
     """Which side of the network the host is on, and the one number to connect to; else ``NetError``.
 
-    Made again before every request, so the caller can check the side has not changed.
+    Made again before every request, so the caller can check the side has not changed. ``gateway``
+    says which number is the machine this container runs on (read only for ``host.docker.internal``;
+    by default :func:`~agentzaaheen.core.net.host_gateway.this_machine`).
     """
     numbers: list[str]
     side: AddressClass
@@ -175,11 +193,18 @@ async def pin(address: CheckedAddress, resolver: Resolver) -> tuple[AddressClass
         side, numbers = await address_class(address.host, resolver)
     if address.carries_key and address.scheme == "http":
         local = all(is_loopback(number) for number in numbers)
-        if not (local or address.compose_name):
+        if not (local or address.compose_name or _docker_host(address, numbers, gateway)):
             raise NetError(
                 NetErrorCode.BLOCKED, "a key goes over plain http only to this machine or a compose service"
             )
     return side, sorted(numbers, key=lambda number: ":" in number)[0]  # IPv4 first
+
+
+def _docker_host(address: CheckedAddress, numbers: list[str], gateway: GatewaySource | None) -> bool:
+    """ADR-SEC-018 §6: the model key (never the Access token) to the container's own host machine."""
+    if address.host != HOST_GATEWAY_NAME or address.carries_access:
+        return False
+    return is_this_machine(numbers, (gateway or this_machine)())
 
 
 @dataclass(frozen=True)
@@ -235,7 +260,9 @@ class ModelProbe:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> ModelProbe:
         """A probe for ``base_url``, once its address passed every rule; else ``NetError`` (nothing sent)."""
-        address = check_address(base_url, trust, carries_key=access is not None or model_key is not None)
+        address = check_address(
+            base_url, trust, carries_key=model_key is not None, carries_access=access is not None
+        )
         try:
             async with asyncio.timeout(LIST_DEADLINE_S):
                 side, _ = await pin(address, resolver)

@@ -195,6 +195,82 @@ def test_a_key_goes_over_plain_http_only_to_loopback_or_a_compose_name() -> None
     assert _pin("http://gpu.lan:8080", "private", LAN, key=False) == ("private", "192.168.1.20")
 
 
+# ---------------------------------------------------------------- this machine from inside Docker (§6)
+
+DOCKER_HOST = "http://host.docker.internal:8766"
+GATEWAY = "172.18.0.1"  # the bundle network's gateway, as /proc/net/route gives it
+
+
+def _gateway(number: str | None) -> Callable[[], str | None]:
+    return lambda: number
+
+
+def _docker(
+    resolver: Resolver, gateway: str | None, *, access: bool = False, url: str = DOCKER_HOST
+) -> Coroutine[Any, Any, tuple[str, str]]:
+    address = check_address(url, "private", carries_key=not access, carries_access=access)
+    return pin(address, resolver, gateway=_gateway(gateway))
+
+
+def test_a_key_goes_to_host_docker_internal_only_when_it_is_this_containers_gateway() -> None:
+    assert run(_docker(answers(GATEWAY), GATEWAY)) == ("private", GATEWAY)
+    assert run(_docker(answers(GATEWAY, GATEWAY), GATEWAY)) == ("private", GATEWAY)
+    refusals = [
+        (answers(GATEWAY), None),  # no gateway known: Windows, macOS, not in a container
+        (answers("172.17.0.1"), GATEWAY),  # Docker's default bridge, not this container's route
+        (answers(GATEWAY, "192.168.1.20"), GATEWAY),  # one answer elsewhere on the network
+        (answers("192.168.65.254"), GATEWAY),  # Docker Desktop's host: slice 7 decides
+    ]
+    for resolver, gateway in refusals:
+        error = refused(_docker(resolver, gateway))
+        assert error.net_code is NetErrorCode.BLOCKED
+        assert "only to this machine or a compose service" in str(error)
+
+
+def test_only_the_exact_name_gets_the_gateway_case() -> None:
+    for url in (
+        "http://docker.internal:8766",
+        "http://host.docker.internal.example.com:8766",
+        f"http://{GATEWAY}:8766",
+    ):
+        error = refused(_docker(answers(GATEWAY), GATEWAY, url=url))
+        assert error.net_code is NetErrorCode.BLOCKED
+    # the name is compared lower-case and without its final dot, as every host is
+    assert run(_docker(answers(GATEWAY), GATEWAY, url="http://HOST.docker.internal.:8766")) == (
+        "private",
+        GATEWAY,
+    )
+    # without a key the usual private rule holds, gateway or not
+    assert _pin(DOCKER_HOST, "private", answers("172.17.0.1"), key=False) == ("private", "172.17.0.1")
+
+
+def test_the_access_token_never_goes_to_host_docker_internal_over_http() -> None:
+    error = refused(_docker(answers(GATEWAY), GATEWAY, access=True))
+    assert error.net_code is NetErrorCode.BLOCKED
+    checked = check_address(DOCKER_HOST, "private", carries_key=False, carries_access=True)
+    assert checked.carries_key
+    assert checked.carries_access
+
+
+def test_the_probe_reads_the_containers_gateway_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"data": [{"id": "local"}]})
+
+    monkeypatch.setattr(model_probe, "this_machine", _gateway(GATEWAY))
+    found = ask(DOCKER_HOST, handler, lambda probe: probe.models(), resolver=answers(GATEWAY), key=_key)
+    assert found.names == ("local",)
+    assert str(sent[0].url) == f"http://{GATEWAY}:8766/v1/models"
+    assert sent[0].headers["Authorization"] == f"Bearer {FAKE_KEY}"
+    assert sent[0].headers["Host"] == "host.docker.internal:8766"
+    monkeypatch.setattr(model_probe, "this_machine", _gateway(None))
+    with pytest.raises(NetError):
+        ask(DOCKER_HOST, handler, lambda probe: probe.models(), resolver=answers(GATEWAY), key=_key)
+    assert len(sent) == 1  # refused before anything was sent
+
+
 def test_a_refused_address_sends_nothing() -> None:
     def never(request: httpx.Request) -> httpx.Response:
         raise AssertionError("nothing may be sent")
