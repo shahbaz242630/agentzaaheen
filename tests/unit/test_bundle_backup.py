@@ -370,3 +370,184 @@ def test_the_command_line_hands_the_database_version_to_pack(
     capsys.readouterr()
     assert bundle_backup.main(["pack", "--schema", ""], data=data, work=work) == 1
     assert "stopped: the database's version could not be read" in capsys.readouterr().err
+
+
+# ---- nightly backups without a person (ADR-047 slice 4) --------------------------------------------
+
+PUBLIC = "age1" + "q" * 58  # made up here: the shape of an age public key
+PRIVATE = "AGE-SECRET-KEY-1" + "Q" * 58  # made up here: the shape of an age private key
+# Split so no secret scanner mistakes these test lines for a real key.
+SSH_BEGIN = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
+SSH_END = "-----END OPENSSH " + "PRIVATE KEY-----"
+
+
+def with_recipient(data: Path, text: str) -> Path:
+    (data / "config").mkdir(exist_ok=True)
+    path = data / "config" / "backup-recipient.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_with_a_public_key_age_seals_to_it_and_asks_for_no_passphrase(world: tuple[Path, Path]) -> None:
+    data, work = world
+    recipient = with_recipient(data, f"# the owner's backup key\n{PUBLIC}\n")
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **kwargs: Any) -> FakeAge:
+        calls.append(argv)
+        return FakeAge(argv, **kwargs)
+
+    dumped(work)
+    pack(data, work, run=run, now=NOW)
+    assert calls == [["age", "--recipients-file", str(recipient), "--output", str(work / "backup.age")]]
+    with tarfile.open(work / "backup.age") as tar:  # the key file travels with the backup (a move keeps it)
+        assert "data/config/backup-recipient.txt" in tar.getnames()
+
+
+def test_a_public_key_that_age_refuses_names_the_key(world: tuple[Path, Path]) -> None:
+    data, work = world
+    with_recipient(data, PUBLIC)
+    dumped(work)
+    with pytest.raises(BackupError, match="is the public key right"):
+        pack(data, work, run=lambda argv, **kw: FakeAge(argv, refuse=True, **kw), now=NOW)
+
+
+@pytest.mark.parametrize("text", [f"{PUBLIC}\n{PRIVATE}\n", f"# {PRIVATE}\n", SSH_BEGIN + "\n"])
+def test_a_private_key_on_the_box_is_refused_and_nothing_is_sealed(
+    world: tuple[Path, Path], text: str
+) -> None:
+    data, work = world
+    with_recipient(data, text)
+    dumped(work)
+    with pytest.raises(BackupError, match="PRIVATE key"):
+        pack(data, work, run=FakeAge, now=NOW)
+    assert not (work / "backup.age").exists()
+
+
+@pytest.mark.parametrize("text", ["", "# only a note\n", "not-a-key\n", f"{PUBLIC}\nsomething else\n"])
+def test_a_recipient_file_without_a_public_key_is_refused(world: tuple[Path, Path], text: str) -> None:
+    data, _ = world
+    with_recipient(data, text)
+    with pytest.raises(BackupError, match="does not hold an age public key"):
+        bundle_backup.recipients(data)
+
+
+def test_an_ssh_public_key_is_a_recipient_too(world: tuple[Path, Path]) -> None:
+    data, _ = world
+    path = with_recipient(data, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAImadeuphere owner@laptop\n")
+    assert bundle_backup.recipients(data) == path
+
+
+def test_the_mode_says_key_or_passphrase(
+    world: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, work = world
+    assert bundle_backup.main(["mode"], data=data, work=work) == 0
+    assert capsys.readouterr().out == "passphrase\n"
+    with_recipient(data, PUBLIC)
+    assert bundle_backup.main(["mode"], data=data, work=work) == 0
+    assert capsys.readouterr().out == "key\n"
+    with_recipient(data, PRIVATE)
+    assert bundle_backup.main(["mode"], data=data, work=work) == 1
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert "PRIVATE key" in said.err
+    assert PRIVATE not in said.err  # the key itself is never repeated
+
+
+def test_the_pack_step_says_which_lock_it_uses(
+    world: tuple[Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, work = world
+
+    def fake_pack(_data: Path, _work: Path, **_: Any) -> Path:
+        sealed = work / "backup.age"
+        sealed.write_bytes(b"x")
+        return sealed
+
+    monkeypatch.setattr(bundle_backup, "pack", fake_pack)
+    with_recipient(data, PUBLIC)
+    assert bundle_backup.main(["pack", "--schema", "55"], data=data, work=work) == 0
+    assert "to the public key in config/backup-recipient.txt" in capsys.readouterr().err
+
+
+def test_a_backup_sealed_to_a_key_opens_with_the_private_key_through_a_pipe(world: tuple[Path, Path]) -> None:
+    data, work = world
+    made_backup(data, work).rename(work / "restore.age")
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], **kwargs: Any) -> FakeAge:
+        fd = kwargs["pass_fds"][0]
+        seen["argv"], seen["key"] = argv, os.read(fd, 4096)
+        return FakeAge(argv, **kwargs)
+
+    key = f"# created: made up here\n{PRIVATE}\n".encode()
+    opened = unpack(work, run=run, identity=key)
+    assert (opened / "db.dump").read_bytes() == DUMP
+    assert seen["key"] == key  # age read it from the pipe ...
+    assert seen["argv"][:3] == ["age", "--decrypt", "--identity"]
+    assert seen["argv"][3].startswith("/dev/fd/")
+    every_file = [p for p in work.rglob("*") if p.is_file()]
+    assert all(PRIVATE.encode() not in p.read_bytes() for p in every_file)  # ... and it is in no file
+
+
+def test_the_wrong_private_key_restores_nothing_and_says_so(world: tuple[Path, Path]) -> None:
+    data, work = world
+    made_backup(data, work).rename(work / "restore.age")
+    with pytest.raises(BackupError, match="not sealed to that private key"):
+        unpack(work, run=lambda argv, **kw: FakeAge(argv, refuse=True, **kw), identity=PRIVATE.encode())
+    assert (work / "restore.age").exists()  # kept: the restore stops here and the script cleans up
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        (b"", "the key file was empty"),
+        (b"  \n", "the key file was empty"),
+        (b"x" * (16 * 1024 + 1), "far too big"),
+        (b"age-encryption.org/v1\n-> scrypt made up\n", "locked with its own passphrase"),
+    ],
+)
+def test_a_key_file_that_cannot_be_used_is_refused(text: bytes, why: str) -> None:
+    with pytest.raises(BackupError, match=why):
+        bundle_backup.read_identity(text)
+
+
+def test_an_ssh_private_key_is_a_key_file_too() -> None:
+    key = f"{SSH_BEGIN}\nmadeuphere\n{SSH_END}\n".encode()
+    assert bundle_backup.read_identity(key) == key
+
+
+def test_the_unpack_step_reads_the_private_key_from_standard_input(
+    world: tuple[Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, work = world
+    calls: list[dict[str, Any]] = []
+
+    def fake_unpack(_work: Path, **kwargs: Any) -> Path:
+        calls.append(kwargs)
+        return work
+
+    monkeypatch.setattr(bundle_backup, "unpack", fake_unpack)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(PRIVATE.encode())))
+    assert bundle_backup.main(["unpack", "--identity-stdin"], work=work) == 0
+    assert "with the private key given" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"")))
+    assert bundle_backup.main(["unpack", "--identity-stdin"], work=work) == 1
+    assert "no private key was given" in capsys.readouterr().err
+    assert bundle_backup.main(["unpack"], work=work) == 0
+    assert "asks for the backup passphrase" in capsys.readouterr().err
+    assert calls == [{"identity": PRIVATE.encode()}, {}]
+
+
+def test_the_prune_plan_names_only_the_backups_the_rule_lets_go(
+    world: tuple[Path, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, work = world
+    names = [f"agentzaaheen-backup-2026-01-{day:02d}-030000.age" for day in range(1, 11)]
+    monkeypatch.setattr(
+        "sys.stdin", io.StringIO("\n".join([*names, "agentzaaheen-backup.log", "notes.txt", ""]))
+    )
+    assert bundle_backup.main(["prune-plan"], data=data, work=work) == 0
+    # The 7 newest days stay (4-10); day 4 is also week 1's newest, day 10 January's: 1-3 go.
+    assert capsys.readouterr().out.splitlines() == names[:3]

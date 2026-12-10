@@ -1,18 +1,26 @@
 # Restore Agent Zaaheen from a backup made by backup.ps1 or backup.sh. Everything in this install is replaced.
 #
 #   .\restore.ps1 D:\Backups\agentzaaheen-backup-....age
+#   .\restore.ps1 D:\Backups\agentzaaheen-backup-....age -Identity E:\private-key.txt
 #
 # On a new computer: run .\install.ps1 first (it starts an empty Agent Zaaheen), then this.
-# age asks for the backup's passphrase.
+# A backup locked with a passphrase: age asks for it. One locked to a public key (nightly backups): give
+# the private key file with -Identity. It is read once and handed to age through a pipe; it is never
+# copied into Agent Zaaheen. Keep that file on a USB stick or in your password manager, not on this disk.
 
-param([string]$Archive)
+param([string]$Archive, [string]$Identity)
 
 $Who = 'restore'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 if (-not $Archive) { Stop-WithMessage 'say which backup file to restore, for example: .\restore.ps1 D:\Backups\agentzaaheen-backup-2026-01-01-120000.age' }
 if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) { Stop-WithMessage "there is no file '$Archive'." }
-if ([Console]::IsInputRedirected) { Stop-WithMessage 'run this in a terminal window: age asks you to type the backup passphrase.' }
+if ($Identity) {
+    if (-not (Test-Path -LiteralPath $Identity -PathType Leaf)) { Stop-WithMessage "there is no private key file '$Identity'." }
+    $Identity = (Resolve-Path -LiteralPath $Identity).Path
+} elseif ([Console]::IsInputRedirected) {
+    Stop-WithMessage 'run this in a terminal window: age asks you to type the backup passphrase (or give the private key with -Identity).'
+}
 $Archive = (Resolve-Path -LiteralPath $Archive).Path
 
 Assert-Docker
@@ -32,7 +40,14 @@ function Clear-Work { [void](Test-Program 'docker' @('compose', 'run', '--rm', '
 # The file goes in through standard input, byte for byte (a file redirect, not a PowerShell pipe).
 $send = Start-Process -FilePath 'docker' -ArgumentList ($backupStep + 'take-backup') -RedirectStandardInput $Archive -NoNewWindow -Wait -PassThru
 if ($send.ExitCode -ne 0) { Stop-WithMessage 'the backup file could not be read in. Nothing was changed.' }
-if (-not (Invoke-Program 'docker' @('compose', 'exec', 'app', 'python', '-m', 'tools.bundle_backup', 'unpack'))) {
+if ($Identity) {
+    # The key goes in through standard input too, and from there to age through a pipe (never a file).
+    $open = Start-Process -FilePath 'docker' -ArgumentList ($backupStep + @('unpack', '--identity-stdin')) -RedirectStandardInput $Identity -NoNewWindow -Wait -PassThru
+    $opened = ($open.ExitCode -eq 0)
+} else {
+    $opened = Invoke-Program 'docker' @('compose', 'exec', 'app', 'python', '-m', 'tools.bundle_backup', 'unpack')
+}
+if (-not $opened) {
     Clear-Work
     Stop-WithMessage 'the backup was not opened or not accepted (the line above says why). Nothing was changed.'
 }
