@@ -17,10 +17,11 @@ Test's probe does it (``core.net.model_probe``): a cloud host must be a public
 name on https 443 with every address public; a private host's addresses must
 all be on one side of the network and stay there (a host that moves from
 public to private or back between two calls is refused, DNS rebinding); plain
-http only on a private network; a key over plain http only to this machine or a
-compose service name; never metadata addresses or the SSH, Postgres and Redis
-ports. The connection goes to the checked number, the name kept for the Host
-header and TLS.
+http only on a private network; a key over plain http only to this machine, a
+compose service name, or (the key alone, never the Access token) the bundle's own
+host machine at ``host.docker.internal`` (ADR-SEC-018 §6); never metadata
+addresses or the SSH, Postgres and Redis ports. The connection goes to the
+checked number, the name kept for the Host header and TLS.
 
 The client sends only the model names it was given (pinned), opens the key
 and Cloudflare Access token for each call and keeps no copy, refuses
@@ -105,7 +106,7 @@ class OpenAIDoor:
         for model in models:
             check_model_name(model)
         self._address: CheckedAddress = check_address(
-            base_url, trust, carries_key=key is not None or access is not None
+            base_url, trust, carries_key=key is not None, carries_access=access is not None
         )
         self._models = models
         self._key = key

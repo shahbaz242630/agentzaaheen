@@ -513,6 +513,117 @@ def test_the_server_token_is_refused_over_plain_http_even_with_the_model_key() -
     assert opened_keys == opened_tokens == []
 
 
+# ---------------------------------------------------------------- this machine from inside Docker (§6)
+
+DOCKER_HOST = "http://host.docker.internal:8766"
+GATEWAY = "172.18.0.1"  # the bundle network's gateway, as /proc/net/route gives it
+
+
+def looks_up(*numbers: str) -> Callable[[str], Awaitable[list[str]]]:
+    async def resolver(host: str) -> list[str]:
+        assert host == "host.docker.internal"
+        return list(numbers)
+
+    return resolver
+
+
+def test_host_docker_internal_is_accepted_only_when_the_gateway_is_known() -> None:
+    assert check_model_url(DOCKER_HOST, frozenset(), gateway=GATEWAY) == DOCKER_HOST
+    assert check_model_url("http://HOST.docker.internal:8766/", frozenset(), gateway=GATEWAY) == DOCKER_HOST
+    for url, gateway in (
+        (DOCKER_HOST, None),  # Windows, macOS, not in a container
+        ("http://host.docker.internal", GATEWAY),  # needs an explicit port
+        ("http://docker.internal:8766", GATEWAY),
+        (f"http://{GATEWAY}:8766", GATEWAY),  # the number itself: only through the name
+        ("http://host.docker.internal:port", GATEWAY),
+    ):
+        with pytest.raises(NetError) as caught:
+            check_model_url(url, frozenset(), gateway=gateway)
+        assert caught.value.net_code is NetErrorCode.BLOCKED
+
+
+def test_the_key_goes_to_the_gateway_number_itself() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return answer("ok")(request)
+
+    key, opened = model_keys(MODEL_KEY)
+    here = looks_up(GATEWAY)
+    assert ask(handler, base=DOCKER_HOST, model_key=key, gateway=lambda: GATEWAY, resolver=here) == "ok"
+    assert str(seen[0].url) == f"http://{GATEWAY}:8766/v1/chat/completions"
+    assert seen[0].headers["Authorization"] == f"Bearer {MODEL_KEY}"
+    assert len(opened) == 1
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [
+        ("172.17.0.1",),  # Linux's host-gateway (docker0) without AGENTZAAHEEN_HOST_GATEWAY
+        ("192.168.65.254",),  # Docker Desktop's own host: not the container's gateway
+        (GATEWAY, "192.168.1.20"),  # one answer elsewhere
+        (),
+    ],
+)
+def test_nothing_is_sent_when_the_name_is_not_the_gateway(numbers: tuple[str, ...]) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing may be sent")
+
+    key, opened = model_keys(MODEL_KEY)
+    caught = failure(
+        handler, base=DOCKER_HOST, model_key=key, gateway=lambda: GATEWAY, resolver=looks_up(*numbers)
+    )
+    assert caught.net_code is NetErrorCode.BLOCKED
+    assert "not the machine this container runs on" in str(caught)
+    assert opened == []  # the key is not even opened
+
+
+def test_a_name_that_cannot_be_looked_up_sends_nothing() -> None:
+    async def missing(host: str) -> list[str]:
+        raise OSError("no such name")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing may be sent")
+
+    caught = failure(handler, base=DOCKER_HOST, gateway=lambda: GATEWAY, resolver=missing)
+    assert caught.net_code is NetErrorCode.UNAVAILABLE
+
+
+def test_host_docker_internal_is_refused_with_no_gateway_and_never_takes_the_token() -> None:
+    key, opened_keys = model_keys(MODEL_KEY)
+    token, opened_tokens = tokens(TOKEN_SECRET)
+    with pytest.raises(NetError) as caught:
+        ModelClient(DOCKER_HOST, model="local", model_key=key, gateway=lambda: None)
+    assert caught.value.net_code is NetErrorCode.BLOCKED
+    with pytest.raises(NetError) as caught:
+        ModelClient(DOCKER_HOST, model="local", access=token, gateway=lambda: GATEWAY)
+    assert caught.value.net_code is NetErrorCode.BLOCKED
+    assert "access token" in str(caught.value)
+    assert opened_keys == opened_tokens == []
+
+
+def test_searxng_on_this_machine_is_asked_at_the_gateway_number() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"results": [{"url": "https://example.com/", "title": "t"}]})
+
+    async def body() -> list[str]:
+        async with ModelClient(
+            "http://host.docker.internal:8768",
+            model="searxng",
+            transport=httpx.MockTransport(handler),
+            gateway=lambda: GATEWAY,
+            resolver=looks_up(GATEWAY),
+        ) as c:
+            return [r.url for r in await c.search("status pages")]
+
+    assert asyncio.run(body()) == ["https://example.com/"]
+    assert (seen[0].url.host, seen[0].url.port, seen[0].url.path) == (GATEWAY, 8768, "/search")
+
+
 def test_the_model_key_comes_from_one_place_only() -> None:
     key, _ = model_keys(MODEL_KEY)
     with pytest.raises(NetError) as caught:
