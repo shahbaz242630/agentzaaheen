@@ -876,6 +876,14 @@ export const SiteAddress = z.strictObject({
 });
 export type SiteAddress = z.infer<typeof SiteAddress>;
 
+// Standby (ADR-047): a restored or practice copy that reads no mailbox, sends nothing and runs no timed job
+// until the owner goes live with their passkey. `may_go_live`: the person looking may press Go live.
+export const Standby = z.strictObject({
+  standby: z.boolean(),
+  may_go_live: z.boolean(),
+});
+export type Standby = z.infer<typeof Standby>;
+
 // The tenant's model hosts (ADR-046 slices 1 and 4): mirrors core/api/model_hosts.py. Only the host's name,
 // never its full address, a key or which vault slot holds it. ``switches``: there is a database.
 export const HostUse = z.enum(["chat", "embed", "search"]);
@@ -1587,6 +1595,10 @@ export const api = {
     (await postJson("/api/settings/site/options", { address }, PasskeyOptions)).options,
   settingsOptions: async (values: SettingsValues) =>
     (await postJson("/api/settings/options", values, PasskeyOptions)).options,
+  // Standby (ADR-047): going live answers `standby.needs_passkey` until the owner's own passkey signs it.
+  standby: () => getJson("/api/standby", Standby),
+  goLive: (credential?: unknown) => postJson("/api/standby/live", { credential }, Standby),
+  goLiveOptions: async () => (await postJson("/api/standby/options", {}, PasskeyOptions)).options,
   // Custom MCP servers: adding is a request and a test only lists tools, so neither needs Windows Hello;
   // saving a key and approving answer `mcp.needs_passkey` until Windows Hello signs that exact change.
   mcp: () => getJson("/api/mcp", McpPage),

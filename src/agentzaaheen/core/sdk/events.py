@@ -933,6 +933,43 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The site address was removed: the dashboard now answers at localhost only.",
         why="The owner removed it on the Customize page, confirmed with their own passkey.",
     ),
+    # ---- standby start (ADR-047 slice 1): a restored or rehearsal copy that cannot clash with the live one
+    "standby_started": LogEvent(
+        "warning",
+        what="This copy started in standby: it reads no mailbox, sends nothing to anyone and runs no "
+        "timed job.",
+        why="Its app data holds a standby file (a restore leaves one, and AGENTZAAHEEN_STANDBY=1 sets "
+        "one), so it cannot answer customers or alert people twice while another copy is live.",
+        next="When this copy should take over, the owner presses Go live on the dashboard and confirms with "
+        "their own passkey. Switch the other copy off first.",
+    ),
+    "standby_decided": LogEvent(
+        "info",
+        what="Taking this copy out of standby ended as {verdict}.",
+        why="Someone pressed Go live on the dashboard; only the owner may, with their own passkey. The audit "
+        "log keeps the same decision.",
+    ),
+    "standby_left": LogEvent(
+        "info",
+        what="This copy left standby and is live now: it reads the mailboxes, sends alerts and runs its "
+        "timed jobs.",
+        why="The owner pressed Go live on the dashboard and confirmed with their own passkey.",
+        next="Make sure no other copy of this install is still live.",
+    ),
+    "standby_file_not_removed": LogEvent(
+        "warning",
+        what="This copy is live now, but its standby file could not be removed ({kind}).",
+        why="The app data folder could not be written.",
+        next="Delete the file named standby in the app data folder, or this copy starts in standby again "
+        "after a restart.",
+    ),
+    "standby_send_held": LogEvent(
+        "info",
+        what="A message was not sent ({kind}), because this copy is in standby.",
+        why="A copy in standby sends nothing to anyone, so it cannot clash with the live copy.",
+        next="Nothing to do on this copy; the owner presses Go live on the dashboard when it should take "
+        "over.",
+    ),
     "site_sessions_ended": LogEvent(
         "info",
         what="Sign-ins made at the old site address were ended ({count}).",

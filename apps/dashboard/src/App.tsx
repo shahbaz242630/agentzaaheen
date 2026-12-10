@@ -18,6 +18,7 @@ import { CustomizeView } from "./components/CustomizeView";
 import { InviteScreen } from "./components/InviteScreen";
 import { LogsView } from "./components/LogsView";
 import { SignInScreen } from "./components/SignInScreen";
+import { StandbyBanner } from "./components/StandbyBanner";
 import { type Tab, TAB_LABEL, WorkspaceView } from "./components/WorkspaceView";
 import { DEFAULT_SETTINGS, SettingsContext } from "./settings";
 
@@ -263,6 +264,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
         />
       }
     >
+      <StandbyBanner />
       {oauthBack !== null && (
         <OAuthReturnNote
           back={oauthBack}

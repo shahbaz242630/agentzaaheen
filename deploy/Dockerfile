@@ -52,10 +52,14 @@ COPY --from=ui /ui/dist /app/apps/dashboard/dist
 RUN mkdir -p /data/home /data/keys /data/logs /backup-work \
     && chown -R 10001:10001 /data /backup-work \
     && chmod 0700 /data /data/keys /backup-work
+# The release number (1.2.3), given by the release workflow from its tag; empty in a local build. Every
+# backup records it, so a restore can refuse a backup made by a newer version (tools/bundle_backup.py).
+ARG AGENTZAAHEEN_VERSION=
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    HOME=/data/home
+    HOME=/data/home \
+    AGENTZAAHEEN_VERSION=$AGENTZAAHEEN_VERSION
 USER 10001:10001
 EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --start-interval=3s --retries=3 \

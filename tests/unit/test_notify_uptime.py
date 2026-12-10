@@ -284,6 +284,38 @@ def test_without_a_topic_nothing_is_pushed() -> None:
     assert alert.down
 
 
+def test_in_standby_the_checks_run_but_no_alert_is_pushed_until_live() -> None:
+    pushed: list[bytes] = []
+    standby = [True]  # a copy in standby (ADR-047): checks for the page, nothing to the phone
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            pushed.append(request.content)
+            return httpx.Response(200)
+        return httpx.Response(503 if request.url.host == "a.example" else 200)
+
+    clock = Clock()
+    live = UptimeLive(
+        {"eva": (SiteRule(url=A),)}, NAMES, clock=clock, transport=httpx.MockTransport(serve), topic=TOPIC,
+        may_send=lambda: not standby[0],
+    )  # fmt: skip
+    alerts = asyncio.run(live.round())
+    clock.now += timedelta(minutes=5)
+    alerts += asyncio.run(live.round())
+    assert [alert.down for alert in alerts] == [True]  # the down site calls for an alert
+    assert live.latest["eva"].up == 0  # and the card shows it
+    assert pushed == []  # but the phone is not told
+    standby[0] = False
+    live = UptimeLive(
+        {"eva": (SiteRule(url=A),)}, NAMES, clock=clock, transport=httpx.MockTransport(serve), topic=TOPIC,
+        may_send=lambda: not standby[0],
+    )  # fmt: skip
+    asyncio.run(live.round())
+    clock.now += timedelta(minutes=5)
+    asyncio.run(live.round())
+    assert len(pushed) == 1  # live: told as before
+
+
 def test_the_background_thread_rechecks_and_stops() -> None:
     rounds: list[int] = []
 

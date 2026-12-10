@@ -19,6 +19,22 @@ bundle's settings instead of by hand:
   (white label G15): no command to run. It is saved inside every backup.
 - **The page listens on the container's own addresses** (``--listen-all``);
   the bundle publishes it on the host's 127.0.0.1 only.
+- **Standby (ADR-047)**: while the app data holds the file ``standby``, the
+  copy serves its page and checks but reads no mailbox, sends nothing and runs
+  no timed job (``tools.dashboard_standby``). A restore always leaves the file;
+  ``AGENTZAAHEEN_STANDBY=1`` in ``.env`` writes it at every start (a rehearsal
+  copy). Go live on the page (the owner's passkey) removes it.
+- **The config folder** ``/data/config`` (ADR-047 slice 2): the same optional
+  files our own server reads (``uptime.yaml``, ``slo.yaml``, ``model-hosts.yaml``,
+  ``briefs/`` …), each turned into the same dashboard options by the same code
+  (``tools.config_folder``). It is inside the app data volume, so every backup
+  carries it. Missing files are skipped; one line at start says what was found
+  and what was not. ``company-knowledge.yaml`` reads its documents from
+  ``/data/docs-root``. Files that also need a key (``otel.txt``, ``slo.yaml``)
+  stay off and say so: the bundle hands the dashboard no keys yet.
+- **The phone switch**: ``AGENTZAAHEEN_SEND=1`` in ``.env`` is our server's
+  ``--send`` (off by default): alerts and the briefing may go to the phone,
+  once their keys are given.
 
 **The first passkey with no code (ADR-SEC-015) is this computer's only.** On
 the laptop "this computer" is a caller from 127.0.0.1. Inside a container the
@@ -55,8 +71,10 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.store import StoreError
-from tools import dashboard, laptop_db, vault_key
+from tools import config_folder, dashboard, laptop_db, vault_key
 from tools.name_prints import make_key
+from tools.standby_file import FILE_NAME as STANDBY_FILE
+from tools.standby_file import put_standby_file
 
 DATA = Path("/data")
 ROUTES = Path("/proc/net/route")
@@ -65,6 +83,12 @@ DB_HOST = "AGENTZAAHEEN_DB_HOST"
 PORT = "AGENTZAAHEEN_PORT"
 PUBLISHED_ON = "AGENTZAAHEEN_PUBLISHED_ON"
 RECOVER_OWNER = "AGENTZAAHEEN_RECOVER_OWNER"
+STANDBY = "AGENTZAAHEEN_STANDBY"
+SEND = "AGENTZAAHEEN_SEND"
+CONFIG = "config"  # the config folder, inside the app data volume
+DOCS_ROOT = "docs-root"  # company-knowledge.yaml's documents, inside the app data volume
+# How a key a config file needs is given in the bundle: not yet (a later slice seals it from the page).
+ADD_KEY = "the bundle cannot take that key yet, so this part stays off"
 DEFAULT_DB_HOST = "db"
 DEFAULT_PORT = dashboard.DEFAULT_PORT
 DB_TRIES = 10  # the database container says it is ready a moment before it takes logins
@@ -131,6 +155,18 @@ def local_peers(env: Mapping[str, str], routes: str) -> list[str]:
     return ["--local-peer", found]
 
 
+def standby_ready(env: Mapping[str, str], data: Path) -> None:
+    """With ``AGENTZAAHEEN_STANDBY=1``, leave the standby file in the app data, after saying why."""
+    if env.get(STANDBY, "").strip() != "1":
+        return
+    put_standby_file(data / STANDBY_FILE)
+    print(
+        f"bundle: {STANDBY}=1, so this copy starts in standby: it reads no mailbox, sends nothing and runs no"
+        " timed job. The owner presses Go live on the page to take over; remove the setting from .env to"
+        " stay live after the next restart."
+    )
+
+
 def vault_key_ready(path: Path) -> None:
     """Make the vault master key in the app data volume on the first start (G15); keep one already there."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -163,8 +199,42 @@ def admin_url(env: Mapping[str, str], secret: str) -> str:
     return f"postgresql://postgres:{quote(secret, safe='')}@{host}:5432/postgres"
 
 
-def plan(env: Mapping[str, str], data: Path, routes: str) -> list[str]:
-    """The dashboard's options in the bundle."""
+def _left_out(text: str) -> None:
+    """Say once at start that a part is left out, why, and what turns it on."""
+    print(f"bundle: {text}.")
+
+
+def config_options(data: Path, keys: Mapping[str, str]) -> list[str]:
+    """What ``/data/config`` turns on, after one line saying which files were found and which were not.
+
+    ``keys`` is the environment handed to the dashboard (none yet in the bundle).
+    """
+    config = data / CONFIG
+    if not config.is_dir():
+        print(
+            f"bundle: no config folder at {config}, so no lists are read (uptime, SLOs, model hosts …);"
+            ' all are optional. See README.md, "Server lists".'
+        )
+        return []
+    found, missing = config_folder.inventory(config)
+    print(
+        f"bundle: config folder {config}: found {', '.join(found) or 'nothing'};"
+        f" not there (skipped): {', '.join(missing) or 'nothing'}."
+    )
+    try:
+        return config_folder.options(config, keys, data / DOCS_ROOT, left_out=_left_out, add_key=ADD_KEY)
+    except config_folder.ConfigError as exc:
+        raise NotReadyError(str(exc)) from None
+
+
+def send_on(env: Mapping[str, str]) -> bool:
+    """Whether ``.env`` turned the phone switch on (``AGENTZAAHEEN_SEND=1``; anything else is off)."""
+    return env.get(SEND, "").strip() == "1"
+
+
+def plan(env: Mapping[str, str], data: Path, routes: str, keys: Mapping[str, str] | None = None) -> list[str]:
+    """The dashboard's options in the bundle; ``keys`` is the environment the dashboard is handed."""
+    keys = {} if keys is None else keys
     argv = [
         "--switches",
         "--port",
@@ -177,9 +247,14 @@ def plan(env: Mapping[str, str], data: Path, routes: str) -> list[str]:
         str(data / "logs"),
         "--listen-all",
         *local_peers(env, routes),
+        # Honoured whenever the file is there: a restore leaves it, and so does AGENTZAAHEEN_STANDBY=1.
+        "--standby-file",
+        str(data / STANDBY_FILE),
     ]
     if env.get(RECOVER_OWNER, "").strip() == "1":
         argv.append("--recover-owner")
+    argv += config_options(data, keys)
+    argv += config_folder.sender_options(keys, send=send_on(env))
     return argv
 
 
@@ -233,20 +308,31 @@ def main(  # noqa: PLR0913  # the outside world (files, env, the dashboard) is i
     env = os.environ if environ is None else environ
     if ns.health:
         return health(env)
+    keys: dict[str, str] = {}  # no secret is handed on: the dashboard reads keys from the vault
     try:
         admin = admin_url(env, read_secret(secret_file))
         routes = routes_file.read_text(encoding="ascii") if routes_file.is_file() else ""
-        options = plan(env, data, routes)
+        (data / CONFIG).mkdir(mode=0o700, parents=True, exist_ok=True)
+        options = plan(env, data, routes, keys)
         vault_key_ready(data / "keys" / "vault.key")
+        standby_ready(env, data)
     except (NotReadyError, OSError) as exc:
         print(f"bundle: not started: {exc}.")
         return 1
+    print(
+        "bundle: phone "
+        + (
+            f"on ({SEND}=1); nothing is sent until the alert keys are given (not possible yet)."
+            if send_on(env)
+            else f"off (set {SEND}=1 in .env to send alerts and the briefing)."
+        )
+    )
 
     async def prepare() -> SecretStr | None:
         return await set_up_with_tries(admin)
 
     # No secret is handed on: the dashboard reads keys from the vault, set up in the page.
-    result: int = start(options, environ={}, prepare=prepare)
+    result: int = start(options, environ=keys, prepare=prepare)
     return result
 
 

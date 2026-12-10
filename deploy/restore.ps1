@@ -34,7 +34,7 @@ $send = Start-Process -FilePath 'docker' -ArgumentList ($backupStep + 'take-back
 if ($send.ExitCode -ne 0) { Stop-WithMessage 'the backup file could not be read in. Nothing was changed.' }
 if (-not (Invoke-Program 'docker' @('compose', 'exec', 'app', 'python', '-m', 'tools.bundle_backup', 'unpack'))) {
     Clear-Work
-    Stop-WithMessage 'the backup was not opened. Nothing was changed.'
+    Stop-WithMessage 'the backup was not opened or not accepted (the line above says why). Nothing was changed.'
 }
 
 try {
@@ -61,3 +61,4 @@ if (-not (Wait-Healthy)) {
     exit 1
 }
 Write-Step "restored. Agent Zaaheen is running at $(Get-PageAddress); sign in with a passkey from the backup."
+Write-Step "it starts in standby: it reads no mailbox and sends nothing. When this copy should take over, switch the old one off, then press Go live on the dashboard (the owner's passkey)."

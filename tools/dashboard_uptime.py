@@ -12,7 +12,8 @@ Rulebook §7b). Each project maps to its addresses, each with a rule::
 Every check is a status-only GET through the core's ``StatusProbe``: the page
 is never read, redirects are not followed, and only the listed hosts may be
 reached. :class:`UptimeLive` re-checks every 5 minutes while the dashboard
-runs and, given an ntfy topic, sends phone alerts (ADR-031).
+runs and, given an ntfy topic, sends phone alerts (ADR-031), except while the copy is in standby
+(ADR-047: the checks still run for the page, the alerts are held).
 
 Given a ``state`` file (``--log-dir``'s ``uptime-alerted.json``), it keeps
 which addresses the Chairman has already been told are down, as short codes
@@ -120,8 +121,10 @@ class UptimeLive:
         interval_s: float = RECHECK.total_seconds(),
         on_alerts: Callable[[Sequence[Alert]], None] | None = None,
         state: Path | None = None,
+        may_send: Callable[[], bool] | None = None,
     ) -> None:
         self._rules = dict(rules)
+        self._may_send = may_send  # asked before each round's alerts go to the phone (standby, ADR-047)
         self._on_alerts = on_alerts  # the daily summaries count them (F17 slice 6)
         self._clock = clock
         self._transport = transport
@@ -146,8 +149,11 @@ class UptimeLive:
             if alerts and self._on_alerts is not None:
                 self._on_alerts(alerts)
             if alerts and self._topic is not None:
-                async with PushClient(self._topic, transport=self._transport) as pusher:
-                    await deliver(alerts, pusher)
+                if self._may_send is None or self._may_send():
+                    async with PushClient(self._topic, transport=self._transport) as pusher:
+                        await deliver(alerts, pusher)
+                else:
+                    say(self._log, "standby_send_held", kind="phone alert")
             sites = [site for report in reports.values() for site in report.sites]
             failing = sum(1 for site in sites if not site.up)
             say(self._log, "uptime_round_done", checked=len(sites), failing=failing, changes=len(alerts))
@@ -236,8 +242,12 @@ def start_watch(  # noqa: PLR0913  # the list, the names, where the topic is, an
     transport: httpx.AsyncBaseTransport | None = None,
     on_alerts: Callable[[Sequence[Alert]], None] | None = None,
     state: Path | None = None,
+    may_send: Callable[[], bool] | None = None,
 ) -> UptimeLive | None:
-    """The watcher after its first round; with ``topic_env``, alerts go to the phone (None if unusable)."""
+    """The watcher after its first round; with ``topic_env``, alerts go to the phone (None if unusable).
+
+    ``may_send`` is asked before each alert is sent (standby, ADR-047: a copy in standby sends none).
+    """
     topic: SecretStr | None = None
     if topic_env:
         topic = ntfy_topic(env, topic_env)
@@ -245,8 +255,9 @@ def start_watch(  # noqa: PLR0913  # the list, the names, where the topic is, an
             print(f"dashboard: {topic_env} is not set (or not usable), so no alerts can be sent.")
             return None
     watcher = UptimeLive(
-        rules, names, clock=clock, transport=transport, topic=topic, on_alerts=on_alerts, state=state
-    )
+        rules, names, clock=clock, transport=transport, topic=topic, on_alerts=on_alerts, state=state,
+        may_send=may_send,
+    )  # fmt: skip
     asyncio.run(watcher.round())
     if topic is not None:
         print("dashboard: uptime alerts go to your phone via ntfy (after 2 failed checks in a row).")

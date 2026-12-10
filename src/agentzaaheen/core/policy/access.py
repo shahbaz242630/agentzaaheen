@@ -176,6 +176,10 @@ class Operation(StrEnum):
     LOWER_ROLE = "lower_role"
     DISABLE_PERSON = "disable_person"
     CHANGE_ADMIN = "change_admin"
+    # ADR-047 slice 1: a restored or rehearsal copy starts in standby (reads no mail, sends nothing, runs no
+    # timed job). Going live lets it read the mailboxes and reach people, so it is the owner's alone, with
+    # their own passkey: two live copies would answer the same customers twice.
+    LEAVE_STANDBY = "leave_standby"
 
 
 REDUCES_RISK = frozenset(
@@ -299,6 +303,7 @@ def _rules() -> dict[Operation, Rule]:
         Operation.TRUST_MODEL_HOST,
         Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's own word (ADR-SEC-002)
         Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
+        Operation.LEAVE_STANDBY,  # a standby copy goes live: it reads mail and sends (ADR-047)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     # Who is an admin or owner is the owner's to say (ADR-042 §2), with their passkey either way.

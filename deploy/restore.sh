@@ -32,7 +32,7 @@ compose exec -T app python -m tools.bundle_backup clean
 compose exec -T app python -m tools.bundle_backup take-backup <"$archive" || fail "the backup file could not be read in. Nothing was changed."
 compose exec app python -m tools.bundle_backup unpack || {
 	cleanup
-	fail "the backup was not opened. Nothing was changed."
+	fail "the backup was not opened or not accepted (the line above says why). Nothing was changed."
 }
 trap cleanup EXIT
 
@@ -54,3 +54,4 @@ if ! wait_healthy; then
 	exit 1
 fi
 say "restored. Agent Zaaheen is running at $(page_address); sign in with a passkey from the backup."
+say "it starts in standby: it reads no mailbox and sends nothing. When this copy should take over, switch the old one off, then press Go live on the dashboard (the owner's passkey)."

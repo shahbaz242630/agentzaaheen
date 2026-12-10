@@ -37,6 +37,7 @@ OWNER_ONLY = {
     Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's word (ADR-SEC-002 rule 3)
     Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
     Operation.CHANGE_ADMIN,  # who is an admin or owner is the owner's to say (ADR-042 slice 4)
+    Operation.LEAVE_STANDBY,  # a standby copy goes live: it reads mail and sends (ADR-047)
 }
 
 

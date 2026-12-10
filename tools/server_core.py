@@ -20,7 +20,9 @@ the service's credentials, with these differences:
 
 **What is read, and from where.** Each part is turned on only when what it
 needs is there, and left out (said once at start, when that is a surprise)
-otherwise; the config folder is ``/opt/agentzaaheen/config`` unless ``--config``:
+otherwise; the config folder is ``/opt/agentzaaheen/config`` unless ``--config``.
+Which file turns on which option is ``tools.config_folder``, shared with the
+self-host bundle (ADR-047), so the bundle reads the same files the same way:
 
 - ``uptime.yaml``, ``supabase.yaml``, ``keys.yaml``, ``domains.yaml``,
   ``fixes.yaml``, ``healthchecks.yaml``, ``knowledge.yaml`` (each project's
@@ -62,6 +64,11 @@ otherwise; the config folder is ``/opt/agentzaaheen/config`` unless ``--config``
   ``/var/lib/agentzaaheen``. The service's user has no home folder, so the
   laptop's defaults cannot be used here.
 - **Never** ``--folders``: folders are the laptop's only (F18, ADR-SEC-012).
+- **Standby (ADR-047)**: while the state folder holds the file ``standby``, the
+  copy serves its page and checks but reads no mailbox, sends nothing and runs
+  no timed job (``tools.dashboard_standby``), so a rehearsal copy can run next
+  to the live one. ``--standby`` writes the file before the start; Go live on
+  the page (the owner's passkey) removes it, with no restart.
 
 **Keys move into the vault once (F21).** ``tools.import_connector_keys
 --from-credentials`` (run by hand, once) reads the same credentials, proves
@@ -95,10 +102,11 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from urllib.parse import quote
 
-import yaml
 from pydantic import SecretStr
 
-from tools import dashboard, laptop_db
+from tools import config_folder, dashboard, laptop_db
+from tools.standby_file import FILE_NAME as STANDBY_FILE
+from tools.standby_file import put_standby_file
 
 CREDENTIALS = "CREDENTIALS_DIRECTORY"
 STATE = "STATE_DIRECTORY"  # set by systemd when the unit says StateDirectory=agentzaaheen
@@ -126,28 +134,8 @@ READERS = {
     "EXA_API_KEY_AGENTZAAHEEN": "--exa-key-env",
     "TAVILY_API_KEY_AGENTZAAHEEN": "--tavily-key-env",
 }
-# Each list in the config folder that is handed on as it is, under the laptop's option of the same name.
-LISTS = (
-    ("--uptime", "uptime.yaml"),
-    ("--supabase", "supabase.yaml"),
-    ("--keys", "keys.yaml"),
-    ("--healthchecks", "healthchecks.yaml"),
-    ("--domains", "domains.yaml"),
-    ("--fixes", "fixes.yaml"),
-    ("--knowledge", "knowledge.yaml"),
-)
-# Uptime targets need the checker's D1 key, slo.yaml and which D1 (checker-db.txt: ACCOUNT_ID/DATABASE_ID).
-CHECKER_KEY = "CLOUDFLARE_D1_READ_TOKEN_AGENTZAAHEEN"
-SENDERS = {
-    "AGENTZAAHEEN_NTFY_TOPIC": "--ntfy-topic-env",
-    "AGENTZAAHEEN_BRIEFING_PING_URL": "--briefing-ping-env",
-}
-MODEL_HOSTS = "model-hosts.yaml"
-MODEL_JOBS = {"chat": "--model-url", "embed": "--embed-url", "search": "--search-url"}
-MODEL_KEY = "key"  # model-hosts.yaml's ``key: true``: the local model servers need our model's key
-OTEL = "otel.txt"
-OTEL_TOKEN = "GRAFANA_WRITE_TOKEN_AGENTZAAHEEN"  # noqa: S105  # nosec B105  # a credential's name, not a secret
-COMPANY = "company-knowledge.yaml"
+# How a missing key is given here, said when a file in the config folder needs one.
+ADD_KEY = "add it to the unit as a credential (LoadCredentialEncrypted=) and restart"
 
 
 class NotReadyError(Exception):
@@ -177,61 +165,6 @@ def private_copy(text: str, folder: Path) -> Path:
     with os.fdopen(handle, "w", encoding="ascii") as out:
         out.write(text + "\n")
     return path
-
-
-def model_options(path: Path) -> list[str]:
-    """The first start's model hosts from ``model-hosts.yaml``, as the dashboard's options, with meaning on.
-
-    The file names ``chat:`` (required) and may name ``embed:`` and ``search:``, one address each; the
-    dashboard checks each address itself. ``key: true`` says the model servers answer only calls with
-    our server model's key (``--model-key-local``). Anything else is refused, saying what to fix.
-    """
-    try:
-        listed = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
-        raise NotReadyError(f"{path} could not be read as YAML; fix it or remove it") from None
-    listed = dict(listed) if isinstance(listed, dict) else {}
-    key = listed.pop(MODEL_KEY, False)
-    if (
-        not set(listed) <= MODEL_JOBS.keys()
-        or not all(isinstance(url, str) and url.strip() for url in listed.values())
-        or "chat" not in listed
-    ):
-        raise NotReadyError(
-            f"{path} must name chat: and may name embed: and search:, one address each"
-            " (for example chat: http://127.0.0.1:8766)"
-        )
-    if not isinstance(key, bool):
-        raise NotReadyError(f"{path}: key: is true (the model servers need our model's key) or false")
-    argv: list[str] = []
-    for job, option in MODEL_JOBS.items():
-        if job in listed:
-            argv += [option, listed[job].strip()]
-    return [*argv, *(["--model-key-local"] if key else []), "--meaning"]
-
-
-def otel_options(path: Path, env: Mapping[str, str]) -> list[str]:
-    """Tracing to Grafana from ``otel.txt`` (``endpoint=`` and ``user=`` lines) and the write token.
-
-    Without the token credential tracing is left off and said; a file without both lines is refused.
-    """
-    values: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        name, _, value = line.partition("=")
-        values[name.strip()] = value.strip()
-    if not values.get("endpoint") or not values.get("user"):
-        raise NotReadyError(f"{path} must have an endpoint=... line and a user=... line; fix it or remove it")
-    if OTEL_TOKEN not in env:
-        _left_out(
-            f"traces are not sent: {path.name} is there but the credential {OTEL_TOKEN} is not; add it to"
-            " the unit (LoadCredentialEncrypted=) and restart to send them"
-        )
-        return []
-    return [
-        *("--otel-token-env", OTEL_TOKEN),
-        *("--otel-endpoint", values["endpoint"]),
-        *("--otel-user", values["user"]),
-    ]
 
 
 def _left_out(text: str) -> None:
@@ -265,49 +198,38 @@ def plan(  # noqa: PLR0913  # the credentials, the vault key, the folders, and t
     # The service's user has no home folder: what the app keeps lives in the state folder.
     argv += ["--names-key", str(state / "keys" / "names.key")]
     argv += ["--search-usage", str(state / "search" / "usage.json")]
+    argv += ["--standby-file", str(state / STANDBY_FILE)]  # honoured whenever the file is there (ADR-047)
     for name, option in READERS.items():
         if name in env:
             argv += [option, name]
     argv += _config_options(config, env, docs_root)
-    if send:
-        for name, option in SENDERS.items():
-            if name in env:
-                argv += [option, name]
+    argv += config_folder.sender_options(env, send=send)
     return argv, env
 
 
 def _config_options(config: Path, env: Mapping[str, str], docs_root: Path) -> list[str]:
-    """What the config folder turns on: the lists, the briefs, our documents, the model, tracing, the SLOs."""
-    argv: list[str] = []
-    for option, file in LISTS:
-        if (config / file).is_file():
-            argv += [option, str(config / file)]
-    if (config / "briefs").is_dir():
-        argv += ["--briefs", str(config / "briefs")]
-    argv += _company(config / COMPANY, docs_root)
-    if (config / MODEL_HOSTS).is_file():
-        argv += model_options(config / MODEL_HOSTS)
-    if (config / OTEL).is_file():
-        argv += otel_options(config / OTEL, env)
-    checker_db = config / "checker-db.txt"
-    if CHECKER_KEY in env and (config / "slo.yaml").is_file() and checker_db.is_file():
-        argv += ["--slo", str(config / "slo.yaml"), "--checker-db-key-env", CHECKER_KEY]
-        argv += ["--checker-db", checker_db.read_text(encoding="utf-8").strip()]
-    return argv
+    """What the config folder turns on (``tools.config_folder``, shared with the bundle)."""
+    try:
+        return config_folder.options(config, env, docs_root, left_out=_left_out, add_key=ADD_KEY)
+    except config_folder.ConfigError as exc:
+        raise NotReadyError(str(exc)) from None
 
 
-def _company(listed: Path, docs_root: Path) -> list[str]:
-    """Our own documents' list, read from the documents folder; left out (and said) without that folder."""
-    if not listed.is_file():
-        return []
-    if not docs_root.is_dir():
+def _state_ready(state: Path, *, standby: bool) -> None:
+    """Say a missing state folder; with ``standby`` leave the standby file there (raises if it cannot)."""
+    if not state.is_dir():
+        if standby:
+            raise NotReadyError(f"--standby keeps its file in the state folder {state}, which is missing")
         _left_out(
-            f"our own documents are not read for the Board's chat: {listed.name} is there but the documents"
-            f" folder {docs_root} is not; copy the documents there (the list's paths are read from it,"
-            " e.g. docs/...) and restart"
+            f"the state folder {state} is missing, so the customer-name key cannot be made and email"
+            " drafts are held; add StateDirectory=agentzaaheen to the unit (or give --state) and restart"
         )
-        return []
-    return ["--company-knowledge", str(listed), "--company-root", str(docs_root)]
+    elif standby:
+        put_standby_file(state / STANDBY_FILE)
+        print(
+            "server: --standby, so this copy starts in standby: it reads no mailbox, sends nothing and"
+            " runs no timed job until the owner presses Go live on the page."
+        )
 
 
 def main(
@@ -354,6 +276,12 @@ def main(
         action="store_true",
         help="with --recover-owner: keep the owner's other passkeys working",
     )
+    parser.add_argument(
+        "--standby",
+        action="store_true",
+        help="start in standby (a rehearsal copy): no mailbox read, nothing sent, no timed job, until the"
+        " owner presses Go live on the page",
+    )
     ns = parser.parse_args(argv)
     if ns.recover_owner is not None and ns.ui is None:
         print("server: not started: --recover-owner needs --ui (with no pages there is no sign-in page).")
@@ -390,14 +318,10 @@ def main(
                 state=state,
                 docs_root=ns.docs_root,
             )
+            _state_ready(state, standby=ns.standby)
         except NotReadyError as exc:
             print(f"server: not started: {exc}.")
             return 1
-        if not state.is_dir():
-            _left_out(
-                f"the state folder {state} is missing, so the customer-name key cannot be made and email"
-                " drafts are held; add StateDirectory=agentzaaheen to the unit (or give --state) and restart"
-            )
         private_copy(creds[VAULT_KEY], folder)
         if ns.ui is None:
             (folder / "index.html").write_text(PAGE, encoding="utf-8")

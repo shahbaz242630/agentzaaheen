@@ -31,7 +31,11 @@ compose exec -T app python -m tools.bundle_backup clean
 say "copying the database (pg_dump, inside the database container)..."
 compose exec -T --user 10001:10001 db pg_dump -U postgres -d agentzaaheen -Fc -f /backup-work/db.dump ||
 	fail "the database could not be copied. Nothing was saved."
-compose exec app python -m tools.bundle_backup pack || fail "the backup was not sealed. Nothing was saved."
+# The database's version (its latest applied migration) goes in the backup, so a restore can check it.
+schema=$(compose exec -T db psql -U postgres -d agentzaaheen -tAq \
+	-c "SELECT max(version) FROM agentzaaheen.schema_migrations;" 2>/dev/null | tr -d '[:space:]') || schema=
+[ -n "$schema" ] || fail "the database's version could not be read. Nothing was saved."
+compose exec app python -m tools.bundle_backup pack --schema "$schema" || fail "the backup was not sealed. Nothing was saved."
 compose cp app:/backup-work/backup.age "$target" || fail "the backup could not be copied to '$dest'."
 [ -s "$target" ] || fail "the backup file in '$dest' is empty; it was not saved."
 
