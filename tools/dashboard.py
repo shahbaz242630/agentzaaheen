@@ -28,9 +28,14 @@ repository (GET only: open issues, open pull requests and the newest
 build on the main branch, counts only) and shows them on its Code card. The
 token comes from the named environment variable and is never printed. A
 repository that cannot be read shows why on its card; the others still show.
-Each workspace page's "Built with" panel also reads, with the same token, the
-repository's languages and the providers code finds in it, again each time the
-page opens if the repository changed (``tools.dashboard_profile``).
+Each workspace page's "Built with" panel also reads the repository's languages
+and the providers code finds in it, again each time the page opens if the
+repository changed (``tools.dashboard_profile``). That panel, the product
+documents (``--knowledge``) and Add a project's repository list read GitHub
+with the workspace's GitHub connection in the vault first (connected on the
+Customize page, F21), and with this token only for workspaces without one
+(``tools.dashboard_github_keys``, G25): no flag is needed once GitHub is
+connected on the page.
 
 With ``--model-url URL`` the chat on the right answers for real, from the
 cards on screen, using the model server at that address (the local model
@@ -173,7 +178,7 @@ from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
 from agentzaaheen.core.store import ScoutRun, Shelf, StoreError, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFile, LogFolder
-from agentzaaheen.core.vault import NamePrinter, VaultError, load_master_key
+from agentzaaheen.core.vault import Keyring, NamePrinter, VaultError, load_master_key
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import dashboard_sources, laptop_db, name_prints, vault_key
 from tools.chat_tools import Switched, model_chat, tools_for
@@ -194,6 +199,7 @@ from tools.dashboard_connections import (
 from tools.dashboard_email import LaptopEmailRetriage
 from tools.dashboard_expiry import cert_hosts, cert_reader, domain_reader, domains_list
 from tools.dashboard_folders import FolderIndex
+from tools.dashboard_github_keys import GitHubKeys, VaultGitHub
 from tools.dashboard_healthchecks import HealthchecksReader, healthchecks_list, healthchecks_reader
 from tools.dashboard_knowledge import (
     ROOT as COMPANY_ROOT,
@@ -936,12 +942,14 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 f"sign-in page or the Customize page's Passkeys tab, at localhost, or at your site address "
                 f"to make a passkey that works there. The code to type on the Customize page is {code}"
             )
-    # Adding a project lists the repositories the GitHub token covers (unless GitHub is switched off),
-    # and each workspace page shows what its repository is built with.
+    # GitHub (G25), unless switched off: each workspace's GitHub connection in the vault first, the key given
+    # at start for the rest. Adding a project lists the repositories they cover, each workspace page shows
+    # what its repository is built with, and product documents are read with them.
     github_token = (env.get(ns.github_token_env or "", "") if "github" not in off else "").strip()
     usable = SecretStr(github_token) if github_token and usable_secret(github_token) else None
-    adding = LaptopAdding(switches, usable, transport) if switches is not None else None
-    profiles = LaptopProfiles(usable, _repos_of(switches, repos), clock, transport)
+    github = _github_keys(usable, switches, keyring, off=off)
+    adding = LaptopAdding(switches, github, transport) if switches is not None else None
+    profiles = LaptopProfiles(github, _repos_of(switches, repos), clock, transport)
     scout = _scout(
         routes.chat,
         switches,
@@ -1074,14 +1082,11 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )
     # Documents go to the meaning host only while it may have them, asked each round (ADR-046 slice 5).
     documents_open = partial(_documents_open, gate)
-    # Each project's listed product documents, read at start and every 6 hours, for its chat (F12).
-    docs = (
-        KnowledgeSync(
-            listed_docs, directory.all, switches.repos_in_use, switches.knowledge, token=usable, clock=clock,
-            transport=transport, meaning=meaning, allowed=documents_open,
-        )
-        if switches is not None and usable is not None and listed_docs
-        else None
+    # Each project's listed product documents, read at start and every 6 hours, for its chat (F12), and at
+    # once when a connection changes, so a GitHub connected on the page is read with no restart (G25).
+    docs = _product_docs(
+        listed_docs, directory, switches, github, wiring, clock=clock, transport=transport, meaning=meaning,
+        allowed=documents_open,
     )  # fmt: skip
     # Our own listed documents, read at start and every 15 minutes, for the Board's chat only (F12 slice 2).
     company = (
@@ -1332,6 +1337,55 @@ async def _shelves(switches: LaptopSwitches, directory: WorkspaceDirectory) -> l
     found: list[Shelf] = [await switches.company_knowledge()]
     found += [await switches.knowledge(workspace) for workspace in directory.all()]
     return found
+
+
+def _github_keys(
+    start: SecretStr | None,
+    switches: LaptopSwitches | None,
+    keyring: Keyring | None,
+    *,
+    off: frozenset[str],
+) -> GitHubKeys:
+    """Which GitHub key each read uses (G25): the vault's connections (with its key), then ``start``."""
+    if "github" in off:
+        return GitHubKeys()
+    vault = (
+        VaultGitHub(switches.database, laptop_db.LAPTOP_TENANT, keyring)
+        if switches is not None and keyring is not None
+        else None
+    )
+    return GitHubKeys(start, vault)
+
+
+def _product_docs(  # noqa: PLR0913  # the list, where it is kept, the keys, the wiring, the outside world
+    listed: Mapping[str, tuple[str, ...]],
+    directory: WorkspaceDirectory,
+    switches: LaptopSwitches | None,
+    github: GitHubKeys,
+    wiring: ConnectionsWiring | None,
+    *,
+    clock: Clock,
+    transport: httpx.AsyncBaseTransport | None,
+    meaning: Meaning | None,
+    allowed: Callable[[], Awaitable[bool]],
+) -> KnowledgeSync | None:
+    """The product documents' job, woken by every connection change; ``None`` (said) if it cannot run."""
+    if not listed:
+        return None
+    if switches is None or not github.possible:
+        print(
+            "dashboard: product documents are listed (--knowledge) but GitHub cannot be read on this run, "
+            "so they were not loaded. Connect GitHub on Customize, Connectors (needs --switches and the "
+            "vault key)."
+        )
+        return None
+    docs = KnowledgeSync(
+        listed, directory.all, switches.repos_in_use, switches.knowledge, keys=github, clock=clock,
+        transport=transport, meaning=meaning, allowed=allowed,
+    )  # fmt: skip
+    if wiring is not None:
+        wiring.on_change(docs.wake)
+    return docs
 
 
 def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more facts, the outside world

@@ -38,6 +38,7 @@ from agentzaaheen.core.store import (
 )
 from tests.fixtures.principals import as_owner
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db
+from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_profile import LaptopProfiles
 from tools.dashboard_scout import CRASHED, LaptopScout
 
@@ -428,7 +429,7 @@ def test_what_the_project_is_built_with_reaches_the_model_as_facts() -> None:
     async def known() -> dict[str, str]:
         return {"shop": REPO}
 
-    profiles = LaptopProfiles(TOKEN, known, lambda: NOW, httpx.MockTransport(github))
+    profiles = LaptopProfiles(GitHubKeys(TOKEN), known, lambda: NOW, httpx.MockTransport(github))
     ask_and_wait(scout(control, model, profiles=profiles))
     assert "Languages (counted by GitHub): TypeScript 100.0%." in model.sent[0][1]["content"]
     assert only(control)["state"] == "done"
@@ -441,7 +442,11 @@ def test_the_scout_still_runs_when_the_profile_cannot_be_read() -> None:
         return {"shop": "owner/gone"}  # the profile reader finds nothing there
 
     ask_and_wait(
-        scout(control, model, profiles=LaptopProfiles(TOKEN, known, lambda: NOW, httpx.MockTransport(github)))
+        scout(
+            control,
+            model,
+            profiles=LaptopProfiles(GitHubKeys(TOKEN), known, lambda: NOW, httpx.MockTransport(github)),
+        )
     )
     assert "Languages" not in model.sent[0][1]["content"]
     assert only(control)["state"] == "done"

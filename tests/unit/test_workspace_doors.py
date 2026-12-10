@@ -42,6 +42,10 @@ DOORS = {
     "src/agentzaaheen/core/policy/name_check.py",
     # Its connected sources: the connections of the one workspace the check is filling.
     "tools/dashboard_names.py",
+    # GitHub keys (G25): the workspace's own GitHub connection, for the one workspace a read is for (from
+    # the server's own list for product documents and the repository list, or the API door's address for
+    # "Built with").
+    "tools/dashboard_github_keys.py",
     # The runner: the workspace comes from the job's own saved record (with may_run), never from the run.
     "src/agentzaaheen/core/runner/run.py",
     # Custom MCP tools given to agents: the workspace comes from the API door's address or the runner's

@@ -656,6 +656,7 @@ class ConnectionsWiring:
         self._board: LivePortfolio | None = None
         self._manager: ConnectorManager | None = None
         self._task: asyncio.Task[None] | None = None
+        self._listeners: list[Callable[[], None]] = []
         self._log = get_logger("agentzaaheen.dashboard")
         imports = LaptopImport(
             keys,
@@ -744,8 +745,17 @@ class ConnectionsWiring:
         if self._manager is not None:
             await self._manager.close()
 
+    def on_change(self, listener: Callable[[], None]) -> None:
+        """Call ``listener`` whenever a connection changes (product documents read again at once, G25)."""
+        self._listeners.append(listener)
+
     async def changed(self) -> None:
-        """A connection changed: start or stop its reader now (a failure waits for the next minute)."""
+        """A connection changed: tell the listeners, then start or stop its reader now.
+
+        A reader failure waits for the next minute.
+        """
+        for listener in self._listeners:
+            listener()
         if self._manager is None:
             return
         try:

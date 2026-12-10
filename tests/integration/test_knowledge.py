@@ -25,6 +25,7 @@ from tests import sample_install
 from tests.integration.conftest import connect_as, run
 from tests.integration.test_dashboard_switches import _switches, laptop_url
 from tools import knowledge_check, laptop_db
+from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_knowledge import KnowledgeSync, LaptopKnowledge
 
 __all__ = ["laptop_url"]  # the pytest fixture shared with the switches tests
@@ -255,7 +256,7 @@ def _sync(url: SecretStr, github: PretendGitHub, listed: dict[str, tuple[str, ..
                 lambda: sample_install.LAPTOP_WORKSPACES,
                 switches.repos_in_use,
                 switches.knowledge,
-                token=SecretStr("t" * 40),
+                keys=GitHubKeys(SecretStr("t" * 40)),
                 clock=lambda: NOW,
                 transport=httpx.MockTransport(github),
             )
@@ -327,7 +328,7 @@ def test_a_crash_in_one_project_is_said_and_the_others_still_read(
                 lambda: sample_install.LAPTOP_WORKSPACES,
                 switches.repos_in_use,
                 odd_rows,
-                token=SecretStr("t" * 40),
+                keys=GitHubKeys(SecretStr("t" * 40)),
                 clock=lambda: NOW,
                 transport=httpx.MockTransport(github),
             )
@@ -368,7 +369,7 @@ def test_the_repository_list_failing_reads_nothing(capsys: pytest.CaptureFixture
         lambda: sample_install.LAPTOP_WORKSPACES,
         no_repos,
         no_rows,
-        token=SecretStr("t" * 40),
+        keys=GitHubKeys(SecretStr("t" * 40)),
         clock=lambda: NOW,
     )
     run(job.sync())

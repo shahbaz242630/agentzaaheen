@@ -582,6 +582,14 @@ def test_the_reader_starts_with_the_app_and_stops_with_it(found: Connectables) -
     assert run(go())
 
 
+def test_a_change_wakes_every_listener_even_before_the_reader_runs(found: Connectables) -> None:
+    woken: list[str] = []
+    wiring = _wiring(found)
+    wiring.on_change(lambda: woken.append("product documents"))  # read again at once (G25)
+    run(wiring.changed())
+    assert woken == ["product documents"]
+
+
 def test_a_change_that_took_tells_the_reader_and_a_refused_one_does_not() -> None:
     told: list[str] = []
 

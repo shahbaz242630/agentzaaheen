@@ -1,7 +1,8 @@
 """Adding a project from the Board (F17 slice 5a, ADR-039 amended 24 Oct).
 
-``GET /api/github/repos`` lists the repositories the read-only GitHub token
-covers, each marked if a workspace already reads it, so the Board offers only
+``GET /api/github/repos`` lists the repositories the read-only GitHub keys
+cover (each GitHub connection's in the vault, and the key given at start;
+G25), each marked if a workspace already reads it, so the Board offers only
 repositories Agent Zaaheen can read. ``POST /api/workspaces`` adds a workspace from a
 name and (optionally) one of those repositories. No Windows Hello: a new
 workspace has no agents, is switched off and has no cap. After adding, the
@@ -11,13 +12,16 @@ workspace directory is read again, so the new address answers at once.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentzaaheen.core.api.principal import current
+from agentzaaheen.core.api.profile import NotConnectedError
 from agentzaaheen.core.api.workspaces import SLUG, WorkspaceDirectory
-from agentzaaheen.core.policy import Added, LifecycleVerdict
+from agentzaaheen.core.policy import Added, LifecycleVerdict, Operation, may_on_dashboard
 from agentzaaheen.core.sdk import REPO_PATTERN, SourceError
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
@@ -34,7 +38,7 @@ class RepoOption(_View):
 
 
 class RepoList(_View):
-    """What the Add a project form offers. ``connected``: a GitHub token was given at start."""
+    """What the Add a project form offers. ``connected``: some GitHub key can list repositories."""
 
     repos: tuple[RepoOption, ...]
     connected: bool
@@ -59,11 +63,14 @@ class WorkspaceAdding(Protocol):
 
     @property
     def connected(self) -> bool:
-        """True if a GitHub token was given, so repositories can be listed and read."""
+        """True if GitHub may be read at all (a key given at start, or a vault to connect it in)."""
         ...
 
     async def repos(self) -> list[RepoOption]:
-        """The repositories the token covers. Raises ``SourceError`` if GitHub cannot be read."""
+        """The repositories the keys cover.
+
+        Raises ``SourceError`` if GitHub cannot be read, ``NotConnectedError`` if no key is connected yet.
+        """
         ...
 
     async def add(self, name: str, repo: str | None) -> Added:
@@ -83,6 +90,14 @@ def adding_routes(
 ) -> None:
     """The routes for adding a project."""
 
+    def _may_add() -> bool:
+        """Only someone who may add a project sees the repositories every workspace's key can read."""
+        asking = current()
+        if asking is None:  # sign-in off: this computer's owner
+            return True
+        role = asking.tenant_role
+        return role is not None and may_on_dashboard(role, Operation.ADD_WORKSPACE, datetime.now(UTC))
+
     def ready() -> WorkspaceAdding:
         if adding is None:
             raise HTTPException(status_code=503, detail="workspaces.read_only")
@@ -90,10 +105,12 @@ def adding_routes(
 
     @app.get("/api/github/repos")
     async def list_repos() -> RepoList:
-        if adding is None or not adding.connected:
+        if adding is None or not adding.connected or not _may_add():
             return RepoList(repos=(), connected=False)
         try:
             return RepoList(repos=tuple(await adding.repos()), connected=True)
+        except NotConnectedError:
+            return RepoList(repos=(), connected=False)
         except SourceError as exc:
             raise HTTPException(status_code=503, detail=exc.code.value) from None
         except StoreError:

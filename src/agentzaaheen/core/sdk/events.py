@@ -1633,6 +1633,28 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Something in our own code went wrong; the other projects were still read.",
         next="Read the lines just before this one; the next round is in 6 hours or at the next start.",
     ),
+    # ---- which GitHub key a read uses (G25): which kind of key, never the key
+    "github_key_chosen": LogEvent(
+        "info",
+        what="GitHub is read for {workspace} ({use}) with {source}.",
+        why="A GitHub connection made for a project on Customize, Connectors is used first; the key given "
+        "at start only serves projects without one. This is said once, and again if it changes.",
+    ),
+    "github_not_connected": LogEvent(
+        "info",
+        what="GitHub was not read for {workspace} ({use}): GitHub is not connected for it.",
+        why="It has no working GitHub connection in the vault and no key was given at start.",
+        next="Connect GitHub for {workspace} on Customize, Connectors to load its product documents and "
+        "what it is built with; they are read from then on with no restart.",
+    ),
+    "github_vault_unread": LogEvent(
+        "warning",
+        what="Could not open the GitHub connection of {workspace} from the vault ({use}, {code}).",
+        why="The database or the vault did not answer, or the key could not be opened; the key given at "
+        "start is used if there is one.",
+        next="Nothing to do unless it keeps happening; check the database is running and the vault master "
+        "key is the one the key was sealed with.",
+    ),
     "knowledge_search_failed": LogEvent(
         "warning",
         what="The chat could not search {workspace}'s product documents ({code}).",

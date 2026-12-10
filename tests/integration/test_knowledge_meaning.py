@@ -38,6 +38,7 @@ from tests.integration.conftest import OWNER, Server, connect_as, drop_database,
 from tests.integration.test_dashboard_switches import _admin, _switches, laptop_url
 from tests.integration.test_knowledge import SHA_A, PretendGitHub
 from tools import knowledge_check, laptop_db
+from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_knowledge import CompanySync, KnowledgeSync, LaptopCompanyKnowledge, LaptopKnowledge
 from tools.dashboard_switches import LaptopSwitches
 
@@ -433,7 +434,7 @@ def test_the_project_job_adds_meanings_and_the_project_search_uses_them(laptop_u
                 lambda: sample_install.LAPTOP_WORKSPACES,
                 switches.repos_in_use,
                 switches.knowledge,
-                token=SecretStr("t" * 40),
+                keys=GitHubKeys(SecretStr("t" * 40)),
                 clock=lambda: NOW,
                 transport=httpx.MockTransport(github),
                 meaning=Meaning(model, GEMMA),
@@ -527,7 +528,7 @@ def _project_job(
         lambda: sample_install.LAPTOP_WORKSPACES,
         switches.repos_in_use,
         switches.knowledge,
-        token=SecretStr("t" * 40),
+        keys=GitHubKeys(SecretStr("t" * 40)),
         clock=lambda: NOW,
         transport=httpx.MockTransport(github),
         meaning=Meaning(model, GEMMA) if model is not None else None,

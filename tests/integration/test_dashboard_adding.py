@@ -23,6 +23,7 @@ from tests.integration.conftest import Server, run
 from tests.integration.test_dashboard_switches import OURS, _switches, laptop_url, start, ui
 from tools import laptop_db
 from tools.dashboard_adding import LaptopAdding
+from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_switches import LaptopSwitches
 
 pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
@@ -40,7 +41,7 @@ def _github(request: httpx.Request) -> httpx.Response:
 
 def _adding(url: SecretStr, token: SecretStr | None) -> tuple[LaptopAdding, LaptopSwitches]:
     switches = _switches(url)
-    return LaptopAdding(switches, token, httpx.MockTransport(_github)), switches
+    return LaptopAdding(switches, GitHubKeys(token), httpx.MockTransport(_github)), switches
 
 
 def test_set_up_again_never_removes_or_changes_a_project_or_its_repository(

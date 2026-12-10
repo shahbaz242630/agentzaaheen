@@ -3,11 +3,18 @@
 The local list ``projects/knowledge.yaml`` names, per project, the files (or
 folders ending in ``/``) to read from its GitHub repository: customer-facing
 documents only (READMEs, product briefs, website pages; Chairman, 29 Oct
-2026). Nothing else in a repository is read. The repository is the one saved
-for the workspace (``LaptopSwitches.repos_in_use``), never one the list names.
+2026). Nothing else in a repository is read. The repository is never one the
+list names: with a GitHub connection made for the workspace on Customize,
+Connectors it is that connection's repository, read with its key from the
+vault; otherwise the one saved for the workspace
+(``LaptopSwitches.repos_in_use``), read with the key given at start
+(``tools.dashboard_github_keys``, G25). A workspace with neither is skipped,
+and the log says to connect GitHub.
 
 :class:`KnowledgeSync` reads the list at start and then every
-``EVERY``: one call per repository for its file tree; a file is read again only
+``EVERY`` (and at once when a connection changes, :meth:`KnowledgeSync.wake`,
+so a GitHub connected on the page is read with no restart): one call per
+repository for its file tree; a file is read again only
 when its git blob id changed; a file no longer listed (or gone) loses its
 passages. :class:`LaptopKnowledge` is the chat's search, behind the walls of
 the workspace asked in.
@@ -71,6 +78,7 @@ from agentzaaheen.core.sdk import (
 from agentzaaheen.core.store import CompanyRows, KnowledgeRows, Passage, StoreError, WorkspaceRow
 from agentzaaheen.plugins.connectors.github import GitHubDocs
 from tools.dashboard_adding import with_github
+from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_sources import ListNotUsableError
 
 EVERY = timedelta(hours=6)
@@ -178,7 +186,7 @@ class KnowledgeSync:
         repos: Repos,
         rows: Rows,
         *,
-        token: SecretStr,
+        keys: GitHubKeys,
         clock: Callable[[], datetime],
         transport: httpx.AsyncBaseTransport | None = None,
         every: timedelta = EVERY,
@@ -191,7 +199,8 @@ class KnowledgeSync:
         self._workspaces = workspaces
         self._repos = repos
         self._rows = rows
-        self._token = token
+        self._keys = keys
+        self._woken = asyncio.Event()
         self._clock = clock
         self._transport = transport
         self._every_s = every.total_seconds()
@@ -208,18 +217,27 @@ class KnowledgeSync:
         meanings = RoundMeanings(self._meaning, self._allowed)
         for workspace in self._workspaces():
             wanted = self._listed.get(workspace.slug)
-            repo = repos.get(workspace.slug)
-            if wanted is None or repo is None:
+            if wanted is None:
                 continue
             try:
-                await self._one(workspace, repo, wanted, meanings)
+                read = await self._keys.for_workspace(
+                    workspace, repos.get(workspace.slug), use="product documents"
+                )
+                if read is None or read.repo is None:
+                    continue  # not connected (said by the keys), or no repository saved for it
+                await self._one(workspace, read.key, read.repo, wanted, meanings)
             except (SourceError, StoreError) as exc:
                 say(self._log, "knowledge_sync_failed", workspace=workspace.slug, code=exc.code.value)
             except Exception as exc:  # noqa: BLE001  # one project's failure must never stop the others
                 say(self._log, "knowledge_sync_crashed", workspace=workspace.slug, kind=type(exc).__name__)
 
     async def _one(
-        self, workspace: WorkspaceRow, repo: str, wanted: tuple[str, ...], meanings: RoundMeanings
+        self,
+        workspace: WorkspaceRow,
+        key: SecretStr,
+        repo: str,
+        wanted: tuple[str, ...],
+        meanings: RoundMeanings,
     ) -> None:
         rows = await self._rows(workspace)
         kept = await rows.known()
@@ -227,7 +245,7 @@ class KnowledgeSync:
         redo = await rows.unread() if meanings.by is not None else set()
         meant_before = meanings.meant
 
-        async def read(http: object) -> tuple[int, int]:
+        async def docs_read(http: object) -> tuple[int, int]:
             docs = GitHubDocs(http, repo)  # type: ignore[arg-type]  # a JsonClient
             found = await docs.listed(wanted)
             changed = pieces = 0
@@ -258,7 +276,7 @@ class KnowledgeSync:
             )
             return changed, gone
 
-        await with_github(self._token, self._transport, read)
+        await with_github(key, self._transport, docs_read)
 
     async def start(self) -> None:
         """Start the rounds (inside the web server's event loop)."""
@@ -271,10 +289,16 @@ class KnowledgeSync:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
+    def wake(self) -> None:
+        """Read again now rather than at the next round (a connection changed on the page)."""
+        self._woken.set()
+
     async def _run(self) -> None:
         while True:
+            self._woken.clear()
             await self.sync()
-            await asyncio.sleep(self._every_s)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._woken.wait(), self._every_s)
 
 
 class LaptopKnowledge:

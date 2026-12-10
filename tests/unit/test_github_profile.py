@@ -22,6 +22,7 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.store import WorkspaceRow
 from agentzaaheen.plugins.connectors.github import ALLOWED_HOSTS, API_HEADERS, BASE_URL, GitHubProfile, Head
+from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_profile import LaptopProfiles
 
 REPO = "owner/shop"
@@ -184,7 +185,7 @@ def profiles(world: World, clock: Clock, repos: dict[str, str] | None = None) ->
     async def known() -> dict[str, str]:
         return {"shop": REPO} if repos is None else repos
 
-    return LaptopProfiles(TOKEN, known, clock, httpx.MockTransport(world.serve))
+    return LaptopProfiles(GitHubKeys(TOKEN), known, clock, httpx.MockTransport(world.serve))
 
 
 def test_a_second_open_with_no_change_costs_one_call_and_says_when_it_checked() -> None:
@@ -264,7 +265,7 @@ def test_without_a_token_it_says_it_is_not_connected() -> None:
     async def known() -> dict[str, str]:
         return {}
 
-    assert not LaptopProfiles(None, known, Clock()).connected
+    assert not LaptopProfiles(GitHubKeys(), known, Clock()).connected
 
 
 def test_head_is_one_call() -> None:

@@ -6,14 +6,17 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.adding import RepoOption
 from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.api.profile import NotConnectedError
 from agentzaaheen.core.policy import Added, LifecycleVerdict, slug_of
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
+from tests.fixtures.principals import ADMIN, MEMBER, OWNER, VIEWER
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -28,9 +31,12 @@ class FakeAdding:
         self.connected = True
         self.github_down = False
         self.store_down = False
+        self.no_key = False
         self.calls: list[tuple[str, str | None]] = []
 
     async def repos(self) -> list[RepoOption]:
+        if self.no_key:
+            raise NotConnectedError
         if self.github_down:
             raise SourceError(SourceErrorCode.UNAVAILABLE, "down")
         if self.store_down:
@@ -109,6 +115,12 @@ def test_without_a_token_no_repositories_are_offered() -> None:
     assert client(None).get("/api/github/repos").json() == {"repos": [], "connected": False}
 
 
+def test_with_a_vault_but_no_github_connected_yet_no_repositories_are_offered() -> None:
+    fake = FakeAdding()
+    fake.no_key = True  # GitHub could be connected on the page, but is not yet (G25)
+    assert client(fake).get("/api/github/repos").json() == {"repos": [], "connected": False}
+
+
 def test_without_a_database_nothing_can_be_added() -> None:
     refused = post(client(None), {"name": "Shop"})
     assert (refused.status_code, refused.json()) == (503, {"detail": "workspaces.read_only"})
@@ -138,3 +150,14 @@ def test_an_oversized_request_is_refused_before_the_rules() -> None:
     assert post(c, {"name": "x" * 201}).status_code == 422
     assert post(c, {"name": "Shop", "extra": 1}).status_code == 422
     assert fake.calls == []
+
+
+def test_only_someone_who_may_add_a_project_sees_the_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list joins every workspace's GitHub key, so a member or viewer never sees it."""
+    c = client(FakeAdding())
+    for who in (MEMBER, VIEWER):
+        monkeypatch.setattr("agentzaaheen.core.api.adding.current", lambda who=who: who)
+        assert c.get("/api/github/repos").json() == {"repos": [], "connected": False}
+    for who in (OWNER, ADMIN):
+        monkeypatch.setattr("agentzaaheen.core.api.adding.current", lambda who=who: who)
+        assert c.get("/api/github/repos").json()["connected"] is True
