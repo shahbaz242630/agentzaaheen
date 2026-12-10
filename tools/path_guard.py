@@ -81,6 +81,7 @@ ALLOWED: tuple[str, ...] = (
     "deploy/restore.ps1",
     # Nightly backups (ADR-047 slice 4): the monthly test restore and the timer templates.
     "deploy/test-restore.sh",
+    "deploy/test-restore.ps1",
     "deploy/schedule/agentzaaheen-backup.service",
     "deploy/schedule/agentzaaheen-backup.timer",
     "deploy/schedule/com.agentzaaheen.backup.plist",

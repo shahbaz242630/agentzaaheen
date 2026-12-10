@@ -1,4 +1,5 @@
-# Shared by install.ps1, update.ps1, backup.ps1 and restore.ps1 (ADR-044, ADR-047). Not run on its own.
+# Shared by install.ps1, update.ps1, backup.ps1, restore.ps1 and test-restore.ps1 (ADR-044, ADR-047).
+# Not run on its own.
 # Works in Windows PowerShell 5.1 and PowerShell 7. Every script runs from this folder, so
 # "docker compose" finds compose.yaml and .env here.
 
@@ -10,7 +11,7 @@ $EnvFile = Join-Path $BundleDir '.env'
 $HealthWaitS = if ($env:AGENTZAAHEEN_HEALTH_WAIT_S) { [int]$env:AGENTZAAHEEN_HEALTH_WAIT_S } else { 300 }
 Set-Location -LiteralPath $BundleDir
 
-# $LogFile (set by backup.ps1): every line is also kept there, with the time, so a backup that ran at
+# $LogFile (set by backup.ps1 and test-restore.ps1): every line is also kept there, with the time, so a backup that ran at
 # night without a person can be read about in the morning.
 $LogFile = ''
 
@@ -116,6 +117,8 @@ function Get-ProjectName {
 
 function Get-PageAddress {
     $port = Get-Setting 'AGENTZAAHEEN_PORT'
+    # A throwaway copy (test-restore.ps1, AGENTZAAHEEN_TEST_COPY) has its own port.
+    if ($env:AGENTZAAHEEN_TEST_COPY -and $env:AGENTZAAHEEN_PORT) { $port = $env:AGENTZAAHEEN_PORT }
     if (-not $port) { $port = '8765' }
     return "http://localhost:$port"
 }

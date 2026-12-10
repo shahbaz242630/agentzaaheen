@@ -308,19 +308,46 @@ From then on every backup is copied there right after it is made. If the copy fa
 this computer is kept, the log says why, and the script ends with an error (so the timer shows it);
 the next backup tries again. One copy may be up to 5 GB.
 
-**5. Test a restore once a month.** A backup you have never restored is a hope, not a backup. This
+**5. Be told when a backup fails (strongly advised).** A backup that runs at night is only read about
+in `agentzaaheen-backup.log`. With a free [Healthchecks](https://healthchecks.io) check (or one on a
+Healthchecks you run yourself), you are told instead:
+
+1. In Healthchecks, add a check named, for example, "Agent Zaaheen backup", with the backup's
+   schedule (daily at 03:30, in your time zone) and a grace time of 1 hour. Choose how it alerts you
+   there (email, phone app, chat).
+2. Copy the check's **ping URL** (`https://hc-ping.com/...`) into Agent Zaaheen (paste your own):
+
+   ```
+   echo https://hc-ping.com/your-check-uuid | docker compose exec -T app sh -c 'mkdir -p /data/config && cat > /data/config/backup-ping.txt'
+   ```
+
+From then on every backup tells Healthchecks when it **begins**, and then that it **worked** (the
+copy off this computer too, when one is set up) or that it **FAILED**: a failure alerts you at once.
+If no word arrives at all (the computer is off, Docker is stopped, Agent Zaaheen is down), Healthchecks
+alerts you by itself when the grace time is up. The ping URL is in the app data, so backups carry it.
+Treat it like a password (anyone with it can mark the check as fine): the log shows only its host.
+Only `https://` addresses are used. If Healthchecks cannot be reached, the log says so and the backup
+itself is not affected. A copy in standby pings nothing. To stop the pings, remove the file:
+`docker compose exec app rm /data/config/backup-ping.txt`.
+
+(This is separate from the Healthchecks address under **Customize, Settings, Alerts**, which is told
+after each morning briefing: give the backup its own check, with its own schedule.)
+
+**6. Test a restore once a month.** A backup you have never restored is a hope, not a backup. This
 restores the newest backup into a **throwaway copy** of Agent Zaaheen (its own database and data, on
 port 8799, in standby so it reads no mail and sends nothing), checks its page answers and its database
 version, then removes it. Your live install is not touched. It needs the private key, so a person runs
-it (Linux and macOS; on Windows, restore onto a spare computer instead):
+it:
 
-```
-./test-restore.sh /var/backups/agentzaaheen --identity <(your-password-manager-command)
-```
+| Linux or macOS | Windows |
+| --- | --- |
+| `./test-restore.sh /var/backups/agentzaaheen --identity <(your-password-manager-command)` | `.\test-restore.ps1 D:\Backups -Identity E:\agentzaaheen-backup-key.txt` |
 
-`<( ... )` hands the key over without saving it on the server. A file works too:
-`--identity /media/usb/agentzaaheen-backup-key.txt`. The test needs about as much free memory as
-Agent Zaaheen itself. It ends with `test restore PASSED` or `test restore FAILED` and why.
+On Linux and macOS, `<( ... )` hands the key over without saving it on the server; a file works too:
+`--identity /media/usb/agentzaaheen-backup-key.txt`. On Windows, give the key file on a USB stick and
+remove the stick afterwards. Another port: set `AGENTZAAHEEN_TEST_PORT` first. The test needs about
+as much free memory as Agent Zaaheen itself. It ends with `test restore PASSED` or
+`test restore FAILED` and why.
 
 ## Restore
 
