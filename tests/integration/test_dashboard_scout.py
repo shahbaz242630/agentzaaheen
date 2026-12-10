@@ -26,7 +26,7 @@ from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.scout import Asked, scout_view
 from agentzaaheen.core.policy import AgentControl, ScoutControl, ScoutVerdict
 from agentzaaheen.core.registry.roles import RoleLibrary, RolePack
-from agentzaaheen.core.runner import Runner, system_agent_id
+from agentzaaheen.core.runner import AgentFailedError, Runner, system_agent_id
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from agentzaaheen.core.store import (
     KillSwitchRows,
@@ -36,11 +36,12 @@ from agentzaaheen.core.store import (
     SwitchScope,
     WorkspaceRow,
 )
-from tests.fixtures.principals import as_owner
+from tests.fixtures.principals import VIEWER, acting_as, as_owner
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db
+from tests.unit.test_dashboard_github_keys import FakeVault
 from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_profile import LaptopProfiles
-from tools.dashboard_scout import CRASHED, LaptopScout
+from tools.dashboard_scout import CRASHED, NOT_CONNECTED, REPO_CHANGED, LaptopScout
 
 pytestmark = pytest.mark.usefixtures("acting_owner")  # dashboard parts called outside a request
 
@@ -201,6 +202,8 @@ def scout(
     model: Model | None,
     repos: dict[str, str] | None = None,
     profiles: LaptopProfiles | None = None,
+    keys: GitHubKeys | None = None,
+    transport: httpx.MockTransport | None = None,
 ) -> Lab:
     async def get() -> ScoutControl:
         return cast("ScoutControl", control)
@@ -215,8 +218,9 @@ def scout(
 
     lab = Lab(
         LaptopScout(
-            control=get, runner=runner, repos=known, token=TOKEN, model=model, model_id="local-gemma",
-            library=LIBRARY, clock=lambda: NOW, transport=httpx.MockTransport(github), profiles=profiles,
+            control=get, runner=runner, repos=known, keys=keys or GitHubKeys(TOKEN), model=model,
+            model_id="local-gemma", library=LIBRARY, clock=lambda: NOW,
+            transport=transport or httpx.MockTransport(github), profiles=profiles,
         ),
         model,
     )  # fmt: skip
@@ -498,3 +502,98 @@ def test_a_stop_switch_stops_the_scout_and_the_screen_says_why(test_db: ScratchD
     assert (only(control)["state"], only(control)["reason"]) == ("failed", "run.stop_all")
     assert model.sent == []
     assert asyncio.run(_run_rows(test_db.app_url)) == []  # skipped: counted in the summary, no run row
+
+
+# ---- G27: the scout reads with the workspace's own GitHub key (the vault's connection first)
+
+SHOP_KEY = SecretStr("github_pat_" + "p" * 70)
+CAFE_KEY = SecretStr("github_pat_" + "q" * 70)
+
+
+class Keys:
+    """A pretend GitHub that records which key each request was sent with."""
+
+    def __init__(self) -> None:
+        self.sent: set[str] = set()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.sent.add(request.headers.get("Authorization", ""))
+        return github(request)
+
+
+def test_a_github_connection_made_on_the_page_is_what_the_scout_reads_with_its_own_key() -> None:
+    control, model, seen = Control(), Model(), Keys()
+    vault = FakeVault({SHOP.workspace_id: (REPO, SHOP_KEY), CAFE.workspace_id: (REPO, CAFE_KEY)})
+    lab = scout(control, model, repos={}, keys=GitHubKeys(None, vault), transport=httpx.MockTransport(seen))
+    assert lab.laptop.connected  # a vault to connect GitHub in is enough to offer the scout
+    assert ask_and_wait(lab) == "scout.started"
+    assert (only(control)["state"], only(control)["repo"]) == ("done", REPO)
+    assert seen.sent == {f"Bearer {SHOP_KEY.get_secret_value()}"}  # never the cafe's key
+
+
+def test_without_github_connected_the_scout_says_where_to_connect_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    control = Control()
+    lab = scout(control, Model(), keys=GitHubKeys(None, FakeVault()))
+    assert ask_and_wait(lab) == NOT_CONNECTED
+    assert control.runs == {}
+    said = [json.loads(raw) for raw in capsys.readouterr().err.splitlines() if raw.startswith("{")]
+    assert [(e["event"], e["use"]) for e in said if e["event"] == "github_not_connected"] == [
+        ("github_not_connected", "scout")
+    ]
+    refused = client(scout(Control(), Model(), keys=GitHubKeys(None, FakeVault()))).post(
+        "/api/workspaces/zaaheen/scout", json={}, headers=OURS
+    )
+    assert (refused.status_code, refused.json()) == (409, {"detail": NOT_CONNECTED})
+
+
+class _Counting(FakeVault):
+    """The shop's GitHub connection, counting each time its key is asked for."""
+
+    def __init__(self) -> None:
+        super().__init__({SHOP.workspace_id: (REPO, SHOP_KEY)})
+        self.asked = 0
+
+    async def connection(self, workspace_id: UUID) -> tuple[str, SecretStr] | None:
+        self.asked += 1
+        return await super().connection(workspace_id)
+
+
+def test_someone_who_may_not_ask_the_scout_opens_nothing_from_the_vault(test_db: ScratchDb) -> None:
+    vault = _Counting()
+
+    async def body() -> Asked:
+        async with open_db(test_db.app_url) as db:
+            real = ScoutControl(db, TENANT, lambda: NOW)  # the real rule, which audits the refusal
+
+            async def get() -> ScoutControl:
+                return real
+
+            async def known() -> dict[str, str]:
+                return {}
+
+            async def runner() -> Runner:
+                raise AssertionError("never started")
+
+            laptop = LaptopScout(
+                control=get, runner=runner, repos=known, keys=GitHubKeys(None, vault), model=Model(),
+                model_id="local-gemma", library=LIBRARY, clock=lambda: NOW,
+            )  # fmt: skip
+            return await acting_as(VIEWER, laptop.ask(SHOP))
+
+    assert asyncio.run(body()) == "scout.not_allowed"
+    assert vault.asked == 0
+
+
+def test_the_key_is_looked_up_again_when_reading_starts() -> None:
+    vault = FakeVault({SHOP.workspace_id: (REPO, SHOP_KEY)})
+    laptop = scout(Control(), Model(), keys=GitHubKeys(None, vault)).laptop
+    assert asyncio.run(laptop.bundle(SHOP, REPO)).repo == REPO
+    with pytest.raises(AgentFailedError) as changed:  # the connection now reads another repository
+        asyncio.run(laptop.bundle(SHOP, "owner/other"))
+    assert changed.value.code == REPO_CHANGED
+    vault.found.clear()  # disconnected while the run waited its turn
+    with pytest.raises(AgentFailedError) as gone:
+        asyncio.run(laptop.bundle(SHOP, REPO))
+    assert gone.value.code == NOT_CONNECTED

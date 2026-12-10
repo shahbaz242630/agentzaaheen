@@ -21,7 +21,10 @@ const REASON: Record<string, string> = {
   "scout.busy": "The scout is already looking at this project.",
   "scout.no_repo": "This project has no GitHub repository, so the scout has nothing to read.",
   "scout.not_allowed": "That is not allowed from here.",
-  "scout.not_connected": "The scout needs the database, the GitHub token and the local model on this run.",
+  "scout.not_connected": "The scout needs the database, a way to read GitHub and the local model on this run.",
+  "scout.github_not_connected":
+    "GitHub is not connected for this project. Connect it on Customize, Connectors, then ask the scout again.",
+  "scout.repo_changed": "This project's GitHub connection changed while the scout waited its turn. Please ask again.",
   "scout.store_unavailable": "The database did not answer. Is it running?",
   "scout.not_json":
     "The model's answer was not in the required shape, so code refused it, told the model why and asked twice more. Nothing was guessed.",

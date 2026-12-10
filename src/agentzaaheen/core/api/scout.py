@@ -20,8 +20,16 @@ from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.llm_gateway.scout import ScoutReport
 from agentzaaheen.core.store import ScoutRun, StoreError, WorkspaceRow
 
-Asked = Literal["scout.started", "scout.busy", "scout.not_allowed", "scout.no_repo"]
-_REFUSED_STATUS = {"scout.busy": 409, "scout.no_repo": 409, "scout.not_allowed": 403}
+# ``scout.github_not_connected``: the workspace has no GitHub connection and no key was given at start (G27).
+Asked = Literal[
+    "scout.started", "scout.busy", "scout.not_allowed", "scout.no_repo", "scout.github_not_connected"
+]
+_REFUSED_STATUS = {
+    "scout.busy": 409,
+    "scout.no_repo": 409,
+    "scout.github_not_connected": 409,
+    "scout.not_allowed": 403,
+}
 
 
 class _View(BaseModel):
@@ -47,7 +55,7 @@ class WorkspaceScout(Protocol):
 
     @property
     def connected(self) -> bool:
-        """True if the scout can run here: a database, a GitHub token and a model."""
+        """True if the scout can run here: a database, a way to read GitHub and a model."""
         ...
 
     async def ask(self, workspace: WorkspaceRow) -> Asked:

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -20,11 +22,14 @@ from pydantic import SecretStr
 from agentzaaheen.core.api.profile import NotConnectedError
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.broker import BrokerError, BrokerErrorCode
-from agentzaaheen.core.policy import Added, LifecycleVerdict
+from agentzaaheen.core.policy import Added, LifecycleVerdict, Standing
+from agentzaaheen.core.registry import Kind, State, load_registry
 from agentzaaheen.core.sdk import SourceError
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
+from tests.fixtures import github_log_world as log_world
 from tests.unit.test_github_profile import REPO, Clock, World
-from tools import dashboard
+from tests.unit.test_llm_tools import Script, block
+from tools import chat_tools, dashboard
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_knowledge import KnowledgeSync
@@ -32,6 +37,7 @@ from tools.dashboard_profile import LaptopProfiles
 
 SHOP = WorkspaceRow(uuid4(), "shop", "Shop")
 CAFE = WorkspaceRow(uuid4(), "cafe", "Cafe")
+PLUGINS = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
 VAULT_KEY = SecretStr("github_pat_" + "v" * 70)
 START_KEY = SecretStr("github_pat_" + "s" * 70)
 
@@ -297,3 +303,107 @@ def test_listed_documents_with_no_way_to_read_github_say_how_to_connect_it(
     assert "Connect GitHub on Customize, Connectors" in capsys.readouterr().out
     assert _docs({}, _Shelves(), GitHubKeys(START_KEY), None) is None  # nothing listed: nothing said
     assert capsys.readouterr().out == ""
+
+
+# ---- the chat's failed build log (G27): each workspace's own key, never another's
+
+CAFE_KEY = SecretStr("github_pat_" + "c" * 70)
+
+
+def _both() -> dict[UUID, tuple[str, SecretStr] | Exception]:
+    return {SHOP.workspace_id: (log_world.REPO, VAULT_KEY), CAFE.workspace_id: (log_world.REPO, CAFE_KEY)}
+
+
+async def _no_saved() -> dict[str, str]:
+    return {}  # added before GitHub was connected: no repository saved
+
+
+async def _saved_shop() -> dict[str, str]:
+    return {"shop": log_world.REPO}
+
+
+def _ran(text: Awaitable[str]) -> str:
+    async def go() -> str:
+        return await text
+
+    return asyncio.run(go())
+
+
+def _chat_with_logs(
+    keys: GitHubKeys, model: Script, transport: httpx.MockTransport, looks: list[tuple[str, str, str]]
+) -> chat_tools.SwitchedChat:
+    logs = chat_tools.BuildLogs(keys, lambda: [SHOP, CAFE], _no_saved, transport)
+
+    def build(found: Standing) -> chat_tools.ToolSet:
+        return chat_tools.tools_for(
+            load_registry(PLUGINS), PLUGINS, logs, {}, lambda: log_world.NOW, standing=found
+        )
+
+    async def standing() -> Standing:
+        return Standing(states={(Kind.CONNECTOR, "github"): State.ON}, pending=())
+
+    async def inspect(workspace: str, tool: str, choice: str) -> None:
+        looks.append((workspace, tool, choice))
+
+    return chat_tools.SwitchedChat(
+        model, chat_tools.Switched(build=build, standing=standing), inspect, model_id="local-gemma"
+    )
+
+
+def _keys_sent(world: log_world.LogWorld) -> set[str]:
+    return {r.headers["Authorization"] for r in world.seen if r.url.host != log_world.LOG_HOST}
+
+
+def test_a_chat_in_one_workspace_never_uses_another_workspaces_key(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    world = log_world.LogWorld()
+    model = Script(block("failed_build_log", "cafe"), block("failed_build_log", "shop"), "The sum test.")
+    looks: list[tuple[str, str, str]] = []
+    chat = _chat_with_logs(
+        GitHubKeys(START_KEY, FakeVault(_both())), model, httpx.MockTransport(world.serve), looks
+    )
+    reply = asyncio.run(chat.ask("Why is the build red?", "facts", "shop"))
+    assert reply.used == ("Build log: shop",)  # the cafe's log was refused in the shop's chat
+    assert "'cafe' is not allowed. Allowed: shop." in model.sent[1][-1]["content"]
+    assert _keys_sent(world) == {f"Bearer {VAULT_KEY.get_secret_value()}"}  # the shop's own key only
+    assert looks == []
+    chosen = [e for e in _events(capsys) if e["event"] == "github_key_chosen"]
+    assert [(e["workspace"], e["use"]) for e in chosen] == [("shop", "failed build log")]
+
+
+def test_the_boards_recorded_look_reads_each_workspace_with_its_own_key() -> None:
+    world = log_world.LogWorld()
+    model = Script(block("failed_build_log", "cafe"), "The cafe's test fails.")
+    looks: list[tuple[str, str, str]] = []
+    chat = _chat_with_logs(
+        GitHubKeys(None, FakeVault(_both())), model, httpx.MockTransport(world.serve), looks
+    )
+    asyncio.run(chat.ask("Look inside the cafe's build.", "facts", None))
+    assert looks == [("cafe", "failed_build_log", "cafe")]  # written down before it was read
+    assert _keys_sent(world) == {f"Bearer {CAFE_KEY.get_secret_value()}"}
+
+
+def test_a_workspace_with_github_not_connected_is_told_where_to_connect_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    world = log_world.LogWorld()
+    model = Script(block("failed_build_log", "shop"), "Not connected.")
+    chat = _chat_with_logs(GitHubKeys(None, FakeVault()), model, httpx.MockTransport(world.serve), [])
+    asyncio.run(chat.ask("Why is the build red?", "facts", "shop"))
+    assert chat_tools.NOT_CONNECTED.format(project="shop") in model.sent[1][-1]["content"]
+    assert world.seen == []  # nothing read
+    said = [(e["event"], e["use"]) for e in _events(capsys) if e["event"].startswith("github_")]
+    assert said == [("github_not_connected", "failed build log")]
+
+
+def test_a_vault_that_cannot_be_read_falls_back_to_the_start_key_for_the_log() -> None:
+    vault = FakeVault({SHOP.workspace_id: StoreError(StoreErrorCode.UNAVAILABLE, "down")})
+    world = log_world.LogWorld()
+    logs = chat_tools.BuildLogs(
+        GitHubKeys(START_KEY, vault), lambda: [SHOP], _saved_shop, httpx.MockTransport(world.serve)
+    )
+    tool = chat_tools.build_log_tool(logs, lambda: log_world.NOW)
+    assert tool is not None
+    assert _ran(tool.run("shop")).startswith(f"Project: shop ({log_world.REPO})")
+    assert _keys_sent(world) == {f"Bearer {START_KEY.get_secret_value()}"}

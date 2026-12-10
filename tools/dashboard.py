@@ -31,18 +31,20 @@ repository that cannot be read shows why on its card; the others still show.
 Each workspace page's "Built with" panel also reads the repository's languages
 and the providers code finds in it, again each time the page opens if the
 repository changed (``tools.dashboard_profile``). That panel, the product
-documents (``--knowledge``) and Add a project's repository list read GitHub
-with the workspace's GitHub connection in the vault first (connected on the
-Customize page, F21), and with this token only for workspaces without one
-(``tools.dashboard_github_keys``, G25): no flag is needed once GitHub is
+documents (``--knowledge``), Add a project's repository list, the scout and
+the chat's failed build log read GitHub with the workspace's GitHub
+connection in the vault first (connected on the Customize page, F21), and
+with this token only for workspaces without one
+(``tools.dashboard_github_keys``, G25, G27): no flag is needed once GitHub is
 connected on the page.
 
 With ``--model-url URL`` the chat on the right answers for real, from the
 cards on screen, using the model server at that address (the local model
 trial, F05: ``uv run python -m tools.local_model`` serves it on
 http://127.0.0.1:8766). Without it the chat says it is not connected. The
-connected chat may open skills and, with ``--github-token-env``, read a
-failed build's log (``tools.chat_tools``, ADR-029). With the laptop database
+connected chat may open skills and read a project's failed build log
+(``tools.chat_tools``, ADR-029) with that project's own GitHub key, by the
+same rule as "Built with" (G27). With the laptop database
 the first such start writes the address as the tenant's first model host, and
 from then on the tenant's model hosts say which host does chat, meaning and
 search, and whether customer data may go to it (``tools.dashboard_models``,
@@ -181,7 +183,7 @@ from agentzaaheen.core.telemetry import LogFile, LogFolder
 from agentzaaheen.core.vault import Keyring, NamePrinter, VaultError, load_master_key
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import dashboard_sources, laptop_db, name_prints, vault_key
-from tools.chat_tools import Switched, model_chat, tools_for
+from tools.chat_tools import BuildLogs, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
 from tools.dashboard_ask import LaptopAsk
@@ -953,7 +955,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     scout = _scout(
         routes.chat,
         switches,
-        token=usable,
+        keys=github,
         library=library,
         profiles=profiles,
         clock=clock,
@@ -1021,10 +1023,11 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )
     chat: ChatBackend | None = None
     if routes.chat is not None:
-        token = env.get(ns.github_token_env or "", "")
+        # The chat's failed build log reads each project's GitHub with that project's own key (G27).
+        build_logs = BuildLogs(github, directory.all, _repos_of(switches, repos), transport)
         chat = _chat(
             routes.chat,
-            token,
+            build_logs,
             registry=registry,
             switches=switches,
             workspaces=directory,
@@ -1392,7 +1395,7 @@ def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more
     host: ModelHost | None,
     switches: LaptopSwitches | None,
     *,
-    token: SecretStr | None,
+    keys: GitHubKeys,
     library: RoleLibrary,
     profiles: LaptopProfiles,
     clock: Clock,
@@ -1409,7 +1412,7 @@ def _scout(  # noqa: PLR0913  # the model, the database, GitHub, the roles, more
         control=switches.scout_control,
         runner=lambda: switches.runner(model),
         repos=switches.repos_in_use,
-        token=token,
+        keys=keys,
         model=model,
         model_id=host.label,
         library=library,
@@ -1660,9 +1663,9 @@ def sample_workspaces(portfolio: Portfolio) -> tuple[WorkspaceRow, ...]:
     return (*made, laptop_db.INSTALL_WORKSPACE)
 
 
-def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, and the outside world
+def _chat(  # noqa: PLR0913  # the model, GitHub, what exists, what is on, and the outside world
     host: ModelHost,
-    raw_token: str,
+    build_logs: BuildLogs,
     *,
     registry: Registry,
     switches: LaptopSwitches | None,
@@ -1675,8 +1678,6 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
     repos: Mapping[str, str] | None = None,
 ) -> ChatBackend | None:
     """The chat, with tools for what is on (with switches, it asks them before every question)."""
-    raw = raw_token.strip()
-    token = SecretStr(raw) if raw and usable_secret(raw) else None
     repos = dashboard_sources.GITHUB_REPOS if repos is None else repos
 
     def connect() -> ModelClient:
@@ -1686,10 +1687,9 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
         tools, skills = tools_for(
             registry,
             PLUGINS_ROOT,
-            token,
+            build_logs,
             repos,
             clock,
-            transport=transport,
             fixes=fixes,
             logs=logs,
             slo=slo,
@@ -1700,10 +1700,9 @@ def _chat(  # noqa: PLR0913  # the model, the token, what exists, what is on, an
         return tools_for(
             registry,
             PLUGINS_ROOT,
-            token,
+            build_logs,
             repos,
             clock,
-            transport=transport,
             standing=standing,
             fixes=fixes,
             logs=logs,

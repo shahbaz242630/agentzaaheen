@@ -116,7 +116,7 @@ describe("the scout on the Agents tab", () => {
     serve({ [`GET ${SCOUT}`]: [[200, { ...NONE, connected: false, repo: null }]], [`GET ${AGENTS}`]: [[200, EMPTY]] });
     render(<AgentsPanel slug="sage" name="Sage" />);
     const box = await scoutBox();
-    expect(within(box).getByText(/needs the database, the GitHub token and the local model/)).toBeInTheDocument();
+    expect(within(box).getByText(/needs the database, a way to read GitHub and the local model/)).toBeInTheDocument();
     expect(within(box).queryByRole("button")).not.toBeInTheDocument();
     expect(within(box).getByText("Folder: not connected yet")).toBeInTheDocument();
   });
@@ -290,6 +290,17 @@ describe("the scout on the Agents tab", () => {
     render(<AgentsPanel slug="sage" name="Sage" />);
     await userEvent.click(within(await scoutBox()).getByRole("button", { name: "Ask the scout" }));
     expect(await screen.findByText(/has no GitHub repository, so the scout has nothing to read/)).toBeInTheDocument();
+  });
+
+  it("a project with no GitHub connection is told where to connect it", async () => {
+    serve({
+      [`GET ${SCOUT}`]: [[200, NONE]],
+      [`POST ${SCOUT}`]: [[409, { detail: "scout.github_not_connected" }]],
+      [`GET ${AGENTS}`]: [[200, EMPTY]],
+    });
+    render(<AgentsPanel slug="sage" name="Sage" />);
+    await userEvent.click(within(await scoutBox()).getByRole("button", { name: "Ask the scout" }));
+    expect(await screen.findByText(/Connect it on Customize, Connectors, then ask the scout again/)).toBeInTheDocument();
   });
 
   it("a project just added is asked about once, straight away", async () => {
