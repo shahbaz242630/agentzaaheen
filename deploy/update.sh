@@ -71,6 +71,9 @@ else
 	say "building the new version (this can take several minutes)..."
 	run compose build app
 fi
+if profile_on tunnel; then
+	say "the Cloudflare Tunnel is on (COMPOSE_PROFILES in .env): it keeps running; a newer pinned cloudflared in compose.yaml is downloaded and started too."
+fi
 say "starting the new version..."
 run compose up -d --no-build
 

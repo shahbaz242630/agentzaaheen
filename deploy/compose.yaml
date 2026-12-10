@@ -23,6 +23,10 @@
 #
 # Optional, off by default: the "local-model" profile (service "model") runs a private model on this
 # same computer with llama.cpp. Turn it on with COMPOSE_PROFILES=local-model in .env; see README.md.
+#
+# Optional, off by default: the "tunnel" profile (service "tunnel") runs Cloudflare's cloudflared, so the
+# page is reachable at your own https address with nothing opened on the router. Turn it on with
+# install.sh --tunnel-token-stdin (install.ps1 -TunnelTokenStdin); see README.md, "Cloudflare Tunnel".
 
 name: agentzaaheen
 
@@ -78,6 +82,7 @@ services:
     volumes:
       - app-data:/data # the vault master key, the customer-name key, the logs, config/ (server lists)
       - backup-work:/backup-work
+      - tunnel-run:/run/tunnel # in memory: a live copy hands the tunnel its token here (tools/bundle_tunnel.py)
     tmpfs:
       - /tmp:size=64m
     read_only: true
@@ -110,6 +115,32 @@ services:
     pids_limit: 200
     mem_limit: ${AGENTZAAHEEN_MODEL_MEMORY:-8g}
 
+  # Cloudflare Tunnel (ADR-047 slice 3): a remotely-managed tunnel, so its public host names and the
+  # service each one goes to (http://app:8765, or your AGENTZAAHEEN_PORT) are set in Cloudflare's dashboard.
+  # The token is saved sealed with the vault master key in the app data (so a backup carries it); only a
+  # LIVE copy hands it, opened, to this service through the in-memory volume tunnel-run. A copy in standby
+  # hands nothing, so its tunnel stops at once and Docker tries again, waiting longer each time (at most a
+  # minute): Go live on the page then brings it up by itself. Never on a command line, in .env or in a log.
+  # It only dials out to Cloudflare; nothing is published on this computer.
+  tunnel:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    restart: unless-stopped
+    user: "10001:10001" # the app's user: it alone may read the handed token (mode 0600)
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/tunnel/connector"]
+    depends_on:
+      app:
+        condition: service_healthy # the app takes back or hands over the token before it says healthy
+    volumes:
+      - tunnel-run:/run/tunnel:ro
+    tmpfs:
+      - /tmp:size=16m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 100
+    mem_limit: 256m
+
 secrets:
   db_password:
     file: ./secrets/db_password # made by install.sh / install.ps1; never committed
@@ -118,3 +149,8 @@ volumes:
   db-data:
   app-data:
   backup-work:
+  tunnel-run: # kept in memory (tmpfs), never on disk and never in a backup; empty after the box stops
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64k,uid=10001,gid=10001,mode=0700"

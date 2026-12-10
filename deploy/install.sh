@@ -5,10 +5,39 @@
 #   ./install.sh
 #
 # Optional, only for the first run: AGENTZAAHEEN_PORT=9000 ./install.sh uses another port.
+#
+# Cloudflare Tunnel (optional; README.md, "Cloudflare Tunnel"), at any run:
+#   ./install.sh --tunnel-token-stdin   save the tunnel's token (pasted, or piped in) and turn the tunnel on
+#   ./install.sh --tunnel               turn the tunnel on with the token already saved (one a restore brought)
+#   ./install.sh --no-tunnel            turn the tunnel off (the saved token is kept)
+# The token is read from standard input only, never from the command line, and never shown or logged.
 
 WHO=install
 # shellcheck source=common.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+
+tunnel=
+token_in=0
+for arg in "$@"; do
+	case "$arg" in
+	--tunnel-token-stdin) token_in=1 tunnel=on ;;
+	--tunnel) tunnel=on ;;
+	--no-tunnel) tunnel=off ;;
+	*) fail "unknown option '$arg'. Use --tunnel-token-stdin, --tunnel or --no-tunnel (or nothing)." ;;
+	esac
+done
+token=
+if [ "$token_in" -eq 1 ]; then
+	# Read first, before anything else could use standard input. Not echoed when typed or pasted.
+	if [ -t 0 ]; then
+		printf '%s: paste the tunnel token (it starts with eyJ; it is not shown), then press Enter: ' "$WHO"
+		IFS= read -rs token || true
+		printf '\n'
+	else
+		IFS= read -r token || true
+	fi
+	[ -n "$token" ] || fail "no tunnel token was given on standard input. Nothing was changed."
+fi
 
 need_docker
 say "Docker and Docker Compose are ready."
@@ -89,6 +118,18 @@ EOF
 	say "wrote the settings file .env (only you can read it)."
 fi
 
+case "$tunnel" in
+on)
+	set_profile tunnel on
+	say "the Cloudflare Tunnel is on (COMPOSE_PROFILES in .env); only a live copy hands it its token."
+	;;
+off)
+	set_profile tunnel off
+	say "the Cloudflare Tunnel is off (COMPOSE_PROFILES in .env); its saved token is kept."
+	compose --profile tunnel rm --stop --force tunnel >/dev/null 2>&1 || true
+	;;
+esac
+
 image=$(setting AGENTZAAHEEN_IMAGE)
 current="$(project)-app:current"
 if [ -z "$image" ]; then
@@ -104,6 +145,17 @@ compose up -d
 if ! wait_healthy; then
 	explain_unhealthy
 	exit 1
+fi
+
+if [ -n "$token" ]; then
+	# Through a pipe from the shell itself (printf is built in), so the token is never on a command line.
+	printf '%s\n' "$token" | compose exec -T app python -m tools.bundle_tunnel set ||
+		fail "the tunnel token was not saved (the line above says why). Agent Zaaheen itself is running."
+fi
+unset token
+if profile_on tunnel; then
+	port=$(setting AGENTZAAHEEN_PORT)
+	say "Cloudflare Tunnel: in Cloudflare (Zero Trust, Networks, Tunnels, this tunnel, Public hostnames), each address must point to the service http://app:${port:-8765}. Then save that https address as the site address on the page."
 fi
 
 address=$(page_address)

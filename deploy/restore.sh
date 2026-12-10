@@ -78,5 +78,13 @@ if ! wait_healthy; then
 	explain_unhealthy
 	exit 1
 fi
+if profile_on tunnel; then
+	# cloudflared reads its token only when it starts: restarted now, it finds none (a restored copy is in
+	# standby) and waits, so this box can never take visitors from the live one. Go live hands it the token.
+	say "restarting the Cloudflare Tunnel so it lets go: it waits, held, until Go live on the page."
+	compose restart tunnel || say "NOTE: the tunnel could not be restarted; run: docker compose restart tunnel"
+else
+	say "if the old box ran the Cloudflare Tunnel, the backup brought its token: ./install.sh --tunnel turns it on here (held until Go live)."
+fi
 say "restored. Agent Zaaheen is running at $(page_address); sign in with a passkey from the backup."
 say "it starts in standby: it reads no mailbox and sends nothing. When this copy should take over, switch the old one off, then press Go live on the dashboard (the owner's passkey)."

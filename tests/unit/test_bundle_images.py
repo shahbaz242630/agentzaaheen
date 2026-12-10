@@ -19,6 +19,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tools import bundle_tunnel
+
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "deploy"
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -161,8 +163,36 @@ def test_the_model_service_is_off_by_default_private_and_locked_down() -> None:
     assert model["user"] == "10001:10001"
     assert model["volumes"] == ["./models:/models:ro"]
     for name, service in COMPOSE["services"].items():
-        if name != "model":
+        if name not in {"model", "tunnel"}:
             assert "profiles" not in service, f"{name} must start without a profile"
+
+
+def test_the_tunnel_is_off_by_default_locked_down_and_reads_its_token_from_memory_only() -> None:
+    tunnel = COMPOSE["services"]["tunnel"]
+    assert tunnel["profiles"] == ["tunnel"]
+    assert tunnel["image"].startswith("cloudflare/cloudflared:")  # Cloudflare's own image, pinned (above)
+    assert "ports" not in tunnel  # it only dials out
+    assert tunnel["read_only"] is True
+    assert tunnel["cap_drop"] == ["ALL"]
+    assert tunnel["security_opt"] == ["no-new-privileges:true"]
+    assert tunnel["user"] == "10001:10001"  # the app's user: only it may read the handed token
+    assert "mem_limit" in tunnel
+    assert "pids_limit" in tunnel
+    # The token is never on the command line or in the environment: a file, in the in-memory volume.
+    assert tunnel["command"] == ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/tunnel/connector"]
+    assert "environment" not in tunnel
+    assert tunnel["volumes"] == ["tunnel-run:/run/tunnel:ro"]  # not the app data: no vault key here
+    assert tunnel["depends_on"] == {"app": {"condition": "service_healthy"}}
+    assert "tunnel-run:/run/tunnel" in " ".join(COMPOSE["services"]["app"]["volumes"])
+    opts = COMPOSE["volumes"]["tunnel-run"]["driver_opts"]
+    assert opts["type"] == "tmpfs"  # never on disk, never in a backup
+    assert "uid=10001" in opts["o"]
+    assert "mode=0700" in opts["o"]
+
+
+def test_the_handed_token_file_is_the_one_the_app_writes() -> None:
+    tunnel = COMPOSE["services"]["tunnel"]
+    assert tunnel["command"][-1] == str(bundle_tunnel.RUN / bundle_tunnel.HANDED_NAME).replace("\\", "/")
 
 
 # ---- the image check in deploy/common.sh ---------------------------------------------------------

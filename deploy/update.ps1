@@ -66,6 +66,9 @@ if ($release) {
         Stop-WithMessage 'the new version could not be built; the version that runs now is unchanged.'
     }
 }
+if (Test-ProfileOn 'tunnel') {
+    Write-Step 'the Cloudflare Tunnel is on (COMPOSE_PROFILES in .env): it keeps running; a newer pinned cloudflared in compose.yaml is downloaded and started too.'
+}
 Write-Step 'starting the new version...'
 [void](Invoke-Step 'docker' @('compose', 'up', '-d', '--no-build'))
 
