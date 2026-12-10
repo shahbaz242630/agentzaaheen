@@ -3,8 +3,10 @@
 The wall keeps a class in its workspace and tenant; a class may only point at an
 email of its own workspace; the database keeps the class, category, rule ids,
 model and confidence to their shapes; the app may add a class once and never
-change or delete one; a class outlives its email's blanked body; the triage
-store keeps a class with its audit entries in one transaction; and the counts,
+delete one, nor change one the model gave (only another look at a class the
+model never gave may raise it: ``test_email_retriage.py``); a class outlives
+its email's blanked body; the triage store keeps a class with its audit entries
+in one transaction; and the counts,
 the waiting list (with each email's place in its thread) and ``email.read``'s
 newest emails read what is there. Every address is example.com.
 """

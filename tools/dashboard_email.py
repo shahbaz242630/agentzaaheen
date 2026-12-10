@@ -23,6 +23,10 @@ Gmail or Outlook to a project from the Connectors tab, signing in with their own
   ``data_allowed`` says it may have customer data, asked for each email (the caller hands in a
   gated classifier or nothing: then rules only, fail closed). A severe (L4) email is told to the owner's
   phone through ntfy with no content. The briefing's inbox line reads the counts here.
+- **Re-triage (0056).** The same round hands its spare time to
+  :class:`~agentzaaheen.core.runner.email_retriage.RetriageJob`: another look, with the same gated model,
+  at the emails someone asked about (:class:`LaptopEmailRetriage`, the Email triage panel), a few per poll,
+  only raising a class. Like the reader, it never runs while the copy is in standby.
 - **Approve and send (E5, ADR-SEC-002).** Each mailbox connector's
   :class:`~agentzaaheen.core.policy.email_send.SendPlan` (its provider's token calls, the thread check and
   the one send: :class:`~agentzaaheen.core.net.gmail.GmailSender` or
@@ -70,13 +74,15 @@ from agentzaaheen.core.policy.email_connect import (
     OAuthStates,
 )
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
+from agentzaaheen.core.policy.email_retriage import RetriageAsk, RetriageControl, RetriageView
 from agentzaaheen.core.policy.email_send import EmailSending, SendOutcome, SendPlan, SendsPage
 from agentzaaheen.core.policy.reply_names import NoNamesConfirmed, ReplyNames, reply_names
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
 from agentzaaheen.core.registry.files import ItemError
 from agentzaaheen.core.runner.email_poll import MailPoller, Reader, SenderNames, StoreMail
-from agentzaaheen.core.runner.email_triage import Classifier, StoreTriage, TriageJob
+from agentzaaheen.core.runner.email_retriage import RetriageJob, StoreRetriage
+from agentzaaheen.core.runner.email_triage import Classifier, TriageJob
 from agentzaaheen.core.store import ConnectionRow, Database, Records, SlotKey, WorkspaceRow
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError
@@ -372,8 +378,9 @@ class EmailWiring:
             sealer=self._sealer,
         )  # fmt: skip
         alert = self.alert if self._topic is not None else None
-        triage = TriageJob(StoreTriage(db.scoped(self._tenant), Ledger(db, self._tenant)), self._classifier,
-                           alert, clock=self._clock)  # fmt: skip
+        kept = StoreRetriage(db.scoped(self._tenant), Ledger(db, self._tenant))
+        again = RetriageJob(kept, self._classifier, alert, clock=self._clock)  # the round's spare time only
+        triage = TriageJob(kept, self._classifier, alert, clock=self._clock, leftover=again)
         return MailPoller(
             store,
             self.readers,
@@ -464,4 +471,27 @@ class EmailWiring:
         return _Later(workspace, made)
 
 
-__all__ = ["EmailWiring", "oauth_specs"]
+class LaptopEmailRetriage:
+    """Asking for another look at emails the model never classified (0056; opens the database when used)."""
+
+    def __init__(self, database: Callable[[], Awaitable[Database]], tenant: UUID, *, clock: Clock) -> None:
+        self._database = database
+        self._tenant = tenant
+        self._clock = clock
+        self._control: RetriageControl | None = None
+
+    async def _made(self) -> RetriageControl:
+        if self._control is None:
+            self._control = RetriageControl(await self._database(), self._tenant, clock=self._clock)
+        return self._control
+
+    async def view(self, workspace_id: UUID, principal: Principal) -> RetriageView:
+        """The counts, if this person may see them."""
+        return await (await self._made()).view(workspace_id, principal)
+
+    async def ask(self, workspace_id: UUID, principal: Principal) -> RetriageAsk:
+        """Mark the emails for another look, if this person may."""
+        return await (await self._made()).ask(workspace_id, principal)
+
+
+__all__ = ["EmailWiring", "LaptopEmailRetriage", "oauth_specs"]

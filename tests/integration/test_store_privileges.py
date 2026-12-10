@@ -169,7 +169,8 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # email is added and later its body blanked (column grants on body and body_blanked_at only).
         "email_mailboxes": read_add,
         "email_messages": read_add,
-        "email_classifications": read_add,  # a class is written once and never changed or deleted
+        # A class is added once and never deleted; only another look may raise it (0056: column grants).
+        "email_classifications": read_add,
         # A workspace's triage lists (0047): added once, then its lists change (column grants), never deleted.
         "email_triage_settings": read_add,
         # A sender and each send (0048): added, then only their status moves (column grants), never deleted.

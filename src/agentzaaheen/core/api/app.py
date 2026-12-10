@@ -57,6 +57,7 @@ from agentzaaheen.core.api.connections import ConnectionsDesk, connection_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
 from agentzaaheen.core.api.custom_plugins import CustomPlugins, custom_plugin_routes
 from agentzaaheen.core.api.email_drafts import DraftGrants, EmailDraftPages, email_draft_routes
+from agentzaaheen.core.api.email_retriage import EmailRetriageApi, email_retriage_routes
 from agentzaaheen.core.api.email_sends import EmailSendPages, email_send_routes
 from agentzaaheen.core.api.email_settings import EmailSettingsApi, email_settings_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
@@ -557,6 +558,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     email_sends: EmailSendPages | None = None,
     draft_grants: DraftGrants | None = None,
     email_settings: EmailSettingsApi | None = None,
+    email_retriage: EmailRetriageApi | None = None,
     board: WorkspaceBoard | None = None,
     folders: LaptopFolders | None = None,
     asking: AgentAsk | None = None,
@@ -713,6 +715,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     email_draft_routes(app, email_drafts, draft_grants, _refuse_foreign)
     email_send_routes(app, email_sends, _refuse_foreign)
     email_settings_routes(app, email_settings, _refuse_foreign)
+    email_retriage_routes(app, email_retriage, _refuse_foreign)
     board_routes(app, board, _refuse_foreign)
     folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)

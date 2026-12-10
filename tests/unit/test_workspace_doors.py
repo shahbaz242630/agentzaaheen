@@ -112,6 +112,10 @@ DOORS = {
     # The morning email report: the workspace comes from the server's own list (the morning job); each
     # report reads only that workspace's mailboxes and is written only on that workspace's own board.
     "src/agentzaaheen/core/api/email_morning.py",
+    # Re-triage (0056): an ask's workspace comes from the API door's address; the terminal command's from
+    # the slug it is given, looked up in the tenant's own list. Marks are kept only behind that wall.
+    "src/agentzaaheen/core/policy/email_retriage.py",
+    "tools/email_retriage.py",
 }
 
 

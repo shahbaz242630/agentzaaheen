@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Annotated, Literal, get_args
 
@@ -474,6 +474,18 @@ def final_class(
     return Triage(final, category, rules.rule_ids, label, outcome, confidence, by_rules)
 
 
+def never_lower(before: MailClass, category: str, rule_ids: tuple[str, ...], fresh: Triage) -> Triage:
+    """Another look's class (re-triage, 0056): the fresh one if it is higher, else the class it had.
+
+    The model can only raise a class, so a second look never lowers one: when the fresh class is not
+    higher, the email keeps its class, category and rules, with the fresh look's model, outcome and
+    confidence (the model has now read it).
+    """
+    if fresh.mail_class.rank > before.rank:
+        return fresh
+    return replace(fresh, mail_class=before, category=category, rule_ids=rule_ids)
+
+
 def alert_category(triage: Triage) -> str:
     """How the owner's severe alert names this email's category: fixed words only."""
     return CATEGORY_WORDS.get(triage.category, "flagged by the model")
@@ -620,5 +632,6 @@ __all__ = [
     "lists_change",
     "lists_print",
     "lists_problem",
+    "never_lower",
     "rule_verdict",
 ]

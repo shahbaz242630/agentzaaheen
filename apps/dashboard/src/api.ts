@@ -387,6 +387,16 @@ export const EmailSettings = z.strictObject({
   changed_at: time.nullable(),
 });
 export type EmailSettings = z.infer<typeof EmailSettings>;
+// Another look by the private model at emails it never classified (failed, or sorted by rules only): how many
+// are not asked about yet (unread) and how many wait for the mailbox reader (asked); an ask says how many it marked.
+export const EmailRetriage = z.strictObject({
+  may_read: z.boolean(),
+  may_ask: z.boolean(),
+  unread: z.number().int().nonnegative(),
+  asked: z.number().int().nonnegative(),
+  marked: z.number().int().nonnegative(),
+});
+export type EmailRetriage = z.infer<typeof EmailRetriage>;
 export interface TriageLists {
   vip_senders: string[];
   routine_categories: string[];
@@ -1510,6 +1520,9 @@ export const api = {
     (await postJson(`${workspacePath(slug)}/email-settings/options`, lists, PasskeyOptions)).options,
   saveEmailSettings: (slug: string, lists: TriageLists, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/email-settings`, { ...lists, credential }, EmailSettings),
+  // Another look at emails the model never classified (POSTs: they name the person). Asking is an admin's.
+  emailRetriage: (slug: string) => postJson(`${workspacePath(slug)}/email-retriage/read`, {}, EmailRetriage),
+  askEmailRetriage: (slug: string) => postJson(`${workspacePath(slug)}/email-retriage`, {}, EmailRetriage),
   // Removing a project: each answers `workspaces.needs_passkey` until Windows Hello signs that exact change.
   archive: (slug: string, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/archive`, { credential }, ArchiveResult),
