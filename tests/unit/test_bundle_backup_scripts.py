@@ -31,7 +31,11 @@ case "$all" in
 "inspect"*) echo healthy; exit 0 ;;
 esac
 case "$all" in
+*" ps -q --status running"*) [ -n "${APP_DOWN:-}" ] || echo abc123 ;;
 *" ps -q"*) echo abc123 ;;
+*"bundle_ping "*)
+	echo "alert ping: pretend ${all##*bundle_ping }" >&2
+	exit "${PING_EXIT:-0}" ;;
 *"bundle_backup mode"*) echo "${MODE:-key}" ;;
 *"pg_dump"*) exit "${DUMP_EXIT:-0}" ;;
 *"-p agentzaaheen-restore-test"*"psql"*"schema_migrations"*) echo "${COPY_SCHEMA-55}" ;;
@@ -146,6 +150,49 @@ def test_a_failed_upload_keeps_the_backup_and_ends_with_an_error(bundle: Path) -
     assert "the store answered 403" in log
     assert "upload FAILED: the backup is saved in backups" in log
     assert "backup FAILED" not in log
+
+
+def pings(calls: list[str]) -> list[str]:
+    return [c.rsplit(" ", 1)[-1] for c in calls if "tools.bundle_ping" in c]
+
+
+def test_a_good_backup_tells_the_alert_ping_it_began_and_ended_well(bundle: Path) -> None:
+    code, out, calls = run(bundle, "backup.sh", "backups")
+    assert code == 0, out
+    assert pings(calls) == ["start", "success"]
+    started = next(i for i, c in enumerate(calls) if "bundle_ping start" in c)
+    assert started < next(i for i, c in enumerate(calls) if "pg_dump" in c)
+    assert all(" exec -T app " in c for c in calls if "bundle_ping" in c)  # never needs a terminal
+    log = log_of(bundle)
+    assert "alert ping: pretend start" in log  # the tool's own words are kept in the log
+    assert "alert ping: pretend success" in log
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"DUMP_EXIT": "1"}, {"OFFSITE_EXIT": "1"}, {"MODE": "passphrase"}],
+    ids=["no-database-copy", "no-upload", "no-one-to-type"],
+)
+def test_any_failure_tells_the_alert_ping_it_failed(bundle: Path, env: dict[str, str]) -> None:
+    code, _, calls = run(bundle, "backup.sh", "backups", env=env)
+    assert code == 1
+    assert pings(calls) == ["start", "fail"]
+    assert "alert ping: pretend fail" in log_of(bundle)
+
+
+def test_a_ping_that_fails_does_not_fail_the_backup(bundle: Path) -> None:
+    code, out, calls = run(bundle, "backup.sh", "backups", env={"PING_EXIT": "1"})
+    assert code == 0, out
+    assert pings(calls) == ["start", "success"]
+    assert "backup ok" in log_of(bundle)
+
+
+def test_when_the_app_is_not_running_no_ping_is_tried_and_the_log_says_who_alerts(bundle: Path) -> None:
+    code, out, calls = run(bundle, "backup.sh", "backups", env={"APP_DOWN": "1"})
+    assert code == 1
+    assert "Agent Zaaheen is not running" in out
+    assert pings(calls) == []
+    assert "Healthchecks alerts you by itself when no 'backup ok' arrives in time" in log_of(bundle)
 
 
 def test_prune_removes_only_the_backups_the_plan_names(bundle: Path) -> None:

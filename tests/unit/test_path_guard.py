@@ -37,6 +37,7 @@ from tools import path_guard
         "deploy/install.sh",
         "deploy/install.ps1",
         "deploy/backup.ps1",
+        "deploy/test-restore.ps1",
     ],
 )
 def test_code_is_allowed(path: str) -> None:

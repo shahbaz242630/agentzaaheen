@@ -10,7 +10,9 @@
 # - otherwise age asks you for a passphrase (twice). It is never saved anywhere: keep it in a password
 #   manager. An empty answer makes age invent a strong one and show it once.
 # When /data/config/offsite.yaml is set up, the backup is also copied off this computer (any
-# S3-compatible store, such as Cloudflare R2). Every line is also kept in agentzaaheen-backup.log.
+# S3-compatible store, such as Cloudflare R2). When /data/config/backup-ping.txt holds a Healthchecks
+# ping URL, the backup tells Healthchecks it began, and then that it worked or FAILED, so a failed (or
+# missing) backup alerts someone. Every line is also kept in agentzaaheen-backup.log.
 
 param([string]$Folder, [switch]$Prune)
 
@@ -42,14 +44,25 @@ function Invoke-WithInput([string[]]$Lines, [string[]]$Arguments) {
     }
 }
 
+# Tell Healthchecks (tools/bundle_ping.py, when config/backup-ping.txt is set up): start, success or fail.
+# Its lines go to the log; a ping that fails never fails the backup.
+function Send-AlertPing([string]$Kind) {
+    $ping = Invoke-WithInput @() @('compose', 'exec', '-T', 'app', 'python', '-m', 'tools.bundle_ping', $Kind)
+    foreach ($line in $ping.Lines) { if ($line) { Write-Step $line } }
+}
+
 function Clear-Work { [void](Test-Program 'docker' @('compose', 'exec', '-T', 'app', 'python', '-m', 'tools.bundle_backup', 'clean')) }
 
 $saved = $false
 $offsiteOk = $true
+$appUp = $false
+$finished = $false
 try {
     Assert-Docker
     Assert-Installed
     if (-not (Test-AppRunning)) { Stop-WithMessage 'Agent Zaaheen is not running. Start it with .\install.ps1, then run this again.' }
+    $appUp = $true
+    Send-AlertPing 'start'
 
     $mode = Get-ProgramOutput 'docker' @('compose', 'exec', '-T', 'app', 'python', '-m', 'tools.bundle_backup', 'mode')
     if (-not $mode) { Stop-WithMessage 'the backup settings could not be used (run it again in a window to see why). Nothing was saved.' }
@@ -117,10 +130,16 @@ try {
             }
         }
     }
+    $finished = $true
 } finally {
     Clear-Work
     if (-not $saved) {
         Write-Step "backup FAILED: no new backup was saved. Why: the line above. Next: fix that, then run .\backup.ps1 $Folder by hand to see it work."
+    }
+    if ($appUp) {
+        if ($finished -and $offsiteOk) { Send-AlertPing 'success' } else { Send-AlertPing 'fail' }
+    } elseif (-not $finished) {
+        Write-Step "the failure could not be sent to an alert ping (Agent Zaaheen was not reached). If one is set up, Healthchecks alerts you by itself when no 'backup ok' arrives in time."
     }
 }
 if (-not $offsiteOk) { exit 1 }

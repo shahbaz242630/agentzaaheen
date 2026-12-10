@@ -11,7 +11,9 @@
 # - otherwise age asks you for a passphrase (twice). It is never saved anywhere: keep it in a password
 #   manager. An empty answer makes age invent a strong one and show it once.
 # When /data/config/offsite.yaml is set up, the backup is also copied off this box (any S3-compatible
-# store, such as Cloudflare R2). Every line is also kept in agentzaaheen-backup.log in the folder.
+# store, such as Cloudflare R2). When /data/config/backup-ping.txt holds a Healthchecks ping URL, the
+# backup tells Healthchecks it began, and then that it worked or FAILED, so a failed (or missing) backup
+# alerts someone. Every line is also kept in agentzaaheen-backup.log in the folder.
 
 WHO=backup
 # shellcheck source=common.sh
@@ -29,11 +31,28 @@ esac
 LOG_FILE="$dest/agentzaaheen-backup.log"
 KEEP_LOG_LINES=2000
 
+# Tell Healthchecks (tools/bundle_ping.py, when config/backup-ping.txt is set up): start, success or fail.
+# Its lines go to the log; a ping that fails never fails the backup.
+alert_ping() {
+	local said line
+	said=$(compose exec -T app python -m tools.bundle_ping "$1" 2>&1) || true
+	while IFS= read -r line; do
+		[ -z "$line" ] || say "$line"
+	done <<<"$said"
+}
+
 saved=0
+app_up=0
 finish() {
+	local status=$?
 	compose exec -T app python -m tools.bundle_backup clean >/dev/null 2>&1 || true
 	if [ "$saved" != 1 ]; then
 		say "backup FAILED: no new backup was saved. Why: the line above. Next: fix that, then run ./backup.sh $dest by hand to see it work."
+	fi
+	if [ "$app_up" = 1 ]; then
+		if [ "$status" = 0 ]; then alert_ping success; else alert_ping fail; fi
+	elif [ "$status" != 0 ]; then
+		say "the failure could not be sent to an alert ping (Agent Zaaheen was not reached). If one is set up, Healthchecks alerts you by itself when no 'backup ok' arrives in time."
 	fi
 	if [ -f "$LOG_FILE" ] && [ "$(wc -l <"$LOG_FILE")" -gt $((KEEP_LOG_LINES * 2)) ]; then
 		if tail -n "$KEEP_LOG_LINES" "$LOG_FILE" >"$LOG_FILE.new"; then
@@ -46,6 +65,8 @@ trap finish EXIT
 need_docker
 need_env
 [ -n "$(compose ps -q --status running app)" ] || fail "Agent Zaaheen is not running. Start it with ./install.sh, then run this again."
+app_up=1
+alert_ping start
 
 mode=$(compose exec -T app python -m tools.bundle_backup mode) ||
 	fail "the backup settings could not be used (the line above says why). Nothing was saved."
