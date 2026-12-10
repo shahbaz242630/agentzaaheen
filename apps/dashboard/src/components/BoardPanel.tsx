@@ -24,14 +24,14 @@ function notKept(failure: unknown): string {
     if (failure.code === "board.held_back")
       return "Not kept: it held a key, a password, customer details or a customer's name. Write it again without them.";
     if (failure.code === "board.no_such_message") return "That conversation is no longer on this board.";
-    if (failure.status === 503) return "The laptop database did not answer. Is it running?";
+    if (failure.status === 503) return "The database did not answer. Is it running?";
   }
   return "Your message could not be kept. Please try again.";
 }
 
 // A read that fails says so quietly (it is background information, not something to act on now).
 function said(failure: unknown): string {
-  if (failure instanceof ApiError && failure.status === 503) return "The laptop database did not answer. Is it running?";
+  if (failure instanceof ApiError && failure.status === 503) return "The database did not answer. Is it running?";
   return "The message board could not be read. Please try again.";
 }
 
@@ -53,7 +53,7 @@ function who(message: BoardMessage): string {
 function notShown(failure: unknown): string {
   if (failure instanceof ApiError && (failure.status === 403 || failure.status === 401))
     return "Only the project's owners and admins see which emails wait.";
-  if (failure instanceof ApiError && failure.status === 503) return "The laptop database did not answer. Is it running?";
+  if (failure instanceof ApiError && failure.status === 503) return "The database did not answer. Is it running?";
   return "The waiting emails could not be read. Please try again.";
 }
 

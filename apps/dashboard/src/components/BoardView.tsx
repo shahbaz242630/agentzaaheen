@@ -54,7 +54,7 @@ interface Props {
 
 const systemNow = () => new Date();
 
-// Without the laptop database there can be no proposals at all: that is none waiting, not a failure.
+// Without the database there can be no proposals at all: that is none waiting, not a failure.
 const readProposals = (slug: string) =>
   api.proposals(slug).catch((failure: unknown) => {
     if (failure instanceof ApiError && failure.code === "proposals.read_only") return [];

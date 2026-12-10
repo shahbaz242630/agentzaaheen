@@ -27,8 +27,8 @@ const PROBLEM: Record<string, string> = {
   "name_check.no_names": "Type at least one name, one per line.",
   "name_check.too_many": "That is too many names at once (5,000 lines at most). Add them in smaller batches.",
   "name_check.bad_names": "The names could not be sent. Please try again.",
-  "name_check.read_only": "The name check needs the laptop database. Start the dashboard with --switches.",
-  "name_check.store_unavailable": "The laptop database did not answer. Try again in a moment.",
+  "name_check.read_only": "The name check needs the database. Start the dashboard with --switches.",
+  "name_check.store_unavailable": "The database did not answer. Try again in a moment.",
   "name_check.has_names": "The list already holds names, so there is nothing to confirm: replies are checked against them.",
   "name_check.passkey_failed": "Windows Hello did not confirm it, so nothing changed.",
   "name_check.no_vault": "There is no passkey here to confirm with. Set up your passkey first.",
@@ -323,7 +323,7 @@ export function NameCheckPanel({ focus = false }: { focus?: boolean }) {
           </p>
         ) : !found.switches ? (
           <p className="px-4 py-3 text-[13px] text-muted">
-            The customer-name check is kept in the laptop database: start the dashboard with --switches to set it up.
+            The customer-name check is kept in the database: start the dashboard with --switches to set it up.
           </p>
         ) : !found.on ? (
           <div className="flex flex-col gap-3 px-4 py-3">

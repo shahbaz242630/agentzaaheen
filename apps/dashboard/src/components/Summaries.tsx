@@ -18,8 +18,8 @@ import { Panel } from "./ui/Panel";
 const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const REASON: Record<string, string> = {
-  "store.unavailable": "The laptop database did not answer",
-  "store.failed": "The laptop database refused it",
+  "store.unavailable": "The database did not answer",
+  "store.failed": "The database refused it",
   "source.auth": "The service refused our key; it may have expired",
   "source.refused": "The service refused the request",
   "source.unavailable": "The service did not answer",
@@ -97,7 +97,7 @@ function SummaryBody({ load }: { load: Load<WorkspaceSummaries> }) {
   }
   const { connected, days } = load.data;
   if (!connected) {
-    return <p className="mt-2 text-sm text-muted">Not set up yet: daily summaries need the laptop database.</p>;
+    return <p className="mt-2 text-sm text-muted">Not set up yet: daily summaries need the database.</p>;
   }
   const [newest, ...older] = days;
   if (newest === undefined) {
@@ -294,7 +294,7 @@ export function BriefingsPanel({ onMade }: { onMade: () => void }) {
         onMade();
       },
       () => {
-        setMaking("Today's summaries could not be made. Is the laptop database running?");
+        setMaking("Today's summaries could not be made. Is the database running?");
       },
     );
   };

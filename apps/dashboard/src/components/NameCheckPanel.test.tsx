@@ -173,7 +173,7 @@ describe("the Customer names panel (white label G24)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("That did not work. Please try again.");
   });
 
-  it("says it needs the laptop database, that there are no projects, or that it could not load", async () => {
+  it("says it needs the database, that there are no projects, or that it could not load", async () => {
     serve({ "GET /api/name-check": [{ body: { switches: false, on: false, explains: EXPLAINS, projects: [] } }] });
     render(<NameCheckPanel />);
     expect(await screen.findByText(/start the dashboard with --switches/)).toBeInTheDocument();

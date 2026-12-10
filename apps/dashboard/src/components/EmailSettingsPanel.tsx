@@ -30,8 +30,8 @@ const ROUTINE_WORDS: Record<string, string> = {
 };
 
 const REASON: Record<string, string> = {
-  "email_settings.read_only": "Email settings need the laptop database. Start the dashboard with --switches.",
-  "email_settings.store_unavailable": "The laptop database did not answer. Is it running?",
+  "email_settings.read_only": "Email settings need the database. Start the dashboard with --switches.",
+  "email_settings.store_unavailable": "The database did not answer. Is it running?",
   "email_settings.not_allowed": "Only owners and admins can change these.",
   "email_settings.passkey_failed": "Windows Hello did not confirm it, so nothing changed. Please try again.",
   "email_settings.changed_meanwhile": "Someone else changed these just now. Look again and redo your change.",

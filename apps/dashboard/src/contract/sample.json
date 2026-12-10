@@ -1057,7 +1057,7 @@
         "where": "local",
         "available": false,
         "default": true,
-        "note": "Free and open. Runs on this laptop for now, on our own server later."
+        "note": "Free and open."
       },
       {
         "id": "cloud-claude",

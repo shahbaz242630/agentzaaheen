@@ -151,7 +151,7 @@ describe("the tenant's settings on the Customize page", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/That time zone isn't one this computer knows/);
   });
 
-  it("without the laptop database the settings are shown read-only", async () => {
+  it("without the database the settings are shown read-only", async () => {
     windowsHello();
     serve({ ...DEFAULTS, switches: false });
     await show({ switches: false });
