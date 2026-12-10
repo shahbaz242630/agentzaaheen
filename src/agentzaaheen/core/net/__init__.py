@@ -37,7 +37,7 @@ Public interface:
     ``JsonClient``, ``NetPolicy``, ``DownloadPolicy``, ``NetError``, ``NetErrorCode``,
     ``check_base_url``, ``check_path``, ``check_read_query``, ``ModelClient``, ``check_model_url``,
     ``ModelProbe``, ``OpenAIDoor``, ``HostReply``, ``OPENAI_HOST``, ``OPENAI_BASE``,
-    ``StatusProbe``, ``check_probe_url``, ``PushClient``, ``NTFY_HOST``,
+    ``StatusProbe``, ``check_probe_url``, ``PushClient``, ``NTFY_HOST``, ``usable_topic``,
     ``OtlpSender``, ``check_otlp_endpoint``, ``HeartbeatClient``,
     ``HEALTHCHECKS_PING_HOST``, ``check_ping_url``, ``ClaudeClient``, ``ClaudeReply``,
     ``CLAUDE_HOST``, ``CertProbe``, ``list_tools``, ``check_mcp_url``, ``McpTool``, ``McpListing``,
@@ -95,7 +95,7 @@ from agentzaaheen.core.net.openai_door import OPENAI_BASE, HostReply, OpenAIDoor
 from agentzaaheen.core.net.otlp import OtlpSender, check_otlp_endpoint
 from agentzaaheen.core.net.probe import PublicStatusProbe, StatusProbe, check_probe_url
 from agentzaaheen.core.net.public import public_url_problem
-from agentzaaheen.core.net.push import NTFY_HOST, PushClient
+from agentzaaheen.core.net.push import NTFY_HOST, PushClient, usable_topic
 
 __all__ = [
     "CLAUDE_HOST",
@@ -141,4 +141,5 @@ __all__ = [
     "check_route",
     "list_tools",
     "public_url_problem",
+    "usable_topic",
 ]

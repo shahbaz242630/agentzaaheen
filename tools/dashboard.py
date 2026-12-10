@@ -178,6 +178,7 @@ from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import dashboard_sources, laptop_db, name_prints, vault_key
 from tools.chat_tools import Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
+from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
 from tools.dashboard_ask import LaptopAsk
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
 from tools.dashboard_chats import ChatSweep
@@ -842,6 +843,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     if ns.switches and connected is None:
         return 1
     db_url = connected.url if connected else None
+    keyring = vault_key.load_keyring(ns.vault_key) if connected is not None else None
+    # The alert keys saved on the page (ADR-047 slice 2): a credential wins; one found nowhere is left off.
+    alerting = with_alert_keys(ns, env, saved_at_start(db_url, keyring))
+    ns, env = alerting.ns, alerting.env
     # Once, with the database: today's address as the first model host; then the tenant's hosts decide
     # which host does each job (ADR-046 slice 2), or --model-url as before when there are none.
     own = OwnAddresses(ns.embed_url, ns.search_url, local_key=ns.model_key_local)
@@ -893,7 +898,6 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # host, only while that host may have the words (asked at each search), with the switches' Access token.
     ours = OurSearch(routes.search, transport, gate=gate.search_open) if routes.search is not None else None
     search = search_chain(ns, env, None if ours is None else ours.search, clock=clock, transport=transport)
-    keyring = vault_key.load_keyring(ns.vault_key) if connected is not None else None
     # Where the dashboard answers (ADR-042 §8): localhost, and the owner's https site address once one is
     # saved (read at start, changed on save with no restart); the site only where sign-in is on.
     sites = Sites(Site(origin=f"http://localhost:{ns.port}"))
@@ -1145,6 +1149,16 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         local_peers=tuple(ns.local_peer),
         members=LaptopMembers(switches) if switches is not None else None,  # ADR-042 slice 4
         standby=LaptopStandby(standby, switches, clock) if ns.standby_file is not None else None,
+        alert_keys=LaptopAlertKeys(
+            switches,
+            keyring,
+            may_send=standby.may_send,
+            tester=LiveTester(clock, transport),
+            clock=clock,
+            from_credential=alerting.from_credential,
+        )
+        if switches is not None
+        else None,  # ADR-047 slice 2
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
         connections=wiring.desk() if wiring is not None else None,

@@ -185,7 +185,7 @@ a part whose file is not there is simply off.
 | `company-knowledge.yaml` | your own documents for the Board's chat, read from `/data/docs-root` |
 | `model-hosts.yaml` | the first model hosts (only while none is saved in **Customize, Models**) |
 | `otel.txt` | traces (needs a key the bundle cannot take yet, so it stays off) |
-| `slo.yaml` + `checker-db.txt` | uptime targets (need a key the bundle cannot take yet, so they stay off) |
+| `slo.yaml` | uptime targets, read with the checker's D1 key and id saved on the page (see Alerts below); a `checker-db.txt` here wins over the saved id |
 
 Copy your files in and restart. Run this in the `deploy` folder; `my-config` is your own folder with
 the files. The files go in as Agent Zaaheen's own user, so a later restore can replace them.
@@ -202,8 +202,12 @@ start and the log says what to fix.
 
 **Alerts to the phone.** Alerts and the morning briefing go to the phone only when you turn it on:
 set `AGENTZAAHEEN_SEND=1` in `.env` and run the install script again (it is `0`, off, by default).
-Until the alert keys can be given to the bundle (a later version), nothing is sent even when it is
-on; the log says so.
+Then save where they go on the page: **Customize, Settings, Alerts** (the owner, with their passkey):
+the ntfy topic (phone alerts and the briefing), the Healthchecks ping address (told after each
+briefing) and, for `slo.yaml`, the checker's D1 read key with its `ACCOUNT_ID/DATABASE_ID`. Each is
+locked in the vault, so every backup carries it; **Test** tries the saved value. Agent Zaaheen reads
+them when it starts, so run `docker compose restart app` after a change. One left unsaved is left
+off, and the log says so. A copy in standby sends nothing, not even a test.
 
 ## Backup
 

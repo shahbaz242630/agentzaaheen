@@ -876,6 +876,30 @@ export const SiteAddress = z.strictObject({
 });
 export type SiteAddress = z.infer<typeof SiteAddress>;
 
+// The alert keys (ADR-047 slice 2): the ntfy topic, the Healthchecks briefing ping and the checker's D1 key
+// with its id, sealed in the vault. Never a value: at most its last four characters. `from_credential`: a
+// server credential was used at start instead; `changed`: saved or removed since this start (used after a
+// restart). `switches`: they can be changed here (a database); `vault`: the vault's key was found.
+export const AlertSetting = z.enum(["ntfy", "healthchecks", "checker"]);
+export type AlertSetting = z.infer<typeof AlertSetting>;
+export const AlertKey = z.strictObject({
+  setting: AlertSetting,
+  saved: z.boolean(),
+  ends_with: z.string().max(4).nullable(),
+  saved_at: time.nullable(),
+  from_credential: z.boolean(),
+  changed: z.boolean(),
+});
+export type AlertKey = z.infer<typeof AlertKey>;
+export const AlertKeys = z.strictObject({
+  switches: z.boolean(),
+  vault: z.boolean(),
+  settings: z.array(AlertKey).max(3),
+});
+export type AlertKeys = z.infer<typeof AlertKeys>;
+export const AlertTest = z.strictObject({ passed: z.boolean(), verdict: code });
+export type AlertTest = z.infer<typeof AlertTest>;
+
 // Standby (ADR-047): a restored or practice copy that reads no mailbox, sends nothing and runs no timed job
 // until the owner goes live with their passkey. `may_go_live`: the person looking may press Go live.
 export const Standby = z.strictObject({
@@ -1386,6 +1410,7 @@ async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
 }
 
 const workspacePath = (slug: string) => `/api/workspaces/${encodeURIComponent(slug)}`;
+const alertKeyPath = (setting: AlertSetting) => `/api/alert-keys/${encodeURIComponent(setting)}`;
 const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/proposals/${encodeURIComponent(id)}`;
 const draftPath = (slug: string, id: string) => `${workspacePath(slug)}/email-drafts/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
@@ -1595,6 +1620,18 @@ export const api = {
     (await postJson("/api/settings/site/options", { address }, PasskeyOptions)).options,
   settingsOptions: async (values: SettingsValues) =>
     (await postJson("/api/settings/options", values, PasskeyOptions)).options,
+  // The alert keys: saving and removing answer `alerts.needs_passkey` until the owner's own passkey signs
+  // exactly that change; a test tries the saved value once (no passkey: nothing changes).
+  alertKeys: () => getJson("/api/alert-keys", AlertKeys),
+  saveAlertKey: (setting: AlertSetting, value: string, checkerDb: string | null, credential?: unknown) =>
+    postJson(alertKeyPath(setting), { value, checker_db: checkerDb, credential }, AlertKeys),
+  alertKeyOptions: async (setting: AlertSetting, value: string, checkerDb: string | null) =>
+    (await postJson(`${alertKeyPath(setting)}/options`, { value, checker_db: checkerDb }, PasskeyOptions)).options,
+  removeAlertKey: (setting: AlertSetting, credential?: unknown) =>
+    postJson(`${alertKeyPath(setting)}/remove`, { credential }, AlertKeys),
+  removeAlertKeyOptions: async (setting: AlertSetting) =>
+    (await postJson(`${alertKeyPath(setting)}/remove/options`, {}, PasskeyOptions)).options,
+  testAlertKey: (setting: AlertSetting) => postJson(`${alertKeyPath(setting)}/test`, {}, AlertTest),
   // Standby (ADR-047): going live answers `standby.needs_passkey` until the owner's own passkey signs it.
   standby: () => getJson("/api/standby", Standby),
   goLive: (credential?: unknown) => postJson("/api/standby/live", { credential }, Standby),

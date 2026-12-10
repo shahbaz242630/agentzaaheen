@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -40,6 +39,7 @@ from agentzaaheen.core.llm_gateway import Tool
 from agentzaaheen.core.metrics import Counts, Objective, SliKind, SloStatus, hourly_status
 from agentzaaheen.core.metrics.revenue import Unknown
 from agentzaaheen.core.net import JsonClient, NetPolicy
+from agentzaaheen.core.policy.alert_keys import CHECKER_DB
 from agentzaaheen.core.sdk import Severity, SourceError, TargetStanding, UptimeHistory, get_logger, say
 from agentzaaheen.plugins.connectors import availability
 from tools.dashboard_reread import Reread
@@ -51,7 +51,6 @@ CHECK_SLO_SKILL = "check-slo"
 AVAILABILITY_CONNECTOR = "availability"
 EVERY = timedelta(hours=1)  # read at most this often
 FRESH = timedelta(hours=2)  # older counts are not used: unknown, never fine
-CHECKER_DB = re.compile(r"^(?P<account>[0-9a-f]{32})/(?P<database>[0-9a-f-]{36})$")
 
 Clock = Callable[[], datetime]
 

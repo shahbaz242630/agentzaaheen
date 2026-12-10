@@ -15,8 +15,15 @@ the service's credentials, with these differences:
   as the laptop's (roles, migrations, the tenant and the install's own workspace;
   our projects are already in it, and a fresh install starts with none).
 - **Nothing reaches the phone unless ``--send`` is given.** With ``--send`` the
-  ntfy topic and the Healthchecks briefing ping are used, if their credentials
-  are there.
+  ntfy topic and the Healthchecks briefing ping are used: each from its
+  credential (``AGENTZAAHEEN_NTFY_TOPIC``, ``AGENTZAAHEEN_BRIEFING_PING_URL``)
+  if there is one, else as the owner saved it on the page (Customize, Settings,
+  Alerts: sealed in the vault, ADR-047 slice 2). The checker's D1 key and id
+  for ``slo.yaml`` work the same way. **A credential always wins**, so a
+  server that has them keeps working unchanged; once the same values are saved
+  on the page, the credentials can be removed from the unit (the page then
+  stops saying "a server credential is used instead"). The dashboard reads the
+  saved values at start, so a change on the page is used after a restart.
 
 **What is read, and from where.** Each part is turned on only when what it
 needs is there, and left out (said once at start, when that is a surprise)
@@ -29,7 +36,7 @@ self-host bundle (ADR-047), so the bundle reads the same files the same way:
   product documents, read from its GitHub repository) and the ``briefs/``
   folder: handed on as the laptop's options of the same names.
 - ``slo.yaml`` with ``checker-db.txt`` (``ACCOUNT_ID/DATABASE_ID``) and the
-  checker's D1 key: the uptime targets.
+  checker's D1 key (either may instead be saved on the page): the uptime targets.
 - ``company-knowledge.yaml`` (our own documents, for the Board's chat): its
   paths are read from the documents folder (``--docs-root``, by default
   ``/opt/agentzaaheen/docs-root``, holding ``docs/…`` as the repository folder
@@ -203,7 +210,7 @@ def plan(  # noqa: PLR0913  # the credentials, the vault key, the folders, and t
         if name in env:
             argv += [option, name]
     argv += _config_options(config, env, docs_root)
-    argv += config_folder.sender_options(env, send=send)
+    argv += config_folder.sender_options(send=send)
     return argv, env
 
 
