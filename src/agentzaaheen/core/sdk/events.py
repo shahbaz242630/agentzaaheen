@@ -1644,8 +1644,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="GitHub was not read for {workspace} ({use}): GitHub is not connected for it.",
         why="It has no working GitHub connection in the vault and no key was given at start.",
-        next="Connect GitHub for {workspace} on Customize, Connectors to load its product documents and "
-        "what it is built with; they are read from then on with no restart.",
+        next="Connect GitHub for {workspace} on Customize, Connectors to load its product documents, what it "
+        "is built with, the scout and its failed build logs; they are read from then on with no restart.",
     ),
     "github_vault_unread": LogEvent(
         "warning",

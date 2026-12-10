@@ -7,7 +7,11 @@ stop switches, a start written down first, a time budget, and one run record
 the morning briefing reads. Inside it:
 
 1. **reading**: the repository bundle (slice 5a's reader) and what the
-   project is built with (slice 5b-1), from GitHub, read-only;
+   project is built with (slice 5b-1), from GitHub, read-only, with the
+   workspace's own GitHub key (``GitHubKeys``, G27): its GitHub connection in
+   the vault and the repository it was made for, else the key given at start
+   with the repository saved for it. The key is looked up again when reading
+   starts, never kept while the run waits its turn;
 2. **thinking**: the model's answer, through the runner's checked model: code
    checks it (``core.llm_gateway.scout``); a refused answer goes back with the
    reason, at most twice; then the run "needs a look";
@@ -26,10 +30,10 @@ import contextlib
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import Final
 from uuid import UUID
 
 import httpx
-from pydantic import SecretStr
 
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.profile import NotConnectedError
@@ -46,7 +50,15 @@ from agentzaaheen.core.llm_gateway.scout import (
     check_answer,
     scout_messages,
 )
-from agentzaaheen.core.policy import Budget, Channel, ScoutControl, ScoutVerdict
+from agentzaaheen.core.policy import (
+    Budget,
+    Channel,
+    Operation,
+    Principal,
+    ScoutControl,
+    ScoutVerdict,
+    authorize,
+)
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import (
     MAX_RETRIES,
@@ -61,9 +73,14 @@ from agentzaaheen.core.sdk import RepoBundle, RepoProfile, RunOutcome, SourceErr
 from agentzaaheen.core.store import ScoutRun, StoreError, WorkspaceRow
 from agentzaaheen.plugins.connectors.github import GitHubFiles
 from tools.dashboard_adding import with_github
+from tools.dashboard_github_keys import GitHubKeys
 from tools.dashboard_profile import LaptopProfiles, Repos
 
 CRASHED = "scout.crashed"
+# GitHub is not connected for the workspace: no connection in the vault and no key given at start.
+NOT_CONNECTED: Final = "scout.github_not_connected"
+# The workspace's GitHub connection now reads another repository than the one the run was started for.
+REPO_CHANGED: Final = "scout.repo_changed"
 # Reading and up to three answers of about 5 minutes each on the server's CPU (F11: retries).
 SCOUT_BUDGET = Budget(steps=1 + MAX_RETRIES, tokens=(1 + MAX_RETRIES) * SCOUT_TOKENS, seconds=1500)
 
@@ -77,7 +94,7 @@ class LaptopScout:
         control: Callable[[], Awaitable[ScoutControl]],
         runner: Callable[[], Awaitable[Runner]],
         repos: Repos,
-        token: SecretStr | None,
+        keys: GitHubKeys,
         model: ChatModel | None,
         model_id: str,
         library: RoleLibrary,
@@ -89,7 +106,7 @@ class LaptopScout:
         self._runner = runner
         self._clock = clock
         self._repos = repos
-        self._token = token
+        self._keys = keys
         self._model = model
         self._model_id = model_id
         self._roles = tuple(RoleBrief(p.id, p.title, p.mission) for p in library.packs)
@@ -101,17 +118,39 @@ class LaptopScout:
 
     @property
     def connected(self) -> bool:
-        """True if the scout can run: a GitHub token, a model and at least one role."""
-        return self._token is not None and self._model is not None and bool(self._roles)
+        """True if the scout can run: GitHub can be read, a model and at least one role.
+
+        GitHub can be read with a key given at start, or with a vault to connect it in; whether it is
+        connected for one workspace is said when that workspace asks.
+        """
+        return self._keys.possible and self._model is not None and bool(self._roles)
 
     async def ask(self, workspace: WorkspaceRow) -> Asked:
-        """Start a run in the background; say whether it started."""
-        repo = (await self._repos()).get(workspace.slug)
+        """Start a run in the background; say whether it started.
+
+        The workspace's GitHub key is looked up only for someone who may ask the scout; anyone else is
+        refused by the scout's rules (which audit the refusal) with nothing opened from the vault.
+        """
+        principal = acting()
+        saved = (await self._repos()).get(workspace.slug)
+        control = await self._control()
+        if not self._may_ask(principal):
+            refused, _ = await control.start(
+                workspace,
+                repo=saved or "",
+                model=self._model_id,
+                principal=principal,
+                channel=Channel.DASHBOARD,
+            )
+            return _ASKED[refused]
+        read = await self._keys.for_workspace(workspace, saved, use="scout")
+        if read is None:
+            return NOT_CONNECTED
+        repo = read.repo
         if repo is None:
             return "scout.no_repo"
-        control = await self._control()
         verdict, run_id = await control.start(
-            workspace, repo=repo, model=self._model_id, principal=acting(), channel=Channel.DASHBOARD
+            workspace, repo=repo, model=self._model_id, principal=principal, channel=Channel.DASHBOARD
         )
         if verdict is ScoutVerdict.STARTED and run_id is not None:
             task = asyncio.create_task(self._work(control, workspace, run_id, repo))
@@ -166,10 +205,27 @@ class LaptopScout:
         """The role library as the scout is told it."""
         return self._roles
 
-    async def bundle(self, repo: str) -> RepoBundle:
-        """The repository's paths and the files the reader picked (GitHub, read-only)."""
+    def _may_ask(self, principal: Principal) -> bool:
+        """The scout's own rule (``ScoutControl.start`` asks it again, and audits a refusal)."""
+        now = self._clock()
+        return authorize(
+            principal.role, Operation.ASK_SCOUT, Channel.DASHBOARD, step_up_at=None, now=now
+        ).allowed
+
+    async def bundle(self, workspace: WorkspaceRow, repo: str) -> RepoBundle:
+        """The repository's paths and the files the reader picked (GitHub, read-only).
+
+        Read with ``workspace``'s own key, looked up now (never another workspace's). Raises
+        ``AgentFailedError`` if GitHub is no longer connected for it, or now reads another repository.
+        """
+        saved = (await self._repos()).get(workspace.slug)
+        read = await self._keys.for_workspace(workspace, saved, use="scout")
+        if read is None:
+            raise AgentFailedError(NOT_CONNECTED)
+        if read.repo is None or read.repo.lower() != repo.lower():
+            raise AgentFailedError(REPO_CHANGED)
         return await with_github(
-            self._token, self._transport, lambda http: GitHubFiles(http, repo).bundle(now=self._clock())
+            read.key, self._transport, lambda http: GitHubFiles(http, repo).bundle(now=self._clock())
         )
 
     async def _profile(self, workspace: WorkspaceRow) -> RepoProfile | None:
@@ -239,7 +295,7 @@ class _ScoutWork:
         if ticket.model is None:
             raise AgentFailedError("scout.not_connected")
         try:
-            bundle = await self._scout.bundle(self._repo)
+            bundle = await self._scout.bundle(self._workspace, self._repo)
             profile = await self._scout._profile(self._workspace)  # the scout's own helper
             self.stage = "thinking"
             await self._control.stage(self._workspace, self._run_id, "thinking", branch=bundle.branch)

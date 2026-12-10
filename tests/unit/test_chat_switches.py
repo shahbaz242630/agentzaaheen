@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -13,12 +14,21 @@ from agentzaaheen.core.llm_gateway import Exchange
 from agentzaaheen.core.net import ModelClient
 from agentzaaheen.core.policy import PluginSkill, Standing
 from agentzaaheen.core.registry import Invocation, Kind, State, load_registry
-from agentzaaheen.core.store import StoreError, StoreErrorCode
+from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
 from tests.unit.test_llm_tools import Script
 from tools import chat_tools, dashboard
+from tools.dashboard_github_keys import GitHubKeys
 
 PLUGINS = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
 FAKE_TOKEN = SecretStr("github_pat_" + "x" * 30)  # built here, never a real token
+EVA = WorkspaceRow(workspace_id=uuid4(), slug="eva", name="Eva")
+
+
+async def _saved() -> dict[str, str]:
+    return {"eva": "o/r"}
+
+
+LOGS = chat_tools.BuildLogs(GitHubKeys(FAKE_TOKEN), lambda: [EVA], _saved)
 SKILL = "triage-failing-build"
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 
@@ -42,7 +52,7 @@ def names(found: Standing | None) -> list[str]:
     tools, _ = chat_tools.tools_for(
         load_registry(PLUGINS),
         PLUGINS,
-        FAKE_TOKEN,
+        LOGS,
         {"eva": "o/r"},
         clock,
         standing=found,
@@ -93,7 +103,7 @@ def chat(switches: Switches, model: Script) -> chat_tools.SwitchedChat:
         return chat_tools.tools_for(
             load_registry(PLUGINS),
             PLUGINS,
-            FAKE_TOKEN,
+            LOGS,
             {"eva": "o/r"},
             clock,
             standing=found,

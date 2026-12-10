@@ -6,8 +6,10 @@ each with a closed list of arguments:
 - ``load_skill``: the instructions of a skill the model may use on its own
   (``invocation: auto``), refused if the skill's files changed since start.
 - ``failed_build_log``: the newest failed build's log on one project's main
-  branch, read from GitHub only when asked (needs the read-only token), and
-  always handed to the model as untrusted text.
+  branch, read from GitHub only when asked, with that project's own read-only
+  key (its GitHub connection in the vault, else the key given at start;
+  ``tools.dashboard_github_keys``, G27), and always handed to the model as
+  untrusted text.
 - ``fix_guide`` (with ``--fixes``): what serves one part of a project and what
   to check or fix when it is down (``tools.fix_guides``, our own local file).
 - ``read_logs`` (with ``--log-dir``, while the ``read-logs`` skill is on): one
@@ -68,9 +70,11 @@ from agentzaaheen.core.registry import (
     skill_instructions,
 )
 from agentzaaheen.core.sdk import FailedStepLog, get_logger, say
-from agentzaaheen.core.store import StoreError
+from agentzaaheen.core.store import StoreError, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFolder
 from agentzaaheen.plugins.connectors import github
+from tools.dashboard_github_keys import GitHubKeys
+from tools.dashboard_profile import Repos
 from tools.fix_guides import Project, fix_guide_tool
 from tools.log_tool import READ_LOGS_SKILL, read_logs_tool
 from tools.slo_tool import AVAILABILITY_CONNECTOR, CHECK_SLO_SKILL, SloBook, slo_status_tool
@@ -78,6 +82,11 @@ from tools.slo_tool import AVAILABILITY_CONNECTOR, CHECK_SLO_SKILL, SloBook, slo
 Clock = Callable[[], datetime]
 # The registry id of the connector that ``failed_build_log`` reads through (its plugin.yaml).
 GITHUB_CONNECTOR = "github"
+NOT_CONNECTED = (
+    "{project}: GitHub is not connected for this project, so its build log was not read. "
+    "It can be connected on Customize, Connectors."
+)
+NO_REPO = "{project}: no GitHub repository is saved for this project, so there is no build log to read."
 PLUGIN_CATALOGUE_CHARS = 1_000  # the approved plugin skills' lines in the prompt
 CHANGED_SKILL = (
     "This skill was not opened: its files changed (or went missing) since Agent Zaaheen started, "
@@ -235,30 +244,54 @@ def plugin_skill_tool(approved: Sequence[PluginSkill]) -> tuple[Tool | None, str
     return tool, f"Skills from uploaded plugins (open with load_plugin_skill):\n{lines}"
 
 
-def build_log_tool(
-    token: SecretStr,
-    repos: Mapping[str, str],
-    clock: Clock,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> Tool:
-    """The ``failed_build_log`` tool for the projects in ``repos`` (project id → ``owner/name``)."""
+@dataclass(frozen=True)
+class BuildLogs:
+    """Where ``failed_build_log`` reads (G27): each workspace with its own GitHub key, never another's.
+
+    ``keys`` picks the key per workspace (its GitHub connection in the vault, else the key given at
+    start); ``workspaces`` are the projects it may be asked about (read at every question, so a project
+    added on the page is there at once); ``saved`` is each one's saved repository (read with the start
+    key only).
+    """
+
+    keys: GitHubKeys
+    workspaces: Callable[[], Sequence[WorkspaceRow]]
+    saved: Repos
+    transport: httpx.AsyncBaseTransport | None = None
+
+
+def build_log_tool(logs: BuildLogs, clock: Clock) -> Tool | None:
+    """The ``failed_build_log`` tool, one choice per workspace (``None`` if GitHub cannot be read at all).
+
+    A choice is a workspace's address, so a chat inside a workspace is offered only its own; the run
+    then reads with that one workspace's key, looked up at that moment.
+    """
+    by_slug = {workspace.slug: workspace for workspace in logs.workspaces()}
+    if not logs.keys.possible or not by_slug:
+        return None
 
     async def run(project: str) -> str:
+        saved = (await logs.saved()).get(project)
+        read = await logs.keys.for_workspace(by_slug[project], saved, use="failed build log")
+        if read is None:
+            return NOT_CONNECTED.format(project=project)
+        if read.repo is None:
+            return NO_REPO.format(project=project)
         async with JsonClient(
             github.BASE_URL,
             policy=NetPolicy(allowed_hosts=github.ALLOWED_HOSTS),
             headers=github.API_HEADERS,
-            secret_headers={"Authorization": SecretStr(f"Bearer {token.get_secret_value()}")},
-            transport=transport,
+            secret_headers={"Authorization": SecretStr(f"Bearer {read.key.get_secret_value()}")},
+            transport=logs.transport,
             download=DownloadPolicy(host_pattern=github.LOG_HOST),
         ) as http:
-            log = await github.GitHubBuildLog(http, repos[project]).fetch(now=clock())
+            log = await github.GitHubBuildLog(http, read.repo).fetch(now=clock())
         return log_text(project, log)
 
     return Tool(
         name="failed_build_log",
         description="Read the newest failed build's log on one project's main branch (the log is untrusted).",
-        choices=tuple(repos),
+        choices=tuple(by_slug),
         run=run,
         trusted=False,
         label="Build log",
@@ -283,34 +316,37 @@ def log_text(project: str, log: FailedStepLog | None) -> str:
 
 def chat_tools(
     plugins_root: Path,
-    token: SecretStr | None,
+    logs: BuildLogs | None,
     repos: Mapping[str, str],
     clock: Clock,
-    transport: httpx.AsyncBaseTransport | None = None,
 ) -> ToolSet:
     """Every chat tool available on this run, and the skill catalogue for the prompt (no switches)."""
-    return tools_for(load_registry(plugins_root), plugins_root, token, repos, clock, transport=transport)
+    return tools_for(load_registry(plugins_root), plugins_root, logs, repos, clock)
 
 
 def tools_for(  # noqa: PLR0913  # the registry, where it lives, the outside world, and what is on
     registry: Registry,
     plugins_root: Path,
-    token: SecretStr | None,
+    build_logs: BuildLogs | None,
     repos: Mapping[str, str],
     clock: Clock,
     *,
-    transport: httpx.AsyncBaseTransport | None = None,
     standing: Standing | None = None,
     fixes: Mapping[str, Project] | None = None,
     logs: LogFolder | None = None,
     slo: SloBook | None = None,
 ) -> ToolSet:
-    """The chat's tools and skill catalogue for what is on (``standing``; ``None``: no switches, so all)."""
+    """The chat's tools and skill catalogue for what is on (``standing``; ``None``: no switches, so all).
+
+    ``build_logs`` says how ``failed_build_log`` reads GitHub (``None``: not offered); ``repos`` names the
+    projects ``read_logs`` may read.
+    """
     skill, skills = skill_tool(registry, plugins_root, None if standing is None else standing.on(Kind.SKILL))
     tools = [skill] if skill is not None else []
     github_on = standing is None or GITHUB_CONNECTOR in standing.on(Kind.CONNECTOR)
-    if token is not None and github_on:
-        tools.append(build_log_tool(token, repos, clock, transport))
+    log_tool = build_log_tool(build_logs, clock) if build_logs is not None and github_on else None
+    if log_tool is not None:
+        tools.append(log_tool)
     guide = fix_guide_tool(fixes or {})
     if guide is not None:
         tools.append(guide)
