@@ -242,7 +242,7 @@ class DashboardSwitches:
         control: RegistryControl,
         passkeys: PasskeyApprovals,
         registry: Registry,
-        uses: Mapping[str, Mapping[str, Use]],
+        uses: Callable[[], Mapping[str, Mapping[str, Use]]],
         clock: Callable[[], datetime],
     ) -> None:
         self._control = control
@@ -256,8 +256,12 @@ class DashboardSwitches:
         return await self._control.standing()
 
     async def page(self) -> RegistryPage:
-        """The page with the states and requests as stored now."""
-        return registry_page(self._registry, self._uses, await self._control.standing())
+        """The page with the states and requests as stored now, each connector judged from its cards now.
+
+        ``uses`` is asked on every read (not once at start): a card that first syncs after
+        start-up shows its connector as connected without a restart.
+        """
+        return registry_page(self._registry, self._uses(), await self._control.standing())
 
     async def switch_off(self, kind: Kind, item_id: str) -> Verdict:
         """Switch one item off."""
@@ -327,14 +331,15 @@ def uses_from_cards(
 
     ``wiring`` maps connector id → (card id, project ids). A sample card means
     no key was given; a real card that never synced means the read failed.
-    A project or card that does not exist is left out.
+    A project or card that does not exist is left out, and so is a "Not connected"
+    card (nothing is connected there, so nothing failed).
     """
     out: dict[str, dict[str, Use]] = {}
     for connector, (card_id, projects) in wiring.items():
         for project_id in projects:
             detail = project(project_id)
             card = next((c for c in detail.cards if c.id == card_id), None) if detail else None
-            if card is None:
+            if card is None or not card.connected:
                 continue
             if card.sample:
                 status = Use.NEEDS_KEY

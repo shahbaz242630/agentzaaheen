@@ -40,6 +40,10 @@ from agentzaaheen.core.sdk import (
     ProjectState,
     RepoHealth,
     RevenueBatch,
+    SiteRule,
+    StatusAnswer,
+    UptimeReport,
+    check_site,
 )
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
@@ -472,3 +476,31 @@ def test_only_not_connected_or_sample_cards_stay_unknown() -> None:
     sample = _real().model_copy(update={"sample": True})
     assert health_of(()) is Health.UNKNOWN
     assert health_of((offered, sample)) is Health.UNKNOWN
+
+
+# V1-REVIEW item 1, for uptime connected on the Customize page: one missed check needs a look, two are urgent.
+
+UPTIME = CardRecipe(card_id="uptime", title="Uptime", source_label="Uptime (live)")
+SHOP = "https://shop.example.com"
+
+
+def _uptime(*, up: bool) -> UptimeReport:
+    answer = StatusAnswer(status=200 if up else 503, elapsed_ms=40)
+    return UptimeReport(sites=(check_site(SiteRule(url=SHOP), answer, NOW),), fetched_at=NOW)
+
+
+def test_a_connected_uptime_is_urgent_only_after_two_misses_in_a_row() -> None:
+    portfolio = LivePortfolio(SamplePortfolio(NOW), clock=Clock())
+
+    def health_after(*, up: bool) -> Health:
+        portfolio.show("acme", "uptime", UPTIME, _uptime(up=up), read_at=NOW, schedule=HOUR)
+        detail = portfolio.project("acme")
+        assert detail is not None
+        return health_of(detail.cards)
+
+    assert health_after(up=False) is Health.WARN  # one miss: needs a look
+    assert health_after(up=False) is Health.ALERT  # two in a row: urgent
+    assert health_after(up=True) is Health.OK  # it answered: the count starts again
+    assert health_after(up=False) is Health.WARN
+    portfolio.hide("acme", "uptime")  # stopping the connection forgets its count
+    assert health_after(up=False) is Health.WARN

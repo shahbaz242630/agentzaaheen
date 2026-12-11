@@ -267,9 +267,11 @@ def test_each_round_keeps_the_latest_check_and_pushes_only_changes() -> None:
     clock.now += timedelta(minutes=5)
     assert asyncio.run(live.round()) == []  # one failure: no alert yet
     assert live.latest["eva"].up == 0  # but the card already shows it down
+    assert live.misses["eva"] == {A: 1}  # one miss: the card says "needs a look", not urgent
     clock.now += timedelta(minutes=5)
     (alert,) = asyncio.run(live.round())
     assert alert.down
+    assert live.misses["eva"] == {A: 2}  # two in a row: urgent, the same moment the phone is told
     assert pushed == [b"1 of 1 address down (server error). Details on the dashboard."]
     assert live.latest["eva"].fetched_at == clock.now
 

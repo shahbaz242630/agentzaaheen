@@ -1,13 +1,23 @@
+import asyncio
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import CONTENT_SECURITY_POLICY
 from agentzaaheen.core.api.code import failed_code_card
+from agentzaaheen.core.api.live import LivePortfolio, Offer
 from agentzaaheen.core.api.overlay import CardMaker, OverlayPortfolio
-from agentzaaheen.core.api.registry import RegistryPage, Use, registry_page, uses_from_cards
+from agentzaaheen.core.api.registry import (
+    DashboardSwitches,
+    RegistryPage,
+    Use,
+    registry_page,
+    uses_from_cards,
+)
 from agentzaaheen.core.api.views import Card, ProjectDetail
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.registry import Invocation, Registry, load_registry
@@ -108,3 +118,64 @@ def test_without_a_registry_the_page_is_empty() -> None:
         "switches": False,
         "requests": [],
     }
+
+
+def _fresh_code_card() -> Card:
+    return Card(
+        id="github",
+        title="Code",
+        source="GitHub",
+        freshness=Freshness.FRESH,
+        last_success_at=NOW,
+        sample=False,
+    )
+
+
+def test_a_card_that_syncs_after_start_shows_its_connector_live_without_a_restart() -> None:
+    # V1-REVIEW item 9: at start no card has synced, so GitHub read "could not be read" until a restart.
+    live = LivePortfolio(
+        SamplePortfolio(NOW), offers=(Offer("github", "GitHub", "github", ("zaaheen",)),), clock=lambda: NOW
+    )
+    wiring = {"github": ("github", ("zaaheen",))}
+    registry = load_registry(PLUGINS)
+
+    def page() -> RegistryPage:
+        return registry_page(registry, uses_from_cards(live.project, wiring))
+
+    client = TestClient(create_app(SamplePortfolio(NOW), registry=page), base_url="http://127.0.0.1")
+
+    def github_uses() -> list[tuple[str, Use]]:
+        page = RegistryPage.model_validate(client.get("/api/registry").json())
+        return [(u.project_id, u.status) for u in next(c for c in page.connectors if c.id == "github").uses]
+
+    assert github_uses() == []  # only its "Not connected" card: not a use, and not a failure
+    live.fail("zaaheen", "github", "net.timeout")  # the first read at start did not work
+    assert github_uses() == [("zaaheen", Use.FAILED)]
+    live.put("zaaheen", "github", _fresh_code_card)  # the first sync lands after start-up
+    assert github_uses() == [("zaaheen", Use.LIVE)]
+
+
+def test_the_switches_page_asks_where_each_connector_is_used_on_every_read() -> None:
+    asked: list[int] = []
+    states = iter([{}, {"github": {"zaaheen": Use.LIVE}}])
+
+    def uses() -> Mapping[str, Mapping[str, Use]]:
+        asked.append(1)
+        return next(states)
+
+    class Control:
+        async def standing(self) -> None:
+            return None
+
+    registry = load_registry(PLUGINS)
+    switches = DashboardSwitches(cast("Any", Control()), cast("Any", None), registry, uses, lambda: NOW)
+
+    async def twice() -> tuple[RegistryPage, RegistryPage]:
+        return await switches.page(), await switches.page()
+
+    first, second = asyncio.run(twice())
+    assert len(asked) == 2
+    assert next(c for c in first.connectors if c.id == "github").uses == ()
+    assert [
+        (u.project_id, u.status) for u in next(c for c in second.connectors if c.id == "github").uses
+    ] == [("zaaheen", Use.LIVE)]
