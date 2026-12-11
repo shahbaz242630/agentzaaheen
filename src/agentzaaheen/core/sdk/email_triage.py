@@ -11,12 +11,20 @@ Five classes, from "never answer" to "the owner must see this":
 
 **Code rules come first** (:func:`rule_verdict`, pure and deterministic); the
 local model may only **raise** a class, never lower it (:func:`final_class`).
+One exception, by code: bulk and automated mail (a List-Id, a bulk Precedence,
+an Auto-Submitted header or a no-reply sender: :data:`BULK_RULES`) is **L0**
+whatever else fired and whatever the model said, unless it comes from a proven
+VIP. A newsletter that mentions a payment, or a no-reply alert full of links,
+never "needs a person" (V1-REVIEW item 6, 11 Dec 2026: nearly every email was
+L3 or L4).
 Anything unclear goes up: a model error, a timeout, an answer that is not the
 schema or a confidence under :data:`CONFIDENCE_FLOOR` gives **L3**; with no
 private model at all, whatever no rule matched is **L3** (fail closed).
 
 The keyword lists are data (:data:`KEYWORDS`), English only for now, matched as
-whole words on the subject and the start of the body. Every rule has a stable
+whole words on the subject and the start of the body, with web links taken out
+first (:func:`scanned_text`): a tracking link is not words a person wrote, and a
+body that is mostly links used to read as "another language". Every rule has a stable
 id (``severe.money``) that is stored and audited; never the words that matched.
 """
 
@@ -141,6 +149,12 @@ _IBAN = re.compile(r"\b[a-z]{2}\d{2}[a-z0-9]{11,30}\b")
 LOOP_SENDERS: tuple[str, ...] = ("noreply", "no-reply", "no_reply", "donotreply", "do-not-reply",
                                  "mailer-daemon", "postmaster", "bounce", "bounces")  # fmt: skip
 _BULK = frozenset({"bulk", "list", "junk"})
+# The loop rules that mean bulk or automated mail: L0 whatever else fired (only a proven VIP is kept).
+BULK_RULES: frozenset[str] = frozenset(
+    {"loop.auto_submitted", "loop.list_id", "loop.precedence", "loop.noreply_sender"}
+)
+# A web link (http, https or www), and what is left of one in "<...>" as plain-text bodies write them.
+_LINK = re.compile(r"<?\b(?:https?://|www\.)[^\s<>]*>?")
 _FAILED = frozenset({"fail"})
 # Common English words: a text with too few of them is probably another language.
 _ENGLISH = frozenset(
@@ -302,10 +316,22 @@ class RuleVerdict:
         return tuple(dict.fromkeys(hit.rule_id for hit in self.hits))
 
     @property
+    def bulk(self) -> bool:
+        """Bulk or automated mail (:data:`BULK_RULES`) not from a proven VIP: L0 whatever else fired."""
+        fired = set(self.rule_ids)
+        return bool(fired & BULK_RULES) and "high.vip" not in fired
+
+    @property
     def category(self) -> str:
         """The category of the first hit at the highest class (:data:`NO_RULE` with none)."""
         top = self.mail_class
         return next((hit.category for hit in self.hits if hit.mail_class is top), NO_RULE)
+
+
+def scanned_text(subject: str, body: str | None) -> str:
+    """What the word rules read: the subject and the start of the body, lowercased, web links taken out."""
+    text = f"{subject}\n{(body or '')[:MAX_SCANNED_CHARS]}".lower()
+    return _LINK.sub(" ", text)
 
 
 def _local_part(address: str) -> str:
@@ -391,7 +417,7 @@ def _language_off_list(languages: frozenset[str], text: str) -> bool:
 def rule_verdict(facts: MailFacts, settings: TriageSettings | None = None) -> RuleVerdict:
     """Every code rule on one email, severe first: what fired (ids, classes, categories)."""
     chosen = settings or TriageSettings()
-    text = f"{facts.subject}\n{(facts.body or '')[:MAX_SCANNED_CHARS]}".lower()
+    text = scanned_text(facts.subject, facts.body)
     hits = [*_severe_hits(facts, text), *_high_hits(facts, chosen, text), *_loop_hits(facts, chosen)]
     return RuleVerdict(tuple(hits))
 
@@ -449,7 +475,25 @@ def final_class(
     - ``FAILED`` or ``LOW_CONFIDENCE`` (or a missing answer): at least L3.
     - ``ANSWERED``: the model's class, where L1 counts only for a category on the owner's routine list
       (anything else it calls L1 is L2); then the higher of that and the rules.
+
+    Then bulk or automated mail (:attr:`RuleVerdict.bulk`) is L0 whatever came out: nobody needs to
+    answer a newsletter, and it never reaches the owner as "needs you" or severe.
     """
+    triage = _ladder(rules, model, outcome=outcome, label=label, settings=settings)
+    if rules.bulk and triage.mail_class is not MailClass.L0:
+        return replace(triage, mail_class=MailClass.L0, category="loop")
+    return triage
+
+
+def _ladder(
+    rules: RuleVerdict,
+    model: ModelVerdict | None,
+    *,
+    outcome: ModelOutcome,
+    label: str,
+    settings: TriageSettings | None,
+) -> Triage:
+    """The higher of the rules and the model; unclear goes up to L3 (before the bulk rule)."""
     chosen = settings or TriageSettings()
     by_rules = rules.mail_class
     usable = outcome is ModelOutcome.ANSWERED and model is not None
@@ -605,6 +649,7 @@ def lists_print(lists: TriageSettings) -> str:
 
 
 __all__ = [
+    "BULK_RULES",
     "CATEGORIES",
     "CATEGORY_WORDS",
     "CLASSES",
@@ -634,4 +679,5 @@ __all__ = [
     "lists_problem",
     "never_lower",
     "rule_verdict",
+    "scanned_text",
 ]

@@ -37,6 +37,7 @@ from agentzaaheen.core.sdk.email_triage import (
     lists_print,
     lists_problem,
     rule_verdict,
+    scanned_text,
 )
 
 PLAIN = MailFacts(
@@ -292,8 +293,7 @@ def test_with_no_private_model_rules_decide_and_no_rule_means_l3() -> None:
 
 @pytest.mark.parametrize("outcome", [ModelOutcome.FAILED, ModelOutcome.ANSWERED])
 def test_a_failed_or_missing_model_answer_is_at_least_l3(outcome: ModelOutcome) -> None:
-    triage = final_class(rule_verdict(replace(PLAIN, list_id="<x.example.com>")), None, outcome=outcome,
-                         label="local-gemma")  # fmt: skip
+    triage = final_class(rule_verdict(PLAIN), None, outcome=outcome, label="local-gemma")
     assert triage.mail_class is MailClass.L3
     assert triage.outcome is ModelOutcome.FAILED
     assert triage.category == "other"
@@ -321,7 +321,7 @@ def test_the_model_can_raise_but_never_lower_a_rules_class() -> None:
     assert (kept.mail_class, kept.category) == (MailClass.L4, "attachment")
     newsletter = final_class(rule_verdict(replace(PLAIN, list_id="<n.example.com>")), model("L2", "sales"),
                              outcome=ModelOutcome.ANSWERED, label="m")  # fmt: skip
-    assert (newsletter.mail_class, newsletter.category) == (MailClass.L2, "sales")
+    assert (newsletter.mail_class, newsletter.category) == (MailClass.L0, "loop")  # bulk mail: always L0
 
 
 def test_with_no_rule_the_models_class_stands_and_l1_needs_the_owners_list() -> None:
@@ -442,3 +442,64 @@ def test_the_print_names_exactly_the_lists() -> None:
     assert lists_print(one) != lists_print(lists(vips=("b@example.com",)))
     assert lists_print(one) != lists_print(lists(vips=("a@example.com",), routine=("thanks",)))
     assert lists_print(one) != lists_print(lists(vips=("a@example.com",), languages=("en", "ar")))
+
+
+# ---- bulk and automated mail, and link-heavy bodies (V1-REVIEW item 6, 11 Dec 2026) --------------------
+
+LINKS = " ".join(
+    f"<https://click.example.com/track/{n}/utm_source/newsletter/campaign/offer>" for n in range(30)
+)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"list_id": "<offers.example.com>"},
+        {"precedence": "bulk"},
+        {"auto_submitted": "auto-generated"},
+        {"sender": "no-reply@alerts.example.com"},
+    ],
+)
+@pytest.mark.parametrize("outcome", [ModelOutcome.ANSWERED, ModelOutcome.FAILED, ModelOutcome.NO_MODEL])
+def test_bulk_or_automated_mail_is_l0_whatever_the_words_or_the_model_say(
+    changes: dict[str, Any], outcome: ModelOutcome
+) -> None:
+    facts = replace(
+        PLAIN,
+        subject="Urgent: your payment card offer",
+        body="Act immediately, refund guaranteed.",
+        **changes,
+    )
+    rules = rule_verdict(facts)
+    assert rules.mail_class is MailClass.L4  # the words alone would make it severe
+    assert rules.bulk
+    triage = final_class(rules, model("L4", "money"), outcome=outcome, label="local-gemma")
+    assert (triage.mail_class, triage.category) == (MailClass.L0, "loop")
+    assert not triage.escalated
+    assert "severe.money" in triage.rule_ids  # what fired is still kept
+
+
+def test_a_proven_vip_on_a_mailing_list_is_not_turned_into_bulk() -> None:
+    vip = TriageSettings(vip_senders=frozenset({"customer@example.com"}))
+    rules = rule_verdict(replace(PLAIN, list_id="<team.example.com>"), vip)
+    assert not rules.bulk
+    triage = final_class(rules, model("L2"), outcome=ModelOutcome.ANSWERED, label="m", settings=vip)
+    assert triage.mail_class is MailClass.L3
+
+
+def test_a_person_writing_to_us_is_not_bulk() -> None:
+    assert not rule_verdict(PLAIN).bulk
+    assert not rule_verdict(replace(PLAIN, auto_submitted="no", precedence="first-class")).bulk
+
+
+def test_links_are_taken_out_before_the_word_rules_read_the_text() -> None:
+    assert scanned_text("Hi", "See https://shop.example.com/refund/card?x=1 and www.example.com/invoice") == (
+        "hi\nsee   and  "
+    )
+    assert scanned_text("Hi", None) == "hi\n"
+    linked = replace(PLAIN, body="Your weekly picks are here. " + LINKS)
+    assert ids(linked) == ()  # no "another language", no money words from inside the links
+    numbered = replace(PLAIN, body="Read more <https://example.com/p/4111111111111111> today")
+    assert ids(numbered) == ()  # a long number inside a link is not a card number
+    plain_card = replace(PLAIN, body="My card is 4111 1111 1111 1111, please help")
+    assert "severe.money" in ids(plain_card)  # outside a link it still is

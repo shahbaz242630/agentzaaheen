@@ -288,8 +288,8 @@ def test_triage_keeps_each_class_with_its_audits_in_one_go_and_only_once(test_db
         async with open_db(test_db.app_url) as db:
             await _connect(db)
             await _save(
-                db, message("m1", NOW - timedelta(hours=1), **PLAIN), message("m2", NOW)
-            )  # m2: severe
+                db, message("m1", NOW - timedelta(hours=1), **PLAIN), message("m2", NOW, list_id=None)
+            )  # m2: severe (an attachment, a failed DMARC); not bulk mail, which is always L0
             ledger = Ledger(db, TENANT)
             job = TriageJob(StoreTriage(db.scoped(TENANT), ledger), None, phone, clock=lambda: NOW)
             row = _job_row()
