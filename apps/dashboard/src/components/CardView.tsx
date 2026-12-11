@@ -34,15 +34,15 @@ export function CardView({ card, now }: Props) {
       className={`flex flex-col rounded-lg border border-line shadow-panel ${card.sample ? SAMPLE_HATCH : "bg-panel"}`}
     >
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 pt-3">
-        <h3 id={`card-${card.id}`} className="text-[13px] font-medium text-body">
+        <h3 id={`card-${card.id}`} className="text-[13.5px] font-semibold tracking-[-0.005em] text-ink">
           {card.title}
         </h3>
-        <span className="text-xs text-muted">{card.source}</span>
+        <span className="text-[12px] text-muted">{card.source}</span>
         <span className="ml-auto">
           {card.sample ? (
             <SampleBadge />
           ) : (
-            fresh && <LiveBadge variant="tag" title={`Live data from ${card.source}`} />
+            fresh && <LiveBadge title={`Live data from ${card.source}`} />
           )}
         </span>
       </header>
@@ -50,7 +50,7 @@ export function CardView({ card, now }: Props) {
       <div className="flex-1 px-3.5 pt-3 pb-3.5">
         {lead !== undefined && <Lead metric={lead} />}
         {rest.length > 0 && (
-          <dl className="mt-3 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1.5 text-[13px]">
+          <dl className="mt-3.5 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 text-[13px]">
             {rest.map((metric, index) => (
               <Row key={`${String(index)}-${metric.label}`} metric={metric} />
             ))}
@@ -63,14 +63,14 @@ export function CardView({ card, now }: Props) {
               const Icon = look.icon;
               const boxed = entry.tone === "alert" ? "rounded-[5px] border border-alert-line bg-alert-soft px-2.5 py-1.5" : "";
               return (
-                <li key={index} className={`flex items-start gap-2 text-[13px] ${boxed}`}>
+                <li key={index} className={`flex items-start gap-2 text-[13px] leading-snug ${boxed}`}>
                   <Icon className={`mt-0.5 size-3.5 shrink-0 ${look.text}`} strokeWidth={1.8} aria-hidden="true" />
-                  <span className="min-w-0 flex-1 text-ink">
+                  <span className="min-w-0 flex-1 text-body">
                     <span className="sr-only">{look.word}: </span>
                     {entry.text}
                   </span>
                   {entry.at !== null && (
-                    <span className="shrink-0 font-mono text-[11.5px] text-muted">{ago(entry.at, now)}</span>
+                    <span className="tabular shrink-0 text-[12px] text-muted">{ago(entry.at, now)}</span>
                   )}
                 </li>
               );
@@ -110,9 +110,9 @@ function Lead({ metric }: { metric: Metric }) {
   return (
     <dl>
       <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-        <dt className="order-2 text-sm text-muted">{metric.label}</dt>
+        <dt className="order-2 text-[13px] text-muted">{metric.label}</dt>
         <dd
-          className={`order-1 font-mono text-[30px] leading-none font-medium tracking-[-0.03em] ${value.unknown ? "text-unknown" : "text-ink"}`}
+          className={`tabular order-1 text-[30px] leading-none font-semibold tracking-[-0.025em] ${value.unknown ? "text-unknown" : "text-ink"}`}
           title={value.why}
         >
           {value.text}
@@ -132,7 +132,7 @@ function Row({ metric }: { metric: Metric }) {
         {metric.label}
         {metric.detail !== null && <span className="block text-xs text-faint">{metric.detail}</span>}
       </dt>
-      <dd className={`text-right font-mono ${value.unknown ? "text-unknown" : "text-ink"}`} title={value.why}>
+      <dd className={`tabular text-right font-medium ${value.unknown ? "text-unknown" : "text-ink"}`} title={value.why}>
         {value.text}
       </dd>
       {percent !== null && (
