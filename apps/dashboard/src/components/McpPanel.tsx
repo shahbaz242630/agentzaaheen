@@ -210,7 +210,7 @@ function KeyForm({ server, canSign, busy, onSave }: KeyProps) {
           </button>
         </form>
       ) : (
-        <p className="text-muted">Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
+        <p className="text-muted">Set up your passkey first (Access tab): keys are saved with Windows Hello.</p>
       )}
     </div>
   );
@@ -231,7 +231,7 @@ function Approve({ server, canSign, busy, onApprove }: ApproveProps) {
   const { tools, fingerprint } = test;
   if (!canSign) {
     return (
-      <p className="text-[13px] text-muted">Set up your passkey first (Passkeys tab): approving needs Windows Hello.</p>
+      <p className="text-[13px] text-muted">Set up your passkey first (Access tab): approving needs Windows Hello.</p>
     );
   }
   if (!open) {
