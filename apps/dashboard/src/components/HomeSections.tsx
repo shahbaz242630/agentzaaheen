@@ -1,14 +1,15 @@
 import { Fingerprint, SlidersHorizontal, TriangleAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
-import type {
-  BoardMessage,
-  BoardSummaries,
-  ProjectDetail,
-  ProjectSummary,
-  Proposal,
-  RegistryPage,
-  WorkspaceAgents,
+import {
+  api,
+  type BoardMessage,
+  type BoardSummaries,
+  type ProjectDetail,
+  type ProjectSummary,
+  type Proposal,
+  type RegistryPage,
+  type WorkspaceAgents,
 } from "../api";
 import { ago } from "../format";
 import { dayName, useSettings } from "../settings";
@@ -18,7 +19,9 @@ import { Panel } from "./ui/Panel";
 import { LiveBadge } from "./ui/LiveBadge";
 import { SAMPLE_HATCH, SampleBadge } from "./ui/SampleBadge";
 import { StatusChip } from "./ui/StatusChip";
-import { boardLine } from "./Summaries";
+import { ChangeList, DayPicker, localTime, useDays } from "./DayPicker";
+import { boardLine, dayWords, useChosen } from "./Summaries";
+import { LINK_BUTTON } from "./ui/controlStyles";
 
 // The parts of the Home screen (design A2): project tiles, the last day, what needs you, the minutes.
 
@@ -123,9 +126,12 @@ function ProjectTile({
   );
 }
 
+const readBoardOn = (day: string) => api.summariesOn(day);
+const readBoardActivity = (day: string) => api.activity(day);
+
 // The last day, per project: the daily summary line (written by code at the gathering time, 05:00 by
-// default, from the day before)
-// and its agents. There is no hour-by-hour up and down record yet, so no hourly cells are drawn.
+// default, from the day before) and its agents; any earlier day by the date picker, with that day's
+// changes from the timeline (V1 review 4 and 5).
 export function LastDay({
   workspaces,
   summaries,
@@ -136,14 +142,45 @@ export function LastDay({
   agents: Seen<WorkspaceAgents>;
 }) {
   const gatherAt = useSettings().briefing_gather_time;
+  const days = useDays(api.summaryDays, "board");
+  const [chosen, setChosen] = useState<string | null>(null);
+  const picked = useChosen(chosen, readBoardOn);
+  const lines: BoardSummaries | "failed" | undefined =
+    picked === null ? summaries : picked.state === "ready" ? picked.data : picked.state === "failed" ? "failed" : undefined;
+  const connected = summaries !== undefined && summaries !== "failed" && summaries.connected;
+  const shown = chosen ?? days?.days[0] ?? days?.today ?? null;
   return (
-    <Panel title="Last 24 hours" meta={`daily summaries, made ${gatherAt}`} bodyClassName="">
+    <Panel
+      title={chosen === null ? "Last 24 hours" : `Daily summaries, ${dayWords(chosen)}`}
+      meta={`daily summaries, made ${gatherAt}`}
+      bodyClassName=""
+    >
+      {connected && shown !== null && (
+        <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5">
+          <DayPicker label="Summary day" value={shown} days={days} onPick={setChosen} />
+          {chosen !== null && (
+            <button
+              type="button"
+              className={`text-[13px] ${LINK_BUTTON}`}
+              onClick={() => {
+                setChosen(null);
+              }}
+            >
+              Back to the newest
+            </button>
+          )}
+        </div>
+      )}
       {workspaces.length === 0 ? (
         <p className="p-4 text-sm text-muted">No workspaces yet.</p>
       ) : (
         <ul className="divide-y divide-line">
           {workspaces.map((w) => {
-            const line = summaries !== undefined && summaries !== "failed" ? summaries.workspaces[w.id] : undefined;
+            const line = lines !== undefined && lines !== "failed" ? lines.workspaces[w.id] : undefined;
+            const words =
+              chosen !== null && lines !== undefined && lines !== "failed" && line === undefined
+                ? "No summary was made that day."
+                : boardLine(lines, w.id, gatherAt);
             return (
               <li
                 key={w.id}
@@ -160,15 +197,49 @@ export function LastDay({
                   )}
                 </span>
                 <span className="flex min-w-0 flex-col gap-0.5 text-[13px]">
-                  <span className="text-ink">{boardLine(summaries, w.id, gatherAt)}</span>
-                  <span className="text-muted">{agentLine(agents[w.id])}</span>
+                  <span className="text-ink">
+                    {words}
+                    {line !== undefined && (
+                      <span className="text-faint"> · made at {localTime(line.made_at)} your time</span>
+                    )}
+                  </span>
+                  {chosen === null && <span className="text-muted">{agentLine(agents[w.id])}</span>}
                 </span>
               </li>
             );
           })}
         </ul>
       )}
+      {connected && shown !== null && <BoardChanges day={shown} workspaces={workspaces} />}
     </Panel>
+  );
+}
+
+// What changed on the day shown, per project, from the timeline. Quiet when it fails or is not kept.
+function BoardChanges({ day, workspaces }: { day: string; workspaces: readonly ProjectSummary[] }) {
+  const found = useChosen(day, readBoardActivity);
+  if (found === null || found.state === "loading") return null;
+  if (found.state === "failed") {
+    return <p className="border-t border-line px-4 py-3 text-sm text-muted">That day's changes could not be loaded.</p>;
+  }
+  if (!found.data.connected) return null;
+  const changed = workspaces.filter((w) => (found.data.workspaces[w.id]?.length ?? 0) > 0);
+  return (
+    <div className="border-t border-line px-4 py-3">
+      <h3 className="mb-1.5 text-sm font-semibold text-ink">Changes on {dayWords(day)}</h3>
+      {changed.length === 0 ? (
+        <p className="text-sm text-muted">No changes recorded that day.</p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {changed.map((w) => (
+            <div key={w.id}>
+              <h4 className="mb-1 text-[13px] font-medium text-body">{w.name}</h4>
+              <ChangeList changes={found.data.workspaces[w.id] ?? []} empty="" />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

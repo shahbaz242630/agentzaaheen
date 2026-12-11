@@ -4,12 +4,18 @@ import {
   api,
   type BoardSummaries,
   type Briefing,
+  type BriefingOn,
   type DailySummary,
+  type DaysWithData,
   type SummaryLine,
+  type WorkspaceActivity,
   type WorkspaceSummaries,
+  type WorkspaceSummaryOn,
 } from "../api";
 import { ago, capWords, explainUnknown, formatValue, money } from "../format";
 import { DEFAULT_SETTINGS, useSettings, usableZone, zoneLabel } from "../settings";
+import { ChangeList, DayPicker, localTime, NoneThatDay, useDays } from "./DayPicker";
+import { LINK_BUTTON } from "./ui/controlStyles";
 import { Panel } from "./ui/Panel";
 
 // Daily summaries and the Board's briefings (F17 slice 6). Every word of a summary was written by code
@@ -56,11 +62,47 @@ export function boardLine(
   return `${dayWords(line.day)}: ${line.line ?? "the saved summary could not be read"}`;
 }
 
-type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
+export type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
 
-// One workspace's newest summary in full, and the days before it in one line each.
+// A chosen day's answer, read again whenever the day (or what it is read for) changes; ``null`` when no day
+// is chosen. Each caller passes the effect's own reader, so the hook stays free of stale closures.
+export function useChosen<T>(key: string | null, read: (key: string) => Promise<T>): Load<T> | null {
+  const [found, setFound] = useState<{ key: string; load: Load<T> } | null>(null);
+  useEffect(() => {
+    if (key === null) return;
+    let live = true;
+    read(key).then(
+      (data) => {
+        if (live) setFound({ key, load: { state: "ready", data } });
+      },
+      () => {
+        if (live) setFound({ key, load: { state: "failed" } });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [key, read]);
+  if (key === null) return null;
+  return found?.key === key ? found.load : { state: "loading" };
+}
+
+// Readers keyed by "slug|day", so ``useChosen`` gets a stable function and one key for both.
+function split(key: string): [string, string] {
+  const at = key.lastIndexOf("|");
+  return [key.slice(0, at), key.slice(at + 1)];
+}
+const readSummaryOn = (key: string) => api.workspaceSummaryOn(...split(key));
+const readActivityOn = (key: string) => api.workspaceActivity(...split(key));
+const readActivityToday = (slug: string) => api.workspaceActivity(slug);
+
+// One workspace's newest summary in full and the days before it in one line each; any earlier day by the
+// date picker, with that day's changes from the timeline (V1 review 4 and 5).
 export function DailySummaryPanel({ slug }: { slug: string }) {
   const [load, setLoad] = useState<Load<WorkspaceSummaries>>({ state: "loading" });
+  const days = useDays(api.workspaceSummaryDays, slug);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const picked = useChosen(chosen === null ? null : `${slug}|${chosen}`, readSummaryOn);
   useEffect(() => {
     let live = true;
     api.workspaceSummaries(slug).then(
@@ -75,17 +117,120 @@ export function DailySummaryPanel({ slug }: { slug: string }) {
       live = false;
     };
   }, [slug]);
+  const connected = load.state === "ready" && load.data.connected;
+  const newest = load.state === "ready" ? load.data.days[0]?.day : undefined;
+  const shown = chosen ?? newest ?? days?.today ?? null;
   return (
     <section aria-labelledby={`summary-${slug}`} className="rounded-2xl border border-line bg-panel p-5">
-      <h2 id={`summary-${slug}`} className="font-semibold text-ink">
-        Daily summary
-      </h2>
-      <SummaryBody load={load} />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id={`summary-${slug}`} className="font-semibold text-ink">
+          Daily summary
+        </h2>
+        {connected && shown !== null && (
+          <span className="flex flex-wrap items-center gap-3">
+            {chosen !== null && (
+              <button
+                type="button"
+                className={`text-[13px] ${LINK_BUTTON}`}
+                onClick={() => {
+                  setChosen(null);
+                }}
+              >
+                Back to the newest
+              </button>
+            )}
+            <DayPicker label="Summary day" value={shown} days={days} onPick={setChosen} />
+          </span>
+        )}
+      </div>
+      {picked === null ? (
+        <SummaryBody load={load} onPick={setChosen} />
+      ) : (
+        <ChosenSummary picked={picked} days={days} onPick={setChosen} />
+      )}
+      {connected && shown !== null && <DayChanges slug={slug} day={shown} />}
     </section>
   );
 }
 
-function SummaryBody({ load }: { load: Load<WorkspaceSummaries> }) {
+// The day the picker chose: its summary in full, or that none was made that day.
+function ChosenSummary({
+  picked,
+  days,
+  onPick,
+}: {
+  picked: Load<WorkspaceSummaryOn>;
+  days: DaysWithData | null;
+  onPick: (day: string) => void;
+}) {
+  if (picked.state === "loading") return <p className="mt-2 text-sm text-muted">Loading…</p>;
+  if (picked.state === "failed") {
+    return (
+      <p role="alert" className="mt-2 text-sm text-alert">
+        That day's summary could not be loaded.
+      </p>
+    );
+  }
+  const { day, summary } = picked.data;
+  if (summary === null) {
+    return (
+      <div className="mt-2">
+        <NoneThatDay what="summary" day={day} days={days} onPick={onPick} words={dayWords} />
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2 flex flex-col gap-4">
+      <p className="text-sm text-faint">
+        {dayWords(summary.day)} · made at {localTime(summary.made_at)} your time · written by code from what Agent
+        Zaaheen holds
+      </p>
+      {summary.summary === null ? (
+        <p role="alert" className="text-sm text-alert">
+          This day's saved summary could not be read, so nothing from it is shown.
+        </p>
+      ) : (
+        <SummaryFacts summary={summary.summary} line={summary.line} />
+      )}
+    </div>
+  );
+}
+
+// What changed on the day shown, from the timeline (sites down and back up, health). Quiet when it fails:
+// the summary above is what the page is for.
+function DayChanges({ slug, day }: { slug: string; day: string }) {
+  const found = useChosen<WorkspaceActivity>(`${slug}|${day}`, readActivityOn);
+  if (found === null || found.state === "loading") return null;
+  if (found.state === "failed") return <p className="mt-4 text-sm text-muted">That day's changes could not be loaded.</p>;
+  if (!found.data.connected) return null;
+  return (
+    <div className="mt-4 border-t border-line pt-3">
+      <h3 className="mb-1.5 text-sm font-semibold text-ink">Changes on {dayWords(day)}</h3>
+      <ChangeList changes={found.data.changes} empty="No changes recorded that day." />
+    </div>
+  );
+}
+
+// Today's changes on a project's Overview: what went down or came back, and each change of health.
+export function TodayChanges({ slug }: { slug: string }) {
+  const found = useChosen<WorkspaceActivity>(slug, readActivityToday);
+  if (found === null || found.state === "loading") return null;
+  if (found.state === "failed") {
+    return (
+      <Panel title="Today's changes">
+        <p className="text-sm text-muted">Today's changes could not be loaded.</p>
+      </Panel>
+    );
+  }
+  if (!found.data.connected) return null; // no database: nothing is kept
+  return (
+    <Panel title="Today's changes" meta={found.data.day === null ? undefined : dayWords(found.data.day)}>
+      <ChangeList changes={found.data.changes} empty="Nothing has changed today." />
+    </Panel>
+  );
+}
+
+function SummaryBody({ load, onPick }: { load: Load<WorkspaceSummaries>; onPick: (day: string) => void }) {
   const settings = useSettings();
   if (load.state === "loading") return <p className="mt-2 text-sm text-muted">Loading…</p>;
   if (load.state === "failed") {
@@ -106,7 +251,8 @@ function SummaryBody({ load }: { load: Load<WorkspaceSummaries> }) {
   return (
     <div className="mt-2 flex flex-col gap-4">
       <p className="text-sm text-faint">
-        {dayWords(newest.day)} · made {ago(newest.made_at)} · written by code from what Agent Zaaheen holds
+        {dayWords(newest.day)} · made at {localTime(newest.made_at)} your time ({ago(newest.made_at)}) · written by
+        code from what Agent Zaaheen holds
       </p>
       {newest.summary === null ? (
         <p role="alert" className="text-sm text-alert">
@@ -121,7 +267,15 @@ function SummaryBody({ load }: { load: Load<WorkspaceSummaries> }) {
           <ul className="mt-1 flex flex-col gap-1 text-sm text-muted">
             {older.map((d) => (
               <li key={d.day}>
-                <span className="font-medium text-ink">{dayWords(d.day)}:</span>{" "}
+                <button
+                  type="button"
+                  className={`font-medium ${LINK_BUTTON}`}
+                  onClick={() => {
+                    onPick(d.day);
+                  }}
+                >
+                  {dayWords(d.day)}:
+                </button>{" "}
                 {d.line ?? "the saved summary could not be read"}
               </li>
             ))}
@@ -261,10 +415,64 @@ function briefingState(b: Briefing): { words: string; tone: string } {
   };
 }
 
-// The Board's morning briefings (last 7 days), the exact words sent, and "make today's summaries now".
+const readBriefingOn = (day: string) => api.briefingOn(day);
+
+// One briefing: its day, whether it reached the phone, when it was made (your time) and its exact words.
+function BriefingItem({ b }: { b: Briefing }) {
+  const state = briefingState(b);
+  return (
+    <li className="flex flex-col gap-1 py-3 last:pb-0">
+      <span className="flex flex-wrap items-baseline gap-x-3">
+        <span className="text-[13.5px] font-medium text-ink">{dayWords(b.day)}</span>
+        <span className="text-[12.5px] text-faint">made at {localTime(b.made_at)} your time</span>
+        <span className={`text-[12.5px] ${state.tone}`}>{state.words}</span>
+      </span>
+      <p className="text-[13px] whitespace-pre-line text-body">{b.message}</p>
+    </li>
+  );
+}
+
+// The day the picker chose: its briefing, or that none was made that day.
+function ChosenBriefing({
+  picked,
+  days,
+  onPick,
+}: {
+  picked: Load<BriefingOn>;
+  days: DaysWithData | null;
+  onPick: (day: string) => void;
+}) {
+  if (picked.state === "loading") return <p className="mt-2 text-sm text-muted">Loading…</p>;
+  if (picked.state === "failed") {
+    return (
+      <p role="alert" className="mt-2 text-sm text-alert">
+        That day's briefing could not be loaded.
+      </p>
+    );
+  }
+  const { day, briefing } = picked.data;
+  if (briefing === null) {
+    return (
+      <div className="mt-3">
+        <NoneThatDay what="briefing" day={day} days={days} onPick={onPick} words={dayWords} />
+      </div>
+    );
+  }
+  return (
+    <ul className="mt-3 flex flex-col divide-y divide-line">
+      <BriefingItem b={briefing} />
+    </ul>
+  );
+}
+
+// The Board's morning briefings (last 7 days, or any day by the date picker), the exact words sent, and
+// "make today's summaries now".
 export function BriefingsPanel({ onMade }: { onMade: () => void }) {
   const [load, setLoad] = useState<Load<Briefing[]> | { state: "off" }>({ state: "loading" });
   const [making, setMaking] = useState("idle") // "idle", "busy", or what happened;
+  const days = useDays(api.briefingDays, "board");
+  const [chosen, setChosen] = useState<string | null>(null);
+  const picked = useChosen(chosen, readBriefingOn);
   const settings = useSettings();
   const place = zoneLabel(usableZone(settings.time_zone));
   const read = useCallback(() => {
@@ -299,8 +507,26 @@ export function BriefingsPanel({ onMade }: { onMade: () => void }) {
     );
   };
   if (load.state === "off") return null; // no database: the cards already say "not set up yet"
+  const newest = load.state === "ready" ? load.data[0]?.day : undefined;
+  const shown = chosen ?? newest ?? days?.today ?? null;
   return (
-    <Panel title="Morning briefings" meta="last 7 days">
+    <Panel title="Morning briefings" meta={chosen === null ? "last 7 days" : dayWords(chosen)}>
+      {shown !== null && (
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <DayPicker label="Briefing day" value={shown} days={days} onPick={setChosen} />
+          {chosen !== null && (
+            <button
+              type="button"
+              className={`text-[13px] ${LINK_BUTTON}`}
+              onClick={() => {
+                setChosen(null);
+              }}
+            >
+              Back to the last 7 days
+            </button>
+          )}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <p className="min-w-0 flex-1 basis-60 text-[13px] text-muted">
           Summaries are made at {settings.briefing_gather_time} and the briefing goes to your phone at{" "}
@@ -320,29 +546,22 @@ export function BriefingsPanel({ onMade }: { onMade: () => void }) {
           {making}
         </p>
       )}
-      {load.state === "loading" && <p className="mt-2 text-sm text-muted">Loading…</p>}
-      {load.state === "failed" && (
+      {picked !== null && <ChosenBriefing picked={picked} days={days} onPick={setChosen} />}
+      {picked === null && load.state === "loading" && <p className="mt-2 text-sm text-muted">Loading…</p>}
+      {picked === null && load.state === "failed" && (
         <p role="alert" className="mt-2 text-sm text-alert">
           The briefings could not be loaded.
         </p>
       )}
-      {load.state === "ready" &&
+      {picked === null &&
+        load.state === "ready" &&
         (load.data.length === 0 ? (
           <p className="mt-2 text-sm text-muted">No briefing yet. The first one goes at {settings.briefing_send_time}.</p>
         ) : (
           <ul className="mt-3 flex flex-col divide-y divide-line">
-            {load.data.map((b) => {
-              const state = briefingState(b);
-              return (
-                <li key={b.day} className="flex flex-col gap-1 py-3 last:pb-0">
-                  <span className="flex flex-wrap items-baseline gap-x-3">
-                    <span className="text-[13.5px] font-medium text-ink">{dayWords(b.day)}</span>
-                    <span className={`text-[12.5px] ${state.tone}`}>{state.words}</span>
-                  </span>
-                  <p className="text-[13px] whitespace-pre-line text-body">{b.message}</p>
-                </li>
-              );
-            })}
+            {load.data.map((b) => (
+              <BriefingItem key={b.day} b={b} />
+            ))}
           </ul>
         ))}
     </Panel>

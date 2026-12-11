@@ -14,7 +14,7 @@ import { StatusChip } from "./ui/StatusChip";
 import { RemoveButton } from "./RemoveProject";
 import { FoldersPanel } from "./FoldersPanel";
 import { Panel } from "./ui/Panel";
-import { DailySummaryPanel } from "./Summaries";
+import { DailySummaryPanel, TodayChanges } from "./Summaries";
 
 // One job per tab (UI clean-up, 11 Dec): open alerts sit on Overview; Email appears only in a workspace
 // with a connected mailbox; the message board has its own tab instead of sitting under the agents.
@@ -177,6 +177,8 @@ function Overview({ detail }: { detail: ProjectDetail }) {
           <CardView key={card.id} card={card} />
         ))}
       </div>
+      {/* What went down, came back and changed colour today (V1 review 5); keyed so another project's never shows. */}
+      <TodayChanges key={`today-${project.id}`} slug={project.id} />
     </div>
   );
 }
