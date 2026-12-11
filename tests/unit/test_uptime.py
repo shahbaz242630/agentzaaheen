@@ -417,3 +417,11 @@ def test_without_a_list_uptime_is_not_in_use(ui: Path) -> None:
     client = TestClient(apps[0], base_url="http://127.0.0.1")  # type: ignore[arg-type]
     uptime = next(c for c in client.get("/api/registry").json()["connectors"] if c["id"] == "uptime")
     assert uptime["uses"] == []
+
+
+def test_the_connect_step_may_use_the_whole_time_limit() -> None:
+    # A lost name lookup inside a container is retried after 5 s: a 5 s connect limit counted it as down.
+    checker = StatusProbe(frozenset({"site.example"}), timeout_s=10.0)
+    timeout = checker._http.timeout  # the client's own limits are what matter here
+    assert timeout.connect == 10.0
+    assert timeout.read == 10.0
