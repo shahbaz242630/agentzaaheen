@@ -153,7 +153,7 @@ from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
 from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
-from agentzaaheen.core.api.registry import RegistryPage, registry_page, uses_from_cards
+from agentzaaheen.core.api.registry import RegistryPage, Use, registry_page, uses_from_cards
 from agentzaaheen.core.api.session import SessionGate
 from agentzaaheen.core.api.uptime import CARD_ID as UPTIME_CARD
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
@@ -941,6 +941,15 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         return 1
     chosen = portfolio or SamplePortfolio(clock())
     switches = None
+    # Which connector is live for which project is judged from the cards on every read of the Customize
+    # page (its Connectors, each project's Tech stack, the Sources): never once at start, when no card has
+    # synced yet. ``chosen`` is read when asked, so it is the board with the services connected on the
+    # Customize page once that is built below.
+    wired = wiring_for(uptime, backends, repos)
+
+    def uses_now() -> dict[str, dict[str, Use]]:
+        return uses_from_cards(chosen.project, wired)
+
     library = _library(ns.roles)
     # Whether data may go to a host is asked each time it would be sent, against the rows as they are
     # then (ADR-046 slice 4): a stale or refused host closes at once, a fresh pass opens without a restart.
@@ -957,7 +966,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         switches = LaptopSwitches(
             connected.url,
             registry,
-            uses_from_cards(chosen.project, wiring_for(uptime, backends, repos)),
+            uses_now,
             clock,
             site=sites.local,
             enrol_code=code,
@@ -1036,7 +1045,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and email is not None
         else None
     )
-    flagged, chosen = chosen, wiring.board(chosen) if wiring is not None else chosen
+    chosen = wiring.board(chosen) if wiring is not None else chosen
     # Our server folders' passages go with a project's chat question (F18 3a) and to agents asked there
     # (3b): both use the chat's host, so only while customer data may go to it (asked each time), and only
     # from folders approved for that very host (ADR-046 slice 4).
@@ -1163,7 +1172,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and ns.folders
         else None
     )
-    page = registry_for(flagged, registry=registry, uptime=uptime, backends=backends, repos=repos)
+
+    def page() -> RegistryPage:  # without a database: the same page, each connector judged when asked
+        return registry_page(registry, uses_now())
+
     # The owner's site address (ADR-042 §8): only where sign-in is on. Without sign-in every request acts
     # as the owner, so such a copy must never answer anything but this computer's own address.
     sign_in_gate = _gate(switches, directory, clock) if not ns.no_sign_in else None

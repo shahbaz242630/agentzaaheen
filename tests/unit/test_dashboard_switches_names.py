@@ -22,7 +22,7 @@ def test_with_no_name_printer_there_is_no_name_list_and_no_database_is_opened() 
     switches = dashboard_switches.LaptopSwitches(
         SecretStr("postgresql://nobody@127.0.0.1:1/none"),
         dashboard.load_plugins([]),
-        {},
+        lambda: {},
         lambda: NOW,
         site=Site(origin="http://localhost:8765"),
     )

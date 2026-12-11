@@ -105,8 +105,11 @@ def test_alerts_use_counts_when_a_part_is_missing() -> None:
 
 
 def test_the_card_names_the_part() -> None:
-    card = uptime_card(report(site("https://api.example/", "api", 503)), schedule=timedelta(hours=1), now=NOW)
-    assert card.entries[0].text == "api (api.example) is down: server error (http 503)"
+    checked = report(site("https://api.example/", "api", 503))
+    card = uptime_card(checked, schedule=timedelta(hours=1), now=NOW, misses={"https://api.example/": 2})
+    assert (
+        card.entries[0].text == "api (api.example) is down: server error (http 503); 2 failed checks in a row"
+    )
 
 
 # --- the guides file -----------------------------------------------------------------------------------

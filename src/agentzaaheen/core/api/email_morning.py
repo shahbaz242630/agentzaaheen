@@ -7,7 +7,10 @@ with a connected mailbox it:
 1. reads, for each mailbox behind the workspace's wall (ADR-039), what
    :class:`~agentzaaheen.core.api.email_report.MailboxSection` holds, since the
    last report written before today (the first report: since the mailbox was
-   connected; never more than 30 days back);
+   connected; never more than 30 days back). The emails waiting for a person
+   (the briefing's "need you") are counted in the same window as the emails
+   read ("new"): an email from last week is not counted again every morning
+   (V1-REVIEW item 6, 11 Dec 2026: the count only ever rose);
 2. reads whether replies are held (:func:`~agentzaaheen.core.policy.reply_names.reply_names`);
 3. writes the report into the workspace's own board (``team-customers``, customer
    side) once a day: the check and the write share one transaction under a lock
@@ -59,7 +62,7 @@ from agentzaaheen.core.store.email import EmailMessages, Mailboxes
 from agentzaaheen.core.store.email_report import EmailReportRows
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 
-LOOKBACK = timedelta(days=30)  # a report never covers more; L3/L4 emails older than this are not listed
+LOOKBACK = timedelta(days=30)  # a report never covers more
 WRITTEN = "board.email_report_written"
 NOT_CONNECTED = "email.not_connected"
 NO_MAILBOX = "email.no_mailbox"
@@ -135,7 +138,8 @@ class EmailReporting:
             return None
         floor = now - LOOKBACK
         since = max(last or mailbox.since, mailbox.since, floor)
-        activity = await EmailReportRows(scope).activity(row.connector, since=since, waiting_since=floor)
+        # "need you" in the same window as "new": since the last report, never a running total.
+        activity = await EmailReportRows(scope).activity(row.connector, since=since, waiting_since=since)
         return MailboxSection(
             connector=row.connector,
             address=mailbox.address,

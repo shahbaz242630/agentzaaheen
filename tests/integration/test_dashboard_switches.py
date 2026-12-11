@@ -605,7 +605,7 @@ def _switches(url: SecretStr) -> dashboard_switches.LaptopSwitches:
     return dashboard_switches.LaptopSwitches(
         url,
         dashboard.load_plugins([]),
-        {},
+        lambda: {},
         lambda: NOW,
         site=Site(origin="http://localhost:8765"),
     )
@@ -772,7 +772,7 @@ def test_the_dashboards_runner_checks_findings_for_our_customers_names(laptop_ur
         switches = dashboard_switches.LaptopSwitches(
             laptop_url,
             dashboard.load_plugins([]),
-            {},
+            lambda: {},
             lambda: NOW,
             site=Site(origin="http://localhost:8765"),
             names=PRINTER,
@@ -802,7 +802,7 @@ def test_an_approved_replys_leak_check_reads_the_stored_names(laptop_url: Secret
 
     async def body() -> bool:
         switches = dashboard_switches.LaptopSwitches(
-            laptop_url, dashboard.load_plugins([]), {}, lambda: NOW,
+            laptop_url, dashboard.load_plugins([]), lambda: {}, lambda: NOW,
             site=Site(origin="http://localhost:8765"), names=PRINTER,
         )  # fmt: skip
         db = await Database.open(DatabaseSettings(dsn=laptop_url))

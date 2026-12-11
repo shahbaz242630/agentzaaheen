@@ -165,6 +165,30 @@ def test_the_private_model_classifies_and_can_only_raise() -> None:
     assert [subject for _, subject, _ in model.seen] == ["My order", "My order"]
 
 
+def test_list_mail_is_l0_without_asking_the_model_and_tells_nobody() -> None:
+    offer = waiting("Urgent: your card refund offer ends today.", precedence="bulk", attachments=1)
+    store, model, phone = _Store([waiting(), offer]), _Model(verdict("L2", "how_to")), _Phone()
+    assert run(job(store, model, phone).round(row(), "shop")) == 2
+    bulk = dict(store.saved)[offer.id]
+    assert (bulk.mail_class, bulk.category, bulk.model) == (MailClass.L0, "loop", RULES_ONLY)
+    assert [ref for ref, _, _ in model.seen] == [store.items[0].id]  # only the person's email was asked
+    assert phone.sent == []  # list mail is never severe: no alert
+
+
+def test_an_automated_payment_alert_stays_severe_and_a_plain_notice_is_l0() -> None:
+    dispute = waiting(
+        "A customer opened a chargeback. Respond within 7 days.", sender="no-reply@pay.example.com"
+    )
+    notice = waiting("Here is your weekly summary.", sender="no-reply@pay.example.com")
+    store, model, phone = _Store([notice, dispute]), _Model(verdict("L2", "how_to")), _Phone()
+    assert run(job(store, model, phone).round(row(), "shop")) == 2
+    saved = dict(store.saved)
+    assert (saved[dispute.id].mail_class, saved[dispute.id].category) == (MailClass.L4, "money")
+    assert (saved[notice.id].mail_class, saved[notice.id].model) == (MailClass.L0, RULES_ONLY)
+    assert [ref for ref, _, _ in model.seen] == [dispute.id]  # the plain notice was not asked about
+    assert phone.sent == [(ALERT_TITLE, "Severe email waiting in Shop: money")]
+
+
 def test_a_failed_model_is_tried_again_next_round_and_after_its_last_try_the_email_is_l3(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

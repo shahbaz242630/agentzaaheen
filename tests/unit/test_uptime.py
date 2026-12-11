@@ -11,9 +11,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agentzaaheen.core.api.uptime import SLOW_MS, uptime_card
+from agentzaaheen.core.api.live import health_of
+from agentzaaheen.core.api.uptime import SLOW_MS, count_misses, uptime_card
+from agentzaaheen.core.api.views import Health, Tone
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.net import NetError, NetErrorCode, StatusProbe
+from agentzaaheen.core.notify import DEFAULT_THRESHOLD
 from agentzaaheen.core.sdk import Expect, SiteCheck, SiteRule, StatusAnswer, UptimeReport, check_site, judge
 from agentzaaheen.plugins.connectors.uptime import FakeStatusGetter, UptimeSource
 from tools import dashboard
@@ -157,17 +160,57 @@ def test_all_up_says_so() -> None:
 
 
 def test_each_down_address_says_why_in_plain_words() -> None:
+    misses = {SITE + "/health": 2, API: 3, "https://err.example": 2}
     card = uptime_card(
         report(check(SITE + "/health", 404), check(API, None), check("https://err.example", 503)),
         schedule=HOUR,
         now=NOW,
+        misses=misses,
     )
     assert [e.text for e in card.entries] == [
-        "site.example/health is down: page not found (http 404)",
-        "api.example is down: did not answer",
-        "err.example is down: server error (http 503)",
+        "site.example/health is down: page not found (http 404); 2 failed checks in a row",
+        "api.example is down: did not answer; 3 failed checks in a row",
+        "err.example is down: server error (http 503); 2 failed checks in a row",
     ]
     assert {e.tone.value for e in card.entries} == {"alert"}
+
+
+# V1-REVIEW item 1: one missed check "needs a look"; urgent only after DEFAULT_THRESHOLD misses in a row,
+# the same number the phone alerts wait for.
+
+
+def test_one_missed_check_needs_a_look_not_urgent() -> None:
+    checked = report(check(SITE, None), check(API, 200))
+    card = uptime_card(checked, schedule=HOUR, now=NOW, misses=count_misses({}, checked))
+    assert [(e.text, e.tone) for e in card.entries] == [
+        ("site.example missed one check: did not answer; urgent only if the next check fails too", Tone.WARN)
+    ]
+    assert health_of((card,)) is Health.WARN
+
+
+def test_two_missed_checks_in_a_row_are_urgent() -> None:
+    checked = report(check(SITE, None))
+    misses = count_misses(count_misses({}, checked), checked)
+    assert misses == {SITE: DEFAULT_THRESHOLD}
+    card = uptime_card(checked, schedule=HOUR, now=NOW, misses=misses)
+    assert [(e.text, e.tone) for e in card.entries] == [
+        ("site.example is down: did not answer; 2 failed checks in a row", Tone.ALERT)
+    ]
+    assert health_of((card,)) is Health.ALERT
+
+
+def test_a_miss_then_a_pass_starts_counting_again() -> None:
+    missed, passed = report(check(SITE, None)), report(check(SITE, 200))
+    cleared = count_misses(count_misses({}, missed), passed)
+    assert cleared == {}
+    assert health_of((uptime_card(passed, schedule=HOUR, now=NOW, misses=cleared),)) is Health.OK
+    again = count_misses(cleared, missed)  # the next miss is a first miss again, not urgent
+    assert health_of((uptime_card(missed, schedule=HOUR, now=NOW, misses=again),)) is Health.WARN
+
+
+def test_an_address_with_no_count_given_is_a_first_miss() -> None:
+    card = uptime_card(report(check(SITE, 503)), schedule=HOUR, now=NOW)
+    assert card.entries[0].tone is Tone.WARN
 
 
 def test_a_slow_address_is_flagged() -> None:
@@ -351,7 +394,11 @@ def test_the_dashboard_shows_real_uptime_cards(
     client = TestClient(apps[0], base_url="http://127.0.0.1")  # type: ignore[arg-type]
     card = next(c for c in client.get("/api/workspaces/eva").json()["cards"] if c["id"] == "uptime")
     assert (card["sample"], card["source"]) == (False, "Uptime (live)")
-    assert card["entries"][0]["text"] == "site.example/health is down: page not found (http 404)"
+    assert card["entries"][0]["text"] == (  # the first check at start: one miss, not yet urgent
+        "site.example/health missed one check: page not found (http 404); "
+        "urgent only if the next check fails too"
+    )
+    assert card["entries"][0]["tone"] == "warn"
     zaaheen = next(c for c in client.get("/api/workspaces/zaaheen").json()["cards"] if c["id"] == "uptime")
     assert zaaheen["sample"] is True  # not on the list: still the sample card
     uptime = next(c for c in client.get("/api/registry").json()["connectors"] if c["id"] == "uptime")
