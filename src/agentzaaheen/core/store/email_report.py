@@ -54,6 +54,13 @@ WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
     AND ($4::text IS NULL OR m.connector = $4)
     AND {WAITING_FOR_A_PERSON}
 """
+# Of those (every mailbox, received since $3), how many are severe (L4): Home's Action required says so.
+_SEVERE_WAITING_COUNT = f"""
+SELECT count(*) AS severe
+{_CLASSIFIED}
+WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3 AND c.class = 'L4'
+    AND {WAITING_FOR_A_PERSON}
+"""
 # Reply drafts of this mailbox's emails still waiting for a person: how many, and since when the oldest.
 _DRAFTS = """
 SELECT count(*) AS drafts, min(a.created_at) AS oldest
@@ -112,6 +119,13 @@ class EmailReportRows:
         name = None if connector is None else check_connector(connector)
         async with self._scope.connection() as conn:
             found = await conn.fetchval(_WAITING_COUNT, *self._key, since, name)
+        return int(found or 0)
+
+    async def severe_waiting(self, *, since: datetime) -> int:
+        """How many of the emails waiting for a person (every mailbox, received since ``since``) are L4."""
+        require_aware(since)
+        async with self._scope.connection() as conn:
+            found = await conn.fetchval(_SEVERE_WAITING_COUNT, *self._key, since)
         return int(found or 0)
 
     async def activity(

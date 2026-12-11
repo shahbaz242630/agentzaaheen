@@ -1,7 +1,16 @@
 // The Home screen's figures, worked out only from what the API already gives (design A2, slice 2).
 // Nothing here is made up: a figure that cannot be worked out is said to be unknown or left out.
 
-import type { BoardMessage, Card, Metric, ProjectDetail, ProjectSummary, Proposal, WorkspaceAgents } from "../api";
+import type {
+  BoardMessage,
+  Card,
+  EmailsWaiting,
+  Metric,
+  ProjectDetail,
+  ProjectSummary,
+  Proposal,
+  WorkspaceAgents,
+} from "../api";
 import { capWords, formatValue, money } from "../format";
 import { DEFAULT_SETTINGS, usableZone, zoneLabel } from "../settings";
 import { zoneWords } from "./ui/ZoneClock";
@@ -100,19 +109,44 @@ export function healthSentence(workspaces: readonly ProjectSummary[]): string {
   return `${parts.join("; ")}.`;
 }
 
+// What one workspace's read said, or nothing while it is loading or could not be read (never a guess).
+function known<T>(seen: Seen<T>, id: string): T | null {
+  const found = seen[id];
+  return found === undefined || found === "failed" ? null : found;
+}
+
+// Home's "Action required" number (V1 review, item 2): every ITEM that needs the Chairman, not the projects
+// with something pending. Each Urgent project, each thing escalated in a project, each agent proposal waiting
+// for Windows Hello, each email from the last day waiting for a person (L3/L4, no reply approved: the morning report's list) and
+// each Customize request. A read that failed or has not answered adds nothing: Home says it could not check.
+export function actionCount(
+  workspaces: readonly ProjectSummary[],
+  proposals: Seen<readonly Proposal[]>,
+  emails: Seen<EmailsWaiting>,
+  requests: number,
+): number {
+  return workspaces.reduce((sum, w) => {
+    const urgent = w.health === "alert" ? 1 : 0;
+    const waiting = waitingProposals(known(proposals, w.id) ?? []).length;
+    return sum + urgent + w.escalations + waiting + (known(emails, w.id)?.waiting ?? 0);
+  }, requests);
+}
+
 // The headline's second sentence: what is waiting, by project, in plain words.
 export function waitingSentence(
   workspaces: readonly ProjectSummary[],
   proposals: Seen<readonly Proposal[]>,
   requests: number,
+  emails: Seen<EmailsWaiting> = {},
 ): string {
   const parts: string[] = [];
   for (const w of workspaces) {
-    const found = proposals[w.id];
-    const waiting = found === undefined || found === "failed" ? 0 : waitingProposals(found).length;
+    const waiting = waitingProposals(known(proposals, w.id) ?? []).length;
+    const mail = known(emails, w.id)?.waiting ?? 0;
     const bits: string[] = [];
     if (w.escalations > 0) bits.push(`${count(w.escalations, "thing")} escalated to you`);
     if (waiting > 0) bits.push(`${count(waiting, "proposal")} waiting for your approval`);
+    if (mail > 0) bits.push(`${count(mail, "email")} from the last day waiting for a person`);
     if (bits.length > 0) parts.push(`${w.name} has ${bits.join(" and ")}`);
   }
   if (requests > 0) parts.push(`${count(requests, "Customize request")} ${requests === 1 ? "waits" : "wait"} for you`);

@@ -1,8 +1,8 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { App } from "./App";
+import { App, HOME_REFRESH_MS } from "./App";
 import { DOCUMENT_SAMPLE_NOTE, failureReply, notConnectedReply, SAMPLE_NOTE } from "./components/ChatPanel";
 import sample from "./contract/sample.json";
 
@@ -27,6 +27,8 @@ function answer(path: string): unknown {
   if (path === "/api/roles") return [];
   if (path === "/api/settings") return settingsAnswer;
   if (path.endsWith("/agents")) return NO_AGENTS;
+  // Sample mode has no email store: no email waits for a person.
+  if (path.endsWith("/emails-waiting")) return { waiting: 0, severe: 0 };
   // Sample mode has no database: summaries are "not set up yet" everywhere.
   if (path === "/api/summaries") return { connected: false, workspaces: {} };
   if (path === "/api/briefings") return { connected: false, briefings: [] };
@@ -648,5 +650,116 @@ describe("the chat asks at the open workspace's own address", () => {
     await userEvent.type(screen.getByLabelText("Message"), "Any news?{Enter}");
     await screen.findByText("Done.");
     expect(asked).toEqual(["/api/workspaces/eva/chat", "/api/chat"]);
+  });
+});
+
+describe("Home refreshes itself (V1 review, item 3)", () => {
+  // Every read of the workspace list; ``hold`` keeps the answers waiting until ``release`` is called.
+  function serveCounted() {
+    const reads: string[] = [];
+    let held: ((r: Response) => void)[] | null = null;
+    let names = sample.projects;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        if (path === "/api/workspaces") {
+          reads.push(path);
+          const body = JSON.stringify(names);
+          if (held !== null) {
+            const waiting = held;
+            return new Promise<Response>((resolve) => {
+              waiting.push(resolve);
+            }).then(() => new Response(body, { status: 200 }));
+          }
+          return Promise.resolve(new Response(body, { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify(answer(path)), { status: 200 }));
+      }),
+    );
+    return {
+      reads,
+      rename(name: string) {
+        names = sample.projects.map((p) => (p.id === "eva" ? { ...p, name } : p));
+      },
+      hold() {
+        held = [];
+      },
+      release() {
+        const waiting = held ?? [];
+        held = null;
+        for (const resolve of waiting) resolve(new Response("{}"));
+      },
+    };
+  }
+
+  async function tick(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  function setVisibility(state: DocumentVisibilityState) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(document, "visibilityState");
+  });
+
+  it("reads the projects again every minute, keeping the old ones on screen until the new ones arrive", async () => {
+    const server = serveCounted();
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Projects" });
+    expect(server.reads).toHaveLength(1);
+    server.rename("Eva Renamed");
+    server.hold();
+    await tick(HOME_REFRESH_MS);
+    expect(server.reads).toHaveLength(2);
+    // Still loading: the old list stays, nothing blanks out.
+    expect(within(nav).getByRole("button", { name: /^Eva/ })).toBeInTheDocument();
+    expect(screen.queryByText("Loading workspaces…")).not.toBeInTheDocument();
+    server.release();
+    expect(await within(nav).findByRole("button", { name: /Eva Renamed/ })).toBeInTheDocument();
+  });
+
+  it("reads again when the browser tab is shown again, but never while a read is still going", async () => {
+    const server = serveCounted();
+    render(<App />);
+    await screen.findByRole("navigation", { name: "Projects" });
+    setVisibility("hidden");
+    await tick(HOME_REFRESH_MS);
+    expect(server.reads).toHaveLength(1); // a hidden tab is not read every minute
+    server.hold();
+    setVisibility("visible");
+    expect(server.reads).toHaveLength(2);
+    setVisibility("visible");
+    await tick(HOME_REFRESH_MS);
+    expect(server.reads).toHaveLength(2); // the first read has not answered: no second one on top
+    server.release();
+    await tick(0);
+    await tick(HOME_REFRESH_MS);
+    expect(server.reads).toHaveLength(3);
+  });
+
+  it("stops reading when Home is left or the dashboard closes", async () => {
+    const server = serveCounted();
+    const { unmount } = render(<App />);
+    await openWorkspace("Eva");
+    await tick(HOME_REFRESH_MS * 2);
+    expect(server.reads).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Home" }));
+    await tick(HOME_REFRESH_MS);
+    expect(server.reads).toHaveLength(2);
+    unmount();
+    await tick(HOME_REFRESH_MS * 3);
+    expect(server.reads).toHaveLength(2);
   });
 });

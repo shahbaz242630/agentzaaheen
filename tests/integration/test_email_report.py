@@ -215,6 +215,30 @@ def test_one_definition_counts_the_emails_waiting_for_a_person(test_db: ScratchD
     run(body())
 
 
+def test_home_counts_the_reports_waiting_emails_and_which_are_severe(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            rows = EmailReportRows(db.scoped(TENANT, SHOP))
+            floor = NOW - timedelta(days=30)
+            await _reader(db)
+            assert (await rows.waiting_for_a_person(since=floor), await rows.severe_waiting(since=floor)) == (
+                0,
+                0,
+            )
+            await _inbox(db)
+            # m1 (L4), m2 (L3) and m5 (L4, its draft not approved yet) wait; m4 was answered, m3 is L0.
+            assert await rows.waiting_for_a_person(since=floor) == 3
+            assert await rows.severe_waiting(since=floor) == 2
+            listed = await rows.activity("gmail", since=floor, waiting_since=floor)
+            assert listed.waiting_total == 3  # the morning report's list: the very same emails
+            assert await rows.severe_waiting(since=AT) == 0  # none came after AT
+            assert await EmailReportRows(db.scoped(TENANT, NEXT_DOOR)).severe_waiting(since=floor) == 0
+            with pytest.raises(StoreError, match="timezone"):
+                await rows.severe_waiting(since=floor.replace(tzinfo=None))
+
+    run(body())
+
+
 # ---- the database's own rules ---------------------------------------------------------------------------
 
 _RAW = """

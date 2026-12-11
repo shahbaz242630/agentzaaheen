@@ -1507,6 +1507,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Nothing to do if it was disconnected on purpose; otherwise connect it again on Customize, "
         "Connectors.",
     ),
+    "emails_waiting_not_read": LogEvent(
+        "warning",
+        what="Could not count the emails waiting for a person in the {workspace} workspace for Home's "
+        "Action required: {said}",
+        explains="code",
+    ),
     "email_report_failed": LogEvent(
         "warning",
         what="Could not write this morning's email report for the {workspace} workspace: {said}",

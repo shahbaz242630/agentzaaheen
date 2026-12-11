@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   api,
@@ -23,6 +23,9 @@ import { type Tab, TAB_LABEL, WorkspaceView } from "./components/WorkspaceView";
 import { DEFAULT_SETTINGS, SettingsContext } from "./settings";
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
+
+// Home reads its figures again this often, and whenever the browser tab is shown again (V1 review, item 3).
+export const HOME_REFRESH_MS = 60_000;
 
 // What the centre shows: the Board (home), one workspace and its tab, the Logs page or the Customize page.
 // ``scout``: a project just added, so its Agents tab asks the scout straight away.
@@ -184,6 +187,38 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
     };
   }, [slug]);
 
+  // Home refreshes itself (V1 review, item 3): every minute while it shows, and when the browser tab is shown
+  // or focused again. The old figures stay on screen until the new ones arrive (no flicker, and a read that
+  // fails keeps them); a read still going is never started twice; leaving Home stops the timer.
+  const refreshing = useRef(false);
+  const onHome = view.kind === "board";
+  useEffect(() => {
+    if (!onHome) return;
+    let live = true;
+    const refresh = () => {
+      if (refreshing.current || document.visibilityState === "hidden") return;
+      refreshing.current = true;
+      void Promise.allSettled([api.projects(), api.registry()]).then(([found, page]) => {
+        refreshing.current = false;
+        if (!live) return;
+        if (found.status === "fulfilled") setWorkspaces({ state: "ready", data: found.value });
+        if (page.status === "fulfilled") setRegistry({ state: "ready", data: page.value });
+      });
+    };
+    const shown = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    const timer = setInterval(refresh, HOME_REFRESH_MS);
+    document.addEventListener("visibilitychange", shown);
+    window.addEventListener("focus", shown);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", shown);
+      window.removeEventListener("focus", shown);
+    };
+  }, [onHome]);
+
   // Tried again when Customize is opened after a failure.
   function retryRegistry() {
     if (registry.state !== "failed") return;
@@ -277,8 +312,8 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
         <BoardView
           workspaces={workspaces.data}
           registry={registryData}
-          onOpen={(id) => {
-            open({ kind: "workspace", slug: id, tab: "overview" });
+          onOpen={(id, tab) => {
+            open({ kind: "workspace", slug: id, tab: tab ?? "overview" });
           }}
           onCustomize={() => {
             open({ kind: "customize" });
