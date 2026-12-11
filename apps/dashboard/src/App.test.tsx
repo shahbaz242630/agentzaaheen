@@ -515,27 +515,73 @@ describe("the Board and the workspace pages (ADR-039)", () => {
     expect(await within(summary).findByRole("alert")).toHaveTextContent("could not be read");
   });
 
-  it("has tabs: the cards, no agents yet, the open alerts, and the connected sources", async () => {
+  it("has tabs: the cards with the open alerts, no agents yet, the message board, and the connected sources", async () => {
     await startOn("Zaaheen");
     expect(screen.getByText("Everything on this page belongs to Zaaheen only.")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
-
-    await userEvent.click(screen.getByRole("tab", { name: "Agents" }));
-    expect(screen.getByRole("heading", { name: "No agents yet" })).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("tab", { name: "Alerts" }));
+    expect(screen.queryByRole("tab", { name: "Alerts" })).not.toBeInTheDocument();
     const alerts = sample.details.zaaheen.cards.flatMap((c) =>
       c.entries.filter((e) => e.tone === "alert" || e.tone === "warn"),
     );
-    const panel = screen.getByRole("tabpanel");
-    if (alerts.length === 0) expect(panel).toHaveTextContent("No open alerts.");
-    for (const alert of alerts) expect(panel).toHaveTextContent(alert.text);
+    const overview = screen.getByRole("tabpanel");
+    if (alerts.length === 0) expect(screen.queryByRole("region", { name: "Open alerts" })).not.toBeInTheDocument();
+    for (const alert of alerts) expect(overview).toHaveTextContent(alert.text);
+
+    await userEvent.click(screen.getByRole("tab", { name: "Agents" }));
+    expect(screen.getByRole("heading", { name: "No agents yet" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Message board" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: "Messages" }));
+    expect(screen.getByRole("tabpanel")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
     const used = sample.registry.connectors.filter((c) => c.uses.some((u) => u.project_id === "zaaheen"));
     const sources = screen.getByRole("tabpanel");
     if (used.length === 0) expect(sources).toHaveTextContent("No sources connected yet.");
     for (const connector of used) expect(sources).toHaveTextContent(connector.name);
+  });
+
+  it("shows the Email tab only in a workspace with a connected mailbox", async () => {
+    const service = {
+      connector: "gmail",
+      display_name: "Gmail",
+      status: "live",
+      connected_at: null,
+      rotated_at: null,
+      status_at: null,
+      last_read_at: null,
+      last_read_code: null,
+      last_probe_at: null,
+      last_probe_codes: [],
+      key_expires_at: null,
+      settings: {},
+      write_proof: "scopes",
+      needs_key: false,
+    };
+    const mailbox = {
+      address: "support@example.com",
+      read_today: 0,
+      last_poll_at: null,
+      last_poll_code: null,
+      needs_reconnecting: false,
+    };
+    const page = {
+      available: true,
+      projects: [
+        { slug: "zaaheen", name: "Zaaheen", services: [{ ...service, mailbox }] },
+        { slug: "agent-x", name: "Agent X", services: [{ ...service, mailbox: null }] },
+      ],
+    };
+    serve((path) => (path === "/api/connections" ? new Response(JSON.stringify(page), { status: 200 }) : undefined));
+    await startOn("Zaaheen");
+    await userEvent.click(await screen.findByRole("tab", { name: "Email" }));
+    expect(screen.getByRole("tab", { name: "Email" })).toHaveAttribute("aria-selected", "true");
+
+    await openWorkspace("Agent X");
+    await screen.findByRole("tab", { name: "Overview" });
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("tab", { name: "Email" })).not.toBeInTheDocument();
+    });
   });
 
   it("lists only this workspace's sources, never another's", async () => {

@@ -14,10 +14,7 @@ import {
 import { capWords, centsFrom, money } from "../format";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { AgentAsk } from "./AgentAsk";
-import { BoardPanel } from "./BoardPanel";
-import { EmailDraftGrant, EmailDraftsPanel } from "./EmailDraftsPanel";
-import { EmailRetriagePanel } from "./EmailRetriagePanel";
-import { EmailSettingsPanel } from "./EmailSettingsPanel";
+import { EmailDraftGrant } from "./EmailDraftsPanel";
 import { ProposalsPanel } from "./ProposalsPanel";
 import { ScoutPanel } from "./ScoutPanel";
 import { BTN, BTN_PRIMARY, CHIP, FIELD, LABEL, OnOffSwitch, Sect } from "./ui/AgentsKit";
@@ -82,13 +79,11 @@ interface Props {
   name: string;
   // A project just added: the scout is asked straight away.
   askScout?: boolean;
-  // Opens Customize -> Customer names (the drafts page links there while the name check is off, G24).
-  onSetUpNames?: (() => void) | undefined;
 }
 
 // The Agents tab (ADR-039): this workspace's agents, its switch and its monthly cap.
 // Going riskier (on, a higher cap) asks Windows Hello to sign that exact change; going safer never does.
-export function AgentsPanel({ slug, name, askScout = false, onSetUpNames }: Props) {
+export function AgentsPanel({ slug, name, askScout = false }: Props) {
   const [loaded, setLoaded] = useState<Load<WorkspaceAgents>>({ state: "loading" });
   const [roles, setRoles] = useState<RoleChoice[]>([]);
   const [choices, setChoices] = useState<ToolChoice[]>([]);
@@ -315,10 +310,6 @@ export function AgentsPanel({ slug, name, askScout = false, onSetUpNames }: Prop
 
         <div className="grid gap-3">
           <ProposalsPanel key={`proposals-${slug}`} slug={slug} name={name} />
-          <EmailDraftsPanel key={`email-drafts-${slug}`} slug={slug} name={name} onSetUpNames={onSetUpNames} />
-          <EmailSettingsPanel key={`email-settings-${slug}`} slug={slug} name={name} />
-          <EmailRetriagePanel key={`email-retriage-${slug}`} slug={slug} name={name} />
-          <BoardPanel key={`board-${slug}`} slug={slug} name={name} />
         </div>
       </div>
     </div>

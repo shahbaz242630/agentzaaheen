@@ -1,26 +1,33 @@
 import { FlaskConical } from "lucide-react";
-import { type KeyboardEvent, useId, useRef } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 
-import type { Card, ProjectDetail, RegistryPage, Tone, Use } from "../api";
+import { api, type Card, type ProjectDetail, type RegistryPage, type Tone, type Use } from "../api";
 import { AgentsPanel } from "./AgentsPanel";
+import { BoardPanel } from "./BoardPanel";
 import { BuiltWith } from "./BuiltWith";
 import { CardView } from "./CardView";
+import { EmailDraftsPanel } from "./EmailDraftsPanel";
+import { EmailRetriagePanel } from "./EmailRetriagePanel";
+import { EmailSettingsPanel } from "./EmailSettingsPanel";
 import { HEALTH, HEALTH_STATUS } from "./health";
 import { StatusChip } from "./ui/StatusChip";
 import { RemoveButton } from "./RemoveProject";
 import { FoldersPanel } from "./FoldersPanel";
+import { Panel } from "./ui/Panel";
 import { DailySummaryPanel } from "./Summaries";
 
-// Design A2's order (Overview, Agents, Folders), then the two tabs this dashboard keeps beside them.
-export const TABS = ["overview", "agents", "folders", "alerts", "sources"] as const;
+// One job per tab (UI clean-up, 11 Dec): open alerts sit on Overview; Email appears only in a workspace
+// with a connected mailbox; the message board has its own tab instead of sitting under the agents.
+export const TABS = ["overview", "agents", "email", "messages", "folders", "sources"] as const;
 export type Tab = (typeof TABS)[number];
 
 export const TAB_LABEL: Record<Tab, string> = {
   overview: "Overview",
   agents: "Agents",
-  alerts: "Alerts",
-  sources: "Sources",
+  email: "Email",
+  messages: "Messages",
   folders: "Folders",
+  sources: "Sources",
 };
 const USE_WORDS: Record<Use, string> = { live: "connected", failed: "could not be read", needs_key: "needs a key" };
 const ALERT_TONES: readonly Tone[] = ["alert", "warn"];
@@ -45,19 +52,23 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
   const { project } = detail;
   const ids = useId();
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
+  const hasMailbox = useMailbox(project.id);
+  // The Email tab only where a mailbox is connected (or while we cannot tell, so nothing is ever hidden by
+  // an error); a page already on it keeps it.
+  const shown = TABS.filter((t) => t !== "email" || hasMailbox !== false || tab === "email");
 
   // Arrow keys move between the tabs, Home and End jump to the first and last (the ARIA tabs pattern).
   function onKey(event: KeyboardEvent<HTMLDivElement>) {
-    const at = TABS.indexOf(tab);
+    const at = shown.indexOf(tab);
     const next =
       event.key === "ArrowRight"
-        ? TABS[(at + 1) % TABS.length]
+        ? shown[(at + 1) % shown.length]
         : event.key === "ArrowLeft"
-          ? TABS[(at - 1 + TABS.length) % TABS.length]
+          ? shown[(at - 1 + shown.length) % shown.length]
           : event.key === "Home"
-            ? TABS[0]
+            ? shown[0]
             : event.key === "End"
-              ? TABS[TABS.length - 1]
+              ? shown[shown.length - 1]
               : null;
     if (next == null) return;
     event.preventDefault();
@@ -93,7 +104,7 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
         onKeyDown={onKey}
         className="mb-[18px] flex gap-0.5 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-line)]"
       >
-        {TABS.map((t) => (
+        {shown.map((t) => (
           <button
             key={t}
             ref={(button) => {
@@ -121,9 +132,16 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
       <div role="tabpanel" id={`${ids}-panel`} aria-labelledby={`${ids}-${tab}`} tabIndex={0} className="focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand">
         {tab === "overview" && <Overview detail={detail} registry={registry} />}
         {tab === "agents" && (
-          <AgentsPanel slug={project.id} name={project.name} askScout={askScout} onSetUpNames={onSetUpNames} />
+          <AgentsPanel slug={project.id} name={project.name} askScout={askScout} />
         )}
-        {tab === "alerts" && <Alerts cards={detail.cards} />}
+        {tab === "email" && (
+          <div className="grid gap-3">
+            <EmailDraftsPanel key={`email-drafts-${project.id}`} slug={project.id} name={project.name} onSetUpNames={onSetUpNames} />
+            <EmailSettingsPanel key={`email-settings-${project.id}`} slug={project.id} name={project.name} />
+            <EmailRetriagePanel key={`email-retriage-${project.id}`} slug={project.id} name={project.name} />
+          </div>
+        )}
+        {tab === "messages" && <BoardPanel key={`board-${project.id}`} slug={project.id} name={project.name} />}
         {tab === "sources" && <Sources slug={project.id} registry={registry} />}
         {tab === "folders" && <FoldersPanel key={`folders-${project.id}`} slug={project.id} name={project.name} />}
       </div>
@@ -135,6 +153,7 @@ function Overview({ detail, registry }: { detail: ProjectDetail; registry: Regis
   const { project, cards } = detail;
   return (
     <div className="flex flex-col gap-3">
+      <Alerts cards={cards} />
       {project.sample && (
         <p className="flex items-center gap-2 rounded-lg border border-dashed border-sample-line px-3.5 py-2.5 text-[13px] text-ink">
           <FlaskConical className="size-4 shrink-0 text-sample" aria-hidden="true" />
@@ -155,22 +174,46 @@ function Overview({ detail, registry }: { detail: ProjectDetail; registry: Regis
   );
 }
 
+// Whether this workspace has a connected mailbox: ``null`` while unknown or if the list could not be read.
+function useMailbox(slug: string): boolean | null {
+  const [has, setHas] = useState<{ slug: string; has: boolean | null }>({ slug, has: null });
+  useEffect(() => {
+    let live = true;
+    api.connections().then(
+      (page) => {
+        const mine = page.projects.find((p) => p.slug === slug);
+        if (live) setHas({ slug, has: mine?.services.some((s) => s.mailbox != null) ?? false });
+      },
+      () => {
+        if (live) setHas({ slug, has: null });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug]);
+  return has.slug === slug ? has.has : null;
+}
+
+// Open alerts at the top of Overview; nothing at all while there are none.
 function Alerts({ cards }: { cards: readonly Card[] }) {
   const open = cards.flatMap((card) =>
     card.entries.filter((e) => ALERT_TONES.includes(e.tone)).map((e) => ({ card: card.title, ...e })),
   );
-  if (open.length === 0) return <p className="text-sm text-muted">No open alerts.</p>;
+  if (open.length === 0) return null;
   return (
-    <ul className="flex flex-col divide-y divide-line rounded-2xl border border-line bg-panel">
-      {open.map((alert, n) => (
-        <li key={`${alert.card}-${String(n)}`} className="flex items-start gap-3 px-5 py-3">
-          <span className={`mt-1.5 size-2.5 shrink-0 rounded-full ${TONE_DOT[alert.tone]}`} aria-hidden="true" />
-          <span className="text-sm text-ink">
-            <span className="font-medium">{alert.card}:</span> {alert.text}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <Panel title="Open alerts" meta={String(open.length)} bodyClassName="">
+      <ul className="flex flex-col divide-y divide-line">
+        {open.map((alert, n) => (
+          <li key={`${alert.card}-${String(n)}`} className="flex items-start gap-3 px-4 py-2.5">
+            <span className={`mt-1.5 size-2.5 shrink-0 rounded-full ${TONE_DOT[alert.tone]}`} aria-hidden="true" />
+            <span className="text-sm text-ink">
+              <span className="font-medium">{alert.card}:</span> {alert.text}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Panel>
   );
 }
 
