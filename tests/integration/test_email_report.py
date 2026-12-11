@@ -34,6 +34,7 @@ from agentzaaheen.core.store import (
     Connections,
     Database,
     Records,
+    StoreError,
     WorkspaceRow,
 )
 from agentzaaheen.core.store.email_report import EmailReportRows
@@ -145,8 +146,9 @@ def test_the_next_report_starts_where_the_last_one_ended(test_db: ScratchDb) -> 
                 SHOP_ROW, day=tomorrow.date(), zone=DUBAI, start=START + timedelta(days=1)
             )
             assert fact is not None
-            # nothing new since yesterday's report; what still waits is still listed
-            assert (fact.new, fact.severe, fact.high, fact.other, fact.waiting) == (0, 0, 0, 0, 3)
+            # nothing new since yesterday's report, so nothing is counted again as "need you": the count is
+            # for the same window as "new", never a running total (V1-REVIEW item 6)
+            assert (fact.new, fact.severe, fact.high, fact.other, fact.waiting) == (0, 0, 0, 0, 0)
             assert len(await board.newest(10)) == 2
 
     run(body())
@@ -189,6 +191,26 @@ def test_the_reads_count_past_the_list_and_say_none_when_nothing_waits(test_db: 
             for wrong in (0, 11):
                 with pytest.raises(ValueError, match="list 1 to 10"):
                     await rows.activity("gmail", since=floor, waiting_since=floor, limit=wrong)
+
+    run(body())
+
+
+def test_one_definition_counts_the_emails_waiting_for_a_person(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            rows = EmailReportRows(db.scoped(TENANT, SHOP))
+            floor = NOW - timedelta(days=30)
+            await _reader(db)
+            assert await rows.waiting_for_a_person(since=floor) == 0
+            await _inbox(db)
+            # m1 (L4), m2 (L3) and m5 (L4, draft still waiting); m3 is L0 and m4's reply was approved
+            assert await rows.waiting_for_a_person(since=floor) == 3
+            assert await rows.waiting_for_a_person(since=floor, connector="gmail") == 3
+            assert await rows.waiting_for_a_person(since=floor, connector="outlook") == 0
+            assert await rows.waiting_for_a_person(since=AT) == 0  # none came after AT
+            assert await EmailReportRows(db.scoped(TENANT, NEXT_DOOR)).waiting_for_a_person(since=floor) == 0
+            with pytest.raises(StoreError):
+                await rows.waiting_for_a_person(since=datetime(2026, 1, 1))  # noqa: DTZ001  # naive on purpose
 
     run(body())
 

@@ -10,11 +10,17 @@ one JSON line each. Opening a new day's file deletes the ones older than
 :data:`KEEP_DAYS`. A day's file stops at :data:`MAX_DAY_BYTES`: one
 ``log_file_full`` line says so, and the rest of that day's lines are counted
 as dropped, so a runaway loop can never fill the disk.
+
+Every kept file is the owner's only (:data:`FILE_MODE`, ``0600``) whatever the
+process's umask: it is made that way and set again each time it is opened (a new
+day's file, or today's after a restart), so a file left readable by an older
+version is closed up too (V1-REVIEW item 8, 11 Dec 2026).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from collections.abc import Callable, Mapping
@@ -24,6 +30,7 @@ from typing import TextIO
 
 from agentzaaheen.core.sdk import get_logger, install_log_sink, say
 
+FILE_MODE = 0o600  # owner read and write only
 KEEP_DAYS = 30
 MAX_DAY_BYTES = 200 * 1024 * 1024
 _NAME = re.compile(r"^agentzaaheen-(\d{4}-\d{2}-\d{2})\.jsonl$")
@@ -47,6 +54,17 @@ def file_day(name: str) -> date | None:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _owner_only(path: Path) -> TextIO:
+    """``path`` opened to add lines, made owner-only (0600) whatever the umask and whatever it was before."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, FILE_MODE)
+    try:
+        os.chmod(path, FILE_MODE)  # the umask may have taken bits off a new file; an old one may be 0644
+        return open(fd, "a", encoding="utf-8", newline="\n")  # a file descriptor, not a path
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 class LogFile:
@@ -126,7 +144,7 @@ class LogFile:
     def _open(self, day: date) -> None:
         self.close()
         path = self._folder / file_name(day)
-        self._handle = path.open("a", encoding="utf-8", newline="\n")
+        self._handle = _owner_only(path)
         self._day = day
         self._size = path.stat().st_size
         self._full = self._size >= self._max
