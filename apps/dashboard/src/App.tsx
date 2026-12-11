@@ -277,8 +277,8 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
         <BoardView
           workspaces={workspaces.data}
           registry={registryData}
-          onOpen={(id) => {
-            open({ kind: "workspace", slug: id, tab: "overview" });
+          onOpen={(id, tab) => {
+            open({ kind: "workspace", slug: id, tab: tab ?? "overview" });
           }}
           onCustomize={() => {
             open({ kind: "customize" });

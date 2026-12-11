@@ -23,21 +23,37 @@ from agentzaaheen.core.store.db import Scoped, require_aware
 
 MAX_WAITING_LISTED = 10  # per mailbox: the oldest first; the rest are counted
 
-# The L3/L4 emails of one mailbox received since $4 with no approved (or sent) reply, oldest first.
-# ``total`` counts them all before the limit (a window runs before LIMIT).
-_WAITING = """
-SELECT c.class AS mail_class, m.received_at, m.sender, m.subject, count(*) OVER () AS total
-FROM agentzaaheen.email_messages AS m
-JOIN agentzaaheen.email_classifications AS c
-    ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id
-WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.connector = $3 AND c.class IN ('L3', 'L4')
-    AND m.received_at >= $4
+# THE one definition of "an email waits for a person", shared by the morning report and Home's
+# Action required: an email of this workspace on the top two steps of the ladder (L3 high, L4 severe)
+# with no approved (or sent) reply. ``m`` is the email, ``c`` its classification.
+_WAITS_FOR_A_PERSON = """
+m.tenant_id = $1 AND m.project_id = $2 AND c.class IN ('L3', 'L4')
     AND NOT EXISTS (SELECT 1 FROM agentzaaheen.actions AS a
         WHERE a.tenant_id = m.tenant_id AND a.project_id = m.project_id AND a.target_kind = 'email_thread'
             AND a.target_ref = m.id::text AND a.status IN ('approved', 'sent'))
-ORDER BY m.received_at, m.id
-LIMIT $5
 """
+_CLASSIFIED = """
+FROM agentzaaheen.email_messages AS m
+JOIN agentzaaheen.email_classifications AS c
+    ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id
+"""
+# The waiting emails of one mailbox received since $4, oldest first.
+# ``total`` counts them all before the limit (a window runs before LIMIT).
+_WAITING = (
+    "SELECT c.class AS mail_class, m.received_at, m.sender, m.subject, count(*) OVER () AS total"
+    + _CLASSIFIED
+    + "WHERE"
+    + _WAITS_FOR_A_PERSON
+    + "AND m.connector = $3 AND m.received_at >= $4 ORDER BY m.received_at, m.id LIMIT $5"
+)
+# How many emails of every mailbox in the workspace, received since $3, wait for a person; how many are L4.
+_WAITING_COUNT = (
+    "SELECT count(*) AS waiting, count(*) FILTER (WHERE c.class = 'L4') AS severe"
+    + _CLASSIFIED
+    + "WHERE"
+    + _WAITS_FOR_A_PERSON
+    + "AND m.received_at >= $3"
+)
 # Reply drafts of this mailbox's emails still waiting for a person: how many, and since when the oldest.
 _DRAFTS = """
 SELECT count(*) AS drafts, min(a.created_at) AS oldest
@@ -65,6 +81,14 @@ class WaitingRow:
     received_at: datetime
     sender: str
     subject: str
+
+
+@dataclass(frozen=True)
+class WaitingCount:
+    """How many emails wait for a person in the workspace, every mailbox together, and how many are severe."""
+
+    waiting: int
+    severe: int
 
 
 @dataclass(frozen=True)
@@ -120,5 +144,13 @@ class EmailReportRows:
             unsure=int(ended["unsure"]),
         )
 
+    async def waiting_count(self, *, since: datetime) -> WaitingCount:
+        """How many emails received since ``since`` wait for a person, in every mailbox: counts only."""
+        require_aware(since)
+        async with self._scope.connection() as conn:
+            # An aggregate with no GROUP BY: always exactly one row (zeros when nothing waits).
+            [row] = await conn.fetch(_WAITING_COUNT, *self._key, since)
+        return WaitingCount(waiting=int(row["waiting"]), severe=int(row["severe"]))
 
-__all__ = ["MAX_WAITING_LISTED", "EmailReportRows", "MailboxActivity", "WaitingRow"]
+
+__all__ = ["MAX_WAITING_LISTED", "EmailReportRows", "MailboxActivity", "WaitingCount", "WaitingRow"]

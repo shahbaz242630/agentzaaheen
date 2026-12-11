@@ -150,6 +150,7 @@ from agentzaaheen.core.api import ChatBackend, Portfolio, SamplePortfolio, creat
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
 from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
+from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.registry import RegistryPage, registry_page, uses_from_cards
@@ -1231,6 +1232,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         # Another look by the private model at emails it never classified (0056); the reader takes it
         email_retriage=(
             LaptopEmailRetriage(switches.database, laptop_db.LAPTOP_TENANT, clock=clock)
+            if switches is not None
+            else None
+        ),
+        # Home's Action required: how many emails wait for a person (counts only; V1 review, item 2)
+        emails_waiting=(
+            EmailsWaitingDesk(switches.database, laptop_db.LAPTOP_TENANT, clock=clock)
             if switches is not None
             else None
         ),

@@ -3,8 +3,8 @@ import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { ApiError, api, type BoardSummaries, type ProjectSummary, type RegistryPage } from "../api";
 import { useSettings } from "../settings";
 import { AddProject } from "./AddProject";
-import { greeting, healthSentence, type Seen, spendThisMonth, waitingProposals, waitingSentence } from "./homeData";
-import { LastDay, NeedsYou, ProjectTiles, WeekMinutes } from "./HomeSections";
+import { actionCount, greeting, healthSentence, type Seen, spendThisMonth, waitingSentence } from "./homeData";
+import { LastDay, NeedsYou, type ProjectTab, ProjectTiles, WeekMinutes } from "./HomeSections";
 import { ArchivedProjects } from "./RemoveProject";
 import { BriefingsPanel } from "./Summaries";
 
@@ -52,7 +52,8 @@ interface Props {
   workspaces: readonly ProjectSummary[];
   // The Customize page's waiting requests; ``null`` while unknown (not loaded, or it failed).
   registry: RegistryPage | null;
-  onOpen: (slug: string) => void;
+  // Open a project, on its Overview unless a tab is named (Action required sends emails to the Email tab).
+  onOpen: (slug: string, tab?: ProjectTab) => void;
   onCustomize: () => void;
   // What just happened to a project that was removed, shown once at the top.
   notice: string | null;
@@ -120,6 +121,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
   const agents = useEach(workspaces, api.agents);
   const details = useEach(workspaces, api.project);
   const proposals = useEach(workspaces, readProposals);
+  const emails = useEach(workspaces, api.emailsWaiting);
   const boards = useEach(workspaces, api.board);
   const [summaries, setSummaries] = useState<BoardSummaries | "failed" | undefined>(undefined);
   const [made, setMade] = useState(0); // read the lines again after "make now"
@@ -139,12 +141,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
   }, [workspaces, made]);
 
   const requests = registry?.requests.length ?? 0;
-  const proposalCount = workspaces.reduce((sum, w) => {
-    const found = proposals[w.id];
-    return sum + (found === undefined || found === "failed" ? 0 : waitingProposals(found).length);
-  }, 0);
-  const needCount =
-    workspaces.filter((w) => w.escalations > 0).length + proposalCount + requests;
+  const needCount = actionCount(workspaces, proposals, emails, requests);
   const good = workspaces.filter((w) => w.health === "ok").length;
   const spend = spendThisMonth(workspaces, agents);
   const { hello, time } = greeting(at, settings.time_zone);
@@ -185,7 +182,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
           </h1>
           <p className="mt-2 max-w-[68ch] text-[15px] text-body">
             <strong className="font-semibold text-ink">{healthSentence(workspaces)}</strong>{" "}
-            {waitingSentence(workspaces, proposals, requests)}
+            {waitingSentence(workspaces, proposals, requests, emails)}
           </p>
         </div>
         <dl className="flex gap-5 min-[421px]:gap-7">
@@ -268,6 +265,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
             <NeedsYou
               workspaces={workspaces}
               proposals={proposals}
+              emails={emails}
               registry={registry}
               onOpen={onOpen}
               onCustomize={onCustomize}

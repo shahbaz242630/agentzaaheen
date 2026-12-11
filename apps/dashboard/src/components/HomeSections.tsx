@@ -1,9 +1,10 @@
-import { Fingerprint, SlidersHorizontal, TriangleAlert } from "lucide-react";
+import { Fingerprint, Mail, SlidersHorizontal, Siren, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type {
   BoardMessage,
   BoardSummaries,
+  EmailsWaiting,
   ProjectDetail,
   ProjectSummary,
   Proposal,
@@ -24,6 +25,9 @@ import { boardLine } from "./Summaries";
 
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
 const BUTTON = `inline-flex min-h-11 items-center gap-2 rounded-md border border-line-strong bg-raised px-3 text-[13px] font-medium text-ink hover:border-faint ${FOCUS}`;
+// The project tabs Home's Action required can send you to.
+export type ProjectTab = "overview" | "email";
+
 const LINK = `min-h-11 text-[13px] text-brand-ink underline underline-offset-[3px] hover:text-brand-hover ${FOCUS}`;
 
 // One tile per project: its health (icon and word) and one key number from its own cards.
@@ -180,10 +184,11 @@ function Item({
   children,
 }: {
   icon: ReactNode;
-  tone: "brand" | "warn";
+  tone: "brand" | "warn" | "alert";
   children: ReactNode;
 }) {
-  const ground = tone === "brand" ? "bg-brand-soft text-brand-ink" : "bg-warn-soft text-warn";
+  const ground =
+    tone === "brand" ? "bg-brand-soft text-brand-ink" : tone === "alert" ? "bg-alert-soft text-alert" : "bg-warn-soft text-warn";
   return (
     <li className="grid grid-cols-[auto_minmax(0,1fr)] gap-3 px-4 py-3.5">
       <span className={`grid size-[30px] place-items-center rounded-md ${ground}`} aria-hidden="true">
@@ -194,29 +199,44 @@ function Item({
   );
 }
 
-// What needs the Chairman: things escalated in a project, agents' proposals waiting for Windows Hello,
-// and Customize requests. Proposals are approved only on the project's Agents tab, with Windows Hello.
+// What needs the Chairman (V1 review, item 2): Urgent projects, things escalated in a project, emails waiting
+// for a person, agents' proposals waiting for Windows Hello, and Customize requests. Each line says what it is
+// and leads to where it is dealt with. Proposals are approved only on the project's Agents tab, with Windows Hello.
 export function NeedsYou({
   workspaces,
   proposals,
+  emails = {},
   registry,
   onOpen,
   onCustomize,
 }: {
   workspaces: readonly ProjectSummary[];
   proposals: Seen<readonly Proposal[]>;
+  emails?: Seen<EmailsWaiting>;
   registry: RegistryPage | null;
-  onOpen: (slug: string) => void;
+  onOpen: (slug: string, tab?: ProjectTab) => void;
   onCustomize: () => void;
 }) {
+  const urgent = workspaces.filter((w) => w.health === "alert");
   const escalated = workspaces.filter((w) => w.escalations > 0);
   const waiting = workspaces.flatMap((w) => {
     const found = proposals[w.id];
     return found === undefined || found === "failed" ? [] : waitingProposals(found).map((p) => ({ w, p }));
   });
+  const mail = workspaces.flatMap((w) => {
+    const found = emails[w.id];
+    return found === undefined || found === "failed" || found.waiting === 0 ? [] : [{ w, found }];
+  });
   const unchecked = workspaces.filter((w) => proposals[w.id] === "failed").map((w) => w.name);
+  const mailUnchecked = workspaces.filter((w) => emails[w.id] === "failed").map((w) => w.name);
   const requests = registry?.requests ?? [];
-  const total = escalated.length + waiting.length + requests.length;
+  // Items, not projects: three emails waiting are three things to do.
+  const total =
+    urgent.length +
+    escalated.reduce((sum, w) => sum + w.escalations, 0) +
+    mail.reduce((sum, m) => sum + m.found.waiting, 0) +
+    waiting.length +
+    requests.length;
   const meta = total === 0 ? undefined : total === 1 ? "1 item" : `${String(total)} items`;
   return (
     <Panel title="Action required" meta={meta} bodyClassName="">
@@ -224,6 +244,49 @@ export function NeedsYou({
         <p className="px-4 py-3.5 text-sm text-muted">Nothing needs action right now.</p>
       ) : (
         <ul className="divide-y divide-line">
+          {urgent.map((w) => (
+            <Item key={`urgent-${w.id}`} tone="alert" icon={<Siren className="size-4" strokeWidth={1.6} />}>
+              <b className="block font-medium text-ink">{w.name} is Urgent.</b>
+              <small className="mt-px block text-[12.5px] text-muted">
+                A connected service shows a problem. Its Overview says which one and what to do.
+              </small>
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpen(w.id, "overview");
+                  }}
+                  className={BUTTON}
+                >
+                  Open {w.name}'s Overview
+                </button>
+              </div>
+            </Item>
+          ))}
+          {mail.map(({ w, found }) => (
+            <Item key={`mail-${w.id}`} tone="warn" icon={<Mail className="size-4" strokeWidth={1.6} />}>
+              <b className="block font-medium text-ink">
+                {found.waiting === 1
+                  ? `1 email in ${w.name} is waiting for a person.`
+                  : `${String(found.waiting)} emails in ${w.name} are waiting for a person.`}
+              </b>
+              <small className="mt-px block text-[12.5px] text-muted">
+                High priority or severe, with no reply approved yet
+                {found.severe > 0 ? ` · ${String(found.severe)} severe` : ""}
+              </small>
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpen(w.id, "email");
+                  }}
+                  className={BUTTON}
+                >
+                  Open {w.name}'s Email
+                </button>
+              </div>
+            </Item>
+          ))}
           {waiting.map(({ w, p }) => (
             <Item key={p.id} tone="brand" icon={<Fingerprint className="size-4" strokeWidth={1.6} />}>
               {/* The tool's name was chosen by an agent: plain text only. */}
@@ -285,6 +348,11 @@ export function NeedsYou({
       {unchecked.length > 0 && (
         <p className="border-t border-line px-4 py-2.5 text-xs text-muted">
           Proposals could not be checked for {unchecked.join(", ")}.
+        </p>
+      )}
+      {mailUnchecked.length > 0 && (
+        <p className="border-t border-line px-4 py-2.5 text-xs text-muted">
+          Emails could not be checked for {mailUnchecked.join(", ")}.
         </p>
       )}
     </Panel>

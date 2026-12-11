@@ -27,6 +27,8 @@ function answer(path: string): unknown {
   if (path === "/api/roles") return [];
   if (path === "/api/settings") return settingsAnswer;
   if (path.endsWith("/agents")) return NO_AGENTS;
+  // Sample mode has no email store: no email waits for a person.
+  if (path.endsWith("/emails-waiting")) return { waiting: 0, severe: 0 };
   // Sample mode has no database: summaries are "not set up yet" everywhere.
   if (path === "/api/summaries") return { connected: false, workspaces: {} };
   if (path === "/api/briefings") return { connected: false, briefings: [] };

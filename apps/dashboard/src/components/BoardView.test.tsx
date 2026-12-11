@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BoardMessage, Card, ProjectDetail, ProjectSummary, Proposal, WorkspaceAgents } from "../api";
 import { BoardView, INSTALL_WORKSPACE } from "./BoardView";
-import { greeting, healthSentence, keyFigure, spendThisMonth, waitingSentence, weekMinutes } from "./homeData";
+import { actionCount, greeting, healthSentence, keyFigure, spendThisMonth, waitingSentence, weekMinutes } from "./homeData";
 
 // 03:00 UTC is 07:00 in Dubai.
 const NOW = new Date("2026-12-05T03:00:00Z");
@@ -98,6 +98,8 @@ const BASE: Answers = {
   "/api/workspaces/rook/proposals": new Refusal(503, { detail: "proposals.read_only" }),
   "/api/workspaces/sage/board": { messages: [MINUTES] },
   "/api/workspaces/rook/board": { messages: [] },
+  "/api/workspaces/sage/emails-waiting": { waiting: 0, severe: 0 },
+  "/api/workspaces/rook/emails-waiting": { waiting: 0, severe: 0 },
 };
 
 function show(answers: Answers = BASE) {
@@ -134,11 +136,11 @@ describe("the Home screen", () => {
     expect(screen.getByText("1 of 2 projects is all good; 1 needs a look.")).toBeInTheDocument();
     const figures = screen.getByText("projects all good").closest("dl");
     expect(figures).not.toBeNull();
-    // 1 escalated project + 1 waiting proposal; spend is the sum of every workspace's month.
+    // 2 things escalated in Rook + 1 waiting proposal (items, not projects); spend is every workspace's month.
     expect(await screen.findByText("$1.75")).toBeInTheDocument();
     expect(screen.getByText("1/2")).toBeInTheDocument();
     expect(await screen.findByText(/Sage has 1 proposal waiting for your approval/)).toBeInTheDocument();
-    expect(within(figures as HTMLElement).getByText("2")).toBeInTheDocument();
+    expect(await within(figures as HTMLElement).findByText("3")).toBeInTheDocument();
   });
 
   it("shows each project's health in words and one key number, live or marked as sample", async () => {
@@ -174,6 +176,51 @@ describe("the Home screen", () => {
     await openTab("Action required");
     const needs = screen.getByRole("region", { name: "Action required" });
     expect(await within(needs).findByText("Proposals could not be checked for Rook.")).toBeInTheDocument();
+  });
+
+  it("counts Urgent projects and emails waiting for a person as items, and leads to where each is dealt with", async () => {
+    const onOpen = vi.fn();
+    serve({
+      ...BASE,
+      "/api/workspaces/sage/emails-waiting": { waiting: 3, severe: 1 },
+      "/api/workspaces/rook/proposals": { proposals: [] },
+    });
+    const urgent: ProjectSummary = { ...ROOK, health: "alert", escalations: 0 };
+    render(
+      <BoardView
+        workspaces={[SAGE, urgent]}
+        registry={null}
+        onOpen={onOpen}
+        onCustomize={vi.fn()}
+        notice={null}
+        onChanged={vi.fn()}
+        onAdded={vi.fn()}
+        now={now}
+      />,
+    );
+    // 1 Urgent project + 3 emails + 1 proposal = 5 items (2 projects).
+    const figures = screen.getByText("projects all good").closest("dl") as HTMLElement;
+    expect(await within(figures).findByText("5")).toBeInTheDocument();
+    expect(await screen.findByText(/Sage has 1 proposal waiting for your approval and 3 emails waiting for a person/)).toBeInTheDocument();
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
+    expect(within(needs).getByText("5 items")).toBeInTheDocument();
+    expect(within(needs).getByText("Rook is Urgent.")).toBeInTheDocument();
+    expect(within(needs).getByText("3 emails in Sage are waiting for a person.")).toBeInTheDocument();
+    expect(needs).toHaveTextContent("1 severe");
+    await userEvent.click(within(needs).getByRole("button", { name: "Open Rook's Overview" }));
+    expect(onOpen).toHaveBeenLastCalledWith("rook", "overview");
+    await userEvent.click(within(needs).getByRole("button", { name: "Open Sage's Email" }));
+    expect(onOpen).toHaveBeenLastCalledWith("sage", "email");
+  });
+
+  it("never counts emails it could not read, and says which projects it could not check", async () => {
+    show({ ...BASE, "/api/workspaces/sage/emails-waiting": new Refusal(503, { detail: "emails_waiting.store_unavailable" }) });
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
+    expect(await within(needs).findByText("Emails could not be checked for Sage.")).toBeInTheDocument();
+    expect(within(needs).getByText("3 items")).toBeInTheDocument(); // Rook's 2 escalated + Sage's proposal
+    expect(needs).not.toHaveTextContent("waiting for a person");
   });
 
   it("shows this week's minutes as plain text and opens the project for the rest", async () => {
@@ -235,6 +282,16 @@ describe("the Home screen's figures", () => {
     expect(spendThisMonth([SAGE, ROOK], { sage: NO_AGENTS })).toBeNull();
     expect(spendThisMonth([SAGE, ROOK], { sage: NO_AGENTS, rook: "failed" })).toBeNull();
     expect(spendThisMonth([SAGE], { sage: { ...NO_AGENTS, spent_minor: 99 } })).toBe("$0.99");
+  });
+
+  it("adds up every item that needs the Chairman, leaving out what could not be read", () => {
+    const urgent: ProjectSummary = { ...SAGE, id: "lark", name: "Lark", health: "alert" };
+    expect(actionCount([SAGE], {}, {}, 0)).toBe(0);
+    expect(actionCount([urgent], {}, {}, 0)).toBe(1);
+    expect(actionCount([ROOK], {}, {}, 1)).toBe(3); // 2 escalated + 1 Customize request
+    expect(actionCount([SAGE], { sage: [PROPOSAL] }, { sage: { waiting: 4, severe: 2 } }, 0)).toBe(5);
+    expect(actionCount([SAGE], { sage: "failed" }, { sage: "failed" }, 0)).toBe(0);
+    expect(actionCount([SAGE, urgent], {}, { sage: { waiting: 1, severe: 0 } }, 0)).toBe(2);
   });
 
   it("words the headline honestly", () => {

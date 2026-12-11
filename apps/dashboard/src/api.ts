@@ -323,6 +323,13 @@ export const EmailDraft = z.strictObject({
   email: EmailShown.nullable(),
 });
 export type EmailDraft = z.infer<typeof EmailDraft>;
+// Home's Action required (V1 review, item 2): how many emails wait for a person in a workspace. One definition,
+// the morning report's: L3 or L4, no reply approved or sent, received in the last 30 days. Counts only.
+export const EmailsWaiting = z.strictObject({
+  waiting: z.number().int().nonnegative(),
+  severe: z.number().int().nonnegative(),
+});
+export type EmailsWaiting = z.infer<typeof EmailsWaiting>;
 export const EmailDrafts = z.strictObject({
   waiting: z.number().int().nonnegative(),
   may_read: z.boolean(),
@@ -1518,6 +1525,7 @@ export const api = {
   proposeAgain: (slug: string, id: string) => postJson(`${proposalPath(slug, id)}/again`, {}, Decided),
   // Email drafts (ADR-045 E4): the count for all; the drafts (a POST: they hold a customer's words) for owners
   // and admins. Edit makes a new proposal; reject and copy are at once. Nothing is ever sent from here.
+  emailsWaiting: (slug: string) => getJson(`${workspacePath(slug)}/emails-waiting`, EmailsWaiting),
   emailDraftCount: async (slug: string) => (await getJson(`${workspacePath(slug)}/email-drafts`, EmailDrafts)).waiting,
   emailDrafts: (slug: string) => postJson(`${workspacePath(slug)}/email-drafts/read`, {}, EmailDrafts),
   editEmailDraft: (slug: string, id: string, body: string) =>

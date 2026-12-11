@@ -34,9 +34,10 @@ from agentzaaheen.core.store import (
     Connections,
     Database,
     Records,
+    StoreError,
     WorkspaceRow,
 )
-from agentzaaheen.core.store.email_report import EmailReportRows
+from agentzaaheen.core.store.email_report import EmailReportRows, WaitingCount
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.integration.test_email_sends import (
@@ -189,6 +190,28 @@ def test_the_reads_count_past_the_list_and_say_none_when_nothing_waits(test_db: 
             for wrong in (0, 11):
                 with pytest.raises(ValueError, match="list 1 to 10"):
                     await rows.activity("gmail", since=floor, waiting_since=floor, limit=wrong)
+
+    run(body())
+
+
+def test_the_waiting_count_uses_the_same_definition_as_the_report(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            rows = EmailReportRows(db.scoped(TENANT, SHOP))
+            floor = NOW - timedelta(days=30)
+            await _reader(db)
+            assert await rows.waiting_count(since=floor) == WaitingCount(waiting=0, severe=0)
+            await _inbox(db)
+            # m1 (L4), m2 (L3) and m5 (L4, its draft not approved yet) wait; m4 was answered, m3 is L0.
+            assert await rows.waiting_count(since=floor) == WaitingCount(waiting=3, severe=2)
+            listed = await rows.activity("gmail", since=floor, waiting_since=floor)
+            assert listed.waiting_total == 3  # the morning report counts the very same emails
+            assert await rows.waiting_count(since=AT) == WaitingCount(waiting=0, severe=0)  # none after AT
+            assert await EmailReportRows(db.scoped(TENANT, NEXT_DOOR)).waiting_count(since=floor) == (
+                WaitingCount(waiting=0, severe=0)
+            )  # the walls hold
+            with pytest.raises(StoreError, match="timezone"):
+                await rows.waiting_count(since=floor.replace(tzinfo=None))
 
     run(body())
 
