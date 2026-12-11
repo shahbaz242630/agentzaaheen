@@ -36,10 +36,10 @@ describe("a project's header and tabs", () => {
     expect(screen.getByText("Online shop · 2 waiting for you")).toBeInTheDocument();
   });
 
-  it("has one job per tab: Overview, Agents, Email (with a mailbox), Messages, Folders, Sources", () => {
+  it("has one job per tab: Overview, Daily summary, Tech stack, Agents, Email (with a mailbox), Messages, Folders", () => {
     render(<Harness />);
     const names = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(names.filter((name) => name !== "Email")).toEqual(["Overview", "Agents", "Messages", "Folders", "Sources"]);
+    expect(names.filter((name) => name !== "Email")).toEqual(["Overview", "Daily summary", "Tech stack", "Agents", "Messages", "Folders"]);
   });
 
   it("moves between tabs with the arrow keys, Home and End", async () => {
@@ -49,15 +49,15 @@ describe("a project's header and tabs", () => {
     expect(screen.getByRole("tab", { name: "Agents" })).toHaveAttribute("tabindex", "-1");
     overview.focus();
     await userEvent.keyboard("{ArrowRight}");
-    const agents = screen.getByRole("tab", { name: "Agents" });
+    const agents = screen.getByRole("tab", { name: "Daily summary" });
     expect(agents).toHaveAttribute("aria-selected", "true");
     expect(agents).toHaveFocus();
     await userEvent.keyboard("{End}");
-    expect(screen.getByRole("tab", { name: "Sources" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Folders" })).toHaveFocus();
     await userEvent.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveFocus();
     await userEvent.keyboard("{ArrowLeft}");
-    expect(screen.getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Folders" })).toHaveAttribute("aria-selected", "true");
     await userEvent.keyboard("{Home}");
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
   });

@@ -344,6 +344,9 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
                 open({ kind: "board" });
                 setNotice(message);
               }}
+              onConnect={() => {
+                open({ kind: "customize" });
+              }}
               onSetUpNames={() => {
                 open({ kind: "customize", names: true });
               }}

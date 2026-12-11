@@ -1,10 +1,10 @@
 import { FlaskConical } from "lucide-react";
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
-import { api, type Card, type ProjectDetail, type RegistryPage, type Tone, type Use } from "../api";
+import { api, type Card, type ProjectDetail, type RegistryPage, type Tone } from "../api";
 import { AgentsPanel } from "./AgentsPanel";
 import { BoardPanel } from "./BoardPanel";
-import { BuiltWith } from "./BuiltWith";
+import { BuiltWith, WatchChip } from "./BuiltWith";
 import { CardView } from "./CardView";
 import { EmailDraftsPanel } from "./EmailDraftsPanel";
 import { EmailRetriagePanel } from "./EmailRetriagePanel";
@@ -18,18 +18,18 @@ import { DailySummaryPanel } from "./Summaries";
 
 // One job per tab (UI clean-up, 11 Dec): open alerts sit on Overview; Email appears only in a workspace
 // with a connected mailbox; the message board has its own tab instead of sitting under the agents.
-export const TABS = ["overview", "agents", "email", "messages", "folders", "sources"] as const;
+export const TABS = ["overview", "summary", "stack", "agents", "email", "messages", "folders"] as const;
 export type Tab = (typeof TABS)[number];
 
 export const TAB_LABEL: Record<Tab, string> = {
   overview: "Overview",
+  summary: "Daily summary",
   agents: "Agents",
   email: "Email",
   messages: "Messages",
   folders: "Folders",
-  sources: "Sources",
+  stack: "Tech stack",
 };
-const USE_WORDS: Record<Use, string> = { live: "connected", failed: "could not be read", needs_key: "needs a key" };
 const ALERT_TONES: readonly Tone[] = ["alert", "warn"];
 const TONE_DOT: Record<Tone, string> = { ok: "bg-ok", info: "bg-info", warn: "bg-warn", alert: "bg-alert" };
 
@@ -45,10 +45,12 @@ interface Props {
   askScout?: boolean;
   // Opens Customize -> Customer names (the drafts page's link while the name check is off, G24).
   onSetUpNames?: (() => void) | undefined;
+  // Opens Customize -> Connectors (Tech stack's Connect button).
+  onConnect?: (() => void) | undefined;
 }
 
 // One workspace (ADR-039): everything on this page belongs to it only.
-export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScout = false, onSetUpNames }: Props) {
+export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScout = false, onSetUpNames, onConnect }: Props) {
   const { project } = detail;
   const ids = useId();
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
@@ -130,7 +132,9 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
       </div>
 
       <div role="tabpanel" id={`${ids}-panel`} aria-labelledby={`${ids}-${tab}`} tabIndex={0} className="focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand">
-        {tab === "overview" && <Overview detail={detail} registry={registry} />}
+        {tab === "overview" && <Overview detail={detail} />}
+        {/* Keyed by workspace, so another workspace never shows this one's summary while loading. */}
+        {tab === "summary" && <DailySummaryPanel key={`summary-${project.id}`} slug={project.id} />}
         {tab === "agents" && (
           <AgentsPanel slug={project.id} name={project.name} askScout={askScout} />
         )}
@@ -142,14 +146,20 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
           </div>
         )}
         {tab === "messages" && <BoardPanel key={`board-${project.id}`} slug={project.id} name={project.name} />}
-        {tab === "sources" && <Sources slug={project.id} registry={registry} />}
+        {tab === "stack" && (
+          <div className="flex flex-col gap-3">
+            {/* Keyed by workspace, so another workspace never shows this one's profile while loading. */}
+            <BuiltWith key={project.id} slug={project.id} registry={registry} onConnect={onConnect} />
+            <Sources slug={project.id} registry={registry} />
+          </div>
+        )}
         {tab === "folders" && <FoldersPanel key={`folders-${project.id}`} slug={project.id} name={project.name} />}
       </div>
     </section>
   );
 }
 
-function Overview({ detail, registry }: { detail: ProjectDetail; registry: RegistryPage | null | "failed" }) {
+function Overview({ detail }: { detail: ProjectDetail }) {
   const { project, cards } = detail;
   return (
     <div className="flex flex-col gap-3">
@@ -167,9 +177,6 @@ function Overview({ detail, registry }: { detail: ProjectDetail; registry: Regis
           <CardView key={card.id} card={card} />
         ))}
       </div>
-      {/* Keyed by workspace, so another workspace never shows this one's profile or summary while loading. */}
-      <BuiltWith key={project.id} slug={project.id} registry={registry} />
-      <DailySummaryPanel key={`summary-${project.id}`} slug={project.id} />
     </div>
   );
 }
@@ -217,27 +224,39 @@ function Alerts({ cards }: { cards: readonly Card[] }) {
   );
 }
 
+// Every service Agent Zaaheen reads for this project, found in the code or not (its health checks too),
+// each with how it stands right now.
 function Sources({ slug, registry }: { slug: string; registry: RegistryPage | null | "failed" }) {
+  let body: ReactNode;
   if (registry === "failed") {
-    return (
-      <p role="alert" className="text-sm text-alert">
-        Could not load the sources.
+    body = (
+      <p role="alert" className="p-4 text-sm text-alert">
+        Could not load the services.
       </p>
     );
+  } else if (registry === null) {
+    body = <p className="p-4 text-sm text-muted">Loading…</p>;
+  } else {
+    const used = registry.connectors.flatMap((c) =>
+      c.uses.filter((u) => u.project_id === slug).map((u) => ({ id: c.id, name: c.name, status: u.status })),
+    );
+    body =
+      used.length === 0 ? (
+        <p className="p-4 text-sm text-muted">No services connected yet.</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {used.map((source) => (
+            <li key={source.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-[13.5px]">
+              <span className="font-medium text-ink">{source.name}</span>
+              <WatchChip watch={source.status} />
+            </li>
+          ))}
+        </ul>
+      );
   }
-  if (registry === null) return <p className="text-sm text-muted">Loading…</p>;
-  const used = registry.connectors.flatMap((c) =>
-    c.uses.filter((u) => u.project_id === slug).map((u) => ({ id: c.id, name: c.name, status: u.status })),
-  );
-  if (used.length === 0) return <p className="text-sm text-muted">No sources connected yet.</p>;
   return (
-    <ul className="flex flex-col divide-y divide-line rounded-2xl border border-line bg-panel">
-      {used.map((source) => (
-        <li key={source.id} className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
-          <span className="font-medium text-ink">{source.name}</span>
-          <span className={source.status === "live" ? "text-muted" : "text-alert"}>{USE_WORDS[source.status]}</span>
-        </li>
-      ))}
-    </ul>
+    <Panel title="What Agent Zaaheen reads for this project" bodyClassName="">
+      {body}
+    </Panel>
   );
 }
