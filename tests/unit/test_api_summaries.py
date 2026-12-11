@@ -61,6 +61,38 @@ class Backend:
         self.made += 1
         return 5, 0
 
+    async def today(self) -> date:
+        self._check()
+        return DAY
+
+    async def days(self, workspace: WorkspaceRow) -> Sequence[date]:
+        self._check()
+        self.asked.append(workspace.slug)
+        return [DAY, DAY - timedelta(days=2)]
+
+    async def on_day(self, workspace: WorkspaceRow, day: date) -> SummaryRow | None:
+        self._check()
+        self.asked.append(workspace.slug)
+        return SummaryRow(day, NOW, GOOD.model_dump(mode="json")) if day == DAY else None
+
+    async def board_days(self) -> Sequence[date]:
+        self._check()
+        return [DAY, DAY - timedelta(days=5)]
+
+    async def board_on(self, day: date) -> Mapping[str, SummaryRow]:
+        self._check()
+        return {"zaaheen": SummaryRow(day, NOW, GOOD.model_dump(mode="json"))} if day == DAY else {}
+
+    async def briefing_days(self) -> Sequence[date]:
+        self._check()
+        return [DAY]
+
+    async def briefing_on(self, day: date) -> BriefingRow | None:
+        self._check()
+        if day != DAY:
+            return None
+        return BriefingRow(DAY, NOW, "Agent Zaaheen briefing", "1 project.", "sent", NOW, None)
+
 
 def client(backend: Backend | None) -> TestClient:
     return TestClient(create_app(SamplePortfolio(NOW), summaries=backend), base_url="http://127.0.0.1")
@@ -71,6 +103,17 @@ def test_without_a_database_every_route_says_not_connected() -> None:
     assert c.get("/api/summaries").json() == {"connected": False, "workspaces": {}}
     assert c.get("/api/workspaces/zaaheen/summaries").json() == {"connected": False, "days": []}
     assert c.get("/api/briefings").json() == {"connected": False, "briefings": []}
+    off: dict[str, object] = {"connected": False, "today": None, "days": []}
+    assert c.get("/api/summaries/days").json() == off
+    assert c.get("/api/workspaces/zaaheen/summaries/days").json() == off
+    assert c.get("/api/briefings/days").json() == off
+    assert c.get("/api/summaries/day/2026-10-25").json() == {"connected": False, "workspaces": {}}
+    assert c.get("/api/workspaces/zaaheen/summaries/day/2026-10-25").json() == {
+        "connected": False, "day": "2026-10-25", "summary": None,
+    }  # fmt: skip
+    assert c.get("/api/briefings/day/2026-10-25").json() == {
+        "connected": False, "day": "2026-10-25", "briefing": None,
+    }  # fmt: skip
     made = c.post("/api/summaries/make", json={}, headers=OURS)
     assert (made.status_code, made.json()) == (503, {"detail": "summaries.not_connected"})
 
@@ -117,5 +160,48 @@ def test_a_database_that_is_down_is_said_in_words() -> None:
         c.get("/api/workspaces/zaaheen/summaries"),
         c.get("/api/briefings"),
         c.post("/api/summaries/make", json={}, headers=OURS),
+        c.get("/api/summaries/days"),
+        c.get("/api/summaries/day/2026-10-25"),
+        c.get("/api/workspaces/zaaheen/summaries/days"),
+        c.get("/api/workspaces/zaaheen/summaries/day/2026-10-25"),
+        c.get("/api/briefings/days"),
+        c.get("/api/briefings/day/2026-10-25"),
     ):
         assert (answer.status_code, answer.json()) == (503, {"detail": "summaries.store_unavailable"})
+
+
+# ---------------------------------------------------------------- the date picker (V1 review item 4)
+
+
+def test_the_days_with_a_summary_come_with_today_for_the_calendar() -> None:
+    backend = Backend()
+    c = client(backend)
+    assert c.get("/api/summaries/days").json() == {
+        "connected": True, "today": "2026-10-25", "days": ["2026-10-25", "2026-10-20"],
+    }  # fmt: skip
+    assert c.get("/api/workspaces/eva/summaries/days").json()["days"] == ["2026-10-25", "2026-10-23"]
+    assert backend.asked == ["eva"]  # the workspace comes from the address
+    assert c.get("/api/briefings/days").json()["days"] == ["2026-10-25"]
+    assert c.get("/api/workspaces/nope/summaries/days").status_code == 404
+
+
+def test_a_chosen_day_is_shown_and_a_day_with_none_says_so() -> None:
+    c = client(Backend())
+    shown = c.get("/api/workspaces/eva/summaries/day/2026-10-25").json()
+    assert (shown["day"], shown["summary"]["day"]) == ("2026-10-25", "2026-10-25")
+    assert shown["summary"]["summary"]["workspace"] == "zaaheen"
+    gap = c.get("/api/workspaces/eva/summaries/day/2026-10-24").json()
+    assert gap == {"connected": True, "day": "2026-10-24", "summary": None}
+    board = c.get("/api/summaries/day/2026-10-25").json()["workspaces"]
+    assert list(board) == ["zaaheen"]
+    assert c.get("/api/summaries/day/2026-10-24").json() == {"connected": True, "workspaces": {}}
+    briefing = c.get("/api/briefings/day/2026-10-25").json()["briefing"]
+    assert (briefing["state"], briefing["message"]) == ("sent", "1 project.")
+    assert c.get("/api/briefings/day/2026-10-24").json()["briefing"] is None
+
+
+def test_a_day_that_is_not_a_date_is_refused() -> None:
+    c = client(Backend())
+    assert c.get("/api/summaries/day/yesterday").status_code == 422
+    assert c.get("/api/workspaces/eva/summaries/day/2026-13-01").status_code == 422
+    assert c.get("/api/briefings/day/2026-02-30").status_code == 422

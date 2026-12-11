@@ -735,6 +735,39 @@ export type Briefing = z.infer<typeof Briefing>;
 export const Briefings = z.strictObject({ connected: z.boolean(), briefings: z.array(Briefing) });
 export type Briefings = z.infer<typeof Briefings>;
 const Made = z.strictObject({ made: z.int().nonnegative(), failed: z.int().nonnegative() });
+// The date picker (V1 review 4): every day that has one, newest first, and today (the owner's date).
+export const DaysWithData = z.strictObject({ connected: z.boolean(), today: day.nullable(), days: z.array(day) });
+export type DaysWithData = z.infer<typeof DaysWithData>;
+export const WorkspaceSummaryOn = z.strictObject({
+  connected: z.boolean(),
+  day,
+  summary: SummaryDay.nullable(),
+});
+export type WorkspaceSummaryOn = z.infer<typeof WorkspaceSummaryOn>;
+export const BriefingOn = z.strictObject({ connected: z.boolean(), day, briefing: Briefing.nullable() });
+export type BriefingOn = z.infer<typeof BriefingOn>;
+
+// The timeline: what changed and when, kept for good (V1 review 5). Mirrors core/api/timeline.py.
+export const TimelineChange = z.strictObject({
+  at: time,
+  kind: z.string(),
+  from_state: z.string().nullable(),
+  to_state: z.string(),
+  line: z.string(),
+});
+export type TimelineChange = z.infer<typeof TimelineChange>;
+export const WorkspaceActivity = z.strictObject({
+  connected: z.boolean(),
+  day: day.nullable(),
+  changes: z.array(TimelineChange),
+});
+export type WorkspaceActivity = z.infer<typeof WorkspaceActivity>;
+export const BoardActivity = z.strictObject({
+  connected: z.boolean(),
+  day: day.nullable(),
+  workspaces: z.record(z.string(), z.array(TimelineChange)),
+});
+export type BoardActivity = z.infer<typeof BoardActivity>;
 
 // The kept log lines (ADR-034 slice 3). Mirrors src/agentzaaheen/core/api/logs.py. Only our own
 // sentences and plain values arrive: codes, names, counts and durations.
@@ -1596,6 +1629,24 @@ export const api = {
   workspaceSummaries: (slug: string) => getJson(`${workspacePath(slug)}/summaries`, WorkspaceSummaries),
   briefings: () => getJson("/api/briefings", Briefings),
   makeSummaries: () => postJson("/api/summaries/make", {}, Made),
+  // The date picker (V1 review 4): the days that have one, and exactly one chosen day.
+  summaryDays: () => getJson("/api/summaries/days", DaysWithData),
+  summariesOn: (day: string) => getJson(`/api/summaries/day/${encodeURIComponent(day)}`, BoardSummaries),
+  workspaceSummaryDays: (slug: string) => getJson(`${workspacePath(slug)}/summaries/days`, DaysWithData),
+  workspaceSummaryOn: (slug: string, day: string) =>
+    getJson(`${workspacePath(slug)}/summaries/day/${encodeURIComponent(day)}`, WorkspaceSummaryOn),
+  briefingDays: () => getJson("/api/briefings/days", DaysWithData),
+  briefingOn: (day: string) => getJson(`/api/briefings/day/${encodeURIComponent(day)}`, BriefingOn),
+  // The timeline (V1 review 5): one day's changes; without a day, today.
+  activity: (day?: string) =>
+    getJson(day === undefined ? "/api/activity" : `/api/activity?day=${encodeURIComponent(day)}`, BoardActivity),
+  workspaceActivity: (slug: string, day?: string) =>
+    getJson(
+      day === undefined
+        ? `${workspacePath(slug)}/activity`
+        : `${workspacePath(slug)}/activity?day=${encodeURIComponent(day)}`,
+      WorkspaceActivity,
+    ),
   // The Logs page: read-only.
   logs: (filters: LogFilters) => getJson(logsPath(filters), LogsPage),
   // The Claude key: saving answers `claude_key.needs_passkey` until Windows Hello signs that exact save.

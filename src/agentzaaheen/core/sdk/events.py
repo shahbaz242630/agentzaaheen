@@ -1512,6 +1512,24 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="Could not write this morning's email report for the {workspace} workspace: {said}",
         explains="code",
     ),
+    # ---- the timeline: what changed and when (V1 review item 5)
+    "timeline_change_recorded": LogEvent(
+        "info",
+        what="Recorded a change ({kind}) in the {workspace} workspace's timeline.",
+        why="A site went down or came back up, or the project's health moved to another colour.",
+    ),
+    "timeline_change_failed": LogEvent(
+        "warning",
+        what="Could not record a change in the {workspace} workspace's timeline: {said}",
+        explains="code",
+        next="It is tried again at the next check, in a minute.",
+    ),
+    "timeline_job_failed": LogEvent(
+        "warning",
+        what="The timeline job could not finish this check.",
+        why="It stopped with an unexpected {kind} error.",
+        next=f"It checks again in a minute. {_SEE_DASHBOARD}",
+    ),
     "summary_saved": LogEvent(
         "info",
         what="Saved today's summary for the {workspace} workspace.",

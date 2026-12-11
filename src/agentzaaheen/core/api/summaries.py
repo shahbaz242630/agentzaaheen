@@ -4,6 +4,10 @@
 - ``GET /api/workspaces/{slug}/summaries``: one workspace's last 7 days in full (the door picks it).
 - ``GET /api/briefings``: the Board's last 7 briefings, the exact words, and whether each was sent.
 - ``POST /api/summaries/make``: make today's summaries again now (it reads and saves; nothing is sent).
+- ``GET /api/summaries/days``, ``/api/workspaces/{slug}/summaries/days`` and ``/api/briefings/days``:
+  every day that has one, newest first, and today (the owner's date), for the date picker (V1 review 4).
+- ``GET /api/summaries/day/{day}``, ``/api/workspaces/{slug}/summaries/day/{day}`` and
+  ``/api/briefings/day/{day}``: exactly that day; ``None`` (or no line) when none was made that day.
 
 Every summary was written by code from facts Agent Zaaheen holds; a saved one that no
 longer reads as a summary is shown as unreadable, never guessed.
@@ -79,6 +83,30 @@ class BriefingsOut(_View):
     briefings: tuple[BriefingOut, ...]
 
 
+class DaysOut(_View):
+    """The days that have a summary (or briefing), newest first, and today: the owner's date now."""
+
+    connected: bool
+    today: date | None
+    days: tuple[date, ...]
+
+
+class SummaryDayOut(_View):
+    """One workspace's chosen day; ``summary`` is ``None`` when none was made that day."""
+
+    connected: bool
+    day: date
+    summary: SummaryOut | None
+
+
+class BriefingDayOut(_View):
+    """The Board's chosen day; ``briefing`` is ``None`` when none was made that day."""
+
+    connected: bool
+    day: date
+    briefing: BriefingOut | None
+
+
 class MadeOut(_View):
     """Today's summaries made again: how many were saved and how many could not be made."""
 
@@ -103,6 +131,34 @@ class WorkspaceSummaries(Protocol):
 
     async def make_now(self) -> tuple[int, int]:
         """Make today's summaries again; how many were saved and how many failed."""
+        ...
+
+    async def today(self) -> date:
+        """The owner's date now (in the time zone of the settings)."""
+        ...
+
+    async def days(self, workspace: WorkspaceRow) -> Sequence[date]:
+        """Every day the workspace has a summary for, newest first."""
+        ...
+
+    async def on_day(self, workspace: WorkspaceRow, day: date) -> SummaryRow | None:
+        """The workspace's summary for ``day``, or ``None``."""
+        ...
+
+    async def board_days(self) -> Sequence[date]:
+        """Every day any active workspace has a summary for, newest first."""
+        ...
+
+    async def board_on(self, day: date) -> Mapping[str, SummaryRow]:
+        """Each active workspace's summary for ``day``, by its address (one with none is left out)."""
+        ...
+
+    async def briefing_days(self) -> Sequence[date]:
+        """Every day the Board has a briefing for, newest first."""
+        ...
+
+    async def briefing_on(self, day: date) -> BriefingRow | None:
+        """The Board's briefing for ``day``, or ``None``."""
         ...
 
 
@@ -167,6 +223,49 @@ def summary_routes(
             return BriefingsOut(connected=False, briefings=())
         rows = await stored(summaries.briefings())
         return BriefingsOut(connected=True, briefings=tuple(_briefing(r) for r in rows))
+
+    async def days_out(source: WorkspaceSummaries, found: Awaitable[Sequence[date]]) -> DaysOut:
+        days = await stored(found)
+        return DaysOut(connected=True, today=await stored(source.today()), days=tuple(days))
+
+    @app.get("/api/summaries/days")
+    async def board_days() -> DaysOut:
+        if summaries is None:
+            return DaysOut(connected=False, today=None, days=())
+        return await days_out(summaries, summaries.board_days())
+
+    @app.get("/api/summaries/day/{day}")
+    async def board_day(day: date) -> BoardSummariesOut:
+        if summaries is None:
+            return BoardSummariesOut(connected=False, workspaces={})
+        found = await stored(summaries.board_on(day))
+        return BoardSummariesOut(connected=True, workspaces={s: _line(r) for s, r in found.items()})
+
+    @app.get("/api/workspaces/{slug}/summaries/days")
+    async def workspace_days(workspace: InWorkspace) -> DaysOut:
+        if summaries is None:
+            return DaysOut(connected=False, today=None, days=())
+        return await days_out(summaries, summaries.days(workspace))
+
+    @app.get("/api/workspaces/{slug}/summaries/day/{day}")
+    async def workspace_day(workspace: InWorkspace, day: date) -> SummaryDayOut:
+        if summaries is None:
+            return SummaryDayOut(connected=False, day=day, summary=None)
+        row = await stored(summaries.on_day(workspace, day))
+        return SummaryDayOut(connected=True, day=day, summary=None if row is None else summary_out(row))
+
+    @app.get("/api/briefings/days")
+    async def briefing_days() -> DaysOut:
+        if summaries is None:
+            return DaysOut(connected=False, today=None, days=())
+        return await days_out(summaries, summaries.briefing_days())
+
+    @app.get("/api/briefings/day/{day}")
+    async def briefing_day(day: date) -> BriefingDayOut:
+        if summaries is None:
+            return BriefingDayOut(connected=False, day=day, briefing=None)
+        row = await stored(summaries.briefing_on(day))
+        return BriefingDayOut(connected=True, day=day, briefing=None if row is None else _briefing(row))
 
     @app.post("/api/summaries/make", dependencies=[Depends(refuse_foreign)])
     async def make_now() -> MadeOut:
