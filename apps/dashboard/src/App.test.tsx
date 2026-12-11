@@ -106,7 +106,7 @@ describe("the dashboard", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
     const nav = await screen.findByRole("navigation", { name: "Projects" });
-    const names = within(nav)
+    const names = within(within(nav).getByRole("list"))
       .getAllByRole("button")
       .map((button) => button.textContent);
     expect(names).toEqual([
@@ -217,7 +217,7 @@ describe("real and sample cards side by side", () => {
     expect(await screen.findByText(/The others are real/)).toBeInTheDocument();
     const revenue = screen.getAllByRole("article", { name: "Revenue" });
     expect(revenue[0]).not.toHaveTextContent(/sample/i);
-    expect(revenue[0]).toHaveTextContent("live");
+    expect(revenue[0]).toHaveTextContent("LIVE");
     expect(revenue[1]).toHaveTextContent("SAMPLE DATA");
   });
 });
@@ -491,8 +491,9 @@ describe("the Board and the workspace pages (ADR-039)", () => {
   it("opens the Logs page from the left column, with the projects to filter by", async () => {
     render(<App />);
     await screen.findAllByText("Zaaheen");
+    await userEvent.click(screen.getByRole("button", { name: /Chairman/ }));
     await userEvent.click(screen.getByRole("button", { name: "Logs" }));
-    expect(screen.getByRole("button", { name: "Logs" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { level: 1, name: "Logs" })).toBeInTheDocument();
     expect(await screen.findByText(/Logs are not kept yet/)).toBeInTheDocument();
     expect(within(screen.getByLabelText("Project")).getByRole("option", { name: "Zaaheen" })).toBeInTheDocument();
   });
@@ -505,7 +506,7 @@ describe("the Board and the workspace pages (ADR-039)", () => {
     expect(within(cards).getAllByText("Daily summary: not set up yet")).toHaveLength(sample.projects.length);
   });
 
-  it("shows each workspace's summary line on its Board card, and the summary on its Overview", async () => {
+  it("shows each workspace's summary line on its Board card, and the summary on its own tab", async () => {
     const line = { day: "2026-10-25", made_at: "2026-10-25T01:00:00Z", health: "warn", line: "Needs a look." };
     const lines = { connected: true, workspaces: { zaaheen: line } };
     const days = { connected: true, days: [{ day: "2026-10-25", made_at: line.made_at, line: "Needs a look.", summary: null }] };
@@ -522,11 +523,13 @@ describe("the Board and the workspace pages (ADR-039)", () => {
       sample.projects.length - 1,
     );
     await openWorkspace("Zaaheen");
+    expect(screen.queryByRole("region", { name: "Daily summary" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "Daily summary" }));
     const summary = await screen.findByRole("region", { name: "Daily summary" });
     expect(await within(summary).findByRole("alert")).toHaveTextContent("could not be read");
   });
 
-  it("has tabs: the cards with the open alerts, no agents yet, the message board, and the connected sources", async () => {
+  it("has tabs: the cards with the open alerts, no agents yet, the message board, and the tech stack with what is read", async () => {
     await startOn("Zaaheen");
     expect(screen.getByText("Everything on this page belongs to Zaaheen only.")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
@@ -545,10 +548,10 @@ describe("the Board and the workspace pages (ADR-039)", () => {
     await userEvent.click(screen.getByRole("tab", { name: "Messages" }));
     expect(screen.getByRole("tabpanel")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Tech stack" }));
     const used = sample.registry.connectors.filter((c) => c.uses.some((u) => u.project_id === "zaaheen"));
-    const sources = screen.getByRole("tabpanel");
-    if (used.length === 0) expect(sources).toHaveTextContent("No sources connected yet.");
+    const sources = screen.getByRole("region", { name: "What Agent Zaaheen reads for this project" });
+    if (used.length === 0) expect(sources).toHaveTextContent("No services connected yet.");
     for (const connector of used) expect(sources).toHaveTextContent(connector.name);
   });
 
@@ -597,8 +600,8 @@ describe("the Board and the workspace pages (ADR-039)", () => {
 
   it("lists only this workspace's sources, never another's", async () => {
     await startOn("Agent X");
-    await userEvent.click(screen.getByRole("tab", { name: "Sources" }));
-    const sources = screen.getByRole("tabpanel");
+    await userEvent.click(screen.getByRole("tab", { name: "Tech stack" }));
+    const sources = screen.getByRole("region", { name: "What Agent Zaaheen reads for this project" });
     expect(sources).toHaveTextContent("GitHub");
     expect(sources).not.toHaveTextContent("Paddle"); // Zaaheen's, not Agent X's
   });

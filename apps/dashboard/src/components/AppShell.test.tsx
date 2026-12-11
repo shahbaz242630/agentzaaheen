@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 describe("the wide frame", () => {
-  it("has Home, the projects with their health in words, and the oversight pages", async () => {
+  it("has Home and Customize, then the projects with their health in words", async () => {
     const onGo = shell();
     expect(screen.getByRole("button", { name: "Home" })).toHaveAttribute("aria-current", "page");
     const projects = screen.getByRole("navigation", { name: "Projects" });
@@ -54,13 +54,46 @@ describe("the wide frame", () => {
     expect(zaaheen).toHaveTextContent("2 escalated to you");
     expect(within(projects).getByRole("button", { name: /Eva/ })).toHaveTextContent("Urgent");
     expect(within(projects).getByRole("button", { name: /Sage/ })).toHaveTextContent("Unknown");
-    const oversight = screen.getByRole("navigation", { name: "Oversight" });
-    expect(within(oversight).getAllByRole("button").map((b) => b.textContent)).toEqual(["Logs", "Customize"]);
+    const sections = screen.getByRole("navigation", { name: "Sections" });
+    expect(within(sections).getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Customize"]);
+    expect(screen.queryByRole("navigation", { name: "Oversight" })).not.toBeInTheDocument();
 
     await userEvent.click(within(projects).getByRole("button", { name: /Eva/ }));
     expect(onGo).toHaveBeenLastCalledWith({ kind: "project", slug: "eva" });
-    await userEvent.click(within(oversight).getByRole("button", { name: "Logs" }));
+    await userEvent.click(within(sections).getByRole("button", { name: "Customize" }));
+    expect(onGo).toHaveBeenLastCalledWith({ kind: "customize" });
+  });
+
+  it("opens and closes the projects list from its heading, and remembers it", async () => {
+    window.localStorage.removeItem("agentzaaheen.sidebar.projects");
+    shell();
+    const toggle = screen.getByRole("button", { name: "Projects" });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: /Eva/ })).toBeVisible();
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: /Eva/ })).not.toBeInTheDocument();
+    expect(window.localStorage.getItem("agentzaaheen.sidebar.projects")).toBe("closed");
+    await userEvent.click(toggle);
+    expect(screen.getByRole("button", { name: /Eva/ })).toBeVisible();
+    window.localStorage.removeItem("agentzaaheen.sidebar.projects");
+  });
+
+  it("keeps Logs and Sign out in the owner's card, which opens upwards and closes with Escape", async () => {
+    const out = vi.fn();
+    const onGo = shell({ onSignOut: out });
+    expect(screen.queryByRole("button", { name: "Logs" })).not.toBeInTheDocument();
+    const account = screen.getByRole("button", { name: /Chairman/ });
+    expect(account).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(account);
+    expect(account).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Logs" }));
     expect(onGo).toHaveBeenLastCalledWith({ kind: "logs" });
+    expect(screen.queryByRole("button", { name: "Logs" })).not.toBeInTheDocument();
+    await userEvent.click(account);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
+    expect(account).toHaveFocus();
   });
 
   it("marks the open project and shows where you are", () => {
@@ -136,13 +169,16 @@ describe("the wide frame", () => {
   it("names Windows Hello and offers Sign out only when signed in", async () => {
     const out = vi.fn();
     shell({ onSignOut: out });
-    expect(screen.getByText(/signed in with Windows Hello/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Chairman/ }));
+    expect(screen.getByText(/signed in with Windows Hello/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(out).toHaveBeenCalledOnce();
   });
 
-  it("claims no sign-in where none was asked", () => {
+  it("claims no sign-in where none was asked", async () => {
     shell({ onSignOut: null });
+    await userEvent.click(screen.getByRole("button", { name: /Chairman/ }));
+    expect(screen.getByRole("button", { name: "Logs" })).toBeInTheDocument();
     expect(screen.queryByText(/Windows Hello/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
   });
@@ -156,11 +192,11 @@ describe("the phone frame (under 860px)", () => {
     const pills = screen.getByRole("navigation", { name: "Sections" });
     expect(within(pills).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "Home",
+      "Customize",
       "Zaaheen",
       "Eva",
       "Sage",
       "Logs",
-      "Customize",
     ]);
     expect(within(pills).getByRole("button", { name: "Zaaheen" })).toHaveAttribute("aria-current", "page");
     expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(1);

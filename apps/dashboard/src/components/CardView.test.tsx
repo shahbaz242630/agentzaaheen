@@ -33,7 +33,7 @@ describe("a card drawn from the API's data", () => {
     const card = screen.getByRole("article", { name: "Uptime" });
     expect(card).toHaveTextContent("Up9of 10 addresses");
     expect(within(card).getByText("Down")).toBeInTheDocument();
-    expect(within(card).getByText("live")).toBeInTheDocument();
+    expect(within(card).getByText("LIVE")).toBeInTheDocument();
     expect(card).toHaveTextContent("Updated 2 min ago");
     expect(card).not.toHaveTextContent(/sample/i);
   });
@@ -59,7 +59,7 @@ describe("a card drawn from the API's data", () => {
     expect(card).toHaveTextContent(NOT_CONNECTED_NOTE);
     expect(card).toHaveTextContent("sample, not real");
     expect(card.className).toContain("sample-hatch");
-    expect(within(card).queryByText("live")).not.toBeInTheDocument();
+    expect(within(card).queryByText("LIVE")).not.toBeInTheDocument();
   });
 
   it("does not call unknown numbers made up", () => {
@@ -84,7 +84,7 @@ describe("a card drawn from the API's data", () => {
     const stale: Card = { ...LIVE, freshness: "stale", metrics: [{ label: "Up", value: unknown, detail: null }] };
     render(<CardView card={stale} now={NOW} />);
     const card = screen.getByRole("article", { name: "Uptime" });
-    expect(within(card).queryByText("live")).not.toBeInTheDocument();
+    expect(within(card).queryByText("LIVE")).not.toBeInTheDocument();
     expect(card).toHaveTextContent("Out of date: numbers hidden");
   });
 });

@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -72,25 +73,55 @@ describe("what a workspace is built with", () => {
     expect(screen.getByText("90.0%")).toBeTruthy();
   });
 
-  it("groups providers, gives the evidence, and says which ones Agent Zaaheen watches", async () => {
+  it("groups providers, gives the evidence, and says how Agent Zaaheen stands with each", async () => {
     serve(200, READY);
     render(<BuiltWith slug="shop" registry={REGISTRY} />);
     const payments = (await screen.findByText("Payments")).parentElement as HTMLElement;
     expect(within(payments).getByText("RevenueCat")).toBeTruthy();
-    expect(within(payments).getByText("Not watched yet")).toBeTruthy(); // watched for another workspace only
+    expect(within(payments).getByText("Not connected")).toBeTruthy(); // connected for another workspace only
     expect(within(payments).getByText("Found in apps/mobile/package.json: react-native-purchases")).toBeTruthy();
     const code = screen.getByText("Code and builds").parentElement as HTMLElement;
-    expect(within(code).getByText("Agent Zaaheen watches it")).toBeTruthy();
-    expect(screen.getByText("Outside providers (2)")).toBeTruthy();
+    expect(within(code).getByText("Connected")).toBeTruthy();
   });
 
-  it("counts the providers Agent Zaaheen watches and says where and when it read them", async () => {
+  it("heads the providers with how many Agent Zaaheen watches, and says where and when it read them", async () => {
     serve(200, READY);
     render(<BuiltWith slug="shop" registry={REGISTRY} />);
-    expect(await screen.findByText("Agent Zaaheen watches 1 of 2")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Agent Zaaheen watches 1 of 2 outside providers" })).toBeTruthy();
     expect(screen.getByText(/^From GitHub · main branch · read /)).toBeTruthy();
     expect(screen.getByText("owner/shop (main)")).toBeTruthy();
     expect(screen.getByText("live")).toBeTruthy();
+  });
+
+  it("offers Connect for a provider that is not connected, and says when there is no connector", async () => {
+    serve(200, READY);
+    const onConnect = vi.fn();
+    const registry = { connectors: [{ id: "revenuecat", uses: [] }] } as unknown as RegistryPage;
+    render(<BuiltWith slug="shop" registry={registry} onConnect={onConnect} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect RevenueCat" }));
+    expect(onConnect).toHaveBeenCalledOnce();
+    const code = screen.getByText("Code and builds").parentElement as HTMLElement;
+    expect(within(code).getByText("No connector yet")).toBeTruthy(); // no GitHub connector in this registry
+    expect(screen.getAllByRole("button", { name: /^Connect/ })).toHaveLength(1);
+  });
+
+  it.each([
+    ["needs_key", "Needs a key"],
+    ["failed", "Could not be read"],
+  ] as const)("says a connected provider %s in words", async (status, words) => {
+    serve(200, READY);
+    const registry = { connectors: [{ id: "github", uses: [{ project_id: "shop", status }] }] } as unknown as RegistryPage;
+    render(<BuiltWith slug="shop" registry={registry} />);
+    const code = (await screen.findByText("Code and builds")).parentElement as HTMLElement;
+    expect(within(code).getByText(words)).toBeTruthy();
+  });
+
+  it("shows no standing while the connectors are unknown", async () => {
+    serve(200, READY);
+    render(<BuiltWith slug="shop" registry={null} />);
+    await screen.findByText("RevenueCat");
+    expect(screen.queryByText("Not connected")).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
   });
 
   it("shows the live mark only once GitHub was really read", async () => {
@@ -98,24 +129,6 @@ describe("what a workspace is built with", () => {
     render(<BuiltWith slug="shop" registry={null} />);
     await screen.findByRole("alert");
     expect(screen.queryByText("live")).toBeNull();
-  });
-
-  it("names services Agent Zaaheen watches that the code does not call, but never its own checks", async () => {
-    serve(200, READY);
-    const registry = {
-      connectors: [
-        { id: "github", name: "GitHub", category: "Code", uses: [{ project_id: "shop", status: "live" }] },
-        { id: "supabase", name: "Supabase", category: "Backend", uses: [{ project_id: "shop", status: "live" }] },
-        { id: "paddle", name: "Paddle", category: "Revenue", uses: [{ project_id: "shop", status: "failed" }] },
-        { id: "uptime", name: "Uptime checker", category: "Health", uses: [{ project_id: "shop", status: "live" }] },
-      ],
-    } as unknown as RegistryPage;
-    render(<BuiltWith slug="shop" registry={registry} />);
-    expect(
-      await screen.findByText(
-        "Agent Zaaheen also watches Supabase for this project. The code in this repository does not call it, so it is connected some other way.",
-      ),
-    ).toBeTruthy();
   });
 
   it.each([
