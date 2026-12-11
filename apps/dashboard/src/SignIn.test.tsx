@@ -140,6 +140,7 @@ describe("signing in", () => {
     expect(hello.get).toHaveBeenCalledWith({ publicKey: { parsed: { challenge: "c" } } }); // the server's challenge
     const signIn = calls(fetch).find((c) => c.path === "/api/session" && c.method === "POST");
     expect(signIn).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: /Chairman/ }));
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
   });
 
@@ -147,6 +148,7 @@ describe("signing in", () => {
     serve(server({ signedIn: true }));
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Chairman/ }));
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
   });
 
@@ -154,6 +156,7 @@ describe("signing in", () => {
     serve(server({ required: false }));
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Chairman/ }));
     expect(screen.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
   });
 
@@ -161,6 +164,7 @@ describe("signing in", () => {
     const state = server({ signedIn: true });
     const fetch = serve(state);
     render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: /Chairman/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("button", { name: "Sign in with Windows Hello" })).toBeInTheDocument();
     expect(calls(fetch).some((c) => c.path === "/api/session/sign-out" && c.method === "POST")).toBe(true);

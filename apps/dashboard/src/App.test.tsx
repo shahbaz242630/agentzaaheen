@@ -106,7 +106,7 @@ describe("the dashboard", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)\./ })).toBeInTheDocument();
     const nav = await screen.findByRole("navigation", { name: "Projects" });
-    const names = within(nav)
+    const names = within(within(nav).getByRole("list"))
       .getAllByRole("button")
       .map((button) => button.textContent);
     expect(names).toEqual([
@@ -491,8 +491,9 @@ describe("the Board and the workspace pages (ADR-039)", () => {
   it("opens the Logs page from the left column, with the projects to filter by", async () => {
     render(<App />);
     await screen.findAllByText("Zaaheen");
+    await userEvent.click(screen.getByRole("button", { name: /Chairman/ }));
     await userEvent.click(screen.getByRole("button", { name: "Logs" }));
-    expect(screen.getByRole("button", { name: "Logs" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { level: 1, name: "Logs" })).toBeInTheDocument();
     expect(await screen.findByText(/Logs are not kept yet/)).toBeInTheDocument();
     expect(within(screen.getByLabelText("Project")).getByRole("option", { name: "Zaaheen" })).toBeInTheDocument();
   });

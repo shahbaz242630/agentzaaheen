@@ -1,11 +1,10 @@
-import { ChevronRight, House, LogOut, ScanFace, ScrollText, SlidersHorizontal, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { ChevronRight, ChevronUp, House, LogOut, ScanFace, ScrollText, SlidersHorizontal, UserRound, type LucideIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import type { ProjectSummary } from "../api";
 import { useSettings } from "../settings";
 import { NAV_ITEM, NAV_LABEL } from "./navStyles";
 import { ProjectList } from "./ProjectList";
-import { BrandMark } from "./ui/BrandMark";
 import { LiveBadge } from "./ui/LiveBadge";
 import { SampleBadge } from "./ui/SampleBadge";
 import { ThemeToggle } from "./ui/ThemeToggle";
@@ -41,11 +40,6 @@ interface Props {
   aside: ReactNode;
   children: ReactNode;
 }
-
-const SECTIONS: readonly { kind: "logs" | "customize"; label: string; icon: LucideIcon }[] = [
-  { kind: "logs", label: "Logs", icon: ScrollText },
-  { kind: "customize", label: "Customize", icon: SlidersHorizontal },
-];
 
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
 const GHOST_BUTTON = `inline-flex items-center gap-1.5 rounded-md border border-line-strong px-2.5 py-[5px] text-[12.5px] text-body hover:border-muted hover:text-ink ${FOCUS}`;
@@ -90,12 +84,9 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
   return (
     <div className="grid h-full grid-cols-[244px_minmax(0,1fr)]">
       <aside aria-label="Main navigation" className="flex min-h-0 flex-col overflow-y-auto border-r border-line bg-rail px-3 pt-[18px] pb-3.5">
-        <div className="flex items-center gap-2.5 px-2 pt-0.5 pb-[18px]">
-          <BrandMark />
-          <div>
-            <span className="block text-[15px] font-semibold tracking-[-0.01em] text-ink">{settings.product_name}</span>
-            <span className="-mt-0.5 block text-[11.5px] text-muted">Operations, 24/7</span>
-          </div>
+        <div className="px-2.5 pt-0.5 pb-[18px]">
+          <span className="block text-[15px] font-semibold tracking-[-0.01em] text-ink">{settings.product_name}</span>
+          <span className="-mt-0.5 block text-[11.5px] text-muted">Operations, 24/7</span>
         </div>
         <nav aria-label="Sections" className="flex flex-col">
           <NavButton
@@ -104,6 +95,14 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
             label="Home"
             onClick={() => {
               onGo({ kind: "board" });
+            }}
+          />
+          <NavButton
+            current={place.kind === "customize"}
+            icon={SlidersHorizontal}
+            label="Customize"
+            onClick={() => {
+              onGo({ kind: "customize" });
             }}
           />
         </nav>
@@ -121,37 +120,14 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
             }}
           />
         )}
-        <nav aria-label="Oversight" className="flex flex-col">
-          <h2 className={NAV_LABEL}>Oversight</h2>
-          {SECTIONS.map(({ kind, label, icon }) => (
-            <NavButton
-              key={kind}
-              current={place.kind === kind}
-              icon={icon}
-              label={label}
-              onClick={() => {
-                onGo({ kind });
-              }}
-            />
-          ))}
-        </nav>
-        <div className="mt-auto border-t border-line px-2 pt-3.5 text-[12.5px] text-body">
-          {onSignOut !== null && (
-            <>
-              <div className="flex items-start gap-2.5">
-                <ScanFace className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={1.6} aria-hidden="true" />
-                <div>
-                  <strong className="block font-medium text-ink">{settings.owner_display_name}</strong>
-                  signed in with Windows Hello
-                </div>
-              </div>
-              <button type="button" onClick={onSignOut} className={`mt-2.5 ${GHOST_BUTTON}`}>
-                <LogOut className="size-3.5" aria-hidden="true" />
-                Sign out
-              </button>
-            </>
-          )}
-        </div>
+        <AccountMenu
+          name={settings.owner_display_name}
+          logsCurrent={place.kind === "logs"}
+          onLogs={() => {
+            onGo({ kind: "logs" });
+          }}
+          onSignOut={onSignOut}
+        />
       </aside>
 
       <div className="flex min-h-0 min-w-0 flex-col overflow-y-auto">
@@ -174,6 +150,85 @@ function NavButton({ current, icon: Icon, label, onClick }: { current: boolean; 
       <Icon className="size-4 shrink-0 group-aria-[current=page]:text-brand" strokeWidth={1.6} aria-hidden="true" />
       {label}
     </button>
+  );
+}
+
+// The owner's card at the foot of the sidebar: one button that opens a small card upwards with Logs and Sign out.
+function AccountMenu({
+  name,
+  logsCurrent,
+  onLogs,
+  onSignOut,
+}: {
+  name: string;
+  logsCurrent: boolean;
+  onLogs: () => void;
+  onSignOut: (() => void) | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const cardId = useId();
+
+  // A click outside the card or Escape closes it; Escape puts the focus back on its button.
+  useEffect(() => {
+    if (!open) return;
+    function onDown(event: MouseEvent) {
+      if (box.current !== null && !box.current.contains(event.target as Node)) setOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    }
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const signedIn = onSignOut !== null;
+  const Icon = signedIn ? ScanFace : UserRound;
+  return (
+    <div ref={box} className="relative mt-auto border-t border-line pt-3">
+      {open && (
+        <div id={cardId} className="absolute right-0 bottom-full left-0 mb-2 rounded-lg border border-line bg-panel p-1.5 shadow-lg">
+          {signedIn && <p className="px-2.5 pt-1 pb-2 text-xs text-muted">Signed in with Windows Hello</p>}
+          <NavButton
+            current={logsCurrent}
+            icon={ScrollText}
+            label="Logs"
+            onClick={() => {
+              setOpen(false);
+              onLogs();
+            }}
+          />
+          {signedIn && (
+            <button type="button" onClick={onSignOut} className={NAV_ITEM}>
+              <LogOut className="size-4 shrink-0" strokeWidth={1.6} aria-hidden="true" />
+              Sign out
+            </button>
+          )}
+        </div>
+      )}
+      <button
+        ref={trigger}
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? cardId : undefined}
+        onClick={() => {
+          setOpen((was) => !was);
+        }}
+        className={NAV_ITEM}
+      >
+        <Icon className={`size-4 shrink-0 ${signedIn ? "text-ok" : ""}`} strokeWidth={1.6} aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate font-medium text-ink">{name}</span>
+        <ChevronUp className={`size-3.5 shrink-0 text-muted transition-transform ${open ? "" : "rotate-180"}`} aria-hidden="true" />
+      </button>
+    </div>
   );
 }
 
@@ -214,6 +269,7 @@ function MobileHeader({ place, onGo, projects, projectsNote, badge, onSignOut }:
   const settings = useSettings();
   const pills: { key: string; label: string; to: Place; current: boolean }[] = [
     { key: "board", label: "Home", to: { kind: "board" }, current: place.kind === "board" },
+    { key: "customize", label: "Customize", to: { kind: "customize" }, current: place.kind === "customize" },
     ...(projects ?? []).map((p) => ({
       key: `project-${p.id}`,
       label: p.name,
@@ -221,12 +277,10 @@ function MobileHeader({ place, onGo, projects, projectsNote, badge, onSignOut }:
       current: place.kind === "project" && place.slug === p.id,
     })),
     { key: "logs", label: "Logs", to: { kind: "logs" }, current: place.kind === "logs" },
-    { key: "customize", label: "Customize", to: { kind: "customize" }, current: place.kind === "customize" },
   ];
   return (
     <header className="sticky top-0 z-10 border-b border-line bg-rail">
       <div className="flex items-center gap-2.5 px-4 py-2.5">
-        <BrandMark className="size-6" />
         <span className="font-semibold text-ink">{settings.product_name}</span>
         <span className="ml-auto">{badge}</span>
         <ThemeToggle compact />
