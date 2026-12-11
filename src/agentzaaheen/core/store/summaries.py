@@ -17,6 +17,7 @@ from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 
 BriefingState = Literal["waiting", "sent", "not_sent"]
 MAX_DAYS = 31
+MAX_LISTED_DAYS = 3660  # the days that have one, for the calendar: ten years at most
 
 _PUT = """
 INSERT INTO agentzaaheen.daily_summaries (tenant_id, project_id, day, made_at, facts)
@@ -27,6 +28,14 @@ _RECENT = """
 SELECT day, made_at, facts FROM agentzaaheen.daily_summaries
 WHERE tenant_id = $1 AND project_id = $2 AND day <= $3
 ORDER BY day DESC LIMIT $4
+"""
+_ON = """
+SELECT day, made_at, facts FROM agentzaaheen.daily_summaries
+WHERE tenant_id = $1 AND project_id = $2 AND day = $3
+"""
+_DAYS = """
+SELECT day FROM agentzaaheen.daily_summaries
+WHERE tenant_id = $1 AND project_id = $2 ORDER BY day DESC LIMIT $3
 """
 _OPEN_BRIEFING = """
 INSERT INTO agentzaaheen.briefings (tenant_id, day, made_at, title, message, state)
@@ -44,6 +53,11 @@ _BRIEFINGS = """
 SELECT day, made_at, title, message, state, sent_at, reason FROM agentzaaheen.briefings
 WHERE tenant_id = $1 AND day <= $2 ORDER BY day DESC LIMIT $3
 """
+_BRIEFING_ON = """
+SELECT day, made_at, title, message, state, sent_at, reason FROM agentzaaheen.briefings
+WHERE tenant_id = $1 AND day = $2
+"""
+_BRIEFING_DAYS = "SELECT day FROM agentzaaheen.briefings WHERE tenant_id = $1 ORDER BY day DESC LIMIT $2"
 
 
 @dataclass(frozen=True)
@@ -93,6 +107,18 @@ class DailySummaries:
             rows = await conn.fetch(_RECENT, *self._key, until, _limit(days))
         return [SummaryRow(**dict(row)) for row in rows]
 
+    async def on(self, day: date) -> SummaryRow | None:
+        """The summary made for ``day``, or ``None`` if none was made that day."""
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_ON, *self._key, day)
+        return None if row is None else SummaryRow(**dict(row))
+
+    async def days(self) -> list[date]:
+        """Every day that has a summary, newest first (at most :data:`MAX_LISTED_DAYS`)."""
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_DAYS, *self._key, MAX_LISTED_DAYS)
+        return [row["day"] for row in rows]
+
 
 class Briefings:
     """The tenant's briefings (a tenant-level handle: the Board's, not one workspace's)."""
@@ -129,3 +155,15 @@ class Briefings:
         async with self._scope.connection() as conn:
             rows = await conn.fetch(_BRIEFINGS, self._tenant, until, _limit(days))
         return [BriefingRow(**dict(row)) for row in rows]
+
+    async def on(self, day: date) -> BriefingRow | None:
+        """The briefing for ``day``, or ``None`` if none was made that day."""
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_BRIEFING_ON, self._tenant, day)
+        return None if row is None else BriefingRow(**dict(row))
+
+    async def days(self) -> list[date]:
+        """Every day that has a briefing, newest first (at most :data:`MAX_LISTED_DAYS`)."""
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_BRIEFING_DAYS, self._tenant, MAX_LISTED_DAYS)
+        return [row["day"] for row in rows]

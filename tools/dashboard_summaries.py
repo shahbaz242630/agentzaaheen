@@ -208,12 +208,13 @@ class LaptopSummaries:
                 say(self._log, "tenant_settings_unread", code=exc.code.value)
         return self._schedule
 
-    async def _today(self) -> date:
+    async def today(self) -> date:
+        """The owner's date now, in the time zone of the settings."""
         return local_day(self._clock(), (await self.schedule()).zone)
 
     async def newest(self) -> Mapping[str, SummaryRow]:
         """Each active workspace's newest summary, by its address (a workspace with none is left out)."""
-        control, today = await self._control(), await self._today()
+        control, today = await self._control(), await self.today()
         found: dict[str, SummaryRow] = {}
         for workspace in self._directory.all():
             rows = await control.recent(workspace, until=today, days=1)
@@ -223,11 +224,45 @@ class LaptopSummaries:
 
     async def recent(self, workspace: WorkspaceRow) -> Sequence[SummaryRow]:
         """One workspace's last 7 days, newest first."""
-        return await (await self._control()).recent(workspace, until=await self._today(), days=7)
+        return await (await self._control()).recent(workspace, until=await self.today(), days=7)
 
     async def briefings(self) -> Sequence[BriefingRow]:
         """The Board's last 7 briefings, newest first."""
-        return await (await self._control()).briefings(until=await self._today(), days=7)
+        return await (await self._control()).briefings(until=await self.today(), days=7)
+
+    async def days(self, workspace: WorkspaceRow) -> Sequence[date]:
+        """Every day the workspace has a summary for, newest first (for the date picker)."""
+        return await (await self._control()).days(workspace)
+
+    async def on_day(self, workspace: WorkspaceRow, day: date) -> SummaryRow | None:
+        """The workspace's summary made for ``day``, or ``None`` if none was made that day."""
+        return await (await self._control()).on(workspace, day)
+
+    async def board_days(self) -> Sequence[date]:
+        """Every day any active workspace has a summary for, newest first."""
+        control = await self._control()
+        found: set[date] = set()
+        for workspace in self._directory.all():
+            found.update(await control.days(workspace))
+        return sorted(found, reverse=True)
+
+    async def board_on(self, day: date) -> Mapping[str, SummaryRow]:
+        """Each active workspace's summary for ``day``, by its address (one with none is left out)."""
+        control = await self._control()
+        found: dict[str, SummaryRow] = {}
+        for workspace in self._directory.all():
+            row = await control.on(workspace, day)
+            if row is not None:
+                found[workspace.slug] = row
+        return found
+
+    async def briefing_days(self) -> Sequence[date]:
+        """Every day the Board has a briefing for, newest first."""
+        return await (await self._control()).briefing_days()
+
+    async def briefing_on(self, day: date) -> BriefingRow | None:
+        """The Board's briefing for ``day``, or ``None`` if none was made that day."""
+        return await (await self._control()).briefing_on(day)
 
     async def make_now(self) -> tuple[int, int]:
         """Make today's summaries again for every active workspace (nothing is sent)."""

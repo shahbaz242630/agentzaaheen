@@ -70,6 +70,14 @@ class SummaryControl:
         """The workspace's summaries on or before ``until``, newest first."""
         return await self._summaries(workspace).recent(until=until, days=days)
 
+    async def on(self, workspace: WorkspaceRow, day: date) -> SummaryRow | None:
+        """The workspace's summary made for ``day``, or ``None`` if none was made that day."""
+        return await self._summaries(workspace).on(day)
+
+    async def days(self, workspace: WorkspaceRow) -> list[date]:
+        """Every day the workspace has a summary for, newest first."""
+        return await self._summaries(workspace).days()
+
     async def before(self, workspace: WorkspaceRow, day: date) -> SummaryRow | None:
         """The newest summary from before ``day`` (to say what changed), or ``None``."""
         found = await self._summaries(workspace).recent(until=day - timedelta(days=1), days=1)
@@ -131,6 +139,14 @@ class SummaryControl:
     async def briefings(self, *, until: date, days: int = 7) -> list[BriefingRow]:
         """The tenant's briefings on or before ``until``, newest first."""
         return await self._briefings.recent(until=until, days=days)
+
+    async def briefing_on(self, day: date) -> BriefingRow | None:
+        """The tenant's briefing for ``day``, or ``None`` if none was made that day."""
+        return await self._briefings.on(day)
+
+    async def briefing_days(self) -> list[date]:
+        """Every day the tenant has a briefing for, newest first."""
+        return await self._briefings.days()
 
     async def _audit(self, day: date, code: str) -> None:
         sent = code == SENT
