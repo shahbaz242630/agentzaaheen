@@ -7,8 +7,8 @@ or a body, so it is a GET anyone with a role in the workspace may read (like the
 "Waits for a person" has one definition, kept in the store
 (:data:`~agentzaaheen.core.store.email_report.WAITING_FOR_A_PERSON`, counted by
 :meth:`~agentzaaheen.core.store.email_report.EmailReportRows.waiting_for_a_person`): an L3 (high) or
-L4 (severe) email with no approved or sent reply. Home counts those received in the last 30 days
-(the morning report's own look-back), every mailbox together.
+L4 (severe) email with no approved or sent reply. Home counts those received in the last 24 hours
+(:data:`HOME_WAITING_WINDOW`), every mailbox together.
 
 Without an email store (sample data) there are no emails, so the counts are zero. When the store
 cannot be read the answer is a 503 with ``emails_waiting.store_unavailable``: Home then says it could
@@ -18,20 +18,23 @@ not check, and never shows a made-up number.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from agentzaaheen.core.api.email_morning import LOOKBACK
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, StoreError
 from agentzaaheen.core.store.email_report import EmailReportRows
 
 UNAVAILABLE = "emails_waiting.store_unavailable"
+# Home counts only emails received in the last day. Emails sorted before the triage fix (PR #191) keep
+# their L3/L4 class and nothing can be marked "dealt with" yet, so a longer window would show hundreds.
+# This window can grow once the Email revamp adds "mark as dealt with".
+HOME_WAITING_WINDOW = timedelta(hours=24)
 
 
 class EmailsWaitingOut(BaseModel):
@@ -62,9 +65,9 @@ class EmailsWaitingDesk:
         self._clock = clock
 
     async def count(self, workspace_id: UUID) -> EmailsWaitingOut:
-        """The workspace's emails waiting for a person, received in the last 30 days."""
+        """The workspace's emails waiting for a person, received in the last day (HOME_WAITING_WINDOW)."""
         scope = (await self._database()).scoped(self._tenant, workspace_id)
-        rows, since = EmailReportRows(scope), self._clock() - LOOKBACK
+        rows, since = EmailReportRows(scope), self._clock() - HOME_WAITING_WINDOW
         waiting = await rows.waiting_for_a_person(since=since)
         return EmailsWaitingOut(
             waiting=waiting, severe=await rows.severe_waiting(since=since) if waiting else 0
@@ -86,4 +89,11 @@ def emails_waiting_routes(app: FastAPI, waiting: EmailsWaiting | None) -> None:
             raise HTTPException(status_code=503, detail=UNAVAILABLE) from None
 
 
-__all__ = ["UNAVAILABLE", "EmailsWaiting", "EmailsWaitingDesk", "EmailsWaitingOut", "emails_waiting_routes"]
+__all__ = [
+    "HOME_WAITING_WINDOW",
+    "UNAVAILABLE",
+    "EmailsWaiting",
+    "EmailsWaitingDesk",
+    "EmailsWaitingOut",
+    "emails_waiting_routes",
+]

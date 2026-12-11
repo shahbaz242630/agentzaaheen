@@ -16,7 +16,12 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api import emails_waiting as module
-from agentzaaheen.core.api.emails_waiting import UNAVAILABLE, EmailsWaitingDesk, EmailsWaitingOut
+from agentzaaheen.core.api.emails_waiting import (
+    HOME_WAITING_WINDOW,
+    UNAVAILABLE,
+    EmailsWaitingDesk,
+    EmailsWaitingOut,
+)
 from agentzaaheen.core.policy import Principal, Role
 from agentzaaheen.core.store import Database, StoreError, StoreErrorCode
 
@@ -93,7 +98,7 @@ class FakeDb:
         return "scope"
 
 
-def test_the_desk_counts_the_last_30_days_in_the_one_workspace(monkeypatch: Any) -> None:
+def test_the_desk_counts_the_last_day_in_the_one_workspace(monkeypatch: Any) -> None:
     monkeypatch.setattr(module, "EmailReportRows", FakeRows)
     db = FakeDb()
 
@@ -104,7 +109,8 @@ def test_the_desk_counts_the_last_30_days_in_the_one_workspace(monkeypatch: Any)
     desk = EmailsWaitingDesk(database, tenant, clock=lambda: NOW)
     assert asyncio.run(desk.count(workspace)) == EmailsWaitingOut(waiting=2, severe=1)
     assert db.scoped_with == [(tenant, workspace)]
-    floor = NOW - timedelta(days=30)
+    floor = NOW - timedelta(hours=24)
+    assert floor == NOW - HOME_WAITING_WINDOW
     assert FakeRows.asked == [("waiting", floor), ("severe", floor)]
     FakeRows.asked.clear()
     FakeRows.waiting = 0  # nothing waits: no second read

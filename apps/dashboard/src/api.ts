@@ -324,7 +324,8 @@ export const EmailDraft = z.strictObject({
 });
 export type EmailDraft = z.infer<typeof EmailDraft>;
 // Home's Action required (V1 review, item 2): how many emails wait for a person in a workspace. One definition,
-// the morning report's: L3 or L4, no reply approved or sent, received in the last 30 days. Counts only.
+// the morning report's: L3 or L4, no reply approved or sent. Only those received in the last 24 hours (the
+// server's HOME_WAITING_WINDOW; it can grow once emails can be marked dealt with). Counts only.
 export const EmailsWaiting = z.strictObject({
   waiting: z.number().int().nonnegative(),
   severe: z.number().int().nonnegative(),

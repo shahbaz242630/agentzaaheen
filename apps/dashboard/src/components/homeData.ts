@@ -117,7 +117,7 @@ function known<T>(seen: Seen<T>, id: string): T | null {
 
 // Home's "Action required" number (V1 review, item 2): every ITEM that needs the Chairman, not the projects
 // with something pending. Each Urgent project, each thing escalated in a project, each agent proposal waiting
-// for Windows Hello, each email waiting for a person (L3/L4, no reply approved: the morning report's list) and
+// for Windows Hello, each email from the last day waiting for a person (L3/L4, no reply approved: the morning report's list) and
 // each Customize request. A read that failed or has not answered adds nothing: Home says it could not check.
 export function actionCount(
   workspaces: readonly ProjectSummary[],
@@ -146,7 +146,7 @@ export function waitingSentence(
     const bits: string[] = [];
     if (w.escalations > 0) bits.push(`${count(w.escalations, "thing")} escalated to you`);
     if (waiting > 0) bits.push(`${count(waiting, "proposal")} waiting for your approval`);
-    if (mail > 0) bits.push(`${count(mail, "email")} waiting for a person`);
+    if (mail > 0) bits.push(`${count(mail, "email")} from the last day waiting for a person`);
     if (bits.length > 0) parts.push(`${w.name} has ${bits.join(" and ")}`);
   }
   if (requests > 0) parts.push(`${count(requests, "Customize request")} ${requests === 1 ? "waits" : "wait"} for you`);
