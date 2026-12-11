@@ -270,8 +270,8 @@ class TriageJob:
         settings = replace(lists, own_addresses=frozenset({own}) if own else frozenset())
         label = RULES_ONLY if self._classifier is None else self._classifier.label
         ruled = [(item, rule_verdict(facts_of(item), settings)) for item in items]
-        # severe first (bulk mail is never severe); else oldest first
-        ruled.sort(key=lambda pair: pair[1].mail_class is not MailClass.L4 or pair[1].bulk)
+        # severe first (mail that needs no reply is never severe); else oldest first
+        ruled.sort(key=lambda pair: pair[1].mail_class is not MailClass.L4 or pair[1].no_reply_needed)
         kept = escalated = failed = later = 0
         for item, rules in ruled:
             late = self._monotonic() - started >= self._budget_s
@@ -301,9 +301,10 @@ class TriageJob:
     ) -> Triage | None:
         """The email's class, or ``None`` when it waits for the next round (never one the rules made L4).
 
-        Bulk or automated mail is L0 whatever the model says, so the model is not asked about it.
+        List mail, and automated mail no severe rule fired on, is L0 whatever the model says, so the
+        model is not asked about it.
         """
-        if self._classifier is None or rules.bulk:
+        if self._classifier is None or rules.no_reply_needed:
             return final_class(
                 rules, None, outcome=ModelOutcome.NO_MODEL, label=RULES_ONLY, settings=settings
             )
