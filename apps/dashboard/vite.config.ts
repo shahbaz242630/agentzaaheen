@@ -13,7 +13,8 @@ export default defineConfig({
   },
   server: {
     host: "127.0.0.1",
-    proxy: { "/api": "http://127.0.0.1:8765" },
+    // Keep the browser's Host: the API checks Origin against it, and a passkey against localhost.
+    proxy: { "/api": { target: "http://127.0.0.1:8765", changeOrigin: false } },
   },
   test: {
     environment: "jsdom",
