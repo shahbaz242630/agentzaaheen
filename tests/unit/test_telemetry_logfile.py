@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import stat
+import sys
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
@@ -14,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.sdk import get_logger, install_log_sink, say
 from agentzaaheen.core.telemetry import LogFile
-from agentzaaheen.core.telemetry.logfile import KEEP_DAYS, file_day, file_name
+from agentzaaheen.core.telemetry.logfile import FILE_MODE, KEEP_DAYS, file_day, file_name
 from tools import dashboard
 
 FAKE_TOKEN = "ghp_" + "a" * 36  # built here, never a real token
@@ -198,3 +201,44 @@ def test_the_dashboard_will_not_start_when_the_log_folder_cannot_be_made(
     assert code == 1
     assert served == []
     assert "cannot keep log files in" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no owner/group/other mode bits")
+def test_every_kept_file_is_owner_only_whatever_the_umask(tmp_path: Path) -> None:
+    clock = Clock()
+    today = tmp_path / file_name(DAY.date())
+    today.write_text("", encoding="utf-8")
+    today.chmod(0o644)  # left readable by an older version
+    before = os.umask(0o022)
+    try:
+        log_file = LogFile(tmp_path, clock=clock)
+        log_file({"event": "first"})
+        assert stat.S_IMODE(today.stat().st_mode) == FILE_MODE  # closed up when reopened after a restart
+        clock.now = DAY + timedelta(days=1)
+        log_file({"event": "next_day"})  # a new day's file
+        log_file.close()
+    finally:
+        os.umask(before)
+    tomorrow = tmp_path / file_name((DAY + timedelta(days=1)).date())
+    assert stat.S_IMODE(tomorrow.stat().st_mode) == FILE_MODE
+
+
+def test_a_kept_file_is_written_through_the_owner_only_open(tmp_path: Path) -> None:
+    log_file = LogFile(tmp_path, clock=Clock())
+    log_file({"event": "one"})
+    log_file({"event": "two"})
+    log_file.close()
+    assert [line["event"] for line in lines(tmp_path / file_name(DAY.date()))] == ["one", "two"]
+    assert FILE_MODE == 0o600
+
+
+def test_a_file_whose_mode_cannot_be_set_is_not_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: object, mode: int) -> None:
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    with pytest.raises(PermissionError):
+        LogFile(tmp_path, clock=Clock())({"event": "one"})
+    assert (tmp_path / file_name(DAY.date())).read_text(encoding="utf-8") == ""  # nothing kept unprotected
