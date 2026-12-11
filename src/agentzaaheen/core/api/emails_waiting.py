@@ -5,9 +5,10 @@ how many emails wait for a person, and how many of those are severe (L4). Never 
 or a body, so it is a GET anyone with a role in the workspace may read (like the drafts' count).
 
 "Waits for a person" has one definition, kept in the store
-(:meth:`~agentzaaheen.core.store.email_report.EmailReportRows.waiting_count`): an L3 (high) or L4
-(severe) email with no approved or sent reply, received in the last 30 days, every mailbox together.
-It is the very list the morning email report shows, so the two never disagree.
+(:data:`~agentzaaheen.core.store.email_report.WAITING_FOR_A_PERSON`, counted by
+:meth:`~agentzaaheen.core.store.email_report.EmailReportRows.waiting_for_a_person`): an L3 (high) or
+L4 (severe) email with no approved or sent reply. Home counts those received in the last 30 days
+(the morning report's own look-back), every mailbox together.
 
 Without an email store (sample data) there are no emails, so the counts are zero. When the store
 cannot be read the answer is a 503 with ``emails_waiting.store_unavailable``: Home then says it could
@@ -63,8 +64,11 @@ class EmailsWaitingDesk:
     async def count(self, workspace_id: UUID) -> EmailsWaitingOut:
         """The workspace's emails waiting for a person, received in the last 30 days."""
         scope = (await self._database()).scoped(self._tenant, workspace_id)
-        found = await EmailReportRows(scope).waiting_count(since=self._clock() - LOOKBACK)
-        return EmailsWaitingOut(waiting=found.waiting, severe=found.severe)
+        rows, since = EmailReportRows(scope), self._clock() - LOOKBACK
+        waiting = await rows.waiting_for_a_person(since=since)
+        return EmailsWaitingOut(
+            waiting=waiting, severe=await rows.severe_waiting(since=since) if waiting else 0
+        )
 
 
 def emails_waiting_routes(app: FastAPI, waiting: EmailsWaiting | None) -> None:

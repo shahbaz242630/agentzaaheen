@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID, uuid4
 
 import pytest
@@ -19,7 +19,6 @@ from agentzaaheen.core.api import emails_waiting as module
 from agentzaaheen.core.api.emails_waiting import UNAVAILABLE, EmailsWaitingDesk, EmailsWaitingOut
 from agentzaaheen.core.policy import Principal, Role
 from agentzaaheen.core.store import Database, StoreError, StoreErrorCode
-from agentzaaheen.core.store.email_report import WaitingCount
 
 NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
 OWNER = Principal(role=Role.OWNER, user_id=UUID("55555555-6666-4777-8888-999999999999"))
@@ -70,14 +69,19 @@ def test_a_store_that_cannot_be_read_is_a_503_never_a_made_up_number(
 
 
 class FakeRows:
-    since: datetime | None = None
+    asked: ClassVar[list[tuple[str, datetime]]] = []
+    waiting = 2
 
     def __init__(self, scope: Any) -> None:
         self.scope = scope
 
-    async def waiting_count(self, *, since: datetime) -> WaitingCount:
-        FakeRows.since = since
-        return WaitingCount(waiting=2, severe=0)
+    async def waiting_for_a_person(self, *, since: datetime) -> int:
+        FakeRows.asked.append(("waiting", since))
+        return FakeRows.waiting
+
+    async def severe_waiting(self, *, since: datetime) -> int:
+        FakeRows.asked.append(("severe", since))
+        return 1
 
 
 class FakeDb:
@@ -98,6 +102,11 @@ def test_the_desk_counts_the_last_30_days_in_the_one_workspace(monkeypatch: Any)
 
     tenant, workspace = uuid4(), uuid4()
     desk = EmailsWaitingDesk(database, tenant, clock=lambda: NOW)
-    assert asyncio.run(desk.count(workspace)) == EmailsWaitingOut(waiting=2, severe=0)
+    assert asyncio.run(desk.count(workspace)) == EmailsWaitingOut(waiting=2, severe=1)
     assert db.scoped_with == [(tenant, workspace)]
-    assert FakeRows.since == NOW - timedelta(days=30)
+    floor = NOW - timedelta(days=30)
+    assert FakeRows.asked == [("waiting", floor), ("severe", floor)]
+    FakeRows.asked.clear()
+    FakeRows.waiting = 0  # nothing waits: no second read
+    assert asyncio.run(desk.count(workspace)) == EmailsWaitingOut(waiting=0, severe=0)
+    assert FakeRows.asked == [("waiting", floor)]
