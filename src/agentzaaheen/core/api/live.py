@@ -38,7 +38,7 @@ from agentzaaheen.core.api.clients import clients_card
 from agentzaaheen.core.api.code import code_card
 from agentzaaheen.core.api.revenue import revenue_card
 from agentzaaheen.core.api.revenue_read import revenue_read_card
-from agentzaaheen.core.api.uptime import uptime_card
+from agentzaaheen.core.api.uptime import count_misses, uptime_card
 from agentzaaheen.core.api.views import (
     Card,
     Count,
@@ -149,13 +149,20 @@ def failed_card(title: str, card_id: str, source: str, code: str) -> Card:
     )
 
 
-def build_card(
-    recipe: CardRecipe, batch: ConnectorBatch, *, read_at: datetime, schedule: timedelta, now: datetime
+def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the uptime misses so far
+    recipe: CardRecipe,
+    batch: ConnectorBatch,
+    *,
+    read_at: datetime,
+    schedule: timedelta,
+    now: datetime,
+    misses: Mapping[str, int] | None = None,
 ) -> Card:
     """The card ``recipe`` names, filled from ``batch``, its freshness judged at ``now``.
 
     ``schedule`` is how often the connector is read (its ``reread``): a card
-    whose read is too old for it shows every number as unknown.
+    whose read is too old for it shows every number as unknown. ``misses``
+    (uptime only) is each address's failed checks in a row.
     """
     card: Card
     if recipe.kind == "clients":
@@ -200,7 +207,7 @@ def build_card(
     elif isinstance(batch, BackendHealth):
         card = backend_card(batch, source_label=recipe.source_label, schedule=schedule, now=now)
     elif isinstance(batch, UptimeReport):
-        card = uptime_card(batch, schedule=schedule, now=now)
+        card = uptime_card(batch, schedule=schedule, now=now, misses=misses)
     else:
         card = heartbeat_card(batch, schedule=schedule, now=now)
     # The builders name their own card; the connector's recipe says what this one is called.
@@ -257,6 +264,8 @@ class LivePortfolio:
         self._lock = threading.Lock()
         self._offers: tuple[Offer, ...] = tuple(offers)
         self._cards: Mapping[tuple[str, str], _Slot] = MappingProxyType({})
+        # Uptime's failed checks in a row per address, by (project, connector): one miss is not urgent.
+        self._misses: dict[tuple[str, str], Mapping[str, int]] = {}
 
     # ---- changing what is shown (each change swaps the whole mapping under the lock)
 
@@ -288,10 +297,17 @@ class LivePortfolio:
         Clients); all are swapped in at once, from the same read.
         """
         recipes = (recipe,) if isinstance(recipe, CardRecipe) else tuple(recipe)
+        misses: Mapping[str, int] = {}
+        if isinstance(batch, UptimeReport):
+            with self._lock:
+                misses = count_misses(self._misses.get((project_id, connector), {}), batch)
+                self._misses[(project_id, connector)] = misses
 
         def maker(one: CardRecipe) -> CardMaker:
             def make() -> Card:  # built on every request, so its freshness is judged when shown
-                return build_card(one, batch, read_at=read_at, schedule=schedule, now=self._clock())
+                return build_card(
+                    one, batch, read_at=read_at, schedule=schedule, now=self._clock(), misses=misses
+                )
 
             return make
 
@@ -315,6 +331,7 @@ class LivePortfolio:
     def hide(self, project_id: str, connector: str) -> None:
         """Stop showing ``connector`` on ``project_id``: its "Not connected" card comes back."""
         with self._lock:
+            self._misses.pop((project_id, connector), None)
             self._cards = MappingProxyType(_without(self._cards, project_id, connector))
 
     def set_offers(self, offers: Iterable[Offer]) -> None:

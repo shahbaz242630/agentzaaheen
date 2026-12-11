@@ -39,7 +39,7 @@ from pydantic import SecretStr, ValidationError
 
 from agentzaaheen.core.api import Portfolio
 from agentzaaheen.core.api.overlay import CardMaker, OverlayPortfolio
-from agentzaaheen.core.api.uptime import CARD_ID, uptime_card
+from agentzaaheen.core.api.uptime import CARD_ID, count_misses, uptime_card
 from agentzaaheen.core.api.views import Card
 from agentzaaheen.core.net import PushClient, StatusProbe
 from agentzaaheen.core.notify import Alert, UptimeWatch, deliver
@@ -137,11 +137,17 @@ class UptimeLive:
         self._watch = UptimeWatch(names, told=told)
         self._kept = told
         self.latest: dict[str, UptimeReport] = {}
+        # Each project's failed checks in a row per address: one miss "needs a look", two are urgent.
+        self.misses: dict[str, dict[str, int]] = {}
 
     async def round(self) -> list[Alert]:
         """Check every address once, keep the result, and send any alerts it calls for."""
         with span("uptime round") as current:  # one trace per round: every probe and alert inside it
             reports = await read_uptime(self._rules, self._clock(), self._transport)
+            counted = {
+                project: count_misses(self.misses.get(project, {}), r) for project, r in reports.items()
+            }
+            self.misses = {**self.misses, **counted}
             self.latest = {**self.latest, **reports}
             alerts = self._watch.observe(reports)
             self._keep_state()
@@ -215,7 +221,8 @@ def uptime_maker(live: UptimeLive, project: str, clock: Clock) -> CardMaker:
     """Builds one project's Uptime card from its latest check, judging freshness each time it is shown."""
 
     def make() -> Card:
-        return uptime_card(live.latest[project], schedule=UPTIME_SCHEDULE, now=clock())
+        report, misses = live.latest[project], live.misses.get(project, {})
+        return uptime_card(report, schedule=UPTIME_SCHEDULE, now=clock(), misses=misses)
 
     return make
 
