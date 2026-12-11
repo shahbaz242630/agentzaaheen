@@ -1,4 +1,4 @@
-// "Your passkeys" (ADR-042 slice 3) on the Customize page's Passkeys tab: the signed-in person's own
+// "Your passkeys" (ADR-042 slice 3) on the Customize page's Access tab: the signed-in person's own
 // passkeys, one per device, so losing one device never locks them out. Each shows its name, when it was
 // added and last used, and "This device" for the one this browser last used. Add makes a new one on this
 // device (Windows Hello first signs with one you already have); Rename needs nothing more; Remove is

@@ -14,10 +14,21 @@ from agentzaaheen.core.api.live import (
     LivePortfolio,
     Offer,
     build_card,
+    health_of,
     heartbeat_card,
     month_start,
 )
-from agentzaaheen.core.api.views import Card, Count, Health, Metric, Money, NotKnown, ProjectSummary
+from agentzaaheen.core.api.views import (
+    Card,
+    Count,
+    Entry,
+    Health,
+    Metric,
+    Money,
+    NotKnown,
+    ProjectSummary,
+    Tone,
+)
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.sdk import (
     BackendHealth,
@@ -421,3 +432,43 @@ def test_heartbeat_card_counts_checks() -> None:
 
 def test_month_start() -> None:
     assert month_start(NOW) == datetime(2026, 12, 1, tzinfo=UTC)
+
+
+# --- health from the connected cards (11 Dec: no more "Unknown" beside a project that reads fine) -----------
+
+
+def test_a_fresh_connected_card_with_nothing_wrong_is_all_good() -> None:
+    portfolio = LivePortfolio(Empty(), offers=[STRIPE], names=_names, clock=Clock())
+    portfolio.show("acme", "stripe", RECIPE, _batch(), read_at=NOW, schedule=HOUR)
+    detail = portfolio.project("acme")
+    assert detail is not None
+    assert detail.project.health is Health.OK
+    assert portfolio.projects()[0].health is Health.OK
+
+
+def test_an_old_read_needs_a_look() -> None:
+    clock = Clock()
+    portfolio = LivePortfolio(Empty(), offers=[STRIPE], names=_names, clock=clock)
+    portfolio.show("acme", "stripe", RECIPE, _batch(), read_at=NOW, schedule=HOUR)
+    clock.now = NOW + timedelta(hours=5)
+    detail = portfolio.project("acme")
+    assert detail is not None
+    assert detail.project.health is Health.WARN
+
+
+def test_the_worst_line_on_a_connected_card_wins() -> None:
+    fine = _real()
+    warned = fine.model_copy(update={"entries": (Entry(text="A check is late", tone=Tone.WARN),)})
+    urgent = fine.model_copy(update={"entries": (Entry(text="Build failing", tone=Tone.ALERT),)})
+    assert health_of((fine,)) is Health.OK
+    assert health_of((fine, warned)) is Health.WARN
+    assert health_of((warned, urgent)) is Health.ALERT
+
+
+def test_only_not_connected_or_sample_cards_stay_unknown() -> None:
+    offered = _real().model_copy(
+        update={"connected": False, "entries": (Entry(text="Build failing", tone=Tone.ALERT),)}
+    )
+    sample = _real().model_copy(update={"sample": True})
+    assert health_of(()) is Health.UNKNOWN
+    assert health_of((offered, sample)) is Health.UNKNOWN

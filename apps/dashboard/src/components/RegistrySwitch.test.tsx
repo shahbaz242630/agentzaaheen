@@ -85,7 +85,7 @@ describe("the registry switches", () => {
   it("no longer shows the one-way heads-up: off can be undone by approval", async () => {
     serve({});
     view(page);
-    await userEvent.click(await screen.findByRole("tab", { name: /Passkeys/ }));
+    await userEvent.click(await screen.findByRole("tab", { name: /Access/ }));
     expect(await screen.findByText(/Your passkey is set up/)).toBeInTheDocument();
     expect(screen.queryByText(/Heads up/)).not.toBeInTheDocument();
   });
@@ -249,9 +249,9 @@ describe("the registry switches", () => {
     atLocalhost();
     serve({}, { ...ENROLLED, set_up_at: "2026-10-20T12:00:00Z" });
     view(page);
-    await screen.findByRole("tab", { name: /Passkeys/ });
+    await screen.findByRole("tab", { name: /Access/ });
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: /Passkeys/ }));
+    await userEvent.click(screen.getByRole("tab", { name: /Access/ }));
     expect(await screen.findByRole("note")).toHaveTextContent("A passkey was set up at");
   });
 

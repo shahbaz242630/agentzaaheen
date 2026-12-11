@@ -36,10 +36,10 @@ describe("a project's header and tabs", () => {
     expect(screen.getByText("Online shop · 2 waiting for you")).toBeInTheDocument();
   });
 
-  it("puts Overview, Agents and Folders first, as design A2 does", () => {
+  it("has one job per tab: Overview, Agents, Email (with a mailbox), Messages, Folders, Sources", () => {
     render(<Harness />);
     const names = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(names.slice(0, 3)).toEqual(["Overview", "Agents", "Folders"]);
+    expect(names.filter((name) => name !== "Email")).toEqual(["Overview", "Agents", "Messages", "Folders", "Sources"]);
   });
 
   it("moves between tabs with the arrow keys, Home and End", async () => {

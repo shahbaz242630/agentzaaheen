@@ -1345,7 +1345,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
             </p>
           </div>
           {!canSign && (
-            <p className={NOTE_WARN}>Set up your passkey first (Passkeys tab): connections are saved with Windows Hello.</p>
+            <p className={NOTE_WARN}>Set up your passkey first (Access tab): connections are saved with Windows Hello.</p>
           )}
           <div className="flex gap-2">
             <button
@@ -1521,7 +1521,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
             </div>
           )}
           {!canSign && (
-            <p className={NOTE_WARN}>Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
+            <p className={NOTE_WARN}>Set up your passkey first (Access tab): keys are saved with Windows Hello.</p>
           )}
           <div className="flex gap-2">
             <button
@@ -1765,7 +1765,7 @@ export function ConnectorsPanel({ canSign, navigate }: Props) {
             Connect a service
           </button>
         ) : (
-          <p className="text-[13px] text-muted">Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
+          <p className="text-[13px] text-muted">Set up your passkey first (Access tab): keys are saved with Windows Hello.</p>
         )}
       </Panel>
 

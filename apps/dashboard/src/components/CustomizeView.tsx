@@ -58,18 +58,18 @@ function explain(failure: unknown): string {
 }
 
 type Shelf = "yours" | "discover";
-// The MCP tab holds custom MCP servers (ADR-041), and "keys" the passkey and the keys it guards (both only
-// with switches: they live in the database). Settings are the tenant's own (white label A3): shown
-// always, changed only with switches.
-type Tab = Kind | "mcp" | "keys" | "members" | "settings";
+// The MCP tab holds custom MCP servers (ADR-041); "keys" every key the passkey guards; "access" who can
+// sign in (passkeys, members). All three only with switches: they live in the database. Settings are the
+// tenant's own (white label A3): shown always, changed only with switches.
+type Tab = Kind | "mcp" | "keys" | "access" | "settings";
 
 const TABS: { kind: Tab; label: string }[] = [
   { kind: "connector", label: "Connectors" },
   { kind: "skill", label: "Skills" },
   { kind: "plugin", label: "Plugins" },
   { kind: "mcp", label: "MCP" },
-  { kind: "keys", label: "Passkeys" },
-  { kind: "members", label: "Members" },
+  { kind: "keys", label: "Keys" },
+  { kind: "access", label: "Access" },
   { kind: "settings", label: "Settings" },
 ];
 
@@ -201,19 +201,19 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
     skill: page.skills.filter((s) => keep(s.state)).length,
     plugin: page.plugins.filter((p) => keep(p.state)).length,
     mcp: mcp?.servers.length ?? 0,
-    // What is set up: the passkey, and each key saved with it.
-    keys: [passkey?.enrolled, claudeKey?.saved, serverToken?.saved, modelKey?.saved].filter(Boolean).length,
+    // Each key saved with the passkey.
+    keys: [claudeKey?.saved, serverToken?.saved, modelKey?.saved].filter(Boolean).length,
     settings: 0, // not counted: there is always one set
-    members: 0, // counted on the tab itself
+    access: 0, // counted on the tab itself
   };
-  const tabs = TABS.filter(({ kind }) => (kind !== "keys" && kind !== "mcp" && kind !== "members") || page.switches);
+  const tabs = TABS.filter(({ kind }) => (kind !== "keys" && kind !== "mcp" && kind !== "access") || page.switches);
   const shown = {
     connector: connectors.length,
     skill: skills.length,
     plugin: plugins.length,
     mcp: 0,
     keys: 0,
-    members: 0,
+    access: 0,
     settings: 0,
   }[tab];
   const problems = page.problems.filter((p) => p.kind === tab);
@@ -426,7 +426,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
               className={TAB}
             >
               {label}
-              {kind !== "settings" && kind !== "members" && (
+              {kind !== "settings" && kind !== "access" && (
                 <>
                   {" "}
                   <span className="ml-0.5 font-mono text-xs text-muted tabular">{counts[kind]}</span>
@@ -436,7 +436,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
           ))}
         </div>
       </div>
-      {tab !== "keys" && tab !== "mcp" && tab !== "members" && tab !== "settings" && (
+      {tab !== "keys" && tab !== "mcp" && tab !== "access" && tab !== "settings" && (
         <div className="flex flex-wrap items-center gap-3">
           <div role="group" aria-label="Show" className={SEG_GROUP}>
             {(["yours", "discover"] as const).map((value) => (
@@ -477,13 +477,15 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
             <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
           )}
           <SiteAddressPanel canSign={canSign} />
-          <AlertKeysPanel canSign={canSign} />
-          <ServiceKeysPanel canSign={canSign} />
           <ModelHostsPanel canSign={canSign} />
           <NameCheckPanel focus={focusNames} />
         </div>
-      ) : tab === "members" ? (
-        <div className="max-w-[760px]">
+      ) : tab === "access" ? (
+        <div className="flex max-w-[760px] flex-col gap-3">
+          {passkey?.enrolled === true && <YourPasskeysPanel />}
+          {passkey !== null && !passkeyNeedsYou && (
+            <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
+          )}
           <MembersPanel />
         </div>
       ) : tab === "mcp" ? (
@@ -528,15 +530,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
         )
       ) : tab === "keys" ? (
         <div className="flex flex-col gap-3">
-          {passkey?.enrolled === true && (
-            <div className="max-w-[760px]">
-              <YourPasskeysPanel />
-            </div>
-          )}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
-            {passkey !== null && !passkeyNeedsYou && (
-              <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
-            )}
             {claudeKey?.switches === true && (
               <ClaudeKeyPanel status={claudeKey} canSign={canSign} busy={busy} onSave={saveClaudeKey} />
             )}
@@ -546,6 +540,10 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
             {modelKey?.switches === true && (
               <ModelKeyPanel status={modelKey} canSign={canSign} busy={busy} onSave={saveModelKey} />
             )}
+          </div>
+          <div className="flex max-w-[760px] flex-col gap-3">
+            <AlertKeysPanel canSign={canSign} />
+            <ServiceKeysPanel canSign={canSign} />
           </div>
         </div>
       ) : (

@@ -62,7 +62,7 @@ function windowsHello(outcome: "signs" | "cancels" = "signs") {
 
 async function show() {
   render(<CustomizeView page={page} projectName={(id) => id} onChange={vi.fn()} />);
-  await userEvent.click(screen.getByRole("tab", { name: /Passkeys/ }));
+  await userEvent.click(screen.getByRole("tab", { name: /^Keys/ }));
 }
 
 afterEach(() => {
@@ -71,13 +71,13 @@ afterEach(() => {
 });
 
 describe("the Claude key on the Customize page", () => {
-  it("lives on the Passkeys tab, in the same bar as Connectors, Skills and Plugins", async () => {
+  it("lives on the Keys tab, in the same bar as Connectors, Skills and Plugins", async () => {
     serve(NONE, {});
     render(<CustomizeView page={page} projectName={(id) => id} onChange={vi.fn()} />);
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent.replace(/\s*\d+$/, ""));
-    expect(tabs).toEqual(["Connectors", "Skills", "Plugins", "MCP", "Passkeys", "Members", "Settings"]);
+    expect(tabs).toEqual(["Connectors", "Skills", "Plugins", "MCP", "Keys", "Access", "Settings"]);
     expect(screen.queryByPlaceholderText("sk-ant-…")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: /Passkeys/ }));
+    await userEvent.click(screen.getByRole("tab", { name: /^Keys/ }));
     expect(await screen.findByPlaceholderText("sk-ant-…")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Discover" })).not.toBeInTheDocument(); // no shelves for keys
   });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type BoardSummaries, type ProjectSummary, type RegistryPage } from "../api";
 import { useSettings } from "../settings";
@@ -7,6 +7,18 @@ import { greeting, healthSentence, type Seen, spendThisMonth, waitingProposals, 
 import { LastDay, NeedsYou, ProjectTiles, WeekMinutes } from "./HomeSections";
 import { ArchivedProjects } from "./RemoveProject";
 import { BriefingsPanel } from "./Summaries";
+
+// Home's tabs (UI clean-up, 11 Dec): only the greeting and its figures show until one is opened; a second
+// click closes it again.
+export const HOME_TABS = ["projects", "summary", "outstanding", "briefings", "minutes"] as const;
+export type HomeTab = (typeof HOME_TABS)[number];
+export const HOME_TAB_LABEL: Record<HomeTab, string> = {
+  projects: "Connected projects",
+  summary: "Daily summary",
+  outstanding: "Action required",
+  briefings: "Morning briefings",
+  minutes: "Board minutes",
+};
 
 // Kept for older imports: the agents line now lives with the Home screen's other figures.
 export { agentLine } from "./homeData";
@@ -102,6 +114,9 @@ function useNow(now: () => Date): Date {
 export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, onChanged, onAdded, now = systemNow }: Props) {
   const at = useNow(now);
   const settings = useSettings();
+  const [open, setOpen] = useState<HomeTab | null>(null);
+  const ids = useId();
+  const tabRefs = useRef<Partial<Record<HomeTab, HTMLButtonElement | null>>>({});
   const agents = useEach(workspaces, api.agents);
   const details = useEach(workspaces, api.project);
   const proposals = useEach(workspaces, readProposals);
@@ -135,9 +150,31 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
   const { hello, time } = greeting(at, settings.time_zone);
   const stats = [
     { value: `${String(good)}/${String(workspaces.length)}`, label: "projects all good" },
-    { value: String(needCount), label: needCount === 1 ? "item needs you" : "items need you" },
+    { value: String(needCount), label: "action required" },
     { value: spend ?? "…", label: "agent spend this month" },
   ];
+  const added = workspaces.filter((w) => w.id !== INSTALL_WORKSPACE).length;
+  const badge: Partial<Record<HomeTab, number>> = { projects: added, outstanding: needCount };
+
+  // Arrow keys move between the tabs, Home and End jump to the first and last (the ARIA tabs pattern).
+  function onKey(event: KeyboardEvent<HTMLDivElement>) {
+    const at = open === null ? -1 : HOME_TABS.indexOf(open);
+    const last = HOME_TABS.length - 1;
+    const next =
+      event.key === "ArrowRight"
+        ? HOME_TABS[(at + 1) % HOME_TABS.length]
+        : event.key === "ArrowLeft"
+          ? HOME_TABS[at <= 0 ? last : at - 1]
+          : event.key === "Home"
+            ? HOME_TABS[0]
+            : event.key === "End"
+              ? HOME_TABS[last]
+              : null;
+    if (next == null) return;
+    event.preventDefault();
+    setOpen(next);
+    tabRefs.current[next]?.focus();
+  }
 
   return (
     <section aria-labelledby="board-title" className="flex flex-col gap-3">
@@ -167,23 +204,67 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
         </p>
       )}
 
-      {workspaces.some((w) => w.id !== INSTALL_WORKSPACE) ? (
-        <>
-          <ProjectTiles workspaces={workspaces} details={details} onOpen={onOpen} />
-          <AddProject onAdded={onAdded} />
-        </>
-      ) : (
-        <FirstProject onAdded={onAdded} />
-      )}
+      {added === 0 && <FirstProject onAdded={onAdded} />}
 
-      {/* Two columns once the page itself is wide enough (the chat column takes some of the screen). */}
-      <div className="@container">
-        <div className="grid items-start gap-3 @min-[45rem]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-          <div className="grid gap-3">
-            <LastDay workspaces={workspaces} summaries={summaries} agents={agents} />
-            <WeekMinutes workspaces={workspaces} boards={boards} now={at} onOpen={onOpen} />
-          </div>
-          <div className="grid gap-3">
+      <div
+        role="tablist"
+        aria-label="Home sections"
+        onKeyDown={onKey}
+        className="flex gap-0.5 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-line)]"
+      >
+        {HOME_TABS.map((t, n) => (
+          <button
+            key={t}
+            ref={(button) => {
+              tabRefs.current[t] = button;
+            }}
+            type="button"
+            role="tab"
+            id={`${ids}-${t}`}
+            aria-selected={t === open}
+            aria-controls={t === open ? `${ids}-panel` : undefined}
+            tabIndex={t === open || (open === null && n === 0) ? 0 : -1}
+            onClick={() => {
+              setOpen(t === open ? null : t);
+            }}
+            className={[
+              "min-h-11 shrink-0 border-b-2 px-3.5 text-[13.5px] whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand",
+              t === open ? "border-brand text-ink" : "border-transparent text-muted hover:text-ink",
+            ].join(" ")}
+          >
+            {HOME_TAB_LABEL[t]}
+            {badge[t] !== undefined && (
+              <span
+                className={`ml-1.5 font-mono text-xs tabular ${t === "outstanding" && needCount > 0 ? "font-semibold text-alert" : "text-muted"}`}
+              >
+                {badge[t]}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {open !== null && (
+        <div
+          role="tabpanel"
+          id={`${ids}-panel`}
+          aria-labelledby={`${ids}-${open}`}
+          tabIndex={0}
+          className="flex flex-col gap-3 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand"
+        >
+          {open === "projects" && (
+            <>
+              {added > 0 && (
+                <>
+                  <ProjectTiles workspaces={workspaces} details={details} onOpen={onOpen} />
+                  <AddProject onAdded={onAdded} />
+                </>
+              )}
+              <ArchivedProjects onChanged={onChanged} />
+            </>
+          )}
+          {open === "summary" && <LastDay workspaces={workspaces} summaries={summaries} agents={agents} />}
+          {open === "outstanding" && (
             <NeedsYou
               workspaces={workspaces}
               proposals={proposals}
@@ -191,16 +272,17 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
               onOpen={onOpen}
               onCustomize={onCustomize}
             />
+          )}
+          {open === "briefings" && (
             <BriefingsPanel
               onMade={() => {
                 setMade((n) => n + 1);
               }}
             />
-          </div>
+          )}
+          {open === "minutes" && <WeekMinutes workspaces={workspaces} boards={boards} now={at} onOpen={onOpen} />}
         </div>
-      </div>
-
-      <ArchivedProjects onChanged={onChanged} />
+      )}
     </section>
   );
 }

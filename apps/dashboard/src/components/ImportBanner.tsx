@@ -128,7 +128,7 @@ export function ImportBanner({ canSign, onPage, said }: Props) {
                 </button>
               </div>
             ) : (
-              <p className="text-[13px] text-muted">Set up your passkey first (Passkeys tab): keys are saved with Windows Hello.</p>
+              <p className="text-[13px] text-muted">Set up your passkey first (Access tab): keys are saved with Windows Hello.</p>
             )}
           </>
         )}

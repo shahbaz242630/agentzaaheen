@@ -85,7 +85,7 @@ function windowsHello(outcome: "signs" | "cancels" = "signs") {
 
 async function show() {
   render(<CustomizeView page={page} projectName={(id) => id} onChange={vi.fn()} />);
-  await userEvent.click(screen.getByRole("tab", { name: /Passkeys/ }));
+  await userEvent.click(screen.getByRole("tab", { name: /^Keys/ }));
 }
 
 async function paste(id: string, secret: string) {

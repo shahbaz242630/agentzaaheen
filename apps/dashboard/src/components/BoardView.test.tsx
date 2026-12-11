@@ -122,6 +122,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Home's sections sit behind tabs: open one by its name (the tab also carries a count).
+async function openTab(name: string) {
+  await userEvent.click(screen.getByRole("tab", { name: new RegExp(`^${name}`) }));
+}
+
 describe("the Home screen", () => {
   it("greets by the time in Dubai and gives the three headline figures from real data", async () => {
     show();
@@ -138,6 +143,7 @@ describe("the Home screen", () => {
 
   it("shows each project's health in words and one key number, live or marked as sample", async () => {
     show();
+    await openTab("Connected projects");
     const tiles = screen.getByRole("region", { name: "Project health" });
     const sage = within(tiles).getByRole("button", { name: /Sage/ });
     expect(sage).toHaveTextContent("All good");
@@ -150,9 +156,10 @@ describe("the Home screen", () => {
     expect(rook).toHaveTextContent("2 waiting for you");
   });
 
-  it("lists a waiting proposal under Needs you, as plain text, and sends you to the project to approve it", async () => {
+  it("lists a waiting proposal under Action required, as plain text, and sends you to the project to approve it", async () => {
     const onOpen = show();
-    const needs = screen.getByRole("region", { name: "Needs you" });
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
     expect(await within(needs).findByText("Proposal: <b>merge_pull_request</b>")).toBeInTheDocument();
     // Never approved from Home: only the project's own panel asks for Windows Hello.
     expect(within(needs).queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument();
@@ -164,12 +171,14 @@ describe("the Home screen", () => {
 
   it("says which projects' proposals could not be checked", async () => {
     show({ ...BASE, "/api/workspaces/rook/proposals": new Refusal(500, {}) });
-    const needs = screen.getByRole("region", { name: "Needs you" });
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
     expect(await within(needs).findByText("Proposals could not be checked for Rook.")).toBeInTheDocument();
   });
 
   it("shows this week's minutes as plain text and opens the project for the rest", async () => {
     const onOpen = show();
+    await openTab("Board minutes");
     const minutes = screen.getByRole("region", { name: "This week's board minutes" });
     expect(await within(minutes).findByText(/<i>2 messages<\/i>/)).toBeInTheDocument();
     await userEvent.click(within(minutes).getByRole("button", { name: "Read the full minutes in Sage" }));
@@ -178,9 +187,22 @@ describe("the Home screen", () => {
 
   it("draws no hourly cells it has no record for: the last day is each project's daily summary", async () => {
     show();
+    await openTab("Daily summary");
     const day = screen.getByRole("region", { name: "Last 24 hours" });
     expect(await within(day).findAllByText("Daily summary: not set up yet")).toHaveLength(2);
     expect(within(day).queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  it("shows only the greeting until a tab is opened, and a second click closes it", async () => {
+    show();
+    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Project health" })).not.toBeInTheDocument();
+    const names = screen.getAllByRole("tab").map((tab) => tab.textContent.replace(/\d+$/, ""));
+    expect(names).toEqual(["Connected projects", "Daily summary", "Action required", "Morning briefings", "Board minutes"]);
+    await openTab("Action required");
+    expect(screen.getByRole("tabpanel")).toBeInTheDocument();
+    await openTab("Action required");
+    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
   });
 });
 
@@ -278,9 +300,10 @@ describe("a fresh install's Home screen", () => {
     expect(await within(welcome).findByLabelText("Project name")).toBeInTheDocument();
   });
 
-  it("shows the tiles and no welcome once the customer has a project of their own", () => {
+  it("shows the tiles and no welcome once the customer has a project of their own", async () => {
     showOnly([OWN, SAGE]);
     expect(screen.queryByRole("region", { name: "Add your first project" })).not.toBeInTheDocument();
+    await openTab("Connected projects");
     const tiles = screen.getByRole("region", { name: "Project health" });
     expect(within(tiles).getByRole("button", { name: /Sage/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add a project" })).toBeInTheDocument();

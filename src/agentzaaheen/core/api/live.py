@@ -363,6 +363,8 @@ class LivePortfolio:
         flags: dict[str, object] = {"sample": any(card.sample for card in final), "live": live}
         if summary.summary == NO_DATA and live:
             flags["summary"] = LIVE_SUMMARY
+        if summary.health is Health.UNKNOWN:
+            flags["health"] = health_of(final)
         return ProjectDetail(project=summary.model_copy(update=flags), cards=final)
 
     def models(self) -> ModelList:
@@ -407,6 +409,22 @@ def _made(slot: _Slot, card_id: str) -> Card:
     if card.id != card_id:
         raise ValueError(f"card maker for {card_id!r} returned {card.id!r}")
     return card
+
+
+def health_of(cards: Sequence[Card]) -> Health:
+    """A project's colour from its connected, real cards: the worst line wins, an old read needs a look.
+
+    Nothing connected (only "Not connected" or sample cards) stays unknown, never "all good".
+    """
+    real = [card for card in cards if card.connected and not card.sample]
+    if not real:
+        return Health.UNKNOWN
+    tones = {entry.tone for card in real for entry in card.entries}
+    if Tone.ALERT in tones:
+        return Health.ALERT
+    if Tone.WARN in tones or any(not card.freshness.usable for card in real):
+        return Health.WARN
+    return Health.OK
 
 
 def _no_data(project_id: str, name: str) -> ProjectSummary:
