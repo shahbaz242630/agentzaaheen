@@ -154,7 +154,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
         // Kept at the defaults: the frame, the clock and the greeting still work.
       },
     );
-    // The Board's "Needs you", a workspace's Sources and the Customize page all read it.
+    // The Board's "Action required", a workspace's Sources and the Customize page all read it.
     api.registry().then(
       (data) => {
         if (live) setRegistry({ state: "ready", data });

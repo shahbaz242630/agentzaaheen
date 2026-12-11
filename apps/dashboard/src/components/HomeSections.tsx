@@ -219,9 +219,9 @@ export function NeedsYou({
   const total = escalated.length + waiting.length + requests.length;
   const meta = total === 0 ? undefined : total === 1 ? "1 item" : `${String(total)} items`;
   return (
-    <Panel title="Needs you" meta={meta} bodyClassName="">
+    <Panel title="Action required" meta={meta} bodyClassName="">
       {total === 0 ? (
-        <p className="px-4 py-3.5 text-sm text-muted">Nothing needs you right now.</p>
+        <p className="px-4 py-3.5 text-sm text-muted">Nothing needs action right now.</p>
       ) : (
         <ul className="divide-y divide-line">
           {waiting.map(({ w, p }) => (

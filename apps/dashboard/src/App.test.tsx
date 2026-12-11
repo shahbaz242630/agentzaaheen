@@ -65,6 +65,11 @@ async function openWorkspace(name: string) {
   return screen.findByRole("heading", { level: 1, name });
 }
 
+// Home's sections sit behind tabs: open one by its name (the tab also carries a count).
+async function openHomeTab(name: string) {
+  await userEvent.click(await screen.findByRole("tab", { name: new RegExp(`^${name}`) }));
+}
+
 async function startOn(name: string) {
   render(<App />);
   await openWorkspace(name);
@@ -174,6 +179,7 @@ describe("adding a project", () => {
       }),
     );
     render(<App />);
+    await openHomeTab("Connected projects");
     await userEvent.click(await screen.findByRole("button", { name: "Add a project" }));
     await userEvent.type(screen.getByLabelText("Project name"), "Sage");
     await userEvent.selectOptions(await screen.findByLabelText("GitHub repository (read-only)"), "acme/sage");
@@ -446,19 +452,21 @@ describe("the chat with the local model connected", () => {
 });
 
 describe("the Board and the workspace pages (ADR-039)", () => {
-  it("lists what needs you from every workspace, and opens one from its card", async () => {
+  it("lists what needs action from every workspace, and opens one from its card", async () => {
     render(<App />);
-    const needs = await screen.findByRole("region", { name: "Needs you" });
+    await openHomeTab("Action required");
+    const needs = await screen.findByRole("region", { name: "Action required" });
     const escalated = sample.projects.filter((p) => p.escalations > 0);
     for (const project of escalated) {
       expect(within(needs).getByRole("button", { name: `Open ${project.name}` })).toBeInTheDocument();
     }
+    await openHomeTab("Connected projects");
     const cards = screen.getByRole("region", { name: "Project health" });
     await userEvent.click(within(cards).getByRole("button", { name: /Sandoq Kin/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "Sandoq Kin" })).toBeInTheDocument();
   });
 
-  it("shows a waiting Customize request under Needs you and opens Customize to review it", async () => {
+  it("shows a waiting Customize request under Action required and opens Customize to review it", async () => {
     const asked = {
       ...sample.registry,
       requests: [
@@ -473,7 +481,8 @@ describe("the Board and the workspace pages (ADR-039)", () => {
     };
     serve((path) => (path === "/api/registry" ? new Response(JSON.stringify(asked), { status: 200 }) : undefined));
     render(<App />);
-    const needs = await screen.findByRole("region", { name: "Needs you" });
+    await openHomeTab("Action required");
+    const needs = await screen.findByRole("region", { name: "Action required" });
     expect(await within(needs).findByText(/switch on the skill “triage-failing-build”/)).toBeInTheDocument();
     await userEvent.click(within(needs).getByRole("button", { name: "Review" }));
     expect(screen.getByRole("button", { name: "Customize" })).toHaveAttribute("aria-current", "page");
@@ -490,6 +499,7 @@ describe("the Board and the workspace pages (ADR-039)", () => {
 
   it("says plainly what is not set up yet, never made-up agents or summaries", async () => {
     render(<App />);
+    await openHomeTab("Daily summary");
     const cards = await screen.findByRole("region", { name: "Last 24 hours" });
     expect(await within(cards).findAllByText("Agents: none yet")).toHaveLength(sample.projects.length);
     expect(within(cards).getAllByText("Daily summary: not set up yet")).toHaveLength(sample.projects.length);
@@ -505,6 +515,7 @@ describe("the Board and the workspace pages (ADR-039)", () => {
       return undefined;
     });
     render(<App />);
+    await openHomeTab("Daily summary");
     const cards = await screen.findByRole("region", { name: "Last 24 hours" });
     expect(await within(cards).findByText("Sun 25 Oct: Needs a look.")).toBeInTheDocument();
     expect(within(cards).getAllByText("Daily summary: none yet (made at 05:00)")).toHaveLength(
