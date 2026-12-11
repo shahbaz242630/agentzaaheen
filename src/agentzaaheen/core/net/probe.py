@@ -64,7 +64,10 @@ class StatusProbe:
         self._clock = clock
         self._http = httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
-            timeout=httpx.Timeout(timeout_s, connect=min(timeout_s, self._policy.connect_timeout_s)),
+            # The connect step may use the whole time limit: inside a container a lost name lookup is retried
+            # after 5 s, the usual connect limit, so a 5 s limit counted a slow lookup as the site being down
+            # (V1-REVIEW item 1, 11 Dec 2026). The total limit still bounds every check.
+            timeout=httpx.Timeout(timeout_s, connect=timeout_s),
             follow_redirects=False,
             trust_env=False,
             transport=transport,
