@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from agentzaaheen.core.policy import Ledger, first_host
+from agentzaaheen.core.policy import Ledger, first_host, health_change
 from agentzaaheen.core.store import (
     AgentMcpToolRows,
     AgentRows,
@@ -71,6 +71,7 @@ from agentzaaheen.core.store import (
     StoreErrorCode,
     SwitchScope,
     TenantSettingsRows,
+    Timeline,
     WorkspaceRows,
     WorkspaceSettings,
     WorkspaceSources,
@@ -185,6 +186,7 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             uuid4(), repo="owner/walled", model="local-gemma", by=CHAIRMAN, at=NOW, stale_before=NOW
         )
         await DailySummaries(here).put(NOW.date(), {"walled": True}, made_at=NOW)
+        await Timeline(here).add(health_change(NOW, None, "ok"))
         await Briefings(db.scoped(TENANT)).open(NOW.date(), title="Briefing", message="Walled.", made_at=NOW)
         await ModelCalls(db.scoped(TENANT)).add("heads", "claude-opus-5-5", 1, at=NOW)
         await ModelCallMisses(db.scoped(TENANT)).add(

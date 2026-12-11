@@ -31,6 +31,9 @@ DOORS = {
     "src/agentzaaheen/core/policy/scout.py",
     # Daily summaries: the workspace comes from the server's own list (the morning job) or the API door.
     "src/agentzaaheen/core/policy/summaries.py",
+    # The timeline (V1 review 5): the workspace comes from the server's own list (the timeline job) or the
+    # API door; each change is kept and read behind that workspace's wall.
+    "src/agentzaaheen/core/policy/timeline.py",
     # Laptop folders (F18): the workspace comes from the API door or the index job's own list.
     "src/agentzaaheen/core/policy/folders.py",
     # Name fingerprints: the customer-data check reads every workspace's, one at a time (tenant-wide).

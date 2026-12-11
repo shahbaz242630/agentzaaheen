@@ -98,6 +98,7 @@ from agentzaaheen.core.api.settings import SiteAddressApi, TenantSettingsApi, se
 from agentzaaheen.core.api.sites import SiteDoor, origin_here, proxied, remote_here, site_here
 from agentzaaheen.core.api.standby import StandbyApi, standby_routes
 from agentzaaheen.core.api.summaries import WorkspaceSummaries, summary_routes
+from agentzaaheen.core.api.timeline import WorkspaceTimeline, timeline_routes
 from agentzaaheen.core.api.views import (
     ChatAnswer,
     ChatQuestion,
@@ -549,6 +550,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     profiles: WorkspaceProfiles | None = None,
     scout: WorkspaceScout | None = None,
     summaries: WorkspaceSummaries | None = None,
+    timeline: WorkspaceTimeline | None = None,
     logs: LogReader | None = None,
     claude_key: ClaudeKeys | None = None,
     server_token: ServerTokens | None = None,
@@ -597,6 +599,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     the panel says GitHub is not connected. ``scout`` reads a workspace's repository on the local
     model and advises which agents it needs (with a database, a token and a model).
     ``summaries`` keeps each workspace's daily summary and the Board's briefings (with a database).
+    ``timeline`` reads each workspace's record of what changed and when (with a database).
     ``logs`` reads the kept log files for the Logs page (with ``--log-dir``); without it the page says
     no logs are kept.
     ``claude_key`` saves the Claude API key into the vault after Windows Hello (with a database);
@@ -714,6 +717,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     profile_routes(app, profiles)
     scout_routes(app, scout, _refuse_foreign)
     summary_routes(app, summaries, _refuse_foreign)
+    timeline_routes(app, timeline)
     log_routes(app, logs)
     claude_key_routes(app, claude_key, _refuse_foreign)
     server_token_routes(app, server_token, _refuse_foreign)
