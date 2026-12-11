@@ -93,6 +93,7 @@ from tools.key_dates import KeyDate, key_lines
 CHECK_EVERY_S = 60.0
 RETRY_AFTER = timedelta(minutes=15)
 KEEP_ALERTS = timedelta(days=3)
+MAX_WAITING = 1000  # alerts not yet in the timeline: a database down for days cannot fill the memory
 NO_TOPIC = "briefing.no_topic"
 UNMAKEABLE = "summary.not_valid"  # a fact broke the summary's own limits (a bug: nothing is guessed)
 
@@ -117,7 +118,8 @@ EmailMorning = Callable[[WorkspaceRow, date, ZoneInfo, datetime], Awaitable[Inbo
 class AlertLog:
     """The phone alerts the uptime watcher sent, by project, kept in memory since the dashboard started.
 
-    The watcher runs in its own thread, so adding and counting take a lock.
+    The watcher runs in its own thread, so adding and counting take a lock. Each alert also waits
+    here, with its time, until the timeline job takes it (:meth:`take_new`, V1 review item 5).
     """
 
     def __init__(self, clock: Clock) -> None:
@@ -125,6 +127,7 @@ class AlertLog:
         self.started_at = clock()
         self._lock = threading.Lock()
         self._seen: list[tuple[datetime, str, bool]] = []
+        self._waiting: list[tuple[datetime, Alert]] = []
 
     def add(self, alerts: Sequence[Alert]) -> None:
         """Remember these alerts (down or back up) at the time now."""
@@ -132,6 +135,18 @@ class AlertLog:
         with self._lock:
             self._seen = [seen for seen in self._seen if seen[0] >= now - KEEP_ALERTS]
             self._seen += [(now, alert.project_id, alert.down) for alert in alerts]
+            self._waiting = [*self._waiting, *((now, alert) for alert in alerts)][-MAX_WAITING:]
+
+    def take_new(self) -> list[tuple[datetime, Alert]]:
+        """The alerts added since the last take, oldest first, each with when it was sent."""
+        with self._lock:
+            taken, self._waiting = self._waiting, []
+        return taken
+
+    def put_back(self, alerts: Sequence[tuple[datetime, Alert]]) -> None:
+        """Alerts that could not be recorded yet, to be taken again first next time."""
+        with self._lock:
+            self._waiting = [*alerts, *self._waiting][-MAX_WAITING:]
 
     def count(self, project: str, since: datetime) -> AlertsFact:
         """How many went down and came back up for ``project`` since ``since`` (or since counting began)."""

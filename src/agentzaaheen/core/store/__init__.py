@@ -8,7 +8,8 @@ What it does:
     (subscriptions, payments, refunds), each collector's sync state, the
     tenants and workspaces (archived, brought back or deleted for good, and the
     GitHub repository each reads, the scout's runs and checked advice, and each
-    workspace's daily summaries with the Board's morning briefings, what each
+    workspace's daily summaries with the Board's morning briefings and its
+    timeline of what changed and when, what each
     Claude call cost, and our customers' names as keyed fingerprints only),
     and each workspace's agents, switch and cap with
     the frozen role versions they run (ADR-039), and each agent run's start
@@ -147,6 +148,7 @@ from agentzaaheen.core.store.summaries import (
 )
 from agentzaaheen.core.store.switches import EngagedSwitch, KillSwitchRows, SwitchScope
 from agentzaaheen.core.store.tenant_settings import SettingsRow, TenantSettingsRows
+from agentzaaheen.core.store.timeline import HEALTH_CHANGED, SITE_DOWN, SITE_UP, Change, Timeline
 from agentzaaheen.core.store.users import (
     IDENTITY,
     LEGACY_ACTOR,
@@ -168,6 +170,7 @@ from agentzaaheen.core.store.workspaces import (
 __all__ = [
     "COMPANY",
     "EMAIL_REPORT",
+    "HEALTH_CHANGED",
     "IDENTITY",
     "INTERRUPTED",
     "LATEST_VERSION",
@@ -187,6 +190,8 @@ __all__ = [
     "PRODUCTS",
     "RUN_INTERRUPTED",
     "SECRETARY",
+    "SITE_DOWN",
+    "SITE_UP",
     "THREAD_CLOSED",
     "THREAD_TURNS",
     "Access",
@@ -212,6 +217,7 @@ __all__ = [
     "Briefings",
     "CallRow",
     "CallTokens",
+    "Change",
     "ChatRows",
     "ChatThread",
     "CompanyRows",
@@ -303,6 +309,7 @@ __all__ = [
     "SyncState",
     "Tally",
     "TenantSettingsRows",
+    "Timeline",
     "UserRow",
     "UserRows",
     "WorkspaceLifecycle",

@@ -24,6 +24,7 @@ from agentzaaheen.core.policy import (
     Channel,
     LifecycleVerdict,
     WorkspaceControl,
+    health_change,
 )
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.store import (
@@ -39,6 +40,7 @@ from agentzaaheen.core.store import (
     SealedSecrets,
     SlotKey,
     StoreError,
+    Timeline,
     WorkspaceRow,
     WorkspaceRows,
     WorkspaceSources,
@@ -56,7 +58,7 @@ PROJECT_TABLES = (
     "events", "runs", "findings", "actions", "sealed_secrets", "revenue_subscriptions",
     "revenue_payments", "revenue_refunds", "source_syncs", "workspace_settings", "agents",
     "workspace_sources", "scout_runs", "daily_summaries", "run_starts", "bookmarks", "chat_conversations",
-    "chat_turns",
+    "chat_turns", "timeline",
 )  # fmt: skip
 
 
@@ -107,6 +109,7 @@ async def _busy(db: Database, library: RoleLibrary, workspace: UUID) -> UUID:
         f"owner/busy-{workspace.hex[-4:]}", by="user:chairman", at=NOW
     )
     await DailySummaries(db.scoped(TENANT, workspace)).put(NOW.date(), {"busy": True}, made_at=NOW)
+    await Timeline(db.scoped(TENANT, workspace)).add(health_change(NOW, "ok", "alert"))
     ran = run_record(
         project_id=workspace, tenant_id=TENANT, agent=str(agent), cost_minor_units=10, started_at=NOW
     )
@@ -173,6 +176,7 @@ def test_archiving_switches_everything_off_deletes_the_keys_and_keeps_the_histor
         assert counts["runs"] == 1  # the history is kept
         assert counts["workspace_sources"] == 1  # still its repository: bringing it back needs no new link
         assert counts["daily_summaries"] == 1  # its summaries are kept too
+        assert counts["timeline"] == 1  # and its timeline
         assert (await _counts(test_db.admin_url, ZAAHEEN))["sealed_secrets"] == 1
 
     run(body())

@@ -168,7 +168,7 @@ from agentzaaheen.core.net import (
     check_ping_url,
 )
 from agentzaaheen.core.net.model import SearchResult
-from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, data_allowed
+from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, TimelineControl, data_allowed
 from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
 from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
 from agentzaaheen.core.policy.name_check import NameCheck
@@ -277,6 +277,7 @@ from tools.dashboard_switches import (
     connect,
     off_connectors,
 )
+from tools.dashboard_timeline import LaptopTimeline
 from tools.dashboard_tracing import TracingNotStartedError, add_tracing_options, tracing_from
 from tools.dashboard_uptime import (
     STATE_FILE,
@@ -1104,6 +1105,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         inbox=email.inbox_fact if email is not None else None,
         email_report=email.morning_report if email is not None else None,
     )
+    # What changed and when (sites down and up, health), recorded once a minute for good (V1 review 5).
+    timeline = _timeline(
+        switches, summaries, portfolio=chosen, directory=directory, alerts=alerts, clock=clock
+    )
     monitoring = _monitoring(
         switches,
         directory=directory,
@@ -1199,6 +1204,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         scout=scout,
         asking=asking,
         summaries=summaries,
+        timeline=timeline,
         logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
         claude_key=LaptopClaudeKeys(switches) if switches is not None else None,
         server_token=LaptopServerTokens(switches) if switches is not None else None,
@@ -1275,6 +1281,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                             retest=retest,
                             names=names_daily,
                             reembed=reembed,
+                            timeline=timeline,
                         ),
                         wiring,
                     ),
@@ -1296,6 +1303,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 retest=retest,
                 names=names_daily,
                 reembed=reembed,
+                timeline=timeline,
             ),
         ),
     )
@@ -1523,9 +1531,10 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     retest: ModelRetest | None = None,
     names: NameRefresh | None = None,
     reembed: Reembed | None = None,
+    timeline: LaptopTimeline | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks."""
-    every = (summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed)
+    every = (summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline)
     jobs = [job for job in every if job is not None]
     if not jobs:
         return None
@@ -1551,12 +1560,15 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     retest: ModelRetest | None = None,
     names: NameRefresh | None = None,
     reembed: Reembed | None = None,
+    timeline: LaptopTimeline | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
+        if timeline is not None:
+            await timeline.close()
         if reembed is not None:
             await reembed.close()
         if names is not None:
@@ -1687,6 +1699,33 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
         board=True,  # Mondays: the board's week and the Secretary's minutes (F14 slice 3)
         inbox=inbox,  # a connected mailbox's emails by class (ADR-045 E3)
         email_report=email_report,  # each morning's email report on the workspace's board (8 Dec 2026)
+    )
+
+
+def _timeline(  # noqa: PLR0913  # the database, the summaries' zone, what it watches, the clock
+    switches: LaptopSwitches | None,
+    summaries: LaptopSummaries | None,
+    *,
+    portfolio: Portfolio,
+    directory: WorkspaceDirectory,
+    alerts: AlertLog,
+    clock: Clock,
+) -> LaptopTimeline | None:
+    """Each workspace's timeline, if there is a database to keep it in (the summaries' time zone)."""
+    if switches is None or summaries is None:
+        return None
+    opened: list[TimelineControl] = []
+
+    async def control() -> TimelineControl:
+        if not opened:
+            opened.append(TimelineControl(await switches.database(), laptop_db.LAPTOP_TENANT))
+        return opened[0]
+
+    async def zone() -> zoneinfo.ZoneInfo:
+        return (await summaries.schedule()).zone
+
+    return LaptopTimeline(
+        control=control, portfolio=portfolio, directory=directory, clock=clock, zone=zone, alerts=alerts
     )
 
 

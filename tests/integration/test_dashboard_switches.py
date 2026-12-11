@@ -702,6 +702,16 @@ def test_the_daily_summaries_reach_the_laptop_database(
         (day,) = client.get("/api/workspaces/eva/summaries").json()["days"]
         assert day["summary"]["sample_left_out"]  # sample cards are named, never counted
         assert client.get("/api/briefings").json() == {"connected": True, "briefings": []}
+        # The date picker (V1 review 4): today's day is listed, and a day with none says so.
+        days = client.get("/api/workspaces/eva/summaries/days").json()
+        assert (days["today"], days["days"]) == ("2026-10-25", ["2026-10-25"])
+        assert client.get("/api/summaries/days").json()["days"] == ["2026-10-25"]
+        assert client.get("/api/workspaces/eva/summaries/day/2026-10-24").json()["summary"] is None
+        assert client.get("/api/briefings/days").json()["days"] == []
+        # The timeline (V1 review 5): kept in the laptop database, nothing changed yet.
+        activity = client.get("/api/activity").json()
+        assert activity == {"connected": True, "day": "2026-10-25", "workspaces": {}}
+        assert client.get("/api/workspaces/eva/activity").json()["changes"] == []
     said = capsys.readouterr().out
     assert "no ntfy topic, so the morning briefing is kept on the dashboard only" in said
     assert "daily summaries and the briefing at the times saved in Customize, Settings (Asia/Dubai" in said
