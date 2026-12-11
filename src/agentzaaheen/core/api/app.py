@@ -358,7 +358,9 @@ def _ready(switches: RegistrySwitches | None) -> RegistrySwitches:
     return switches
 
 
-def _registry_routes(app: FastAPI, page: RegistryPage, switches: RegistrySwitches | None) -> None:
+def _registry_routes(
+    app: FastAPI, page: Callable[[], RegistryPage], switches: RegistrySwitches | None
+) -> None:
     """The Customize page: read it, and (with a database) switch off, ask, withdraw, refuse, approve."""
 
     async def change(act: Callable[[RegistrySwitches], Awaitable[Verdict]]) -> RegistryPage:
@@ -370,7 +372,7 @@ def _registry_routes(app: FastAPI, page: RegistryPage, switches: RegistrySwitche
 
     @app.get("/api/registry")
     async def get_registry() -> RegistryPage:
-        return page if switches is None else await _stored(switches.page())
+        return page() if switches is None else await _stored(switches.page())
 
     @app.post("/api/registry/switch-off", dependencies=[Depends(_refuse_foreign)])
     async def switch_off(item: ItemRef) -> RegistryPage:
@@ -537,7 +539,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     static_dir: Path | None = None,
     sites: Sites | None = None,
     chat: ChatBackend | None = None,
-    registry: RegistryPage | None = None,
+    registry: RegistryPage | Callable[[], RegistryPage] | None = None,
     switches: RegistrySwitches | None = None,
     workspaces: WorkspaceDirectory | None = None,
     agents: AgentSwitches | None = None,
@@ -638,11 +640,13 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``on_close`` runs when the server stops (the laptop database's pool is closed there).
 
     Without ``chat`` the chat route answers ``chat.not_connected``. ``registry`` is
-    what the Customize page shows (read once at start); without it the page is empty.
+    what the Customize page shows: a page, or a function asked on each read (so a connector
+    judged from cards that sync after start shows as it stands now); without it the page is empty.
     With ``switches`` (a database) the page is read fresh each time and can be
     changed; without, the switch routes answer ``registry.read_only``.
     """
-    page = registry or RegistryPage()
+    fixed = registry or RegistryPage()
+    page = fixed if callable(fixed) else lambda: fixed
     log = get_logger("agentzaaheen.api")
     busy = asyncio.Lock()
     queue = _Queue()

@@ -158,7 +158,7 @@ async def server_meaning(url: SecretStr) -> AsyncIterator[Meaning | None]:
     switches = LaptopSwitches(
         url,
         load_plugins([]),
-        {},
+        lambda: {},
         _now,
         site=Site(origin="http://localhost:8765"),
         keyring=vault_key.load_keyring(),

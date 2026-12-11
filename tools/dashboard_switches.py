@@ -240,7 +240,7 @@ class LaptopSwitches:
         self,
         url: SecretStr,
         registry: Registry,
-        uses: Mapping[str, Mapping[str, Use]],
+        uses: Callable[[], Mapping[str, Mapping[str, Use]]],  # asked on each read of the Customize page
         clock: Callable[[], datetime],
         *,
         site: Site,
