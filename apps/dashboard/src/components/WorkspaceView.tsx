@@ -3,7 +3,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 
 import { api, type Card, type ProjectDetail, type RegistryPage, type Tone } from "../api";
 import { AgentsPanel } from "./AgentsPanel";
-import { BoardPanel } from "./BoardPanel";
+import { BoardPanel, useAsking } from "./BoardPanel";
 import { BuiltWith, WatchChip } from "./BuiltWith";
 import { CardView } from "./CardView";
 import { EmailTab } from "./EmailTab";
@@ -72,6 +72,9 @@ export function WorkspaceView({
   const hasMailbox = useMailbox(project.id);
   const { waiting, setProposals, setDrafts } = useWaiting(project.id);
   const waitingNow = waitingTotal(waiting);
+  // Agents asking you something on the Messages tab (12 Dec): its own count, like Proposals.
+  const { asking, setAsking } = useAsking(project.id);
+  const askingNow = asking ?? 0;
   // The Email tab only where a mailbox is connected (or while we cannot tell, so nothing is ever hidden by
   // an error); a page already on it keeps it.
   const shown = TABS.filter((t) => t !== "email" || hasMailbox !== false || tab === "email");
@@ -135,7 +138,13 @@ export function WorkspaceView({
             aria-selected={t === tab}
             aria-controls={`${ids}-panel`}
             tabIndex={t === tab ? 0 : -1}
-            aria-label={t === "proposals" && waitingNow > 0 ? `${TAB_LABEL[t]}, ${String(waitingNow)} waiting` : undefined}
+            aria-label={
+              t === "proposals" && waitingNow > 0
+                ? `${TAB_LABEL[t]}, ${String(waitingNow)} waiting`
+                : t === "messages" && askingNow > 0
+                  ? `${TAB_LABEL[t]}, ${String(askingNow)} asking you`
+                  : undefined
+            }
             onClick={() => {
               onTab(t);
             }}
@@ -148,6 +157,11 @@ export function WorkspaceView({
             {t === "proposals" && waitingNow > 0 && (
               <span aria-hidden="true" className="ml-1.5 font-mono text-xs font-semibold text-alert tabular">
                 {waitingNow}
+              </span>
+            )}
+            {t === "messages" && askingNow > 0 && (
+              <span aria-hidden="true" className="ml-1.5 font-mono text-xs font-semibold text-alert tabular">
+                {askingNow}
               </span>
             )}
           </button>
@@ -190,7 +204,9 @@ export function WorkspaceView({
             }}
           />
         )}
-        {tab === "messages" && <BoardPanel key={`board-${project.id}`} slug={project.id} name={project.name} />}
+        {tab === "messages" && (
+          <BoardPanel key={`board-${project.id}`} slug={project.id} name={project.name} onAsking={setAsking} />
+        )}
         {tab === "stack" && (
           <div className="flex flex-col gap-3">
             {/* Keyed by workspace, so another workspace never shows this one's profile while loading. */}

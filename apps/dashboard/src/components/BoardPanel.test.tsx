@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BoardMessage } from "../api";
-import { BoardPanel } from "./BoardPanel";
+import { BoardPanel, askingCount } from "./BoardPanel";
 
 const request: BoardMessage = {
   id: "11111111-2222-4333-8444-555555555555",
@@ -53,16 +53,53 @@ afterEach(() => {
 });
 
 describe("BoardPanel", () => {
-  it("reads the project's own channel and shows who wrote what, newest first", async () => {
+  it("reads every channel and shows each conversation by name, newest first", async () => {
     const fetch = serve(200, { messages: [note, request] });
     render(<BoardPanel slug="eva" name="Eva" />);
     const talks = [...(await screen.findByRole("list", { name: "Conversations" })).children];
     expect(fetch).toHaveBeenCalledWith("/api/workspaces/eva/board", expect.anything());
     expect(talks).toHaveLength(2);
+    expect(talks[0]).toHaveTextContent("You → anyone who can help");
     expect(talks[0]).toHaveTextContent("Help");
-    expect(talks[0]).toHaveTextContent("You · Discussion");
     expect(talks[0]).toHaveTextContent("Thanks, noted.");
-    expect(talks[1]).toHaveTextContent("Research competitors agent · Request");
+    expect(talks[1]).toHaveTextContent("Research competitors agent → everyone on the project");
+    expect(talks[1]).toHaveTextContent("Research competitors agent · asks");
+  });
+
+  it("puts an agent's open request at the top, waiting for your answer, and tells the tab", async () => {
+    serve(200, { messages: [note, request] });
+    const onAsking = vi.fn();
+    render(<BoardPanel slug="eva" name="Eva" onAsking={onAsking} />);
+    const waiting = await screen.findByRole("list", { name: "Waiting for your answer" });
+    expect(waiting.children).toHaveLength(1);
+    expect(waiting).toHaveTextContent("Could Monitoring check");
+    expect(within(waiting).getByRole("button", { name: "Reply" })).toBeInTheDocument();
+    expect(onAsking).toHaveBeenLastCalledWith(1);
+  });
+
+  it("says nothing needs your answer once someone has answered, or in a team's own channel", async () => {
+    const team: BoardMessage = {
+      ...request,
+      id: "66666666-2222-4333-8444-555555555555",
+      thread_id: "66666666-2222-4333-8444-555555555555",
+      channel: "team-engineering",
+    };
+    serve(200, { messages: [team, answer, request] });
+    const onAsking = vi.fn();
+    render(<BoardPanel slug="eva" name="Eva" onAsking={onAsking} />);
+    expect(await screen.findByText("Nothing needs your answer.")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Waiting for your answer" })).toBeNull();
+    expect(onAsking).toHaveBeenLastCalledWith(0);
+  });
+
+  it("has no write box at the top: you reply on a conversation", async () => {
+    serve(200, { messages: [note] });
+    render(<BoardPanel slug="eva" name="Eva" />);
+    await screen.findByRole("list", { name: "Conversations" });
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText(/never an order/)).toBeNull();
   });
 
   it("names the Board Secretary's weekly minutes", async () => {
@@ -77,39 +114,50 @@ describe("BoardPanel", () => {
     serve(200, { messages: [minutes] });
     render(<BoardPanel slug="eva" name="Eva" />);
     const talks = [...(await screen.findByRole("list", { name: "Conversations" })).children];
-    expect(talks[0]).toHaveTextContent("Board Secretary (weekly minutes) · Discussion");
+    expect(talks[0]).toHaveTextContent("Board Secretary → the Board");
+    expect(talks[0]).toHaveTextContent("Weekly meeting minutes for Eva.");
   });
 
   it("shows an agent's words as plain text, never as markup", async () => {
     serve(200, { messages: [request] });
     const { container } = render(<BoardPanel slug="eva" name="Eva" />);
-    expect(await screen.findByText(/<img src=x onerror=alert\(1\)>/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/<img src=x onerror=alert\(1\)>/)).length).toBeGreaterThan(0);
     expect(container.querySelector("img")).toBeNull();
   });
 
-  it("says when there are no messages yet", async () => {
+  it("says when there are no messages yet, in one line with a ? for more", async () => {
     serve(200, { messages: [] });
     render(<BoardPanel slug="eva" name="Eva" />);
     expect(await screen.findByText("No messages yet.")).toBeInTheDocument();
-    expect(screen.getByText(/never orders/)).toBeInTheDocument();
+    expect(screen.getByText("Nothing needs your answer.")).toBeInTheDocument();
+    expect(screen.getByText("What Eva's agents say to each other and to you.")).toBeInTheDocument();
+    const help = screen.getByRole("button", { name: "What is this?" });
+    expect(help).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/checked for keys/)).toBeNull();
+    fireEvent.click(help);
+    expect(help).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/checked for keys, passwords and customer details/)).toBeInTheDocument();
   });
 
-  it("says plainly when the board cannot be read", async () => {
+  it("says plainly when the board cannot be read, and tells the tab nothing", async () => {
     serve(503, { detail: "board.store_unavailable" });
-    render(<BoardPanel slug="eva" name="Eva" />);
+    const onAsking = vi.fn();
+    render(<BoardPanel slug="eva" name="Eva" onAsking={onAsking} />);
     expect(await screen.findByRole("status")).toHaveTextContent("The database did not answer.");
+    expect(onAsking).not.toHaveBeenCalled();
   });
 
-  it("keeps a conversation together, oldest first, and says when it is closed", async () => {
+  it("keeps a conversation together, oldest first, names who answered, and says when it is closed", async () => {
     serve(200, { messages: [answer, note, request] });
     render(<BoardPanel slug="eva" name="Eva" />);
     const list = await screen.findByRole("list", { name: "Conversations" });
     const first = list.firstElementChild as HTMLElement;
+    expect(first).toHaveTextContent("Research competitors agent → Monitoring agent");
     expect(first).toHaveTextContent("Closed to agents");
     const lines = within(first).getAllByRole("listitem");
     expect(lines.map((line) => line.textContent)).toEqual([
-      expect.stringContaining("Research competitors agent · Request"),
-      expect.stringContaining("Monitoring agent · Discussion"),
+      expect.stringContaining("Research competitors agent · asks"),
+      expect.stringContaining("Monitoring agent ·"),
     ]);
     expect(list.children).toHaveLength(2);
   });
@@ -122,10 +170,15 @@ describe("BoardPanel", () => {
     expect(within(screen.getByRole("list", { name: "Conversations" })).getByText("Customers team")).toBeInTheDocument();
   });
 
-  it("shows one channel at a time when asked", async () => {
+  it("offers a filter button only for channels that have messages", async () => {
     serve(200, { messages: [note, request] });
     render(<BoardPanel slug="eva" name="Eva" />);
     const channels = await screen.findByRole("group", { name: "Channels" });
+    expect(within(channels).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "All channels",
+      "Help",
+      "Project",
+    ]);
     fireEvent.click(within(channels).getByRole("button", { name: "Help" }));
     expect(within(channels).getByRole("button", { name: "Help" })).toHaveAttribute("aria-pressed", "true");
     const list = screen.getByRole("list", { name: "Conversations" });
@@ -135,8 +188,15 @@ describe("BoardPanel", () => {
     expect(screen.getByRole("list", { name: "Conversations" }).children).toHaveLength(2);
   });
 
-  it("posts your message to the channel you pick, as a request when ticked, and shows it", async () => {
-    const kept = { ...note, id: "44444444-2222-4333-8444-555555555555", body: "Who can check sign-in?" };
+  it("shows no filter buttons with one channel", async () => {
+    serve(200, { messages: [note] });
+    render(<BoardPanel slug="eva" name="Eva" />);
+    await screen.findByRole("list", { name: "Conversations" });
+    expect(screen.queryByRole("group", { name: "Channels" })).toBeNull();
+  });
+
+  it("replies to a waiting request in its own channel, and the request leaves the top", async () => {
+    const kept = { ...note, id: "55555555-2222-4333-8444-555555555555", answers: true, channel: "project", thread_id: request.id, body: "Yes, please check." };
     const fetch = vi.fn((_path: string, init?: RequestInit) =>
       Promise.resolve(
         new Response(JSON.stringify(init?.method === "POST" ? { message: kept } : { messages: [request] }), {
@@ -145,27 +205,31 @@ describe("BoardPanel", () => {
       ),
     );
     vi.stubGlobal("fetch", fetch);
-    render(<BoardPanel slug="eva" name="Eva" />);
-    const form = await screen.findByRole("form", { name: "Write to the board" });
-    fireEvent.change(within(form).getByRole("combobox"), { target: { value: "help" } });
+    const onAsking = vi.fn();
+    render(<BoardPanel slug="eva" name="Eva" onAsking={onAsking} />);
+    const waiting = await screen.findByRole("list", { name: "Waiting for your answer" });
+    fireEvent.click(within(waiting).getByRole("button", { name: "Reply" }));
+    const form = screen.getByRole("form", { name: "Your reply" });
+    expect(form).toHaveTextContent("In Project.");
     fireEvent.change(within(form).getByRole("textbox", { name: "Your message" }), {
-      target: { value: "  Who can check sign-in?  " },
+      target: { value: "  Yes, please check.  " },
     });
-    fireEvent.click(within(form).getByRole("checkbox"));
-    fireEvent.click(within(form).getByRole("button", { name: "Post" }));
-    expect(await screen.findByText("Who can check sign-in?")).toBeInTheDocument();
+    fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
+    expect(await screen.findByText("Nothing needs your answer.")).toBeInTheDocument();
+    expect(screen.queryByRole("form")).toBeNull();
     const [path, init] = fetch.mock.calls[1] as [string, RequestInit];
     expect(path).toBe("/api/workspaces/eva/board");
     expect(JSON.parse(init.body as string)).toEqual({
-      channel: "help",
-      kind: "request",
-      body: "Who can check sign-in?",
-      reply_to: null,
+      channel: "project",
+      kind: "discussion",
+      body: "Yes, please check.",
+      reply_to: request.id,
     });
-    expect(within(form).getByRole("textbox", { name: "Your message" })).toHaveValue("");
+    expect(screen.getByRole("list", { name: "Conversations" })).toHaveTextContent("Yes, please check.");
+    expect(onAsking).toHaveBeenLastCalledWith(0);
   });
 
-  it("answers a conversation in its own channel and says a closed one reopens", async () => {
+  it("replies to a conversation below and says a closed one reopens; Cancel closes the box", async () => {
     const fetch = vi.fn((_path: string, init?: RequestInit) =>
       Promise.resolve(
         new Response(
@@ -180,43 +244,61 @@ describe("BoardPanel", () => {
     );
     vi.stubGlobal("fetch", fetch);
     render(<BoardPanel slug="eva" name="Eva" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Answer" }));
-    const form = screen.getByRole("form", { name: "Write to the board" });
-    expect(within(form).queryByRole("combobox")).toBeNull();
-    expect(form).toHaveTextContent("Your answer reopens it for agents.");
+    const list = await screen.findByRole("list", { name: "Conversations" });
+    fireEvent.click(within(list).getByRole("button", { name: "Reply" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form")).toBeNull();
+    fireEvent.click(within(list).getByRole("button", { name: "Reply" }));
+    const form = screen.getByRole("form", { name: "Your reply" });
+    expect(form).toHaveTextContent("Your reply reopens it for agents.");
     fireEvent.change(within(form).getByRole("textbox", { name: "Your message" }), { target: { value: "Thanks." } });
-    fireEvent.click(within(form).getByRole("button", { name: "Post answer" }));
-    await screen.findByRole("button", { name: "Post" });
+    fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("form")).toBeNull();
+    });
     const sent: unknown = JSON.parse((fetch.mock.calls[1] as [string, RequestInit])[1].body as string);
     expect(sent).toEqual({ channel: "project", kind: "discussion", body: "Thanks.", reply_to: request.id });
   });
 
-  it("says plainly when your message held something private, and keeps your words to fix", async () => {
+  it.each([
+    [422, "board.held_back", "Not kept: it held a key"],
+    [404, "board.no_such_message", "no longer on this board"],
+    [503, "board.store_unavailable", "The database did not answer."],
+    [500, "boom", "Your reply could not be kept."],
+  ])("says plainly why a reply was not kept (%i), and keeps your words to fix", async (status, detail, words) => {
     const fetch = vi.fn((_path: string, init?: RequestInit) =>
       Promise.resolve(
         init?.method === "POST"
-          ? new Response(JSON.stringify({ detail: "board.held_back" }), { status: 422 })
-          : new Response(JSON.stringify({ messages: [] }), { status: 200 }),
+          ? new Response(JSON.stringify({ detail }), { status })
+          : new Response(JSON.stringify({ messages: [note] }), { status: 200 }),
       ),
     );
     vi.stubGlobal("fetch", fetch);
     render(<BoardPanel slug="eva" name="Eva" />);
-    const form = await screen.findByRole("form", { name: "Write to the board" });
+    fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
+    const form = screen.getByRole("form", { name: "Your reply" });
     const box = within(form).getByRole("textbox", { name: "Your message" });
-    fireEvent.change(box, { target: { value: "write to fatima@example.com" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Post" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Not kept: it held a key");
-    expect(box).toHaveValue("write to fatima@example.com");
+    fireEvent.change(box, { target: { value: "write to someone@example.com" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(box).toHaveValue("write to someone@example.com");
   });
 
-  it("never posts an empty message", async () => {
-    const fetch = serve(200, { messages: [] });
+  it("never sends an empty reply", async () => {
+    const fetch = serve(200, { messages: [note] });
     render(<BoardPanel slug="eva" name="Eva" />);
-    const form = await screen.findByRole("form", { name: "Write to the board" });
+    fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
+    const form = screen.getByRole("form", { name: "Your reply" });
     fireEvent.change(within(form).getByRole("textbox", { name: "Your message" }), { target: { value: "   " } });
-    expect(within(form).getByRole("button", { name: "Post" })).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Send reply" })).toBeDisabled();
     fireEvent.submit(form);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts what waits for the tab, leaving the email report out", () => {
+    expect(askingCount([note, request])).toBe(1);
+    expect(askingCount([answer, request])).toBe(0);
+    expect(askingCount([{ ...request, author: "email-report" }])).toBe(0);
   });
 
   const counts: BoardMessage = {

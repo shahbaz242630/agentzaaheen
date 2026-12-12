@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -133,5 +133,63 @@ describe("the Proposals tab", () => {
     expect(screen.queryByRole("region", { name: "Email reply drafts" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Open Proposals" }));
     expect(screen.getByRole("tab", { name: /Proposals/ })).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+// One agent asking where the Chairman reads (Project), one already answered; everything else fails.
+const ASKS = {
+  id: "11111111-2222-4333-8444-555555555555",
+  author: "agent",
+  role: "writer",
+  kind: "request",
+  body: "Which headline do you prefer?",
+  posted_at: "2026-12-03T09:00:00Z",
+  channel: "project",
+  thread_id: "11111111-2222-4333-8444-555555555555",
+  answers: false,
+  thread_closed: false,
+  customer_side: false,
+};
+
+function boardServer(messages: unknown[]) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string, init?: RequestInit) => {
+      if (path === "/api/workspaces/shop/board" && init?.method === "POST") {
+        const kept = { ...ASKS, id: "22222222-2222-4333-8444-555555555555", author: "chairman", role: null, kind: "discussion", answers: true };
+        return Promise.resolve(new Response(JSON.stringify({ message: kept }), { status: 201 }));
+      }
+      if (path === "/api/workspaces/shop/board") {
+        return Promise.resolve(new Response(JSON.stringify({ messages }), { status: 200 }));
+      }
+      return Promise.resolve(new Response("{}", { status: 500 }));
+    }),
+  );
+}
+
+describe("the Messages tab", () => {
+  it("shows how many agents ask you something on the tab itself", async () => {
+    boardServer([ASKS]);
+    render(<Harness />);
+    const tab = await screen.findByRole("tab", { name: "Messages, 1 asking you" });
+    expect(tab).toHaveTextContent("1");
+  });
+
+  it("shows no count when nothing waits for your answer", async () => {
+    boardServer([]);
+    render(<Harness />);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole("tab", { name: "Messages" })).toHaveTextContent(/^Messages$/);
+  });
+
+  it("drops the count after you reply", async () => {
+    boardServer([ASKS]);
+    render(<Harness start="messages" />);
+    await screen.findByRole("tab", { name: "Messages, 1 asking you" });
+    const waiting = await screen.findByRole("list", { name: "Waiting for your answer" });
+    await userEvent.click(within(waiting).getByRole("button", { name: "Reply" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Your message" }), "The first one.");
+    await userEvent.click(screen.getByRole("button", { name: "Send reply" }));
+    expect(await screen.findByRole("tab", { name: "Messages" })).toHaveTextContent(/^Messages$/);
   });
 });
