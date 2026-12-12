@@ -32,7 +32,7 @@ from agentzaaheen.core.store.email_report import EmailReportRows
 
 UNAVAILABLE = "emails_waiting.store_unavailable"
 # Home counts the emails received in the last 7 days that still wait. Since the Email tab can mark an email
-# "dealt with" or "not important" (migration 0058; repeats in one go), a person can clear what no longer
+# "dealt with" or "not important" (migration 0059; repeats in one go), a person can clear what no longer
 # needs them, so a week no longer fills up with old alerts. The Email tab's "Needs you" list uses the same
 # window, so the two always agree.
 HOME_WAITING_WINDOW = timedelta(days=7)

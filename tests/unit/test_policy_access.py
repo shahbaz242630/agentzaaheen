@@ -284,7 +284,7 @@ def test_email_triage_lists_follow_the_direction_of_risk() -> None:
 
 
 def test_marking_an_email_dealt_with_is_an_admins_without_a_passkey() -> None:
-    """The Email tab (0058): a mark only takes an email off a person's list; its class never changes."""
+    """The Email tab (0059): a mark only takes an email off a person's list; its class never changes."""
     assert ACCESS[Operation.MARK_EMAIL] == Rule(Role.ADMIN, step_up=False)
     assert may_on_dashboard(Role.ADMIN, Operation.MARK_EMAIL, NOW)
     assert not may_on_dashboard(Role.MEMBER, Operation.MARK_EMAIL, NOW)
