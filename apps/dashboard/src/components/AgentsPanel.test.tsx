@@ -2,7 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentOut, WorkspaceAgents } from "../api";
+import type { AgentOut, AgentStatus, WorkspaceAgents } from "../api";
 import { AgentsPanel, RoleTools, capWords, centsFrom, money } from "./AgentsPanel";
 
 const AGENT_ID = "11111111-2222-4333-8444-555555555555";
@@ -64,7 +64,7 @@ const NO_SCOUT = {
 type Route = [status: number, body: unknown];
 
 // A pretend server: GETs answer the agents and roles; each POST answers the next reply queued for its path.
-function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}) {
+function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}, statuses: AgentStatus[] = []) {
   const fetch = vi.fn((path: string, init?: RequestInit) => {
     if (init?.method !== "POST") {
       const body =
@@ -80,7 +80,11 @@ function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}) {
                   ? { waiting: 0, may_read: false, sending: "", drafts: [] }
                 : path.endsWith("/answers")
                   ? { working: false, runs: [] }
-                  : start;
+                  : path.endsWith("/agent-status")
+                    ? { agents: statuses }
+                    : path.endsWith("/tasks") // each agent's tasks have their own tests (AgentTasks.test.tsx)
+                      ? { connected: true, tasks: [] }
+                      : start;
       return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
     }
     const [status, body] = replies[path]?.shift() ?? [404, { detail: "nope" }];
@@ -127,6 +131,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Opens an agent's own page from its card, and its folded settings.
+async function openAgent(title: string) {
+  await userEvent.click(await screen.findByRole("button", { name: title }));
+  await userEvent.click(screen.getByText("Settings"));
+}
+
 describe("the Agents tab", () => {
   it("without the database says how to get agents, and offers nothing to press", async () => {
     serve({ ...empty, switches: false });
@@ -135,24 +145,90 @@ describe("the Agents tab", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("says nothing can spend until a cap is set", async () => {
+  it("says nothing can spend until a cap is set, and keeps the agent's model and cap in its settings", async () => {
     serve(one);
     render(<AgentsPanel slug="eva" name="Eva" />);
-    expect(await screen.findByText(/Nothing can spend until you set a cap/)).toBeInTheDocument();
-    expect(screen.getByText("Model: Gemma (our server)")).toBeInTheDocument();
-    expect(screen.getByText("Cap not set · spent $0.00 this month")).toBeInTheDocument();
+    expect(await screen.findByText(/nothing can spend until you set a cap/)).toBeInTheDocument();
+    expect(screen.queryByText("Gemma (our server)")).not.toBeInTheDocument(); // not on the grid
+    await openAgent("Monitoring");
+    expect(screen.getByText("Gemma (our server) · cap not set · spent $0.00 this month")).toBeInTheDocument();
   });
 
-  it("adds an agent from the library, offering only roles the workspace does not have yet", async () => {
+  it("shows slim cards, on agents first, then off ones, then a + for each role not added yet", async () => {
+    const research = { ...monitoring, id: "44444444-2222-4333-8444-555555555555", role_id: "research", title: "Research" };
+    const roles = [...ROLES, { id: "research", title: "Research", mission: "Find.", permission: "read", tools: [] }, {
+      id: "writer", title: "Writer", mission: "Write articles.", permission: "draft", tools: [],
+    }]; // prettier-ignore
+    serve({ ...one, agents: [monitoring, { ...research, enabled: true }] }, {}, [
+      { agent_id: research.id, state: "running", finished_at: null, seen: false },
+      { agent_id: AGENT_ID, state: "finished", finished_at: "2026-12-12T09:00:00Z", seen: false },
+    ]);
+    const fetch = vi.mocked(globalThis.fetch);
+    const answer = fetch.getMockImplementation();
+    fetch.mockImplementation((path, init) =>
+      path === "/api/roles" ? Promise.resolve(new Response(JSON.stringify(roles))) : (answer as typeof fetch)(path, init),
+    );
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    const list = await screen.findByRole("list");
+    await screen.findByText("Working");
+    const cards = within(list).getAllByRole("listitem");
+    const first = (card: HTMLElement) => within(card).getAllByRole("button")[0]?.getAttribute("aria-label") ?? card.querySelector("h3")?.textContent;
+    expect(cards.map(first)).toEqual(["Research", "Monitoring", "Add the Sales agent", "Add the Writer agent"]);
+    expect(within(cards[0] as HTMLElement).getByText("Working")).toBeInTheDocument();
+    expect(within(cards[1] as HTMLElement).getByText("Finished")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add the Writer agent" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add the Monitoring agent" })).not.toBeInTheDocument();
+  });
+
+  it("adds an agent with its + card, offering only roles the workspace does not have yet", async () => {
     const fetch = serve(one, { "/api/workspaces/eva/agents": [[200, { ...one, agents: [monitoring, sales] }]] });
     render(<AgentsPanel slug="eva" name="Eva" />);
-    const picker = await screen.findByRole("radiogroup", { name: "Add an agent from the role library" });
-    expect(within(picker).queryByRole("radio", { name: /Monitoring/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add agent" })).toBeDisabled();
-    await userEvent.click(within(picker).getByRole("radio", { name: /Sales/ }));
-    await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
-    expect(await screen.findByRole("heading", { name: "Sales" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Add the Sales agent" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add the Monitoring agent" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add the Sales agent" }));
+    expect(await screen.findByRole("button", { name: "Sales" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add the Sales agent" })).not.toBeInTheDocument();
     expect(posts(fetch)).toEqual([{ path: "/api/workspaces/eva/agents", body: { role_id: "sales" } }]);
+  });
+
+  it("marks the roles the scout suggests among the + cards, first, with its reason", async () => {
+    serve(empty);
+    const fetch = vi.mocked(globalThis.fetch);
+    const answer = fetch.getMockImplementation();
+    const advice = (role_id: string, recommend: boolean) => ({
+      role_id, title: role_id, recommend, reason: `Reason for ${role_id}.`, files: [], removed_files: 0, downgraded: false,
+    }); // prettier-ignore
+    const done = {
+      ...NO_SCOUT, connected: true, state: "done", stage: "finished", repo: "owner/eva", branch: "main",
+      started_at: "2026-12-12T08:00:00Z", finished_at: "2026-12-12T08:01:00Z",
+      report: { summary: "A shop.", roles: [advice("sales", true), advice("monitoring", false)], not_reviewed: [], suggested_providers: [], notes: [] },
+    }; // prettier-ignore
+    fetch.mockImplementation((path, init) =>
+      typeof path === "string" && path.endsWith("/scout") && init?.method !== "POST"
+        ? Promise.resolve(new Response(JSON.stringify(done)))
+        : (answer as typeof fetch)(path, init),
+    );
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    const sales = await screen.findByRole("button", { name: "Add the Sales agent" });
+    expect(await within(sales).findByText("Suggested by the scout")).toBeInTheDocument();
+    expect(within(sales).getByText("Reason for sales.")).toBeInTheDocument();
+    const adds = screen.getAllByRole("button", { name: /^Add the / }).map((b) => b.getAttribute("aria-label"));
+    expect(adds).toEqual(["Add the Sales agent", "Add the Monitoring agent"]);
+  });
+
+  it("opens an agent's own page in place of the grid, with its task box; Back returns", async () => {
+    const onAgent = vi.fn();
+    serve(one);
+    const { rerender } = render(<AgentsPanel slug="eva" name="Eva" agent={null} onAgent={onAgent} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Monitoring" }));
+    expect(onAgent).toHaveBeenLastCalledWith(AGENT_ID);
+    rerender(<AgentsPanel slug="eva" name="Eva" agent={AGENT_ID} onAgent={onAgent} />);
+    expect(await screen.findByRole("heading", { name: "Monitoring", level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Give Monitoring a task" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add the Sales agent" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "All agents" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "All agents" }));
+    expect(onAgent).toHaveBeenLastCalledWith(null);
   });
 
   it("switching on asks Windows Hello to sign that exact change, then sends it again with the signature", async () => {
@@ -244,6 +320,7 @@ describe("the Agents tab", () => {
       }),
     );
     render(<AgentsPanel slug="eva" name="Eva" />);
+    await openAgent("Monitoring");
     const chips = await screen.findByRole("list", { name: "Tools Monitoring may use" });
     expect(within(chips).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["web.search", "web.read"]);
     expect(screen.getByText("Tools it may use (read only)")).toBeInTheDocument();
@@ -259,6 +336,7 @@ describe("the Agents tab", () => {
       "/api/workspaces/eva/settings/options": [[200, { options: { challenge: "c" } }]],
     });
     render(<AgentsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Change cap" }));
     await userEvent.type(await screen.findByLabelText("Monthly cap for Eva (USD)"), "25.50");
     const [save] = screen.getAllByRole("button", { name: "Save cap" });
     await userEvent.click(save as HTMLElement);
@@ -281,6 +359,7 @@ describe("custom MCP tools on an agent", () => {
       [`${AGENT_PATH}/tools/options`]: [[200, { options: { challenge: "t" } }]],
     });
     render(<AgentsPanel slug="eva" name="Eva" />);
+    await openAgent("Monitoring");
     const picker = await screen.findByLabelText("Give Monitoring a tool from an approved MCP server");
     await userEvent.selectOptions(picker, `${SERVER_ID}\nsearch`);
     expect(screen.getByText("The server says (not checked): Search the web.")).toBeInTheDocument();
@@ -299,6 +378,7 @@ describe("custom MCP tools on an agent", () => {
   it("offers only tools the agent does not have, and says when one acts", async () => {
     serve({ ...one, agents: [{ ...monitoring, tools: [SEARCH] }] });
     render(<AgentsPanel slug="eva" name="Eva" />);
+    await openAgent("Monitoring");
     const picker = await screen.findByLabelText("Give Monitoring a tool from an approved MCP server");
     expect(within(picker).queryByRole("option", { name: /search/ })).not.toBeInTheDocument();
     expect(within(picker).getByRole("option", { name: "example: send (acts)" })).toBeInTheDocument();
@@ -312,6 +392,7 @@ describe("custom MCP tools on an agent", () => {
       { [`${AGENT_PATH}/tools/remove`]: [[200, one]] },
     );
     render(<AgentsPanel slug="eva" name="Eva" />);
+    await openAgent("Monitoring");
     await userEvent.click(await screen.findByRole("button", { name: "Take search away from Monitoring" }));
     expect(await screen.findByText("Custom tools (0 of 6)")).toBeInTheDocument();
     expect(credentials.get).not.toHaveBeenCalled();
@@ -327,6 +408,7 @@ describe("custom MCP tools on an agent", () => {
       { [`${AGENT_PATH}/tools`]: [[409, { detail: "agent_tools.above_permission" }]] },
     );
     render(<AgentsPanel slug="eva" name="Eva" />);
+    await openAgent("Monitoring");
     expect(await screen.findByText(/No longer counts/)).toBeInTheDocument();
     expect(screen.getByText("a removed server · search")).toBeInTheDocument();
     await userEvent.selectOptions(

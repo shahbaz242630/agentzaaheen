@@ -1,0 +1,161 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { AgentOut, AgentTask, AgentTasks } from "../api";
+import { AgentTaskBox, SEEN_EVENT } from "./AgentTasks";
+
+const AGENT_ID = "11111111-2222-4333-8444-555555555555";
+const PATH = `/api/workspaces/eva/agents/${AGENT_ID}`;
+const agent: AgentOut = {
+  id: AGENT_ID,
+  role_id: "research-competitors",
+  title: "Research & Competitors",
+  enabled: true,
+  model: "local-gemma",
+  cap_minor: 500,
+  spent_minor: 0,
+  newer_version: false,
+  tools: [],
+};
+const base = {
+  asked_at: "2026-12-12T08:00:00Z",
+  started_at: null,
+  finished_at: null,
+  outcome: null,
+  code: null,
+  seen: false,
+  answers: [],
+};
+const finished: AgentTask = {
+  ...base,
+  task_id: "22222222-2222-4333-8444-555555555555",
+  task: "Find open-source status pages.",
+  state: "finished",
+  started_at: "2026-12-12T08:00:01Z",
+  finished_at: "2026-12-12T08:02:00Z",
+  outcome: "ok",
+  answers: [
+    {
+      title: "Two status pages",
+      body: "Upptime [1] and <b>Cachet</b> [2].",
+      sources: ["https://github.com/upptime/upptime", "https://github.com/cachethq/cachet"],
+      untrusted: true,
+    },
+  ],
+};
+const failed: AgentTask = {
+  ...base,
+  task_id: "33333333-2222-4333-8444-555555555555",
+  task: "Look again.",
+  state: "failed",
+  finished_at: "2026-12-12T08:03:00Z",
+  code: "task.interrupted",
+  seen: true,
+};
+const queued: AgentTask = { ...base, task_id: "44444444-2222-4333-8444-555555555555", task: "Next one.", state: "queued" };
+
+function serve(pages: AgentTasks[], ask: [number, unknown] = [202, { verdict: "ask.started", task_id: queued.task_id }]) {
+  const queue = [...pages];
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    if (init?.method === "POST" && path.endsWith("/ask")) {
+      return Promise.resolve(new Response(JSON.stringify(ask[1]), { status: ask[0] }));
+    }
+    if (init?.method === "POST") return Promise.resolve(new Response(JSON.stringify({ marked: 1 }), { status: 200 }));
+    const next = queue.length > 1 ? queue.shift() : queue[0];
+    return Promise.resolve(new Response(JSON.stringify(next), { status: 200 }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function posts(fetch: ReturnType<typeof serve>) {
+  return (fetch.mock.calls as unknown as [string, RequestInit | undefined][])
+    .filter(([, init]) => init?.method === "POST")
+    .map(([path, init]) => ({ path, body: JSON.parse(init?.body as string) as unknown }));
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("an agent's tasks", () => {
+  it("shows each task with its answers as plain text, sources not as links, and why one did not finish", async () => {
+    serve([{ connected: true, tasks: [finished, failed] }]);
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    expect(await screen.findByText("Two status pages")).toBeInTheDocument();
+    expect(screen.getByText("Find open-source status pages.")).toBeInTheDocument();
+    expect(screen.getByText("Upptime [1] and <b>Cachet</b> [2].")).toBeInTheDocument();
+    const heading = screen.getByText("Sources (plain text for safety, not clickable)");
+    const list = heading.nextElementSibling as HTMLElement;
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "[1] https://github.com/upptime/upptime",
+      "[2] https://github.com/cachethq/cachet",
+    ]);
+    expect(document.querySelector("a")).toBeNull();
+    expect(screen.getByText(/Untrusted:/)).toBeInTheDocument();
+    expect(screen.getByText("Could not finish")).toBeInTheDocument();
+    expect(screen.getByText(/The dashboard stopped while it worked/)).toBeInTheDocument();
+  });
+
+  it("marks the ended tasks shown here as seen, so the bell looks again", async () => {
+    const fetch = serve([{ connected: true, tasks: [finished, failed] }]);
+    const told = vi.fn();
+    window.addEventListener(SEEN_EVENT, told);
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    await screen.findByText("Two status pages");
+    await waitFor(() => {
+      expect(told).toHaveBeenCalled();
+    });
+    window.removeEventListener(SEEN_EVENT, told);
+    // Only the one not seen yet (the failed one was seen before).
+    expect(posts(fetch)).toEqual([{ path: "/api/workspaces/eva/tasks/seen", body: { task_ids: [finished.task_id] } }]);
+  });
+
+  it("sends a task, says it works in the background, and shows it waiting its turn", async () => {
+    const fetch = serve([
+      { connected: true, tasks: [] },
+      { connected: true, tasks: [queued] },
+    ]);
+    render(<AgentTaskBox slug="eva" agent={agent} pollMs={60_000} />);
+    expect(await screen.findByText("No tasks yet. Give it one above.")).toBeInTheDocument();
+    const send = screen.getByRole("button", { name: "Send task" });
+    expect(send).toBeDisabled();
+    await userEvent.type(screen.getByRole("textbox", { name: "Give Research & Competitors a task" }), "  Next one.  ");
+    await userEvent.click(send);
+    expect(await screen.findByText(/has the task\. You can close this page/)).toBeInTheDocument();
+    expect(await screen.findByText("Waiting its turn")).toBeInTheDocument();
+    expect(posts(fetch)).toEqual([{ path: `${PATH}/ask`, body: { task: "Next one." } }]);
+    expect(screen.getByRole("textbox", { name: "Give Research & Competitors a task" })).toHaveValue("");
+  });
+
+  it("says plainly why a task was refused", async () => {
+    serve([{ connected: true, tasks: [] }], [409, { detail: "ask.busy" }]);
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    await userEvent.type(await screen.findByRole("textbox", { name: "Give Research & Competitors a task" }), "Again");
+    await userEvent.click(screen.getByRole("button", { name: "Send task" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("already has 5 tasks waiting");
+  });
+
+  it("looks again while a task waits or runs, and stops once it ended", async () => {
+    const running: AgentTask = { ...queued, state: "running", started_at: "2026-12-12T08:00:01Z" };
+    const fetch = serve([
+      { connected: true, tasks: [running] },
+      { connected: true, tasks: [{ ...finished, task_id: running.task_id, task: running.task }] },
+    ]);
+    render(<AgentTaskBox slug="eva" agent={agent} pollMs={20} />);
+    expect(await screen.findByText("Working on it")).toBeInTheDocument();
+    expect(await screen.findByText("Two status pages")).toBeInTheDocument();
+    const reads = () => fetch.mock.calls.filter(([, init]) => init?.method !== "POST").length;
+    const after = reads();
+    await new Promise((done) => setTimeout(done, 80));
+    expect(reads()).toBe(after);
+  });
+
+  it("without the database says how to get tasks", async () => {
+    serve([{ connected: false, tasks: [] }]);
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    expect(await screen.findByText(/Tasks need the database/)).toBeInTheDocument();
+  });
+});

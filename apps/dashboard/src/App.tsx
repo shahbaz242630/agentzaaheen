@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { ChatThreads } from "./chatThreads";
 import { AppShell, feedOf, type Place } from "./components/AppShell";
+import { NotificationBell } from "./components/NotificationBell";
 import { BoardView } from "./components/BoardView";
 import { ChatPanel } from "./components/ChatPanel";
 import { OAuthReturnNote, readOAuthReturn } from "./components/ConnectorsPanel";
@@ -28,10 +29,11 @@ type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "fa
 export const HOME_REFRESH_MS = 60_000;
 
 // What the centre shows: the Board (home), one workspace and its tab, the Logs page or the Customize page.
-// ``scout``: a project just added, so its Agents tab asks the scout straight away.
+// ``scout``: a project just added, so its Agents tab asks the scout straight away. ``agent``: the agent
+// whose own page is open on the Agents tab (the bell opens one there).
 type View =
   | { kind: "board" }
-  | { kind: "workspace"; slug: string; tab: Tab; scout?: boolean }
+  | { kind: "workspace"; slug: string; tab: Tab; scout?: boolean; agent?: string | null }
   | { kind: "logs" }
   | { kind: "customize"; names?: boolean };
 
@@ -287,6 +289,13 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
       crumbs={crumbs}
       feed={feed}
       onSignOut={onSignOut}
+      bell={
+        <NotificationBell
+          onOpen={(to, agentId) => {
+            open({ kind: "workspace", slug: to, tab: "agents", agent: agentId });
+          }}
+        />
+      }
       aside={
         // A chat per workspace (and one for the Board): one workspace's conversation never shows in another,
         // and each is kept while signed in (F19 slice 3).
@@ -372,8 +381,12 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
               registry={registry.state === "failed" ? "failed" : registryData}
               tab={view.tab}
               askScout={view.scout === true}
+              agent={view.agent ?? null}
+              onAgent={(agentId) => {
+                open({ ...view, agent: agentId });
+              }}
               onTab={(tab) => {
-                open({ ...view, tab });
+                open({ ...view, tab, agent: null });
               }}
               onRemoved={(message) => {
                 reloadWorkspaces();

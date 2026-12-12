@@ -45,6 +45,9 @@ interface Props {
   onRemoved: (message: string) => void;
   // A project just added: the Agents tab asks the scout straight away.
   askScout?: boolean;
+  // The agent whose own page is open on the Agents tab (null: the grid), and choosing another.
+  agent?: string | null | undefined;
+  onAgent?: ((agentId: string | null) => void) | undefined;
   // Opens Customize -> Customer names (the reply drafts' link on Proposals while the name check is off, G24).
   onSetUpNames?: (() => void) | undefined;
   // Opens Customize -> Connectors (Tech stack's Connect button).
@@ -52,7 +55,18 @@ interface Props {
 }
 
 // One workspace (ADR-039): everything on this page belongs to it only.
-export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScout = false, onSetUpNames, onConnect }: Props) {
+export function WorkspaceView({
+  detail,
+  registry,
+  tab,
+  onTab,
+  onRemoved,
+  askScout = false,
+  agent,
+  onAgent,
+  onSetUpNames,
+  onConnect,
+}: Props) {
   const { project } = detail;
   const ids = useId();
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
@@ -157,7 +171,14 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
           />
         )}
         {tab === "agents" && (
-          <AgentsPanel slug={project.id} name={project.name} askScout={askScout} />
+          <AgentsPanel
+            key={`agents-${project.id}`}
+            slug={project.id}
+            name={project.name}
+            askScout={askScout}
+            agent={agent}
+            onAgent={onAgent}
+          />
         )}
         {tab === "email" && (
           <div className="grid gap-3">
