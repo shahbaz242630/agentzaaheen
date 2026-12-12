@@ -285,6 +285,11 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
                 " VALUES ($1, $2, $3, 'gmail', $4, 't1', $5, $5, $6, $7, 'approved')",
                 TENANT, PROJECT, proposal.id, waiting.id, "a" * 64, uuid4(), NOW,
             )  # fmt: skip
+            await inside.execute(  # and a person's mark on that email (0058)
+                "INSERT INTO agentzaaheen.email_marks (tenant_id, project_id, message_id, mark, marked_by,"
+                " marked_at) VALUES ($1, $2, $3, 'dealt_with', $4, $5)",
+                TENANT, PROJECT, waiting.id, CHAIRMAN, NOW,
+            )  # fmt: skip
         host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
             "http://127.0.0.1:8766", private=True, search=False, now=NOW
         )
