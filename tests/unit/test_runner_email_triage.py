@@ -148,7 +148,7 @@ def job(store: _Store, model: _Model | None = None, phone: _Phone | None = None,
 
 
 def test_with_no_private_model_rules_decide_and_unmatched_emails_are_l3() -> None:
-    store = _Store([waiting(), waiting(list_id="<news.example.com>")])
+    store = _Store([waiting(), waiting(list_id="<news.other.example>")])
     assert run(job(store).round(row(), "shop")) == 2
     plain, newsletter = (t for _, t in store.saved)
     assert (plain.mail_class, plain.model, plain.outcome) == (MailClass.L3, RULES_ONLY, ModelOutcome.NO_MODEL)

@@ -531,3 +531,27 @@ def test_links_are_taken_out_before_the_word_rules_read_the_text() -> None:
     assert ids(numbered) == ()  # a long number inside a link is not a card number
     plain_card = replace(PLAIN, body="My card is 4111 1111 1111 1111, please help")
     assert "severe.money" in ids(plain_card)  # outside a link it still is
+
+
+@pytest.mark.parametrize("list_id", ['"Team" <team.example.com>', "<support.example.com>", "example.com"])
+@pytest.mark.parametrize("outcome", ALL_OUTCOMES)
+def test_mail_through_a_group_on_our_own_domain_is_read_like_a_person(
+    list_id: str, outcome: ModelOutcome
+) -> None:
+    # A customer writing to team@ (a group of ours) arrives with a List-Id and a list Precedence.
+    ours = TriageSettings(own_addresses=frozenset({"inbox@example.com"}))
+    rules = rule_verdict(replace(PLAIN, list_id=list_id, precedence="list"), ours)
+    assert rules.rule_ids == ()  # the list headers are ignored
+    assert (rules.list_mail, rules.no_reply_needed) == (False, False)
+    triage = final_class(rules, model("L3", "complaint"), outcome=outcome, label="m", settings=ours)
+    assert triage.mail_class is MailClass.L3  # the model's L3, or L3 when there is no model (fail closed)
+
+
+@pytest.mark.parametrize(
+    "list_id", ["<news.other.example>", "<example.com.evil.example>", "<notexample.com>"]
+)
+def test_someone_elses_list_is_still_l0(list_id: str) -> None:
+    ours = TriageSettings(own_addresses=frozenset({"inbox@example.com"}))
+    rules = rule_verdict(replace(PLAIN, list_id=list_id), ours)
+    assert rules.rule_ids == ("loop.list_id",)
+    assert rules.no_reply_needed
