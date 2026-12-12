@@ -28,6 +28,14 @@ Each project is a workspace (ADR-039) with its own address,
 names one. The workspace's chat sees only that workspace's facts and tools.
 ``/api/chat`` is the Board's chat: every workspace's summary line, and no
 tool that reads one workspace's data.
+
+The chat may also answer with Claude or GPT on the owner's own key (V1-REVIEW item 7,
+ADR-048 step 1: ``cloud``). Such a model is offered in the menu once its key is saved
+in the vault and the owner (or an admin) has accepted, once, a plain notice that the
+questions and project facts go to Anthropic or OpenAI. Every reply is then cleared by
+the model gate (secrets, customer data, the monthly cap) before it is sent; our Our
+server folders' passages never go with it. A question that holds an API key is
+refused before any model, log line or record sees it (``chat.key_in_question``).
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from typing import Any, Protocol
@@ -52,7 +61,7 @@ from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.alert_keys import AlertKeysApi, alert_key_routes
 from agentzaaheen.core.api.board import WorkspaceBoard, board_routes
 from agentzaaheen.core.api.chat_threads import ChatThreads, chat_thread_routes
-from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes
+from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes, openai_key_routes
 from agentzaaheen.core.api.connections import ConnectionsDesk, connection_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
 from agentzaaheen.core.api.custom_plugins import CustomPlugins, custom_plugin_routes
@@ -104,13 +113,14 @@ from agentzaaheen.core.api.views import (
     ChatQuestion,
     ChatStopped,
     Health,
+    ModelChoice,
     ModelList,
     ProjectDetail,
     ProjectSummary,
 )
 from agentzaaheen.core.api.workspaces import SCOPE_KEY, InWorkspace, WorkspaceDirectory, visible
 from agentzaaheen.core.auth import PasskeyError, Site, Sites, is_local
-from agentzaaheen.core.llm_gateway import ChatReply, Exchange
+from agentzaaheen.core.llm_gateway import ChatReply, Exchange, key_in_text
 from agentzaaheen.core.policy import Verdict
 from agentzaaheen.core.registry import Kind
 from agentzaaheen.core.sdk import SourceError, elapsed_ms, failed, get_logger, say, span, traceparent
@@ -207,6 +217,35 @@ class ChatBackend(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class CloudState:
+    """Where one cloud model of the chat stands: whose it is, its key saved, its notice accepted."""
+
+    provider: str  # "anthropic" or "openai"
+    key_saved: bool
+    accepted: bool
+
+
+class CloudChats(Protocol):
+    """The chat's cloud models on the owner's own key (V1-REVIEW item 7; ``LaptopCloudChats`` in real use)."""
+
+    def offers(self) -> frozenset[str]:
+        """The menu ids that can be set up here (``cloud-claude``, ``cloud-gpt``)."""
+        ...
+
+    async def state(self, model_id: str) -> CloudState:
+        """Whether that model's key is saved and its notice accepted (read now; may raise ``StoreError``)."""
+        ...
+
+    def backend(self, model_id: str) -> ChatBackend:
+        """The chat on that model, every reply cleared by the model gate."""
+        ...
+
+    async def accept(self, model_id: str) -> bool:
+        """Record that the person acting read the notice and said yes; ``False`` if their role may not."""
+        ...
+
+
 class RegistrySwitches(Protocol):
     """The Customize page's switches (``api.registry.DashboardSwitches`` in real use)."""
 
@@ -272,14 +311,32 @@ class _Queue:
 _SERVER_ERROR = 500
 
 
-def _connected(models: ModelList, chat: ChatBackend | None) -> ModelList:
-    """The menu with exactly the connected model marked available."""
-    return ModelList(
-        models=tuple(
-            m.model_copy(update={"available": chat is not None and m.id == chat.model_id})
-            for m in models.models
+def _connected(
+    models: ModelList, chat: ChatBackend | None, clouds: dict[str, CloudState | None] | None = None
+) -> ModelList:
+    """The menu with exactly the connected models marked available, and what each cloud one still needs.
+
+    ``clouds`` is where each cloud model that can be set up stands (``None``: it could not be read now,
+    so it is not available and nothing is offered for it).
+    """
+    found = clouds or {}
+
+    def marked(m: ModelChoice) -> ModelChoice:
+        if m.id not in found:
+            return m.model_copy(update={"available": chat is not None and m.id == chat.model_id})
+        state = found[m.id]
+        if state is None:
+            return m.model_copy(update={"available": False})
+        return m.model_copy(
+            update={
+                "available": state.key_saved and state.accepted,
+                "provider": state.provider,
+                "needs_key": not state.key_saved,
+                "needs_notice": not state.accepted,
+            }
         )
-    )
+
+    return ModelList(models=tuple(marked(m) for m in models.models))
 
 
 def _refuse_foreign(request: Request) -> None:
@@ -541,6 +598,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     static_dir: Path | None = None,
     sites: Sites | None = None,
     chat: ChatBackend | None = None,
+    cloud: CloudChats | None = None,
+    openai_key: ClaudeKeys | None = None,
     registry: RegistryPage | Callable[[], RegistryPage] | None = None,
     switches: RegistrySwitches | None = None,
     workspaces: WorkspaceDirectory | None = None,
@@ -644,6 +703,10 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``on_start`` runs once the server is up, inside its event loop (the morning job starts there);
     ``on_close`` runs when the server stops (the laptop database's pool is closed there).
 
+    ``cloud`` lets the chat answer with Claude or GPT on the owner's own key (V1-REVIEW item 7), and
+    ``openai_key`` saves the OpenAI key the same way as the Claude key (with a database); without them
+    those models answer ``chat.not_connected``.
+
     Without ``chat`` the chat route answers ``chat.not_connected``. ``registry`` is
     what the Customize page shows: a page, or a function asked on each read (so a connector
     judged from cards that sync after start shows as it stands now); without it the page is empty.
@@ -704,9 +767,33 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     def get_workspace(workspace: InWorkspace) -> ProjectDetail:
         return detail_of(workspace)
 
+    async def cloud_states() -> dict[str, CloudState | None]:
+        if cloud is None:
+            return {}
+        states: dict[str, CloudState | None] = {}
+        for model_id in sorted(cloud.offers()):
+            try:
+                states[model_id] = await cloud.state(model_id)
+            except StoreError as exc:  # shown as not available, never as ready
+                say(log, "chat_cloud_state_unreadable", model=model_id, code=exc.code.value)
+                states[model_id] = None
+        return states
+
     @app.get("/api/models")
-    def list_models() -> ModelList:
-        return _connected(portfolio.models(), chat)
+    async def list_models() -> ModelList:
+        return _connected(portfolio.models(), chat, await cloud_states())
+
+    @app.post("/api/chat/cloud/{model_id}/accept", dependencies=[Depends(_refuse_foreign)])
+    async def accept_cloud_notice(model_id: str) -> ModelList:
+        if cloud is None or model_id not in cloud.offers():
+            raise HTTPException(status_code=404, detail="chat.unknown_model")
+        try:
+            accepted = await cloud.accept(model_id)
+        except StoreError:
+            raise HTTPException(status_code=503, detail="chat.store_unavailable") from None
+        if not accepted:
+            raise HTTPException(status_code=403, detail="cloud_chat.not_allowed")
+        return _connected(portfolio.models(), chat, await cloud_states())
 
     _registry_routes(app, page, switches)
     _passkey_routes(app, switches, session, frozenset(ip_address(peer) for peer in local_peers))
@@ -720,6 +807,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     timeline_routes(app, timeline)
     log_routes(app, logs)
     claude_key_routes(app, claude_key, _refuse_foreign)
+    openai_key_routes(app, openai_key, _refuse_foreign)
     server_token_routes(app, server_token, _refuse_foreign)
     model_key_routes(app, model_key, _refuse_foreign)
     custom_mcp_routes(app, custom_mcp, _refuse_foreign)
@@ -779,13 +867,14 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         *,
         more: MoreDocuments | None = None,
     ) -> ChatAnswer:
-        if chat is None or question.model_id != chat.model_id:
-            raise HTTPException(status_code=503, detail="chat.not_connected")
+        model, on_cloud = await chosen(question.model_id)
+        if on_cloud:
+            more = None  # Our server folders' passages never go to a cloud model (F18 slice 3a)
         # The question runs as its own task, so Stop can drop it: cancelling it closes the call to the
         # model (which then stops working on it), frees the turn for the next question, and keeps nothing.
         task = asyncio.create_task(
             answered_by(
-                chat,
+                model,
                 question,
                 facts=facts,
                 sample=sample,
@@ -805,6 +894,34 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         finally:
             in_chat[where].discard(task)
             stopped.discard(task)
+
+    def no_keys(question: ChatQuestion, workspace: WorkspaceRow | None) -> None:
+        """A key pasted by mistake goes nowhere (V1-REVIEW item 7).
+
+        Asked first: before any document search (which reads the question with our meaning model), any chat
+        model, any record, or any log line with it.
+        """
+        if key_in_text(question.question):
+            say(log, "chat_key_in_question", workspace=_where(workspace))
+            raise HTTPException(status_code=422, detail="chat.key_in_question")
+
+    async def chosen(model_id: str) -> tuple[ChatBackend, bool]:
+        """The model the question asked for, and whether it is a cloud one; refused if it cannot answer."""
+        if chat is not None and model_id == chat.model_id:
+            return chat, False
+        if cloud is None or model_id not in cloud.offers():
+            raise HTTPException(status_code=503, detail="chat.not_connected")
+        try:
+            state = await cloud.state(model_id)
+        except StoreError:
+            raise HTTPException(status_code=503, detail="chat.store_unavailable") from None
+        if not state.key_saved:
+            say(log, "chat_cloud_not_ready", model=model_id, reason="no key is saved for it")
+            raise HTTPException(status_code=409, detail="chat.needs_key")
+        if not state.accepted:
+            say(log, "chat_cloud_not_ready", model=model_id, reason="its notice was not accepted yet")
+            raise HTTPException(status_code=409, detail="chat.needs_notice")
+        return cloud.backend(model_id), True
 
     async def answered_by(  # noqa: PLR0913  # the model, then what answer() was given
         chat: ChatBackend,
@@ -843,7 +960,9 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
                 )
             except SourceError as exc:
                 say(log, "chat_failed", code=exc.reason_code, status=exc.status)
-                raise HTTPException(status_code=502, detail=exc.reason_code) from None
+                # The model gate's refusals (customer data, the cap) are decisions, not a broken model.
+                status = 409 if exc.reason_code.startswith("model.") else 502
+                raise HTTPException(status_code=status, detail=exc.reason_code) from None
             used = [*reply.used, *(d for d in documents.labels if d not in reply.used)]
             answered = ChatAnswer(
                 model_id=chat.model_id, answer=reply.answer, from_sample=sample, used=tuple(used[:8])
@@ -871,6 +990,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
 
     @app.post("/api/chat", dependencies=[Depends(_refuse_foreign)])
     async def ask_the_board(question: ChatQuestion) -> ChatAnswer:
+        no_keys(question, None)
         projects = tuple(listed for listed in portfolio.projects() if directory.find(listed.id) is not None)
         facts = portfolio_facts(projects)
         found = [] if company is None else await company.search(question.question)
@@ -879,6 +999,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
 
     @app.post("/api/workspaces/{slug}/chat", dependencies=[Depends(_refuse_foreign)])
     async def ask_a_workspace(question: ChatQuestion, workspace: InWorkspace) -> ChatAnswer:
+        no_keys(question, workspace)
         detail = detail_of(workspace)
         facts = project_facts(detail)
         found = [] if knowledge is None else await knowledge.search(workspace, question.question)

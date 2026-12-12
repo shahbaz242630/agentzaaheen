@@ -1057,7 +1057,10 @@
         "where": "local",
         "available": false,
         "default": true,
-        "note": "Free and open."
+        "note": "Free and open.",
+        "provider": null,
+        "needs_key": false,
+        "needs_notice": false
       },
       {
         "id": "cloud-claude",
@@ -1065,7 +1068,10 @@
         "where": "cloud",
         "available": false,
         "default": false,
-        "note": "Opt-in. Never sees customer data. Needs a key in the vault."
+        "note": "Opt-in. Never sees customer data. Needs a key in the vault.",
+        "provider": null,
+        "needs_key": false,
+        "needs_notice": false
       },
       {
         "id": "cloud-gpt",
@@ -1073,7 +1079,10 @@
         "where": "cloud",
         "available": false,
         "default": false,
-        "note": "Opt-in. Never sees customer data. Needs a key in the vault."
+        "note": "Opt-in. Never sees customer data. Needs a key in the vault.",
+        "provider": null,
+        "needs_key": false,
+        "needs_notice": false
       }
     ]
   },

@@ -190,6 +190,7 @@ from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_sta
 from tools.dashboard_ask import LaptopAsk
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
 from tools.dashboard_chats import ChatSweep
+from tools.dashboard_cloud_chat import LaptopCloudChats, LaptopOpenAIKeys
 from tools.dashboard_connections import (
     ConnectionsWiring,
     Vaulted,
@@ -1189,12 +1190,21 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and sign_in_gate is not None
         else None
     )
+    # Claude or GPT in the chat on the owner's own key (V1-REVIEW item 7): offered once the key is saved and
+    # its notice accepted; every reply cleared by the model gate (customer data, the monthly cap).
+    cloud = (
+        LaptopCloudChats(switches, keyring, clock=clock, transport=transport)
+        if switches is not None
+        else None
+    )
     app = create_app(
         chosen,
         static_dir=static_dir,
         sites=sites,
         site_address=site_address,
         chat=chat,
+        cloud=cloud,
+        openai_key=LaptopOpenAIKeys(cloud) if cloud is not None else None,
         registry=page,
         switches=switches,
         workspaces=directory,

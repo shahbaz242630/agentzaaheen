@@ -115,3 +115,35 @@ def test_a_database_that_does_not_answer_is_said_plainly() -> None:
     fake.broken = True
     response = client(fake).get("/api/claude-key")
     assert (response.status_code, response.json()) == (503, {"detail": "claude_key.store_unavailable"})
+
+
+# ---- the OpenAI key (the chat's GPT, V1-REVIEW item 7): the same routes at /api/openai-key
+
+OPENAI_KEY = "sk-proj-" + "q" * 40  # built here, never a real key
+
+
+def openai_client(keys: FakeKeys | None) -> TestClient:
+    return TestClient(create_app(SamplePortfolio(NOW), openai_key=keys), base_url="http://127.0.0.1")
+
+
+def test_the_openai_key_is_saved_the_same_way_with_its_own_codes() -> None:
+    fake = FakeKeys()
+    c = openai_client(fake)
+    assert c.get("/api/openai-key").json()["saved"] is False
+    unsigned = post(c, "/api/openai-key", {"key": KEY})
+    assert (unsigned.status_code, unsigned.json()) == (409, {"detail": "openai_key.needs_passkey"})
+    bad = post(c, "/api/openai-key", {"key": OPENAI_KEY, "credential": SIGNED})  # fake: Claude's only
+    assert (bad.status_code, bad.json()) == (409, {"detail": "openai_key.bad_key"})
+    assert OPENAI_KEY not in bad.text
+    assert post(c, "/api/openai-key", {"key": KEY, "credential": SIGNED}).json()["saved"] is True
+    assert c.get("/api/claude-key").json()["switches"] is False  # a separate key from Claude's
+
+
+def test_without_a_database_the_openai_key_cannot_be_saved_here() -> None:
+    c = openai_client(None)
+    refused = post(c, "/api/openai-key/options", {"key": OPENAI_KEY})
+    assert (refused.status_code, refused.json()) == (503, {"detail": "openai_key.read_only"})
+    fake = FakeKeys()
+    fake.broken = True
+    response = openai_client(fake).get("/api/openai-key")
+    assert (response.status_code, response.json()) == (503, {"detail": "openai_key.store_unavailable"})

@@ -294,6 +294,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
           key={slug ?? "board"}
           threads={threads}
           models={models}
+          onModels={setModels}
           projectId={slug}
           projectName={slug === null ? null : nameOf(slug)}
         />

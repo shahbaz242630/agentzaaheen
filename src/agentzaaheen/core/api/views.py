@@ -163,6 +163,11 @@ class ModelChoice(_View):
     available: bool
     default: bool
     note: str = Field(max_length=120)
+    # A cloud model the chat can set up (V1-REVIEW item 7): whose it is, and what it still needs before it
+    # answers (its key saved in the vault, the notice that questions and facts go to that company accepted).
+    provider: Literal["anthropic", "openai"] | None = None
+    needs_key: bool = False
+    needs_notice: bool = False
 
 
 class ModelList(_View):

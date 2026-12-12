@@ -75,6 +75,11 @@ export const ModelChoice = z.strictObject({
   available: z.boolean(),
   default: z.boolean(),
   note: z.string(),
+  // A cloud model the chat can set up (V1-REVIEW item 7): whose it is, and what it still needs before it
+  // answers (its key in the vault, the notice that questions and facts go to that company accepted).
+  provider: z.enum(["anthropic", "openai"]).nullable(),
+  needs_key: z.boolean(),
+  needs_notice: z.boolean(),
 });
 export type ModelChoice = z.infer<typeof ModelChoice>;
 
@@ -1666,6 +1671,15 @@ export const api = {
     postJson("/api/claude-key", { key, credential }, ClaudeKeyStatus),
   claudeKeyOptions: async (key: string) =>
     (await postJson("/api/claude-key/options", { key }, PasskeyOptions)).options,
+  // The OpenAI key (the chat's GPT, V1-REVIEW item 7): saved the same way as the Claude key.
+  openaiKey: () => getJson("/api/openai-key", ClaudeKeyStatus),
+  saveOpenAIKey: (key: string, credential?: unknown) =>
+    postJson("/api/openai-key", { key, credential }, ClaudeKeyStatus),
+  openaiKeyOptions: async (key: string) =>
+    (await postJson("/api/openai-key/options", { key }, PasskeyOptions)).options,
+  // The one-time notice that a cloud model's questions and facts go to Anthropic or OpenAI: the menu after.
+  acceptCloudNotice: async (modelId: string) =>
+    (await postJson(`/api/chat/cloud/${encodeURIComponent(modelId)}/accept`, {}, ModelList)).models,
   // The server access token: two parts, saved the same way as the Claude key.
   serverToken: () => getJson("/api/server-token", ServerTokenStatus),
   saveServerToken: (client_id: string, client_secret: string, credential?: unknown) =>

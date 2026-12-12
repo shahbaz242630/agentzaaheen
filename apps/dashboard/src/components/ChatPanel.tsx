@@ -3,7 +3,9 @@ import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } fr
 
 import { ApiError, api, type ChatAnswer, type ModelChoice } from "../api";
 import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, type Message, SAMPLE_NOTE } from "../chatThreads";
-import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, FOCUS_RING, LABEL } from "./ui/controlStyles";
+import { type FoundKey, PROVIDER_NAME, findKey } from "../keyShapes";
+import { ChatCloudSetup } from "./ChatCloudSetup";
+import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, FOCUS_RING, LABEL, NOTE_WARN } from "./ui/controlStyles";
 
 export { DOCUMENT_SAMPLE_NOTE, SAMPLE_NOTE };
 
@@ -48,9 +50,34 @@ export function splitUsed(text: string): { body: string; used: string[] } {
 // What went wrong, in words: the server sends a code, never the question or answer.
 export function failureReply(error: unknown, model: ModelChoice | undefined, projectName: string | null): string {
   const reason = error instanceof ApiError ? error.code : null;
+  const who = model?.label ?? "The model";
   switch (reason) {
     case "chat.not_connected":
       return notConnectedReply(model, projectName);
+    case "chat.key_in_question":
+      return "That looked like a secret key, so it was not sent to any model and not kept in this chat.";
+    case "chat.needs_key":
+    case "chat.needs_notice":
+      return `${who} is not set up yet. Finish the box above the chat, then ask again.`;
+    case "model.customer_data":
+      return (
+        `Not sent to ${who}: the question, this conversation or the project facts hold a customer's details, ` +
+        "or the customer-name check is not set up yet (Customize, Settings, Customer names). Start a New chat " +
+        "without them, or ask the local model."
+      );
+    case "model.secret":
+      return `Not sent to ${who}: something in this conversation looks like a secret key. Start a New chat.`;
+    case "model.use_cap_reached":
+    case "model.total_stop_reached":
+      return "This month's limit for cloud models is reached, so nothing was sent. The local model still answers.";
+    case "model.declined":
+      return `${who} declined to answer this one. Try asking another way.`;
+    case "net.auth":
+      return model?.where === "cloud"
+        ? `${who} refused the saved key. Paste a new key in the box above.`
+        : "The model server refused our key. Check the model key under Customize, Keys.";
+    case "net.rate_limited":
+      return `${who} is busy right now. Ask again in a minute.`;
     case "chat.stopped":
       return "Stopped. Nothing from this question was kept.";
     case "chat.busy":
@@ -69,15 +96,23 @@ interface Props {
   projectId: string | null;
   projectName: string | null;
   threads: ChatThreads; // every chat's conversation, kept while signed in (F19 slice 3)
+  onModels?: (models: ModelChoice[]) => void; // the menu after a cloud model's key or notice (V1-REVIEW 7)
+}
+
+// Whether a cloud model still needs its key or its notice before it can answer.
+function needsSetup(model: ModelChoice | undefined): boolean {
+  return model?.provider != null && (model.needs_key || model.needs_notice);
 }
 
 const ICON_BUTTON = "size-[42px] shrink-0 px-0 py-0";
 
-export function ChatPanel({ models, projectId, projectName, threads }: Props) {
+export function ChatPanel({ models, projectId, projectName, threads, onModels }: Props) {
   // Never fall back to an arbitrary (possibly cloud) model: only the local default.
   const fallback = models.find((m) => m.default && m.where === "local");
   const [modelId, setModelId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  // A key caught in the chat box (V1-REVIEW item 7): never sent, never kept; offered to the key box instead.
+  const [caught, setCaught] = useState<FoundKey | null>(null);
   const thread = useSyncExternalStore(threads.subscribe, () => threads.get(projectId));
   const { messages, waiting, loading, note } = thread;
   const endRef = useRef<HTMLDivElement>(null);
@@ -96,9 +131,24 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
     if (end !== null && "scrollIntoView" in end) end.scrollIntoView({ block: "end" });
   }, [messages]);
 
+  // A key in the chat box goes nowhere: the box is emptied and, for a Claude or OpenAI key, that model's key
+  // box opens with it, so it can be saved in the vault instead.
+  function caughtKey(found: FoundKey) {
+    setDraft("");
+    setCaught(found);
+    const target = found.provider === null ? undefined : models.find((m) => m.provider === found.provider);
+    if (target !== undefined) setModelId(target.id);
+  }
+
   function send(text: string) {
     const question = text.trim();
     if (question === "" || waiting) return;
+    const found = findKey(question);
+    if (found !== null) {
+      caughtKey(found);
+      return;
+    }
+    if (needsSetup(model)) return; // the box above the chat says what is missing
     setDraft("");
     if (model?.available !== true) {
       threads.say(projectId, question, notConnectedReply(model, projectName));
@@ -141,6 +191,7 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
             value={model?.id ?? ""}
             onChange={(event) => {
               setModelId(event.target.value);
+              setCaught(null);
             }}
             className={`${FIELD} py-[7px]`}
           >
@@ -148,7 +199,7 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
               <option key={m.id} value={m.id}>
                 {m.label}
                 {m.default ? " · default" : ""}
-                {m.available ? "" : " · not connected"}
+                {m.available ? "" : m.provider != null && (m.needs_key || m.needs_notice) ? " · set up" : " · not connected"}
               </option>
             ))}
           </select>
@@ -161,6 +212,42 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
           )}
         </div>
       </header>
+
+      {caught !== null && (
+        <div role="alert" className={`${NOTE_WARN} mx-4 mt-3 flex flex-col gap-2`}>
+          <p>
+            {caught.provider === null
+              ? "That looks like a secret key, so it was not sent to any model and not kept in this chat. If it is a real key, it is safest to replace it where it came from."
+              : `That looks like your ${PROVIDER_NAME[caught.provider]} key, so it was not sent to any model and not kept in this chat. Save it in the box below instead.`}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setCaught(null);
+            }}
+            className={`${BUTTON_GHOST} self-start`}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {model?.provider != null && (needsSetup(model) || caught?.provider === model.provider) && (
+        <ChatCloudSetup
+          key={`${model.id}-${caught?.key ?? ""}`}
+          model={caught?.provider === model.provider ? { ...model, needs_key: true } : model}
+          provider={model.provider}
+          localLabel={fallback?.label ?? "the local model"}
+          caughtKey={caught?.provider === model.provider ? caught.key : null}
+          onModels={(next) => {
+            setCaught(null);
+            onModels?.(next);
+          }}
+          onLocal={() => {
+            setCaught(null);
+            setModelId(fallback?.id ?? null);
+          }}
+        />
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-[18px]" aria-live="polite">
         {note !== null && <p className="text-xs text-muted">{note}</p>}
@@ -212,6 +299,13 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
           onChange={(event) => {
             setDraft(event.target.value);
           }}
+          onPaste={(event) => {
+            // Caught as it is pasted, so a key never even sits in the chat box.
+            const found = findKey(event.clipboardData.getData("text"));
+            if (found === null) return;
+            event.preventDefault();
+            caughtKey(found);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
@@ -245,7 +339,7 @@ export function ChatPanel({ models, projectId, projectName, threads }: Props) {
           <button
             type="submit"
             aria-label="Send"
-            disabled={draft.trim() === ""}
+            disabled={draft.trim() === "" || needsSetup(model)}
             className={`${BUTTON_PRIMARY} ${ICON_BUTTON}`}
           >
             <SendHorizontal className="size-4" aria-hidden="true" />

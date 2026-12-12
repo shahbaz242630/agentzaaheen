@@ -6,7 +6,17 @@ import { ChatThreads } from "../chatThreads";
 import { answerText, ChatPanel, splitUsed } from "./ChatPanel";
 
 const MODELS: ModelChoice[] = [
-  { id: "local-gemma", label: "Gemma (local)", where: "local", available: false, default: true, note: "On this laptop." },
+  {
+    id: "local-gemma",
+    label: "Gemma (local)",
+    where: "local",
+    available: false,
+    default: true,
+    note: "On this laptop.",
+    provider: null,
+    needs_key: false,
+    needs_notice: false,
+  },
 ];
 
 afterEach(() => {

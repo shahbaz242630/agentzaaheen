@@ -910,6 +910,46 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="Saving the Claude API key ended as {verdict}.",
         why="The Chairman saved the Claude key on the Customize page; the audit log keeps the same decision.",
     ),
+    "openai_key_decided": LogEvent(
+        "info",
+        what="Saving the OpenAI API key ended as {verdict}.",
+        why="Someone saved the OpenAI key from the chat (for GPT); the audit log keeps the same decision.",
+    ),
+    "cloud_chat_notice_decided": LogEvent(
+        "info",
+        what="The notice that the chat's questions and project facts go to {source} ended as {verdict}.",
+        why="A cloud model answers in the chat only after an owner or admin has read that notice and said "
+        "yes; the audit log keeps the same decision.",
+    ),
+    "chat_key_in_question": LogEvent(
+        "warning",
+        what="A question in the chat looked like it held a secret key, so it was not sent to any model and "
+        "not kept.",
+        why="A key pasted into the chat by mistake must never reach a model or the chat history; the page "
+        "offers to save it in the vault instead.",
+        next="If it was a real key, save it in the box the chat shows (or replace it if it was shared).",
+    ),
+    "chat_cloud_not_ready": LogEvent(
+        "info",
+        what="A question for {model} was not sent: {reason}.",
+        why="A cloud model answers in the chat only once its key is saved and its notice was accepted.",
+        next="Add the key, or accept the notice, in the box the chat shows.",
+    ),
+    "chat_cloud_state_unreadable": LogEvent(
+        "warning",
+        what="Whether {model} has its key and notice could not be read ({code}), so it shows as not "
+        "available.",
+        why="The laptop database did not answer; a cloud model is never offered on a guess.",
+        next=_SEE_DASHBOARD,
+    ),
+    "chat_cloud_refused": LogEvent(
+        "warning",
+        what="A question for {model} was not sent: the model gate said {reason}.",
+        why="Every cloud call is checked first for secrets, customer data and the monthly spend cap; "
+        "nothing is trimmed and nothing goes to another model instead.",
+        next="Start a New chat without the customer's details, wait for next month's cap, or use the local "
+        "model.",
+    ),
     "server_token_decided": LogEvent(
         "info",
         what="Saving the server access token ended as {verdict}.",

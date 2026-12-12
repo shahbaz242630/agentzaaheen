@@ -15,6 +15,10 @@ the broker's :class:`~agentzaaheen.core.broker.SealedSlot`, handed in as a
 :class:`KeySlot`, so the web layer that uses this cannot reach the vault even
 indirectly. Opening (:meth:`ClaudeKeyControl.key_source`) reads the key fresh for
 each call, so a replaced key is used at once and nothing keeps a copy.
+
+The OpenAI key (the chat's GPT, V1-REVIEW item 7) is saved on exactly the same
+path, as another :class:`KeyKind`: its own slot ``openai`` / ``api_key``, its
+own challenge purpose, audit action, log line and codes (``openai_key.*``).
 """
 
 from __future__ import annotations
@@ -41,8 +45,39 @@ from agentzaaheen.core.store import AllSealedSecrets, Database
 CONNECTOR = "claude"
 NAME = "api_key"
 KEY_PREFIX = "sk-ant-"
+OPENAI_KEY_PREFIX = "sk-"
 MAX_KEY_CHARS = 512
 _HASH_CHARS = 16  # 64 bits of SHA-256: enough to tell keys apart, far too little to learn anything
+
+
+@dataclass(frozen=True)
+class KeyKind:
+    """Which provider's key one control saves: its slot, how it is checked, and the names it goes by."""
+
+    connector: str  # the vault slot's connector (its name is always ``api_key``)
+    prefix: str  # every key of this provider starts with it
+    not_prefix: str | None  # a key starting with this is another provider's (an OpenAI key is never sk-ant-)
+    label: str  # the provider's name in a refusal's few words
+    code: str  # the codes' and audit action's start: ``claude_key`` -> ``claude_key.saved``
+    tag: str  # the challenge purpose's middle part: ``step:<tag>:...``
+
+
+CLAUDE = KeyKind(
+    connector=CONNECTOR,
+    prefix=KEY_PREFIX,
+    not_prefix=None,
+    label="Claude",
+    code="claude_key",
+    tag="claude-key",
+)
+OPENAI = KeyKind(
+    connector="openai",
+    prefix=OPENAI_KEY_PREFIX,
+    not_prefix=KEY_PREFIX,
+    label="OpenAI",
+    code="openai_key",
+    tag="openai-key",
+)
 
 
 class ClaudeKeyVerdict(StrEnum):
@@ -73,23 +108,30 @@ class KeySlot(Protocol):
         ...
 
 
-def key_problem(raw: str) -> str | None:
-    """Why ``raw`` cannot be a Claude API key, in a few words; ``None`` if it may be one."""
+def key_problem(raw: str, kind: KeyKind = CLAUDE) -> str | None:
+    """Why ``raw`` cannot be ``kind``'s API key, in a few words; ``None`` if it may be one."""
     if not raw:
         return "it is empty"
     if len(raw) > MAX_KEY_CHARS:
         return "it is too long"
     if not raw.isascii() or not raw.isprintable() or " " in raw:
         return "it contains spaces or control characters"
-    if not raw.startswith(KEY_PREFIX):
-        return f"Claude API keys start with {KEY_PREFIX}"
+    if not raw.startswith(kind.prefix) or len(raw) == len(kind.prefix):
+        return f"{kind.label} API keys start with {kind.prefix}"
+    if kind.not_prefix is not None and raw.startswith(kind.not_prefix):
+        return f"that is not an {kind.label} key"
     return None
 
 
-def purpose(workspace_id: UUID, key: SecretStr) -> str:
+def purpose(workspace_id: UUID, key: SecretStr, kind: KeyKind = CLAUDE) -> str:
     """The challenge's purpose: names this save of this key, so its signature fits nothing else."""
     digest = hashlib.sha256(key.get_secret_value().encode("utf-8")).hexdigest()[:_HASH_CHARS]
-    return f"step:claude-key:{workspace_id}:{digest}"
+    return f"step:{kind.tag}:{workspace_id}:{digest}"
+
+
+def verdict_code(verdict: ClaudeKeyVerdict, kind: KeyKind = CLAUDE) -> str:
+    """The code a verdict goes by for ``kind`` (``openai_key.saved``); the Claude key's are the enum's own."""
+    return f"{kind.code}.{verdict.name.lower()}"
 
 
 @dataclass(frozen=True)
@@ -102,9 +144,12 @@ class ClaudeKeyStatus:
 
 
 class ClaudeKeyControl:
-    """Save the Claude key (with a passkey step-up) and open it for one call. As the person acting."""
+    """Save the Claude key (with a passkey step-up) and open it for one call. As the person acting.
 
-    def __init__(  # noqa: PLR0913  # the database, whose key, its slot, the passkey, the time
+    With ``kind=OPENAI`` it is the OpenAI key's control: the same path, the OpenAI key's slot and names.
+    """
+
+    def __init__(  # noqa: PLR0913  # the database, whose key, its slot, the passkey, the time, which key
         self,
         db: Database,
         tenant_id: UUID,
@@ -113,6 +158,7 @@ class ClaudeKeyControl:
         slot: KeySlot,
         passkeys: PasskeyApprovals,
         clock: Callable[[], datetime],
+        kind: KeyKind = CLAUDE,
     ) -> None:
         self._tenant = db.scoped(tenant_id)
         self._ledger = Ledger(db, tenant_id)
@@ -120,6 +166,12 @@ class ClaudeKeyControl:
         self._slot = slot
         self._passkeys = passkeys
         self._clock = clock
+        self._kind = kind
+
+    @property
+    def kind(self) -> KeyKind:
+        """Which provider's key this control saves."""
+        return self._kind
 
     async def status(self) -> ClaudeKeyStatus:
         """Whether the vault is ready and a key is saved (read without opening it)."""
@@ -127,17 +179,17 @@ class ClaudeKeyControl:
             cred.updated_at
             for cred in await AllSealedSecrets(self._tenant).dates()
             if (cred.slot.project_id, cred.slot.connector, cred.slot.name)
-            == (self._workspace, CONNECTOR, NAME)
+            == (self._workspace, self._kind.connector, NAME)
         ]
         return ClaudeKeyStatus(vault=self._slot.ready, saved=bool(saved), saved_at=max(saved, default=None))
 
     async def options(self, key: SecretStr) -> dict[str, Any]:
         """Options for Windows Hello to sign saving exactly ``key``; refused first if bad or no vault."""
         if not self._slot.ready:
-            raise PasskeyError(ClaudeKeyVerdict.NO_VAULT.value)
-        if key_problem(key.get_secret_value()) is not None:
-            raise PasskeyError(ClaudeKeyVerdict.BAD_KEY.value)
-        return await self._passkeys.step_up_options(purpose(self._workspace, key))
+            raise PasskeyError(verdict_code(ClaudeKeyVerdict.NO_VAULT, self._kind))
+        if key_problem(key.get_secret_value(), self._kind) is not None:
+            raise PasskeyError(verdict_code(ClaudeKeyVerdict.BAD_KEY, self._kind))
+        return await self._passkeys.step_up_options(purpose(self._workspace, key, self._kind))
 
     async def save(
         self, key: SecretStr, credential: dict[str, Any] | None, *, principal: Principal
@@ -146,35 +198,41 @@ class ClaudeKeyControl:
         now = self._clock()
         if not self._slot.ready:
             return await self._decided(ClaudeKeyVerdict.NO_VAULT, now, principal)
-        if key_problem(key.get_secret_value()) is not None:
+        if key_problem(key.get_secret_value(), self._kind) is not None:
             return await self._decided(ClaudeKeyVerdict.BAD_KEY, now, principal)
         if not may_on_dashboard(principal.role, Operation.SAVE_KEY, now):
             return await self._decided(ClaudeKeyVerdict.NOT_ALLOWED, now, principal)
         if credential is None:
             return ClaudeKeyVerdict.NEEDS_PASSKEY
-        if await self._passkeys.step_up(purpose(self._workspace, key), credential, by=principal) is None:
+        signed = purpose(self._workspace, key, self._kind)
+        if await self._passkeys.step_up(signed, credential, by=principal) is None:
             return await self._decided(ClaudeKeyVerdict.PASSKEY_FAILED, now, principal)
         await self._slot.save(key)
         return await self._decided(ClaudeKeyVerdict.SAVED, now, principal)
 
     def key_source(self) -> Callable[[], Awaitable[SecretStr]]:
-        """The Claude door's key source: the sealed key, opened for one call (fails closed)."""
+        """The door's key source: the sealed key, opened for one call (fails closed)."""
         return self._slot.open
 
     async def _decided(
         self, verdict: ClaudeKeyVerdict, now: datetime, principal: Principal
     ) -> ClaudeKeyVerdict:
-        say(get_logger("agentzaaheen.claude_key"), "claude_key_decided", verdict=verdict.value)
+        code = verdict_code(verdict, self._kind)
+        log = get_logger("agentzaaheen.claude_key")
+        if self._kind is OPENAI:
+            say(log, "openai_key_decided", verdict=code)
+        else:
+            say(log, "claude_key_decided", verdict=code)
         await self._ledger.record(
             AuditDraft(
                 at=now,
                 actor=principal.actor,
-                action="claude_key.save",
+                action=f"{self._kind.code}.save",
                 outcome=AuditOutcome.ALLOW if verdict is ClaudeKeyVerdict.SAVED else AuditOutcome.DENY,
-                reason_code=verdict.value,
+                reason_code=code,
                 correlation_id=uuid4(),
                 project_id=self._workspace,
-                target_ref=f"credential:{CONNECTOR}:{NAME}",
+                target_ref=f"credential:{self._kind.connector}:{NAME}",
             )
         )
         return verdict
