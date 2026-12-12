@@ -229,47 +229,14 @@ describe("BoardPanel", () => {
     body: "Email report, Tue 8 Dec, for Eva.\n\n2 waiting for a person.\n\nWhich emails wait is shown to owners and admins.",
     detail_hidden: true,
   };
-  const full: BoardMessage = {
-    ...counts,
-    body: 'Email report, Tue 8 Dec, for Eva.\n\nWaiting for a person:\n- L4 · 7 Dec 09:00 · customer@example.com · "<b>Refund</b>"',
-    detail_hidden: false,
-  };
 
-  it("names the morning email report and shows the waiting emails to an owner who asks, as plain text", async () => {
-    const fetch = vi.fn((path: string) =>
-      Promise.resolve(
-        new Response(JSON.stringify({ messages: path.endsWith("/email-reports/read") ? [full] : [counts, request] }), {
-          status: 200,
-        }),
-      ),
-    );
-    vi.stubGlobal("fetch", fetch);
-    const { container } = render(<BoardPanel slug="eva" name="Eva" />);
-    const talks = await screen.findByRole("list", { name: "Conversations" });
-    expect(talks).toHaveTextContent("Email report (written by code) · Discussion");
-    expect(talks).not.toHaveTextContent("customer@example.com");
-    fireEvent.click(screen.getByRole("button", { name: "Show the waiting emails" }));
-    expect(await screen.findByText(/customer@example\.com/)).toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith("/api/workspaces/eva/board/email-reports/read", expect.anything());
-    expect(container.querySelector("b")).toBeNull(); // a subject's markup stays text
-    expect(screen.queryByRole("button", { name: "Show the waiting emails" })).toBeNull();
-  });
-
-  it("tells a member that only owners and admins see which emails wait", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((path: string) =>
-        Promise.resolve(
-          path.endsWith("/email-reports/read")
-            ? new Response(JSON.stringify({ detail: "board.not_allowed" }), { status: 403 })
-            : new Response(JSON.stringify({ messages: [counts] }), { status: 200 }),
-        ),
-      ),
-    );
+  it("leaves the morning email report out and says it is on the Email tab", async () => {
+    serve(200, { messages: [counts, request] });
     render(<BoardPanel slug="eva" name="Eva" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Show the waiting emails" }));
-    expect(await screen.findByText("Only the project's owners and admins see which emails wait.")).toBeInTheDocument();
-    expect(screen.getByText(/2 waiting for a person/)).toBeInTheDocument();
+    const talks = await screen.findByRole("list", { name: "Conversations" });
+    expect(talks).not.toHaveTextContent("Email report");
+    expect(screen.getByText("The daily email report is on the Email tab.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show the waiting emails" })).toBeNull();
   });
 
   it("refuses a reply that is not a board", async () => {

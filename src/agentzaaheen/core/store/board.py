@@ -169,6 +169,11 @@ FROM agentzaaheen.board_messages
 """
 _NEWEST = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 ORDER BY seq DESC LIMIT $4"
 _ONE = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 AND id = $4"
+# The morning email reports only, newest first (the Email tab's date picker reads them by day).
+_EMAIL_REPORTS = (
+    _COLUMNS
+    + "WHERE tenant_id = $1 AND project_id = $2 AND author = 'system:email-report' ORDER BY seq DESC LIMIT $4"
+)
 # What runs read: never the email report (it is for people, and it holds outsiders' words).
 _READABLE = (
     _COLUMNS
@@ -269,6 +274,13 @@ class Board:
         _check_limit(limit)
         async with self._scope.connection() as conn:
             rows = await conn.fetch(_NEWEST, *self._key, now, limit)
+        return [BoardMessage.model_validate(dict(row)) for row in rows]
+
+    async def email_reports(self, limit: int = MAX_READ) -> list[BoardMessage]:
+        """The newest morning email reports only, newest first (at most :data:`MAX_READ`, one a day)."""
+        _check_limit(limit)
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_EMAIL_REPORTS, *self._key, None, limit)
         return [BoardMessage.model_validate(dict(row)) for row in rows]
 
     async def get(self, message_id: UUID, *, now: datetime) -> BoardMessage | None:

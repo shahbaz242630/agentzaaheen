@@ -1,5 +1,5 @@
 import { RefreshCw, SquareX } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { ApiError, api, type EmailRetriage } from "../api";
 import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
@@ -24,13 +24,33 @@ function said(failure: unknown): string {
 interface Props {
   slug: string;
   name: string;
+  // The Email tab's settings: read the counts at once, and show nothing while no email needs another look.
+  onlyWhenNeeded?: boolean;
 }
 
-export function EmailRetriagePanel({ slug, name }: Props) {
+export function EmailRetriagePanel({ slug, name, onlyWhenNeeded = false }: Props) {
   const [page, setPage] = useState<EmailRetriage | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!onlyWhenNeeded) return;
+    let live = true;
+    api.emailRetriage(slug).then(
+      (found) => {
+        if (live) setPage(found);
+      },
+      () => {
+        // Nothing to show: the tool stays hidden (it is only for when there is something to look at).
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug, onlyWhenNeeded]);
+
+  if (onlyWhenNeeded && note === null && (page === null || !page.may_read || page.unread + page.asked === 0)) return null;
 
   async function load(call: () => Promise<EmailRetriage>, asking: boolean) {
     setBusy(true);

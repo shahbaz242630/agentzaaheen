@@ -338,11 +338,11 @@ export function NeedsYou({
             <Item key={`mail-${w.id}`} tone="warn" icon={<Mail className="size-4" strokeWidth={1.6} />}>
               <b className="block font-medium text-ink">
                 {found.waiting === 1
-                  ? `1 email in ${w.name} from the last day is waiting for a person.`
-                  : `${String(found.waiting)} emails in ${w.name} from the last day are waiting for a person.`}
+                  ? `1 email in ${w.name} from the last 7 days is waiting for a person.`
+                  : `${String(found.waiting)} emails in ${w.name} from the last 7 days are waiting for a person.`}
               </b>
               <small className="mt-px block text-[12.5px] text-muted">
-                High priority or severe, with no reply approved yet
+                High priority or severe, with no reply approved and not marked dealt with
                 {found.severe > 0 ? ` · ${String(found.severe)} severe` : ""}
               </small>
               <div className="mt-2">

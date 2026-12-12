@@ -1,4 +1,4 @@
-import { Lock, Mail, MessageSquare, Reply, SquareX } from "lucide-react";
+import { Lock, MessageSquare, Reply, SquareX } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ApiError, api, type BoardChannel, type BoardMessage } from "../api";
@@ -12,9 +12,8 @@ import { Panel } from "./ui/Panel";
 // never see customer-side conversations). A conversation closes to agents after 10 messages or 24 hours.
 // You can write too (slice 2b): start a conversation in any channel, or answer one, which reopens it.
 // Your words pass the same check as the agents' before they are kept.
-// Every morning the email report (written by code) gives the project's mailboxes in counts. Which emails wait
-// for a person (their senders and subjects: a customer's words) is read on request, for owners and admins
-// only, and shown as plain text like everything else here.
+// The morning email report (written by code) is kept on this board but shown on the Email tab (12 Dec), with
+// its date picker; this page leaves it out and says where it went.
 
 const MAX_CHARS = 1000;
 
@@ -45,16 +44,7 @@ function roleName(role: string | null): string {
 function who(message: BoardMessage): string {
   if (message.author === "chairman") return "You";
   if (message.author === "secretary") return "Board Secretary (weekly minutes)";
-  if (message.author === "email-report") return "Email report (written by code)";
   return `${roleName(message.role)} agent`;
-}
-
-// Why the waiting emails could not be shown, in plain words.
-function notShown(failure: unknown): string {
-  if (failure instanceof ApiError && (failure.status === 403 || failure.status === 401))
-    return "Only the project's owners and admins see which emails wait.";
-  if (failure instanceof ApiError && failure.status === 503) return "The database did not answer. Is it running?";
-  return "The waiting emails could not be read. Please try again.";
 }
 
 const CHANNEL_NAMES: Record<BoardChannel, string> = {
@@ -112,14 +102,7 @@ function Line({ message }: { message: BoardMessage }) {
         {" · "}
         <time dateTime={message.posted_at}>{new Date(message.posted_at).toLocaleString()}</time>
       </p>
-      <p
-        className={[
-          "mt-1 text-[13px] break-words whitespace-pre-wrap text-ink",
-          message.author === "email-report" ? "max-h-96 overflow-y-auto" : "",
-        ].join(" ")}
-      >
-        {message.body}
-      </p>
+      <p className="mt-1 text-[13px] break-words whitespace-pre-wrap text-ink">{message.body}</p>
     </>
   );
 }
@@ -139,23 +122,7 @@ export function BoardPanel({ slug, name }: Props) {
   const [answering, setAnswering] = useState<Conversation | null>(null);
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
-  const [revealing, setRevealing] = useState(false);
-  const [unrevealed, setUnrevealed] = useState<string | null>(null);
-
-  // The email reports in full (owners and admins): each replaces its counts-only copy, by id.
-  async function reveal() {
-    if (revealing) return;
-    setRevealing(true);
-    setUnrevealed(null);
-    try {
-      const full = new Map((await api.readEmailReports(slug)).map((m) => [m.id, m]));
-      setItems((before) => (before ?? []).map((m) => full.get(m.id) ?? m));
-    } catch (failure: unknown) {
-      setUnrevealed(notShown(failure));
-    } finally {
-      setRevealing(false);
-    }
-  }
+  const [reports, setReports] = useState(false); // the board holds email reports: say they are on the Email tab
 
   async function send() {
     const words = body.trim();
@@ -184,7 +151,9 @@ export function BoardPanel({ slug, name }: Props) {
     let live = true;
     api.board(slug).then(
       (data) => {
-        if (live) setItems(data);
+        if (!live) return;
+        setItems(data.filter((m) => m.author !== "email-report"));
+        setReports(data.some((m) => m.author === "email-report"));
       },
       (failure: unknown) => {
         if (live) {
@@ -307,6 +276,7 @@ export function BoardPanel({ slug, name }: Props) {
           </p>
         )}
       </form>
+      {reports && <p className="text-[13px] text-muted">The daily email report is on the Email tab.</p>}
       {items.length === 0 && !problem && <p className="text-[13px] text-muted">No messages yet.</p>}
       {channels.length > 1 && (
         <div role="group" aria-label="Channels" className="flex flex-wrap gap-1.5">
@@ -352,24 +322,6 @@ export function BoardPanel({ slug, name }: Props) {
                 {talk.messages.map((message) => (
                   <li key={message.id} className={message.answers ? "border-l-2 border-line pl-3" : undefined}>
                     <Line message={message} />
-                    {message.detail_hidden === true && (
-                      <button
-                        type="button"
-                        disabled={revealing}
-                        onClick={() => {
-                          void reveal();
-                        }}
-                        className="mt-2 inline-flex items-center gap-1 rounded text-xs font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-60"
-                      >
-                        <Mail aria-hidden="true" className="size-3" />
-                        {revealing ? "Reading…" : "Show the waiting emails"}
-                      </button>
-                    )}
-                    {message.detail_hidden === true && unrevealed && (
-                      <p role="status" className="mt-1 text-xs text-muted">
-                        {unrevealed}
-                      </p>
-                    )}
                   </li>
                 ))}
               </ol>

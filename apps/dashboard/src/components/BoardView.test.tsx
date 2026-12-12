@@ -201,12 +201,12 @@ describe("the Home screen", () => {
     // 1 Urgent project + 3 emails + 1 proposal = 5 items (2 projects).
     const figures = screen.getByText("projects all good").closest("dl") as HTMLElement;
     expect(await within(figures).findByText("5")).toBeInTheDocument();
-    expect(await screen.findByText(/Sage has 1 proposal waiting for your approval and 3 emails from the last day waiting for a person/)).toBeInTheDocument();
+    expect(await screen.findByText(/Sage has 1 proposal waiting for your approval and 3 emails from the last 7 days waiting for a person/)).toBeInTheDocument();
     await openTab("Action required");
     const needs = screen.getByRole("region", { name: "Action required" });
     expect(within(needs).getByText("5 items")).toBeInTheDocument();
     expect(within(needs).getByText("Rook is Urgent.")).toBeInTheDocument();
-    expect(within(needs).getByText("3 emails in Sage from the last day are waiting for a person.")).toBeInTheDocument();
+    expect(within(needs).getByText("3 emails in Sage from the last 7 days are waiting for a person.")).toBeInTheDocument();
     expect(needs).toHaveTextContent("1 severe");
     await userEvent.click(within(needs).getByRole("button", { name: "Open Rook's Overview" }));
     expect(onOpen).toHaveBeenLastCalledWith("rook", "overview");

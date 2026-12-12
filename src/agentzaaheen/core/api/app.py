@@ -66,6 +66,7 @@ from agentzaaheen.core.api.connections import ConnectionsDesk, connection_routes
 from agentzaaheen.core.api.custom_mcp import CustomMcp, custom_mcp_routes
 from agentzaaheen.core.api.custom_plugins import CustomPlugins, custom_plugin_routes
 from agentzaaheen.core.api.email_drafts import DraftGrants, EmailDraftPages, email_draft_routes
+from agentzaaheen.core.api.email_needs_you import EmailNeedsYou, email_needs_you_routes
 from agentzaaheen.core.api.email_retriage import EmailRetriageApi, email_retriage_routes
 from agentzaaheen.core.api.email_sends import EmailSendPages, email_send_routes
 from agentzaaheen.core.api.email_settings import EmailSettingsApi, email_settings_routes
@@ -625,6 +626,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     email_settings: EmailSettingsApi | None = None,
     email_retriage: EmailRetriageApi | None = None,
     emails_waiting: EmailsWaiting | None = None,
+    email_needs_you: EmailNeedsYou | None = None,
     board: WorkspaceBoard | None = None,
     folders: LaptopFolders | None = None,
     asking: AgentAsk | None = None,
@@ -819,6 +821,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     email_settings_routes(app, email_settings, _refuse_foreign)
     email_retriage_routes(app, email_retriage, _refuse_foreign)
     emails_waiting_routes(app, emails_waiting)  # Home's Action required counts (V1 review, item 2)
+    email_needs_you_routes(app, email_needs_you, _refuse_foreign)  # the Email tab's list and marks (0058)
     board_routes(app, board, _refuse_foreign)
     folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)
