@@ -1,0 +1,354 @@
+import { Check, ExternalLink, Mail, Settings2, SquareX, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+
+import { ApiError, api, type BoardMessage, type DaysWithData, type EmailMark, type MailboxView, type NeedsYou } from "../api";
+import { DayPicker } from "./DayPicker";
+import { EmailRetriagePanel } from "./EmailRetriagePanel";
+import { EmailSettingsPanel } from "./EmailSettingsPanel";
+import { DraftsInProposals } from "./ProposalsTab";
+import { Panel } from "./ui/Panel";
+import { BUTTON, BUTTON_PRIMARY, LINK_BUTTON } from "./ui/controlStyles";
+
+// The Email tab (agreed 12 Dec), top to bottom: the mailbox strip, "Needs you" (severe first, repeats grouped, each
+// with why it was flagged in plain words, Open in Gmail/Outlook, Dealt with, Not important), the daily email report
+// with a date picker (moved here from Messages), the one line to the reply drafts in Proposals, and the settings
+// folded behind one button. Senders, subjects and the reports' waiting emails are a customer's words: plain text only.
+//
+// Left out for now: "Draft a reply" (no agent has email tools yet), and "treat this sender as routine" (the triage
+// lists have VIP senders and routine *kinds*, but no routine-sender list to add a sender to).
+
+type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed"; why: string };
+
+const REASON: Record<string, string> = {
+  "email_marks.read_only": "This needs the database. Start the dashboard with --switches.",
+  "email_marks.store_unavailable": "The database did not answer. Is it running?",
+  "email_marks.not_allowed": "Only the project's owners and admins can mark emails.",
+};
+
+function said(failure: unknown, otherwise: string): string {
+  const code = failure instanceof ApiError ? failure.code : null;
+  return (code && REASON[code]) ?? otherwise;
+}
+
+function count(n: number, one: string, many = `${one}s`): string {
+  return `${String(n)} ${n === 1 ? one : many}`;
+}
+
+// A moment in the viewer's own time: "12 Dec, 09:05".
+function when(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+// The viewer's own date of a moment, as an ISO day ("2026-12-12").
+export function localDay(iso: string | Date): string {
+  const at = typeof iso === "string" ? new Date(iso) : iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${String(at.getFullYear())}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+}
+
+interface Props {
+  slug: string;
+  name: string;
+  drafts: number | null;
+  onOpenProposals: () => void;
+}
+
+export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
+  const [needs, setNeeds] = useState<Load<NeedsYou>>({ state: "loading" });
+  const [settings, setSettings] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    api.emailsNeedsYou(slug).then(
+      (data) => {
+        if (live) setNeeds({ state: "ready", data });
+      },
+      (failure: unknown) => {
+        if (live) setNeeds({ state: "failed", why: said(failure, "The emails waiting for you could not be read.") });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug]);
+
+  return (
+    <div className="grid gap-3">
+      <MailboxStrip slug={slug} needs={needs.state === "ready" ? needs.data : null} />
+      <NeedsYouList
+        slug={slug}
+        load={needs}
+        onPage={(data) => {
+          setNeeds({ state: "ready", data });
+        }}
+      />
+      <EmailReport slug={slug} />
+      <DraftsInProposals drafts={drafts} onOpen={onOpenProposals} />
+      <div>
+        <button
+          type="button"
+          className={BUTTON}
+          aria-expanded={settings}
+          onClick={() => {
+            setSettings((open) => !open);
+          }}
+        >
+          <Settings2 className="size-4" aria-hidden="true" />
+          {settings ? "Hide email settings" : "Email settings"}
+        </button>
+        <span className="ml-3 text-[13px] text-muted">VIP senders, routine kinds of email, languages.</span>
+      </div>
+      {settings && (
+        <div className="grid gap-3">
+          <EmailSettingsPanel key={`email-settings-${slug}`} slug={slug} name={name} />
+          <EmailRetriagePanel key={`email-retriage-${slug}`} slug={slug} name={name} onlyWhenNeeded />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 1. The mailbox strip: each connected mailbox's address and last check, then today's numbers.
+function MailboxStrip({ slug, needs }: { slug: string; needs: NeedsYou | null }) {
+  const [boxes, setBoxes] = useState<MailboxView[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.connections().then(
+      (page) => {
+        const mine = page.projects.find((p) => p.slug === slug);
+        const found = (mine?.services ?? []).flatMap((s) => (s.mailbox == null ? [] : [s.mailbox]));
+        if (live) setBoxes(found);
+      },
+      () => {
+        if (live) setBoxes([]);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug]);
+  const newToday = (boxes ?? []).reduce((sum, b) => sum + b.read_today, 0);
+  return (
+    <section aria-label="Mailbox" className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-line bg-panel px-4 py-3 text-[13px] shadow-panel">
+      <Mail className="size-4 shrink-0 text-brand" strokeWidth={1.8} aria-hidden="true" />
+      {boxes === null ? (
+        <span className="text-muted">Reading the mailbox…</span>
+      ) : boxes.length === 0 ? (
+        <span className="text-muted">No mailbox details to show.</span>
+      ) : (
+        boxes.map((b, n) => (
+          <span key={`${b.address ?? "mailbox"}-${String(n)}`} className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-medium text-ink">{b.address ?? "Mailbox"}</span>
+            <span className="text-muted">
+              {b.needs_reconnecting
+                ? "needs reconnecting"
+                : b.last_poll_at === null
+                  ? "not checked yet"
+                  : `last checked ${when(b.last_poll_at)}`}
+            </span>
+          </span>
+        ))
+      )}
+      <span className="ml-auto flex flex-wrap gap-x-4 text-body">
+        {boxes !== null && boxes.length > 0 && <span>{count(newToday, "new email")} today</span>}
+        {needs !== null && (
+          <>
+            <span>{needs.waiting_today} need you</span>
+            <span className={needs.severe_today > 0 ? "font-medium text-alert" : undefined}>{needs.severe_today} severe</span>
+          </>
+        )}
+      </span>
+    </section>
+  );
+}
+
+// 2. "Needs you": severe first, then high priority; repeats are one row.
+function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYou>; onPage: (page: NeedsYou) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  async function mark(id: string, how: EmailMark) {
+    if (busy !== null) return;
+    setBusy(id);
+    setNote(null);
+    setProblem(null);
+    try {
+      const page = await api.markEmail(slug, id, how);
+      onPage(page);
+      setNote(
+        page.marked === 0
+          ? "That email was already off the list."
+          : `${count(page.marked, "email")} marked ${how === "dealt_with" ? "dealt with" : "not important"}: off this list and Home's Action required.`,
+      );
+    } catch (failure) {
+      setProblem(said(failure, "That email could not be marked. Please try again."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const page = load.state === "ready" ? load.data : null;
+  return (
+    <Panel title="Needs you" meta={page === null ? undefined : `Last ${String(page.window_days)} days · ${String(page.total)}`} bodyClassName="">
+      {load.state === "loading" && <p className="px-4 py-3 text-[13px] text-muted">Loading…</p>}
+      {load.state === "failed" && (
+        <p role="alert" className="px-4 py-3 text-[13px] text-alert">
+          {load.why}
+        </p>
+      )}
+      {page !== null && !page.may_read && (
+        <p className="px-4 py-3 text-[13px] text-muted">
+          Only the project's owners and admins see which emails wait. {count(page.waiting_today, "email")} from today
+          {page.waiting_today === 1 ? " waits" : " wait"} for a person.
+        </p>
+      )}
+      {(note !== null || problem !== null) && (
+        <p role={problem === null ? "status" : "alert"} className="mx-4 mt-3 flex items-center gap-2 rounded-md border border-line bg-raised px-3 py-2 text-[13px] text-ink">
+          {problem !== null && <SquareX className="size-4 shrink-0 text-alert" aria-hidden="true" />}
+          {problem ?? note}
+        </p>
+      )}
+      {page?.may_read === true && page.rows.length === 0 && (
+        <p className="px-4 py-3 text-[13px] text-muted">
+          Nothing waits for you from the last {page.window_days} days.
+        </p>
+      )}
+      {page?.may_read === true && page.rows.length > 0 && (
+        <ul aria-label="Emails that need you" className="flex flex-col divide-y divide-line">
+          {page.rows.map((row) => (
+            <li key={row.id} className="flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3">
+              <span
+                className={[
+                  "mt-0.5 shrink-0 rounded border px-1.5 py-px text-[11px] font-semibold",
+                  row.mail_class === "L4" ? "border-alert-line bg-alert-soft text-alert" : "border-warn-line bg-warn-soft text-ink",
+                ].join(" ")}
+              >
+                {row.mail_class === "L4" ? "Severe" : "High"}
+              </span>
+              <div className="min-w-0 flex-[1_1_18rem]">
+                <p className="text-[13px] break-words text-ink">
+                  <span className="font-medium">{row.subject}</span>
+                  {row.repeats > 1 && <span className="ml-1.5 font-mono text-xs text-muted tabular">× {row.repeats}</span>}
+                </p>
+                <p className="mt-0.5 text-xs break-words text-muted">
+                  {row.sender} · <time dateTime={row.received_at}>{when(row.received_at)}</time>
+                  {row.repeats > 1 ? " (the newest)" : ""}
+                </p>
+                <p className="mt-0.5 text-xs text-body">Why: {row.why.join("; ")}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {row.open_url !== null && (
+                  <a href={row.open_url} target="_blank" rel="noopener noreferrer" className={`text-[13px] ${LINK_BUTTON}`}>
+                    Open in {row.provider ?? "your mail"}
+                    <ExternalLink className="ml-1 inline size-3" aria-hidden="true" />
+                  </a>
+                )}
+                {page.may_mark && (
+                  <>
+                    <button
+                      type="button"
+                      className={BUTTON_PRIMARY}
+                      disabled={busy !== null}
+                      aria-label={`Dealt with: ${row.subject}`}
+                      onClick={() => void mark(row.id, "dealt_with")}
+                    >
+                      <Check className="size-4" aria-hidden="true" />
+                      Dealt with
+                    </button>
+                    <button
+                      type="button"
+                      className={BUTTON}
+                      disabled={busy !== null}
+                      aria-label={`Not important: ${row.subject}`}
+                      onClick={() => void mark(row.id, "not_important")}
+                    >
+                      <X className="size-4" aria-hidden="true" />
+                      Not important
+                    </button>
+                  </>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {page?.may_read === true && page.total > page.rows.length && (
+        <p className="px-4 py-2 text-xs text-muted">
+          Showing {page.rows.length} of {page.total}. Mark these to see the rest.
+        </p>
+      )}
+    </Panel>
+  );
+}
+
+// 3. The daily email report (written by code each morning), one day at a time. Owners and admins read it in full;
+// anyone else gets its counts. Days are the viewer's own dates of when each report was written.
+function EmailReport({ slug }: { slug: string }) {
+  const [load, setLoad] = useState<Load<BoardMessage[]>>({ state: "loading" });
+  const [chosen, setChosen] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.readEmailReports(slug).then(
+      (data) => {
+        if (live) setLoad({ state: "ready", data });
+      },
+      (failure: unknown) => {
+        const counts = failure instanceof ApiError && (failure.status === 403 || failure.status === 401);
+        if (!counts) {
+          if (live) setLoad({ state: "failed", why: "The email reports could not be read." });
+          return;
+        }
+        api.emailReportCounts(slug).then(
+          (data) => {
+            if (live) setLoad({ state: "ready", data });
+          },
+          () => {
+            if (live) setLoad({ state: "failed", why: "The email reports could not be read." });
+          },
+        );
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug]);
+
+  const reports = useMemo(() => (load.state === "ready" ? load.data : []), [load]);
+  const days: DaysWithData | null = useMemo(() => {
+    if (load.state !== "ready") return null;
+    const found = [...new Set(reports.map((r) => localDay(r.posted_at)))].sort().reverse();
+    return { connected: true, today: localDay(new Date()), days: found };
+  }, [load, reports]);
+  const shown = chosen ?? days?.days[0] ?? days?.today ?? null;
+  const report = shown === null ? undefined : reports.find((r) => localDay(r.posted_at) === shown);
+
+  return (
+    <Panel
+      title="Daily email report"
+      meta="Written by code each morning"
+      actions={
+        shown !== null && days !== null && days.days.length > 0 ? (
+          <DayPicker label="Report day" value={shown} days={days} onPick={setChosen} />
+        ) : undefined
+      }
+      bodyClassName="p-4"
+    >
+      {load.state === "loading" && <p className="text-[13px] text-muted">Loading…</p>}
+      {load.state === "failed" && (
+        <p role="alert" className="text-[13px] text-alert">
+          {load.why}
+        </p>
+      )}
+      {load.state === "ready" && reports.length === 0 && (
+        <p className="text-[13px] text-muted">No email report yet. The first one comes with tomorrow's daily summary.</p>
+      )}
+      {load.state === "ready" && reports.length > 0 && report === undefined && (
+        <p className="text-[13px] text-muted">No email report was written that day.</p>
+      )}
+      {report !== undefined && (
+        <p className="max-h-96 overflow-y-auto text-[13px] break-words whitespace-pre-wrap text-ink">{report.body}</p>
+      )}
+    </Panel>
+  );
+}

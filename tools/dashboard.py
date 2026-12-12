@@ -149,6 +149,7 @@ from pydantic import SecretStr
 from agentzaaheen.core.api import ChatBackend, Portfolio, SamplePortfolio, create_app
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
+from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
 from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
 from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
 from agentzaaheen.core.api.folder_passages import FolderPassages
@@ -1269,6 +1270,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         # Home's Action required: how many emails wait for a person (counts only; V1 review, item 2)
         emails_waiting=(
             EmailsWaitingDesk(switches.database, laptop_db.LAPTOP_TENANT, clock=clock)
+            if switches is not None
+            else None
+        ),
+        # The Email tab's "Needs you" list, and Dealt with / Not important (0058)
+        email_needs_you=(
+            EmailNeedsYouDesk(switches.database, laptop_db.LAPTOP_TENANT, clock=clock)
             if switches is not None
             else None
         ),

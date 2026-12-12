@@ -23,6 +23,7 @@ from agentzaaheen.core.runner.leak import check_messages
 from agentzaaheen.core.runner.shape import ShapeRefusal
 from agentzaaheen.core.runner.tool_loop import MAX_CALLS, Answer, StepShape, board_text, messages_for
 from agentzaaheen.core.store import (
+    EMAIL_REPORT,
     MAX_MESSAGE_CHARS,
     BoardChannel,
     BoardKind,
@@ -223,6 +224,12 @@ class FakeBoard:
         if isinstance(self.found, StoreError):
             raise self.found
         return self.found
+
+    async def email_reports(self, workspace_id: UUID, *, limit: int = 50) -> list[BoardMessage]:
+        self.asked.append((workspace_id, limit))
+        if isinstance(self.found, StoreError):
+            raise self.found
+        return [m for m in self.found if m.author == EMAIL_REPORT][:limit]
 
 
 def client(board: FakeBoard | None) -> TestClient:

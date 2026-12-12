@@ -6,13 +6,12 @@ import { AgentsPanel } from "./AgentsPanel";
 import { BoardPanel } from "./BoardPanel";
 import { BuiltWith, WatchChip } from "./BuiltWith";
 import { CardView } from "./CardView";
-import { EmailRetriagePanel } from "./EmailRetriagePanel";
-import { EmailSettingsPanel } from "./EmailSettingsPanel";
+import { EmailTab } from "./EmailTab";
 import { HEALTH, HEALTH_STATUS } from "./health";
 import { StatusChip } from "./ui/StatusChip";
 import { RemoveButton } from "./RemoveProject";
 import { FoldersPanel } from "./FoldersPanel";
-import { DraftsInProposals, ProposalsTab, useWaiting, waitingTotal } from "./ProposalsTab";
+import { ProposalsTab, useWaiting, waitingTotal } from "./ProposalsTab";
 import { Panel } from "./ui/Panel";
 import { DailySummaryPanel, TodayChanges } from "./Summaries";
 
@@ -181,16 +180,15 @@ export function WorkspaceView({
           />
         )}
         {tab === "email" && (
-          <div className="grid gap-3">
-            <DraftsInProposals
-              drafts={waiting.drafts}
-              onOpen={() => {
-                onTab("proposals");
-              }}
-            />
-            <EmailSettingsPanel key={`email-settings-${project.id}`} slug={project.id} name={project.name} />
-            <EmailRetriagePanel key={`email-retriage-${project.id}`} slug={project.id} name={project.name} />
-          </div>
+          <EmailTab
+            key={`email-${project.id}`}
+            slug={project.id}
+            name={project.name}
+            drafts={waiting.drafts}
+            onOpenProposals={() => {
+              onTab("proposals");
+            }}
+          />
         )}
         {tab === "messages" && <BoardPanel key={`board-${project.id}`} slug={project.id} name={project.name} />}
         {tab === "stack" && (

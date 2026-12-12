@@ -18,7 +18,9 @@ emails waiting for a person: their senders and subjects are a customer's words.
 The GET gives everyone only its counts (``detail_hidden``: the rest was cut);
 ``POST /api/workspaces/{slug}/board/email-reports/read`` gives the reports in
 full to the workspace's owners and admins (``read_email_draft``, as the drafts
-page), 403 ``board.not_allowed`` to anyone else.
+page), 403 ``board.not_allowed`` to anyone else. ``GET .../board/email-reports``
+gives everyone the reports' counts only. Both read the reports alone (one a day,
+the newest :data:`SHOWN`), for the Email tab's date picker (12 Dec 2026).
 """
 
 from __future__ import annotations
@@ -104,6 +106,10 @@ class WorkspaceBoard(Protocol):
         """Keep the Chairman's message: its verdict code, and the message when kept."""
         ...
 
+    async def email_reports(self, workspace_id: UUID, *, limit: int = SHOWN) -> list[BoardMessage]:
+        """The morning email reports only, newest first."""
+        ...
+
 
 def _author(author: str) -> Literal["agent", "chairman", "secretary", "email-report"]:
     """How the page names a message's author.
@@ -171,10 +177,21 @@ def board_routes(app: FastAPI, board: WorkspaceBoard | None, refuse_foreign: Cal
         if board is None:
             return BoardOut(messages=())
         try:
-            found = await board.newest(workspace.workspace_id, limit=SHOWN)
+            found = await board.email_reports(workspace.workspace_id, limit=SHOWN)
         except StoreError:
             raise HTTPException(status_code=503, detail="board.store_unavailable") from None
         return BoardOut(messages=tuple(_out(m, full=True) for m in found if m.author == EMAIL_REPORT))
+
+    @app.get("/api/workspaces/{slug}/board/email-reports")
+    async def email_report_counts(workspace: InWorkspace) -> BoardOut:
+        # Everyone in the workspace: the reports' counts only (the waiting emails are cut, as on the board).
+        if board is None:
+            return BoardOut(messages=())
+        try:
+            found = await board.email_reports(workspace.workspace_id, limit=SHOWN)
+        except StoreError:
+            raise HTTPException(status_code=503, detail="board.store_unavailable") from None
+        return BoardOut(messages=tuple(_out(m) for m in found if m.author == EMAIL_REPORT))
 
     @app.post("/api/workspaces/{slug}/board", status_code=201, dependencies=[Depends(refuse_foreign)])
     async def post_to_board(workspace: InWorkspace, posted: PostIn) -> PostOut:
