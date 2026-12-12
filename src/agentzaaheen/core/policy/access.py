@@ -141,7 +141,7 @@ class Operation(StrEnum):
     READ_EMAIL_SETTINGS = "read_email_settings"
     RAISE_EMAIL_TRIAGE = "raise_email_triage"
     LOWER_EMAIL_TRIAGE = "lower_email_triage"
-    # The Email tab (0058, 12 Dec 2026): a person's own mark that an email waiting for them was dealt with
+    # The Email tab (0059, 12 Dec 2026): a person's own mark that an email waiting for them was dealt with
     # or was not important. It takes the email off "Needs you"; its class, alerts and record never change.
     MARK_EMAIL = "mark_email"
     # ADR-042 slice 3: a person's own passkeys (never anyone else's). Adding one is a new way into the

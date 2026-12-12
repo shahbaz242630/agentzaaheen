@@ -10,7 +10,7 @@ The counts by class and the emails read come from
 An email "waits for a person" (:data:`WAITING_FOR_A_PERSON`, the one
 definition: reuse it, never write another) when it is escalated (L3 or L4), no
 reply to it was approved (or sent), and nobody marked it "dealt with" or "not
-important" (migration 0058, :mod:`~agentzaaheen.core.store.email_marks`): a
+important" (migration 0059, :mod:`~agentzaaheen.core.store.email_marks`): a
 draft that was rejected or a send that failed leaves it waiting.
 :meth:`EmailReportRows.needs_you` lists them for the Email tab, one row per
 repeat group (:data:`REPEAT_KEY`). :meth:`EmailReportRows.waiting_for_a_person`
@@ -33,7 +33,7 @@ MAX_WAITING_LISTED = 10  # per mailbox: the oldest first; the rest are counted
 MAX_NEEDS_YOU = 100  # groups on the Email tab's "Needs you" list; the rest are counted
 
 # An email ``m`` (email_messages) with its class ``c`` (email_classifications) waits for a person: escalated
-# (L3 or L4), no reply to it approved or sent, and nobody marked it "dealt with" or "not important" (0058:
+# (L3 or L4), no reply to it approved or sent, and nobody marked it "dealt with" or "not important" (0059:
 # a separate mark, so the class itself never changes). The one definition, for every count of "needs you".
 WAITING_FOR_A_PERSON = """c.class IN ('L3', 'L4')
     AND NOT EXISTS (SELECT 1 FROM agentzaaheen.actions AS a
