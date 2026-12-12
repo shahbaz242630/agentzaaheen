@@ -18,7 +18,7 @@ Split from ``tools.dashboard`` so it stays wiring only.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -39,6 +39,7 @@ from agentzaaheen.core.llm_gateway import (
     ModelGate,
     SpendLedger,
     StoreBook,
+    Tool,
 )
 from agentzaaheen.core.net import OPENAI_BASE, ClaudeClient, OpenAIDoor
 from agentzaaheen.core.policy import (
@@ -87,7 +88,9 @@ class LaptopCloudChats:
         *,
         clock: Callable[[], datetime],
         transport: httpx.AsyncBaseTransport | None = None,
+        actions: Sequence[Tool] = (),
     ) -> None:
+        self._actions = tuple(actions)  # tools that act: the chat only asks the person (ADR-SEC-019)
         self._switches = switches
         self._keyring = keyring
         self._clock = clock
@@ -112,7 +115,9 @@ class LaptopCloudChats:
         if chat is None:
             offer = OFFERS[model_id]
             model = GatedCloudModel(self._gate, self._door_for(offer), offer.entry, effort=offer.effort)
-            chat = self._chats[model_id] = FactChat(model, model_id, max_tokens=MAX_ANSWER_TOKENS)
+            chat = self._chats[model_id] = FactChat(
+                model, model_id, tools=self._actions, max_tokens=MAX_ANSWER_TOKENS
+            )
         return chat
 
     async def accept(self, model_id: str) -> bool:

@@ -103,6 +103,43 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
             " or a question may be misusing tools."
         ),
     ),
+    # ---- ADR-SEC-019 (ADR-048 step 2): the chat asks before it acts
+    "chat_action_wanted": LogEvent(
+        "info",
+        what="The chat's model asked to do {tool}; nothing was done, and the person will be asked first.",
+        why="A tool that changes something never runs on the model's word: only the person's own click "
+        "(Allow once or Always allow) lets it happen.",
+    ),
+    "chat_action_refused": LogEvent(
+        "warning",
+        what="The chat's model asked to do {tool}, but it was not even asked about ({reason}).",
+        why="One answer may ask about at most 3 actions, and only a signed-in person can be asked.",
+        next="Nothing to do unless it keeps happening; then the model may be confused, or a question may be "
+        "misusing tools.",
+    ),
+    "chat_allow_asked": LogEvent(
+        "info",
+        what="The chat asked the person whether to do {kind} in {workspace}'s chat ({verdict}).",
+        why="Every action asks first (Deny, Allow once, Always allow); a standing Always allow for exactly "
+        "this person, kind and target runs it without asking. The audit log keeps the same entry.",
+    ),
+    "chat_allow_answered": LogEvent(
+        "info",
+        what="The answer to the chat's question about {kind} ({action}) ended as {verdict}.",
+        why="Only the person who was asked may answer, once, within 10 minutes, with a passkey wherever the "
+        "access table needs one. The audit log keeps the same entry.",
+    ),
+    "chat_allow_ran": LogEvent(
+        "info",
+        what="The chat's action {kind} ran after the person allowed it ({action}) and ended as {verdict}.",
+        why="The person allowed exactly this action, or gave a standing Always allow for it.",
+    ),
+    "chat_allow_revoked": LogEvent(
+        "info",
+        what="Revoking a chat action's Always allow ({kind}) ended as {verdict}.",
+        why="Revoking takes power away at once: the next time, the chat asks again. The audit log keeps "
+        "the same entry.",
+    ),
     "chat_tool_failed": LogEvent(
         "warning",
         what="The chat tried to read {tool}, but the read failed.",

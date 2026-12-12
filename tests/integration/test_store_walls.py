@@ -79,11 +79,13 @@ from agentzaaheen.core.store import (
     WorkspaceSettings,
     WorkspaceSources,
 )
+from agentzaaheen.core.store.chat_allow import AllowGrant, ChatAllowRows
 from agentzaaheen.core.store.db import _SET_SCOPE as SET_SCOPE  # the exact statement the store runs
 from agentzaaheen.core.store.email import EmailMessages, start_in
 from agentzaaheen.core.store.email_settings import EmailSettingsRows, TriageListsRow
 from agentzaaheen.core.store.email_triage import Classification, EmailTriageRows
 from agentzaaheen.core.store.tool_grants import ToolGrant, ToolGrantRows
+from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb, add_workspaces, connect_as, open_db, run
 from tests.integration.test_email_store import message as walled_email
 from tests.integration.test_policy_ledger import draft
@@ -226,6 +228,13 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await AgentMcpToolRows(here).give(given)
         # A built-in tool a person gave the agent with a passkey (ADR-045 E4).
         await ToolGrantRows(here).give(ToolGrant(agent_id, "email.draft", CHAIRMAN, NOW, NOW))
+        # A chat action a person always allowed, with their passkey (ADR-SEC-019, 0060).
+        await ChatAllowRows(here, board=False).give(
+            AllowGrant(
+                uuid4(), OWNER.actor, "test.note", "first", uuid4(), NOW, NOW, NOW + timedelta(days=30)
+            ),
+            audit=Ledger(db, TENANT).chained(draft(0)),
+        )
         await McpCallRows(db.scoped(TENANT)).add(
             McpCallRecord(
                 uuid4(), server_id, uuid4(), "search", NOW, "mcp_call.done", None, True, False, 2, None, 5
@@ -544,6 +553,7 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "board_messages" in left
     assert "agent_mcp_tools" in left
     assert "agent_tool_grants" in left
+    assert "chat_allow_grants" in left
     assert "email_triage_settings" in left
     assert "email_senders" in left
     assert "email_sends" in left

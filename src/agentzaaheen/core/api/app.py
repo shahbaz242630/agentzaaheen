@@ -36,6 +36,11 @@ questions and project facts go to Anthropic or OpenAI. Every reply is then clear
 the model gate (secrets, customer data, the monthly cap) before it is sent; our Our
 server folders' passages never go with it. A question that holds an API key is
 refused before any model, log line or record sees it (``chat.key_in_question``).
+
+The chat asks before it acts (ADR-SEC-019, ADR-048 step 2): a tool that acts is never run by
+the model's word. The answer carries a card for each action it wanted (``asks``), answered only
+by the signed-in person's own click (``api.chat_allow``); a standing "Always allow" for exactly
+that person, chat, kind and target runs it at once (``done``).
 """
 
 from __future__ import annotations
@@ -60,6 +65,7 @@ from agentzaaheen.core.api.agent_ask import AgentAsk, ask_routes
 from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.alert_keys import AlertKeysApi, alert_key_routes
 from agentzaaheen.core.api.board import WorkspaceBoard, board_routes
+from agentzaaheen.core.api.chat_allow import ChatAllowApi, chat_allow_routes
 from agentzaaheen.core.api.chat_threads import ChatThreads, chat_thread_routes
 from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes, openai_key_routes
 from agentzaaheen.core.api.connections import ConnectionsDesk, connection_routes
@@ -86,7 +92,7 @@ from agentzaaheen.core.api.model_hosts import ModelHostsApi, Rereading, model_ho
 from agentzaaheen.core.api.model_key import ModelKeys, model_key_routes
 from agentzaaheen.core.api.name_check import NameCheckApi, name_check_routes
 from agentzaaheen.core.api.passkeys import YourPasskeys, passkey_routes
-from agentzaaheen.core.api.principal import Owner, owner_dependency
+from agentzaaheen.core.api.principal import Owner, current, owner_dependency
 from agentzaaheen.core.api.profile import WorkspaceProfiles, profile_routes
 from agentzaaheen.core.api.proposals import WorkspaceProposals, proposal_routes
 from agentzaaheen.core.api.registry import (
@@ -111,6 +117,8 @@ from agentzaaheen.core.api.summaries import WorkspaceSummaries, summary_routes
 from agentzaaheen.core.api.timeline import WorkspaceTimeline, timeline_routes
 from agentzaaheen.core.api.views import (
     ChatAnswer,
+    ChatAskOut,
+    ChatDoneOut,
     ChatQuestion,
     ChatStopped,
     Health,
@@ -646,6 +654,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     standby: StandbyApi | None = None,
     alert_keys: AlertKeysApi | None = None,
     service_keys: ServiceKeysApi | None = None,
+    chat_allow: ChatAllowApi | None = None,
     on_start: Callable[[], Awaitable[None]] | None = None,
     on_close: Callable[[], Awaitable[None]] | None = None,
 ) -> FastAPI:
@@ -834,6 +843,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     standby_routes(app, standby, _refuse_foreign)
     alert_key_routes(app, alert_keys, _refuse_foreign)
     service_key_routes(app, service_keys, _refuse_foreign)
+    chat_allow_routes(app, chat_allow, _refuse_foreign)  # ADR-SEC-019: the chat asks before it acts
 
     async def earlier(workspace: WorkspaceRow | None) -> tuple[Exchange, ...]:
         """The conversation going on in this chat, read from the records (never from the page)."""
@@ -967,13 +977,56 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
                 status = 409 if exc.reason_code.startswith("model.") else 502
                 raise HTTPException(status_code=status, detail=exc.reason_code) from None
             used = [*reply.used, *(d for d in documents.labels if d not in reply.used)]
+            asks, done = await asked(workspace, reply)
             answered = ChatAnswer(
-                model_id=chat.model_id, answer=reply.answer, from_sample=sample, used=tuple(used[:8])
+                model_id=chat.model_id,
+                answer=reply.answer,
+                from_sample=sample,
+                used=tuple(used[:8]),
+                asks=asks,
+                done=done,
             )
             await kept(workspace, question.question, answered, sample)
         finally:
             busy.release()
         return answered
+
+    async def asked(
+        workspace: WorkspaceRow | None, reply: ChatReply
+    ) -> tuple[tuple[ChatAskOut, ...], tuple[ChatDoneOut, ...]]:
+        """Ask the person about each action the model wanted (ADR-SEC-019); none of them has run yet.
+
+        A standing "Always allow" runs it now; otherwise its card goes with the answer. Asked only for
+        the signed-in person acting, never on the model's word.
+        """
+        if not reply.wants:
+            return (), ()
+        principal = current()
+        if chat_allow is None or principal is None:
+            for want in reply.wants:
+                say(log, "chat_action_refused", tool=want.name, reason="no_person")
+            return (), ()
+        try:
+            outcomes = await chat_allow.wanted(principal, workspace, reply.wants)
+        except StoreError as exc:
+            say(log, "chat_action_refused", tool=reply.wants[0].name, reason=exc.code.value)
+            return (), ()
+        asks = tuple(
+            ChatAskOut(
+                ask_id=o.ask.ask_id,
+                kind=o.kind,
+                says=o.says,
+                may_always=o.ask.kind.may_always,
+                once_needs_passkey=o.ask.kind.once_needs_passkey,
+                expires_at=o.ask.expires_at,
+            )
+            for o in outcomes
+            if o.ask is not None
+        )
+        done = tuple(
+            ChatDoneOut(kind=o.kind, says=o.says, result=o.ran) for o in outcomes if o.ran is not None
+        )
+        return asks, done
 
     def stop(where: str) -> ChatStopped:
         found = [task for task in in_chat.get(where, ()) if not task.done()]

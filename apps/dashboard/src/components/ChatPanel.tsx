@@ -2,8 +2,9 @@ import { Bot, FileText, Mic, SendHorizontal, Square, SquarePen } from "lucide-re
 import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { ApiError, api, type ChatAnswer, type ModelChoice } from "../api";
-import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, type Message, SAMPLE_NOTE } from "../chatThreads";
+import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, type Message, type Reply, SAMPLE_NOTE } from "../chatThreads";
 import { type FoundKey, PROVIDER_NAME, findKey } from "../keyShapes";
+import { ChatAskCard } from "./ChatAskCard";
 import { ChatCloudSetup } from "./ChatCloudSetup";
 import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, FOCUS_RING, LABEL, NOTE_WARN } from "./ui/controlStyles";
 
@@ -30,11 +31,16 @@ const USED_MARK = "\n\nUsed: ";
 
 // The answer as shown: the model's words, then the sample note and what it used (skills, reads).
 // When product documents were used, the note says those are real and only the cards are samples.
-export function answerText(answer: ChatAnswer): string {
+export function answerText(answer: Omit<ChatAnswer, "asks" | "done">): string {
   const documents = answer.used.some((label) => label.startsWith("Document: "));
   const sample = documents ? DOCUMENT_SAMPLE_NOTE : SAMPLE_NOTE;
   const notes = [answer.from_sample ? sample : null, answer.used.length > 0 ? `Used: ${answer.used.join(" · ")}` : null];
   return [answer.answer, ...notes.filter((note) => note !== null)].join("\n\n");
+}
+
+// The answer with its questions before acting and what ran under a standing "Always allow" (ADR-SEC-019).
+export function answerReply(answer: ChatAnswer): Reply {
+  return { text: answerText(answer), asks: answer.asks, done: answer.done };
 }
 
 // An answer's last paragraph "Used: a · b" (what it read: skills, documents, folder files), split off so each
@@ -159,7 +165,7 @@ export function ChatPanel({ models, projectId, projectName, threads, onModels }:
     threads.send(projectId, question, () =>
       api
         .ask(projectId, chosen.id, question)
-        .then(answerText, (error: unknown) => failureReply(error, chosen, projectName)),
+        .then(answerReply, (error: unknown) => failureReply(error, chosen, projectName)),
     );
   }
 
@@ -384,6 +390,18 @@ function Bubble({ message }: { message: Message }) {
             ))}
           </span>
         )}
+        {message.done?.map((done, index) => (
+          <span
+            key={`done-${String(index)}`}
+            role="status"
+            className="mt-2 block rounded-lg border border-line px-3 py-2 text-[13px] whitespace-normal text-body"
+          >
+            Always allowed, so done without asking: {done.says} {done.result}
+          </span>
+        ))}
+        {message.asks?.map((ask) => (
+          <ChatAskCard key={ask.ask_id} ask={ask} />
+        ))}
       </div>
     </div>
   );

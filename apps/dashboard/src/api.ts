@@ -92,11 +92,33 @@ export const ModelList = z.strictObject({ models: z.array(ModelChoice) }).refine
   { error: "there must be exactly one default model, and it must be local" },
 );
 
+// A question the chat asks before it acts (ADR-SEC-019): what would happen, in the server's own words. Only the
+// person's own click answers it (Deny / Allow once / Always allow); nothing the model writes can.
+export const ChatAsk = z.strictObject({
+  ask_id: z.uuid(),
+  kind: z.string().min(1).max(64),
+  says: z.string().min(1).max(300),
+  may_always: z.boolean(),
+  once_needs_passkey: z.boolean(),
+  expires_at: time,
+});
+export type ChatAsk = z.infer<typeof ChatAsk>;
+
+// An action that ran at once under a standing "Always allow", and what it said.
+export const ChatDone = z.strictObject({
+  kind: z.string().min(1).max(64),
+  says: z.string().min(1).max(300),
+  result: z.string().min(1).max(300),
+});
+export type ChatDone = z.infer<typeof ChatDone>;
+
 export const ChatAnswer = z.strictObject({
   model_id: slug,
   answer: z.string().min(1).max(4000),
   from_sample: z.boolean(),
   used: z.array(z.string().min(1).max(120)).max(8),
+  asks: z.array(ChatAsk).max(3).default([]),
+  done: z.array(ChatDone).max(3).default([]),
 });
 export type ChatAnswer = z.infer<typeof ChatAnswer>;
 
@@ -1491,6 +1513,28 @@ const ACTIVE = { "X-AgentZaaheen-Active": "1" };
 // WebAuthn options as JSON, handed straight to the browser's own parser (it checks them).
 const PasskeyOptions = z.strictObject({ options: z.record(z.string(), z.unknown()) });
 
+// The person's answer to one of the chat's questions (ADR-SEC-019), and the standing grants on Customize, Access.
+export type AskAnswer = "deny" | "once" | "always";
+export const AskAnswered = z.strictObject({
+  verdict: z.string().min(1).max(64),
+  result: z.string().max(300).nullable(),
+});
+export type AskAnswered = z.infer<typeof AskAnswered>;
+export const ChatAllowGrant = z.strictObject({
+  grant_id: z.uuid(),
+  chat: z.string().min(1).max(64).nullable(),
+  kind: z.string().min(1).max(64),
+  says: z.string().min(1).max(300),
+  granted_by: z.string().min(1).max(80),
+  granted_at: time,
+  expires_at: time,
+  mine: z.boolean(),
+  may_revoke: z.boolean(),
+});
+export type ChatAllowGrant = z.infer<typeof ChatAllowGrant>;
+const ChatAllowGrants = z.strictObject({ grants: z.array(ChatAllowGrant) });
+const Revoked = z.strictObject({ verdict: z.string().min(1).max(64) });
+
 export class ApiError extends Error {
   constructor(
     readonly path: string,
@@ -1970,6 +2014,15 @@ export const api = {
   firstRunOptions: async () => (await postJson("/api/passkey/first/options", {}, PasskeyOptions)).options,
   firstRun: (credential: unknown) => postJson("/api/passkey/first", { credential }, PasskeyStatus),
   ask: askChat,
+  // The chat asks before it acts (ADR-SEC-019): the person's own answer, and Windows Hello's options for it.
+  answerAsk: (askId: string, answer: AskAnswer, credential?: unknown) =>
+    postJson(`/api/chat/asks/${encodeURIComponent(askId)}`, { answer, credential }, AskAnswered),
+  askOptions: async (askId: string, answer: "once" | "always") =>
+    (await postJson(`/api/chat/asks/${encodeURIComponent(askId)}/options`, { answer }, PasskeyOptions)).options,
+  // Customize, Access: the standing "Always allow" grants, and revoking one (a member's brake).
+  chatAllowGrants: async () => (await postJson("/api/chat-allow/grants/read", {}, ChatAllowGrants)).grants,
+  revokeChatAllow: async (grantId: string, chat: string | null) =>
+    (await postJson("/api/chat-allow/grants/revoke", { grant_id: grantId, chat }, Revoked)).verdict,
   // A conversation per project (F19 slice 3): read back the one going on; New chat ends it.
   conversation: (workspace: string | null) => getJson(`${chatPath(workspace)}/conversation`, ChatThread),
   newChat: async (workspace: string | null) => (await postJson(`${chatPath(workspace)}/new`, {}, ChatEnded)).ended,

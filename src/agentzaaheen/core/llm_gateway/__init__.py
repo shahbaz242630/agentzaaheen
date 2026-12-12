@@ -102,7 +102,7 @@ from agentzaaheen.core.llm_gateway.spend import (
     Use,
     month_bounds,
 )
-from agentzaaheen.core.llm_gateway.tools import Tool, catalogue
+from agentzaaheen.core.llm_gateway.tools import Tool, ToolCall, catalogue
 
 __all__ = [
     "CAPS_USD",
@@ -151,6 +151,7 @@ __all__ = [
     "StoreNames",
     "ThinkingEstimate",
     "Tool",
+    "ToolCall",
     "Usage",
     "Use",
     "build_messages",

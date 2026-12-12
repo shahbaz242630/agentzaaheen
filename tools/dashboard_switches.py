@@ -52,6 +52,7 @@ from agentzaaheen.core.llm_gateway import (
     NameSource,
     SpendLedger,
     StoreBook,
+    ToolCall,
     claude_lines,
 )
 from agentzaaheen.core.net import call_tool, check_mcp_url, list_tools
@@ -106,6 +107,15 @@ from agentzaaheen.core.policy import (
     WorkspaceControl,
     owner_made,
     owner_of,
+)
+from agentzaaheen.core.policy.chat_allow import (
+    ActionKind,
+    AllowVerdict,
+    Answer,
+    Answered,
+    ChatAllowControl,
+    GrantView,
+    Outcome,
 )
 from agentzaaheen.core.policy.email_settings import ChangeVerdict, EmailSettingsControl, SettingsView
 from agentzaaheen.core.policy.folders import FolderControl, PrivateHost
@@ -254,7 +264,10 @@ class LaptopSwitches:
         tools: Mapping[str, ToolSpec] | None = None,
         tool_runs: Mapping[str, ToolRun] | None = None,
         names: NameKey | KeyedPrinter | None = None,
+        chat_kinds: Sequence[ActionKind] = (),
     ) -> None:
+        self._chat_kinds = tuple(chat_kinds)  # what the chat may ask to do (ADR-SEC-019; none by default)
+        self._chat_allow: ChatAllowControl | None = None
         self._tools = dict(tools or {})  # every tool an agent run may name (F11)
         self._tool_runs = dict(tool_runs or {})  # how the read tools an asked agent may use run (F15)
         # The customer-name key in use now (G24): every leak check reads through it, so a key made from the
@@ -412,6 +425,16 @@ class LaptopSwitches:
                 self._email_settings = EmailSettingsControl(
                     db, LAPTOP_TENANT, passkeys=passkeys, clock=self._clock
                 )
+                # The chat asks before it acts (ADR-SEC-019): the Board's grants live in Agent Zaaheen's own
+                # workspace, like its chat records.
+                self._chat_allow = ChatAllowControl(
+                    db,
+                    LAPTOP_TENANT,
+                    CLAUDE_WORKSPACE,
+                    kinds=self._chat_kinds,
+                    passkeys=passkeys,
+                    clock=self._clock,
+                )
                 self._email_drafts = EmailDraftDesk(
                     self.database,
                     LAPTOP_TENANT,
@@ -484,6 +507,13 @@ class LaptopSwitches:
         if self._email_settings is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return self._email_settings
+
+    async def chat_allow(self) -> ChatAllowControl:
+        """The chat's Deny / Allow once / Always allow (opens the database on first use)."""
+        await self._open()
+        if self._chat_allow is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return self._chat_allow
 
     async def email_drafts(self) -> EmailDraftDesk:
         """The email drafts page (opens the database on first use)."""
@@ -1256,6 +1286,40 @@ class LaptopEmailSettings:
         """Keep these lists, if this person may."""
         control = await self._switches.email_settings()
         return await control.change(workspace_id, wanted, credential, principal=principal)
+
+
+class LaptopChatAllow:
+    """The chat's asking before it acts, in the laptop database (ADR-SEC-019; opens it on first use)."""
+
+    def __init__(self, switches: LaptopSwitches) -> None:
+        self._switches = switches
+
+    async def wanted(
+        self, principal: Principal, workspace: WorkspaceRow | None, wants: Sequence[ToolCall]
+    ) -> list[Outcome]:
+        """Ask about each wanted action, or run it under a standing grant."""
+        return await (await self._switches.chat_allow()).wanted(principal, workspace, wants)
+
+    async def options(self, ask_id: UUID, answer: Answer, principal: Principal) -> dict[str, object]:
+        """Windows Hello options for exactly this answer."""
+        return await (await self._switches.chat_allow()).options(ask_id, answer, principal)
+
+    async def answer(
+        self, ask_id: UUID, answer: Answer, credential: dict[str, object] | None, *, principal: Principal
+    ) -> Answered:
+        """The person's own answer to one ask."""
+        control = await self._switches.chat_allow()
+        return await control.answer(ask_id, answer, credential, principal=principal)
+
+    async def grants(self, principal: Principal, workspaces: Sequence[WorkspaceRow]) -> list[GrantView]:
+        """The live grants in the chats this person can see."""
+        return await (await self._switches.chat_allow()).grants(principal, workspaces)
+
+    async def revoke(
+        self, principal: Principal, workspace: WorkspaceRow | None, grant_id: UUID
+    ) -> AllowVerdict:
+        """Revoke one live grant."""
+        return await (await self._switches.chat_allow()).revoke(principal, workspace, grant_id)
 
 
 class LaptopCustomMcp:

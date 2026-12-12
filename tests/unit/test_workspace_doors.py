@@ -121,6 +121,10 @@ DOORS = {
     # A workspace's email triage lists (0047): the workspace comes from the API door's address; the lists
     # are read and kept only behind that workspace's wall.
     "src/agentzaaheen/core/policy/email_settings.py",
+    # The chat's "Always allow" grants (ADR-SEC-019, 0060): the workspace comes from the API door's address
+    # (a project's chat; the Board's is always Agent Zaaheen's own), or, for the Access list and a revoke,
+    # from the server's own list of the projects the person sees; each grant is kept behind that wall.
+    "src/agentzaaheen/core/policy/chat_allow.py",
     # Approve and send (ADR-SEC-002): the workspace comes from the API door's address (a send) or from the
     # connection row the reader read (settling a maybe, the sender's daily check); each send, sender and
     # stored email is read and kept only behind that workspace's wall.
