@@ -29,7 +29,8 @@ Public interface:
     ``NameKey``, ``HeldNames`` (the key in use now, swapped without a restart, G24);
     ``CloudAsk``, ``ClaudeDoor``, ``Answer``; ``HostedAsk``, ``Hosted``, ``LevelHosts``, ``DoorReply``,
     ``ModelEntry``, ``Price`` (a level's own host, ADR-046 slice 6); ``MissBook``, ``MemoryMisses``,
-    ``StoreMisses`` (runs that did not run, for the briefing).
+    ``StoreMisses`` (runs that did not run, for the briefing); ``GatedCloudModel``, ``key_in_text``,
+    ``CLAUDE_CHAT``, ``GPT_CHAT`` (the chat on Claude or GPT with the owner's key, V1-REVIEW item 7).
 
 How to test:
     ``uv run pytest tests/unit/test_llm_chat.py tests/unit/test_llm_tools.py`` (a fake model; no server).
@@ -66,6 +67,7 @@ from agentzaaheen.core.llm_gateway.chat import (
     build_messages,
     remembered,
 )
+from agentzaaheen.core.llm_gateway.cloud_chat import CLAUDE_CHAT, GPT_CHAT, GatedCloudModel, key_in_text
 from agentzaaheen.core.llm_gateway.cloud_check import (
     Found,
     KnownNames,
@@ -104,6 +106,8 @@ from agentzaaheen.core.llm_gateway.tools import Tool, catalogue
 
 __all__ = [
     "CAPS_USD",
+    "CLAUDE_CHAT",
+    "GPT_CHAT",
     "MODELS",
     "SYSTEM_PROMPT",
     "TOTAL_STOP_USD",
@@ -118,6 +122,7 @@ __all__ = [
     "FactChat",
     "FixedNames",
     "Found",
+    "GatedCloudModel",
     "HeldNames",
     "Hosted",
     "HostedAsk",
@@ -152,6 +157,7 @@ __all__ = [
     "catalogue",
     "claude_lines",
     "customer_details_in",
+    "key_in_text",
     "month_bounds",
     "part_from",
     "prints_of",

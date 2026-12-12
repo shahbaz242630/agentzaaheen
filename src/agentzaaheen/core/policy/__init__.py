@@ -83,6 +83,7 @@ from agentzaaheen.core.policy.claude_key import (
     ClaudeKeyVerdict,
     key_problem,
 )
+from agentzaaheen.core.policy.cloud_chat import CloudChatConsent, NoticeVerdict, Provider
 from agentzaaheen.core.policy.connection_import import ImportItem, ImportLine, KeyImport, import_purpose
 from agentzaaheen.core.policy.connections import (
     AttemptLimiter,
@@ -257,6 +258,7 @@ __all__ = [
     "ClaudeKeyControl",
     "ClaudeKeyStatus",
     "ClaudeKeyVerdict",
+    "CloudChatConsent",
     "ConnectOutcome",
     "ConnectPlan",
     "ConnectVerdict",
@@ -303,6 +305,7 @@ __all__ = [
     "ModelKeyStatus",
     "ModelKeyVerdict",
     "ModelRoutes",
+    "NoticeVerdict",
     "Operation",
     "OwnPasskey",
     "OwnPasskeys",
@@ -319,6 +322,7 @@ __all__ = [
     "ProjectPolicy",
     "ProposalView",
     "Proposals",
+    "Provider",
     "Refusal",
     "RegistryControl",
     "Removal",

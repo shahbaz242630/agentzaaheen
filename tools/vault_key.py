@@ -69,6 +69,19 @@ def claude_slot(db: Database, keyring: Keyring | None) -> SealedSlot:
     return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
 
 
+def openai_slot(db: Database, keyring: Keyring | None) -> SealedSlot:
+    """The OpenAI key's sealed slot (the chat's GPT, V1-REVIEW item 7), beside the Claude key."""
+    slot = CredentialSlot(
+        tenant_id=LAPTOP_TENANT,
+        project_id=CLAUDE_WORKSPACE,
+        connector=claude_key.OPENAI.connector,
+        name=claude_key.NAME,
+        environment="production",
+    )
+    # It can spend money, so it is not a read-only key.
+    return SealedSlot(db.scoped(LAPTOP_TENANT, CLAUDE_WORKSPACE), keyring, slot, access="read_write")
+
+
 def server_token_slot(db: Database, keyring: Keyring | None) -> SealedSlot:
     """The Cloudflare service token's sealed slot, beside the Claude key in the Agent Zaaheen workspace."""
     slot = CredentialSlot(
