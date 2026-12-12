@@ -917,7 +917,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "cloud_chat_notice_decided": LogEvent(
         "info",
-        what="The notice that the chat's questions and project facts go to {provider} ended as {verdict}.",
+        what="The notice that the chat's questions and project facts go to {source} ended as {verdict}.",
         why="A cloud model answers in the chat only after an owner or admin has read that notice and said "
         "yes; the audit log keeps the same decision.",
     ),

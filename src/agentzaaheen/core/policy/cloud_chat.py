@@ -73,7 +73,7 @@ class CloudChatConsent:
         now = self._clock()
         allowed = may_on_dashboard(principal.role, Operation.SAVE_KEY, now)
         verdict = NoticeVerdict.ACCEPTED if allowed else NoticeVerdict.NOT_ALLOWED
-        say(get_logger("agentzaaheen.cloud_chat"), "cloud_chat_notice_decided", provider=provider.value,
+        say(get_logger("agentzaaheen.cloud_chat"), "cloud_chat_notice_decided", source=provider.value,
             verdict=verdict.value)  # fmt: skip
         await self._ledger.record(
             AuditDraft(

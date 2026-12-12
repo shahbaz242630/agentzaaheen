@@ -60,7 +60,6 @@ class KeyKind:
     label: str  # the provider's name in a refusal's few words
     code: str  # the codes' and audit action's start: ``claude_key`` -> ``claude_key.saved``
     tag: str  # the challenge purpose's middle part: ``step:<tag>:...``
-    log_event: str  # the plain-English line said for each decision
 
 
 CLAUDE = KeyKind(
@@ -70,7 +69,6 @@ CLAUDE = KeyKind(
     label="Claude",
     code="claude_key",
     tag="claude-key",
-    log_event="claude_key_decided",
 )
 OPENAI = KeyKind(
     connector="openai",
@@ -79,7 +77,6 @@ OPENAI = KeyKind(
     label="OpenAI",
     code="openai_key",
     tag="openai-key",
-    log_event="openai_key_decided",
 )
 
 
@@ -221,7 +218,11 @@ class ClaudeKeyControl:
         self, verdict: ClaudeKeyVerdict, now: datetime, principal: Principal
     ) -> ClaudeKeyVerdict:
         code = verdict_code(verdict, self._kind)
-        say(get_logger("agentzaaheen.claude_key"), self._kind.log_event, verdict=code)
+        log = get_logger("agentzaaheen.claude_key")
+        if self._kind is OPENAI:
+            say(log, "openai_key_decided", verdict=code)
+        else:
+            say(log, "claude_key_decided", verdict=code)
         await self._ledger.record(
             AuditDraft(
                 at=now,
