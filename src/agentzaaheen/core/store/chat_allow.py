@@ -25,17 +25,18 @@ from agentzaaheen.core.store.db import Scoped, require_aware, written
 
 EXPIRED_BY = "system:expired"  # who revokes a grant that ran out when the same one is given again
 
-_COLUMNS = "grant_id, person, kind, target, ask_id, granted_at, step_up_at, expires_at"
-_LIVE = f"""
-SELECT {_COLUMNS} FROM agentzaaheen.chat_allow_grants
+_LIVE = """
+SELECT grant_id, person, kind, target, ask_id, granted_at, step_up_at, expires_at
+FROM agentzaaheen.chat_allow_grants
 WHERE tenant_id = $1 AND project_id = $2 AND for_board = $3 AND person = $4 AND kind = $5 AND target = $6
     AND revoked_at IS NULL AND expires_at > $7
-"""  # noqa: S608  # fixed column names, values as parameters
-_LISTED = f"""
-SELECT {_COLUMNS} FROM agentzaaheen.chat_allow_grants
+"""
+_LISTED = """
+SELECT grant_id, person, kind, target, ask_id, granted_at, step_up_at, expires_at
+FROM agentzaaheen.chat_allow_grants
 WHERE tenant_id = $1 AND project_id = $2 AND for_board = $3 AND revoked_at IS NULL AND expires_at > $4
 ORDER BY granted_at DESC, grant_id
-"""  # noqa: S608  # fixed column names, values as parameters
+"""
 _EXPIRE = """
 UPDATE agentzaaheen.chat_allow_grants SET revoked_at = $7, revoked_by = $8
 WHERE tenant_id = $1 AND project_id = $2 AND for_board = $3 AND person = $4 AND kind = $5 AND target = $6
