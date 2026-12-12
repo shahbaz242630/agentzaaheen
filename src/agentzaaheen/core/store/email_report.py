@@ -46,17 +46,21 @@ WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.connector = $3 AND m.received
 ORDER BY m.received_at, m.id
 LIMIT $5
 """
-# How many emails received since $3 wait for a person, in every mailbox of the workspace or in one ($4).
+# Repeats are one item: the same sender and the same subject once its numbers are taken out, so an alert
+# sent every 15 minutes ("... at 8:05:15 AM", "... at 7:50:17 AM") counts once (V1-REVIEW item 11).
+REPEAT_KEY = r"""(lower(m.sender), regexp_replace(lower(m.subject), '[0-9]+|\m[ap]m\M', '#', 'g'))"""
+# How many emails received since $3 wait for a person, in every mailbox of the workspace or in one ($4),
+# repeats counted once.
 _WAITING_COUNT = f"""
-SELECT count(*) AS waiting
+SELECT count(DISTINCT {REPEAT_KEY}) AS waiting
 {_CLASSIFIED}
 WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
     AND ($4::text IS NULL OR m.connector = $4)
     AND {WAITING_FOR_A_PERSON}
 """
-# Of those (every mailbox, received since $3), how many are severe (L4): Home's Action required says so.
+# Of those (every mailbox, received since $3, repeats once), how many are severe (L4): Home says so.
 _SEVERE_WAITING_COUNT = f"""
-SELECT count(*) AS severe
+SELECT count(DISTINCT {REPEAT_KEY}) AS severe
 {_CLASSIFIED}
 WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3 AND c.class = 'L4'
     AND {WAITING_FOR_A_PERSON}
@@ -113,6 +117,7 @@ class EmailReportRows:
     async def waiting_for_a_person(self, *, since: datetime, connector: str | None = None) -> int:
         """How many emails received since ``since`` wait for a person (:data:`WAITING_FOR_A_PERSON`).
 
+        Repeats (:data:`REPEAT_KEY`: same sender, same subject but for its numbers) count once.
         Every mailbox of the workspace, or only ``connector``'s. Counts only: never a sender or a subject.
         """
         require_aware(since)
@@ -122,7 +127,7 @@ class EmailReportRows:
         return int(found or 0)
 
     async def severe_waiting(self, *, since: datetime) -> int:
-        """How many of the emails waiting for a person (every mailbox, received since ``since``) are L4."""
+        """How many emails waiting for a person (every mailbox, since ``since``, repeats once) are L4."""
         require_aware(since)
         async with self._scope.connection() as conn:
             found = await conn.fetchval(_SEVERE_WAITING_COUNT, *self._key, since)
@@ -162,4 +167,11 @@ class EmailReportRows:
         )
 
 
-__all__ = ["MAX_WAITING_LISTED", "WAITING_FOR_A_PERSON", "EmailReportRows", "MailboxActivity", "WaitingRow"]
+__all__ = [
+    "MAX_WAITING_LISTED",
+    "REPEAT_KEY",
+    "WAITING_FOR_A_PERSON",
+    "EmailReportRows",
+    "MailboxActivity",
+    "WaitingRow",
+]
