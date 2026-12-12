@@ -6,9 +6,10 @@ import { PasskeyProblem, approveProposalWithPasskey } from "../passkey";
 import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
-// What agents proposed in this workspace (F20 3b-2a/3c). Nothing an agent proposes goes out until the
-// Chairman approves it with Windows Hello; then its exact arguments are sent once. The arguments were
-// written by an agent: shown as plain text, never as markup.
+// What agents proposed in this workspace (F20 3b-2a/3c), on the workspace's Proposals tab (V1 review, 12 Dec).
+// Nothing an agent proposes goes out until the Chairman approves it with Windows Hello; then its exact arguments
+// are sent once. Each says which agent made it. The arguments were written by an agent: shown as plain text,
+// never as markup.
 
 const REASON: Record<string, string> = {
   "proposals.read_only": "Proposals need the database. Start the dashboard with --switches.",
@@ -69,13 +70,26 @@ function when(iso: string | null): string {
   return iso === null ? "" : new Date(iso).toLocaleString();
 }
 
+// Who made a proposal, in words: the agent's title in this workspace, a built-in job by its name, or honest
+// words when the agent is gone or the run is not known. An agent's title was chosen by a person: plain text.
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function madeBy(agent: string | null | undefined, titles: ReadonlyMap<string, string>): string {
+  if (agent == null) return "an agent";
+  const title = titles.get(agent);
+  if (title !== undefined) return title;
+  return UUID_LIKE.test(agent) ? "an agent no longer in this workspace" : `the ${agent} job`;
+}
+
 interface Props {
   slug: string;
   name: string;
+  // How many wait for a decision, told after every read and decision (the Proposals tab's count).
+  onWaiting?: ((waiting: number) => void) | undefined;
 }
 
-export function ProposalsPanel({ slug, name }: Props) {
+export function ProposalsPanel({ slug, name, onWaiting }: Props) {
   const [items, setItems] = useState<Proposal[] | null>(null);
+  const [titles, setTitles] = useState<ReadonlyMap<string, string>>(new Map());
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -93,10 +107,22 @@ export function ProposalsPanel({ slug, name }: Props) {
         }
       },
     );
+    // The agents' titles, to say who made each one; without them it says "an agent".
+    api.agents(slug).then(
+      (data) => {
+        if (live) setTitles(new Map(data.agents.map((a) => [a.id, a.title])));
+      },
+      () => undefined,
+    );
     return () => {
       live = false;
     };
   }, [slug]);
+
+  const waitingNow = items?.filter((p) => p.status === "proposed").length ?? null;
+  useEffect(() => {
+    if (waitingNow !== null) onWaiting?.(waitingNow);
+  }, [waitingNow, onWaiting]);
 
   async function decide(change: () => Promise<Decided>) {
     setBusy(true);
@@ -119,7 +145,7 @@ export function ProposalsPanel({ slug, name }: Props) {
 
   if (items === null) {
     return (
-      <Panel title="Proposals">
+      <Panel title="Agent proposals">
         <p className="text-[13px] text-muted">Loading proposals…</p>
       </Panel>
     );
@@ -127,7 +153,7 @@ export function ProposalsPanel({ slug, name }: Props) {
   const waiting = items.filter((p) => p.status === "proposed").length;
 
   return (
-    <Panel title="Proposals" meta={`${String(waiting)} waiting`} bodyClassName="">
+    <Panel title="Agent proposals" meta={`${String(waiting)} waiting`} bodyClassName="">
       <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
         <p className="text-[13px] text-body">
           What {name}'s agents would do. Nothing goes out until you approve it with Windows Hello; then it is sent
@@ -171,7 +197,9 @@ export function ProposalsPanel({ slug, name }: Props) {
                   </span>
                 )}
               </div>
-              <p className="text-xs text-muted">Proposed {when(p.created_at)}</p>
+              <p className="text-xs text-muted">
+                Made by {madeBy(p.agent, titles)} · proposed {when(p.created_at)}
+              </p>
               <pre className="overflow-x-auto rounded-md border border-line bg-well px-3 py-2.5 font-mono text-xs whitespace-pre-wrap text-body">
                 {JSON.stringify(p.arguments, null, 2)}
               </pre>

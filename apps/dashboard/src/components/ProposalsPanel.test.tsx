@@ -3,9 +3,29 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Proposal } from "../api";
-import { ProposalsPanel } from "./ProposalsPanel";
+import { madeBy, ProposalsPanel } from "./ProposalsPanel";
 
 const ID = "11111111-2222-4333-8444-555555555555";
+const AGENT = "33333333-2222-4333-8444-555555555555";
+const AGENTS = {
+  enabled: true,
+  cap_minor: 1000,
+  spent_minor: 0,
+  switches: true,
+  agents: [
+    {
+      id: AGENT,
+      role_id: "ops",
+      title: "Ops helper",
+      enabled: true,
+      model: "local",
+      cap_minor: 500,
+      spent_minor: 0,
+      newer_version: false,
+      tools: [],
+    },
+  ],
+};
 const RUN = "22222222-2222-4333-8444-555555555555";
 const BASE = `/api/workspaces/eva/proposals/${ID}`;
 const SIGNED = { id: "cred", response: { signature: "sig" } };
@@ -24,6 +44,7 @@ const waiting: Proposal = {
   outcome: null,
   created_at: "2026-12-02T09:00:00Z",
   reached: null,
+  agent: AGENT,
 };
 const sent: Proposal = {
   ...waiting,
@@ -40,7 +61,8 @@ type Route = [status: number, body: unknown];
 function serve(list: Proposal[], replies: Record<string, Route[]> = {}) {
   const fetch = vi.fn((path: string, init?: RequestInit) => {
     if (init?.method !== "POST") {
-      return Promise.resolve(new Response(JSON.stringify({ proposals: list }), { status: 200 }));
+      const body = path.endsWith("/agents") ? AGENTS : { proposals: list };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
     }
     const [status, body] = replies[path]?.shift() ?? [404, { detail: "nope" }];
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
@@ -90,12 +112,31 @@ describe("the proposals panel", () => {
     serve([waiting]);
     render(<ProposalsPanel slug="eva" name="Eva" />);
     const item = await screen.findByRole("listitem");
-    expect(within(screen.getByRole("region", { name: "Proposals" })).getByText("1 waiting")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Agent proposals" })).getByText("1 waiting")).toBeInTheDocument();
     expect(within(item).getByText("send on example")).toBeInTheDocument();
     expect(within(item).getByText("Waiting for you")).toBeInTheDocument();
     expect(within(item).getByText("Made after reading outside text")).toBeInTheDocument();
     expect(within(item).getByText(/<img src=x onerror=alert\(1\)>/)).toBeInTheDocument(); // text, not markup
     expect(item.querySelector("img")).toBeNull();
+    // Who made it: the agent's title in this workspace.
+    expect(await within(item).findByText(/Made by Ops helper/)).toBeInTheDocument();
+  });
+
+  it("tells how many wait, so the Proposals tab can show its count", async () => {
+    serve([waiting, sent]);
+    const onWaiting = vi.fn();
+    render(<ProposalsPanel slug="eva" name="Eva" onWaiting={onWaiting} />);
+    await screen.findAllByRole("listitem");
+    expect(onWaiting).toHaveBeenLastCalledWith(1);
+  });
+
+  it("names who made a proposal in words, never guessing", () => {
+    const titles = new Map([[AGENT, "Ops helper"]]);
+    expect(madeBy(AGENT, titles)).toBe("Ops helper");
+    expect(madeBy("44444444-2222-4333-8444-555555555555", titles)).toBe("an agent no longer in this workspace");
+    expect(madeBy("scout", titles)).toBe("the scout job");
+    expect(madeBy(null, titles)).toBe("an agent");
+    expect(madeBy(undefined, titles)).toBe("an agent");
   });
 
   it("approves with Windows Hello signing that one proposal, then says it was sent", async () => {

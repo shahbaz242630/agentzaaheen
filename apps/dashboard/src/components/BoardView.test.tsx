@@ -166,7 +166,7 @@ describe("the Home screen", () => {
     // Never approved from Home: only the project's own panel asks for Windows Hello.
     expect(within(needs).queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument();
     await userEvent.click(within(needs).getByRole("button", { name: "Review in Sage" }));
-    expect(onOpen).toHaveBeenCalledWith("sage");
+    expect(onOpen).toHaveBeenCalledWith("sage", "proposals");
     // No database for Rook's proposals is "none", not a failure.
     expect(needs).not.toHaveTextContent("could not be checked");
   });

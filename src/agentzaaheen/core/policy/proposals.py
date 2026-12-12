@@ -59,7 +59,7 @@ from agentzaaheen.core.policy.custom_mcp_calls import McpCaller, McpCallVerdict
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
-from agentzaaheen.core.sdk import Action, ActionLevel, ActionStatus, get_logger, say
+from agentzaaheen.core.sdk import Action, ActionLevel, ActionStatus, RunRecord, get_logger, say
 from agentzaaheen.core.store import Database, Records
 
 SHOWN_STATUSES = (
@@ -115,6 +115,8 @@ class ProposalView:
     outcome: str | None
     created_at: datetime | None
     reached: str | None  # sent or failed: "yes", "maybe" or "no" (see the module text)
+    # Who made it: the run's agent (an agent's id, or a built-in job's name); None if the run is not found.
+    agent: str | None = None
 
 
 MAYBE_SENT = "mcp_call.maybe_sent"  # it went out, then failed: it may have acted
@@ -128,6 +130,19 @@ def reached(action: Action) -> str | None:
     if action.status is not ActionStatus.FAILED:
         return None
     return "maybe" if action.outcome == MAYBE_SENT else "no"
+
+
+def _tool_of(
+    run: RunRecord | None, action: Action, tools: Mapping[tuple[UUID, str], tuple[str, str]]
+) -> tuple[str, str] | None:
+    """The server and tool of the agent whose run proposed this, if that tool still counts for it."""
+    if run is None:  # pragma: no cover  # an action's run must exist (foreign key)
+        return None
+    try:
+        agent_id = UUID(run.agent)
+    except ValueError:  # a built-in job's run: it is given no custom tools
+        return None
+    return tools.get((agent_id, action.tool))
 
 
 def action_purpose(action_id: UUID) -> str:
@@ -171,8 +186,10 @@ class Proposals:
         )
         tools = await self._sendable_tools(workspace_id)
         views = []
+        records = self._records(workspace_id)
         for a in actions:
-            found = await self._resolved(workspace_id, a, tools)
+            run = await records.get_run(a.run_id)
+            found = _tool_of(run, a, tools)
             views.append(
                 ProposalView(
                     id=a.id,
@@ -189,6 +206,7 @@ class Proposals:
                     outcome=a.outcome,
                     created_at=a.created_at,
                     reached=reached(a),
+                    agent=None if run is None else run.agent,
                 )
             )
         return views
@@ -314,14 +332,7 @@ class Proposals:
         self, workspace_id: UUID, action: Action, tools: Mapping[tuple[UUID, str], tuple[str, str]]
     ) -> tuple[str, str] | None:
         """The server and tool of the agent whose run proposed this, if that tool still counts for it."""
-        run = await self._records(workspace_id).get_run(action.run_id)
-        if run is None:  # pragma: no cover  # an action's run must exist (foreign key)
-            return None
-        try:
-            agent_id = UUID(run.agent)
-        except ValueError:  # a built-in job's run: it is given no custom tools
-            return None
-        return tools.get((agent_id, action.tool))
+        return _tool_of(await self._records(workspace_id).get_run(action.run_id), action, tools)
 
     async def _signed_and_sent(  # noqa: PLR0911  # one return per reason; the decision
         self,

@@ -91,9 +91,12 @@ interface Props {
   name: string;
   // Opens Customize -> Customer names, where the customer-name check is set up (G24).
   onSetUpNames?: (() => void) | undefined;
+  // How many drafts wait, told after every read and step (the Proposals tab's count).
+  onWaiting?: ((waiting: number) => void) | undefined;
 }
 
-export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
+// On the workspace's Proposals tab since 12 Dec (V1 review): the Email tab keeps one line pointing here.
+export function EmailDraftsPanel({ slug, name, onSetUpNames, onWaiting }: Props) {
   const [page, setPage] = useState<EmailDrafts | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -133,6 +136,11 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
       live = false;
     };
   }, [slug]);
+
+  const waitingNow = page?.waiting ?? null;
+  useEffect(() => {
+    if (waitingNow !== null) onWaiting?.(waitingNow);
+  }, [waitingNow, onWaiting]);
 
   async function step(change: () => Promise<DraftStepped>, done: string) {
     setBusy(true);
@@ -187,14 +195,14 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
 
   if (page === null) {
     return (
-      <Panel title="Email drafts">
+      <Panel title="Email reply drafts">
         <p className="text-[13px] text-muted">{problem ?? "Loading email drafts…"}</p>
       </Panel>
     );
   }
 
   return (
-    <Panel title="Email drafts" meta={`${String(page.waiting)} waiting`} bodyClassName="">
+    <Panel title="Email reply drafts" meta={`${String(page.waiting)} waiting`} bodyClassName="">
       <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
         <p className="text-[13px] text-body">
           Replies {name}'s agents drafted to customer emails.{" "}
@@ -241,7 +249,7 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames }: Props) {
         )}
       </div>
       {page.waiting === 0 ? (
-        <p className="px-4 py-3.5 text-[13px] text-muted">No email drafts waiting.</p>
+        <p className="px-4 py-3.5 text-[13px] text-muted">No reply drafts waiting.</p>
       ) : (
         <ul className="divide-y divide-line">
           {page.drafts.map((draft) => (

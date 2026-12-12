@@ -29,7 +29,7 @@ import { LINK_BUTTON } from "./ui/controlStyles";
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
 const BUTTON = `inline-flex min-h-11 items-center gap-2 rounded-md border border-line-strong bg-raised px-3 text-[13px] font-medium text-ink hover:border-faint ${FOCUS}`;
 // The project tabs Home's Action required can send you to.
-export type ProjectTab = "overview" | "email";
+export type ProjectTab = "overview" | "email" | "proposals";
 
 const LINK = `min-h-11 text-[13px] text-brand-ink underline underline-offset-[3px] hover:text-brand-hover ${FOCUS}`;
 
@@ -272,7 +272,7 @@ function Item({
 
 // What needs the Chairman (V1 review, item 2): Urgent projects, things escalated in a project, emails waiting
 // for a person, agents' proposals waiting for Windows Hello, and Customize requests. Each line says what it is
-// and leads to where it is dealt with. Proposals are approved only on the project's Agents tab, with Windows Hello.
+// and leads to where it is dealt with. Proposals are approved only on the project's Proposals tab, with Windows Hello.
 export function NeedsYou({
   workspaces,
   proposals,
@@ -372,13 +372,13 @@ export function NeedsYou({
                 <button
                   type="button"
                   onClick={() => {
-                    onOpen(w.id);
+                    onOpen(w.id, "proposals");
                   }}
                   className={BUTTON}
                 >
                   Review in {w.name}
                 </button>
-                <span className="text-xs text-muted">Approve it on {w.name}'s Agents tab, with Windows Hello.</span>
+                <span className="text-xs text-muted">Approve it on {w.name}'s Proposals tab, with Windows Hello.</span>
               </div>
             </Item>
           ))}

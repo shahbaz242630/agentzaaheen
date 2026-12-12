@@ -6,23 +6,25 @@ import { AgentsPanel } from "./AgentsPanel";
 import { BoardPanel } from "./BoardPanel";
 import { BuiltWith, WatchChip } from "./BuiltWith";
 import { CardView } from "./CardView";
-import { EmailDraftsPanel } from "./EmailDraftsPanel";
 import { EmailRetriagePanel } from "./EmailRetriagePanel";
 import { EmailSettingsPanel } from "./EmailSettingsPanel";
 import { HEALTH, HEALTH_STATUS } from "./health";
 import { StatusChip } from "./ui/StatusChip";
 import { RemoveButton } from "./RemoveProject";
 import { FoldersPanel } from "./FoldersPanel";
+import { DraftsInProposals, ProposalsTab, useWaiting, waitingTotal } from "./ProposalsTab";
 import { Panel } from "./ui/Panel";
 import { DailySummaryPanel, TodayChanges } from "./Summaries";
 
 // One job per tab (UI clean-up, 11 Dec): open alerts sit on Overview; Email appears only in a workspace
 // with a connected mailbox; the message board has its own tab instead of sitting under the agents.
-export const TABS = ["overview", "summary", "stack", "agents", "email", "messages", "folders"] as const;
+// Proposals (12 Dec): everything waiting for the Chairman's yes or no, moved out of the Agents tab.
+export const TABS = ["overview", "proposals", "summary", "stack", "agents", "email", "messages", "folders"] as const;
 export type Tab = (typeof TABS)[number];
 
 export const TAB_LABEL: Record<Tab, string> = {
   overview: "Overview",
+  proposals: "Proposals",
   summary: "Daily summary",
   agents: "Agents",
   email: "Email",
@@ -43,7 +45,7 @@ interface Props {
   onRemoved: (message: string) => void;
   // A project just added: the Agents tab asks the scout straight away.
   askScout?: boolean;
-  // Opens Customize -> Customer names (the drafts page's link while the name check is off, G24).
+  // Opens Customize -> Customer names (the reply drafts' link on Proposals while the name check is off, G24).
   onSetUpNames?: (() => void) | undefined;
   // Opens Customize -> Connectors (Tech stack's Connect button).
   onConnect?: (() => void) | undefined;
@@ -55,6 +57,8 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
   const ids = useId();
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const hasMailbox = useMailbox(project.id);
+  const { waiting, setProposals, setDrafts } = useWaiting(project.id);
+  const waitingNow = waitingTotal(waiting);
   // The Email tab only where a mailbox is connected (or while we cannot tell, so nothing is ever hidden by
   // an error); a page already on it keeps it.
   const shown = TABS.filter((t) => t !== "email" || hasMailbox !== false || tab === "email");
@@ -118,6 +122,7 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
             aria-selected={t === tab}
             aria-controls={`${ids}-panel`}
             tabIndex={t === tab ? 0 : -1}
+            aria-label={t === "proposals" && waitingNow > 0 ? `${TAB_LABEL[t]}, ${String(waitingNow)} waiting` : undefined}
             onClick={() => {
               onTab(t);
             }}
@@ -127,6 +132,11 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
             ].join(" ")}
           >
             {TAB_LABEL[t]}
+            {t === "proposals" && waitingNow > 0 && (
+              <span aria-hidden="true" className="ml-1.5 font-mono text-xs font-semibold text-alert tabular">
+                {waitingNow}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -135,12 +145,28 @@ export function WorkspaceView({ detail, registry, tab, onTab, onRemoved, askScou
         {tab === "overview" && <Overview detail={detail} />}
         {/* Keyed by workspace, so another workspace never shows this one's summary while loading. */}
         {tab === "summary" && <DailySummaryPanel key={`summary-${project.id}`} slug={project.id} />}
+        {tab === "proposals" && (
+          <ProposalsTab
+            slug={project.id}
+            name={project.name}
+            hasMailbox={hasMailbox}
+            drafts={waiting.drafts}
+            onProposals={setProposals}
+            onDrafts={setDrafts}
+            onSetUpNames={onSetUpNames}
+          />
+        )}
         {tab === "agents" && (
           <AgentsPanel slug={project.id} name={project.name} askScout={askScout} />
         )}
         {tab === "email" && (
           <div className="grid gap-3">
-            <EmailDraftsPanel key={`email-drafts-${project.id}`} slug={project.id} name={project.name} onSetUpNames={onSetUpNames} />
+            <DraftsInProposals
+              drafts={waiting.drafts}
+              onOpen={() => {
+                onTab("proposals");
+              }}
+            />
             <EmailSettingsPanel key={`email-settings-${project.id}`} slug={project.id} name={project.name} />
             <EmailRetriagePanel key={`email-retriage-${project.id}`} slug={project.id} name={project.name} />
           </div>

@@ -285,6 +285,8 @@ export const Proposal = z.strictObject({
   outcome: z.string().nullable(),
   created_at: time.nullable(),
   reached: z.enum(["yes", "maybe", "no"]).nullable(),
+  // Who made it (Proposals tab): the run's agent, its id or a built-in job's name; null if the run is gone.
+  agent: z.string().nullish(),
 });
 export type Proposal = z.infer<typeof Proposal>;
 export const Proposals = z.strictObject({ proposals: z.array(Proposal) });

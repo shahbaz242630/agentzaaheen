@@ -646,6 +646,16 @@ def test_the_list_says_when_and_whether_a_send_reached_the_server(
     ]
 
 
+def test_the_list_names_the_agent_that_made_each_proposal(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> tuple[str | None, str]:
+        agent, action = await proposed(r)
+        (view,) = [v for v in await proposals(r).listed(EVA) if v.id == action]
+        return view.agent, str(agent)
+
+    made_by, agent = rig(test_db, library, use)
+    assert made_by == agent
+
+
 def test_a_failed_proposal_can_be_proposed_again_once(test_db: ScratchDb, library: RoleLibrary) -> None:
     async def use(r: Rig) -> tuple[list[DecideVerdict], list[tuple[str, object]], DecideVerdict, int]:
         _agent, action = await proposed(r)

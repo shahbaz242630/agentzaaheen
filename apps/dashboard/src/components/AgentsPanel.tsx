@@ -15,7 +15,6 @@ import { capWords, centsFrom, money } from "../format";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { AgentAsk } from "./AgentAsk";
 import { EmailDraftGrant } from "./EmailDraftsPanel";
-import { ProposalsPanel } from "./ProposalsPanel";
 import { ScoutPanel } from "./ScoutPanel";
 import { BTN, BTN_PRIMARY, CHIP, FIELD, LABEL, OnOffSwitch, Sect } from "./ui/AgentsKit";
 
@@ -278,40 +277,35 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
         askNow={askScout}
       />
 
-      <div className="grid items-start gap-3 @4xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-        <section aria-labelledby="agent-list" className="grid gap-3">
-          <h2 id="agent-list" className="sr-only">
-            Agents
-          </h2>
-          {data.agents.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-line-strong bg-panel px-4 py-3.5 text-[13px] text-muted">
-              No agents yet. Nothing runs until you add one, switch it on and give it a cap.
-            </p>
-          ) : (
-            <ul className="grid gap-3">
-              {data.agents.map((agent) => (
-                <li key={agent.id}>
-                  <AgentCard
-                    slug={slug}
-                    agent={agent}
-                    role={roleOf.get(agent.role_id)}
-                    choices={choices}
-                    busy={busy}
-                    onSwitch={(change) => void setAgent(agent, change)}
-                    onGive={(giving) => void giveTool(agent, giving)}
-                    onTake={(tool) => void act(() => api.takeTool(slug, agent.id, tool))}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-          <AddAgent roles={free} disabled={busy} onAdd={(id) => void act(() => api.giveAgent(slug, id))} />
-        </section>
-
-        <div className="grid gap-3">
-          <ProposalsPanel key={`proposals-${slug}`} slug={slug} name={name} />
-        </div>
-      </div>
+      {/* What the agents propose waits on the workspace's Proposals tab (12 Dec), not here. */}
+      <section aria-labelledby="agent-list" className="grid gap-3">
+        <h2 id="agent-list" className="sr-only">
+          Agents
+        </h2>
+        {data.agents.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-line-strong bg-panel px-4 py-3.5 text-[13px] text-muted">
+            No agents yet. Nothing runs until you add one, switch it on and give it a cap.
+          </p>
+        ) : (
+          <ul className="grid gap-3">
+            {data.agents.map((agent) => (
+              <li key={agent.id}>
+                <AgentCard
+                  slug={slug}
+                  agent={agent}
+                  role={roleOf.get(agent.role_id)}
+                  choices={choices}
+                  busy={busy}
+                  onSwitch={(change) => void setAgent(agent, change)}
+                  onGive={(giving) => void giveTool(agent, giving)}
+                  onTake={(tool) => void act(() => api.takeTool(slug, agent.id, tool))}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        <AddAgent roles={free} disabled={busy} onAdd={(id) => void act(() => api.giveAgent(slug, id))} />
+      </section>
     </div>
   );
 }
