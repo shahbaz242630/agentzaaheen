@@ -62,6 +62,9 @@ DOORS = {
     # Home's emails waiting for a person (V1 review, item 2): the workspace comes from the API door's
     # address; only counts are read, behind that workspace's wall.
     "src/agentzaaheen/core/api/emails_waiting.py",
+    # The Email tab's "Needs you" list and marks (0059): the workspace comes from the API door's address;
+    # the list is read and a mark kept only behind that workspace's wall.
+    "src/agentzaaheen/core/api/email_needs_you.py",
     # The Claude key's slot: always the fixed Agent Zaaheen workspace (Chairman, 25 Oct 2026), never chosen.
     "tools/vault_key.py",
     # Our model's key, sealed by the server's one-time import (--model-key): that same fixed Agent Zaaheen
