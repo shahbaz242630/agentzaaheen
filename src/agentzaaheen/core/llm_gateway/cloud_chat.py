@@ -41,7 +41,6 @@ from agentzaaheen.core.sdk import (
     ModelLevel,
     SourceError,
     SourceErrorCode,
-    contains_secret,
     get_logger,
     say,
 )
@@ -53,17 +52,27 @@ CLAUDE_CHAT = MODELS[ModelLevel.SONNET]
 GPT_CHAT = ModelEntry(ModelLevel.SONNET, "gpt-5.5", cloud=True, price=Price.of("5", "30", "0.50"))
 DECLINED = "model.declined"  # the model's own safety check stopped the answer
 
-# A key's shape, on top of the log's secret patterns: Anthropic's sk-ant-..., OpenAI's sk-proj-... and
-# sk-..., even when shorter than the log's own pattern asks (a key cut while pasting is still a key).
-_KEY_SHAPE = re.compile(r"(?<![A-Za-z0-9])sk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{12,}")
+# Key shapes (the page's ``keyShapes.ts`` has the same list): Anthropic's sk-ant-..., OpenAI's sk-proj-... and
+# sk-... (even when cut short while pasting), then other services' tokens. Only shapes no ordinary question
+# has: the log's wider net would also catch words such as "basic overview".
+_KEY_SHAPES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?<![A-Za-z0-9])sk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{12,}"),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"),
+    re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}"),
+    re.compile(r"\bwhsec_[A-Za-z0-9+/=]{10,}"),
+    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+)
 
 DoorOpener = Callable[[], AbstractAsyncContextManager[ClaudeDoor]]
 GateSource = Callable[[], Awaitable[ModelGate]]
 
 
 def key_in_text(text: str) -> bool:
-    """Whether ``text`` holds an API key or other secret (so it must never go to a model or be kept)."""
-    return _KEY_SHAPE.search(text) is not None or contains_secret(text)
+    """Whether ``text`` holds an API key or a service's token (so it must never go to a model or be kept)."""
+    return any(shape.search(text) for shape in _KEY_SHAPES)
 
 
 class GatedCloudModel:

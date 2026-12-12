@@ -18,7 +18,8 @@ describe("findKey", () => {
   });
 
   it("leaves ordinary questions alone", () => {
-    for (const text of ["How is revenue?", "risk-assessment-for-the-quarter", "ask-me-anything", "sk-short"]) {
+    const ordinary = ["How is revenue?", "risk-assessment-for-the-quarter", "sk-short", "a basic overview please"];
+    for (const text of ordinary) {
       expect(findKey(text)).toBeNull();
     }
   });

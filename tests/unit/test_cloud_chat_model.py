@@ -192,6 +192,8 @@ def test_gpt_is_priced_so_its_spend_is_counted() -> None:
         "my key is sk-proj-" + "q" * 30,
         "sk-" + "a1" * 10,
         "token ghp_" + "b" * 36,
+        "AKIA" + "A" * 16,
+        "-----BEGIN PRIVATE KEY-----",
     ],
 )
 def test_keys_in_a_question_are_found(text: str) -> None:
@@ -200,7 +202,14 @@ def test_keys_in_a_question_are_found(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["How is revenue this week?", "risk-assessment-for-the-quarter", "ask-me-anything", "sk-short"],
+    [
+        "How is revenue this week?",
+        "risk-assessment-for-the-quarter",
+        "ask-me-anything",
+        "sk-short",
+        "Give me a basic overview of this week",
+        "Bearer bonds and other instruments",
+    ],
 )
 def test_ordinary_questions_are_not_mistaken_for_keys(text: str) -> None:
     assert not key_in_text(text)
