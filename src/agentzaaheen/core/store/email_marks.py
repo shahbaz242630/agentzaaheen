@@ -43,7 +43,7 @@ SELECT m.tenant_id, m.project_id, m.id, $4, $5, $6
 {CLASSIFIED}
 WHERE m.tenant_id = $1 AND m.project_id = $2
     AND {WAITING_FOR_A_PERSON}
-    AND {REPEAT_KEY} = (SELECT repeat_key FROM target)
+    AND EXISTS (SELECT 1 FROM target AS t WHERE t.repeat_key = {REPEAT_KEY})
 ON CONFLICT (tenant_id, project_id, message_id) DO NOTHING
 RETURNING message_id
 """  # noqa: S608  # our own fixed SQL pieces joined, never a value
