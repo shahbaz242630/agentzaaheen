@@ -158,6 +158,32 @@ _CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 _IBAN = re.compile(r"\b[a-z]{2}\d{2}[a-z0-9]{11,30}\b")
 LOOP_SENDERS: tuple[str, ...] = ("noreply", "no-reply", "no_reply", "donotreply", "do-not-reply",
                                  "mailer-daemon", "postmaster", "bounce", "bounces")  # fmt: skip
+# A loop name may start the sender's name (noreply-alerts@, bounces+123@) or end it after a separator
+# (azure-noreply@, billing_noreply@, team.noreply@: V1-REVIEW item 11, 12 Dec 2026).
+_LOOP_JOINS: tuple[str, ...] = ("-", "+", ".", "_")
+
+
+def luhn_ok(digits: str) -> bool:
+    """Whether a run of digits passes the card checksum (Luhn): every real card number does."""
+    total = 0
+    for place, char in enumerate(reversed(digits)):
+        value = int(char) * (2 if place % 2 else 1)
+        total += value - 9 if value > 9 else value  # the Luhn rule: 2 digits added
+    return total % 10 == 0
+
+
+def iban_ok(candidate: str) -> bool:
+    """Whether a candidate passes the IBAN checksum (ISO 13616, mod 97): every real IBAN does."""
+    moved = (candidate[4:] + candidate[:4]).upper()
+    return int("".join(str(int(char, 36)) for char in moved)) % 97 == 1  # the IBAN rule
+
+
+def payment_number_in(text: str) -> bool:
+    """A payment card number or an IBAN in ``text``, its checksum right (an alert's long ids are not)."""
+    cards = (re.sub(r"[ -]", "", found.group()) for found in _CARD.finditer(text))
+    return any(map(luhn_ok, cards)) or any(iban_ok(found.group()) for found in _IBAN.finditer(text))
+
+
 _BULK = frozenset({"bulk", "list", "junk"})
 # The loop rules that mean list mail (newsletters, marketing): L0 whatever else fired.
 LIST_RULES: frozenset[str] = frozenset({"loop.list_id", "loop.precedence"})
@@ -398,7 +424,12 @@ def _loop_hits(facts: MailFacts, settings: TriageSettings) -> list[RuleHit]:
     if (facts.precedence or "").strip().lower() in _BULK and not ours:
         hits.append(RuleHit("loop.precedence", MailClass.L0, "loop"))
     local = _local_part(facts.sender)
-    if any(local == name or local.startswith((f"{name}-", f"{name}+", f"{name}.")) for name in LOOP_SENDERS):
+    if any(
+        local == name
+        or local.startswith(tuple(f"{name}{join}" for join in _LOOP_JOINS))
+        or local.endswith(tuple(f"{join}{name}" for join in _LOOP_JOINS))
+        for name in LOOP_SENDERS
+    ):
         hits.append(RuleHit("loop.noreply_sender", MailClass.L0, "loop"))
     if facts.sender.lower() in {a.lower() for a in settings.own_addresses}:
         hits.append(RuleHit("loop.own_address", MailClass.L0, "own_send"))
@@ -411,7 +442,7 @@ def _severe_hits(facts: MailFacts, text: str) -> list[RuleHit]:
         for name in SEVERE_CATEGORIES
         if _KEYWORDS[name].search(text)
     ]
-    if not any(hit.category == "money" for hit in hits) and (_CARD.search(text) or _IBAN.search(text)):
+    if not any(hit.category == "money" for hit in hits) and payment_number_in(text):
         hits.append(RuleHit("severe.payment_number", MailClass.L4, "money"))
     if facts.attachments > 0:
         hits.append(RuleHit("severe.attachment", MailClass.L4, "attachment"))
@@ -713,10 +744,13 @@ __all__ = [
     "english_likely",
     "final_class",
     "higher",
+    "iban_ok",
     "lists_change",
     "lists_print",
     "lists_problem",
+    "luhn_ok",
     "never_lower",
+    "payment_number_in",
     "rule_verdict",
     "scanned_text",
 ]

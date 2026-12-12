@@ -33,9 +33,12 @@ from agentzaaheen.core.sdk.email_triage import (
     english_likely,
     final_class,
     higher,
+    iban_ok,
     lists_change,
     lists_print,
     lists_problem,
+    luhn_ok,
+    payment_number_in,
     rule_verdict,
     scanned_text,
 )
@@ -90,6 +93,10 @@ def test_a_plain_question_fires_no_rule() -> None:
         ({"sender": "no-reply@example.com"}, "loop.noreply_sender"),
         ({"sender": "MAILER-DAEMON@example.com"}, "loop.noreply_sender"),
         ({"sender": "bounces+123@example.com"}, "loop.noreply_sender"),
+        ({"sender": "azure-noreply@example.com"}, "loop.noreply_sender"),
+        ({"sender": "billing_noreply@example.com"}, "loop.noreply_sender"),
+        ({"sender": "team.no-reply@example.com"}, "loop.noreply_sender"),
+        ({"sender": "noreply_alerts@example.com"}, "loop.noreply_sender"),
     ],
 )
 def test_loop_and_bulk_signs_are_l0(changes: dict[str, Any], rule: str) -> None:
@@ -104,6 +111,9 @@ def test_auto_submitted_no_and_other_precedences_are_not_loop_signs() -> None:
         ids(replace(PLAIN, auto_submitted="No", precedence="first-class", sender="noreplyx@example.com"))
         == ()
     )
+    # A loop name inside a longer word is not one: only at the start or the end, after a separator.
+    assert ids(replace(PLAIN, sender="xnoreply@example.com")) == ()
+    assert ids(replace(PLAIN, sender="bouncehouse@example.com")) == ()
 
 
 def test_our_own_connected_address_is_l0() -> None:
@@ -163,6 +173,19 @@ def test_a_card_or_bank_number_is_money_even_without_the_words() -> None:
     )
     both = ids(replace(PLAIN, body="Refund to 4111 1111 1111 1111 please."))
     assert both == ("severe.money",)  # one money hit is enough
+
+
+def test_long_ids_that_fail_the_checksums_are_not_payment_numbers() -> None:
+    # An alert's run id or a ticket number is 13-19 digits but not a card (V1-REVIEW item 11).
+    assert ids(replace(PLAIN, body="The run 4111 1111 1111 1112 finished, thank you.")) == ()
+    assert ids(replace(PLAIN, body="Send it to GB82WEST12345698765431 please, thanks.")) == ()
+    assert luhn_ok("4111111111111111")
+    assert luhn_ok("79927398713")
+    assert not luhn_ok("79927398710")
+    assert iban_ok("gb82west12345698765432")
+    assert not iban_ok("gb82west12345698765431")
+    assert payment_number_in("card 5555-5555-5555-4444 here")
+    assert not payment_number_in("order 1234567890123 here")
 
 
 def test_any_attachment_is_l4() -> None:

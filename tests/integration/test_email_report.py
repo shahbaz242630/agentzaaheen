@@ -76,7 +76,8 @@ async def _classify(db: Database, email: UUID, mail_class: str) -> None:
 async def _inbox(db: Database) -> dict[str, UUID]:
     """Five sorted emails: two severe, two high priority, one without a reply needed."""
     await _reader(db)
-    ids = {name: await _email(db, name, thread=f"t-{name}") for name in ("m1", "m2", "m3", "m4", "m5")}
+    topics = {"m1": "Refund", "m2": "Delivery", "m3": "Newsletter", "m4": "Invoice", "m5": "Account"}
+    ids = {name: await _email(db, name, thread=f"t-{name}", subject=topic) for name, topic in topics.items()}
     for name, mail_class in (("m1", "L4"), ("m2", "L3"), ("m3", "L0"), ("m4", "L3"), ("m5", "L4")):
         await _classify(db, ids[name], mail_class)
     # m4's reply was approved: it no longer waits. m5 has a draft still waiting: it still waits.
@@ -211,6 +212,29 @@ def test_one_definition_counts_the_emails_waiting_for_a_person(test_db: ScratchD
             assert await EmailReportRows(db.scoped(TENANT, NEXT_DOOR)).waiting_for_a_person(since=floor) == 0
             with pytest.raises(StoreError):
                 await rows.waiting_for_a_person(since=datetime(2026, 1, 1))  # noqa: DTZ001  # naive on purpose
+
+    run(body())
+
+
+def test_repeats_of_one_alert_count_once(test_db: ScratchDb) -> None:
+    """The same sender and subject but for its numbers is one item (V1-REVIEW item 11)."""
+
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            rows = EmailReportRows(db.scoped(TENANT, SHOP))
+            floor = NOW - timedelta(days=30)
+            await _reader(db)
+            alerts = (
+                "Fired: lookup blocked at 12/12/2026 8:05:15 AM",
+                "Fired: lookup blocked at 12/12/2026 7:50:17 PM",
+            )
+            for number, subject in enumerate(alerts):
+                await _classify(
+                    db, await _email(db, f"a{number}", thread=f"ta{number}", subject=subject), "L4"
+                )
+            await _classify(db, await _email(db, "other", thread="t-other", subject="Fired: disk full"), "L3")
+            assert await rows.waiting_for_a_person(since=floor) == 2  # the alert once, the other once
+            assert await rows.severe_waiting(since=floor) == 1
 
     run(body())
 

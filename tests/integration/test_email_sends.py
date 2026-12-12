@@ -77,9 +77,11 @@ async def _sender(db: Database, workspace: UUID = SHOP) -> bool:
     )  # fmt: skip
 
 
-async def _email(db: Database, message_id: str = "m1", thread: str = "t1") -> UUID:
+async def _email(
+    db: Database, message_id: str = "m1", thread: str = "t1", *, subject: str = "Order help"
+) -> UUID:
     here = db.scoped(TENANT, SHOP)
-    email = message(message_id, NOW - timedelta(hours=2), thread_id=thread,
+    email = message(message_id, NOW - timedelta(hours=2), thread_id=thread, subject=subject,
                     internet_message_id=f"<{message_id}@mail.example.com>")  # fmt: skip
     await EmailMessages(here).save_poll(
         "gmail", [email], history_id="2", code="email.read_ok", at=NOW, audit=None
