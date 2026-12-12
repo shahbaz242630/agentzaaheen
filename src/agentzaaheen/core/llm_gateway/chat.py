@@ -22,6 +22,12 @@ The Board's chat (no workspace) may look inside a workspace only through an
 ``inspect`` recorder (ADR-039, Board inspection): the look is recorded before
 anything is read, and refused if it cannot be. The answer then says which
 workspace it looked into.
+
+A tool that acts (``Tool.acts``, ADR-SEC-019) is never run here. When the model
+asks for one with a listed choice, the chat writes down what it wants
+(:attr:`ChatReply.wants`, at most :data:`MAX_WANTS`) and tells the model that
+nothing was done and the person is being asked. Whether it happens is decided
+after the answer, by the person's own click on our page, never by the model.
 """
 
 from __future__ import annotations
@@ -32,7 +38,14 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from agentzaaheen.core.llm_gateway.tools import Tool, parse_call, strip_calls, tools_prompt, wrap_result
+from agentzaaheen.core.llm_gateway.tools import (
+    Tool,
+    ToolCall,
+    parse_call,
+    strip_calls,
+    tools_prompt,
+    wrap_result,
+)
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, explain, get_logger, say
 
 SYSTEM_PROMPT = """\
@@ -63,6 +76,12 @@ Inspect = Callable[[str, str, str], Awaitable[None]]
 FACTS_NOTED = "Noted. I will answer only from these facts."
 UPDATED = "Updated since the facts above (newer: these replace the cards with the same name):"
 LAST_STEP = "You have used all your tool calls. Write the final answer now, with no tool block."
+MAX_WANTS = 3  # actions one answer may ask the person about (ADR-SEC-019)
+ASKED = (
+    "Nothing was done. The person now sees a card asking them to Deny or Allow exactly this; it happens only "
+    "if they allow it. Tell them you asked, and do not say it is done."
+)
+TOO_MANY = "Nothing was done: one answer may ask about at most 3 actions. Ask about the rest later."
 
 
 class ChatModel(Protocol):
@@ -85,10 +104,15 @@ class Exchange:
 
 @dataclass(frozen=True)
 class ChatReply:
-    """The answer, and what was used to reach it (e.g. ``"Skill: triage-failing-build"``)."""
+    """The answer, what was used to reach it (e.g. ``"Skill: triage-failing-build"``), and what it wants done.
+
+    ``wants`` are the acting tools the model asked for, with a listed choice: none of them ran
+    (ADR-SEC-019); the door asks the person about each one.
+    """
 
     answer: str
     used: tuple[str, ...] = ()
+    wants: tuple[ToolCall, ...] = ()
 
 
 def fact_blocks(facts: str) -> dict[str, str] | None:
@@ -292,6 +316,7 @@ class FactChat:
             updated=updated,
         )
         used: list[str] = []
+        wants: list[ToolCall] = []
         for step in range(self._max_steps + 1):
             last = step == self._max_steps or not tools
             if last and step > 0:
@@ -309,15 +334,15 @@ class FactChat:
                     messages, max_tokens=self._max_tokens, temperature=self._temperature
                 )
             if call is None:
-                return ChatReply(answer=_final(reply), used=tuple(used))
-            result, label = await self._run(tools, call.name, call.arg, board=workspace is None)
+                return ChatReply(answer=_final(reply), used=tuple(used), wants=tuple(wants))
+            result, label = await self._run(tools, call.name, call.arg, board=workspace is None, wants=wants)
             if label:
                 used.append(label)
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
         raise AssertionError("unreachable: the last step always answers")  # pragma: no cover
 
     async def _run(  # one return per refusal, then the result
-        self, tools: dict[str, Tool], name: str, arg: str, *, board: bool
+        self, tools: dict[str, Tool], name: str, arg: str, *, board: bool, wants: list[ToolCall]
     ) -> tuple[str, str | None]:
         """The wrapped result to show the model, and a label for ``used`` (``None`` if refused)."""
         tool = tools.get(name)
@@ -329,6 +354,8 @@ class FactChat:
             say(self._log, "chat_tool_refused", tool=name, reason="choice_not_allowed")
             allowed = " | ".join(tool.choices)
             return wrap_result(name, f"'{arg}' is not allowed. Allowed: {allowed}.", trusted=True), None
+        if tool.acts:  # never run here: the person is asked after the answer (ADR-SEC-019)
+            return wrap_result(name, self._wanted(wants, ToolCall(name, arg)), trusted=True), None
         inspected = board and tool.workspace_of is not None
         if (
             tool.workspace_of is not None
@@ -350,6 +377,16 @@ class FactChat:
         return wrap_result(
             name, text, trusted=tool.trusted
         ), f"Board inspection: {label}" if inspected else label
+
+    def _wanted(self, wants: list[ToolCall], call: ToolCall) -> str:
+        """Write down an action the model wants (once each, at most :data:`MAX_WANTS`); what it is told."""
+        if call not in wants and len(wants) >= MAX_WANTS:
+            say(self._log, "chat_action_refused", tool=call.name, reason="too_many")
+            return TOO_MANY
+        if call not in wants:
+            wants.append(call)
+            say(self._log, "chat_action_wanted", tool=call.name)
+        return ASKED
 
     async def _recorded(self, workspace: str, tool: str, choice: str) -> bool:
         """Write a Board inspection down before it happens; False (and nothing read) if that failed."""

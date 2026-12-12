@@ -186,6 +186,13 @@ class Operation(StrEnum):
     # timed job). Going live lets it read the mailboxes and reach people, so it is the owner's alone, with
     # their own passkey: two live copies would answer the same customers twice.
     LEAVE_STANDBY = "leave_standby"
+    # ADR-SEC-019 (ADR-048 step 2): the chat asks before it acts. "Always allow" lets one kind of action on
+    # one exact target run again without asking, for 30 days: it raises risk, so it is an admin's, with
+    # their passkey. Revoking one only takes power away: a brake, a member's. The test note is the one
+    # action kind of step 2 (behind a flag): it writes an audit entry and changes nothing else.
+    ALWAYS_ALLOW_CHAT_ACTION = "always_allow_chat_action"
+    REVOKE_CHAT_ALLOW = "revoke_chat_allow"
+    CHAT_TEST_NOTE = "chat_test_note"
 
 
 REDUCES_RISK = frozenset(
@@ -257,6 +264,9 @@ REDUCES_RISK = frozenset(
         # archiving a workspace): a passkey.
         Operation.REVOKE_INVITE,
         Operation.LOWER_ROLE,
+        # ADR-SEC-019: a standing "always allow" revoked closes a door at once; the test note changes nothing.
+        Operation.REVOKE_CHAT_ALLOW,
+        Operation.CHAT_TEST_NOTE,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
@@ -287,6 +297,8 @@ MEMBER_OPS = frozenset(
         Operation.POST_MESSAGE,
         Operation.PROPOSE_AGAIN,
         Operation.READ_EMAIL_SETTINGS,  # the VIP senders are addresses: a member's to read, not a viewer's
+        Operation.REVOKE_CHAT_ALLOW,  # taking a standing "always allow" away is a brake (ADR-SEC-019)
+        Operation.CHAT_TEST_NOTE,  # the chat's harmless test action: a member may allow it once
     }
 )
 

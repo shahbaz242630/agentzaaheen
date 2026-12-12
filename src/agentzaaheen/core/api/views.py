@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -190,16 +191,44 @@ class ChatQuestion(_View):
     question: str = Field(min_length=1, max_length=2000)
 
 
+class ChatAskOut(_View):
+    """A question the chat asks before it acts (ADR-SEC-019): what would happen, in our own words.
+
+    Only the person's own click on one of the three buttons answers it (``/api/chat/asks/{ask_id}``).
+    ``may_always``: "Always allow" may be given for this kind; ``once_needs_passkey``: "Allow once"
+    needs Windows Hello.
+    """
+
+    ask_id: UUID
+    kind: str = Field(min_length=1, max_length=64)
+    says: str = Field(min_length=1, max_length=300)
+    may_always: bool
+    once_needs_passkey: bool
+    expires_at: datetime
+
+
+class ChatDoneOut(_View):
+    """An action that ran at once under a standing "Always allow" (ADR-SEC-019), and what it said."""
+
+    kind: str = Field(min_length=1, max_length=64)
+    says: str = Field(min_length=1, max_length=300)
+    result: str = Field(min_length=1, max_length=300)
+
+
 class ChatAnswer(_View):
     """The model's plain-text answer. ``from_sample`` says some facts it saw were sample data.
 
     ``used`` lists the skills and tools the answer rests on, e.g. ``"Skill: triage-failing-build"``.
+    ``asks`` are the actions it wants, each waiting for the person's click; ``done`` ran under a
+    standing grant (ADR-SEC-019).
     """
 
     model_id: str = Field(pattern=_SLUG)
     answer: str = Field(min_length=1, max_length=4000)
     from_sample: bool
     used: tuple[Annotated[str, Field(min_length=1, max_length=120)], ...] = Field(default=(), max_length=8)
+    asks: tuple[ChatAskOut, ...] = Field(default=(), max_length=3)
+    done: tuple[ChatDoneOut, ...] = Field(default=(), max_length=3)
 
 
 class ChatTurnOut(_View):

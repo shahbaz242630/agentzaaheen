@@ -247,7 +247,11 @@ def test_the_rounds_run_on_their_own_and_stop_when_closed(test_db: ScratchDb, li
             rounds = Rounds(db, library, listed=frozenset({"eva"}))
             rounds.latest = {"eva": checked(up=True)}
             await rounds.job.start()
-            await asyncio.sleep(0.5)
+            for _ in range(200):  # wait for the first round (up to 10 s on a busy machine), not a guess
+                await asyncio.sleep(0.05)
+                async with db.scoped(TENANT, EVA).connection() as conn:
+                    if await conn.fetchval("SELECT count(*) FROM agentzaaheen.runs"):
+                        break
             await rounds.job.close()
             async with db.scoped(TENANT, EVA).connection() as conn:
                 before = await conn.fetchval("SELECT count(*) FROM agentzaaheen.runs")

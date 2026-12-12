@@ -80,6 +80,8 @@ def test_answers_from_the_project_cards() -> None:
         "answer": "MRR is USD 1240.00 (sample data).",
         "from_sample": True,
         "used": [],
+        "asks": [],
+        "done": [],
     }
     question, facts = chat.asked[0]
     assert question == "How is revenue?"

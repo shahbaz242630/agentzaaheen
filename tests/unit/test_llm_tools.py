@@ -330,7 +330,7 @@ def test_without_a_recorder_a_board_look_is_refused_even_if_the_tool_slipped_thr
     events: list[str] = []
     chat = FactChat(Script("unused"), "local-gemma", inspect=None)
     look = per_workspace(Noting(events))
-    result, label = asyncio.run(chat._run({look.name: look}, look.name, "eva", board=True))
+    result, label = asyncio.run(chat._run({look.name: look}, look.name, "eva", board=True, wants=[]))
     assert events == []
     assert label is None
     assert "could not be recorded" in result

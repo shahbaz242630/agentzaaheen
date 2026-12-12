@@ -24,6 +24,7 @@ import {
   withPasskeyIfNeeded,
 } from "../passkey";
 import { AlertKeysPanel } from "./AlertKeysPanel";
+import { ChatAllowPanel } from "./ChatAllowPanel";
 import { ClaudeKeyPanel } from "./ClaudeKeyPanel";
 import { ConnectorsPanel } from "./ConnectorsPanel";
 import { CustomPluginsPanel } from "./CustomPluginsPanel";
@@ -487,6 +488,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
             <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
           )}
           <MembersPanel />
+          <ChatAllowPanel />
         </div>
       ) : tab === "mcp" ? (
         mcp !== null ? (

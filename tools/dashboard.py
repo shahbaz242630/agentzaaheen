@@ -172,6 +172,7 @@ from agentzaaheen.core.net import (
 from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, TimelineControl, data_allowed
 from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
+from agentzaaheen.core.policy.chat_allow import TEST_NOTE, ActionKind
 from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
 from agentzaaheen.core.policy.name_check import NameCheck
 from agentzaaheen.core.registry import Registry, load_registry
@@ -266,6 +267,7 @@ from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_po
 from tools.dashboard_switches import (
     Connected,
     LaptopBoard,
+    LaptopChatAllow,
     LaptopClaudeKeys,
     LaptopCustomMcp,
     LaptopCustomPlugins,
@@ -964,6 +966,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # Where the dashboard answers (ADR-042 §8): localhost, and the owner's https site address once one is
     # saved (read at start, changed on save with no restart); the site only where sign-in is on.
     sites = Sites(Site(origin=f"http://localhost:{ns.port}"))
+    kinds = chat_kinds(env)  # what the chat may ask to do (ADR-SEC-019): only the test note, behind a flag
     if connected is not None:
         code = secrets.token_hex(4) if ns.recover_owner is not None else None
         switches = LaptopSwitches(
@@ -983,6 +986,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             tools=agent_tools(search=search is not None),
             tool_runs=web_runs(searcher=None if search is None else search.search),
             names=NameKey(_name_printer(ns.names_key)),
+            chat_kinds=kinds,
         )
         if ours is not None:
             ours.connect(switches)
@@ -1094,6 +1098,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
             slo=slo,
             repos=repos,
+            actions=[kind.tool_for_chat() for kind in kinds],
         )
         if chat is None:
             return 1
@@ -1197,7 +1202,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # Claude or GPT in the chat on the owner's own key (V1-REVIEW item 7): offered once the key is saved and
     # its notice accepted; every reply cleared by the model gate (customer data, the monthly cap).
     cloud = (
-        LaptopCloudChats(switches, keyring, clock=clock, transport=transport)
+        LaptopCloudChats(
+            switches,
+            keyring,
+            clock=clock,
+            transport=transport,
+            actions=[kind.tool_for_chat() for kind in kinds],
+        )
         if switches is not None
         else None
     )
@@ -1261,6 +1272,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         email_sends=StandbySends(email.sends(), standby) if email is not None else None,
         draft_grants=LaptopToolGrants(switches) if switches is not None else None,
         email_settings=LaptopEmailSettings(switches) if switches is not None else None,  # ADR-045 E3 lists
+        chat_allow=LaptopChatAllow(switches) if switches is not None else None,  # ADR-SEC-019
         # Another look by the private model at emails it never classified (0056); the reader takes it
         email_retriage=(
             LaptopEmailRetriage(switches.database, laptop_db.LAPTOP_TENANT, clock=clock)
@@ -1804,6 +1816,14 @@ def _repos_of(switches: LaptopSwitches | None, repos: Mapping[str, str]) -> Repo
     return fixed
 
 
+CHAT_TEST_ACTION = "AGENTZAAHEEN_CHAT_TEST_ACTION"  # "1": the chat may ask to write a test note (ADR-SEC-019)
+
+
+def chat_kinds(env: Mapping[str, str]) -> tuple[ActionKind, ...]:
+    """What the chat may ask to do: only the harmless test note, and only when the operator set the flag."""
+    return (TEST_NOTE,) if env.get(CHAT_TEST_ACTION) == "1" else ()
+
+
 def sample_workspaces(portfolio: Portfolio) -> tuple[WorkspaceRow, ...]:
     """The workspaces of a dashboard with no database: the sample's projects, then Agent Zaaheen itself."""
     made = tuple(
@@ -1826,8 +1846,13 @@ def _chat(  # noqa: PLR0913  # the model, GitHub, what exists, what is on, and t
     logs: LogFolder | None,
     slo: SloBook | None = None,
     repos: Mapping[str, str] | None = None,
+    actions: Sequence[Tool] = (),
 ) -> ChatBackend | None:
-    """The chat, with tools for what is on (with switches, it asks them before every question)."""
+    """The chat, with tools for what is on (with switches, it asks them before every question).
+
+    ``actions`` are the tools that act (ADR-SEC-019): the chat only asks the person for them, so they
+    are offered only with switches (the laptop database keeps the asks' audit and the grants).
+    """
     repos = dashboard_sources.GITHUB_REPOS if repos is None else repos
 
     def connect() -> ModelClient:
@@ -1847,7 +1872,7 @@ def _chat(  # noqa: PLR0913  # the model, GitHub, what exists, what is on, and t
         return model_chat(connect, host.label, tools, skills)
 
     def build(standing: Standing) -> tuple[list[Tool], str]:
-        return tools_for(
+        tools, skills = tools_for(
             registry,
             PLUGINS_ROOT,
             build_logs,
@@ -1858,6 +1883,7 @@ def _chat(  # noqa: PLR0913  # the model, GitHub, what exists, what is on, and t
             logs=logs,
             slo=slo,
         )
+        return [*tools, *actions], skills
 
     # Board inspection needs the audit log (the laptop database), so it exists only with switches.
     return model_chat(

@@ -1,4 +1,4 @@
-import { api, type ChatTurn } from "./api";
+import { api, type ChatAsk, type ChatDone, type ChatTurn } from "./api";
 
 // A conversation per project (F19 slice 3; Chairman, 27 Oct 2026). Each chat (every workspace's, and
 // the Board's) keeps its own messages here while the Chairman is signed in, so switching Zaaheen ↔
@@ -11,6 +11,15 @@ export interface Message {
   from: "you" | "agentzaaheen";
   text: string;
   pending?: boolean;
+  asks?: readonly ChatAsk[]; // questions before an action (ADR-SEC-019): answered only by the person's click
+  done?: readonly ChatDone[]; // actions that ran at once under a standing "Always allow"
+}
+
+// An answer with what it asks before acting, and what ran under a standing grant (ADR-SEC-019).
+export interface Reply {
+  text: string;
+  asks: readonly ChatAsk[];
+  done: readonly ChatDone[];
 }
 
 export interface Thread {
@@ -101,8 +110,9 @@ export class ChatThreads {
     }));
   }
 
-  // Ask the model. `answer` gives the reply in words, a failure too; it must not throw.
-  send(workspace: string | null, question: string, answer: () => Promise<string>): void {
+  // Ask the model. `answer` gives the reply in words (with its questions before acting), a failure too; it must
+  // not throw.
+  send(workspace: string | null, question: string, answer: () => Promise<string | Reply>): void {
     const before = this.get(workspace);
     if (before.waiting) return;
     const idle = before.lastAt !== null && this.now() - before.lastAt >= IDLE_MS;
@@ -119,13 +129,17 @@ export class ChatThreads {
       ],
     }));
     const round = before.round;
-    const settle = (text: string) => {
+    const settle = (reply: string | Reply) => {
       if (this.get(workspace).round !== round) return; // New chat came first: this answer is not shown
+      const shown: Message =
+        typeof reply === "string"
+          ? { id, from: "agentzaaheen", text: reply }
+          : { id, from: "agentzaaheen", text: reply.text, asks: reply.asks, done: reply.done };
       this.change(workspace, (thread) => ({
         ...thread,
         waiting: false,
         lastAt: this.now(),
-        messages: thread.messages.map((m) => (m.id === id ? { id, from: "agentzaaheen", text } : m)),
+        messages: thread.messages.map((m) => (m.id === id ? shown : m)),
       }));
     };
     answer().then(settle, () => {

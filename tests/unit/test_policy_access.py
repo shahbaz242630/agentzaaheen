@@ -309,3 +309,17 @@ def test_the_members_page_follows_the_direction_of_risk() -> None:
     assert ACCESS[Operation.REVOKE_INVITE] == Rule(Role.ADMIN, step_up=False)
     assert ACCESS[Operation.LOWER_ROLE] == Rule(Role.ADMIN, step_up=False)
     assert ACCESS[Operation.CHANGE_ADMIN] == Rule(Role.OWNER, step_up=True)
+
+
+def test_the_chat_asking_before_it_acts_follows_the_direction_of_risk() -> None:
+    """ADR-SEC-019: "always allow" raises risk (an admin's passkey); revoking one is a member's brake."""
+    assert ACCESS[Operation.ALWAYS_ALLOW_CHAT_ACTION] == Rule(Role.ADMIN, step_up=True)
+    assert ACCESS[Operation.REVOKE_CHAT_ALLOW] == Rule(Role.MEMBER, step_up=False)
+    assert ACCESS[Operation.CHAT_TEST_NOTE] == Rule(Role.MEMBER, step_up=False)  # it changes nothing
+    assert not may_on_dashboard(Role.MEMBER, Operation.ALWAYS_ALLOW_CHAT_ACTION, NOW)
+    assert not authorize(
+        Role.ADMIN, Operation.ALWAYS_ALLOW_CHAT_ACTION, Channel.DASHBOARD, step_up_at=None, now=NOW
+    ).allowed
+    assert may_on_dashboard(Role.ADMIN, Operation.ALWAYS_ALLOW_CHAT_ACTION, NOW)
+    assert not may_on_dashboard(Role.VIEWER, Operation.REVOKE_CHAT_ALLOW, NOW)
+    assert not may_on_dashboard(Role.VIEWER, Operation.CHAT_TEST_NOTE, NOW)

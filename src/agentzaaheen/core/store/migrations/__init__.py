@@ -77,6 +77,7 @@ from agentzaaheen.core.store.migrations import (
     m0057_timeline,
     m0058_agent_tasks,
     m0059_email_marks,
+    m0060_chat_allow_grants,
 )
 
 
@@ -155,6 +156,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(57, m0057_timeline.NAME, m0057_timeline.SQL),
     Migration(58, m0058_agent_tasks.NAME, m0058_agent_tasks.SQL),
     Migration(59, m0059_email_marks.NAME, m0059_email_marks.SQL),
+    Migration(60, m0060_chat_allow_grants.NAME, m0060_chat_allow_grants.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
