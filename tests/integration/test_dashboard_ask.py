@@ -27,11 +27,13 @@ from agentzaaheen.core.store import (
     AgentTasks,
     AuditRows,
     Records,
+    StoreError,
+    StoreErrorCode,
     TaskState,
     WorkspaceRow,
 )
 from tests.fixtures.principals import OWNER
-from tests.integration.conftest import ScratchDb, add_workspaces, run
+from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
 from tests.integration.test_custom_mcp_calls import Answer
 from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
@@ -387,3 +389,101 @@ def test_listing_an_agents_runs_has_bounds(test_db: ScratchDb) -> None:
 
     with pytest.raises(ValueError, match="list 1 to"):
         run(body())
+
+
+class BrokenRunner(Switches):
+    """The runner cannot be had: the database, then anything else."""
+
+    def __init__(self, r: Rig, error: Exception) -> None:
+        super().__init__(r)
+        self.error = error
+
+    async def runner(
+        self, model: ChatModel | None, *, workspace_tools: WorkspaceTools | None = None
+    ) -> Runner:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (StoreError(StoreErrorCode.UNAVAILABLE, "down"), "store.unavailable"),
+        (RuntimeError("boom"), "task.error"),
+    ],
+)
+def test_a_task_whose_run_breaks_ends_failed_and_says_so(
+    test_db: ScratchDb, library: RoleLibrary, error: Exception, code: str | None
+) -> None:
+    told: list[str] = []
+
+    async def phone(title: str, message: str) -> None:
+        told.append(title)
+
+    async def use(r: Rig) -> tuple[TaskState, str | None]:
+        agent = await research_agent(r)
+        asking = LaptopAsk(BrokenRunner(r, error), ScriptedModel([]), r.library, clock=r.clock, phone=phone)
+        await asking.ask(WORKSPACE, agent, "Look.", actor=ME)
+        await asking.wait()
+        (task,) = await AgentTasks(r.db.scoped(TENANT, EVA)).of_agent(agent)
+        return task.state, task.code
+
+    assert rig(test_db, library, use) == (TaskState.FAILED, code)
+    assert told == ["Research could not finish a task"]
+
+
+class NoTasks(Switches):
+    """The tasks table cannot be read at start."""
+
+    async def agent_tasks(self, workspace_id: UUID) -> AgentTasks:
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+
+
+def test_a_workspace_whose_tasks_cannot_be_read_at_start_is_skipped(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> int:
+        asking = LaptopAsk(NoTasks(r), None, r.library, clock=r.clock, workspaces=lambda: [WORKSPACE])
+        await asking.start()  # logged, never raised
+        await asking.wait()
+        return 0
+
+    assert rig(test_db, library, use) == 0
+
+
+class SlowModel:
+    """A model that never answers until cancelled."""
+
+    model_id = "slow"
+
+    async def chat(self, messages: object, *, max_tokens: int, temperature: float) -> str:
+        await asyncio.Event().wait()
+        return ""
+
+
+def test_closing_stops_a_working_agent_and_the_next_start_marks_it_interrupted(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    async def use(r: Rig) -> tuple[TaskState, str | None]:
+        agent = await research_agent(r)
+        asking = LaptopAsk(Switches(r), SlowModel(), r.library, clock=r.clock)
+        await asking.ask(WORKSPACE, agent, "Look.", actor=ME)
+        for _ in range(50):  # let the worker take the task and start its run
+            await asyncio.sleep(0.01)
+        await asking.close()
+        later = LaptopAsk(Switches(r), None, r.library, clock=r.clock, workspaces=lambda: [WORKSPACE])
+        await later.start()
+        (task,) = await AgentTasks(r.db.scoped(TENANT, EVA)).of_agent(agent)
+        return task.state, task.code
+
+    assert rig(test_db, library, use) == (TaskState.FAILED, "task.interrupted")
+
+
+def test_the_bell_list_has_bounds(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            tasks = AgentTasks(db.scoped(TENANT, EVA))
+            for wrong in (0, 10_000):
+                with pytest.raises(ValueError, match="list 1 to"):
+                    await tasks.unseen(limit=wrong)
+
+    run(body())
