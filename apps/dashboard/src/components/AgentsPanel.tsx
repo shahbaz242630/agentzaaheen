@@ -149,7 +149,9 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       setStatuses([]);
     }
   }, [slug]);
-  const onGrid = selected === null;
+  // The grid shows when no agent is chosen, or the chosen one is not (or no longer) in this workspace.
+  const onGrid =
+    selected === null || (loaded.state === "ready" && !loaded.data.agents.some((a) => a.id === selected));
   useEffect(() => {
     if (!onGrid) return;
     let live = true;

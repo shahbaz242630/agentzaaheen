@@ -114,6 +114,7 @@ class LaptopAsk:
         self._workspaces = workspaces  # the active workspaces, for picking up tasks at start
         self._phone = phone
         self._running: dict[UUID, asyncio.Task[None]] = {}  # each agent's worker while it has tasks
+        self._again: set[UUID] = set()  # agents given a task while their worker was already going
         self._log = get_logger("agentzaaheen.ask")
 
     # ---- giving a task
@@ -184,13 +185,22 @@ class LaptopAsk:
 
     def _wake(self, workspace: WorkspaceRow, agent_id: UUID) -> None:
         """Start the agent's worker unless it is already working through its tasks."""
-        if agent_id not in self._running:
+        if agent_id in self._running:
+            # Its worker may be finding the queue empty right now: it looks once more before it stops.
+            self._again.add(agent_id)
+        else:
             self._running[agent_id] = asyncio.create_task(self._work_through(workspace, agent_id))
 
     async def _work_through(self, workspace: WorkspaceRow, agent_id: UUID) -> None:
         try:
             tasks = await self._switches.agent_tasks(workspace.workspace_id)
-            while (task := await tasks.claim(agent_id, self._clock())) is not None:
+            while True:
+                self._again.discard(agent_id)
+                task = await tasks.claim(agent_id, self._clock())
+                if task is None:
+                    if agent_id in self._again:
+                        continue  # a task was kept while the queue was being read
+                    break
                 await self._work(workspace, tasks, task)
         except StoreError as exc:
             say(self._log, "agent_ask_failed", workspace=workspace.slug, role="asked", code=exc.code.value)
