@@ -38,6 +38,7 @@ def view(status: str = "proposed") -> ProposalView:
         outcome=None,
         created_at=NOW,
         reached=None,
+        agent=str(OTHER),
     )
 
 
@@ -101,6 +102,7 @@ def test_proposals_are_listed_with_their_arguments_as_data() -> None:
         "send",
         True,
     )
+    assert shown["agent"] == str(OTHER)  # who made it: the Proposals tab names the agent
 
 
 def test_without_a_database_the_list_is_empty_and_nothing_can_be_decided() -> None:

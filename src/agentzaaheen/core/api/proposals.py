@@ -50,6 +50,8 @@ class ProposalOut(_View):
     outcome: str | None
     created_at: datetime | None
     reached: str | None
+    # Who made it: the run's agent (an agent's id, or a built-in job's name); None if unknown.
+    agent: str | None = None
 
 
 class ProposalsOut(_View):
@@ -124,6 +126,7 @@ def _out(view: ProposalView) -> ProposalOut:
         outcome=view.outcome,
         created_at=view.created_at,
         reached=view.reached,
+        agent=view.agent,
     )
 
 

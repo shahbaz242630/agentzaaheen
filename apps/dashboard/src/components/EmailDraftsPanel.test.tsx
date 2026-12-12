@@ -96,7 +96,7 @@ describe("EmailDraftsPanel", () => {
     cleanup();
     const none = serve(0, page([]));
     render(<EmailDraftsPanel slug="eva" name="Eva" />);
-    expect(await screen.findByText("No email drafts waiting.")).toBeInTheDocument();
+    expect(await screen.findByText("No reply drafts waiting.")).toBeInTheDocument();
     expect(posts(none)).toEqual([]); // nothing was asked for the drafts themselves
     expect(posts(fetch).map((p) => p.path)).toEqual(["/api/workspaces/eva/email-drafts/read"]);
   });
