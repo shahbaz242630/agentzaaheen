@@ -95,6 +95,9 @@ def test_the_list_groups_repeats_severe_first(test_db: ScratchDb) -> None:
             rows = EmailReportRows(db.scoped(TENANT, SHOP))
             assert await rows.waiting_for_a_person(since=SINCE) == 3
             assert await rows.severe_waiting(since=SINCE) == 1
+            for wrong in (0, 10_000):
+                with pytest.raises(ValueError, match="list 1 to"):
+                    await rows.needs_you(since=SINCE, limit=wrong)
 
     run(body())
 

@@ -898,6 +898,7 @@ def test_the_chairman_posts_on_a_projects_board_from_the_laptop(laptop_url: Secr
             verdict, _ = await board.post(
                 eva.workspace_id, PostIn(channel=BoardChannel.HELP, body="Who can help?")
             )
+            assert await board.email_reports(eva.workspace_id) == []  # no morning report written here
             return verdict, [m.body for m in await board.newest(eva.workspace_id)]
         finally:
             await switches.close()
