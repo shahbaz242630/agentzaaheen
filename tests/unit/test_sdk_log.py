@@ -15,7 +15,14 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import SecretBytes, SecretStr
 
-from agentzaaheen.core.sdk import REDACTED, contains_sensitive, get_logger, redact, redact_text
+from agentzaaheen.core.sdk import (
+    REDACTED,
+    contains_secret,
+    contains_sensitive,
+    get_logger,
+    redact,
+    redact_text,
+)
 from agentzaaheen.core.sdk.log import is_sensitive_key
 
 
@@ -229,3 +236,25 @@ def test_secrets_used_as_dict_keys_are_removed() -> None:
 def test_numeric_secrets_are_hidden_but_counts_stay() -> None:
     assert redact({"otp": 123456, "pin_code_secret": 1234}) == {"otp": REDACTED, "pin_code_secret": REDACTED}
     assert redact({"tokens_out": 50, "token_count": 7}) == {"tokens_out": 50, "token_count": 7}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Give me a basic overview of sales",
+        "Basic Overview Please",
+        "a bearer instrument explained",
+        "Just the basic overview.",
+    ],
+)
+def test_plain_words_after_basic_or_bearer_are_not_secrets(text: str) -> None:
+    # V1-REVIEW item 7: the chat refused "a basic overview" as an auth header.
+    assert not contains_secret(text)
+
+
+@pytest.mark.parametrize(
+    "token", ["dXNlcjpwYXNz", "abcdefgh12345", "abc.defghijk", "zzzzzzzz+yyyy/", "abcdefghij=="]
+)
+def test_token_shapes_after_basic_or_bearer_are_secrets(token: str) -> None:
+    assert contains_secret("Authorization: " + "Bear" + "er " + token)
+    assert contains_secret("basic " + token)

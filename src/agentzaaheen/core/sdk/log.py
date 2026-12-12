@@ -67,6 +67,7 @@ _SENSITIVE_KEY_PARTS = (
     "dek",
 )
 
+_AUTH_PATTERN = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 # Secrets: (pattern, replacement). Order matters: whole blocks before their fragments.
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -74,7 +75,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         REDACTED,
     ),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), REDACTED),
-    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + REDACTED),
+    (_AUTH_PATTERN, r"\1 " + REDACTED),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), REDACTED),
     (re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}"), REDACTED),
     (re.compile(r"\bwhsec_[A-Za-z0-9+/=]{10,}"), REDACTED),
@@ -135,12 +136,23 @@ def contains_sensitive(text: str) -> bool:
     return redact_text(text) != text
 
 
+# The auth-header pattern above, as the leak check reads it: the word after "basic" or "bearer" must look
+# like a token (a digit, two capitals, a mark inside it or base64's =), so "a basic overview" is not a
+# secret. Log lines keep the wider cut: hiding a plain word there costs nothing, refusing a question does.
+_SHAPE_LOOKAHEAD = r"(?=[A-Za-z0-9._~+/=-]*(?:\d|[A-Z][a-z._~+/=-]*[A-Z]|[._~+/-][A-Za-z0-9]|=))"
+_AUTH_HEADER = re.compile(r"(?i:\b(?:bearer|basic))\s+" + _SHAPE_LOOKAHEAD + r"[A-Za-z0-9._~+/=-]{8,}")
+
+
 def contains_secret(text: str) -> bool:
     """Return True if ``text`` holds a key, token, password or private key (the leak check, F11 slice 3).
 
     Emails and card numbers are customer details, not secrets: the leak check finds those separately.
+    The auth-header rule is the narrower :data:`_AUTH_HEADER` here (a plain word after "basic" is no secret).
     """
-    return any(pattern.search(text) for pattern, _ in _SECRET_PATTERNS)
+    return any(
+        (_AUTH_HEADER if pattern is _AUTH_PATTERN else pattern).search(text)
+        for pattern, _ in _SECRET_PATTERNS
+    )
 
 
 def is_sensitive_key(key: str) -> bool:
