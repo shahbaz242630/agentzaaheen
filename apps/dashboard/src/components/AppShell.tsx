@@ -36,6 +36,8 @@ interface Props {
   crumbs: readonly string[];
   feed: Feed;
   onSignOut: (() => void) | null;
+  // The bell in the top bar: agents' finished tasks (none in tests that leave it out).
+  bell?: ReactNode;
   // The chat beside the page.
   aside: ReactNode;
   children: ReactNode;
@@ -49,7 +51,7 @@ const SAMPLE_TITLE = "Every project here shows sample data, not real figures";
 
 // The app's frame (design A2): sidebar and top bar on a wide screen, a header with pill links on a phone.
 // The product's name, the owner's name and the clock's zone come from the settings (white label A3).
-export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, onSignOut, aside, children }: Props) {
+export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, onSignOut, bell, aside, children }: Props) {
   const narrow = useNarrow();
   const settings = useSettings();
   const badge =
@@ -74,6 +76,7 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
           projects={projects}
           projectsNote={projectsNote}
           badge={badge}
+          bell={bell}
           onSignOut={onSignOut}
         />
         {page}
@@ -134,6 +137,7 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
         <header className="sticky top-0 z-10 flex h-[52px] shrink-0 items-center gap-4 border-b border-line bg-topbar px-7 backdrop-blur-sm backdrop-saturate-[1.2]">
           <Breadcrumbs crumbs={crumbs} />
           <div className="flex-1" />
+          {bell}
           <ZoneClock zone={settings.time_zone} />
           {badge}
           <ThemeToggle />
@@ -262,10 +266,11 @@ interface MobileProps {
   projects: readonly ProjectSummary[] | null;
   projectsNote: ReactNode;
   badge: ReactNode;
+  bell?: ReactNode;
   onSignOut: (() => void) | null;
 }
 
-function MobileHeader({ place, onGo, projects, projectsNote, badge, onSignOut }: MobileProps) {
+function MobileHeader({ place, onGo, projects, projectsNote, badge, bell, onSignOut }: MobileProps) {
   const settings = useSettings();
   const pills: { key: string; label: string; to: Place; current: boolean }[] = [
     { key: "board", label: "Home", to: { kind: "board" }, current: place.kind === "board" },
@@ -283,6 +288,7 @@ function MobileHeader({ place, onGo, projects, projectsNote, badge, onSignOut }:
       <div className="flex items-center gap-2.5 px-4 py-2.5">
         <span className="font-semibold text-ink">{settings.product_name}</span>
         <span className="ml-auto">{badge}</span>
+        {bell}
         <ThemeToggle compact />
       </div>
       <nav aria-label="Sections" className="flex gap-1 overflow-x-auto px-3 pb-2.5">

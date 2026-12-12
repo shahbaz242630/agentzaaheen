@@ -29,6 +29,8 @@ from agentzaaheen.core.policy import (
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.store import (
     AgentRows,
+    AgentTask,
+    AgentTasks,
     AuditRows,
     ChatRows,
     DailySummaries,
@@ -40,6 +42,7 @@ from agentzaaheen.core.store import (
     SealedSecrets,
     SlotKey,
     StoreError,
+    TaskState,
     Timeline,
     WorkspaceRow,
     WorkspaceRows,
@@ -58,7 +61,7 @@ PROJECT_TABLES = (
     "events", "runs", "findings", "actions", "sealed_secrets", "revenue_subscriptions",
     "revenue_payments", "revenue_refunds", "source_syncs", "workspace_settings", "agents",
     "workspace_sources", "scout_runs", "daily_summaries", "run_starts", "bookmarks", "chat_conversations",
-    "chat_turns", "timeline",
+    "chat_turns", "timeline", "agent_tasks",
 )  # fmt: skip
 
 
@@ -117,6 +120,12 @@ async def _busy(db: Database, library: RoleLibrary, workspace: UUID) -> UUID:
     await Records(db.scoped(TENANT, workspace)).end_run(
         ran, [finding(ran.id, tenant_id=TENANT, project_id=workspace)], {"uptime.state": "up"}, moved_at=NOW
     )
+    # A task given to the agent, ended by that run (0058): deleting for good removes tasks before runs.
+    tasks = AgentTasks(db.scoped(TENANT, workspace))
+    await tasks.add(AgentTask(uuid4(), agent, "A made-up task.", "user:chairman", NOW, TaskState.QUEUED))
+    taken = await tasks.claim(agent, NOW)
+    assert taken is not None
+    await tasks.end(taken.task_id, TaskState.FINISHED, NOW, run_id=ran.id, outcome="ok")
     await RunStarts(db.scoped(TENANT, workspace)).open(
         RunStart(uuid4(), agent, "monitoring", "f" * 64, NOW, NOW + timedelta(minutes=1))
     )
@@ -177,6 +186,7 @@ def test_archiving_switches_everything_off_deletes_the_keys_and_keeps_the_histor
         assert counts["workspace_sources"] == 1  # still its repository: bringing it back needs no new link
         assert counts["daily_summaries"] == 1  # its summaries are kept too
         assert counts["timeline"] == 1  # and its timeline
+        assert counts["agent_tasks"] == 1  # and the tasks its agents were given
         assert (await _counts(test_db.admin_url, ZAAHEEN))["sealed_secrets"] == 1
 
     run(body())

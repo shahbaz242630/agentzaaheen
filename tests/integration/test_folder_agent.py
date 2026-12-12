@@ -28,7 +28,7 @@ from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb
 from tests.integration.test_agent_mcp_tools import Rig, rig
 from tests.integration.test_custom_mcp_calls import Answer
-from tests.integration.test_dashboard_ask import WORKSPACE, Switches, research_agent
+from tests.integration.test_dashboard_ask import ME, WORKSPACE, Switches, research_agent
 from tests.integration.test_dashboard_ask import _workspaces as _workspaces  # noqa: PLC0414  # the same projects
 from tests.integration.test_dashboard_ask import library as library  # noqa: PLC0414  # the same roles
 from tests.integration.test_folders import Hello, _folder
@@ -92,8 +92,10 @@ def test_an_asked_agent_reads_our_server_passages_and_then_nothing_outbound(
         agent = await research_agent(r)  # also holds a custom MCP search (outbound)
         r.server.answer = Answer("See https://status.example/page.")
         passages = await _connected(r, tmp_path, "our_server")
-        asking = LaptopAsk(Switches(r), model, r.library, workspace_tools=passages.tools_for)
-        assert await asking.ask(WORKSPACE, agent, "What is the orchid launch plan?") == "ask.started"
+        asking = LaptopAsk(Switches(r), model, r.library, clock=r.clock, workspace_tools=passages.tools_for)
+        assert (
+            await asking.ask(WORKSPACE, agent, "What is the orchid launch plan?", actor=ME)
+        ).verdict == "ask.started"
         await asking.wait()
         board = await Board(r.db.scoped(TENANT, EVA)).newest()
         return (
@@ -127,8 +129,8 @@ def test_a_project_with_only_a_local_only_folder_gives_no_folder_tool(
     async def use(r: Rig) -> list[tuple[str, str, str]]:
         agent = await research_agent(r)
         passages = await _connected(r, tmp_path, "local_only")
-        asking = LaptopAsk(Switches(r), model, r.library, workspace_tools=passages.tools_for)
-        await asking.ask(WORKSPACE, agent, "What is the orchid launch plan?")
+        asking = LaptopAsk(Switches(r), model, r.library, clock=r.clock, workspace_tools=passages.tools_for)
+        await asking.ask(WORKSPACE, agent, "What is the orchid launch plan?", actor=ME)
         await asking.wait()
         return await _left(r)
 
@@ -144,8 +146,8 @@ def test_bad_arguments_send_and_record_nothing(
     async def use(r: Rig) -> list[tuple[str, str, str]]:
         agent = await research_agent(r)
         passages = await _connected(r, tmp_path, "our_server")
-        asking = LaptopAsk(Switches(r), model, r.library, workspace_tools=passages.tools_for)
-        await asking.ask(WORKSPACE, agent, "Look.")
+        asking = LaptopAsk(Switches(r), model, r.library, clock=r.clock, workspace_tools=passages.tools_for)
+        await asking.ask(WORKSPACE, agent, "Look.", actor=ME)
         await asking.wait()
         return await _left(r)
 
@@ -163,8 +165,8 @@ def test_a_workspace_tool_that_fails_leaves_the_run_working_without_it(
 
     async def use(r: Rig) -> list[str]:
         agent = await research_agent(r)
-        asking = LaptopAsk(Switches(r), model, r.library, workspace_tools=broken)
-        await asking.ask(WORKSPACE, agent, "Look.")
+        asking = LaptopAsk(Switches(r), model, r.library, clock=r.clock, workspace_tools=broken)
+        await asking.ask(WORKSPACE, agent, "Look.", actor=ME)
         await asking.wait()
         return [f["title"] for f in await _findings(r)]
 
@@ -184,8 +186,8 @@ def test_a_folder_search_that_fails_unexpectedly_is_a_refusal_not_a_crash(
         agent = await research_agent(r)
         passages = await _connected(r, tmp_path, "our_server")
         monkeypatch.setattr(FolderPassages, "search", boom)
-        asking = LaptopAsk(Switches(r), model, r.library, workspace_tools=passages.tools_for)
-        await asking.ask(WORKSPACE, agent, "Look.")
+        asking = LaptopAsk(Switches(r), model, r.library, clock=r.clock, workspace_tools=passages.tools_for)
+        await asking.ask(WORKSPACE, agent, "Look.", actor=ME)
         await asking.wait()
         return [f["title"] for f in await _findings(r)]
 

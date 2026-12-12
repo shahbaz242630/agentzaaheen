@@ -271,7 +271,51 @@ export const AgentRun = z.strictObject({
 export type AgentRun = z.infer<typeof AgentRun>;
 export const AgentAnswers = z.strictObject({ working: z.boolean(), runs: z.array(AgentRun) });
 export type AgentAnswers = z.infer<typeof AgentAnswers>;
-const Asked = z.strictObject({ verdict: z.literal("ask.started") });
+const Asked = z.strictObject({ verdict: z.literal("ask.started"), task_id: z.uuid().nullable() });
+
+// Tasks given to an agent (Agents tab revamp, 12 Dec): kept, then worked in the background one at a time.
+// A task's words are the person's own; its answers were written by a model (plain text, untrusted).
+export const TaskState = z.enum(["queued", "running", "finished", "failed"]);
+export type TaskState = z.infer<typeof TaskState>;
+export const AgentTask = z.strictObject({
+  task_id: z.uuid(),
+  task: z.string(),
+  state: TaskState,
+  asked_at: time,
+  started_at: time.nullable(),
+  finished_at: time.nullable(),
+  outcome: z.string().nullable(),
+  code: z.string().nullable(),
+  seen: z.boolean(),
+  answers: z.array(AgentAnswer),
+});
+export type AgentTask = z.infer<typeof AgentTask>;
+export const AgentTasks = z.strictObject({ connected: z.boolean(), tasks: z.array(AgentTask) });
+export type AgentTasks = z.infer<typeof AgentTasks>;
+// Each agent's newest task, for its card's small status (an agent with none is idle and left out).
+export const AgentStatus = z.strictObject({
+  agent_id: z.uuid(),
+  state: TaskState,
+  finished_at: time.nullable(),
+  seen: z.boolean(),
+});
+export type AgentStatus = z.infer<typeof AgentStatus>;
+const AgentStatuses = z.strictObject({ agents: z.array(AgentStatus) });
+// The bell: ended tasks not seen yet, in every workspace this person may see. `task` is its first words.
+export const Notification = z.strictObject({
+  workspace: slug,
+  workspace_name: z.string(),
+  agent_id: z.uuid(),
+  agent_title: z.string(),
+  task_id: z.uuid(),
+  task: z.string(),
+  state: z.enum(["finished", "failed"]),
+  finished_at: time,
+});
+export type Notification = z.infer<typeof Notification>;
+export const Notifications = z.strictObject({ connected: z.boolean(), items: z.array(Notification) });
+export type Notifications = z.infer<typeof Notifications>;
+const Seen = z.strictObject({ marked: z.int().nonnegative() });
 
 // What agents proposed (F20 3b-2a/3c). `arguments` were written by an agent: shown as plain text only.
 // `reached` (sent or failed): "yes" it reached the server, "maybe" it went out then failed, "no" it never left.
@@ -1543,9 +1587,16 @@ export const api = {
     (await postJson(`${agentPath(slug, agentId)}/tools/options`, giving, PasskeyOptions)).options,
   takeTool: (slug: string, agentId: string, tool: { server_id: string; tool: string }) =>
     postJson(`${agentPath(slug, agentId)}/tools/remove`, tool, WorkspaceAgents),
-  // Asking an agent to work a task (one at a time); its newest runs and answers.
+  // Giving an agent a task: kept and worked in the background; its tasks with their answers.
   askAgent: async (slug: string, agentId: string, task: string) =>
     (await postJson(`${agentPath(slug, agentId)}/ask`, { task }, Asked)).verdict,
+  agentTasks: (slug: string, agentId: string) => getJson(`${agentPath(slug, agentId)}/tasks`, AgentTasks),
+  agentStatus: async (slug: string) => (await getJson(`${workspacePath(slug)}/agent-status`, AgentStatuses)).agents,
+  notifications: () => getJson("/api/notifications", Notifications),
+  // Marks ended tasks seen: these, or every one of the workspace (no ids).
+  tasksSeen: async (slug: string, taskIds?: string[]) =>
+    (await postJson(`${workspacePath(slug)}/tasks/seen`, taskIds === undefined ? {} : { task_ids: taskIds }, Seen))
+      .marked,
   agentAnswers: (slug: string, agentId: string) => getJson(`${agentPath(slug, agentId)}/answers`, AgentAnswers),
   // Proposals: approving needs Windows Hello for that one proposal; rejecting and proposing again do not.
   proposals: async (slug: string) => (await getJson(`${workspacePath(slug)}/proposals`, Proposals)).proposals,

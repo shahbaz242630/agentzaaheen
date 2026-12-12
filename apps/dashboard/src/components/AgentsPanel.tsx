@@ -1,22 +1,24 @@
-import { Bot, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { ArrowLeft, Bot, ChevronRight, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
   ApiError,
   api,
   type AgentOut,
+  type AgentStatus,
   type Giving,
   type RoleChoice,
+  type ScoutReport,
   type SwitchChange,
   type ToolChoice,
   type WorkspaceAgents,
 } from "../api";
 import { capWords, centsFrom, money } from "../format";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
-import { AgentAsk } from "./AgentAsk";
+import { AgentTaskBox } from "./AgentTasks";
 import { EmailDraftGrant } from "./EmailDraftsPanel";
 import { ScoutPanel } from "./ScoutPanel";
-import { BTN, BTN_PRIMARY, CHIP, FIELD, LABEL, OnOffSwitch, Sect } from "./ui/AgentsKit";
+import { BTN, CHIP, FIELD, LABEL, OnOffSwitch, Sect } from "./ui/AgentsKit";
 
 export { capWords, centsFrom, money };
 
@@ -78,16 +80,35 @@ interface Props {
   name: string;
   // A project just added: the scout is asked straight away.
   askScout?: boolean;
+  // The agent whose page is open (its id), or null for the grid. Left out: the panel keeps it itself.
+  agent?: string | null | undefined;
+  onAgent?: ((agentId: string | null) => void) | undefined;
+  // How often the grid looks again while an agent works (tests make it short).
+  pollMs?: number;
 }
 
-// The Agents tab (ADR-039): this workspace's agents, its switch and its monthly cap.
+const STATUS_POLL_MS = 10_000;
+
+// The Agents tab (ADR-039; revamped 12 Dec): one slim line for the workspace's switch and cap, then a grid
+// of slim cards, on agents first, then off ones, then a "+" card for each role not added yet. A card opens
+// the agent's own page in the same place (task box, tasks, settings folded away); Back returns to the grid.
 // Going riskier (on, a higher cap) asks Windows Hello to sign that exact change; going safer never does.
-export function AgentsPanel({ slug, name, askScout = false }: Props) {
+export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, pollMs = STATUS_POLL_MS }: Props) {
   const [loaded, setLoaded] = useState<Load<WorkspaceAgents>>({ state: "loading" });
   const [roles, setRoles] = useState<RoleChoice[]>([]);
   const [choices, setChoices] = useState<ToolChoice[]>([]);
+  const [statuses, setStatuses] = useState<AgentStatus[]>([]);
+  const [suggested, setSuggested] = useState<Map<string, string>>(new Map());
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [own, setOwn] = useState<string | null>(null);
+  // The scout's newest advice (read by its panel below) marks the roles it suggests among the "+" cards.
+  const onReport = useCallback((report: ScoutReport | null) => {
+    const advised = (report?.roles ?? []).filter((r) => r.recommend);
+    setSuggested(new Map(advised.map((r) => [r.role_id, r.reason])));
+  }, []);
+  const selected = agent !== undefined ? agent : own;
+  const choose = onAgent ?? setOwn;
 
   useEffect(() => {
     let live = true;
@@ -120,6 +141,41 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
     };
   }, [slug]);
 
+  // Each agent's newest task (idle / working / finished), read again when the grid shows and while one works.
+  const loadStatus = useCallback(async () => {
+    try {
+      setStatuses(await api.agentStatus(slug));
+    } catch {
+      setStatuses([]);
+    }
+  }, [slug]);
+  // The grid shows when no agent is chosen, or the chosen one is not (or no longer) in this workspace.
+  const onGrid =
+    selected === null || (loaded.state === "ready" && !loaded.data.agents.some((a) => a.id === selected));
+  useEffect(() => {
+    if (!onGrid) return;
+    let live = true;
+    api.agentStatus(slug).then(
+      (found) => {
+        if (live) setStatuses(found);
+      },
+      () => {
+        if (live) setStatuses([]);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [onGrid, slug]);
+  const working = statuses.some((s) => s.state === "queued" || s.state === "running");
+  useEffect(() => {
+    if (!onGrid || !working) return;
+    const timer = window.setInterval(() => void loadStatus(), pollMs);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [onGrid, working, loadStatus, pollMs]);
+
   async function act(change: () => Promise<WorkspaceAgents>) {
     setBusy(true);
     setProblem(null);
@@ -140,21 +196,21 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
         (credential) => api.setWorkspace(slug, change, credential),
       ),
     );
-  const setAgent = (agent: AgentOut, change: SwitchChange) =>
+  const setAgent = (one: AgentOut, change: SwitchChange) =>
     act(() =>
       withPasskeyIfNeeded(
-        () => api.setAgent(slug, agent.id, change),
-        () => api.agentOptions(slug, agent.id, change),
-        (credential) => api.setAgent(slug, agent.id, change, credential),
+        () => api.setAgent(slug, one.id, change),
+        () => api.agentOptions(slug, one.id, change),
+        (credential) => api.setAgent(slug, one.id, change, credential),
       ),
     );
 
-  const giveTool = (agent: AgentOut, giving: Giving) =>
+  const giveTool = (one: AgentOut, giving: Giving) =>
     act(() =>
       withPasskeyIfNeeded(
-        () => api.giveTool(slug, agent.id, giving),
-        () => api.toolOptions(slug, agent.id, giving),
-        (credential) => api.giveTool(slug, agent.id, giving, credential),
+        () => api.giveTool(slug, one.id, giving),
+        () => api.toolOptions(slug, one.id, giving),
+        (credential) => api.giveTool(slug, one.id, giving, credential),
       ),
     );
 
@@ -213,133 +269,312 @@ export function AgentsPanel({ slug, name, askScout = false }: Props) {
     );
   }
   const given = new Set(data.agents.map((a) => a.role_id));
-  const free = roles.filter((r) => !given.has(r.id));
   const roleOf = new Map(roles.map((r) => [r.id, r]));
+  const statusOf = new Map(statuses.map((s) => [s.agent_id, s]));
+  const open = selected === null ? undefined : data.agents.find((a) => a.id === selected);
+
+  const alert = problem !== null && (
+    <p role="alert" className="flex gap-2 rounded-lg border border-alert-line bg-alert-soft px-4 py-2.5 text-[13px] text-ink">
+      <SquareX className="mt-0.5 size-4 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
+      {problem}
+    </p>
+  );
+
+  if (open !== undefined) {
+    return (
+      <div className="@container flex flex-col gap-3">
+        {alert}
+        <AgentPage
+          slug={slug}
+          agent={open}
+          role={roleOf.get(open.role_id)}
+          choices={choices}
+          busy={busy}
+          onBack={() => {
+            choose(null);
+          }}
+          onSwitch={(change) => void setAgent(open, change)}
+          onGive={(giving) => void giveTool(open, giving)}
+          onTake={(tool) => void act(() => api.takeTool(slug, open.id, tool))}
+        />
+      </div>
+    );
+  }
+
+  // On agents first, then off ones; then a "+" for each role not added yet, the scout's suggestions first.
+  const agents = [...data.agents].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+  const free = roles
+    .filter((r) => !given.has(r.id))
+    .sort((a, b) => Number(suggested.has(b.id)) - Number(suggested.has(a.id)));
 
   return (
     <div className="@container flex flex-col gap-3">
-      {problem !== null && (
-        <p role="alert" className="flex gap-2 rounded-lg border border-alert-line bg-alert-soft px-4 py-2.5 text-[13px] text-ink">
-          <SquareX className="mt-0.5 size-4 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
-          {problem}
-        </p>
-      )}
+      {alert}
+      <WorkspaceLine name={name} data={data} busy={busy} onChange={(change) => void setWorkspace(change)} />
 
-      <section
-        aria-labelledby="workspace-switch"
-        className="flex flex-wrap items-center gap-x-[18px] gap-y-3 rounded-lg border border-line bg-panel px-4 py-3 shadow-panel"
-      >
-        <h2 id="workspace-switch" className="sr-only">
-          {name}'s agents are {data.enabled ? "on" : "paused"}
-        </h2>
-        <OnOffSwitch
-          on={data.enabled}
-          label="Agents in this workspace"
-          text="Agents in this workspace"
-          words={["On", "Paused"]}
-          disabled={busy}
-          onToggle={() => void setWorkspace({ enabled: !data.enabled, cap_minor: data.cap_minor })}
-        />
-        <div className="flex flex-wrap items-center gap-2.5 text-[13px] text-body">
-          <span>
-            Monthly cap <span className="figure text-ink">{capWords(data.cap_minor)}</span>
-          </span>
-          <span aria-hidden="true" className="h-1.5 w-[120px] overflow-hidden rounded-[3px] border border-line bg-well">
-            <span
-              className="block h-full rounded-[3px] bg-brand"
-              style={{ width: `${String(share(data.spent_minor, data.cap_minor))}%` }}
-            />
-          </span>
-          <span>
-            spent <span className="figure text-ink">{money(data.spent_minor)}</span> this month
-          </span>
-        </div>
-        <CapField
-          label={`Monthly cap for ${name} (USD)`}
-          cap={data.cap_minor}
-          disabled={busy}
-          onSave={(cap) => void setWorkspace({ enabled: data.enabled, cap_minor: cap })}
-          className="sm:ml-auto"
-        />
-        {data.cap_minor === null && (
-          <p className="basis-full text-[12.5px] text-muted">Nothing can spend until you set a cap.</p>
-        )}
-      </section>
-
-      <ScoutPanel
-        key={slug}
-        slug={slug}
-        name={name}
-        roles={roles}
-        given={given}
-        busy={busy}
-        onCreate={create}
-        askNow={askScout}
-      />
-
-      {/* What the agents propose waits on the workspace's Proposals tab (12 Dec), not here. */}
-      <section aria-labelledby="agent-list" className="grid gap-3">
+      <section aria-labelledby="agent-list">
         <h2 id="agent-list" className="sr-only">
           Agents
         </h2>
-        {data.agents.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-line-strong bg-panel px-4 py-3.5 text-[13px] text-muted">
-            No agents yet. Nothing runs until you add one, switch it on and give it a cap.
+        {data.agents.length === 0 && (
+          <p className="mb-3 text-[13px] text-muted">
+            No agents yet. Press + on a role to add it; nothing runs until you switch it on and give it a cap.
           </p>
-        ) : (
-          <ul className="grid gap-3">
-            {data.agents.map((agent) => (
-              <li key={agent.id}>
-                <AgentCard
-                  slug={slug}
-                  agent={agent}
-                  role={roleOf.get(agent.role_id)}
-                  choices={choices}
-                  busy={busy}
-                  onSwitch={(change) => void setAgent(agent, change)}
-                  onGive={(giving) => void giveTool(agent, giving)}
-                  onTake={(tool) => void act(() => api.takeTool(slug, agent.id, tool))}
-                />
-              </li>
-            ))}
-          </ul>
         )}
-        <AddAgent roles={free} disabled={busy} onAdd={(id) => void act(() => api.giveAgent(slug, id))} />
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15.5rem),1fr))] gap-3">
+          {agents.map((one) => (
+            <li key={one.id} className="flex">
+              <AgentCard
+                agent={one}
+                role={roleOf.get(one.role_id)}
+                status={statusOf.get(one.id)}
+                busy={busy}
+                onOpen={() => {
+                  choose(one.id);
+                }}
+                onSwitch={(change) => void setAgent(one, change)}
+              />
+            </li>
+          ))}
+          {free.map((role) => (
+            <li key={role.id} className="flex">
+              <AddCard
+                role={role}
+                why={suggested.get(role.id)}
+                disabled={busy}
+                onAdd={() => void act(() => api.giveAgent(slug, role.id))}
+              />
+            </li>
+          ))}
+        </ul>
       </section>
+
+      {/* The scout reads the project's code and says which agents fit; its picks are marked on the + cards. */}
+      <details open={askScout || data.agents.length === 0} className="group rounded-lg border border-line bg-panel shadow-panel">
+        <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-4 text-[13.5px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-brand">
+          <ChevronRight className="size-4 shrink-0 text-muted transition-transform group-open:rotate-90" aria-hidden="true" />
+          Ask the scout which agents fit {name}
+        </summary>
+        <div className="border-t border-line p-3">
+          <ScoutPanel
+            key={slug}
+            slug={slug}
+            name={name}
+            roles={roles}
+            given={given}
+            busy={busy}
+            onCreate={create}
+            askNow={askScout}
+            onReport={onReport}
+          />
+        </div>
+      </details>
     </div>
   );
 }
 
+// The workspace's switch and monthly cap on one slim line; the cap field opens only when asked for.
+function WorkspaceLine({
+  name,
+  data,
+  busy,
+  onChange,
+}: {
+  name: string;
+  data: WorkspaceAgents;
+  busy: boolean;
+  onChange: (change: SwitchChange) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  return (
+    <section
+      aria-labelledby="workspace-switch"
+      className="flex flex-wrap items-center gap-x-[18px] gap-y-2 rounded-lg border border-line bg-panel px-4 py-2 shadow-panel"
+    >
+      <h2 id="workspace-switch" className="sr-only">
+        {name}'s agents are {data.enabled ? "on" : "paused"}
+      </h2>
+      <OnOffSwitch
+        on={data.enabled}
+        label="Agents in this workspace"
+        text="Agents in this workspace"
+        words={["On", "Paused"]}
+        disabled={busy}
+        onToggle={() => {
+          onChange({ enabled: !data.enabled, cap_minor: data.cap_minor });
+        }}
+      />
+      <span className="flex flex-wrap items-center gap-2.5 text-[13px] text-body">
+        <span>
+          Monthly cap <span className="figure text-ink">{capWords(data.cap_minor)}</span>
+        </span>
+        <span aria-hidden="true" className="h-1.5 w-[90px] overflow-hidden rounded-[3px] border border-line bg-well">
+          <span
+            className="block h-full rounded-[3px] bg-brand"
+            style={{ width: `${String(share(data.spent_minor, data.cap_minor))}%` }}
+          />
+        </span>
+        <span>
+          spent <span className="figure text-ink">{money(data.spent_minor)}</span> this month
+        </span>
+        {data.cap_minor === null && <span className="text-muted">· nothing can spend until you set a cap</span>}
+      </span>
+      <button
+        type="button"
+        className={`${BTN} sm:ml-auto`}
+        aria-expanded={editing}
+        onClick={() => {
+          setEditing((was) => !was);
+        }}
+      >
+        {editing ? "Close" : "Change cap"}
+      </button>
+      {editing && (
+        <CapField
+          label={`Monthly cap for ${name} (USD)`}
+          cap={data.cap_minor}
+          disabled={busy}
+          onSave={(cap) => {
+            onChange({ enabled: data.enabled, cap_minor: cap });
+          }}
+          className="basis-full pb-1"
+        />
+      )}
+    </section>
+  );
+}
+
+type Shown = { words: string; tone: "idle" | "working" | "finished" | "failed" };
+
+// The card's small status from the agent's newest task: working while one waits or runs; finished (or could
+// not finish) until its result is read; idle otherwise.
+function shownStatus(status: AgentStatus | undefined): Shown {
+  if (status === undefined) return { words: "Idle", tone: "idle" };
+  if (status.state === "queued" || status.state === "running") return { words: "Working", tone: "working" };
+  if (status.seen) return { words: "Idle", tone: "idle" };
+  return status.state === "finished"
+    ? { words: "Finished", tone: "finished" }
+    : { words: "Could not finish", tone: "failed" };
+}
+
+const TONE: Record<Shown["tone"], string> = {
+  idle: "bg-faint",
+  working: "bg-brand motion-safe:animate-pulse",
+  finished: "bg-ok",
+  failed: "bg-alert",
+};
+
 interface CardProps {
+  agent: AgentOut;
+  role: RoleChoice | undefined;
+  status: AgentStatus | undefined;
+  busy: boolean;
+  onOpen: () => void;
+  onSwitch: (change: SwitchChange) => void;
+}
+
+// One agent as a slim card: its name opens its page (the whole card is the target), its switch stays apart.
+function AgentCard({ agent, role, status, busy, onOpen, onSwitch }: CardProps) {
+  const shown = shownStatus(status);
+  return (
+    <article className="relative flex w-full flex-col gap-2 rounded-lg border border-line bg-panel px-4 py-3.5 shadow-panel hover:border-line-strong">
+      <div className="flex items-center gap-2.5">
+        <span aria-hidden="true" className="grid size-[30px] shrink-0 place-items-center rounded-[7px] bg-brand-soft text-brand">
+          <Bot className="size-4" strokeWidth={1.8} />
+        </span>
+        <h3 className="min-w-0 flex-1 text-[14.5px] font-semibold tracking-[-0.015em] text-ink">
+          <button
+            type="button"
+            onClick={onOpen}
+            className="text-left after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-brand"
+          >
+            {agent.title}
+          </button>
+        </h3>
+      </div>
+      <p className="line-clamp-2 text-[12.5px] text-muted">{role?.mission ?? "Its role is not in the library any more."}</p>
+      <div className="mt-auto flex items-center gap-2 pt-1">
+        <span className="inline-flex items-center gap-1.5 text-[12px] text-body">
+          <span aria-hidden="true" className={`size-2 rounded-full ${TONE[shown.tone]}`} />
+          {shown.words}
+        </span>
+        <OnOffSwitch
+          on={agent.enabled}
+          label={`${agent.title} agent`}
+          disabled={busy}
+          onToggle={() => {
+            onSwitch({ enabled: !agent.enabled, cap_minor: agent.cap_minor });
+          }}
+          className="relative z-10 ml-auto"
+        />
+      </div>
+    </article>
+  );
+}
+
+// A role not added yet: one press adds it, switched off with no cap (nothing runs or spends until you say).
+function AddCard({ role, why, disabled, onAdd }: { role: RoleChoice; why: string | undefined; disabled: boolean; onAdd: () => void }) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onAdd}
+      aria-label={`Add the ${role.title} agent`}
+      className={[
+        "flex w-full flex-col items-start gap-1.5 rounded-lg border border-dashed border-line-strong px-4 py-3.5 text-left",
+        "hover:border-brand disabled:cursor-not-allowed disabled:opacity-45",
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
+      ].join(" ")}
+    >
+      <span className="flex w-full items-center gap-2.5">
+        <span aria-hidden="true" className="grid size-[30px] shrink-0 place-items-center rounded-[7px] border border-dashed border-line-strong text-muted">
+          <Plus className="size-4" strokeWidth={1.8} />
+        </span>
+        <span className="min-w-0 flex-1 text-[14px] font-medium text-body">{role.title}</span>
+      </span>
+      <span className="line-clamp-2 text-[12.5px] text-muted">{why ?? role.mission}</span>
+      {why !== undefined && <span className="text-[11.5px] font-medium text-brand">Suggested by the scout</span>}
+    </button>
+  );
+}
+
+interface PageProps {
   slug: string;
   agent: AgentOut;
   role: RoleChoice | undefined;
   choices: ToolChoice[];
   busy: boolean;
+  onBack: () => void;
   onSwitch: (change: SwitchChange) => void;
   onGive: (giving: Giving) => void;
   onTake: (tool: { server_id: string; tool: string }) => void;
 }
 
-// One agent as an A2 card: who it is and its switch, the tools it may use, its cap, asking it, its answers.
-function AgentCard({ slug, agent, role, choices, busy, onSwitch, onGive, onTake }: CardProps) {
+// The agent's own page, in place of the grid: who it is and its switch, the task box, its tasks, and its
+// settings folded away (model, tools, email permission, monthly cap).
+function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onGive, onTake }: PageProps) {
   const heading = useId();
+  const back = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    back.current?.focus();
+  }, [agent.id]);
   return (
-    <article aria-labelledby={heading} className="rounded-lg border border-line bg-panel shadow-panel">
-      <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3.5">
+    <article aria-labelledby={heading} className="flex flex-col gap-3">
+      <div>
+        <button ref={back} type="button" className={BTN} onClick={onBack}>
+          <ArrowLeft className="size-4" strokeWidth={1.8} aria-hidden="true" />
+          All agents
+        </button>
+      </div>
+      <header className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-panel px-4 py-3.5 shadow-panel">
         <span aria-hidden="true" className="grid size-[34px] shrink-0 place-items-center rounded-[7px] bg-brand-soft text-brand">
           <Bot className="size-[18px]" strokeWidth={1.8} />
         </span>
-        <div className="min-w-0">
-          <h3 id={heading} className="text-[15px] font-semibold tracking-[-0.015em] text-ink">
+        <div className="min-w-0 flex-[1_1_16rem]">
+          <h2 id={heading} className="text-[17px] font-semibold tracking-[-0.015em] text-ink">
             {agent.title}
-          </h3>
-          <p className="flex flex-wrap gap-x-3.5 text-[12.5px] text-muted">
-            <span>Model: {modelWords(agent.model)}</span>
-            <span>
-              Cap {capWords(agent.cap_minor)} · spent {money(agent.spent_minor)} this month
-            </span>
-          </p>
+          </h2>
+          {role !== undefined && <p className="text-[13px] text-muted">{role.mission}</p>}
           {agent.newer_version && (
             <p className="text-[12.5px] text-muted">Its role pack changed; it keeps running the copy it was given.</p>
           )}
@@ -353,36 +588,53 @@ function AgentCard({ slug, agent, role, choices, busy, onSwitch, onGive, onTake 
           }}
           className="ml-auto"
         />
-      </div>
-      {role !== undefined && (
-        <Sect>
-          <span className={`${LABEL} mb-1.5`}>Tools it may use ({PERMISSION[role.permission]})</span>
-          {role.tools.length === 0 ? (
-            <p className="text-[13px] text-muted">None: its job card names no tools.</p>
-          ) : (
-            <ul aria-label={`Tools ${agent.title} may use`} className="flex flex-wrap gap-1.5">
-              {role.tools.map((tool) => (
-                <li key={tool} className={CHIP}>
-                  {tool}
-                </li>
-              ))}
-            </ul>
+      </header>
+
+      <AgentTaskBox slug={slug} agent={agent} />
+
+      <details className="group rounded-lg border border-line bg-panel shadow-panel">
+        <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-4 text-[13.5px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-brand">
+          <ChevronRight className="size-4 shrink-0 text-muted transition-transform group-open:rotate-90" aria-hidden="true" />
+          Settings
+          <span className="ml-1 text-[12.5px] font-normal text-muted">
+            {modelWords(agent.model)} · cap {capWords(agent.cap_minor)} · spent {money(agent.spent_minor)} this month
+          </span>
+        </summary>
+        <div className="border-t border-line">
+          <Sect>
+            <span className={`${LABEL} mb-1`}>Model</span>
+            <p className="text-[13px] text-ink">{modelWords(agent.model)}</p>
+          </Sect>
+          {role !== undefined && (
+            <Sect>
+              <span className={`${LABEL} mb-1.5`}>Tools it may use ({PERMISSION[role.permission]})</span>
+              {role.tools.length === 0 ? (
+                <p className="text-[13px] text-muted">None: its job card names no tools.</p>
+              ) : (
+                <ul aria-label={`Tools ${agent.title} may use`} className="flex flex-wrap gap-1.5">
+                  {role.tools.map((tool) => (
+                    <li key={tool} className={CHIP}>
+                      {tool}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {role.tools.includes("email.draft") && <EmailDraftGrant slug={slug} agentId={agent.id} title={agent.title} />}
+            </Sect>
           )}
-          {role.tools.includes("email.draft") && <EmailDraftGrant slug={slug} agentId={agent.id} title={agent.title} />}
-        </Sect>
-      )}
-      <Sect>
-        <CapField
-          label={`Monthly cap for ${agent.title} (USD)`}
-          cap={agent.cap_minor}
-          disabled={busy}
-          onSave={(cap) => {
-            onSwitch({ enabled: agent.enabled, cap_minor: cap });
-          }}
-        />
-      </Sect>
-      <AgentTools agent={agent} choices={choices} disabled={busy} onGive={onGive} onTake={onTake} />
-      <AgentAsk slug={slug} agent={agent} />
+          <AgentTools agent={agent} choices={choices} disabled={busy} onGive={onGive} onTake={onTake} />
+          <Sect>
+            <CapField
+              label={`Monthly cap for ${agent.title} (USD)`}
+              cap={agent.cap_minor}
+              disabled={busy}
+              onSave={(cap) => {
+                onSwitch({ enabled: agent.enabled, cap_minor: cap });
+              }}
+            />
+          </Sect>
+        </div>
+      </details>
     </article>
   );
 }
@@ -528,71 +780,6 @@ function AgentTools({ agent, choices, disabled, onGive, onTake }: ToolsProps) {
         </form>
       )}
     </Sect>
-  );
-}
-
-interface AddProps {
-  roles: RoleChoice[];
-  disabled: boolean;
-  onAdd: (id: string) => void;
-}
-
-// A2's role picker: pick one role (a radio group, so arrow keys move between them), read the tools its
-// job card allows, then Add agent. The agent is made switched off, with no cap.
-function AddAgent({ roles, disabled, onAdd }: AddProps) {
-  const heading = useId();
-  const group = useId();
-  const [chosen, setChosen] = useState("");
-  if (roles.length === 0) return null;
-  return (
-    <section aria-labelledby={heading} className="rounded-lg border border-line bg-panel p-4 shadow-panel">
-      <h3 id={heading} className="text-[15px] font-semibold tracking-[-0.015em] text-ink">
-        Add an agent from the role library
-      </h3>
-      <form
-        className="mt-2 flex flex-col gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (chosen !== "") onAdd(chosen);
-        }}
-      >
-        <div role="radiogroup" aria-labelledby={heading} className="flex flex-wrap gap-2">
-          {roles.map((role) => (
-            <label key={role.id} className="cursor-pointer">
-              <input
-                type="radio"
-                name={group}
-                value={role.id}
-                checked={chosen === role.id}
-                onChange={() => {
-                  setChosen(role.id);
-                }}
-                className="peer sr-only"
-              />
-              <span
-                className={[
-                  "inline-flex min-h-9 items-center gap-2 rounded-md border border-dashed border-line-strong px-3 py-2 text-[13px] text-body",
-                  "hover:border-brand hover:text-ink",
-                  "peer-checked:border-solid peer-checked:border-brand peer-checked:bg-brand-soft peer-checked:text-ink",
-                  "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand",
-                ].join(" ")}
-              >
-                <Plus className="size-4" strokeWidth={1.8} aria-hidden="true" />
-                {role.title}
-                <span className="text-muted">({role.permission})</span>
-              </span>
-            </label>
-          ))}
-        </div>
-        {chosen !== "" && <RoleTools role={roles.find((r) => r.id === chosen)} />}
-        <div>
-          <button type="submit" disabled={disabled || chosen === ""} className={BTN_PRIMARY}>
-            <Plus className="size-4" aria-hidden="true" />
-            Add agent
-          </button>
-        </div>
-      </form>
-    </section>
   );
 }
 

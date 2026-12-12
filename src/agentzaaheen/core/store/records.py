@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from agentzaaheen.core.sdk import Action, ActionStatus, Event, Finding, RunRecord
 from agentzaaheen.core.store.board import INSERT_MESSAGE, THREAD_CLOSED, BoardMessage, message_values
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, MOVE_BOOKMARK
-from agentzaaheen.core.store.db import Scoped, require_aware, written
+from agentzaaheen.core.store.db import Connection, Scoped, require_aware, written
 
 MAX_PAGE = 500
 MAX_ACTIONS_LISTED = 200
@@ -80,6 +80,10 @@ _AGENT_RUNS = """
 SELECT id, started_at, outcome, error_code
 FROM agentzaaheen.runs WHERE tenant_id = $1 AND project_id = $2 AND agent = $3
 ORDER BY started_at DESC, id LIMIT $4
+"""
+_RUNS_BY_ID = """
+SELECT id, started_at, outcome, error_code
+FROM agentzaaheen.runs WHERE tenant_id = $1 AND project_id = $2 AND id = ANY($3::uuid[])
 """
 _RUN_FINDINGS = """
 SELECT id, tenant_id, project_id, run_id, kind, severity, title, body, evidence, metric_refs, trust,
@@ -302,7 +306,20 @@ class Records:
             raise ValueError(f"list 1 to {MAX_AGENT_RUNS} runs")
         async with self._scope.connection() as conn:
             runs = await conn.fetch(_AGENT_RUNS, *self._key, agent, limit)
-            rows = await conn.fetch(_RUN_FINDINGS, *self._key, [r["id"] for r in runs]) if runs else []
+            return await self._with_findings(conn, runs)
+
+    async def runs_by_id(self, run_ids: Sequence[UUID]) -> list[AgentRun]:
+        """These runs (a task's, F11), each with its findings; one not found is left out."""
+        if len(run_ids) > MAX_AGENT_RUNS:
+            raise ValueError(f"list 1 to {MAX_AGENT_RUNS} runs")
+        if not run_ids:
+            return []
+        async with self._scope.connection() as conn:
+            runs = await conn.fetch(_RUNS_BY_ID, *self._key, list(run_ids))
+            return await self._with_findings(conn, runs)
+
+    async def _with_findings(self, conn: Connection, runs: Sequence[asyncpg.Record]) -> list[AgentRun]:
+        rows = await conn.fetch(_RUN_FINDINGS, *self._key, [r["id"] for r in runs]) if runs else []
         found: dict[UUID, list[Finding]] = {}
         for row in rows:
             finding = _load(Finding, row)

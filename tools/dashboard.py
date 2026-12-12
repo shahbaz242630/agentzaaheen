@@ -187,7 +187,7 @@ from tools import dashboard_sources, laptop_db, name_prints, vault_key
 from tools.chat_tools import BuildLogs, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
-from tools.dashboard_ask import LaptopAsk
+from tools.dashboard_ask import LaptopAsk, Phone, ntfy_phone
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_cloud_chat import LaptopCloudChats, LaptopOpenAIKeys
@@ -1073,6 +1073,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             *(() if email_reads is None else (gated_tools(gate.chat_open, email_reads.tools_for),)),
         ),
         briefs=project_briefs(ns.briefs) if switches is not None else None,
+        clock=clock,
+        workspaces=directory.all,  # tasks left at a stop are picked up at the next start
+        phone=_task_phone(env, ns.ntfy_topic_env, transport, standby.may_send),
     )
     chat: ChatBackend | None = None
     if routes.chat is not None:
@@ -1299,6 +1302,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                             names=names_daily,
                             reembed=reembed,
                             timeline=timeline,
+                            asking=asking,
                         ),
                         wiring,
                     ),
@@ -1321,6 +1325,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 names=names_daily,
                 reembed=reembed,
                 timeline=timeline,
+                asking=asking,
             ),
         ),
     )
@@ -1370,8 +1375,14 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
     transport: httpx.AsyncBaseTransport | None,
     workspace_tools: WorkspaceTools | None = None,
     briefs: ProjectBriefs | None = None,
+    clock: Callable[[], datetime],
+    workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
+    phone: Phone | None = None,
 ) -> LaptopAsk | None:
-    """Asking an agent (F20 3b-2b), if there is a database; without a model it answers "ask.no_model"."""
+    """Giving agents tasks (F20 3b-2b, background tasks 12 Dec), if there is a database.
+
+    Without a model a task is refused with "ask.no_model". ``phone`` tells the phone when a task ends.
+    """
     if switches is None:
         return None
     model = None
@@ -1380,7 +1391,27 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
             model = model_client(host, switches, timeout_s=ASK_TIMEOUT_S, transport=transport)
         except NetError:
             model = None  # the chat says why the address was refused
-    return LaptopAsk(switches, model, library, workspace_tools=workspace_tools, briefs=briefs)
+    return LaptopAsk(
+        switches,
+        model,
+        library,
+        clock=clock,
+        workspace_tools=workspace_tools,
+        briefs=briefs,
+        workspaces=workspaces,
+        phone=phone,
+    )
+
+
+def _task_phone(
+    env: Mapping[str, str],
+    topic_env: str | None,
+    transport: httpx.AsyncBaseTransport | None,
+    may_send: Callable[[], bool],
+) -> Phone | None:
+    """A phone alert when an agent's task ends, through the uptime alerts' ntfy topic (if one is set)."""
+    topic = ntfy_topic(env, topic_env) if topic_env else None
+    return None if topic is None else ntfy_phone(topic, transport=transport, may_send=may_send)
 
 
 def _classifier(
@@ -1549,9 +1580,15 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     names: NameRefresh | None = None,
     reembed: Reembed | None = None,
     timeline: LaptopTimeline | None = None,
+    asking: LaptopAsk | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
-    """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks."""
-    every = (summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline)
+    """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks.
+
+    ``asking`` picks up the agents' tasks still queued when the dashboard last stopped.
+    """
+    every = (
+        summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline, asking
+    )  # fmt: skip
     jobs = [job for job in every if job is not None]
     if not jobs:
         return None
@@ -1578,36 +1615,21 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     names: NameRefresh | None = None,
     reembed: Reembed | None = None,
     timeline: LaptopTimeline | None = None,
+    asking: LaptopAsk | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
-    """What to close when the server stops: the jobs, the scout, then the database."""
+    """What to close when the server stops: the agents' tasks, the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
-        if timeline is not None:
-            await timeline.close()
-        if reembed is not None:
-            await reembed.close()
-        if names is not None:
-            await names.close()
-        if retest is not None:
-            await retest.close()
-        if folders is not None:
-            await folders.close()
-        if company is not None:
-            await company.close()
-        if drift is not None:
-            await drift.close()
-        if docs is not None:
-            await docs.close()
-        if sweep is not None:
-            await sweep.close()
-        if monitoring is not None:
-            await monitoring.close()
-        if summaries is not None:
-            await summaries.close()
-        if scout is not None:
-            await scout.close()
+        # The agents' tasks first and the scout last, each in turn; then the database.
+        jobs = (
+            asking, timeline, reembed, names, retest, folders, company, drift, docs, sweep, monitoring,
+            summaries, scout,
+        )  # fmt: skip
+        for job in jobs:
+            if job is not None:
+                await job.close()
         await switches.close()
 
     return close

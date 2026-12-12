@@ -25,6 +25,8 @@ from agentzaaheen.core.policy import Ledger, first_host, health_change
 from agentzaaheen.core.store import (
     AgentMcpToolRows,
     AgentRows,
+    AgentTask,
+    AgentTasks,
     AllSealedSecrets,
     Briefings,
     ChatRows,
@@ -70,6 +72,7 @@ from agentzaaheen.core.store import (
     StoreError,
     StoreErrorCode,
     SwitchScope,
+    TaskState,
     TenantSettingsRows,
     Timeline,
     WorkspaceRows,
@@ -181,6 +184,9 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         agent_id = uuid4()
         await agents.add(NewAgent(agent_id, "monitoring", "f" * 64, "local-gemma", by=CHAIRMAN, at=NOW))
         await agents.put_settings(WorkspaceSettings(False, None, CHAIRMAN, NOW, None))
+        await AgentTasks(here).add(  # a task given to that agent (0058)
+            AgentTask(uuid4(), agent_id, "Find status pages.", CHAIRMAN, NOW, TaskState.QUEUED)
+        )
         await WorkspaceSources(here).connect_github("owner/walled", by=CHAIRMAN, at=NOW)
         await ScoutRuns(here).start(
             uuid4(), repo="owner/walled", model="local-gemma", by=CHAIRMAN, at=NOW, stale_before=NOW

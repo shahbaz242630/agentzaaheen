@@ -73,11 +73,13 @@ interface Props {
   // A project just added: ask the scout straight away if it has never been asked.
   askNow?: boolean;
   pollMs?: number;
+  // Told the newest finished advice (or none) each time it is read: the Agents tab marks its picks.
+  onReport?: (report: ScoutReport | null) => void;
 }
 
 // The scout on the Agents tab (ADR-039, F17 slice 5c): ask it, watch it work, then tick agents and Create.
 // It only reads and advises; nothing runs or spends until an agent is switched on with a cap (Windows Hello).
-export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = false, pollMs = POLL_MS }: Props) {
+export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = false, pollMs = POLL_MS, onReport }: Props) {
   const [loaded, setLoaded] = useState<Load>({ state: "loading" });
   const [problem, setProblem] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
@@ -123,6 +125,11 @@ export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = 
       live = false;
     };
   }, [slug, reads, askNow, ask]);
+
+  const report = loaded.state === "ready" ? loaded.view.report : null;
+  useEffect(() => {
+    onReport?.(report);
+  }, [report, onReport]);
 
   // While a run is going, read again a few seconds after each answer.
   useEffect(() => {
