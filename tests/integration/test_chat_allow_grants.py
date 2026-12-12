@@ -78,7 +78,7 @@ def test_a_grant_is_kept_once_per_chat_person_kind_and_target_and_revoked_once(t
             entries = await ledger.verify()
             assert entries.ok
         count = await _as_app(test_db.app_url, "SELECT count(*) FROM agentzaaheen.chat_allow_grants")
-        assert count == 6
+        assert count == 5  # the revoked one is kept beside the four live ones
 
     run(body())
 
