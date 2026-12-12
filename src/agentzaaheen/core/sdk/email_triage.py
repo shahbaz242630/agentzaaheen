@@ -22,7 +22,11 @@ person" (V1-REVIEW item 6, 11 Dec 2026: nearly every email was L3 or L4):
   a bank comes from a no-reply sender and stays severe, with its alert.
 
 Neither applies to mail from a proven VIP, nor when text addressed to the AI was
-found (``severe.instructions``): that keeps the class it would have had.
+found (``severe.instructions``): that keeps the class it would have had. A **mailing
+list on one of our own domains** (a List-Id ending in the domain of the connected
+mailbox, as a Google Group such as ``team@`` adds to a customer's email) is not list
+mail at all: its list headers are ignored and it is read like any person's email
+(Chairman, 12 Dec 2026).
 Anything unclear goes up: a model error, a timeout, an answer that is not the
 schema or a confidence under :data:`CONFIDENCE_FLOOR` gives **L3**; with no
 private model at all, whatever no rule matched is **L3** (fail closed).
@@ -161,6 +165,8 @@ LIST_RULES: frozenset[str] = frozenset({"loop.list_id", "loop.precedence"})
 AUTOMATED_RULES: frozenset[str] = frozenset({"loop.auto_submitted", "loop.noreply_sender"})
 # Never made L0 by the two rules above: a proven VIP, and text addressed to the AI.
 _KEEPS_CLASS: frozenset[str] = frozenset({"high.vip", "severe.instructions"})
+# The list's own id in a List-Id header: ``"Team" <team.example.com>`` gives ``team.example.com``.
+_LIST_HOST = re.compile(r"<([^<>\s]+)>")
 # A web link (http, https or www), and what is left of one in "<...>" as plain-text bodies write them.
 _LINK = re.compile(r"<?\b(?:https?://|www\.)[^\s<>]*>?")
 _FAILED = frozenset({"fail"})
@@ -372,14 +378,24 @@ def english_likely(text: str) -> bool:
     return known / len(words) >= ENGLISH_SHARE
 
 
+def _own_list(list_id: str, own_addresses: frozenset[str]) -> bool:
+    """Whether the List-Id names a list on the domain of one of our own addresses (a group of ours)."""
+    found = _LIST_HOST.search(list_id)
+    host = (found.group(1) if found else list_id).strip().lower().rstrip(".")
+    domains = {a.partition("@")[2].strip().lower() for a in own_addresses if "@" in a}
+    return any(d and (host == d or host.endswith(f".{d}")) for d in domains)
+
+
 def _loop_hits(facts: MailFacts, settings: TriageSettings) -> list[RuleHit]:
     hits: list[RuleHit] = []
     auto = (facts.auto_submitted or "").strip().lower()
     if auto and auto != "no":
         hits.append(RuleHit("loop.auto_submitted", MailClass.L0, "loop"))
-    if facts.list_id:
+    # A group of ours (a customer writing to team@) is a person's email: its list headers are ignored.
+    ours = bool(facts.list_id) and _own_list(facts.list_id or "", settings.own_addresses)
+    if facts.list_id and not ours:
         hits.append(RuleHit("loop.list_id", MailClass.L0, "loop"))
-    if (facts.precedence or "").strip().lower() in _BULK:
+    if (facts.precedence or "").strip().lower() in _BULK and not ours:
         hits.append(RuleHit("loop.precedence", MailClass.L0, "loop"))
     local = _local_part(facts.sender)
     if any(local == name or local.startswith((f"{name}-", f"{name}+", f"{name}.")) for name in LOOP_SENDERS):
