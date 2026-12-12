@@ -98,7 +98,7 @@ class FakeDb:
         return "scope"
 
 
-def test_the_desk_counts_the_last_day_in_the_one_workspace(monkeypatch: Any) -> None:
+def test_the_desk_counts_the_last_7_days_in_the_one_workspace(monkeypatch: Any) -> None:
     monkeypatch.setattr(module, "EmailReportRows", FakeRows)
     db = FakeDb()
 
@@ -109,7 +109,7 @@ def test_the_desk_counts_the_last_day_in_the_one_workspace(monkeypatch: Any) -> 
     desk = EmailsWaitingDesk(database, tenant, clock=lambda: NOW)
     assert asyncio.run(desk.count(workspace)) == EmailsWaitingOut(waiting=2, severe=1)
     assert db.scoped_with == [(tenant, workspace)]
-    floor = NOW - timedelta(hours=24)
+    floor = NOW - timedelta(days=7)  # widened from a day once emails can be marked dealt with (0059)
     assert floor == NOW - HOME_WAITING_WINDOW
     assert FakeRows.asked == [("waiting", floor), ("severe", floor)]
     FakeRows.asked.clear()

@@ -7,8 +7,8 @@ or a body, so it is a GET anyone with a role in the workspace may read (like the
 "Waits for a person" has one definition, kept in the store
 (:data:`~agentzaaheen.core.store.email_report.WAITING_FOR_A_PERSON`, counted by
 :meth:`~agentzaaheen.core.store.email_report.EmailReportRows.waiting_for_a_person`): an L3 (high) or
-L4 (severe) email with no approved or sent reply. Home counts those received in the last 24 hours
-(:data:`HOME_WAITING_WINDOW`), every mailbox together.
+L4 (severe) email with no approved or sent reply that nobody marked "dealt with" or "not important".
+Home counts those received in the last 7 days (:data:`HOME_WAITING_WINDOW`), every mailbox together.
 
 Without an email store (sample data) there are no emails, so the counts are zero. When the store
 cannot be read the answer is a 503 with ``emails_waiting.store_unavailable``: Home then says it could
@@ -31,10 +31,11 @@ from agentzaaheen.core.store import Database, StoreError
 from agentzaaheen.core.store.email_report import EmailReportRows
 
 UNAVAILABLE = "emails_waiting.store_unavailable"
-# Home counts only emails received in the last day. Emails sorted before the triage fix (PR #191) keep
-# their L3/L4 class and nothing can be marked "dealt with" yet, so a longer window would show hundreds.
-# This window can grow once the Email revamp adds "mark as dealt with".
-HOME_WAITING_WINDOW = timedelta(hours=24)
+# Home counts the emails received in the last 7 days that still wait. Since the Email tab can mark an email
+# "dealt with" or "not important" (migration 0059; repeats in one go), a person can clear what no longer
+# needs them, so a week no longer fills up with old alerts. The Email tab's "Needs you" list uses the same
+# window, so the two always agree.
+HOME_WAITING_WINDOW = timedelta(days=7)
 
 
 class EmailsWaitingOut(BaseModel):
@@ -65,7 +66,7 @@ class EmailsWaitingDesk:
         self._clock = clock
 
     async def count(self, workspace_id: UUID) -> EmailsWaitingOut:
-        """The workspace's emails waiting for a person, received in the last day (HOME_WAITING_WINDOW)."""
+        """The workspace's emails waiting for a person, received in the last 7 days (HOME_WAITING_WINDOW)."""
         scope = (await self._database()).scoped(self._tenant, workspace_id)
         rows, since = EmailReportRows(scope), self._clock() - HOME_WAITING_WINDOW
         waiting = await rows.waiting_for_a_person(since=since)

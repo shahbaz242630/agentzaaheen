@@ -86,3 +86,10 @@ def test_only_from_our_own_page_and_a_store_that_does_not_answer_says_so() -> No
     down = FakeBoard(StoreError(StoreErrorCode.UNAVAILABLE, "down"))
     got = client(down).post(READ, json={}, headers=OURS)
     assert (got.status_code, got.json()["detail"]) == (503, "board.store_unavailable")
+
+
+def test_the_email_tab_reads_the_reports_alone_counts_only_for_everyone() -> None:
+    board = FakeBoard([message("a note"), report()])
+    rows = client(board, VIEWER).get("/api/workspaces/eva/board/email-reports").json()["messages"]
+    assert [(r["author"], r["detail_hidden"]) for r in rows] == [("email-report", True)]
+    assert CUSTOMER not in str(rows)

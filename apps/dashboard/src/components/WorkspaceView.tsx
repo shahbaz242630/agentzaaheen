@@ -3,16 +3,15 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 
 import { api, type Card, type ProjectDetail, type RegistryPage, type Tone } from "../api";
 import { AgentsPanel } from "./AgentsPanel";
-import { BoardPanel } from "./BoardPanel";
+import { BoardPanel, useAsking } from "./BoardPanel";
 import { BuiltWith, WatchChip } from "./BuiltWith";
 import { CardView } from "./CardView";
-import { EmailRetriagePanel } from "./EmailRetriagePanel";
-import { EmailSettingsPanel } from "./EmailSettingsPanel";
+import { EmailTab } from "./EmailTab";
 import { HEALTH, HEALTH_STATUS } from "./health";
 import { StatusChip } from "./ui/StatusChip";
 import { RemoveButton } from "./RemoveProject";
 import { FoldersPanel } from "./FoldersPanel";
-import { DraftsInProposals, ProposalsTab, useWaiting, waitingTotal } from "./ProposalsTab";
+import { ProposalsTab, useWaiting, waitingTotal } from "./ProposalsTab";
 import { Panel } from "./ui/Panel";
 import { DailySummaryPanel, TodayChanges } from "./Summaries";
 
@@ -73,6 +72,9 @@ export function WorkspaceView({
   const hasMailbox = useMailbox(project.id);
   const { waiting, setProposals, setDrafts } = useWaiting(project.id);
   const waitingNow = waitingTotal(waiting);
+  // Agents asking you something on the Messages tab (12 Dec): its own count, like Proposals.
+  const { asking, setAsking } = useAsking(project.id);
+  const askingNow = asking ?? 0;
   // The Email tab only where a mailbox is connected (or while we cannot tell, so nothing is ever hidden by
   // an error); a page already on it keeps it.
   const shown = TABS.filter((t) => t !== "email" || hasMailbox !== false || tab === "email");
@@ -136,7 +138,13 @@ export function WorkspaceView({
             aria-selected={t === tab}
             aria-controls={`${ids}-panel`}
             tabIndex={t === tab ? 0 : -1}
-            aria-label={t === "proposals" && waitingNow > 0 ? `${TAB_LABEL[t]}, ${String(waitingNow)} waiting` : undefined}
+            aria-label={
+              t === "proposals" && waitingNow > 0
+                ? `${TAB_LABEL[t]}, ${String(waitingNow)} waiting`
+                : t === "messages" && askingNow > 0
+                  ? `${TAB_LABEL[t]}, ${String(askingNow)} asking you`
+                  : undefined
+            }
             onClick={() => {
               onTab(t);
             }}
@@ -149,6 +157,11 @@ export function WorkspaceView({
             {t === "proposals" && waitingNow > 0 && (
               <span aria-hidden="true" className="ml-1.5 font-mono text-xs font-semibold text-alert tabular">
                 {waitingNow}
+              </span>
+            )}
+            {t === "messages" && askingNow > 0 && (
+              <span aria-hidden="true" className="ml-1.5 font-mono text-xs font-semibold text-alert tabular">
+                {askingNow}
               </span>
             )}
           </button>
@@ -181,18 +194,19 @@ export function WorkspaceView({
           />
         )}
         {tab === "email" && (
-          <div className="grid gap-3">
-            <DraftsInProposals
-              drafts={waiting.drafts}
-              onOpen={() => {
-                onTab("proposals");
-              }}
-            />
-            <EmailSettingsPanel key={`email-settings-${project.id}`} slug={project.id} name={project.name} />
-            <EmailRetriagePanel key={`email-retriage-${project.id}`} slug={project.id} name={project.name} />
-          </div>
+          <EmailTab
+            key={`email-${project.id}`}
+            slug={project.id}
+            name={project.name}
+            drafts={waiting.drafts}
+            onOpenProposals={() => {
+              onTab("proposals");
+            }}
+          />
         )}
-        {tab === "messages" && <BoardPanel key={`board-${project.id}`} slug={project.id} name={project.name} />}
+        {tab === "messages" && (
+          <BoardPanel key={`board-${project.id}`} slug={project.id} name={project.name} onAsking={setAsking} />
+        )}
         {tab === "stack" && (
           <div className="flex flex-col gap-3">
             {/* Keyed by workspace, so another workspace never shows this one's profile while loading. */}

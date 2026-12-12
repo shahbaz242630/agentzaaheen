@@ -141,6 +141,9 @@ class Operation(StrEnum):
     READ_EMAIL_SETTINGS = "read_email_settings"
     RAISE_EMAIL_TRIAGE = "raise_email_triage"
     LOWER_EMAIL_TRIAGE = "lower_email_triage"
+    # The Email tab (0059, 12 Dec 2026): a person's own mark that an email waiting for them was dealt with
+    # or was not important. It takes the email off "Needs you"; its class, alerts and record never change.
+    MARK_EMAIL = "mark_email"
     # ADR-042 slice 3: a person's own passkeys (never anyone else's). Adding one is a new way into the
     # account, and removing one could lock its owner out or leave only a stolen device in: both need a
     # step-up with one of that person's own passkeys (removing: a *different* one). A name changes nothing.
@@ -234,6 +237,9 @@ REDUCES_RISK = frozenset(
         # more care, never less (ADR-042 amendment a).
         Operation.READ_EMAIL_SETTINGS,
         Operation.RAISE_EMAIL_TRIAGE,
+        # Marking an email dealt with or not important only takes it off a person's list: it sends nothing,
+        # lowers no class and silences no alert. An admin's, like reading the emails it names.
+        Operation.MARK_EMAIL,
         # A passkey's name opens nothing and closes nothing.
         Operation.RENAME_PASSKEY,
         # A model host's test sends only fixed words (never customer data); removing a host or taking

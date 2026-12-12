@@ -1,24 +1,29 @@
-import { Lock, Mail, MessageSquare, Reply, SquareX } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { CircleHelp, Lock, MessageSquare, Reply, SquareX } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ApiError, api, type BoardChannel, type BoardMessage } from "../api";
 import { BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
-// The project's message board (ADR-038, F14 slices 1, 2a and 2b): notes agents leave each other and the Board.
-// Requests and discussion, never orders. Every message passed the leak check before it was kept.
-// The words were written by an agent or the Chairman: shown as plain text, never as markup.
-// You see every channel; each agent sees only its own channels and "help" (and Claude-based heads
-// never see customer-side conversations). A conversation closes to agents after 10 messages or 24 hours.
-// You can write too (slice 2b): start a conversation in any channel, or answer one, which reopens it.
-// Your words pass the same check as the agents' before they are kept.
-// Every morning the email report (written by code) gives the project's mailboxes in counts. Which emails wait
-// for a person (their senders and subjects: a customer's words) is read on request, for owners and admins
-// only, and shown as plain text like everything else here.
+// The Messages tab: a read-first team feed (ADR-038, F14; V1 review, agreed 12 Dec).
+// Top: "Agents asking you", the conversations whose last word is an agent's request where the Chairman reads
+// (Project, Help, Board), each with Reply. Below: every conversation, newest first, named in plain words
+// ("Writer agent → Research agent"), with a filter button only for channels that have messages.
+// There is no write box: you Reply on a conversation (new work goes through an agent's page or the main chat).
+// A reply is the same POST as before (the member's POST_MESSAGE operation, the same leak check), answering
+// the conversation in its own channel; a closed one reopens for agents.
+// Every message passed the leak check before it was kept. The words were written by an agent or the Chairman:
+// shown as plain text, never as markup. You see every channel; each agent sees only its own.
+// The morning email report (written by code) is kept on this board but shown on the Email tab (12 Dec);
+// this page leaves it out and says where it went. The weekly minutes stay here.
+// Later (not built): agents post started / finished / blocked here, and the same events feed notifications.
 
 const MAX_CHARS = 1000;
 
-// Why your message was not kept, in plain words.
+// Where an agent's request is meant for you: the channels you read with the agents, not a team's own room.
+const ASKS_YOU_IN: readonly BoardChannel[] = ["project", "help", "board"];
+
+// Why your reply was not kept, in plain words.
 function notKept(failure: unknown): string {
   if (failure instanceof ApiError) {
     if (failure.code === "board.held_back")
@@ -26,13 +31,13 @@ function notKept(failure: unknown): string {
     if (failure.code === "board.no_such_message") return "That conversation is no longer on this board.";
     if (failure.status === 503) return "The database did not answer. Is it running?";
   }
-  return "Your message could not be kept. Please try again.";
+  return "Your reply could not be kept. Please try again.";
 }
 
 // A read that fails says so quietly (it is background information, not something to act on now).
 function said(failure: unknown): string {
   if (failure instanceof ApiError && failure.status === 503) return "The database did not answer. Is it running?";
-  return "The message board could not be read. Please try again.";
+  return "The messages could not be read. Please try again.";
 }
 
 // "research-competitors" -> "Research competitors"
@@ -44,17 +49,8 @@ function roleName(role: string | null): string {
 
 function who(message: BoardMessage): string {
   if (message.author === "chairman") return "You";
-  if (message.author === "secretary") return "Board Secretary (weekly minutes)";
-  if (message.author === "email-report") return "Email report (written by code)";
+  if (message.author === "secretary") return "Board Secretary";
   return `${roleName(message.role)} agent`;
-}
-
-// Why the waiting emails could not be shown, in plain words.
-function notShown(failure: unknown): string {
-  if (failure instanceof ApiError && (failure.status === 403 || failure.status === 401))
-    return "Only the project's owners and admins see which emails wait.";
-  if (failure instanceof ApiError && failure.status === 503) return "The database did not answer. Is it running?";
-  return "The waiting emails could not be read. Please try again.";
 }
 
 const CHANNEL_NAMES: Record<BoardChannel, string> = {
@@ -68,6 +64,20 @@ const CHANNEL_NAMES: Record<BoardChannel, string> = {
   "team-finance": "Finance team",
   "team-audit": "Audit team",
   "team-office": "Office team",
+};
+
+// Who reads a conversation nobody has answered yet: the channel's people, in plain words.
+const AUDIENCE: Record<BoardChannel, string> = {
+  project: "everyone on the project",
+  help: "anyone who can help",
+  board: "the Board",
+  "team-engineering": "the Engineering team",
+  "team-product": "the Product team",
+  "team-growth": "the Growth team",
+  "team-customers": "the Customers team",
+  "team-finance": "the Finance team",
+  "team-audit": "the Audit team",
+  "team-office": "the Office team",
 };
 
 interface Conversation {
@@ -102,89 +112,157 @@ function conversations(items: BoardMessage[]): Conversation[] {
   return [...found.values()];
 }
 
+// The conversation's last word is an agent asking, where you read with the agents: it waits for your answer.
+function asksYou(talk: Conversation): boolean {
+  const last = talk.messages[talk.messages.length - 1];
+  return (
+    last !== undefined && last.author === "agent" && last.kind === "request" && ASKS_YOU_IN.includes(talk.channel)
+  );
+}
+
+// How many conversations wait for your answer (the Messages tab's count).
+export function askingCount(items: BoardMessage[]): number {
+  return conversations(items.filter((m) => m.author !== "email-report")).filter(asksYou).length;
+}
+
+// "Writer agent → Research agent": who started it, then who answered (each once); unanswered, its channel's people.
+function names(talk: Conversation): string {
+  const [first, ...rest] = talk.messages;
+  if (first === undefined) return "";
+  const starter = who(first);
+  const others = [...new Set(rest.map(who))].filter((name) => name !== starter);
+  return `${starter} → ${others.length > 0 ? others.join(", ") : AUDIENCE[talk.channel]}`;
+}
+
+// How many conversations wait for your answer in a workspace, for the Messages tab's count: ``null`` while
+// unknown or unreadable. The tab tells it again after a reply, so the count follows without reading again.
+export function useAsking(slug: string): { asking: number | null; setAsking: (n: number) => void } {
+  const [seen, setSeen] = useState<{ slug: string; n: number | null }>({ slug, n: null });
+  useEffect(() => {
+    let live = true;
+    api.board(slug).then(
+      (data) => {
+        if (live) setSeen({ slug, n: askingCount(data) });
+      },
+      () => {
+        if (live) setSeen({ slug, n: null });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug]);
+  const setAsking = useCallback(
+    (n: number) => {
+      setSeen({ slug, n });
+    },
+    [slug],
+  );
+  return { asking: seen.slug === slug ? seen.n : null, setAsking };
+}
+
 function Line({ message }: { message: BoardMessage }) {
   return (
     <>
       <p className="text-xs text-muted">
         <span className="font-medium text-ink">{who(message)}</span>
-        {" · "}
-        {message.kind === "request" ? "Request" : "Discussion"}
+        {message.kind === "request" && " · asks"}
         {" · "}
         <time dateTime={message.posted_at}>{new Date(message.posted_at).toLocaleString()}</time>
       </p>
-      <p
-        className={[
-          "mt-1 text-[13px] break-words whitespace-pre-wrap text-ink",
-          message.author === "email-report" ? "max-h-96 overflow-y-auto" : "",
-        ].join(" ")}
-      >
-        {message.body}
-      </p>
+      <p className="mt-1 text-[13px] break-words whitespace-pre-wrap text-ink">{message.body}</p>
     </>
   );
 }
 
+const SMALL_LINK =
+  "inline-flex items-center gap-1 rounded text-xs font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
+
+interface ReplyProps {
+  talk: Conversation;
+  sending: boolean;
+  refusal: string | null;
+  onSend: (words: string) => Promise<boolean>;
+  onCancel: () => void;
+}
+
+// The reply box under one conversation: your answer goes in its own channel.
+function ReplyBox({ talk, sending, refusal, onSend, onCancel }: ReplyProps) {
+  const [body, setBody] = useState("");
+  return (
+    <form
+      aria-label="Your reply"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const words = body.trim();
+        if (words === "" || sending) return;
+        void onSend(words).then((kept) => {
+          if (kept) setBody("");
+        });
+      }}
+      className="mt-2 flex flex-col gap-2 rounded-md border border-line bg-raised p-3"
+    >
+      <textarea
+        aria-label="Your message"
+        value={body}
+        maxLength={MAX_CHARS}
+        rows={2}
+        autoFocus
+        onChange={(event) => {
+          setBody(event.target.value);
+        }}
+        className={`${FIELD} block w-full resize-y`}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted">
+          In {CHANNEL_NAMES[talk.channel]}.{talk.closed && " Your reply reopens it for agents."}
+        </span>
+        <span className="flex items-center gap-3">
+          <button type="button" onClick={onCancel} className={SMALL_LINK}>
+            Cancel
+          </button>
+          <button type="submit" disabled={sending || body.trim() === ""} className={BTN_PRIMARY}>
+            {sending ? "Sending…" : "Send reply"}
+          </button>
+        </span>
+      </div>
+      {refusal && (
+        <p role="alert" className="flex items-center gap-2 text-xs text-alert">
+          <SquareX aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.8} />
+          {refusal}
+        </p>
+      )}
+    </form>
+  );
+}
+
+// Where a reply box opens: under the waiting request at the top, or under the conversation below.
+type Place = "asking" | "all";
+
 interface Props {
   slug: string;
   name: string;
+  // Told how many conversations wait for your answer, after reading and after each reply (the tab's count).
+  onAsking?: ((n: number) => void) | undefined;
 }
 
-export function BoardPanel({ slug, name }: Props) {
+export function BoardPanel({ slug, name, onAsking }: Props) {
   const [items, setItems] = useState<BoardMessage[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [shown, setShown] = useState<BoardChannel | "all">("all");
-  const [channel, setChannel] = useState<BoardChannel>("project");
-  const [asks, setAsks] = useState(false);
-  const [body, setBody] = useState("");
-  const [answering, setAnswering] = useState<Conversation | null>(null);
+  const [replying, setReplying] = useState<string | null>(null); // where a reply box is open: "asking:<thread>" or "all:<thread>"
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
-  const [revealing, setRevealing] = useState(false);
-  const [unrevealed, setUnrevealed] = useState<string | null>(null);
-
-  // The email reports in full (owners and admins): each replaces its counts-only copy, by id.
-  async function reveal() {
-    if (revealing) return;
-    setRevealing(true);
-    setUnrevealed(null);
-    try {
-      const full = new Map((await api.readEmailReports(slug)).map((m) => [m.id, m]));
-      setItems((before) => (before ?? []).map((m) => full.get(m.id) ?? m));
-    } catch (failure: unknown) {
-      setUnrevealed(notShown(failure));
-    } finally {
-      setRevealing(false);
-    }
-  }
-
-  async function send() {
-    const words = body.trim();
-    if (words === "" || sending) return;
-    setSending(true);
-    setRefusal(null);
-    try {
-      const kept = await api.postToBoard(slug, {
-        channel: answering?.channel ?? channel,
-        kind: asks ? "request" : "discussion",
-        body: words,
-        reply_to: answering?.thread ?? null,
-      });
-      setItems((before) => [kept, ...(before ?? [])]);
-      setBody("");
-      setAsks(false);
-      setAnswering(null);
-    } catch (failure: unknown) {
-      setRefusal(notKept(failure));
-    } finally {
-      setSending(false);
-    }
-  }
+  const [reports, setReports] = useState(false); // the board holds email reports: say they are on the Email tab
+  const [explained, setExplained] = useState(false);
 
   useEffect(() => {
     let live = true;
     api.board(slug).then(
       (data) => {
-        if (live) setItems(data);
+        if (!live) return;
+        setItems(data.filter((m) => m.author !== "email-report"));
+        setReports(data.some((m) => m.author === "email-report"));
       },
       (failure: unknown) => {
         if (live) {
@@ -199,195 +277,196 @@ export function BoardPanel({ slug, name }: Props) {
   }, [slug]);
 
   const talks = useMemo(() => conversations(items ?? []), [items]);
+  const asking = useMemo(() => talks.filter(asksYou), [talks]);
   const channels = useMemo(() => [...new Set(talks.map((t) => t.channel))], [talks]);
   const visible = shown === "all" ? talks : talks.filter((t) => t.channel === shown);
+
+  useEffect(() => {
+    if (items !== null && problem === null) onAsking?.(asking.length);
+  }, [items, problem, asking.length, onAsking]);
+
+  async function send(talk: Conversation, words: string): Promise<boolean> {
+    setSending(true);
+    setRefusal(null);
+    try {
+      const kept = await api.postToBoard(slug, {
+        channel: talk.channel,
+        kind: "discussion",
+        body: words,
+        reply_to: talk.thread,
+      });
+      setItems((before) => [kept, ...(before ?? [])]);
+      setReplying(null);
+      return true;
+    } catch (failure: unknown) {
+      setRefusal(notKept(failure));
+      return false;
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function replyControls(talk: Conversation, place: Place) {
+    const at = `${place}:${talk.thread}`;
+    if (replying === at) {
+      return (
+        <ReplyBox
+          talk={talk}
+          sending={sending}
+          refusal={refusal}
+          onSend={(words) => send(talk, words)}
+          onCancel={() => {
+            setReplying(null);
+            setRefusal(null);
+          }}
+        />
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setReplying(at);
+          setRefusal(null);
+        }}
+        className={`mt-2 ${SMALL_LINK}`}
+      >
+        <Reply aria-hidden="true" className="size-3" />
+        Reply
+      </button>
+    );
+  }
 
   const title = (
     <span className="flex items-center gap-2">
       <MessageSquare aria-hidden="true" className="size-4 text-brand" strokeWidth={1.8} />
-      Message board
+      Agents asking you
     </span>
   );
 
   if (items === null) {
     return (
       <Panel title={title}>
-        <p className="text-[13px] text-muted">Loading the message board…</p>
+        <p className="text-[13px] text-muted">Loading the messages…</p>
       </Panel>
     );
   }
 
+  const help = (
+    <button
+      type="button"
+      aria-label="What is this?"
+      aria-expanded={explained}
+      onClick={() => {
+        setExplained((was) => !was);
+      }}
+      className="rounded text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+    >
+      <CircleHelp aria-hidden="true" className="size-4" strokeWidth={1.8} />
+    </button>
+  );
+
   return (
-    <Panel title={title} bodyClassName="flex flex-col gap-3 p-4">
-      <p className="text-[13px] text-body">
-        Notes {name}'s agents leave each other and you: requests and discussion, never orders. Each one was checked
-        for keys, passwords and customer details before it was kept. You see every channel; each agent sees only its
-        own. A conversation closes to agents after 10 messages or 24 hours.
+    <div className="flex flex-col gap-3">
+      <p className="flex items-center gap-2 text-[13px] text-body">
+        What {name}'s agents say to each other and to you.
+        {help}
       </p>
+      {explained && (
+        <p className="text-[13px] text-muted">
+          Agents leave notes here: requests and discussion. Each one was checked for keys, passwords and customer
+          details before it was kept. You see every channel; each agent sees only its own. A conversation closes to
+          agents after 10 messages or 24 hours; your reply reopens it. To give an agent new work, use its page on the
+          Agents tab or the main chat.
+        </p>
+      )}
       {problem && (
         <p role="status" className="flex items-center gap-2 text-[13px] text-alert">
           <SquareX aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.8} />
           {problem}
         </p>
       )}
-      <form
-        aria-label="Write to the board"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void send();
-        }}
-        className="flex flex-col gap-2 rounded-md border border-line bg-raised p-3"
-      >
-        {answering === null ? (
-          <label className="flex items-center gap-2 text-xs text-muted">
-            Channel
-            <select
-              value={channel}
-              onChange={(event) => {
-                setChannel(event.target.value as BoardChannel);
-              }}
-              className={`${FIELD} py-1 text-xs`}
-            >
-              {(Object.keys(CHANNEL_NAMES) as BoardChannel[]).map((value) => (
-                <option key={value} value={value}>
-                  {CHANNEL_NAMES[value]}
-                </option>
-              ))}
-            </select>
-          </label>
+
+      <Panel title={title} meta={asking.length > 0 ? String(asking.length) : undefined} bodyClassName="p-4">
+        {asking.length === 0 ? (
+          <p className="text-[13px] text-muted">Nothing needs your answer.</p>
         ) : (
-          <p className="flex flex-wrap items-center gap-2 text-xs text-muted">
-            <span>
-              Answering in {CHANNEL_NAMES[answering.channel]}:{" "}
-              <span className="text-ink">"{answering.messages[0]?.body.slice(0, 80)}"</span>
-            </span>
-            {answering.closed && <span>Your answer reopens it for agents.</span>}
-            <button
-              type="button"
-              onClick={() => {
-                setAnswering(null);
-              }}
-              className="rounded font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-            >
-              Cancel
-            </button>
-          </p>
+          <ul aria-label="Waiting for your answer" className="flex flex-col gap-2">
+            {asking.map((talk) => {
+              const last = talk.messages[talk.messages.length - 1];
+              return (
+                <li key={talk.thread} className="rounded-md border border-line bg-panel p-3">
+                  <p className="mb-1 text-xs text-muted">
+                    <span className="rounded border border-line-strong bg-well px-2 py-px font-medium text-ink">
+                      {CHANNEL_NAMES[talk.channel]}
+                    </span>
+                  </p>
+                  {last && <Line message={last} />}
+                  {replyControls(talk, "asking")}
+                </li>
+              );
+            })}
+          </ul>
         )}
-        <textarea
-          aria-label="Your message"
-          value={body}
-          maxLength={MAX_CHARS}
-          rows={2}
-          onChange={(event) => {
-            setBody(event.target.value);
-          }}
-          placeholder="A note for the agents: a request or discussion, never an order."
-          className={`${FIELD} block w-full resize-y`}
-        />
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-xs text-muted">
-            <input
-              type="checkbox"
-              checked={asks}
-              onChange={(event) => {
-                setAsks(event.target.checked);
-              }}
-              className="size-4 accent-brand"
-            />
-            It asks for something
-          </label>
-          <button type="submit" disabled={sending || body.trim() === ""} className={BTN_PRIMARY}>
-            {sending ? "Posting…" : answering === null ? "Post" : "Post answer"}
-          </button>
-        </div>
-        {refusal && (
-          <p role="alert" className="flex items-center gap-2 text-xs text-alert">
-            <SquareX aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.8} />
-            {refusal}
-          </p>
-        )}
-      </form>
-      {items.length === 0 && !problem && <p className="text-[13px] text-muted">No messages yet.</p>}
-      {channels.length > 1 && (
-        <div role="group" aria-label="Channels" className="flex flex-wrap gap-1.5">
-          {(["all", ...channels] as const).map((channel) => (
-            <button
-              key={channel}
-              type="button"
-              aria-pressed={shown === channel}
-              onClick={() => {
-                setShown(channel);
-              }}
-              className={[
-                "rounded-md border px-2.5 py-1 text-xs font-medium",
-                "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
-                shown === channel
-                  ? "border-brand bg-brand-soft text-ink"
-                  : "border-line-strong text-body hover:border-faint hover:text-ink",
-              ].join(" ")}
-            >
-              {channel === "all" ? "All channels" : CHANNEL_NAMES[channel]}
-            </button>
-          ))}
-        </div>
-      )}
-      {visible.length > 0 && (
-        <ul aria-label="Conversations" className="flex flex-col gap-2">
-          {visible.map((talk) => (
-            <li key={talk.thread} className="rounded-md border border-line bg-panel p-3">
-              <p className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">
-                <span className="rounded border border-line-strong bg-well px-2 py-px font-medium text-ink">
-                  {CHANNEL_NAMES[talk.channel]}
-                </span>
-                {talk.closed && (
-                  <span className="inline-flex items-center gap-1">
-                    <Lock aria-hidden="true" className="size-3" />
-                    Closed to agents
-                  </span>
-                )}
-                {talk.customerSide && <span>Customer side: kept from cloud-model heads</span>}
-              </p>
-              {!talk.startShown && <p className="mb-2 text-xs text-muted">Earlier messages are not shown.</p>}
-              <ol className="flex flex-col gap-2">
-                {talk.messages.map((message) => (
-                  <li key={message.id} className={message.answers ? "border-l-2 border-line pl-3" : undefined}>
-                    <Line message={message} />
-                    {message.detail_hidden === true && (
-                      <button
-                        type="button"
-                        disabled={revealing}
-                        onClick={() => {
-                          void reveal();
-                        }}
-                        className="mt-2 inline-flex items-center gap-1 rounded text-xs font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-60"
-                      >
-                        <Mail aria-hidden="true" className="size-3" />
-                        {revealing ? "Reading…" : "Show the waiting emails"}
-                      </button>
-                    )}
-                    {message.detail_hidden === true && unrevealed && (
-                      <p role="status" className="mt-1 text-xs text-muted">
-                        {unrevealed}
-                      </p>
-                    )}
-                  </li>
-                ))}
-              </ol>
+      </Panel>
+
+      <Panel title="Conversations" bodyClassName="flex flex-col gap-3 p-4">
+        {reports && <p className="text-[13px] text-muted">The daily email report is on the Email tab.</p>}
+        {items.length === 0 && !problem && <p className="text-[13px] text-muted">No messages yet.</p>}
+        {channels.length > 1 && (
+          <div role="group" aria-label="Channels" className="flex flex-wrap gap-1.5">
+            {(["all", ...channels] as const).map((channel) => (
               <button
+                key={channel}
                 type="button"
+                aria-pressed={shown === channel}
                 onClick={() => {
-                  setAnswering(talk);
-                  setRefusal(null);
+                  setShown(channel);
                 }}
-                className="mt-2 inline-flex items-center gap-1 rounded text-xs font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+                className={[
+                  "rounded-md border px-2.5 py-1 text-xs font-medium",
+                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
+                  shown === channel
+                    ? "border-brand bg-brand-soft text-ink"
+                    : "border-line-strong text-body hover:border-faint hover:text-ink",
+                ].join(" ")}
               >
-                <Reply aria-hidden="true" className="size-3" />
-                Answer
+                {channel === "all" ? "All channels" : CHANNEL_NAMES[channel]}
               </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Panel>
+            ))}
+          </div>
+        )}
+        {visible.length > 0 && (
+          <ul aria-label="Conversations" className="flex flex-col gap-2">
+            {visible.map((talk) => (
+              <li key={talk.thread} className="rounded-md border border-line bg-panel p-3">
+                <p className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                  <span className="font-medium text-ink">{names(talk)}</span>
+                  <span className="rounded border border-line-strong bg-well px-2 py-px font-medium text-ink">
+                    {CHANNEL_NAMES[talk.channel]}
+                  </span>
+                  {talk.closed && (
+                    <span className="inline-flex items-center gap-1">
+                      <Lock aria-hidden="true" className="size-3" />
+                      Closed to agents
+                    </span>
+                  )}
+                  {talk.customerSide && <span>Customer side: kept from cloud-model heads</span>}
+                </p>
+                {!talk.startShown && <p className="mb-2 text-xs text-muted">Earlier messages are not shown.</p>}
+                <ol className="flex flex-col gap-2">
+                  {talk.messages.map((message) => (
+                    <li key={message.id} className={message.answers ? "border-l-2 border-line pl-3" : undefined}>
+                      <Line message={message} />
+                    </li>
+                  ))}
+                </ol>
+                {replyControls(talk, "all")}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </div>
   );
 }

@@ -375,13 +375,44 @@ export const EmailDraft = z.strictObject({
 });
 export type EmailDraft = z.infer<typeof EmailDraft>;
 // Home's Action required (V1 review, item 2): how many emails wait for a person in a workspace. One definition,
-// the morning report's: L3 or L4, no reply approved or sent. Only those received in the last 24 hours (the
-// server's HOME_WAITING_WINDOW; it can grow once emails can be marked dealt with). Counts only.
+// the morning report's: L3 or L4, no reply approved or sent, not marked dealt with or not important. Only those
+// received in the last 7 days (the server's HOME_WAITING_WINDOW, the Email tab's window too). Counts only.
 export const EmailsWaiting = z.strictObject({
   waiting: z.number().int().nonnegative(),
   severe: z.number().int().nonnegative(),
 });
 export type EmailsWaiting = z.infer<typeof EmailsWaiting>;
+// The Email tab's "Needs you" list (12 Dec): the emails of the last 7 days still waiting for a person, one row per
+// repeat group, severe first. Sender and subject are a customer's words: shown as plain text only. ``why`` is our
+// own plain words for why it was flagged; ``open_url`` (built by the server from the stored message id, never a
+// stored link) opens it in Gmail or Outlook. Owners and admins read the rows; everyone gets today's counts.
+export const NeedsYouRow = z.strictObject({
+  id: z.uuid(),
+  mail_class: z.enum(["L3", "L4"]),
+  received_at: time,
+  sender: z.string(),
+  subject: z.string(),
+  why: z.array(z.string()),
+  repeats: z.int().positive(),
+  provider: z.string().nullable(),
+  open_url: z
+    .string()
+    .regex(/^https:\/\/(mail\.google\.com|outlook\.office365\.com)\//)
+    .nullable(),
+});
+export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
+export const NeedsYou = z.strictObject({
+  may_read: z.boolean(),
+  may_mark: z.boolean(),
+  window_days: z.int().positive(),
+  waiting_today: z.int().nonnegative(),
+  severe_today: z.int().nonnegative(),
+  total: z.int().nonnegative(),
+  rows: z.array(NeedsYouRow),
+  marked: z.int().nonnegative(),
+});
+export type NeedsYou = z.infer<typeof NeedsYou>;
+export type EmailMark = "dealt_with" | "not_important";
 export const EmailDrafts = z.strictObject({
   waiting: z.number().int().nonnegative(),
   may_read: z.boolean(),
@@ -1609,6 +1640,8 @@ export const api = {
   // words), for owners and admins only; everyone else gets 403 and keeps the counts.
   readEmailReports: async (slug: string) =>
     (await postJson(`${workspacePath(slug)}/board/email-reports/read`, {}, Board)).messages,
+  // The same reports for anyone in the workspace: their counts only (the waiting emails are cut).
+  emailReportCounts: async (slug: string) => (await getJson(`${workspacePath(slug)}/board/email-reports`, Board)).messages,
   proposalOptions: async (slug: string, id: string) =>
     (await postJson(`${proposalPath(slug, id)}/options`, {}, PasskeyOptions)).options,
   approveProposal: (slug: string, id: string, credential: unknown) =>
@@ -1618,6 +1651,11 @@ export const api = {
   // Email drafts (ADR-045 E4): the count for all; the drafts (a POST: they hold a customer's words) for owners
   // and admins. Edit makes a new proposal; reject and copy are at once. Nothing is ever sent from here.
   emailsWaiting: (slug: string) => getJson(`${workspacePath(slug)}/emails-waiting`, EmailsWaiting),
+  // The Email tab's list (a POST: it names the senders) and a mark: Dealt with or Not important takes the email and
+  // its repeats off the list and Home's Action required; the email's class never changes.
+  emailsNeedsYou: (slug: string) => postJson(`${workspacePath(slug)}/emails/needs-you/read`, {}, NeedsYou),
+  markEmail: (slug: string, id: string, mark: EmailMark) =>
+    postJson(`${workspacePath(slug)}/emails/${encodeURIComponent(id)}/mark`, { mark }, NeedsYou),
   emailDraftCount: async (slug: string) => (await getJson(`${workspacePath(slug)}/email-drafts`, EmailDrafts)).waiting,
   emailDrafts: (slug: string) => postJson(`${workspacePath(slug)}/email-drafts/read`, {}, EmailDrafts),
   editEmailDraft: (slug: string, id: string, body: string) =>

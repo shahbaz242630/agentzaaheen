@@ -832,6 +832,13 @@ class LaptopSwitches:
             raise RuntimeError("the laptop database is not open")
         return await Board(self._db.scoped(LAPTOP_TENANT, workspace_id)).newest(limit)
 
+    async def email_reports(self, workspace_id: UUID, limit: int) -> list[BoardMessage]:
+        """A project's morning email reports only, newest first (opens the database on first use)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await Board(self._db.scoped(LAPTOP_TENANT, workspace_id)).email_reports(limit)
+
     async def post_to_board(self, workspace_id: UUID, posted: PostIn) -> ChairmanPost:
         """Keep the acting person's own message on a project's board, after the leak check (F14 slice 2b)."""
         await self._open()
@@ -1119,6 +1126,10 @@ class LaptopBoard:
     async def newest(self, workspace_id: UUID, *, limit: int = 50) -> list[BoardMessage]:
         """The channel's newest messages, newest first."""
         return await self._switches.board(workspace_id, limit)
+
+    async def email_reports(self, workspace_id: UUID, *, limit: int = 50) -> list[BoardMessage]:
+        """The morning email reports only, newest first."""
+        return await self._switches.email_reports(workspace_id, limit)
 
     async def post(self, workspace_id: UUID, posted: PostIn) -> tuple[str, BoardMessage | None]:
         """Keep the acting person's message: its verdict, and the message when kept."""

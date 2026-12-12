@@ -1,0 +1,158 @@
+"""The Email tab's "Needs you" list and a person's mark, on the dashboard (0059): behind the door, POSTs.
+
+A stand-in for the desk: no database (the rules on a real one: ``tests/integration/test_email_marks.py``).
+The plain words for why an email was flagged and the links to open it are checked here. Every address is
+example.com and made up here.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from agentzaaheen.core.api import SamplePortfolio, create_app
+from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.api.email_needs_you import (
+    MARKED,
+    NOT_ALLOWED,
+    RULE_WORDS,
+    MarkResult,
+    NeedsYouOut,
+    NeedsYouRowOut,
+    open_link,
+    why_flagged,
+)
+from agentzaaheen.core.policy import Principal
+from agentzaaheen.core.sdk.email_triage import CATEGORY_WORDS, KEYWORDS
+from agentzaaheen.core.store import StoreError, StoreErrorCode
+from agentzaaheen.core.store.email_marks import EmailMark
+from tests.fixtures.principals import OWNER
+
+NOW = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
+OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
+READ = "/api/workspaces/eva/emails/needs-you/read"
+EMAIL = UUID("00000000-0000-4000-8000-00000000e001")
+
+
+def test_why_an_email_was_flagged_in_plain_words() -> None:
+    assert why_flagged("L4", ("severe.money",), "triage.model_answered") == ("mentions a payment or money",)
+    assert why_flagged("L4", ("severe.security", "high.urgent"), "triage.rules_only") == (
+        "security alert",
+        "says it is urgent",
+    )
+    assert why_flagged("L3", ("high.language",), "triage.model_answered") == ("not in English",)
+    # No rule asks for the class: the model (or its absence) does.
+    assert why_flagged("L3", (), "triage.model_answered") == ("the model thought it important",)
+    assert why_flagged("L4", ("high.vip",), "triage.model_answered") == (
+        "from one of your VIPs",
+        "the model thought it important",
+    )
+    assert why_flagged("L3", (), "triage.rules_only") == (
+        "no private model could read it, so it waits for you",
+    )
+    # Rules that sort mail down never flag it; an unknown code is never shown as words.
+    assert why_flagged("L3", ("loop.list_id", "severe.someday"), "triage.model_unsure") == (
+        "the model was not sure, so it waits for you",
+    )
+
+
+def test_every_severe_keyword_category_has_its_words() -> None:
+    for category in (*KEYWORDS, *CATEGORY_WORDS):
+        if category in {"urgent", "spoofing", "instructions", "attachment"}:
+            continue  # their rules are named otherwise (high.urgent, severe.auth_failed, ...), checked below
+        assert f"severe.{category}" in RULE_WORDS
+    for rule in ("high.urgent", "severe.auth_failed", "severe.instructions", "severe.attachment"):
+        assert rule in RULE_WORDS
+
+
+def test_a_link_opens_the_email_only_where_its_id_makes_one() -> None:
+    assert open_link("gmail", "18c2f0a1b2c3d4e5", "support@example.com") == (
+        "https://mail.google.com/mail/?authuser=support%40example.com#all/18c2f0a1b2c3d4e5"
+    )
+    assert (
+        open_link("gmail", "18c2f0a1b2c3d4e5", None) == "https://mail.google.com/mail/#all/18c2f0a1b2c3d4e5"
+    )
+    outlook = open_link("outlook", "AAMkAGI2-_x=", "support@example.com")
+    assert outlook == (
+        "https://outlook.office365.com/owa/?ItemID=AAMkAGI2-_x%3D&exvsurl=1&viewmodel=ReadMessageItem"
+    )
+    assert open_link("gmail", "not-hex", None) is None  # a made-up or test id: no link
+    assert open_link("imap", "18c2f0a1", None) is None  # no web route known
+
+
+def _page(*, marked: int = 0) -> NeedsYouOut:
+    row = NeedsYouRowOut(
+        id=EMAIL, mail_class="L4", received_at=NOW, sender="billing@example.com", subject="Refund please",
+        why=("mentions a payment or money",), repeats=1, provider=None, open_url=None,
+    )  # fmt: skip
+    return NeedsYouOut(
+        may_read=True, may_mark=True, window_days=7, waiting_today=1, severe_today=1, total=1, rows=(row,),
+        marked=marked,
+    )  # fmt: skip
+
+
+class FakeDesk:
+    def __init__(self) -> None:
+        self.marks: list[tuple[UUID, EmailMark]] = []
+        self.verdict = MARKED
+        self.fail: Exception | None = None
+
+    async def page(self, workspace_id: UUID, principal: Principal) -> NeedsYouOut:
+        if self.fail is not None:
+            raise self.fail
+        return _page()
+
+    async def mark(
+        self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
+    ) -> MarkResult:
+        self.marks.append((message_id, mark))
+        return MarkResult(self.verdict, 3 if self.verdict == MARKED else 0)
+
+
+def client(desk: FakeDesk | None) -> TestClient:
+    async def owner() -> Principal:
+        return OWNER
+
+    app = create_app(SamplePortfolio(NOW), email_needs_you=desk, owner=owner)
+    return TestClient(app, base_url="http://127.0.0.1")
+
+
+def post(
+    c: TestClient, path: str, body: dict[str, str] | None = None, *, ours: bool = True
+) -> httpx.Response:
+    response: httpx.Response = c.post(path, json=body or {}, headers=OURS if ours else {})
+    return response
+
+
+def test_the_list_and_a_mark_with_how_many_it_took() -> None:
+    desk = FakeDesk()
+    c = client(desk)
+    listed = post(c, READ).json()
+    assert listed["rows"][0]["why"] == ["mentions a payment or money"]
+    marked = post(c, f"/api/workspaces/eva/emails/{EMAIL}/mark", {"mark": "dealt_with"})
+    assert (marked.status_code, marked.json()["marked"]) == (200, 3)
+    assert desk.marks == [(EMAIL, EmailMark.DEALT_WITH)]
+
+
+def test_a_refused_or_unknown_mark_and_a_store_that_does_not_answer() -> None:
+    desk = FakeDesk()
+    c = client(desk)
+    assert post(c, f"/api/workspaces/eva/emails/{uuid4()}/mark", {"mark": "forget"}).status_code == 422
+    desk.verdict = NOT_ALLOWED
+    refused = post(c, f"/api/workspaces/eva/emails/{EMAIL}/mark", {"mark": "not_important"})
+    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_ALLOWED)
+    desk.fail = StoreError(StoreErrorCode.UNAVAILABLE, "down")
+    down = post(c, READ)
+    assert (down.status_code, down.json()["detail"]) == (503, "email_marks.store_unavailable")
+
+
+@pytest.mark.parametrize("desk", [FakeDesk(), None])
+def test_only_from_our_own_page_and_without_a_store_it_says_so(desk: FakeDesk | None) -> None:
+    assert post(client(desk), READ, ours=False).status_code == 403
+    if desk is None:
+        got = post(client(None), READ)
+        assert (got.status_code, got.json()["detail"]) == (503, "email_marks.read_only")

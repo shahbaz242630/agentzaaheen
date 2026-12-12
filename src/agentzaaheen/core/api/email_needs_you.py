@@ -1,0 +1,352 @@
+"""The Email tab's "Needs you" list, and a person's mark on an email (V1 review, Email tab, 12 Dec 2026).
+
+Both routes sit behind the workspace door and name the person acting, so both are POSTs:
+
+- ``.../emails/needs-you/read``: the emails received in the last :data:`HOME_WAITING_WINDOW` that wait
+  for a person (:data:`~agentzaaheen.core.store.email_report.WAITING_FOR_A_PERSON`, the one definition
+  Home counts too), one row per repeat group (``REPEAT_KEY``: "Azure alert x 94" is one row), severe
+  first. Each row says **why it was flagged in plain words**, written here from our own rule codes,
+  never from the email (:func:`why_flagged`), and, when the stored message id makes one, a link that
+  opens it in Gmail or Outlook (built by code from the id: never a stored link). Plus today's counts
+  (last 24 hours) for the mailbox strip. The senders and subjects are a customer's words
+  (``customer-pii``, untrusted): for the workspace's owners and admins only (``READ_EMAIL_DRAFT``, as
+  the drafts page and the email report), cleaned of control characters and markup, shown as plain
+  text. Anyone else gets ``may_read: false`` and the counts only.
+- ``.../emails/{id}/mark``: **Dealt with** or **Not important** (``MARK_EMAIL``, an admin's). The email
+  and every other email of its repeat group still waiting leave the list and Home's "Action required"
+  (:class:`~agentzaaheen.core.store.email_marks.EmailMarks`). The class never changes. Audited
+  (``email.marked``) in the same transaction, with the count and the mark, never an address or a subject;
+  a refused mark is audited too.
+
+Log lines name codes and counts only.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal, Protocol
+from urllib.parse import quote
+from uuid import UUID, uuid4
+
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from agentzaaheen.core.api.email_report import clean
+from agentzaaheen.core.api.emails_waiting import HOME_WAITING_WINDOW
+from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.api.workspaces import InWorkspace
+from agentzaaheen.core.policy import (
+    AuditDraft,
+    AuditOutcome,
+    Channel,
+    Ledger,
+    Operation,
+    Principal,
+    authorize,
+)
+from agentzaaheen.core.sdk import get_logger, say
+from agentzaaheen.core.store import Database, StoreError
+from agentzaaheen.core.store.connections import AuditBuild
+from agentzaaheen.core.store.email import Mailboxes
+from agentzaaheen.core.store.email_marks import EmailMark, EmailMarks
+from agentzaaheen.core.store.email_report import EmailReportRows, NeedsYouGroup
+
+AUDIT_ACTION = "email.marked"
+TODAY = timedelta(hours=24)  # the mailbox strip's "today"
+SUBJECT_CHARS = 200
+SENDER_CHARS = 120
+NOT_ALLOWED = "email_marks.not_allowed"
+MARKED = "email_marks.marked"
+NOTHING = "email_marks.nothing"  # no email of this workspace waits under that id (or it was marked already)
+
+# Why an email was flagged, in plain words: our own fixed phrases for the rule ids triage stores (the rule
+# ids of ``core.sdk.email_triage``). Rules that sort mail down (``loop.*``) never flag an email.
+RULE_WORDS: Mapping[str, str] = {
+    "severe.money": "mentions a payment or money",
+    "severe.payment_number": "holds what looks like a card or bank number",
+    "severe.legal": "mentions a legal matter",
+    "severe.complaint": "reads like a complaint",
+    "severe.security": "security alert",
+    "severe.press": "mentions the press",
+    "severe.partnership": "mentions a partnership",
+    "severe.threat": "reads like a threat",
+    "severe.health_minors": "mentions health or children",
+    "severe.attachment": "has an attachment",
+    "severe.instructions": "holds text addressed to the AI",
+    "severe.auth_failed": "the sender could not be verified",
+    "high.vip": "from one of your VIPs",
+    "high.urgent": "says it is urgent",
+    "high.thread_third": "a long back-and-forth",
+    "high.reply_to_differs": "replies would go to a different address",
+    "high.language": "not in English",
+}
+# When no rule explains the class, the model (or its absence) does.
+MODEL_WORDS: Mapping[str, str] = {
+    "triage.model_answered": "the model thought it important",
+    "triage.model_unsure": "the model was not sure, so it waits for you",
+    "triage.model_failed": "the model could not read it, so it waits for you",
+    "triage.rules_only": "no private model could read it, so it waits for you",
+}
+_GMAIL_ID = re.compile(r"^[0-9a-f]{1,32}$")
+_GRAPH_ID = re.compile(r"^[A-Za-z0-9_-]{1,256}={0,2}$")
+
+
+def why_flagged(mail_class: str, rule_ids: Sequence[str], model_outcome: str) -> tuple[str, ...]:
+    """Why an email waits for a person, in plain words, from our own codes only (never its words).
+
+    The rules that fired first; when none of them asks for the class it has (an L4 with no severe rule,
+    an L3 with no rule at all), what the model did (or that no model could read it) says why.
+    """
+    words = [RULE_WORDS[r] for r in dict.fromkeys(rule_ids) if r in RULE_WORDS]
+    severe_rule = any(r.startswith("severe.") and r in RULE_WORDS for r in rule_ids)
+    explained = severe_rule if mail_class == "L4" else bool(words)
+    if not explained:
+        words.append(MODEL_WORDS.get(model_outcome, "the model thought it important"))
+    return tuple(words)
+
+
+def open_link(connector: str, provider_message_id: str, address: str | None) -> str | None:
+    """A link that opens the email in its provider's web mail, built from its id; ``None`` when none fits.
+
+    Gmail: the message's hex id in the account of the mailbox's address. Outlook: Graph's id, as Graph's own
+    ``webLink`` for a work or school mailbox names it.
+    """
+    if connector == "gmail" and _GMAIL_ID.fullmatch(provider_message_id):
+        account = f"?authuser={quote(address, safe='')}" if address else ""
+        return f"https://mail.google.com/mail/{account}#all/{provider_message_id}"
+    if connector == "outlook" and _GRAPH_ID.fullmatch(provider_message_id):
+        item = quote(provider_message_id, safe="")
+        return f"https://outlook.office365.com/owa/?ItemID={item}&exvsurl=1&viewmodel=ReadMessageItem"
+    return None
+
+
+_PROVIDER = {"gmail": "Gmail", "outlook": "Outlook"}
+
+
+class _View(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class NeedsYouRowOut(_View):
+    """One row of the list: a waiting email, or a group of its repeats (``repeats`` > 1)."""
+
+    id: UUID  # the group's newest email of its highest class: marking it marks the group
+    mail_class: Literal["L3", "L4"]
+    received_at: datetime  # the newest of the group
+    sender: str = Field(max_length=SENDER_CHARS)  # a customer's words: plain text only
+    subject: str = Field(max_length=SUBJECT_CHARS)  # a customer's words: plain text only
+    why: tuple[str, ...]  # our own words
+    repeats: int = Field(ge=1)
+    provider: str | None  # "Gmail" or "Outlook", where ``open_url`` opens it
+    open_url: str | None
+
+
+class NeedsYouOut(_View):
+    """The list as the Email tab shows it."""
+
+    may_read: bool  # owners and admins: the senders and subjects
+    may_mark: bool
+    window_days: int
+    waiting_today: int = Field(ge=0)  # received in the last 24 hours, repeats once
+    severe_today: int = Field(ge=0)
+    total: int = Field(ge=0)  # groups waiting in the window (more than shown when over the limit)
+    rows: tuple[NeedsYouRowOut, ...] = ()
+    marked: int = 0  # how many emails this mark took off the list (0 on a read)
+
+
+@dataclass(frozen=True)
+class MarkResult:
+    """How a mark ended (:data:`MARKED`, :data:`NOTHING`, :data:`NOT_ALLOWED`) and how many it took."""
+
+    verdict: str
+    marked: int
+
+
+class MarkIn(_View):
+    """The person's mark."""
+
+    mark: EmailMark
+
+
+class EmailNeedsYou(Protocol):
+    """The list and the marks (:class:`EmailNeedsYouDesk` in real use)."""
+
+    async def page(self, workspace_id: UUID, principal: Principal) -> NeedsYouOut:
+        """The list for an owner or admin; the counts only for anyone else."""
+        ...
+
+    async def mark(
+        self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
+    ) -> MarkResult:
+        """Mark the email and its repeat group still waiting, if this person may."""
+        ...
+
+
+class EmailNeedsYouDesk:
+    """One tenant's list and marks, read from its database (opened on first use)."""
+
+    def __init__(
+        self, database: Callable[[], Awaitable[Database]], tenant_id: UUID, *, clock: Callable[[], datetime]
+    ) -> None:
+        self._database = database
+        self._tenant = tenant_id
+        self._clock = clock
+        self._log = get_logger("agentzaaheen.email")
+
+    def _may(self, principal: Principal, operation: Operation) -> bool:
+        return authorize(
+            principal.role, operation, Channel.DASHBOARD, step_up_at=None, now=self._clock()
+        ).allowed
+
+    async def page(self, workspace_id: UUID, principal: Principal) -> NeedsYouOut:
+        """The groups waiting in the window, for owners and admins; the counts only for anyone else."""
+        db = await self._database()
+        scope = db.scoped(self._tenant, workspace_id)
+        rows, now = EmailReportRows(scope), self._clock()
+        waiting = await rows.waiting_for_a_person(since=now - TODAY)
+        severe = await rows.severe_waiting(since=now - TODAY) if waiting else 0
+        may_read = self._may(principal, Operation.READ_EMAIL_DRAFT)
+        base = NeedsYouOut(
+            may_read=may_read,
+            may_mark=may_read and self._may(principal, Operation.MARK_EMAIL),
+            window_days=HOME_WAITING_WINDOW.days,
+            waiting_today=waiting,
+            severe_today=severe,
+            total=0,
+        )
+        if not may_read:
+            return base
+        found = await rows.needs_you(since=now - HOME_WAITING_WINDOW)
+        mailboxes = Mailboxes(scope)
+        addresses: dict[str, str | None] = {}
+        for connector in {g.connector for g in found.groups}:
+            box = await mailboxes.get(connector)
+            addresses[connector] = None if box is None else box.address
+        return base.model_copy(
+            update={
+                "total": found.total,
+                "rows": tuple(_row(g, addresses.get(g.connector)) for g in found.groups),
+            }
+        )
+
+    async def mark(
+        self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
+    ) -> MarkResult:
+        """Mark the email and the rest of its repeat group still waiting, if this person may (audited)."""
+        now = self._clock()
+        db = await self._database()
+        ledger = Ledger(db, self._tenant)
+        if not self._may(principal, Operation.MARK_EMAIL):
+            await ledger.record(
+                self._draft(workspace_id, message_id, mark, NOT_ALLOWED, 0, principal.actor, now)
+            )
+            self._said(workspace_id, NOT_ALLOWED, 0, principal.actor)
+            return MarkResult(NOT_ALLOWED, 0)
+
+        def audit(count: int) -> AuditBuild:
+            verdict = MARKED if count else NOTHING
+            return ledger.chained(
+                self._draft(workspace_id, message_id, mark, verdict, count, principal.actor, now)
+            )
+
+        marked = await EmailMarks(db.scoped(self._tenant, workspace_id)).mark_group(
+            message_id, mark, by=principal.actor, at=now, audit=audit
+        )
+        verdict = MARKED if marked else NOTHING
+        self._said(workspace_id, verdict, marked, principal.actor)
+        return MarkResult(verdict, marked)
+
+    def _said(self, workspace_id: UUID, verdict: str, count: int, actor: str) -> None:
+        say(
+            self._log, "email_marked", actor=actor, count=count, project_id=str(workspace_id), verdict=verdict
+        )
+
+    @staticmethod
+    def _draft(  # noqa: PLR0913, PLR0917  # where, which email, the mark, how it ended, how many, who, when
+        workspace_id: UUID,
+        message_id: UUID,
+        mark: EmailMark,
+        verdict: str,
+        count: int,
+        actor: str,
+        now: datetime,
+    ) -> AuditDraft:
+        return AuditDraft(
+            at=now,
+            actor=actor,
+            action=AUDIT_ACTION,
+            outcome=AuditOutcome.DENY if verdict == NOT_ALLOWED else AuditOutcome.ALLOW,
+            reason_code=verdict,
+            correlation_id=uuid4(),
+            project_id=workspace_id,
+            target_ref=f"email_message:{message_id}",
+            details={"mark": mark.value, "count": count},
+        )
+
+
+def _row(group: NeedsYouGroup, address: str | None) -> NeedsYouRowOut:
+    url = open_link(group.connector, group.provider_message_id, address)
+    return NeedsYouRowOut(
+        id=group.message_id,
+        mail_class="L4" if group.mail_class == "L4" else "L3",
+        received_at=group.received_at,
+        sender=clean(group.sender, SENDER_CHARS),
+        subject=clean(group.subject, SUBJECT_CHARS) or "(no subject)",
+        why=why_flagged(group.mail_class, group.rule_ids, group.model_outcome),
+        repeats=group.repeats,
+        provider=_PROVIDER.get(group.connector) if url else None,
+        open_url=url,
+    )
+
+
+def email_needs_you_routes(
+    app: FastAPI, needs_you: EmailNeedsYou | None, refuse_foreign: Callable[..., Any]
+) -> None:
+    """The list and mark routes, both behind the workspace door."""
+    log = get_logger("agentzaaheen.api")
+
+    def ready() -> EmailNeedsYou:
+        if needs_you is None:
+            raise HTTPException(status_code=503, detail="email_marks.read_only")
+        return needs_you
+
+    async def stored[T](call: Awaitable[T], workspace: str) -> T:
+        try:
+            return await call
+        except StoreError as exc:
+            say(log, "email_needs_you_not_read", workspace=workspace, code=exc.code.value)
+            raise HTTPException(status_code=503, detail="email_marks.store_unavailable") from None
+
+    @app.post("/api/workspaces/{slug}/emails/needs-you/read", dependencies=[Depends(refuse_foreign)])
+    async def read_needs_you(workspace: InWorkspace) -> NeedsYouOut:
+        return await stored(ready().page(workspace.workspace_id, acting()), workspace.slug)
+
+    @app.post("/api/workspaces/{slug}/emails/{message_id}/mark", dependencies=[Depends(refuse_foreign)])
+    async def mark_email(workspace: InWorkspace, message_id: UUID, marking: MarkIn) -> NeedsYouOut:
+        desk, principal = ready(), acting()
+        done = await stored(
+            desk.mark(workspace.workspace_id, principal, message_id, marking.mark), workspace.slug
+        )
+        if done.verdict == NOT_ALLOWED:
+            raise HTTPException(status_code=403, detail=NOT_ALLOWED)
+        page = await stored(desk.page(workspace.workspace_id, principal), workspace.slug)
+        return page.model_copy(update={"marked": done.marked})
+
+
+__all__ = [
+    "AUDIT_ACTION",
+    "MODEL_WORDS",
+    "RULE_WORDS",
+    "EmailNeedsYou",
+    "EmailNeedsYouDesk",
+    "MarkIn",
+    "MarkResult",
+    "NeedsYouOut",
+    "NeedsYouRowOut",
+    "email_needs_you_routes",
+    "open_link",
+    "why_flagged",
+]

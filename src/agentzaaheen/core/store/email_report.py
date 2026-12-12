@@ -8,39 +8,48 @@ The counts by class and the emails read come from
 :class:`~agentzaaheen.core.store.email.EmailMessages`.
 
 An email "waits for a person" (:data:`WAITING_FOR_A_PERSON`, the one
-definition: reuse it, never write another) when it is escalated (L3 or L4) and
-no reply to it was approved (or sent): a draft that was rejected or a send that
-failed leaves it waiting. :meth:`EmailReportRows.waiting_for_a_person` counts
-them; the morning report counts only those received since the last report, the
-same window as its "new" number (V1-REVIEW item 6, 11 Dec 2026). Only the
-subject, the sender's address, the time and the class are read, never a body.
-They are ``customer-pii`` and untrusted: never logged.
+definition: reuse it, never write another) when it is escalated (L3 or L4), no
+reply to it was approved (or sent), and nobody marked it "dealt with" or "not
+important" (migration 0059, :mod:`~agentzaaheen.core.store.email_marks`): a
+draft that was rejected or a send that failed leaves it waiting.
+:meth:`EmailReportRows.needs_you` lists them for the Email tab, one row per
+repeat group (:data:`REPEAT_KEY`). :meth:`EmailReportRows.waiting_for_a_person`
+counts them; the morning report counts only those received since the last
+report, the same window as its "new" number (V1-REVIEW item 6, 11 Dec 2026).
+Only the subject, the sender's address, the time and the class are read, never
+a body. They are ``customer-pii`` and untrusted: never logged.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from uuid import UUID
 
 from agentzaaheen.core.store.connections import check_connector
 from agentzaaheen.core.store.db import Scoped, require_aware
 
 MAX_WAITING_LISTED = 10  # per mailbox: the oldest first; the rest are counted
+MAX_NEEDS_YOU = 100  # groups on the Email tab's "Needs you" list; the rest are counted
 
 # An email ``m`` (email_messages) with its class ``c`` (email_classifications) waits for a person: escalated
-# (L3 or L4) and no reply to it approved or sent. The one definition, for every count of "needs you".
+# (L3 or L4), no reply to it approved or sent, and nobody marked it "dealt with" or "not important" (0059:
+# a separate mark, so the class itself never changes). The one definition, for every count of "needs you".
 WAITING_FOR_A_PERSON = """c.class IN ('L3', 'L4')
     AND NOT EXISTS (SELECT 1 FROM agentzaaheen.actions AS a
         WHERE a.tenant_id = m.tenant_id AND a.project_id = m.project_id AND a.target_kind = 'email_thread'
-            AND a.target_ref = m.id::text AND a.status IN ('approved', 'sent'))"""
-_CLASSIFIED = """FROM agentzaaheen.email_messages AS m
+            AND a.target_ref = m.id::text AND a.status IN ('approved', 'sent'))
+    AND NOT EXISTS (SELECT 1 FROM agentzaaheen.email_marks AS k
+        WHERE k.tenant_id = m.tenant_id AND k.project_id = m.project_id AND k.message_id = m.id)"""
+# The emails ``m`` with their class ``c``: the FROM every "waits for a person" read starts with.
+CLASSIFIED = """FROM agentzaaheen.email_messages AS m
 JOIN agentzaaheen.email_classifications AS c
     ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id"""
 # The emails of one mailbox received since $4 that wait for a person, oldest first.
 # ``total`` counts them all before the limit (a window runs before LIMIT).
 _WAITING = f"""
 SELECT c.class AS mail_class, m.received_at, m.sender, m.subject, count(*) OVER () AS total
-{_CLASSIFIED}
+{CLASSIFIED}
 WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.connector = $3 AND m.received_at >= $4
     AND {WAITING_FOR_A_PERSON}
 ORDER BY m.received_at, m.id
@@ -53,7 +62,7 @@ REPEAT_KEY = r"""(lower(m.sender), regexp_replace(lower(m.subject), '[0-9]+|\m[a
 # repeats counted once.
 _WAITING_COUNT = f"""
 SELECT count(DISTINCT {REPEAT_KEY}) AS waiting
-{_CLASSIFIED}
+{CLASSIFIED}
 WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
     AND ($4::text IS NULL OR m.connector = $4)
     AND {WAITING_FOR_A_PERSON}
@@ -61,10 +70,33 @@ WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
 # Of those (every mailbox, received since $3, repeats once), how many are severe (L4): Home says so.
 _SEVERE_WAITING_COUNT = f"""
 SELECT count(DISTINCT {REPEAT_KEY}) AS severe
-{_CLASSIFIED}
+{CLASSIFIED}
 WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3 AND c.class = 'L4'
     AND {WAITING_FOR_A_PERSON}
 """
+# The Email tab's "Needs you" list (12 Dec 2026): every email received since $3 that waits for a person, in
+# every mailbox, one row per repeat group (:data:`REPEAT_KEY`). Each group shows its highest class and, of
+# that class, its newest email (whose rules say why it was flagged); severe first, then the newest.
+_NEEDS_YOU = f"""
+WITH waiting AS (
+    SELECT m.id, m.connector, m.provider_message_id, m.received_at, m.sender, m.subject,
+        c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids, c.model_outcome,
+        {REPEAT_KEY} AS repeat_key
+    {CLASSIFIED}
+    WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
+        AND {WAITING_FOR_A_PERSON}
+), grouped AS (
+    SELECT DISTINCT ON (repeat_key) id, connector, provider_message_id, received_at, sender, subject,
+        mail_class, category, rule_ids, model_outcome,
+        count(*) OVER (PARTITION BY repeat_key) AS repeats,
+        max(received_at) OVER (PARTITION BY repeat_key) AS newest_at
+    FROM waiting
+    ORDER BY repeat_key, mail_class DESC, received_at DESC, id
+)
+SELECT *, count(*) OVER () AS total FROM grouped
+ORDER BY mail_class DESC, newest_at DESC, id
+LIMIT $4
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 # Reply drafts of this mailbox's emails still waiting for a person: how many, and since when the oldest.
 _DRAFTS = """
 SELECT count(*) AS drafts, min(a.created_at) AS oldest
@@ -92,6 +124,36 @@ class WaitingRow:
     received_at: datetime
     sender: str
     subject: str
+
+
+@dataclass(frozen=True)
+class NeedsYouGroup:
+    """One row of the Email tab's "Needs you" list: a waiting email, or a group of repeats of it.
+
+    ``message_id`` is the group's newest email of its highest class (marking it marks the whole group);
+    its sender and subject are ``customer-pii`` and untrusted: never logged, shown as plain text only.
+    ``rule_ids``, ``category`` and ``model_outcome`` are our own codes (why it was flagged).
+    """
+
+    message_id: UUID
+    connector: str
+    provider_message_id: str
+    mail_class: str
+    received_at: datetime  # the newest email of the group
+    sender: str
+    subject: str
+    category: str
+    rule_ids: tuple[str, ...]
+    model_outcome: str
+    repeats: int  # how many emails the group holds (1: no repeats)
+
+
+@dataclass(frozen=True)
+class NeedsYou:
+    """The groups shown (at most the limit asked) and how many groups wait in all."""
+
+    groups: tuple[NeedsYouGroup, ...]
+    total: int
 
 
 @dataclass(frozen=True)
@@ -133,6 +195,36 @@ class EmailReportRows:
             found = await conn.fetchval(_SEVERE_WAITING_COUNT, *self._key, since)
         return int(found or 0)
 
+    async def needs_you(self, *, since: datetime, limit: int = MAX_NEEDS_YOU) -> NeedsYou:
+        """The emails received since ``since`` that wait for a person, one row per repeat group.
+
+        Severe (L4) first, then high (L3); the newest first within each. Every mailbox of the workspace.
+        """
+        require_aware(since)
+        if not 1 <= limit <= MAX_NEEDS_YOU:
+            raise ValueError(f"list 1 to {MAX_NEEDS_YOU} groups")
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_NEEDS_YOU, *self._key, since, limit)
+        return NeedsYou(
+            groups=tuple(
+                NeedsYouGroup(
+                    message_id=r["id"],
+                    connector=str(r["connector"]),
+                    provider_message_id=str(r["provider_message_id"]),
+                    mail_class=str(r["mail_class"]),
+                    received_at=r["newest_at"],
+                    sender=str(r["sender"]),
+                    subject=str(r["subject"]),
+                    category=str(r["category"]),
+                    rule_ids=tuple(r["rule_ids"]),
+                    model_outcome=str(r["model_outcome"]),
+                    repeats=int(r["repeats"]),
+                )
+                for r in rows
+            ),
+            total=int(rows[0]["total"]) if rows else 0,
+        )
+
     async def activity(
         self, connector: str, *, since: datetime, waiting_since: datetime, limit: int = MAX_WAITING_LISTED
     ) -> MailboxActivity:
@@ -168,10 +260,14 @@ class EmailReportRows:
 
 
 __all__ = [
+    "CLASSIFIED",
+    "MAX_NEEDS_YOU",
     "MAX_WAITING_LISTED",
     "REPEAT_KEY",
     "WAITING_FOR_A_PERSON",
     "EmailReportRows",
     "MailboxActivity",
+    "NeedsYou",
+    "NeedsYouGroup",
     "WaitingRow",
 ]

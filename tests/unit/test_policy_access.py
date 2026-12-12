@@ -283,6 +283,13 @@ def test_email_triage_lists_follow_the_direction_of_risk() -> None:
     assert not may_on_dashboard(Role.MEMBER, Operation.RAISE_EMAIL_TRIAGE, NOW)
 
 
+def test_marking_an_email_dealt_with_is_an_admins_without_a_passkey() -> None:
+    """The Email tab (0059): a mark only takes an email off a person's list; its class never changes."""
+    assert ACCESS[Operation.MARK_EMAIL] == Rule(Role.ADMIN, step_up=False)
+    assert may_on_dashboard(Role.ADMIN, Operation.MARK_EMAIL, NOW)
+    assert not may_on_dashboard(Role.MEMBER, Operation.MARK_EMAIL, NOW)
+
+
 def test_only_the_owner_says_there_are_no_customer_names_and_an_admin_may_take_it_back() -> None:
     assert ACCESS[Operation.CONFIRM_NO_CUSTOMER_NAMES] == Rule(Role.OWNER, step_up=True)
     assert ACCESS[Operation.WITHDRAW_NO_CUSTOMER_NAMES] == Rule(Role.ADMIN, step_up=False)
