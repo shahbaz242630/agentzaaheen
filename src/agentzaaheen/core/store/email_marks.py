@@ -46,7 +46,7 @@ WHERE m.tenant_id = $1 AND m.project_id = $2
     AND EXISTS (SELECT 1 FROM target AS t WHERE t.repeat_key = {REPEAT_KEY})
 ON CONFLICT (tenant_id, project_id, message_id) DO NOTHING
 RETURNING message_id
-"""  # noqa: S608  # our own fixed SQL pieces joined, never a value
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _MARK_OF = """
 SELECT mark FROM agentzaaheen.email_marks WHERE tenant_id = $1 AND project_id = $2 AND message_id = $3
 """

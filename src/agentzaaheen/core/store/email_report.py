@@ -96,7 +96,7 @@ WITH waiting AS (
 SELECT *, count(*) OVER () AS total FROM grouped
 ORDER BY mail_class DESC, newest_at DESC, id
 LIMIT $4
-"""  # noqa: S608  # our own fixed SQL pieces joined, never a value
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 # Reply drafts of this mailbox's emails still waiting for a person: how many, and since when the oldest.
 _DRAFTS = """
 SELECT count(*) AS drafts, min(a.created_at) AS oldest
