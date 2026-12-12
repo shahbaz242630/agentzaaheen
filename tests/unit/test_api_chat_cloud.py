@@ -183,6 +183,25 @@ def test_a_key_pasted_into_the_chat_goes_to_no_model_and_is_never_kept(model_id:
     assert records.kept == []
 
 
+class Knowledge:
+    def __init__(self) -> None:
+        self.searched: list[str] = []
+
+    async def search(self, *asked: object) -> list[object]:
+        self.searched.append(str(asked[-1]))
+        return []
+
+
+def test_a_pasted_key_never_reaches_the_document_search_either() -> None:
+    knowledge, company = Knowledge(), Knowledge()
+    c = client(FakeClouds(), knowledge=knowledge, company=company)
+    assert ask(c, "local-gemma", f"key {CLAUDE_KEY}").status_code == 422
+    assert ask(c, "local-gemma", f"key {CLAUDE_KEY}", path=BOARD).status_code == 422
+    assert knowledge.searched == company.searched == []
+    assert ask(c, "local-gemma").status_code == 200
+    assert knowledge.searched == ["How is revenue?"]
+
+
 def test_a_cloud_model_never_gets_our_server_folders_passages() -> None:
     passages = Passages()
     c = client(FakeClouds(), folder_passages=passages)

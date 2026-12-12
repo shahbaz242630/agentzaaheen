@@ -867,10 +867,6 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         *,
         more: MoreDocuments | None = None,
     ) -> ChatAnswer:
-        # A key pasted by mistake goes nowhere: no model, no record, no log line with it (V1-REVIEW item 7).
-        if key_in_text(question.question):
-            say(log, "chat_key_in_question", workspace=_where(workspace))
-            raise HTTPException(status_code=422, detail="chat.key_in_question")
         model, on_cloud = await chosen(question.model_id)
         if on_cloud:
             more = None  # Our server folders' passages never go to a cloud model (F18 slice 3a)
@@ -898,6 +894,16 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         finally:
             in_chat[where].discard(task)
             stopped.discard(task)
+
+    def no_keys(question: ChatQuestion, workspace: WorkspaceRow | None) -> None:
+        """A key pasted by mistake goes nowhere (V1-REVIEW item 7).
+
+        Asked first: before any document search (which reads the question with our meaning model), any chat
+        model, any record, or any log line with it.
+        """
+        if key_in_text(question.question):
+            say(log, "chat_key_in_question", workspace=_where(workspace))
+            raise HTTPException(status_code=422, detail="chat.key_in_question")
 
     async def chosen(model_id: str) -> tuple[ChatBackend, bool]:
         """The model the question asked for, and whether it is a cloud one; refused if it cannot answer."""
@@ -984,6 +990,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
 
     @app.post("/api/chat", dependencies=[Depends(_refuse_foreign)])
     async def ask_the_board(question: ChatQuestion) -> ChatAnswer:
+        no_keys(question, None)
         projects = tuple(listed for listed in portfolio.projects() if directory.find(listed.id) is not None)
         facts = portfolio_facts(projects)
         found = [] if company is None else await company.search(question.question)
@@ -992,6 +999,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
 
     @app.post("/api/workspaces/{slug}/chat", dependencies=[Depends(_refuse_foreign)])
     async def ask_a_workspace(question: ChatQuestion, workspace: InWorkspace) -> ChatAnswer:
+        no_keys(question, workspace)
         detail = detail_of(workspace)
         facts = project_facts(detail)
         found = [] if knowledge is None else await knowledge.search(workspace, question.question)
