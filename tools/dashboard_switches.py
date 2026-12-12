@@ -126,6 +126,7 @@ from agentzaaheen.core.sdk.email_triage import TriageSettings
 from agentzaaheen.core.store import (
     AgentRow,
     AgentRun,
+    AgentTasks,
     AllNamePrints,
     Board,
     BoardMessage,
@@ -516,6 +517,27 @@ class LaptopSwitches:
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return await Records(self._db.scoped(LAPTOP_TENANT, workspace_id)).agent_runs(str(agent_id))
+
+    async def runs_by_id(self, workspace_id: UUID, run_ids: Sequence[UUID]) -> list[AgentRun]:
+        """These runs with their findings (a task's answers), behind its workspace's wall."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await Records(self._db.scoped(LAPTOP_TENANT, workspace_id)).runs_by_id(run_ids)
+
+    async def agent_tasks(self, workspace_id: UUID) -> AgentTasks:
+        """A workspace's tasks given to its agents (0058), behind its wall; the workspace from a door."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return AgentTasks(self._db.scoped(LAPTOP_TENANT, workspace_id))
+
+    async def record(self, draft: AuditDraft) -> None:
+        """Append one decision to the audit log (a task given to an agent)."""
+        await self._open()
+        if self._ledger is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        await self._ledger.record(draft)
 
     async def agents_doing(self, workspace: WorkspaceRow, role_id: str) -> list[AgentRow]:
         """A workspace's agents of ``role_id`` that are switched on (the ones a schedule wakes)."""

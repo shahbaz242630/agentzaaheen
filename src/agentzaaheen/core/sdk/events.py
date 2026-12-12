@@ -615,8 +615,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "agent_asked": LogEvent(
         "info",
-        what="The {role} agent of {workspace} was asked to work a task ({chars} characters).",
-        why="The Chairman asked on the dashboard; the run goes through the runner, the door and the gate.",
+        what="The {role} agent of {workspace} was given a task ({chars} characters); it waits in its queue.",
+        why="The Chairman gave it on the dashboard; the agent works its tasks one at a time in the "
+        "background, each as one run through the runner, the door and the gate.",
+    ),
+    "agent_tasks_resumed": LogEvent(
+        "info",
+        what="At start, {count} task(s) of {workspace} that were running were marked interrupted, and "
+        "{waiting} agent(s) with queued tasks went back to work.",
+        why="The dashboard stopped while those tasks ran, so they cannot finish; queued tasks were never "
+        "started and are worked now.",
+        next="Give an interrupted task again from the agent's page if it is still needed.",
+    ),
+    "agent_task_alert_not_sent": LogEvent(
+        "warning",
+        what="The phone was not told that an agent's task ended.",
+        why="The phone alert could not be sent; the bell on the dashboard still shows it.",
+        explains="code",
     ),
     "agent_ask_ended": LogEvent(
         "info",

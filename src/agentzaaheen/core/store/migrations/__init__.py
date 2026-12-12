@@ -75,6 +75,7 @@ from agentzaaheen.core.store.migrations import (
     m0055_model_host_prices,
     m0056_email_retriage,
     m0057_timeline,
+    m0058_agent_tasks,
 )
 
 
@@ -151,6 +152,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(55, m0055_model_host_prices.NAME, m0055_model_host_prices.SQL),
     Migration(56, m0056_email_retriage.NAME, m0056_email_retriage.SQL),
     Migration(57, m0057_timeline.NAME, m0057_timeline.SQL),
+    Migration(58, m0058_agent_tasks.NAME, m0058_agent_tasks.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

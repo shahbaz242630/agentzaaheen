@@ -9,7 +9,8 @@ What it does:
     tenants and workspaces (archived, brought back or deleted for good, and the
     GitHub repository each reads, the scout's runs and checked advice, and each
     workspace's daily summaries with the Board's morning briefings and its
-    timeline of what changed and when, what each
+    timeline of what changed and when, the tasks given to its agents (worked
+    in the background), what each
     Claude call cost, and our customers' names as keyed fingerprints only),
     and each workspace's agents, switch and cap with
     the frozen role versions they run (ADR-039), and each agent run's start
@@ -45,6 +46,7 @@ from agentzaaheen.core.store.agent_mcp_tools import (
     McpCallRecord,
     McpCallRows,
 )
+from agentzaaheen.core.store.agent_tasks import TASK_INTERRUPTED, AgentTask, AgentTasks, TaskState
 from agentzaaheen.core.store.agents import (
     AgentChange,
     AgentRow,
@@ -192,6 +194,7 @@ __all__ = [
     "SECRETARY",
     "SITE_DOWN",
     "SITE_UP",
+    "TASK_INTERRUPTED",
     "THREAD_CLOSED",
     "THREAD_TURNS",
     "Access",
@@ -200,6 +203,8 @@ __all__ = [
     "AgentRow",
     "AgentRows",
     "AgentRun",
+    "AgentTask",
+    "AgentTasks",
     "AllConnections",
     "AllNamePrints",
     "AllSealedSecrets",
@@ -308,6 +313,7 @@ __all__ = [
     "SwitchScope",
     "SyncState",
     "Tally",
+    "TaskState",
     "TenantSettingsRows",
     "Timeline",
     "UserRow",

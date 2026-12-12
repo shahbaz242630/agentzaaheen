@@ -1,14 +1,16 @@
-"""Asking an agent on the laptop: one background run of the model agent, through the runner (F20 3b-2b).
+"""Giving an agent a task on the laptop: kept, then worked in the background through the runner.
 
 Real database, runner, door and gate; the model is scripted. The ask checks
 first what the run's own door would say (switched on, caps), that the role may
-use a model, and that the agent is not already busy; then the run happens in
-the background and its answer is a finding.
+use a model, and that the agent does not already have too many tasks waiting;
+then the task is kept as queued (0058), the agent's worker runs it, its answer
+is a finding, and the task ends finished or failed and waits for the bell.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
@@ -16,17 +18,26 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.llm_gateway import ChatModel, FixedNames
-from agentzaaheen.core.policy import AgentControl
+from agentzaaheen.core.policy import AgentControl, AuditDraft, Ledger
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, WorkspaceTools
-from agentzaaheen.core.store import AgentRun, Records, WorkspaceRow
+from agentzaaheen.core.store import (
+    AgentRun,
+    AgentTask,
+    AgentTasks,
+    AuditRows,
+    Records,
+    TaskState,
+    WorkspaceRow,
+)
+from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
 from tests.integration.test_custom_mcp_calls import Answer
 from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
 from tests.integration.test_tool_loop import PAGE, SEARCH, ScriptedModel, answer, findings
 from tests.unit.test_registry_roles import pack
-from tools.dashboard_ask import AskVerdict, LaptopAsk
+from tools.dashboard_ask import MAX_WAITING, AskVerdict, LaptopAsk
 from tools.dashboard_briefs import ProjectBriefs
 
 WORKSPACE = WorkspaceRow(EVA, "eva", "Eva")
@@ -78,6 +89,15 @@ class Switches:
     async def agent_runs(self, workspace_id: UUID, agent_id: UUID) -> list[AgentRun]:
         return await Records(self._r.db.scoped(TENANT, workspace_id)).agent_runs(str(agent_id))
 
+    async def runs_by_id(self, workspace_id: UUID, run_ids: Sequence[UUID]) -> list[AgentRun]:
+        return await Records(self._r.db.scoped(TENANT, workspace_id)).runs_by_id(run_ids)
+
+    async def agent_tasks(self, workspace_id: UUID) -> AgentTasks:
+        return AgentTasks(self._r.db.scoped(TENANT, workspace_id))
+
+    async def record(self, draft: AuditDraft) -> None:
+        await Ledger(self._r.db, TENANT).record(draft)
+
     async def runner(
         self, model: ChatModel | None, *, workspace_tools: WorkspaceTools | None = None
     ) -> Runner:
@@ -95,6 +115,13 @@ class Switches:
         )
 
 
+ME = OWNER.actor
+
+
+def asker(r: Rig, model: ChatModel | None, *, briefs: Callable[[str], str] | None = None) -> LaptopAsk:
+    return LaptopAsk(Switches(r), model, r.library, clock=r.clock, briefs=briefs)
+
+
 async def research_agent(r: Rig) -> UUID:
     server = await r.approve()
     agent = await r.agent("research", switched_on=True)
@@ -102,23 +129,109 @@ async def research_agent(r: Rig) -> UUID:
     return agent
 
 
-def test_an_asked_agent_works_in_the_background_and_leaves_a_finding(
+def test_a_task_is_kept_and_worked_in_the_background_and_leaves_a_finding(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([SEARCH, answer(), "no block", "no block", "no block"])
+
+    async def use(r: Rig) -> tuple[list[str], list[tuple[TaskState, str | None, str]], list[object], object]:
+        agent = await research_agent(r)
+        r.server.answer = Answer(f"See {PAGE}.")
+        asking = asker(r, model)
+        first = await asking.ask(WORKSPACE, agent, "  Find open-source status pages.  ", actor=ME)
+        r.clock.now += timedelta(seconds=1)
+        second = await asking.ask(WORKSPACE, agent, "And another.", actor=ME)  # waits for the first
+        await asking.wait()
+        views = await asking.tasks(WORKSPACE, agent)
+        shown = [(v.task.state, v.task.code, v.task.task) for v in views]
+        audit = await AuditRows(r.db.scoped(TENANT)).all_rows()
+        given = [(a.action, a.reason_code, a.details) for a in audit if a.action == "agents.task_given"]
+        return [first.verdict, second.verdict], shown, [f["title"] for f in await findings(r)], given
+
+    verdicts, shown, titles, given = rig(test_db, library, use)
+    assert verdicts == ["ask.started", "ask.started"]
+    assert shown == [  # newest first: the second ran after the first, and its answer was refused
+        (TaskState.FAILED, "run.needs_a_look", "And another."),
+        (TaskState.FINISHED, None, "Find open-source status pages."),  # trimmed
+    ]
+    assert titles == ["Status pages"]
+    assert model.seen[0][1]["content"] == "Find open-source status pages."
+    assert "Cite what you read." in model.seen[0][0]["content"]  # its own frozen pack
+    assert given == [  # audited with the task's length, never its words
+        ("agents.task_given", "ask.started", {"verdict": "ask.started", "chars": 30}),
+        ("agents.task_given", "ask.started", {"verdict": "ask.started", "chars": 12}),
+    ]
+
+
+def test_a_finished_task_shows_its_answers_and_waits_for_the_bell(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([SEARCH, answer()])
+    told: list[tuple[str, str]] = []
+
+    async def phone(title: str, message: str) -> None:
+        told.append((title, message))
+
+    async def use(r: Rig) -> tuple[list[str], list[str], int, int, object]:
+        agent = await research_agent(r)
+        r.server.answer = Answer(f"See {PAGE}.")
+        asking = LaptopAsk(Switches(r), model, r.library, clock=r.clock, phone=phone)
+        await asking.ask(WORKSPACE, agent, "Find a secret plan.", actor=ME)
+        await asking.wait()
+        (view,) = await asking.tasks(WORKSPACE, agent)
+        answers = [f.title for f in view.run.findings] if view.run else []
+        bell = await asking.unseen([WORKSPACE])
+        lines = [f"{u.agent_title}: {u.task.task}" for u in bell]
+        marked = await asking.seen(WORKSPACE, None)
+        again = await asking.seen(WORKSPACE, None)
+        latest = (await asking.latest(WORKSPACE))[agent]
+        return answers, lines, marked, again + len(await asking.unseen([WORKSPACE])), latest.seen_at
+
+    answers, lines, marked, after, seen_at = rig(test_db, library, use)
+    assert answers == ["Status pages"]
+    assert lines == ["Research: Find a secret plan."]
+    assert (marked, after) == (1, 0)
+    assert seen_at is not None
+    assert told == [("Research finished a task", "In Eva. Open Agent Zaaheen to read it.")]
+    assert "secret plan" not in " ".join(t + m for t, m in told)  # never the task's words
+
+
+def test_an_agent_takes_at_most_a_few_tasks_waiting(test_db: ScratchDb, library: RoleLibrary) -> None:
+    async def use(r: Rig) -> list[str]:
+        agent = await research_agent(r)
+        tasks = AgentTasks(r.db.scoped(TENANT, EVA))
+        asking = asker(r, ScriptedModel([]))
+        for n in range(MAX_WAITING):  # kept straight in the table: no worker takes them in this test
+            await tasks.add(
+                AgentTask(UUID(int=100 + n), agent, f"Task {n}.", ME, r.clock(), TaskState.QUEUED)
+            )
+        return [(await asking.ask(WORKSPACE, agent, "One more.", actor=ME)).verdict]
+
+    assert rig(test_db, library, use) == [AskVerdict.BUSY]
+
+
+def test_at_start_a_running_task_is_interrupted_and_queued_ones_are_worked(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
     model = ScriptedModel([SEARCH, answer()])
 
-    async def use(r: Rig) -> tuple[str, str, list[object]]:
+    async def use(r: Rig) -> list[tuple[str, TaskState, str | None]]:
         agent = await research_agent(r)
         r.server.answer = Answer(f"See {PAGE}.")
-        asking = LaptopAsk(Switches(r), model, r.library)
-        started = await asking.ask(WORKSPACE, agent, "  Find open-source status pages.  ")
-        busy = await asking.ask(WORKSPACE, agent, "And another.")  # one task at a time
+        tasks = AgentTasks(r.db.scoped(TENANT, EVA))
+        await tasks.add(AgentTask(UUID(int=200), agent, "Cut off.", ME, r.clock(), TaskState.QUEUED))
+        assert await tasks.claim(agent, r.clock()) is not None  # it was running when the dashboard stopped
+        r.clock.now += timedelta(seconds=1)
+        await tasks.add(AgentTask(UUID(int=201), agent, "Never started.", ME, r.clock(), TaskState.QUEUED))
+        asking = LaptopAsk(Switches(r), model, r.library, clock=r.clock, workspaces=lambda: [WORKSPACE])
+        await asking.start()
         await asking.wait()
-        return started, busy, [f["title"] for f in await findings(r)]
+        return [(t.task, t.state, t.code) for t in await tasks.of_agent(agent)]
 
-    assert rig(test_db, library, use) == ("ask.started", "ask.busy", ["Status pages"])
-    assert model.seen[0][1]["content"] == "Find open-source status pages."  # trimmed
-    assert "Cite what you read." in model.seen[0][0]["content"]  # its own frozen pack
+    assert rig(test_db, library, use) == [
+        ("Never started.", TaskState.FINISHED, None),
+        ("Cut off.", TaskState.FAILED, "task.interrupted"),
+    ]
 
 
 def test_an_asked_agent_reads_its_own_projects_brief_and_never_another(
@@ -139,10 +252,10 @@ def test_an_asked_agent_reads_its_own_projects_brief_and_never_another(
     async def use(r: Rig) -> str:
         agent = await research_agent(r)
         r.server.answer = Answer(f"See {PAGE}.")
-        asking = LaptopAsk(Switches(r), model, r.library, briefs=recorded)
-        started = await asking.ask(WORKSPACE, agent, "Find competitors.")
+        asking = asker(r, model, briefs=recorded)
+        started = await asking.ask(WORKSPACE, agent, "Find competitors.", actor=ME)
         await asking.wait()
-        return started
+        return started.verdict
 
     assert rig(test_db, library, use) == "ask.started"
     assert asked == ["eva"]  # looked up by the workspace asked in, only
@@ -160,12 +273,12 @@ def test_without_a_brief_the_agent_works_as_before(
     async def use(r: Rig) -> None:
         agent = await research_agent(r)
         r.server.answer = Answer(f"See {PAGE}.")
-        empty = LaptopAsk(Switches(r), with_none, r.library, briefs=ProjectBriefs(tmp_path))
-        await empty.ask(WORKSPACE, agent, "Find competitors.")
+        empty = asker(r, with_none, briefs=ProjectBriefs(tmp_path))
+        await empty.ask(WORKSPACE, agent, "Find competitors.", actor=ME)
         await empty.wait()
         await asyncio.sleep(0)
-        plain = LaptopAsk(Switches(r), without, r.library)
-        await plain.ask(WORKSPACE, agent, "Find competitors.")
+        plain = asker(r, without)
+        await plain.ask(WORKSPACE, agent, "Find competitors.", actor=ME)
         await plain.wait()
 
     rig(test_db, library, use)
@@ -176,8 +289,11 @@ def test_without_a_brief_the_agent_works_as_before(
 def test_the_runs_own_door_answers_first(test_db: ScratchDb, library: RoleLibrary) -> None:
     async def use(r: Rig) -> list[str]:
         off = await r.agent("ops")  # given, never switched on
-        asking = LaptopAsk(Switches(r), ScriptedModel([]), r.library)
-        return [await asking.ask(WORKSPACE, off, "Look."), await asking.ask(WORKSPACE, UUID(int=1), "Look.")]
+        asking = asker(r, ScriptedModel([]))
+        return [
+            (await asking.ask(WORKSPACE, off, "Look.", actor=ME)).verdict,
+            (await asking.ask(WORKSPACE, UUID(int=1), "Look.", actor=ME)).verdict,
+        ]
 
     assert rig(test_db, library, use) == ["run.workspace_off", "run.no_agent"]
 
@@ -188,12 +304,12 @@ def test_a_role_without_a_model_or_no_model_at_all_is_refused(
     async def use(r: Rig) -> list[str]:
         code_only = await r.agent("monitoring", switched_on=True)
         research = await r.agent("research", switched_on=True)
-        with_model = LaptopAsk(Switches(r), ScriptedModel([]), r.library)
-        without = LaptopAsk(Switches(r), None, r.library)
+        with_model = asker(r, ScriptedModel([]))
+        without = asker(r, None)
         return [
-            await with_model.ask(WORKSPACE, code_only, "Look."),
-            await without.ask(WORKSPACE, research, "Look."),
-            await with_model.ask(WORKSPACE, research, "   "),
+            (await with_model.ask(WORKSPACE, code_only, "Look.", actor=ME)).verdict,
+            (await without.ask(WORKSPACE, research, "Look.", actor=ME)).verdict,
+            (await with_model.ask(WORKSPACE, research, "   ", actor=ME)).verdict,
         ]
 
     assert rig(test_db, library, use) == [AskVerdict.NO_MODEL, AskVerdict.NO_MODEL, AskVerdict.EMPTY]
@@ -208,7 +324,8 @@ def test_a_role_no_longer_in_the_library_is_refused(
 
     async def use(r: Rig) -> str:
         agent = await research_agent(r)
-        return await LaptopAsk(Switches(r), ScriptedModel([]), smaller).ask(WORKSPACE, agent, "Look.")
+        asking = LaptopAsk(Switches(r), ScriptedModel([]), smaller, clock=r.clock)
+        return (await asking.ask(WORKSPACE, agent, "Look.", actor=ME)).verdict
 
     assert rig(test_db, library, use) == AskVerdict.UNKNOWN_ROLE
 
@@ -216,11 +333,11 @@ def test_a_role_no_longer_in_the_library_is_refused(
 def test_the_run_ending_badly_still_frees_the_agent(test_db: ScratchDb, library: RoleLibrary) -> None:
     async def use(r: Rig) -> tuple[str, str]:
         agent = await research_agent(r)
-        asking = LaptopAsk(Switches(r), ScriptedModel(["no block"] * 3), r.library)
-        first = await asking.ask(WORKSPACE, agent, "Look.")
+        asking = asker(r, ScriptedModel(["no block"] * 3))
+        first = await asking.ask(WORKSPACE, agent, "Look.", actor=ME)
         await asking.wait()
         await asyncio.sleep(0)
-        return first, await asking.ask(WORKSPACE, agent, "Again.")
+        return first.verdict, (await asking.ask(WORKSPACE, agent, "Again.", actor=ME)).verdict
 
     assert rig(test_db, library, use) == ("ask.started", "ask.started")
 
@@ -231,11 +348,11 @@ def test_the_agents_answers_are_its_own_runs_newest_first(test_db: ScratchDb, li
     async def use(r: Rig) -> tuple[bool, list[tuple[str, str | None, list[str], list[str]]], bool, int]:
         agent = await research_agent(r)
         r.server.answer = Answer(f"See {PAGE}.")
-        asking = LaptopAsk(Switches(r), model, r.library)
-        await asking.ask(WORKSPACE, agent, "Find status pages.")
+        asking = asker(r, model)
+        await asking.ask(WORKSPACE, agent, "Find status pages.", actor=ME)
         await asking.wait()
         r.clock.now += timedelta(minutes=1)  # a later run: "newest first" must not depend on chance
-        await asking.ask(WORKSPACE, agent, "Again.")
+        await asking.ask(WORKSPACE, agent, "Again.", actor=ME)
         working_now = (await asking.answers(WORKSPACE, agent))[0]
         await asking.wait()
         working, runs = await asking.answers(WORKSPACE, agent)
