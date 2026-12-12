@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace, visible
+from agentzaaheen.core.policy import Channel, Operation, authorize
 from agentzaaheen.core.store import AgentRun, AgentTask, StoreError, WorkspaceRow
 
 STARTED = "ask.started"
@@ -283,7 +284,12 @@ def ask_routes(app: FastAPI, asking: AgentAsk | None, refuse_foreign: Callable[.
     async def ask_agent(workspace: InWorkspace, agent_id: UUID, asked: AskIn) -> AskOut:
         if asking is None:
             raise HTTPException(status_code=503, detail="ask.not_connected")
-        actor = acting().actor
+        principal = acting()
+        if not authorize(
+            principal.role, Operation.GIVE_TASK, Channel.DASHBOARD, step_up_at=None, now=datetime.now(UTC)
+        ).allowed:  # a viewer only reads: giving a task spends from the cap
+            raise HTTPException(status_code=403, detail="ask.not_allowed")
+        actor = principal.actor
         kept = await stored(asking.ask(workspace, agent_id, asked.task, actor=actor))
         if kept.verdict != STARTED:
             raise HTTPException(status_code=409, detail=kept.verdict)

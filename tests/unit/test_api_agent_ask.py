@@ -14,9 +14,10 @@ from fastapi.testclient import TestClient
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.agent_ask import Asked, TaskView, Unseen
 from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.sdk import DataClass, Evidence, Finding, FindingKind, Severity, Trust
 from agentzaaheen.core.store import AgentRun, AgentTask, StoreError, StoreErrorCode, TaskState, WorkspaceRow
-from tests.fixtures.principals import OWNER, as_owner
+from tests.fixtures.principals import MEMBER, OWNER, VIEWER, as_owner
 
 NOW = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -122,6 +123,22 @@ def test_giving_a_task_keeps_it_and_says_so_with_who_gave_it() -> None:
     started = client(fake).post(PATH, json={"task": "Find status pages."}, headers=OURS)
     assert (started.status_code, started.json()) == (202, {"verdict": "ask.started", "task_id": str(TASK)})
     assert fake.asked == [("eva", AGENT, "Find status pages.", OWNER.actor)]
+
+
+def test_a_member_may_give_a_task_and_a_viewer_may_not() -> None:
+    async def as_member() -> Principal:
+        return MEMBER
+
+    async def as_viewer() -> Principal:
+        return VIEWER
+
+    for who, code in ((as_member, 202), (as_viewer, 403)):
+        fake = FakeAsk()
+        app = create_app(SamplePortfolio(NOW), asking=fake, owner=who)
+        given = TestClient(app, base_url="http://127.0.0.1").post(PATH, json={"task": "x"}, headers=OURS)
+        assert given.status_code == code
+        assert len(fake.asked) == (1 if code == 202 else 0)  # a viewer's task is never kept
+    assert given.json()["detail"] == "ask.not_allowed"
 
 
 def test_a_refusal_is_its_plain_code() -> None:

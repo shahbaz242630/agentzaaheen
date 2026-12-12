@@ -87,6 +87,9 @@ class Operation(StrEnum):
     RESTORE_WORKSPACE = "restore_workspace"
     ERASE_WORKSPACE = "erase_workspace"  # delete an archived workspace's data for good
     ASK_SCOUT = "ask_scout"  # read a workspace's repository and write advice; nothing switches on
+    # Give an agent a task (Agents tab, 12 Dec 2026): it runs under the agent's switches and caps, and an
+    # acting tool still only proposes; it spends from the cap, so a viewer, who only reads, may not.
+    GIVE_TASK = "give_task"
     # Custom MCP servers (ADR-041 slice 1): adding is only a request, a test only lists tools.
     ADD_CUSTOM_MCP = "add_custom_mcp"
     TEST_CUSTOM_MCP = "test_custom_mcp"
@@ -202,6 +205,7 @@ REDUCES_RISK = frozenset(
         Operation.ADD_WORKSPACE,
         # The scout only reads and advises: its advice switches nothing on (ADR-039, slice 5b-2).
         Operation.ASK_SCOUT,
+        Operation.GIVE_TASK,
         # A custom MCP server added is a request nothing can use; a test sends none of our keys or text and
         # only lists its tools; removing takes power away (ADR-041). Approving one will need a passkey.
         Operation.ADD_CUSTOM_MCP,
@@ -273,6 +277,7 @@ MEMBER_OPS = frozenset(
         Operation.REQUEST_ON,
         Operation.WITHDRAW_REQUEST,
         Operation.ASK_SCOUT,
+        Operation.GIVE_TASK,
         Operation.POST_MESSAGE,
         Operation.PROPOSE_AGAIN,
         Operation.READ_EMAIL_SETTINGS,  # the VIP senders are addresses: a member's to read, not a viewer's
