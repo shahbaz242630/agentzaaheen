@@ -321,13 +321,13 @@ class EmailNeedsYouDesk:
 
         if not self._may(principal, Operation.MARK_EMAIL):
             await ledger.record(entry(NOT_ALLOWED, 0))
-            self._said(workspace_id, NOT_ALLOWED, 0, principal.actor, event="email_unmarked")
+            self._unsaid(workspace_id, NOT_ALLOWED, 0, principal.actor)
             return MarkResult(NOT_ALLOWED, 0)
         taken = await EmailMarks(db.scoped(self._tenant, workspace_id)).unmark_group(
             message_id, audit=lambda n: ledger.chained(entry(UNMARKED if n else NOT_MARKED, n))
         )
         verdict = UNMARKED if taken else NOT_MARKED
-        self._said(workspace_id, verdict, taken, principal.actor, event="email_unmarked")
+        self._unsaid(workspace_id, verdict, taken, principal.actor)
         return MarkResult(verdict, taken)
 
     async def marked(self, workspace_id: UUID, principal: Principal) -> MarkedOut:
@@ -347,10 +347,20 @@ class EmailNeedsYouDesk:
         )
         return base.model_copy(update={"total": found.total, "rows": tuple(map(_marked_row, found.groups))})
 
-    def _said(
-        self, workspace_id: UUID, verdict: str, count: int, actor: str, *, event: str = "email_marked"
-    ) -> None:
-        say(self._log, event, actor=actor, count=count, project_id=str(workspace_id), verdict=verdict)
+    def _said(self, workspace_id: UUID, verdict: str, count: int, actor: str) -> None:
+        say(
+            self._log, "email_marked", actor=actor, count=count, project_id=str(workspace_id), verdict=verdict
+        )
+
+    def _unsaid(self, workspace_id: UUID, verdict: str, count: int, actor: str) -> None:
+        say(
+            self._log,
+            "email_unmarked",
+            actor=actor,
+            count=count,
+            project_id=str(workspace_id),
+            verdict=verdict,
+        )
 
     @staticmethod
     def _draft(  # noqa: PLR0913, PLR0917  # where, which email, the mark, how it ended, how many, who, when
