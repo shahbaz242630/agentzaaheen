@@ -5,7 +5,10 @@
   its audit entry; the email then waits for nobody: not on the list, not in Home's count, not in the
   morning report. Its class never changes.
 - The mark stays in its workspace (the wall), is kept once (a second mark changes nothing), and the app
-  can never change or remove one.
+  can never change one.
+- Undo / Unmark (0061) takes back the marks of the whole group: the emails wait again, the class is still
+  untouched, both steps are audited; the "Marked" list shows the marked groups; next door's marks are
+  never taken back.
 - Only owners and admins read the list and mark; a refused mark is audited and marks nothing.
 
 Every address is example.com; every name is made up here.
@@ -23,7 +26,10 @@ from agentzaaheen.core.api.email_needs_you import (
     AUDIT_ACTION,
     MARKED,
     NOT_ALLOWED,
+    NOT_MARKED,
     NOTHING,
+    UNMARK_ACTION,
+    UNMARKED,
     EmailNeedsYouDesk,
 )
 from agentzaaheen.core.policy import Ledger
@@ -171,12 +177,8 @@ def test_the_wall_holds_and_the_app_never_changes_a_mark(test_db: ScratchDb) -> 
             assert await next_door.mark_of(ids["pay"]) is None  # the wall: not even seen
             conn = await connect_as(test_db.app_url, TENANT, SHOP)
             try:
-                for statement in (
-                    "UPDATE agentzaaheen.email_marks SET mark = 'not_important'",
-                    "DELETE FROM agentzaaheen.email_marks",
-                ):
-                    with pytest.raises(asyncpg.InsufficientPrivilegeError):
-                        await conn.execute(statement)
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await conn.execute("UPDATE agentzaaheen.email_marks SET mark = 'not_important'")
                 with pytest.raises(asyncpg.CheckViolationError):
                     await conn.execute(
                         "INSERT INTO agentzaaheen.email_marks VALUES ($1, $2, $3, 'nope', 'user:x', now())",
@@ -184,5 +186,69 @@ def test_the_wall_holds_and_the_app_never_changes_a_mark(test_db: ScratchDb) -> 
                     )  # fmt: skip
             finally:
                 await conn.close()
+
+    run(body())
+
+
+def test_undo_takes_the_whole_group_back_and_the_marked_list_shows_it(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            ids = await _inbox(db)
+            desk = _desk(db)
+            await desk.mark(SHOP, ADMIN, ids["a1"], EmailMark.DEALT_WITH)
+            await desk.mark(SHOP, ADMIN, ids["vip"], EmailMark.NOT_IMPORTANT)
+            listed = await desk.marked(SHOP, OWNER)
+            assert (listed.may_read, listed.may_mark, listed.total) == (True, True, 2)
+            assert [(r.id, r.mark, r.repeats) for r in listed.rows] in (
+                [(ids["vip"], EmailMark.NOT_IMPORTANT, 1), (ids["a1"], EmailMark.DEALT_WITH, 3)],
+                [(ids["vip"], EmailMark.NOT_IMPORTANT, 1), (ids["a2"], EmailMark.DEALT_WITH, 3)],
+                [(ids["vip"], EmailMark.NOT_IMPORTANT, 1), (ids["a3"], EmailMark.DEALT_WITH, 3)],
+                [(ids["a1"], EmailMark.DEALT_WITH, 3), (ids["vip"], EmailMark.NOT_IMPORTANT, 1)],
+                [(ids["a2"], EmailMark.DEALT_WITH, 3), (ids["vip"], EmailMark.NOT_IMPORTANT, 1)],
+                [(ids["a3"], EmailMark.DEALT_WITH, 3), (ids["vip"], EmailMark.NOT_IMPORTANT, 1)],
+            )  # both marked at the same moment here: either order
+            assert all(r.marked_by == ADMIN.actor for r in listed.rows)
+            # Undo from any email of the group: the three repeats wait again.
+            undone = await desk.unmark(SHOP, OWNER, ids["a3"])
+            assert (undone.verdict, undone.marked) == (UNMARKED, 3)
+            rows = EmailReportRows(db.scoped(TENANT, SHOP))
+            assert await rows.waiting_for_a_person(since=SINCE) == 2  # the alert group and the payment
+            marks = EmailMarks(db.scoped(TENANT, SHOP))
+            assert {await marks.mark_of(ids[n]) for n in ("a1", "a2", "a3")} == {None}
+            assert await marks.mark_of(ids["vip"]) is EmailMark.NOT_IMPORTANT
+            kept = await EmailTriageRows(db.scoped(TENANT, SHOP)).one(ids["a1"])
+            assert kept is not None
+            assert kept.mail_class == "L3"  # the class never moved
+            # Nothing left to take back: nothing happens. Marked again after an undo: it takes.
+            again = await desk.unmark(SHOP, OWNER, ids["a1"])
+            assert (again.verdict, again.marked) == (NOT_MARKED, 0)
+            remarked = await desk.mark(SHOP, OWNER, ids["a1"], EmailMark.NOT_IMPORTANT)
+            assert (remarked.verdict, remarked.marked) == (MARKED, 3)
+            assert await marks.mark_of(ids["a2"]) is EmailMark.NOT_IMPORTANT
+            audit = [r for r in await AuditRows(db.scoped(TENANT)).all_rows() if r.action == UNMARK_ACTION]
+            assert [(r.reason_code, r.details["count"]) for r in audit] == [(UNMARKED, 3), (NOT_MARKED, 0)]
+            assert CUSTOMER not in str([r.details for r in audit])
+            for wrong in (0, 10_000):
+                with pytest.raises(ValueError, match="list 1 to"):
+                    await marks.marked(since=SINCE, limit=wrong)
+
+    run(body())
+
+
+def test_only_owners_and_admins_unmark_and_never_next_door(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            ids = await _inbox(db)
+            desk = _desk(db)
+            await desk.mark(SHOP, OWNER, ids["pay"], EmailMark.DEALT_WITH)
+            listed = await desk.marked(SHOP, MEMBER)
+            assert (listed.may_read, listed.may_mark, listed.rows) == (False, False, ())
+            refused = await desk.unmark(SHOP, MEMBER, ids["pay"])
+            assert (refused.verdict, refused.marked) == (NOT_ALLOWED, 0)
+            next_door = await desk.unmark(NEXT_DOOR, OWNER, ids["pay"])
+            assert (next_door.verdict, next_door.marked) == (NOT_MARKED, 0)
+            assert await EmailMarks(db.scoped(TENANT, SHOP)).mark_of(ids["pay"]) is EmailMark.DEALT_WITH
+            audit = [r for r in await AuditRows(db.scoped(TENANT)).all_rows() if r.action == UNMARK_ACTION]
+            assert [r.reason_code for r in audit] == [NOT_ALLOWED, NOT_MARKED]
 
     run(body())

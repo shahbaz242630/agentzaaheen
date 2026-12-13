@@ -37,6 +37,7 @@ const page = (changes: Partial<NeedsYou> = {}): NeedsYou => ({
   total: 2,
   rows: [SEVERE, ALERT],
   marked: 0,
+  unmarked: 0,
   ...changes,
 });
 const report = (id: string, at: string, body: string): BoardMessage => ({
@@ -112,11 +113,75 @@ describe("the Email tab", () => {
     expect(JSON.parse((call?.[1]?.body as string | undefined) ?? "{}")).toEqual({ mark: "dealt_with" });
   });
 
+  it("undoes a mark right after the click: the group comes back", async () => {
+    const fetch = serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [`/api/workspaces/eva/emails/${ALERT.id}/mark`]: [[200, page({ rows: [SEVERE], total: 1, marked: 94 })]],
+      [`/api/workspaces/eva/emails/${ALERT.id}/unmark`]: [[200, page({ unmarked: 94 })]],
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Not important: Cloud alert at 7:50 AM" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("94 emails back on the list and in Home's Action required.")).toBeInTheDocument();
+    expect(screen.getByText("Cloud alert at 7:50 AM")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(fetch.mock.calls.some(([p]) => p === `/api/workspaces/eva/emails/${ALERT.id}/unmark`)).toBe(true);
+  });
+
+  it("says so when an undo fails, and keeps the Undo to try again", async () => {
+    serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [`/api/workspaces/eva/emails/${ALERT.id}/mark`]: [[200, page({ rows: [SEVERE], total: 1, marked: 94 })]],
+      [`/api/workspaces/eva/emails/${ALERT.id}/unmark`]: [[503, { detail: "email_marks.store_unavailable" }]],
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Dealt with: Cloud alert at 7:50 AM" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("The database did not answer. Is it running?")).toBeInTheDocument();
+  });
+
+  it("lists the marked emails when opened, and Unmark puts one back", async () => {
+    const MARKED = "/api/workspaces/eva/emails/marked/read";
+    const row = {
+      id: ALERT.id,
+      mail_class: "L3",
+      received_at: ALERT.received_at,
+      sender: "alerts@example.com",
+      subject: "Cloud alert at 7:50 AM",
+      mark: "not_important",
+      marked_by: "user:owner",
+      marked_at: "2026-12-12T09:00:00Z",
+      repeats: 94,
+    };
+    serve({
+      [NEEDS]: [[200, page({ rows: [SEVERE], total: 1 })]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [MARKED]: [
+        [200, { may_read: true, may_mark: true, window_days: 7, total: 1, rows: [row] }],
+        [200, { may_read: true, may_mark: true, window_days: 7, total: 0, rows: [] }],
+      ],
+      [`/api/workspaces/eva/emails/${ALERT.id}/unmark`]: [[200, page({ unmarked: 94 })]],
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Marked emails" }));
+    const list = await screen.findByRole("list", { name: "Marked emails" });
+    expect(list).toHaveTextContent("× 94");
+    expect(list).toHaveTextContent("Not important");
+    await userEvent.click(within(list).getByRole("button", { name: "Unmark: Cloud alert at 7:50 AM" }));
+    expect(await screen.findByText("Nothing marked from the last 7 days.")).toBeInTheDocument();
+    expect(screen.getByText("94 emails back on the list and in Home's Action required.")).toBeInTheDocument();
+    const needs = screen.getByRole("list", { name: "Emails that need you" });
+    expect(needs).toHaveTextContent("Cloud alert at 7:50 AM");
+  });
+
   it("shows a member the counts only, and nothing to press", async () => {
     serve({ [NEEDS]: [[200, page({ may_read: false, may_mark: false, rows: [], total: 0 })]], [REPORTS]: [[403, { detail: "board.not_allowed" }]] });
     show();
     expect(await screen.findByText(/Only the project's owners and admins see which emails wait/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Dealt with/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Marked emails" })).toBeNull();
   });
 
   it("shows the daily email report one day at a time, the newest first", async () => {

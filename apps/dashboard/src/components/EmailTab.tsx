@@ -1,7 +1,16 @@
-import { Check, ExternalLink, Mail, Settings2, SquareX, X } from "lucide-react";
+import { Check, ExternalLink, Mail, RotateCcw, Settings2, SquareX, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import { ApiError, api, type BoardMessage, type DaysWithData, type EmailMark, type MailboxView, type NeedsYou } from "../api";
+import {
+  ApiError,
+  api,
+  type BoardMessage,
+  type DaysWithData,
+  type EmailMark,
+  type MailboxView,
+  type Marked,
+  type NeedsYou,
+} from "../api";
 import { DayPicker } from "./DayPicker";
 import { EmailRetriagePanel } from "./EmailRetriagePanel";
 import { EmailSettingsPanel } from "./EmailSettingsPanel";
@@ -13,6 +22,9 @@ import { BUTTON, BUTTON_PRIMARY, LINK_BUTTON } from "./ui/controlStyles";
 // with why it was flagged in plain words, Open in Gmail/Outlook, Dealt with, Not important), the daily email report
 // with a date picker (moved here from Messages), the one line to the reply drafts in Proposals, and the settings
 // folded behind one button. Senders, subjects and the reports' waiting emails are a customer's words: plain text only.
+//
+// A mark can be taken back (13 Dec): Undo right after the click, or Unmark later in the folded "Marked" list. Either
+// takes back the whole repeat group's marks, so the emails wait for a person again (their class never changed).
 //
 // Left out for now: "Draft a reply" (no agent has email tools yet), and "treat this sender as routine" (the triage
 // lists have VIP senders and routine *kinds*, but no routine-sender list to add a sender to).
@@ -56,6 +68,7 @@ interface Props {
 export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
   const [needs, setNeeds] = useState<Load<NeedsYou>>({ state: "loading" });
   const [settings, setSettings] = useState(false);
+  const [changes, setChanges] = useState(0); // each mark or unmark: the "Marked" list reads again
 
   useEffect(() => {
     let live = true;
@@ -80,8 +93,19 @@ export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
         load={needs}
         onPage={(data) => {
           setNeeds({ state: "ready", data });
+          setChanges((n) => n + 1);
         }}
       />
+      {needs.state === "ready" && needs.data.may_mark && (
+        <MarkedList
+          slug={slug}
+          changes={changes}
+          onPage={(data) => {
+            setNeeds({ state: "ready", data });
+            setChanges((n) => n + 1);
+          }}
+        />
+      )}
       <EmailReport slug={slug} />
       <DraftsInProposals drafts={drafts} onOpen={onOpenProposals} />
       <div>
@@ -165,7 +189,8 @@ function MailboxStrip({ slug, needs }: { slug: string; needs: NeedsYou | null })
 // 2. "Needs you": severe first, then high priority; repeats are one row.
 function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYou>; onPage: (page: NeedsYou) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  // What the last press did; ``undo`` is the email whose group a click on Undo takes back.
+  const [note, setNote] = useState<{ text: string; undo: string | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   async function mark(id: string, how: EmailMark) {
@@ -178,11 +203,29 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
       onPage(page);
       setNote(
         page.marked === 0
-          ? "That email was already off the list."
-          : `${count(page.marked, "email")} marked ${how === "dealt_with" ? "dealt with" : "not important"}: off this list and Home's Action required.`,
+          ? { text: "That email was already off the list.", undo: null }
+          : {
+              text: `${count(page.marked, "email")} marked ${how === "dealt_with" ? "dealt with" : "not important"}: off this list and Home's Action required.`,
+              undo: id,
+            },
       );
     } catch (failure) {
       setProblem(said(failure, "That email could not be marked. Please try again."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function undo(id: string) {
+    if (busy !== null) return;
+    setBusy(id);
+    setProblem(null);
+    try {
+      const page = await api.unmarkEmail(slug, id);
+      onPage(page);
+      setNote({ text: backOnTheList(page.unmarked), undo: null });
+    } catch (failure) {
+      setProblem(said(failure, "That mark could not be undone. Please try again."));
     } finally {
       setBusy(null);
     }
@@ -206,7 +249,21 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
       {(note !== null || problem !== null) && (
         <p role={problem === null ? "status" : "alert"} className="mx-4 mt-3 flex items-center gap-2 rounded-md border border-line bg-raised px-3 py-2 text-[13px] text-ink">
           {problem !== null && <SquareX className="size-4 shrink-0 text-alert" aria-hidden="true" />}
-          {problem ?? note}
+          {problem ?? note?.text}
+          {problem === null && note?.undo != null && (
+            <button
+              type="button"
+              className={`ml-auto shrink-0 ${LINK_BUTTON}`}
+              disabled={busy !== null}
+              onClick={() => {
+                const id = note.undo;
+                if (id !== null) void undo(id);
+              }}
+            >
+              <RotateCcw className="mr-1 inline size-3.5" aria-hidden="true" />
+              Undo
+            </button>
+          )}
         </p>
       )}
       {page?.may_read === true && page.rows.length === 0 && (
@@ -279,6 +336,128 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
         </p>
       )}
     </Panel>
+  );
+}
+
+function backOnTheList(n: number): string {
+  return n === 0
+    ? "That email was not marked any more."
+    : `${count(n, "email")} back on the list and in Home's Action required.`;
+}
+
+const MARK_WORDS: Record<EmailMark, string> = { dealt_with: "Dealt with", not_important: "Not important" };
+
+// 2b. "Marked", folded: the emails of the same window someone marked, the latest first, each with Unmark (owners and
+// admins). Read when opened, and again after each mark or unmark.
+function MarkedList({ slug, changes, onPage }: { slug: string; changes: number; onPage: (page: NeedsYou) => void }) {
+  const [open, setOpen] = useState(false);
+  const [load, setLoad] = useState<Load<Marked>>({ state: "loading" });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    api.emailsMarked(slug).then(
+      (data) => {
+        if (live) setLoad({ state: "ready", data });
+      },
+      (failure: unknown) => {
+        if (live) setLoad({ state: "failed", why: said(failure, "The marked emails could not be read.") });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug, open, changes]);
+
+  async function unmark(id: string) {
+    if (busy !== null) return;
+    setBusy(id);
+    setNote(null);
+    setProblem(null);
+    try {
+      const page = await api.unmarkEmail(slug, id);
+      onPage(page);
+      setNote(backOnTheList(page.unmarked));
+    } catch (failure) {
+      setProblem(said(failure, "That mark could not be taken back. Please try again."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const data = load.state === "ready" ? load.data : null;
+  return (
+    <div>
+      <button
+        type="button"
+        className={BUTTON}
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((was) => !was);
+        }}
+      >
+        <RotateCcw className="size-4" aria-hidden="true" />
+        {open ? "Hide marked emails" : "Marked emails"}
+      </button>
+      <span className="ml-3 text-[13px] text-muted">Marked by mistake? Unmark it to put it back on the list.</span>
+      {open && (
+        <div className="mt-3">
+          <Panel title="Marked" meta={data === null ? undefined : `Last ${String(data.window_days)} days · ${String(data.total)}`} bodyClassName="">
+            {load.state === "loading" && <p className="px-4 py-3 text-[13px] text-muted">Loading…</p>}
+            {load.state === "failed" && (
+              <p role="alert" className="px-4 py-3 text-[13px] text-alert">
+                {load.why}
+              </p>
+            )}
+            {(note !== null || problem !== null) && (
+              <p role={problem === null ? "status" : "alert"} className="mx-4 mt-3 rounded-md border border-line bg-raised px-3 py-2 text-[13px] text-ink">
+                {problem ?? note}
+              </p>
+            )}
+            {data !== null && data.rows.length === 0 && (
+              <p className="px-4 py-3 text-[13px] text-muted">Nothing marked from the last {data.window_days} days.</p>
+            )}
+            {data !== null && data.rows.length > 0 && (
+              <ul aria-label="Marked emails" className="flex flex-col divide-y divide-line">
+                {data.rows.map((row) => (
+                  <li key={row.id} className="flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3">
+                    <div className="min-w-0 flex-[1_1_18rem]">
+                      <p className="text-[13px] break-words text-ink">
+                        <span className="font-medium">{row.subject}</span>
+                        {row.repeats > 1 && <span className="ml-1.5 font-mono text-xs text-muted tabular">× {row.repeats}</span>}
+                      </p>
+                      <p className="mt-0.5 text-xs break-words text-muted">
+                        {row.sender} · {MARK_WORDS[row.mark]}, <time dateTime={row.marked_at}>{when(row.marked_at)}</time>
+                      </p>
+                    </div>
+                    {data.may_mark && (
+                      <button
+                        type="button"
+                        className={BUTTON}
+                        disabled={busy !== null}
+                        aria-label={`Unmark: ${row.subject}`}
+                        onClick={() => void unmark(row.id)}
+                      >
+                        <RotateCcw className="size-4" aria-hidden="true" />
+                        Unmark
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {data !== null && data.total > data.rows.length && (
+              <p className="px-4 py-2 text-xs text-muted">
+                Showing {data.rows.length} of {data.total}, the latest marked first.
+              </p>
+            )}
+          </Panel>
+        </div>
+      )}
+    </div>
   );
 }
 

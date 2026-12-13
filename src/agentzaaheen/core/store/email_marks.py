@@ -7,13 +7,17 @@ but for its numbers, so "Azure alert x 94" leaves the list in one go), and write
 same transaction. A marked email no longer waits for a person
 (:data:`~agentzaaheen.core.store.email_report.WAITING_FOR_A_PERSON`); its class never changes.
 
-The first mark on an email is kept for good (the database grants no UPDATE or DELETE). A mark holds no
-words of the email: log lines name only the kind of record, never an address or a subject.
+A mark is never rewritten (no UPDATE grant): a second mark on a marked email changes nothing. It can be
+**taken back** (migration 0061, the Chairman's Undo of 12 Dec): :meth:`~EmailMarks.unmark_group` deletes the
+marks of the email's whole repeat group, so it waits for a person again; the audit log keeps the history.
+:meth:`~EmailMarks.marked` lists the marked groups for the Email tab's "Marked" view. A mark holds no words
+of the email: log lines name only the kind of record, never an address or a subject.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
@@ -47,9 +51,71 @@ WHERE m.tenant_id = $1 AND m.project_id = $2
 ON CONFLICT (tenant_id, project_id, message_id) DO NOTHING
 RETURNING message_id
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+# Every mark of this workspace on an email in the same repeat group as email $3 (itself included): taken back.
+_UNMARK_GROUP = f"""
+WITH target AS (
+    SELECT {REPEAT_KEY} AS repeat_key FROM agentzaaheen.email_messages AS m
+    WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.id = $3
+)
+DELETE FROM agentzaaheen.email_marks AS k
+USING agentzaaheen.email_messages AS m
+WHERE k.tenant_id = $1 AND k.project_id = $2
+    AND m.tenant_id = k.tenant_id AND m.project_id = k.project_id AND m.id = k.message_id
+    AND EXISTS (SELECT 1 FROM target AS t WHERE t.repeat_key = {REPEAT_KEY})
+RETURNING k.message_id
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+# The marked emails received since $3, one row per repeat group: the newest mark of the group says which mark,
+# who and when; the newest email of the group is the one to unmark (unmarking takes back the whole group).
+_MARKED = f"""
+WITH marked AS (
+    SELECT m.id, m.received_at, m.sender, m.subject, c.class AS mail_class,
+        k.mark, k.marked_by, k.marked_at, {REPEAT_KEY} AS repeat_key
+    {CLASSIFIED}
+    JOIN agentzaaheen.email_marks AS k
+        ON k.tenant_id = m.tenant_id AND k.project_id = m.project_id AND k.message_id = m.id
+    WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
+), grouped AS (
+    SELECT DISTINCT ON (repeat_key) id, sender, subject, mark, marked_by, marked_at,
+        max(mail_class) OVER (PARTITION BY repeat_key) AS mail_class,
+        max(received_at) OVER (PARTITION BY repeat_key) AS newest_at,
+        count(*) OVER (PARTITION BY repeat_key) AS repeats
+    FROM marked
+    ORDER BY repeat_key, marked_at DESC, received_at DESC, id
+)
+SELECT *, count(*) OVER () AS total FROM grouped
+ORDER BY marked_at DESC, id
+LIMIT $4
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+MAX_MARKED = 100  # groups on the "Marked" list; the rest are counted
 _MARK_OF = """
 SELECT mark FROM agentzaaheen.email_marks WHERE tenant_id = $1 AND project_id = $2 AND message_id = $3
 """
+
+
+@dataclass(frozen=True)
+class MarkedGroup:
+    """One row of the "Marked" list: a marked email, or a group of its repeats (``repeats`` > 1).
+
+    Its sender and subject are ``customer-pii`` and untrusted: never logged, shown as plain text only.
+    """
+
+    message_id: UUID  # the group's newest marked email: unmarking it takes back the whole group
+    mail_class: str
+    received_at: datetime  # the newest of the group
+    sender: str
+    subject: str
+    mark: EmailMark  # the group's newest mark
+    marked_by: str
+    marked_at: datetime
+    repeats: int
+
+
+@dataclass(frozen=True)
+class Marked:
+    """The groups shown (at most the limit asked) and how many marked groups there are in all."""
+
+    groups: tuple[MarkedGroup, ...]
+    total: int
 
 
 class EmailMarks:
@@ -79,6 +145,42 @@ class EmailMarks:
             await append_in(conn, self._key[0], audit(len(marked)))
         return len(marked)
 
+    async def unmark_group(self, message_id: UUID, *, audit: Callable[[int], AuditBuild]) -> int:
+        """Take back the marks of ``message_id``'s whole repeat group; how many were taken back.
+
+        The emails wait for a person again (their class never changed). ``audit`` is handed the count and
+        gives the entry written in the same transaction (also when nothing was marked).
+        """
+        async with self._scope.write("taking back a person's mark on an email") as conn:
+            taken = await conn.fetch(_UNMARK_GROUP, *self._key, message_id)
+            await append_in(conn, self._key[0], audit(len(taken)))
+        return len(taken)
+
+    async def marked(self, *, since: datetime, limit: int = MAX_MARKED) -> Marked:
+        """The marked emails received since ``since``, one row per repeat group, the latest marked first."""
+        require_aware(since)
+        if not 1 <= limit <= MAX_MARKED:
+            raise ValueError(f"list 1 to {MAX_MARKED} groups")
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_MARKED, *self._key, since, limit)
+        return Marked(
+            groups=tuple(
+                MarkedGroup(
+                    message_id=r["id"],
+                    mail_class=str(r["mail_class"]),
+                    received_at=r["newest_at"],
+                    sender=str(r["sender"]),
+                    subject=str(r["subject"]),
+                    mark=EmailMark(r["mark"]),
+                    marked_by=str(r["marked_by"]),
+                    marked_at=r["marked_at"],
+                    repeats=int(r["repeats"]),
+                )
+                for r in rows
+            ),
+            total=int(rows[0]["total"]) if rows else 0,
+        )
+
     async def mark_of(self, message_id: UUID) -> EmailMark | None:
         """The mark kept on ``message_id`` here, or ``None``."""
         async with self._scope.connection() as conn:
@@ -86,4 +188,4 @@ class EmailMarks:
         return None if found is None else EmailMark(found)
 
 
-__all__ = ["EmailMark", "EmailMarks"]
+__all__ = ["MAX_MARKED", "EmailMark", "EmailMarks", "Marked", "MarkedGroup"]
