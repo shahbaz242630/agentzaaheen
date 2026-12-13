@@ -23,8 +23,9 @@ import { BUTTON, BUTTON_PRIMARY, LINK_BUTTON } from "./ui/controlStyles";
 // with a date picker (moved here from Messages), the one line to the reply drafts in Proposals, and the settings
 // folded behind one button. Senders, subjects and the reports' waiting emails are a customer's words: plain text only.
 //
-// A mark can be taken back (13 Dec): Undo right after the click, or Unmark later in the folded "Marked" list. Either
-// takes back the whole repeat group's marks, so the emails wait for a person again (their class never changed).
+// A mark can be taken back (13 Dec): Undo right after the click takes back only what that click marked (never the
+// group's marks of other days); Unmark later in the folded "Marked" list takes back the group's marks on the emails
+// that list shows. Either way they wait for a person again (their class never changed).
 //
 // Left out for now: "Draft a reply" (no agent has email tools yet), and "treat this sender as routine" (the triage
 // lists have VIP senders and routine *kinds*, but no routine-sender list to add a sender to).
@@ -189,8 +190,8 @@ function MailboxStrip({ slug, needs }: { slug: string; needs: NeedsYou | null })
 // 2. "Needs you": severe first, then high priority; repeats are one row.
 function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYou>; onPage: (page: NeedsYou) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
-  // What the last press did; ``undo`` is the email whose group a click on Undo takes back.
-  const [note, setNote] = useState<{ text: string; undo: string | null } | null>(null);
+  // What the last press did; ``undo`` is the click a press on Undo takes back: its email and its moment.
+  const [note, setNote] = useState<{ text: string; undo: { id: string; at: string } | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   async function mark(id: string, how: EmailMark) {
@@ -202,11 +203,11 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
       const page = await api.markEmail(slug, id, how);
       onPage(page);
       setNote(
-        page.marked === 0
+        page.marked === 0 || page.marked_at === null
           ? { text: "That email was already off the list.", undo: null }
           : {
               text: `${count(page.marked, "email")} marked ${how === "dealt_with" ? "dealt with" : "not important"}: off this list and Home's Action required.`,
-              undo: id,
+              undo: { id, at: page.marked_at },
             },
       );
     } catch (failure) {
@@ -216,12 +217,12 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
     }
   }
 
-  async function undo(id: string) {
+  async function undo({ id, at }: { id: string; at: string }) {
     if (busy !== null) return;
     setBusy(id);
     setProblem(null);
     try {
-      const page = await api.unmarkEmail(slug, id);
+      const page = await api.unmarkEmail(slug, id, at);
       onPage(page);
       setNote({ text: backOnTheList(page.unmarked), undo: null });
     } catch (failure) {
@@ -256,8 +257,8 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
               className={`ml-auto shrink-0 ${LINK_BUTTON}`}
               disabled={busy !== null}
               onClick={() => {
-                const id = note.undo;
-                if (id !== null) void undo(id);
+                const click = note.undo;
+                if (click !== null) void undo(click);
               }}
             >
               <RotateCcw className="mr-1 inline size-3.5" aria-hidden="true" />

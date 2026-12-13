@@ -102,7 +102,7 @@ class FakeDesk:
     def __init__(self) -> None:
         self.marks: list[tuple[UUID, EmailMark]] = []
         self.verdict = MARKED
-        self.unmarks: list[UUID] = []
+        self.unmarks: list[tuple[UUID, datetime | None]] = []
         self.unverdict = UNMARKED
         self.fail: Exception | None = None
 
@@ -115,10 +115,14 @@ class FakeDesk:
         self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
     ) -> MarkResult:
         self.marks.append((message_id, mark))
-        return MarkResult(self.verdict, 3 if self.verdict == MARKED else 0)
+        return MarkResult(
+            self.verdict, 3 if self.verdict == MARKED else 0, NOW if self.verdict == MARKED else None
+        )
 
-    async def unmark(self, workspace_id: UUID, principal: Principal, message_id: UUID) -> MarkResult:
-        self.unmarks.append(message_id)
+    async def unmark(
+        self, workspace_id: UUID, principal: Principal, message_id: UUID, marked_at: datetime | None
+    ) -> MarkResult:
+        self.unmarks.append((message_id, marked_at))
         return MarkResult(self.unverdict, 3 if self.unverdict == UNMARKED else 0)
 
     async def marked(self, workspace_id: UUID, principal: Principal) -> MarkedOut:
@@ -151,6 +155,7 @@ def test_the_list_and_a_mark_with_how_many_it_took() -> None:
     assert listed["rows"][0]["why"] == ["mentions a payment or money"]
     marked = post(c, f"/api/workspaces/eva/emails/{EMAIL}/mark", {"mark": "dealt_with"})
     assert (marked.status_code, marked.json()["marked"]) == (200, 3)
+    assert marked.json()["marked_at"] == "2026-12-12T09:00:00Z"
     assert desk.marks == [(EMAIL, EmailMark.DEALT_WITH)]
 
 
@@ -181,7 +186,11 @@ def test_the_marked_list_and_an_undo_with_how_many_came_back() -> None:
     assert (listed["total"], listed["rows"][0]["mark"], listed["rows"][0]["repeats"]) == (1, "dealt_with", 3)
     undone = post(c, f"/api/workspaces/eva/emails/{EMAIL}/unmark")
     assert (undone.status_code, undone.json()["unmarked"], undone.json()["marked"]) == (200, 3, 0)
-    assert desk.unmarks == [EMAIL]
+    click = c.post(
+        f"/api/workspaces/eva/emails/{EMAIL}/unmark", json={"marked_at": "2026-12-12T09:00:00Z"}, headers=OURS
+    )
+    assert click.status_code == 200
+    assert desk.unmarks == [(EMAIL, None), (EMAIL, NOW)]
     desk.unverdict = NOT_ALLOWED
     refused = post(c, f"/api/workspaces/eva/emails/{EMAIL}/unmark")
     assert (refused.status_code, refused.json()["detail"]) == (403, NOT_ALLOWED)

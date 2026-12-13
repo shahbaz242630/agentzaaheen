@@ -433,6 +433,8 @@ export const NeedsYou = z.strictObject({
   rows: z.array(NeedsYouRow),
   marked: z.int().nonnegative(),
   unmarked: z.int().nonnegative(),
+  // The moment of this mark (after a mark that took something): Undo names it to take back only this click.
+  marked_at: time.nullable(),
 });
 export type NeedsYou = z.infer<typeof NeedsYou>;
 export type EmailMark = "dealt_with" | "not_important";
@@ -1723,9 +1725,14 @@ export const api = {
   emailsNeedsYou: (slug: string) => postJson(`${workspacePath(slug)}/emails/needs-you/read`, {}, NeedsYou),
   markEmail: (slug: string, id: string, mark: EmailMark) =>
     postJson(`${workspacePath(slug)}/emails/${encodeURIComponent(id)}/mark`, { mark }, NeedsYou),
-  // Undo / Unmark: takes back the marks of the email's whole repeat group; it waits for a person again.
-  unmarkEmail: (slug: string, id: string) =>
-    postJson(`${workspacePath(slug)}/emails/${encodeURIComponent(id)}/unmark`, {}, NeedsYou),
+  // Undo (``markedAt``: the click's moment) takes back only that click's marks; Unmark on the "Marked" list (no
+  // moment) takes back the group's marks on the emails that list shows. They wait for a person again.
+  unmarkEmail: (slug: string, id: string, markedAt: string | null = null) =>
+    postJson(
+      `${workspacePath(slug)}/emails/${encodeURIComponent(id)}/unmark`,
+      markedAt === null ? {} : { marked_at: markedAt },
+      NeedsYou,
+    ),
   emailsMarked: (slug: string) => postJson(`${workspacePath(slug)}/emails/marked/read`, {}, Marked),
   emailDraftCount: async (slug: string) => (await getJson(`${workspacePath(slug)}/email-drafts`, EmailDrafts)).waiting,
   emailDrafts: (slug: string) => postJson(`${workspacePath(slug)}/email-drafts/read`, {}, EmailDrafts),
