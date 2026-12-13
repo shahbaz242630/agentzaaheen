@@ -17,6 +17,11 @@ Both routes sit behind the workspace door and name the person acting, so both ar
   (:class:`~agentzaaheen.core.store.email_marks.EmailMarks`). The class never changes. Audited
   (``email.marked``) in the same transaction, with the count and the mark, never an address or a subject;
   a refused mark is audited too.
+- ``.../emails/{id}/unmark``: **Undo** / **Unmark** (``MARK_EMAIL``; migration 0061, the Chairman's ask of
+  12 Dec): takes back the marks of the email's whole repeat group, which waits for a person again.
+  Audited (``email.unmarked``) in the same transaction, with the count; a refused one too.
+- ``.../emails/marked/read``: the "Marked" list: the marked emails of the same window, one row per repeat
+  group, the latest marked first, with which mark, who and when (owners and admins, as the list).
 
 Log lines name codes and counts only.
 """
@@ -51,16 +56,19 @@ from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, StoreError
 from agentzaaheen.core.store.connections import AuditBuild
 from agentzaaheen.core.store.email import Mailboxes
-from agentzaaheen.core.store.email_marks import EmailMark, EmailMarks
+from agentzaaheen.core.store.email_marks import EmailMark, EmailMarks, MarkedGroup
 from agentzaaheen.core.store.email_report import EmailReportRows, NeedsYouGroup
 
 AUDIT_ACTION = "email.marked"
+UNMARK_ACTION = "email.unmarked"
 TODAY = timedelta(hours=24)  # the mailbox strip's "today"
 SUBJECT_CHARS = 200
 SENDER_CHARS = 120
 NOT_ALLOWED = "email_marks.not_allowed"
 MARKED = "email_marks.marked"
 NOTHING = "email_marks.nothing"  # no email of this workspace waits under that id (or it was marked already)
+UNMARKED = "email_marks.unmarked"
+NOT_MARKED = "email_marks.not_marked"  # no mark of this workspace to take back under that id
 
 # Why an email was flagged, in plain words: our own fixed phrases for the rule ids triage stores (the rule
 # ids of ``core.sdk.email_triage``). Rules that sort mail down (``loop.*``) never flag an email.
@@ -155,6 +163,31 @@ class NeedsYouOut(_View):
     total: int = Field(ge=0)  # groups waiting in the window (more than shown when over the limit)
     rows: tuple[NeedsYouRowOut, ...] = ()
     marked: int = 0  # how many emails this mark took off the list (0 on a read)
+    unmarked: int = 0  # how many emails an unmark put back on the list (0 on a read)
+
+
+class MarkedRowOut(_View):
+    """One row of the "Marked" list: a marked email, or a group of its repeats (``repeats`` > 1)."""
+
+    id: UUID  # the group's newest marked email: unmarking it takes back the whole group
+    mail_class: Literal["L3", "L4"]
+    received_at: datetime
+    sender: str = Field(max_length=SENDER_CHARS)  # a customer's words: plain text only
+    subject: str = Field(max_length=SUBJECT_CHARS)  # a customer's words: plain text only
+    mark: EmailMark
+    marked_by: str = Field(max_length=200)  # our own actor reference ("user:<id>"), never an address
+    marked_at: datetime
+    repeats: int = Field(ge=1)
+
+
+class MarkedOut(_View):
+    """The "Marked" list as the Email tab shows it (owners and admins only)."""
+
+    may_read: bool
+    may_mark: bool
+    window_days: int
+    total: int = Field(ge=0)
+    rows: tuple[MarkedRowOut, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,6 +215,14 @@ class EmailNeedsYou(Protocol):
         self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
     ) -> MarkResult:
         """Mark the email and its repeat group still waiting, if this person may."""
+        ...
+
+    async def unmark(self, workspace_id: UUID, principal: Principal, message_id: UUID) -> MarkResult:
+        """Take back the marks of the email's repeat group, if this person may."""
+        ...
+
+    async def marked(self, workspace_id: UUID, principal: Principal) -> MarkedOut:
+        """The marked groups for an owner or admin; nothing for anyone else."""
         ...
 
 
@@ -259,9 +300,66 @@ class EmailNeedsYouDesk:
         self._said(workspace_id, verdict, marked, principal.actor)
         return MarkResult(verdict, marked)
 
+    async def unmark(self, workspace_id: UUID, principal: Principal, message_id: UUID) -> MarkResult:
+        """Take back the marks of the email's whole repeat group, if this person may (audited)."""
+        now = self._clock()
+        db = await self._database()
+        ledger = Ledger(db, self._tenant)
+
+        def entry(verdict: str, count: int) -> AuditDraft:
+            return AuditDraft(
+                at=now,
+                actor=principal.actor,
+                action=UNMARK_ACTION,
+                outcome=AuditOutcome.DENY if verdict == NOT_ALLOWED else AuditOutcome.ALLOW,
+                reason_code=verdict,
+                correlation_id=uuid4(),
+                project_id=workspace_id,
+                target_ref=f"email_message:{message_id}",
+                details={"count": count},
+            )
+
+        if not self._may(principal, Operation.MARK_EMAIL):
+            await ledger.record(entry(NOT_ALLOWED, 0))
+            self._unsaid(workspace_id, NOT_ALLOWED, 0, principal.actor)
+            return MarkResult(NOT_ALLOWED, 0)
+        taken = await EmailMarks(db.scoped(self._tenant, workspace_id)).unmark_group(
+            message_id, audit=lambda n: ledger.chained(entry(UNMARKED if n else NOT_MARKED, n))
+        )
+        verdict = UNMARKED if taken else NOT_MARKED
+        self._unsaid(workspace_id, verdict, taken, principal.actor)
+        return MarkResult(verdict, taken)
+
+    async def marked(self, workspace_id: UUID, principal: Principal) -> MarkedOut:
+        """The marked groups of the window, for owners and admins; nothing for anyone else."""
+        may_read = self._may(principal, Operation.READ_EMAIL_DRAFT)
+        base = MarkedOut(
+            may_read=may_read,
+            may_mark=may_read and self._may(principal, Operation.MARK_EMAIL),
+            window_days=HOME_WAITING_WINDOW.days,
+            total=0,
+        )
+        if not may_read:
+            return base
+        db = await self._database()
+        found = await EmailMarks(db.scoped(self._tenant, workspace_id)).marked(
+            since=self._clock() - HOME_WAITING_WINDOW
+        )
+        return base.model_copy(update={"total": found.total, "rows": tuple(map(_marked_row, found.groups))})
+
     def _said(self, workspace_id: UUID, verdict: str, count: int, actor: str) -> None:
         say(
             self._log, "email_marked", actor=actor, count=count, project_id=str(workspace_id), verdict=verdict
+        )
+
+    def _unsaid(self, workspace_id: UUID, verdict: str, count: int, actor: str) -> None:
+        say(
+            self._log,
+            "email_unmarked",
+            actor=actor,
+            count=count,
+            project_id=str(workspace_id),
+            verdict=verdict,
         )
 
     @staticmethod
@@ -302,6 +400,20 @@ def _row(group: NeedsYouGroup, address: str | None) -> NeedsYouRowOut:
     )
 
 
+def _marked_row(group: MarkedGroup) -> MarkedRowOut:
+    return MarkedRowOut(
+        id=group.message_id,
+        mail_class="L4" if group.mail_class == "L4" else "L3",
+        received_at=group.received_at,
+        sender=clean(group.sender, SENDER_CHARS),
+        subject=clean(group.subject, SUBJECT_CHARS) or "(no subject)",
+        mark=group.mark,
+        marked_by=group.marked_by[:200],
+        marked_at=group.marked_at,
+        repeats=group.repeats,
+    )
+
+
 def email_needs_you_routes(
     app: FastAPI, needs_you: EmailNeedsYou | None, refuse_foreign: Callable[..., Any]
 ) -> None:
@@ -335,15 +447,31 @@ def email_needs_you_routes(
         page = await stored(desk.page(workspace.workspace_id, principal), workspace.slug)
         return page.model_copy(update={"marked": done.marked})
 
+    @app.post("/api/workspaces/{slug}/emails/marked/read", dependencies=[Depends(refuse_foreign)])
+    async def read_marked(workspace: InWorkspace) -> MarkedOut:
+        return await stored(ready().marked(workspace.workspace_id, acting()), workspace.slug)
+
+    @app.post("/api/workspaces/{slug}/emails/{message_id}/unmark", dependencies=[Depends(refuse_foreign)])
+    async def unmark_email(workspace: InWorkspace, message_id: UUID) -> NeedsYouOut:
+        desk, principal = ready(), acting()
+        done = await stored(desk.unmark(workspace.workspace_id, principal, message_id), workspace.slug)
+        if done.verdict == NOT_ALLOWED:
+            raise HTTPException(status_code=403, detail=NOT_ALLOWED)
+        page = await stored(desk.page(workspace.workspace_id, principal), workspace.slug)
+        return page.model_copy(update={"unmarked": done.marked})
+
 
 __all__ = [
     "AUDIT_ACTION",
     "MODEL_WORDS",
     "RULE_WORDS",
+    "UNMARK_ACTION",
     "EmailNeedsYou",
     "EmailNeedsYouDesk",
     "MarkIn",
     "MarkResult",
+    "MarkedOut",
+    "MarkedRowOut",
     "NeedsYouOut",
     "NeedsYouRowOut",
     "email_needs_you_routes",

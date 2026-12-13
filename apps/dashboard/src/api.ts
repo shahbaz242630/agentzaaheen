@@ -432,9 +432,32 @@ export const NeedsYou = z.strictObject({
   total: z.int().nonnegative(),
   rows: z.array(NeedsYouRow),
   marked: z.int().nonnegative(),
+  unmarked: z.int().nonnegative(),
 });
 export type NeedsYou = z.infer<typeof NeedsYou>;
 export type EmailMark = "dealt_with" | "not_important";
+// The "Marked" list (Undo, 13 Dec): the emails of the same window a person marked, one row per repeat group, the
+// latest marked first. Unmarking a row takes back the whole group's marks: it waits for a person again.
+export const MarkedRow = z.strictObject({
+  id: z.uuid(),
+  mail_class: z.enum(["L3", "L4"]),
+  received_at: time,
+  sender: z.string(),
+  subject: z.string(),
+  mark: z.enum(["dealt_with", "not_important"]),
+  marked_by: z.string(),
+  marked_at: time,
+  repeats: z.int().positive(),
+});
+export type MarkedRow = z.infer<typeof MarkedRow>;
+export const Marked = z.strictObject({
+  may_read: z.boolean(),
+  may_mark: z.boolean(),
+  window_days: z.int().positive(),
+  total: z.int().nonnegative(),
+  rows: z.array(MarkedRow),
+});
+export type Marked = z.infer<typeof Marked>;
 export const EmailDrafts = z.strictObject({
   waiting: z.number().int().nonnegative(),
   may_read: z.boolean(),
@@ -1700,6 +1723,10 @@ export const api = {
   emailsNeedsYou: (slug: string) => postJson(`${workspacePath(slug)}/emails/needs-you/read`, {}, NeedsYou),
   markEmail: (slug: string, id: string, mark: EmailMark) =>
     postJson(`${workspacePath(slug)}/emails/${encodeURIComponent(id)}/mark`, { mark }, NeedsYou),
+  // Undo / Unmark: takes back the marks of the email's whole repeat group; it waits for a person again.
+  unmarkEmail: (slug: string, id: string) =>
+    postJson(`${workspacePath(slug)}/emails/${encodeURIComponent(id)}/unmark`, {}, NeedsYou),
+  emailsMarked: (slug: string) => postJson(`${workspacePath(slug)}/emails/marked/read`, {}, Marked),
   emailDraftCount: async (slug: string) => (await getJson(`${workspacePath(slug)}/email-drafts`, EmailDrafts)).waiting,
   emailDrafts: (slug: string) => postJson(`${workspacePath(slug)}/email-drafts/read`, {}, EmailDrafts),
   editEmailDraft: (slug: string, id: string, body: string) =>

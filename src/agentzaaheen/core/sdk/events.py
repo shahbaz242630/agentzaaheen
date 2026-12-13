@@ -1612,6 +1612,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="A person dealt with them or found them not important; it takes them off the Needs you list "
         "and Action required, and the emails' class never changes.",
     ),
+    "email_unmarked": LogEvent(
+        "info",
+        what="A person ({actor}) took back the marks on {count} email(s) of one group in project "
+        "{project_id} ({verdict}).",
+        why="They marked it by mistake (Undo or Unmark); the emails wait for a person again, back on the "
+        "Needs you list and Action required.",
+    ),
     "email_needs_you_not_read": LogEvent(
         "warning",
         what="Could not read or mark the Email tab's waiting emails in the {workspace} workspace: {said}",

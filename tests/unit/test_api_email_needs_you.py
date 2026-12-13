@@ -20,6 +20,9 @@ from agentzaaheen.core.api.email_needs_you import (
     MARKED,
     NOT_ALLOWED,
     RULE_WORDS,
+    UNMARKED,
+    MarkedOut,
+    MarkedRowOut,
     MarkResult,
     NeedsYouOut,
     NeedsYouRowOut,
@@ -99,6 +102,8 @@ class FakeDesk:
     def __init__(self) -> None:
         self.marks: list[tuple[UUID, EmailMark]] = []
         self.verdict = MARKED
+        self.unmarks: list[UUID] = []
+        self.unverdict = UNMARKED
         self.fail: Exception | None = None
 
     async def page(self, workspace_id: UUID, principal: Principal) -> NeedsYouOut:
@@ -111,6 +116,17 @@ class FakeDesk:
     ) -> MarkResult:
         self.marks.append((message_id, mark))
         return MarkResult(self.verdict, 3 if self.verdict == MARKED else 0)
+
+    async def unmark(self, workspace_id: UUID, principal: Principal, message_id: UUID) -> MarkResult:
+        self.unmarks.append(message_id)
+        return MarkResult(self.unverdict, 3 if self.unverdict == UNMARKED else 0)
+
+    async def marked(self, workspace_id: UUID, principal: Principal) -> MarkedOut:
+        row = MarkedRowOut(
+            id=EMAIL, mail_class="L3", received_at=NOW, sender="alerts@example.com", subject="Alert",
+            mark=EmailMark.DEALT_WITH, marked_by="user:owner", marked_at=NOW, repeats=3,
+        )  # fmt: skip
+        return MarkedOut(may_read=True, may_mark=True, window_days=7, total=1, rows=(row,))
 
 
 def client(desk: FakeDesk | None) -> TestClient:
@@ -156,3 +172,17 @@ def test_only_from_our_own_page_and_without_a_store_it_says_so(desk: FakeDesk | 
     if desk is None:
         got = post(client(None), READ)
         assert (got.status_code, got.json()["detail"]) == (503, "email_marks.read_only")
+
+
+def test_the_marked_list_and_an_undo_with_how_many_came_back() -> None:
+    desk = FakeDesk()
+    c = client(desk)
+    listed = post(c, "/api/workspaces/eva/emails/marked/read").json()
+    assert (listed["total"], listed["rows"][0]["mark"], listed["rows"][0]["repeats"]) == (1, "dealt_with", 3)
+    undone = post(c, f"/api/workspaces/eva/emails/{EMAIL}/unmark")
+    assert (undone.status_code, undone.json()["unmarked"], undone.json()["marked"]) == (200, 3, 0)
+    assert desk.unmarks == [EMAIL]
+    desk.unverdict = NOT_ALLOWED
+    refused = post(c, f"/api/workspaces/eva/emails/{EMAIL}/unmark")
+    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_ALLOWED)
+    assert post(c, f"/api/workspaces/eva/emails/{EMAIL}/unmark", ours=False).status_code == 403
