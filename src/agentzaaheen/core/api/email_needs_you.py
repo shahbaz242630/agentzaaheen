@@ -18,7 +18,9 @@ Both routes sit behind the workspace door and name the person acting, so both ar
   (``email.marked``) in the same transaction, with the count and the mark, never an address or a subject;
   a refused mark is audited too.
 - ``.../emails/{id}/unmark``: **Undo** / **Unmark** (``MARK_EMAIL``; migration 0061, the Chairman's ask of
-  12 Dec): takes back the marks of the email's whole repeat group, which waits for a person again.
+  12 Dec). Undo names the click (``marked_at``, as the mark answered it): only that person's marks of that
+  moment come back, never the group's marks of other days. Unmark (no ``marked_at``) takes back the group's
+  marks on the emails the "Marked" list shows (its window). Those emails wait for a person again.
   Audited (``email.unmarked``) in the same transaction, with the count; a refused one too.
 - ``.../emails/marked/read``: the "Marked" list: the marked emails of the same window, one row per repeat
   group, the latest marked first, with which mark, who and when (owners and admins, as the list).
@@ -164,6 +166,7 @@ class NeedsYouOut(_View):
     rows: tuple[NeedsYouRowOut, ...] = ()
     marked: int = 0  # how many emails this mark took off the list (0 on a read)
     unmarked: int = 0  # how many emails an unmark put back on the list (0 on a read)
+    marked_at: datetime | None = None  # the moment of this mark: Undo names it to take back only this click
 
 
 class MarkedRowOut(_View):
@@ -196,12 +199,19 @@ class MarkResult:
 
     verdict: str
     marked: int
+    at: datetime | None = None  # the moment of the marks made (None when none were)
 
 
 class MarkIn(_View):
     """The person's mark."""
 
     mark: EmailMark
+
+
+class UnmarkIn(_View):
+    """Undo names its click (``marked_at`` from the mark's answer); Unmark on the list names none."""
+
+    marked_at: datetime | None = None
 
 
 class EmailNeedsYou(Protocol):
@@ -217,8 +227,10 @@ class EmailNeedsYou(Protocol):
         """Mark the email and its repeat group still waiting, if this person may."""
         ...
 
-    async def unmark(self, workspace_id: UUID, principal: Principal, message_id: UUID) -> MarkResult:
-        """Take back the marks of the email's repeat group, if this person may."""
+    async def unmark(
+        self, workspace_id: UUID, principal: Principal, message_id: UUID, marked_at: datetime | None
+    ) -> MarkResult:
+        """Undo one click (``marked_at``), or unmark the group within the window, if this person may."""
         ...
 
     async def marked(self, workspace_id: UUID, principal: Principal) -> MarkedOut:
@@ -298,10 +310,12 @@ class EmailNeedsYouDesk:
         )
         verdict = MARKED if marked else NOTHING
         self._said(workspace_id, verdict, marked, principal.actor)
-        return MarkResult(verdict, marked)
+        return MarkResult(verdict, marked, now if marked else None)
 
-    async def unmark(self, workspace_id: UUID, principal: Principal, message_id: UUID) -> MarkResult:
-        """Take back the marks of the email's whole repeat group, if this person may (audited)."""
+    async def unmark(
+        self, workspace_id: UUID, principal: Principal, message_id: UUID, marked_at: datetime | None
+    ) -> MarkResult:
+        """Undo one click of this person's, or unmark the group within the window, if they may (audited)."""
         now = self._clock()
         db = await self._database()
         ledger = Ledger(db, self._tenant)
@@ -316,7 +330,7 @@ class EmailNeedsYouDesk:
                 correlation_id=uuid4(),
                 project_id=workspace_id,
                 target_ref=f"email_message:{message_id}",
-                details={"count": count},
+                details={"count": count, "undo": marked_at is not None},
             )
 
         if not self._may(principal, Operation.MARK_EMAIL):
@@ -324,7 +338,10 @@ class EmailNeedsYouDesk:
             self._unsaid(workspace_id, NOT_ALLOWED, 0, principal.actor)
             return MarkResult(NOT_ALLOWED, 0)
         taken = await EmailMarks(db.scoped(self._tenant, workspace_id)).unmark_group(
-            message_id, audit=lambda n: ledger.chained(entry(UNMARKED if n else NOT_MARKED, n))
+            message_id,
+            click=None if marked_at is None else (marked_at, principal.actor),
+            since=None if marked_at is not None else now - HOME_WAITING_WINDOW,
+            audit=lambda n: ledger.chained(entry(UNMARKED if n else NOT_MARKED, n)),
         )
         verdict = UNMARKED if taken else NOT_MARKED
         self._unsaid(workspace_id, verdict, taken, principal.actor)
@@ -445,16 +462,18 @@ def email_needs_you_routes(
         if done.verdict == NOT_ALLOWED:
             raise HTTPException(status_code=403, detail=NOT_ALLOWED)
         page = await stored(desk.page(workspace.workspace_id, principal), workspace.slug)
-        return page.model_copy(update={"marked": done.marked})
+        return page.model_copy(update={"marked": done.marked, "marked_at": done.at})
 
     @app.post("/api/workspaces/{slug}/emails/marked/read", dependencies=[Depends(refuse_foreign)])
     async def read_marked(workspace: InWorkspace) -> MarkedOut:
         return await stored(ready().marked(workspace.workspace_id, acting()), workspace.slug)
 
     @app.post("/api/workspaces/{slug}/emails/{message_id}/unmark", dependencies=[Depends(refuse_foreign)])
-    async def unmark_email(workspace: InWorkspace, message_id: UUID) -> NeedsYouOut:
+    async def unmark_email(workspace: InWorkspace, message_id: UUID, unmarking: UnmarkIn) -> NeedsYouOut:
         desk, principal = ready(), acting()
-        done = await stored(desk.unmark(workspace.workspace_id, principal, message_id), workspace.slug)
+        done = await stored(
+            desk.unmark(workspace.workspace_id, principal, message_id, unmarking.marked_at), workspace.slug
+        )
         if done.verdict == NOT_ALLOWED:
             raise HTTPException(status_code=403, detail=NOT_ALLOWED)
         page = await stored(desk.page(workspace.workspace_id, principal), workspace.slug)
@@ -474,6 +493,7 @@ __all__ = [
     "MarkedRowOut",
     "NeedsYouOut",
     "NeedsYouRowOut",
+    "UnmarkIn",
     "email_needs_you_routes",
     "open_link",
     "why_flagged",

@@ -9,7 +9,8 @@ same transaction. A marked email no longer waits for a person
 
 A mark is never rewritten (no UPDATE grant): a second mark on a marked email changes nothing. It can be
 **taken back** (migration 0061, the Chairman's Undo of 12 Dec): :meth:`~EmailMarks.unmark_group` deletes the
-marks of the email's whole repeat group, so it waits for a person again; the audit log keeps the history.
+marks of one click (Undo) or of the group within a window (Unmark), so they wait for a person again;
+the audit log keeps the history.
 :meth:`~EmailMarks.marked` lists the marked groups for the Email tab's "Marked" view. A mark holds no words
 of the email: log lines name only the kind of record, never an address or a subject.
 """
@@ -51,7 +52,9 @@ WHERE m.tenant_id = $1 AND m.project_id = $2
 ON CONFLICT (tenant_id, project_id, message_id) DO NOTHING
 RETURNING message_id
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
-# Every mark of this workspace on an email in the same repeat group as email $3 (itself included): taken back.
+# The marks of this workspace on emails in the same repeat group as email $3 (itself included): taken back.
+# Undo right after a click names that click ($4 its moment, $5 its person): only the marks that click made.
+# Unmark on the "Marked" list names its window ($6): only the marks on the emails that list shows.
 _UNMARK_GROUP = f"""
 WITH target AS (
     SELECT {REPEAT_KEY} AS repeat_key FROM agentzaaheen.email_messages AS m
@@ -62,6 +65,8 @@ USING agentzaaheen.email_messages AS m
 WHERE k.tenant_id = $1 AND k.project_id = $2
     AND m.tenant_id = k.tenant_id AND m.project_id = k.project_id AND m.id = k.message_id
     AND EXISTS (SELECT 1 FROM target AS t WHERE t.repeat_key = {REPEAT_KEY})
+    AND ($4::timestamptz IS NULL OR (k.marked_at = $4 AND k.marked_by = $5))
+    AND ($6::timestamptz IS NULL OR m.received_at >= $6)
 RETURNING k.message_id
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 # The marked emails received since $3, one row per repeat group: the newest mark of the group says which mark,
@@ -145,14 +150,29 @@ class EmailMarks:
             await append_in(conn, self._key[0], audit(len(marked)))
         return len(marked)
 
-    async def unmark_group(self, message_id: UUID, *, audit: Callable[[int], AuditBuild]) -> int:
-        """Take back the marks of ``message_id``'s whole repeat group; how many were taken back.
+    async def unmark_group(
+        self,
+        message_id: UUID,
+        *,
+        click: tuple[datetime, str] | None = None,
+        since: datetime | None = None,
+        audit: Callable[[int], AuditBuild],
+    ) -> int:
+        """Take back marks in ``message_id``'s repeat group; how many were taken back.
 
-        The emails wait for a person again (their class never changed). ``audit`` is handed the count and
-        gives the entry written in the same transaction (also when nothing was marked).
+        ``click`` (the moment and the person of one mark, as :meth:`mark_group` was given them): only the
+        marks that click made (Undo), never the group's marks of other days. ``since``: only the marks on
+        emails received since then (the "Marked" list's window). The emails wait for a person again (their
+        class never changed). ``audit`` is handed the count and gives the entry written in the same
+        transaction (also when nothing was taken back).
         """
+        if click is not None:
+            require_aware(click[0])
+        if since is not None:
+            require_aware(since)
+        at, by = click if click is not None else (None, None)
         async with self._scope.write("taking back a person's mark on an email") as conn:
-            taken = await conn.fetch(_UNMARK_GROUP, *self._key, message_id)
+            taken = await conn.fetch(_UNMARK_GROUP, *self._key, message_id, at, by, since)
             await append_in(conn, self._key[0], audit(len(taken)))
         return len(taken)
 

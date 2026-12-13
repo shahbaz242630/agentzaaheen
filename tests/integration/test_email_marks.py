@@ -16,7 +16,7 @@ Every address is example.com; every name is made up here.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import asyncpg
@@ -81,11 +81,11 @@ async def _inbox(db: Database) -> dict[str, UUID]:
     }
 
 
-def _desk(db: Database) -> EmailNeedsYouDesk:
+def _desk(db: Database, at: datetime = NOW) -> EmailNeedsYouDesk:
     async def opened() -> Database:
         return db
 
-    return EmailNeedsYouDesk(opened, TENANT, clock=lambda: NOW)
+    return EmailNeedsYouDesk(opened, TENANT, clock=lambda: at)
 
 
 def test_the_list_groups_repeats_severe_first(test_db: ScratchDb) -> None:
@@ -209,7 +209,7 @@ def test_undo_takes_the_whole_group_back_and_the_marked_list_shows_it(test_db: S
             )  # both marked at the same moment here: either order
             assert all(r.marked_by == ADMIN.actor for r in listed.rows)
             # Undo from any email of the group: the three repeats wait again.
-            undone = await desk.unmark(SHOP, OWNER, ids["a3"])
+            undone = await desk.unmark(SHOP, OWNER, ids["a3"], None)
             assert (undone.verdict, undone.marked) == (UNMARKED, 3)
             rows = EmailReportRows(db.scoped(TENANT, SHOP))
             assert await rows.waiting_for_a_person(since=SINCE) == 2  # the alert group and the payment
@@ -220,7 +220,7 @@ def test_undo_takes_the_whole_group_back_and_the_marked_list_shows_it(test_db: S
             assert kept is not None
             assert kept.mail_class == "L3"  # the class never moved
             # Nothing left to take back: nothing happens. Marked again after an undo: it takes.
-            again = await desk.unmark(SHOP, OWNER, ids["a1"])
+            again = await desk.unmark(SHOP, OWNER, ids["a1"], None)
             assert (again.verdict, again.marked) == (NOT_MARKED, 0)
             remarked = await desk.mark(SHOP, OWNER, ids["a1"], EmailMark.NOT_IMPORTANT)
             assert (remarked.verdict, remarked.marked) == (MARKED, 3)
@@ -243,12 +243,53 @@ def test_only_owners_and_admins_unmark_and_never_next_door(test_db: ScratchDb) -
             await desk.mark(SHOP, OWNER, ids["pay"], EmailMark.DEALT_WITH)
             listed = await desk.marked(SHOP, MEMBER)
             assert (listed.may_read, listed.may_mark, listed.rows) == (False, False, ())
-            refused = await desk.unmark(SHOP, MEMBER, ids["pay"])
+            refused = await desk.unmark(SHOP, MEMBER, ids["pay"], None)
             assert (refused.verdict, refused.marked) == (NOT_ALLOWED, 0)
-            next_door = await desk.unmark(NEXT_DOOR, OWNER, ids["pay"])
+            next_door = await desk.unmark(NEXT_DOOR, OWNER, ids["pay"], None)
             assert (next_door.verdict, next_door.marked) == (NOT_MARKED, 0)
             assert await EmailMarks(db.scoped(TENANT, SHOP)).mark_of(ids["pay"]) is EmailMark.DEALT_WITH
             audit = [r for r in await AuditRows(db.scoped(TENANT)).all_rows() if r.action == UNMARK_ACTION]
             assert [r.reason_code for r in audit] == [NOT_ALLOWED, NOT_MARKED]
+
+    run(body())
+
+
+def test_undo_takes_back_only_that_click_never_the_marks_of_other_days(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            ids = await _inbox(db)
+            first = await _desk(db).mark(SHOP, ADMIN, ids["a1"], EmailMark.DEALT_WITH)
+            assert (first.marked, first.at) == (3, NOW)
+            # The same alert again, marked an hour later: that click marks only the new one.
+            a4 = await _sorted(db, "a4", "Alert at 9:20:00 AM", "L3", rule_ids=("high.urgent",))
+            later = _desk(db, NOW + timedelta(hours=1))
+            click = await later.mark(SHOP, ADMIN, a4, EmailMark.NOT_IMPORTANT)
+            assert (click.marked, click.at) == (1, NOW + timedelta(hours=1))
+            # Another person cannot undo that click; nor can a moment that marked nothing.
+            assert (await later.unmark(SHOP, OWNER, a4, click.at)).marked == 0
+            assert (await later.unmark(SHOP, ADMIN, a4, NOW + timedelta(minutes=5))).marked == 0
+            # Undo of that click: only the new one waits again; the three from earlier stay marked.
+            undone = await later.unmark(SHOP, ADMIN, a4, click.at)
+            assert (undone.verdict, undone.marked) == (UNMARKED, 1)
+            marks = EmailMarks(db.scoped(TENANT, SHOP))
+            assert await marks.mark_of(a4) is None
+            assert {await marks.mark_of(ids[n]) for n in ("a1", "a2", "a3")} == {EmailMark.DEALT_WITH}
+            audit = [r for r in await AuditRows(db.scoped(TENANT)).all_rows() if r.action == UNMARK_ACTION]
+            assert audit[-1].details == {"count": 1, "undo": True}
+
+    run(body())
+
+
+def test_unmark_on_the_list_takes_back_only_the_emails_it_shows(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            ids = await _inbox(db)
+            await _desk(db).mark(SHOP, ADMIN, ids["a1"], EmailMark.DEALT_WITH)
+            # Ten days on, those emails are older than the list's window: nothing there to take back.
+            weeks_on = _desk(db, NOW + timedelta(days=10))
+            assert (await weeks_on.marked(SHOP, OWNER)).rows == ()
+            gone = await weeks_on.unmark(SHOP, OWNER, ids["a1"], None)
+            assert (gone.verdict, gone.marked) == (NOT_MARKED, 0)
+            assert await EmailMarks(db.scoped(TENANT, SHOP)).mark_of(ids["a2"]) is EmailMark.DEALT_WITH
 
     run(body())
