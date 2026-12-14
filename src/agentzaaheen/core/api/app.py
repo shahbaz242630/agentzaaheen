@@ -65,7 +65,7 @@ from agentzaaheen.core.api.agent_ask import AgentAsk, ask_routes
 from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.alert_keys import AlertKeysApi, alert_key_routes
 from agentzaaheen.core.api.board import WorkspaceBoard, board_routes
-from agentzaaheen.core.api.chat_allow import ChatAllowApi, chat_allow_routes
+from agentzaaheen.core.api.chat_allow import ChatAllowApi, chat_allow_routes, open_card
 from agentzaaheen.core.api.chat_threads import ChatThreads, chat_thread_routes
 from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes, openai_key_routes
 from agentzaaheen.core.api.connections import ConnectionsDesk, connection_routes
@@ -119,6 +119,7 @@ from agentzaaheen.core.api.views import (
     ChatAnswer,
     ChatAskOut,
     ChatDoneOut,
+    ChatOpenOut,
     ChatQuestion,
     ChatStopped,
     Health,
@@ -977,7 +978,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
                 status = 409 if exc.reason_code.startswith("model.") else 502
                 raise HTTPException(status_code=status, detail=exc.reason_code) from None
             used = [*reply.used, *(d for d in documents.labels if d not in reply.used)]
-            asks, done = await asked(workspace, reply)
+            asks, done, opens = await asked(workspace, reply)
             answered = ChatAnswer(
                 model_id=chat.model_id,
                 answer=reply.answer,
@@ -985,6 +986,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
                 used=tuple(used[:8]),
                 asks=asks,
                 done=done,
+                opens=opens,
             )
             await kept(workspace, question.question, answered, sample)
         finally:
@@ -993,24 +995,25 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
 
     async def asked(
         workspace: WorkspaceRow | None, reply: ChatReply
-    ) -> tuple[tuple[ChatAskOut, ...], tuple[ChatDoneOut, ...]]:
+    ) -> tuple[tuple[ChatAskOut, ...], tuple[ChatDoneOut, ...], tuple[ChatOpenOut, ...]]:
         """Ask the person about each action the model wanted (ADR-SEC-019); none of them has run yet.
 
         A standing "Always allow" runs it now; otherwise its card goes with the answer. Asked only for
-        the signed-in person acting, never on the model's word.
+        the signed-in person acting, never on the model's word. A link (ADR-SEC-021) is only a card that
+        opens one of our screens: nothing to allow.
         """
         if not reply.wants:
-            return (), ()
+            return (), (), ()
         principal = current()
         if chat_allow is None or principal is None:
             for want in reply.wants:
                 say(log, "chat_action_refused", tool=want.name, reason="no_person")
-            return (), ()
+            return (), (), ()
         try:
             outcomes = await chat_allow.wanted(principal, workspace, reply.wants)
         except StoreError as exc:
             say(log, "chat_action_refused", tool=reply.wants[0].name, reason=exc.code.value)
-            return (), ()
+            return (), (), ()
         asks = tuple(
             ChatAskOut(
                 ask_id=o.ask.ask_id,
@@ -1026,7 +1029,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         done = tuple(
             ChatDoneOut(kind=o.kind, says=o.says, result=o.ran) for o in outcomes if o.ran is not None
         )
-        return asks, done
+        return asks, done, tuple(open_card(o) for o in outcomes if o.link is not None)
 
     def stop(where: str) -> ChatStopped:
         found = [task for task in in_chat.get(where, ()) if not task.done()]

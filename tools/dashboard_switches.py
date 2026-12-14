@@ -910,6 +910,10 @@ class LaptopSwitches:
             raise RuntimeError("the laptop database is not open")
         return self._workspaces
 
+    async def workspace_control(self) -> WorkspaceControl:
+        """The projects' rules (opens the database on first use): the chat's setup helper adds through it."""
+        return await self._workspaces_now()
+
     async def add_workspace(self, name: str, repo: str | None) -> Added:
         """Add a project, reading ``repo`` if given (no step-up: nothing in it runs or spends)."""
         return await (await self._workspaces_now()).add(

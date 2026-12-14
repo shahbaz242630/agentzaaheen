@@ -2,11 +2,12 @@
 // would happen in the server's own words, with three buttons. Nothing has happened until the person clicks: Allow
 // once does it this one time; Always allow (where offered) also lets the same action on the same target run
 // without asking in this chat, for 30 days, until revoked on Customize, Access, and needs Windows Hello. Every
-// text here is plain text, never markup.
-import { ShieldQuestion } from "lucide-react";
+// text here is plain text, never markup. The setup helper (ADR-SEC-021) adds a second card in the same frame,
+// ChatOpenCard: it only opens one of our screens (Connect), so it asks nothing and changes nothing.
+import { PlugZap, ShieldQuestion } from "lucide-react";
 import { useState } from "react";
 
-import { ApiError, api, type AskAnswer, type ChatAsk } from "../api";
+import { ApiError, api, type AskAnswer, type ChatAsk, type ChatOpen } from "../api";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY } from "./ui/controlStyles";
 
@@ -63,7 +64,9 @@ export function ChatAskCard({ ask }: { ask: ChatAsk }) {
     work.then(
       (done) => {
         const always = choice === "always" ? " It will run without asking in this chat until revoked." : "";
-        setEnded(ENDED[done.verdict] ?? `${done.result ?? "Done."}${always}`);
+        // A failure may say why in our own words (a project name already taken, say).
+        const failed = done.verdict === "chat_allow.failed" && done.result ? `Allowed, but: ${done.result}` : null;
+        setEnded(failed ?? ENDED[done.verdict] ?? `${done.result ?? "Done."}${always}`);
         setBusy(false);
       },
       (failure: unknown) => {
@@ -137,6 +140,39 @@ export function ChatAskCard({ ask }: { ask: ChatAsk }) {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+// A card that opens the Connect screen for one service in one project (ADR-SEC-021). Nothing is asked and nothing
+// changes here: the person types any key, or signs in, on that screen with Windows Hello, never in the chat.
+export function ChatOpenCard({ open, onOpen }: { open: ChatOpen; onOpen?: ((open: ChatOpen) => void) | undefined }) {
+  return (
+    <div
+      role="group"
+      aria-label="Agent Zaaheen offers a screen"
+      className="mt-2 flex max-w-full flex-col gap-2 rounded-lg border border-line-strong bg-raised px-3 py-2.5 whitespace-normal"
+    >
+      <p className="flex items-start gap-2 text-[13px] text-ink">
+        <PlugZap className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden="true" />
+        <span>{open.says}</span>
+      </p>
+      {onOpen ? (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              onOpen(open);
+            }}
+            className={BUTTON_PRIMARY}
+          >
+            Open the Connect screen
+          </button>
+        </div>
+      ) : (
+        <p className="text-xs text-muted">Open Customize, Connectors to connect it.</p>
+      )}
+      <p className="text-xs text-muted">Keys and sign-ins are never typed into the chat.</p>
     </div>
   );
 }

@@ -201,7 +201,7 @@ class ChatAskOut(_View):
 
     ask_id: UUID
     kind: str = Field(min_length=1, max_length=64)
-    says: str = Field(min_length=1, max_length=300)
+    says: str = Field(min_length=1, max_length=600)  # the setup helper's cards name the project and its cap
     may_always: bool
     once_needs_passkey: bool
     expires_at: datetime
@@ -213,6 +213,20 @@ class ChatDoneOut(_View):
     kind: str = Field(min_length=1, max_length=64)
     says: str = Field(min_length=1, max_length=300)
     result: str = Field(min_length=1, max_length=300)
+
+
+class ChatOpenOut(_View):
+    """A card that opens one of our screens (ADR-SEC-021): it changes nothing, so nothing is asked.
+
+    Today only the Connect screen, for one service (``connector``) in one project (``project``, its
+    address): the person types any key or signs in there, never in the chat.
+    """
+
+    kind: str = Field(min_length=1, max_length=64)
+    says: str = Field(min_length=1, max_length=600)
+    screen: Literal["connect"]
+    project: str = Field(pattern=_SLUG, max_length=64)
+    connector: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$", max_length=64)  # as the Connect routes
 
 
 class ChatAnswer(_View):
@@ -229,6 +243,7 @@ class ChatAnswer(_View):
     used: tuple[Annotated[str, Field(min_length=1, max_length=120)], ...] = Field(default=(), max_length=8)
     asks: tuple[ChatAskOut, ...] = Field(default=(), max_length=3)
     done: tuple[ChatDoneOut, ...] = Field(default=(), max_length=3)
+    opens: tuple[ChatOpenOut, ...] = Field(default=(), max_length=3)  # cards that open a screen (ADR-SEC-021)
 
 
 class ChatTurnOut(_View):

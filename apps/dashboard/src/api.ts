@@ -97,7 +97,7 @@ export const ModelList = z.strictObject({ models: z.array(ModelChoice) }).refine
 export const ChatAsk = z.strictObject({
   ask_id: z.uuid(),
   kind: z.string().min(1).max(64),
-  says: z.string().min(1).max(300),
+  says: z.string().min(1).max(600),
   may_always: z.boolean(),
   once_needs_passkey: z.boolean(),
   expires_at: time,
@@ -112,6 +112,17 @@ export const ChatDone = z.strictObject({
 });
 export type ChatDone = z.infer<typeof ChatDone>;
 
+// A card that opens one of our screens (ADR-SEC-021): the Connect screen for one service in one project. It changes
+// nothing, so nothing is asked; the key or sign-in is entered on that screen, never in the chat.
+export const ChatOpen = z.strictObject({
+  kind: z.string().min(1).max(64),
+  says: z.string().min(1).max(600),
+  screen: z.literal("connect"),
+  project: slug,
+  connector: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
+});
+export type ChatOpen = z.infer<typeof ChatOpen>;
+
 export const ChatAnswer = z.strictObject({
   model_id: slug,
   answer: z.string().min(1).max(4000),
@@ -119,6 +130,7 @@ export const ChatAnswer = z.strictObject({
   used: z.array(z.string().min(1).max(120)).max(8),
   asks: z.array(ChatAsk).max(3).default([]),
   done: z.array(ChatDone).max(3).default([]),
+  opens: z.array(ChatOpen).max(3).default([]),
 });
 export type ChatAnswer = z.infer<typeof ChatAnswer>;
 

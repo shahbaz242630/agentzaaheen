@@ -21,6 +21,7 @@ from uuid import UUID
 import asyncpg
 
 from agentzaaheen.core.store.db import Scoped, require_aware, written
+from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 
 Permission = Literal["read", "draft", "act"]
 
@@ -195,6 +196,28 @@ class AgentRows:
                 agent.at,
             )
             return written(added)
+
+    async def add_on(self, agent: NewAgent, change: AgentChange) -> bool:
+        """Give the workspace an agent and switch it on, in one transaction: both happen, or neither.
+
+        The database still makes it start off (the insert) and checks the switch-on's passkey step-up
+        (the update); a failure in either leaves no agent. False if it already has one for that role.
+        """
+        require_aware(agent.at, change.at, change.step_up_at)
+        async with self._scope.write("a new agent, switched on") as conn:
+            added = await conn.fetchval(
+                _ADD_AGENT, *self._key, agent.agent_id, agent.role_id, agent.version, agent.model,
+                agent.by, agent.at,
+            )  # fmt: skip
+            if added is None:
+                return written(added)
+            changed = await conn.fetchval(
+                _SET_AGENT, *self._key, agent.agent_id, change.enabled, change.cap_minor, change.by,
+                change.at, change.step_up_at,
+            )  # fmt: skip
+            if changed is None:  # pragma: no cover  # just inserted inside this transaction: always found
+                raise StoreError(StoreErrorCode.FAILED, "the new agent could not be switched on")
+            return True
 
     async def agents(self) -> list[AgentRow]:
         """Every agent of the workspace, oldest first."""

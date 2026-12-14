@@ -173,6 +173,10 @@ class AgentControl:
         """The workspace's agents of ``role_id`` that are switched on (the ones a schedule wakes)."""
         return [a for a in await self._rows(workspace_id).agents() if a.role_id == role_id and a.enabled]
 
+    async def given(self, workspace_id: UUID) -> frozenset[str]:
+        """The roles the workspace already has an agent for (a role is given at most once)."""
+        return frozenset(agent.role_id for agent in await self._rows(workspace_id).agents())
+
     async def view(self, workspace_id: UUID) -> WorkspaceAgents:
         """The workspace's switch, cap and spend this month, and each agent with its own spend."""
         rows, since = self._rows(workspace_id), month_start(self._clock())
@@ -214,6 +218,45 @@ class AgentControl:
             )
             verdict = AgentVerdict.DONE if added else AgentVerdict.ALREADY_GIVEN
         await self._audit("agents.give", verdict, principal, workspace_id, now, target=f"role:{role_id}")
+        return verdict
+
+    async def give_on(
+        self,
+        workspace_id: UUID,
+        role_id: str,
+        *,
+        principal: Principal,
+        channel: Channel,
+        step_up_at: datetime | None,
+    ) -> AgentVerdict:
+        """Give the workspace an agent for ``role_id`` and switch it on, all or nothing (ADR-SEC-021).
+
+        The same rules as giving it and then switching it on on the Agents tab, checked together
+        first: giving (``ASSIGN_AGENT``) and switching on (``RESUME``, with the passkey signed at
+        ``step_up_at``). The agent keeps no cap of its own, as the tab leaves it: it spends nothing
+        until one is set. The insert and the switch-on are one transaction.
+        """
+        now = self._clock()
+        pack = self._library.get(role_id)
+        may = all(
+            authorize(principal.role, op, channel, step_up_at=step_up_at, now=now).allowed
+            for op in (Operation.ASSIGN_AGENT, Operation.RESUME)
+        )
+        if step_up_at is None:
+            verdict = AgentVerdict.NEEDS_PASSKEY
+        elif not may:
+            verdict = AgentVerdict.NOT_ALLOWED
+        elif pack is None:
+            verdict = AgentVerdict.UNKNOWN_ROLE
+        else:
+            await RoleVersionRows(self._db.scoped(self._tenant)).put(
+                RoleVersion(pack.id, pack.version, pack.files, pack.permission, now)
+            )
+            new = NewAgent(uuid4(), pack.id, pack.version, DEFAULT_MODEL, by=principal.actor, at=now)
+            on = AgentChange(enabled=True, cap_minor=None, by=principal.actor, at=now, step_up_at=step_up_at)
+            added = await self._rows(workspace_id).add_on(new, on)
+            verdict = AgentVerdict.DONE if added else AgentVerdict.ALREADY_GIVEN
+        await self._audit("agents.give_on", verdict, principal, workspace_id, now, target=f"role:{role_id}")
         return verdict
 
     async def set_agent(  # noqa: PLR0913  # which agent, its new switch and cap, who, from where, the step-up

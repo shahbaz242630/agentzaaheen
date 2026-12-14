@@ -82,6 +82,7 @@ def test_answers_from_the_project_cards() -> None:
         "used": [],
         "asks": [],
         "done": [],
+        "opens": [],
     }
     question, facts = chat.asked[0]
     assert question == "How is revenue?"

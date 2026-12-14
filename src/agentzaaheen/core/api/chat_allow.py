@@ -27,10 +27,12 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.api.views import ChatOpenOut
 from agentzaaheen.core.api.workspaces import SLUG, visible
 from agentzaaheen.core.llm_gateway import ToolCall
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.chat_allow import AllowVerdict, Answer, Answered, GrantView, Outcome
+from agentzaaheen.core.policy.chat_setup import split_target
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
 _OK = frozenset(
@@ -146,6 +148,14 @@ def _grant_out(view: GrantView, principal: Principal) -> GrantOut:
     )
 
 
+def open_card(outcome: Outcome) -> ChatOpenOut:
+    """A link kind's card (ADR-SEC-021): the Connect screen for ``<project>/<connector>``, nothing secret."""
+    project, connector = split_target(outcome.link or "")
+    return ChatOpenOut(
+        kind=outcome.kind, says=outcome.says, screen="connect", project=project, connector=connector
+    )
+
+
 def chat_allow_routes(app: FastAPI, allow: ChatAllowApi | None, refuse_foreign: Callable[..., Any]) -> None:
     """The chat's answer routes and the grants list, each from our own page only."""
 
@@ -202,4 +212,5 @@ __all__ = [
     "OptionsIn",
     "RevokeIn",
     "chat_allow_routes",
+    "open_card",
 ]

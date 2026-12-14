@@ -408,6 +408,20 @@ describe("each project's column and its Add a service", () => {
   });
 });
 
+describe("opened from the chat's Connect card (ADR-SEC-021)", () => {
+  it("opens the wizard straight on that project's service guide, asking for nothing in the chat", async () => {
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/zaaheen/acme/guide": [[200, GUIDE]],
+    });
+    render(<ConnectorsPanel canSign startWith={{ slug: "zaaheen", connector: "acme" }} />);
+    expect(await screen.findByRole("heading", { name: "Make a read-only key at Acme Billing" })).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith("/api/connections/zaaheen/acme/guide", expect.anything());
+    const steps = screen.getByRole("list", { name: "Steps" });
+    expect(within(steps).queryByText(/Project/)).toBeNull();
+  });
+});
+
 describe("the Connect wizard", () => {
   it("goes project, service, guide, settings and key, Windows Hello, then shows the probes and live", async () => {
     const credentials = windowsHello();
