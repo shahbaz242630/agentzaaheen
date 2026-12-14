@@ -135,6 +135,13 @@ class World:
             async def addresses(self) -> frozenset[str]:
                 return world.own.get(self.where, frozenset())
 
+        class AllBoxes:
+            def __init__(self, scope: Scoped) -> None:
+                del scope
+
+            async def addresses(self) -> frozenset[str]:
+                return frozenset().union(*world.own.values())
+
         class Emails:
             def __init__(self, scope: Scoped) -> None:
                 self.where = scope.require_workspace()
@@ -195,6 +202,7 @@ class World:
         monkeypatch.setattr(module, "UserRows", Users)
         monkeypatch.setattr(module, "Mailboxes", Boxes)
         monkeypatch.setattr(module, "EmailMessages", Emails)
+        monkeypatch.setattr(module, "AllEmail", AllBoxes)
 
     def actions(self) -> list[str]:
         return [d.action for d in self.drafts]
@@ -795,27 +803,30 @@ def _sender(address: str, name: str, **headers: str) -> SenderRow:
 def test_the_names_mail_no_customer_wrote_are_found_and_taken_off(monkeypatch: pytest.MonkeyPatch) -> None:
     check, world, _, _, _ = make(monkeypatch, key=on_key())
     world.own[SHOP.workspace_id] = frozenset({"support@shop.example"})
+    world.own[CLUB.workspace_id] = frozenset({"rafa@gmail.com"})  # his personal mailbox, another project
     world.senders[SHOP.workspace_id] = [
         _sender("noreply@octohub.example", "Octohub"),  # a no-reply notice
         _sender("news@acme.example", "Acme Alerts", list_id="<news.acme.example>"),  # list mail
         _sender("alerts@status.example", "Status Desk", auto="auto-generated"),  # automated
         _sender("ines@shop.example", "Ines Colleague"),  # our own domain
         _sender("grace@customer.example", "Grace Example"),  # a person: stays
+        _sender("rafa@gmail.com", "Rafa Personal"),  # from another project's mailbox: ours
         _sender("billing-noreply@pay.example", "Grace Example"),  # the same name a person gave: stays
     ]
     run(check.seen(SHOP.workspace_id, [
         "Octohub", "Acme Alerts", "Status Desk", "Ines Colleague", "Grace Example", "Ines Owner",
+        "Rafa Personal",
     ]))  # fmt: skip  # learned before the reader left them out
     world.members = ["Ines Owner"]  # a person who joined later
     world.drafts.clear()
 
     verdict, counted = run(check.remove_not_customers(SHOP.workspace_id, dry_run=True))
-    assert (verdict, counted.names, counted.removed) == (NameCheckVerdict.DONE, 5, 5)
+    assert (verdict, counted.names, counted.removed) == (NameCheckVerdict.DONE, 6, 6)
     assert world.drafts == []
     verdict, counted = run(check.remove_not_customers(SHOP.workspace_id))
-    assert (verdict, counted.removed) == (NameCheckVerdict.DONE, 5)
+    assert (verdict, counted.removed) == (NameCheckVerdict.DONE, 6)
     assert _kinds(world, SHOP).count("full") == 1  # Grace Example's alone
-    assert world.drafts[-1].details["removed"] == 5
+    assert world.drafts[-1].details["removed"] == 6
 
     off, _, _, _, _ = make(monkeypatch)
     assert run(off.remove_not_customers(SHOP.workspace_id))[0] is NameCheckVerdict.OFF

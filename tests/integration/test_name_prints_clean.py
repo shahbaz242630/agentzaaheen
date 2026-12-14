@@ -22,7 +22,7 @@ from pydantic import SecretStr
 from agentzaaheen.core.llm_gateway import PrintKind, prints_of
 from agentzaaheen.core.policy.name_check import REMOVED, TERMINAL
 from agentzaaheen.core.store import AuditRows, NamePrints, UserRows
-from agentzaaheen.core.store.email import EmailMessages
+from agentzaaheen.core.store.email import AllEmail, EmailMessages, start_in
 from agentzaaheen.core.vault import NamePrinter, load_master_key
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.integration.test_email_store import (
@@ -39,7 +39,8 @@ from tools.name_prints import make_key
 
 PERSON = "Grace Example"
 MEMBER = "Rafa Owner"
-LEARNED = ["Octohub", "Acme Alerts", "Ines Colleague", PERSON, MEMBER]
+PERSONAL = "Rafa Personal"  # the owner writing from his personal mailbox, connected in another project
+LEARNED = ["Octohub", "Acme Alerts", "Ines Colleague", PERSON, MEMBER, PERSONAL]
 Pairs = set[tuple[str, bytes]]
 
 
@@ -102,6 +103,10 @@ def test_the_server_command_removes_names_no_customer_gave_and_keeps_a_persons(
     async def setup() -> None:
         async with open_db(url) as db:
             await _connect(db)  # the mailbox support@example.com
+            other = db.scoped(TENANT, OTHER_WORKSPACE)  # his personal mailbox, in the other project
+            async with other.write("mailbox") as conn:
+                await start_in(conn, other, "gmail", address="rafa@gmail.com", since=NOW, history_id="1")
+            assert await AllEmail(db.scoped(TENANT)).addresses() == {"support@example.com", "rafa@gmail.com"}
             emails = [
                 message("m1", sender="noreply@octohub.example", sender_name="Octohub", list_id=None),
                 message(
@@ -112,6 +117,7 @@ def test_the_server_command_removes_names_no_customer_gave_and_keeps_a_persons(
                 ),  # our domain
                 message("m4", sender="grace@client.example", sender_name=PERSON, list_id=None),  # a person
                 message("m5", sender="no-reply@billing.example", sender_name=PERSON, list_id=None),
+                message("m6", sender="rafa@gmail.com", sender_name=PERSONAL, list_id=None),
             ]
             await EmailMessages(db.scoped(TENANT, PROJECT)).save_poll(
                 "gmail", emails, history_id=None, code="email.read_ok", at=NOW, audit=None
@@ -148,11 +154,11 @@ def test_the_server_command_removes_names_no_customer_gave_and_keeps_a_persons(
     here, there, details, actors = run(state())
     # Where the emails are, only the person's name stays (with every first-word hint, which alone never
     # matches); the other project kept no emails, so only our own person's name went there.
-    assert here == every - _whole(["Octohub", "Acme Alerts", "Ines Colleague", MEMBER], printer)
+    assert here == every - _whole(["Octohub", "Acme Alerts", "Ines Colleague", MEMBER, PERSONAL], printer)
     assert there == every - _whole([MEMBER], printer)
     assert len(details) == 2
     assert set(actors) == {TERMINAL}
-    assert "'removed': 4" in "".join(details)
+    assert "'removed': 5" in "".join(details)
 
     stdin = io.StringIO("Octohub\nAcme Alerts\n\n")
     assert cli.main(["--names-from-stdin", *key], prepare=prepared, tenant=TENANT, stdin=stdin) == 0

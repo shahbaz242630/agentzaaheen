@@ -362,6 +362,7 @@ def test_the_readers_store_reads_saves_and_stops_behind_each_wall(test_db: Scrat
             store = StoreMail(db.scoped(TENANT), Ledger(db, TENANT), opener, frozenset({"gmail"}))
             [row] = await store.live()
             assert await store.slug(row) == f"w-{PROJECT.hex}"
+            assert await store.own_addresses() == {"support@example.com"}  # every workspace's mailboxes
             box = await store.mailbox(row)
             assert box is not None
             assert box.address == "support@example.com"

@@ -13,7 +13,7 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.sdk.email import MailMessage
-from tests.unit.test_runner_email_poll import WORKSPACE, _Gmail, _Ids, _Store, mail, poller, run
+from tests.unit.test_runner_email_poll import WORKSPACE, _Gmail, _Ids, _Store, mail, poller, row, run
 
 
 def named(message_id: str, name: str | None, **update: object) -> MailMessage:
@@ -87,3 +87,40 @@ def test_only_people_outside_our_team_are_handed_over() -> None:
     gmail = _Gmail(history=_Ids(tuple(messages), "120"), messages=dict(messages))
     run(poller(_Store(), gmail=gmail, sender_names=seen).round())
     assert sorted(handed) == sorted([made_up(4), made_up(5), made_up(6)])
+
+
+def test_a_sender_at_any_of_the_tenants_mailboxes_is_never_handed_over_and_they_are_read_once_a_round() -> (
+    None
+):
+    handed: list[str] = []
+
+    async def seen(workspace_id: UUID, names: Sequence[str]) -> int:
+        handed.extend(names)
+        return len(names)
+
+    messages = {
+        "m1": named("m1", "Rafa Owner", sender="owner@gmail.com"),  # his personal mailbox, another workspace
+        "m2": named("m2", made_up(7), sender="grace@gmail.com"),  # a stranger on the same public domain
+    }
+    store = _Store(rows=[row(), row()], ours=frozenset({"support@example.com", "owner@gmail.com"}))
+    gmail = _Gmail(history=_Ids(tuple(messages), "120"), messages=dict(messages))
+    run(poller(store, gmail=gmail, sender_names=seen).round())
+    assert set(handed) == {made_up(7)}
+    assert store.ours_read == 1  # once a round, not once a mailbox or an email
+
+
+def test_when_our_own_addresses_cannot_be_read_no_name_is_learned_and_reading_goes_on(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    handed: list[str] = []
+
+    async def seen(workspace_id: UUID, names: Sequence[str]) -> int:
+        handed.extend(names)
+        return len(names)
+
+    store = _Store(ours_fail=True)
+    run(poller(store, gmail=_Gmail(messages={"m1": named("m1", made_up(8))}), sender_names=seen).round())
+    assert handed == []
+    assert len(store.saved) == 1  # the email itself was kept
+    assert "list our own addresses" in capsys.readouterr().err
+    run(poller(_Store()).round())  # no hook: the addresses are not even read

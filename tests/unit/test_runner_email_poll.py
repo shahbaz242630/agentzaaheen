@@ -76,6 +76,9 @@ class _Store:
     said: list[tuple[str, object]] = field(default_factory=list)
     saved: list[tuple[list[str], str | None, int]] = field(default_factory=list)
     rotation_kept: bool = True
+    ours: frozenset[str] = frozenset({"support@example.com"})  # every mailbox of the tenant
+    ours_fail: bool = False
+    ours_read: int = 0
 
     async def live(self) -> Sequence[ConnectionRow]:
         if self.live_fails:
@@ -129,6 +132,12 @@ class _Store:
     async def blank_expired(self, at: datetime) -> int:
         self.said.append(("blank", at))
         return self.blanked
+
+    async def own_addresses(self) -> frozenset[str]:
+        self.ours_read += 1
+        if self.ours_fail:
+            raise RuntimeError("database down")
+        return self.ours
 
 
 class _Google:

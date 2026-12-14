@@ -79,7 +79,7 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
     WorkspaceRows,
 )
-from agentzaaheen.core.store.email import EmailMessages, Mailboxes
+from agentzaaheen.core.store.email import AllEmail, EmailMessages, Mailboxes
 
 TURNED_ON = "name_check.turned_on"
 FILLED = "name_check.filled"
@@ -543,8 +543,8 @@ class NameCheck:
 
         Read from the emails still kept there (their bodies' 30 days): each name given on mail no person
         outside our team wrote (:func:`~agentzaaheen.core.sdk.email_triage.from_a_person`: automated mail,
-        list mail, our own address or domain), unless a person outside our team gave that same name on
-        another email; and our own people's names (the members' display names).
+        list mail, our own address or domain, or any mailbox the tenant connected), unless a person
+        outside our team gave that same name on another email; and our own people's display names.
         """
         printer = self._key.printer
         names: list[str] = []
@@ -552,12 +552,13 @@ class NameCheck:
             db = await self._database()
             here = db.scoped(self._tenant, workspace_id)
             own = await Mailboxes(here).addresses()
+            ours = await AllEmail(db.scoped(self._tenant)).addresses()  # every workspace's mailboxes
             people: list[str] = []
             machines: list[str] = []
             for row in await EmailMessages(here).senders():
                 facts = MailFacts(sender=row.sender, subject="", body=None, auto_submitted=row.auto_submitted,
                                   list_id=row.list_id, precedence=row.precedence)  # fmt: skip
-                (people if from_a_person(facts, own) else machines).append(row.sender_name)
+                (people if from_a_person(facts, own, ours=ours) else machines).append(row.sender_name)
             by_people = whole_prints(people, printer)
             names = [name for name in machines if not whole_prints([name], printer) & by_people]
             names += await self._members(db)

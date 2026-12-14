@@ -255,6 +255,10 @@ class MailStore(Protocol):
         """Blank every body whose 30 days are up; how many."""
         ...
 
+    async def own_addresses(self) -> frozenset[str]:
+        """Every connected mailbox's address in the tenant, in every workspace (our own addresses)."""
+        ...
+
 
 class AfterPoll(Protocol):
     """What runs on a mailbox after its poll (``core.runner.email_triage.TriageJob``, ADR-045 E3)."""
@@ -304,6 +308,8 @@ class MailPoller:
         self._sender_names = sender_names
         self._sends = sends
         self._blanked_at: datetime | None = None
+        # Every mailbox address of the tenant, read once per round: their senders are never customers.
+        self._ours: frozenset[str] | None = None
         self._log = get_logger("agentzaaheen.email")
 
     async def run(self) -> None:
@@ -317,7 +323,9 @@ class MailPoller:
 
     async def round(self) -> None:
         """Poll each live sign-in connection once, then blank expired bodies if an hour has passed."""
-        for row in await self._store.live():
+        rows = await self._store.live()
+        self._ours = await self._our_addresses() if self._sender_names is not None else None
+        for row in rows:
             if row.connector not in self._readers:
                 continue
             try:
@@ -373,6 +381,14 @@ class MailPoller:
             except Exception as exc:  # noqa: BLE001  # settling failing never stops reading
                 say(self._log, "email_poller_failed", stage="settle sends", kind=type(exc).__name__)
 
+    async def _our_addresses(self) -> frozenset[str] | None:
+        """The tenant's own mailbox addresses for this round; ``None`` (names wait) if they cannot be read."""
+        try:
+            return await self._store.own_addresses()
+        except Exception as exc:  # noqa: BLE001  # names are not learned this round; reading goes on
+            say(self._log, "email_poller_failed", stage="list our own addresses", kind=type(exc).__name__)
+            return None
+
     async def _names_seen(
         self, row: ConnectionRow, mailbox: MailboxRow, messages: Sequence[MailMessage], project: str
     ) -> None:
@@ -381,8 +397,13 @@ class MailPoller:
         Only people outside our team (:func:`~agentzaaheen.core.sdk.email_triage.from_a_person`): never the
         name of a newsletter, a no-reply notice ("GitHub", "Google") or our own mailbox's domain.
         """
+        ours = self._ours
+        if ours is None:  # not read this round (or a poll outside a round): never learn without them
+            return
         own = frozenset({mailbox.address})
-        names = [m.sender_name for m in messages if m.sender_name and from_a_person(_facts(m), own)]
+        names = [
+            m.sender_name for m in messages if m.sender_name and from_a_person(_facts(m), own, ours=ours)
+        ]
         if self._sender_names is None or not names:
             return
         try:
@@ -606,6 +627,10 @@ class StoreMail:
     async def blank_expired(self, at: datetime) -> int:
         """Blank expired bodies in every workspace."""
         return await AllEmail(self._scope).blank_expired(at)
+
+    async def own_addresses(self) -> frozenset[str]:
+        """Every connected mailbox's address in every workspace of the tenant."""
+        return await AllEmail(self._scope).addresses()
 
     def _draft(  # each is a separate audit field
         self,

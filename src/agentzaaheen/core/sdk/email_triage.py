@@ -449,7 +449,9 @@ def _domain(address: str) -> str:
     return address.rpartition("@")[2].strip().lower().rstrip(".")
 
 
-def from_a_person(facts: MailFacts, own_addresses: frozenset[str]) -> bool:
+def from_a_person(
+    facts: MailFacts, own_addresses: frozenset[str], *, ours: frozenset[str] = frozenset()
+) -> bool:
     """Whether a person outside our own team wrote this email: only their names are customers' names.
 
     The customer-name check learns the name each sender gave (14 Dec 2026: it had learned "GitHub",
@@ -457,15 +459,19 @@ def from_a_person(facts: MailFacts, own_addresses: frozenset[str]) -> bool:
     person's: what the loop rules call list mail or automated mail, or our own address
     (:data:`NOT_A_PERSON_RULES`); nor a sender on the connected mailbox's own domain (a colleague),
     unless that domain is a public mail service strangers share (:data:`PUBLIC_MAIL_DOMAINS`) or the
-    email came through a group of ours (a customer writing to team@ may arrive "via" our domain).
+    email came through a group of ours (a customer writing to team@ may arrive "via" our domain). Nor a
+    sender at ``ours``: every mailbox the tenant connected, in any workspace (the owner writing from his
+    personal mailbox to another workspace's team@ is not a customer).
     """
     settings = TriageSettings(own_addresses=own_addresses)
     if {hit.rule_id for hit in _loop_hits(facts, settings)} & NOT_A_PERSON_RULES:
         return False
+    if facts.sender.strip().lower() in {address.strip().lower() for address in ours}:
+        return False
     if facts.list_id and _own_list(facts.list_id, own_addresses):
         return True
-    ours = {_domain(a) for a in own_addresses if "@" in a} - PUBLIC_MAIL_DOMAINS
-    return _domain(facts.sender) not in ours
+    domains = {_domain(a) for a in own_addresses if "@" in a} - PUBLIC_MAIL_DOMAINS
+    return _domain(facts.sender) not in domains
 
 
 def _severe_hits(facts: MailFacts, text: str) -> list[RuleHit]:

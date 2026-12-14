@@ -337,5 +337,14 @@ class AllEmail:
             total += await EmailMessages(self._scope.within(workspace_id)).blank_expired(now)
         return total
 
+    async def addresses(self) -> frozenset[str]:
+        """Every connected mailbox's address in every workspace, archived ones too (all our own addresses)."""
+        rows = WorkspaceRows(self._scope)
+        ids = sorted({w.workspace_id for w in [*await rows.workspaces(), *await rows.archived()]})
+        found: set[str] = set()
+        for workspace_id in ids:
+            found |= await Mailboxes(self._scope.within(workspace_id)).addresses()
+        return frozenset(found)
+
 
 __all__ = ["AllEmail", "EmailMessages", "MailboxRow", "Mailboxes", "SenderRow", "start_in"]
