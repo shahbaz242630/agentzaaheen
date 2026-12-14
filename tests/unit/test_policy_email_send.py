@@ -941,3 +941,59 @@ def test_every_code_has_plain_words() -> None:
     for words in SAYS.values():
         assert words[:1].isupper()
         assert words.endswith(".")
+
+
+# ---- shared mailboxes (ADR-SEC-020) ---------------------------------------------------------------------
+
+
+def _outlook_world() -> _World:
+    world = _World(kind="microsoft")
+    world.pool.target = target_row(internet_message_id=None)
+    world.pool.connection = connection_row(settings={"client_id": CLIENT_ID, "tenant": "common"})
+    world.provider.answers["fake-refresh-sender"] = grant(
+        frozenset({"Mail.Send", "User.Read", "offline_access"})
+    )
+    reader = frozenset({"Mail.Read", "User.Read"})
+    world.plan = SendPlan(
+        "gmail", "microsoft", reader, world.provider, world.reads, world.sender,
+        tenants=lambda _t: world.provider, shared_scopes=frozenset({"Mail.Read.Shared"}),
+    )  # fmt: skip
+    return world
+
+
+def test_a_reply_to_an_email_of_a_shared_mailbox_is_refused_before_any_network_call() -> None:
+    world = _outlook_world()
+    world.pool.target = target_row(internet_message_id=None, mailbox="help@example.com")
+    refused_without_sending(world, SendCode.SHARED_MAILBOX)
+    assert world.provider.refreshed == []  # no token was even refreshed
+    assert world.reads.asked == []
+    assert "shared mailbox" in SAYS[SendCode.SHARED_MAILBOX]
+    with pytest.raises(PasskeyError) as caught:
+        run(world.sending.options(WORKSPACE, world.action_id, OWNER))
+    assert caught.value.code == SendCode.SHARED_MAILBOX.value
+    assert world.hello.purposes == []
+
+
+def test_an_opted_in_reader_sends_when_its_grant_is_exactly_its_set() -> None:
+    world = _outlook_world()
+    world.pool.mailbox = mailbox_row(shared_read=True)
+    world.provider.answers["fake-refresh-reader"] = grant(
+        frozenset({"Mail.Read", "User.Read", "Mail.Read.Shared"})
+    )
+    assert world.send().code is SendCode.SENT
+
+
+@pytest.mark.parametrize(
+    ("opted_in", "reader"),
+    [
+        (False, frozenset({"Mail.Read", "User.Read", "Mail.Read.Shared"})),  # never asked for it
+        (True, frozenset({"Mail.Read", "User.Read"})),  # asked for it, no longer holds it
+    ],
+)
+def test_a_reader_grant_that_is_not_exactly_its_set_stops_the_send(
+    opted_in: bool, reader: frozenset[str]
+) -> None:
+    world = _outlook_world()
+    world.pool.mailbox = mailbox_row(shared_read=opted_in)
+    world.provider.answers["fake-refresh-reader"] = grant(reader)
+    refused_without_sending(world, SendCode.READER_SCOPES)

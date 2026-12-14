@@ -162,8 +162,8 @@ class TriageStore(Protocol):
         """Emails of this mailbox with no class yet, oldest first."""
         ...
 
-    async def own_address(self, row: ConnectionRow) -> str | None:
-        """The connected mailbox's own address (its own sends are L0)."""
+    async def own_addresses(self, row: ConnectionRow) -> frozenset[str]:
+        """The connection's own addresses: its mailbox's and its shared ones' (their own sends are L0)."""
         ...
 
     async def settings(self, row: ConnectionRow) -> TriageSettings:
@@ -265,9 +265,9 @@ class TriageJob:
         self, row: ConnectionRow, project: str, items: Sequence[WaitingEmail], started: float
     ) -> tuple[int, int]:
         """Classify ``items`` within the round's time; how many got a class, and how many wait."""
-        own = await self._store.own_address(row)
+        own = await self._store.own_addresses(row)
         lists = await self._store.settings(row)
-        settings = replace(lists, own_addresses=frozenset({own}) if own else frozenset())
+        settings = replace(lists, own_addresses=own)
         label = RULES_ONLY if self._classifier is None else self._classifier.label
         ruled = [(item, rule_verdict(facts_of(item), settings)) for item in items]
         # severe first (mail that needs no reply is never severe); else oldest first
@@ -357,10 +357,9 @@ class StoreTriage:
         """Emails of this mailbox with no class yet."""
         return await EmailTriageRows(self._here(row)).waiting(row.connector, limit)
 
-    async def own_address(self, row: ConnectionRow) -> str | None:
-        """The mailbox's own address."""
-        mailbox = await Mailboxes(self._here(row)).get(row.connector)
-        return None if mailbox is None else mailbox.address
+    async def own_addresses(self, row: ConnectionRow) -> frozenset[str]:
+        """The mailbox's own address and its shared mailboxes' (ADR-SEC-020)."""
+        return await Mailboxes(self._here(row)).addresses_of(row.connector)
 
     async def settings(self, row: ConnectionRow) -> TriageSettings:
         """The workspace's lists, read at each round (a change counts from the next poll)."""

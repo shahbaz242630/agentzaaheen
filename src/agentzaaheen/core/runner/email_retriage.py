@@ -78,8 +78,8 @@ class RetriageStore(Protocol):
         """This mailbox's emails waiting for another look, newest first."""
         ...
 
-    async def own_address(self, row: ConnectionRow) -> str | None:
-        """The connected mailbox's own address (its own sends are L0)."""
+    async def own_addresses(self, row: ConnectionRow) -> frozenset[str]:
+        """The connection's own addresses: its mailbox's and its shared ones' (their own sends are L0)."""
         ...
 
     async def settings(self, row: ConnectionRow) -> TriageSettings:
@@ -145,9 +145,9 @@ class RetriageJob:
         items = await self._store.asked(row, self._per_round)
         if not items:
             return 0
-        own = await self._store.own_address(row)
+        own = await self._store.own_addresses(row)
         lists = await self._store.settings(row)
-        settings = replace(lists, own_addresses=frozenset({own}) if own else frozenset())
+        settings = replace(lists, own_addresses=own)
         where = _Where(row, project, settings, classifier.label)
         started = self._monotonic()
         ends: list[_Look] = []

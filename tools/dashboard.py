@@ -1285,6 +1285,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             if switches is not None
             else None
         ),
+        # The Email tab's shared mailboxes of an Outlook connection (ADR-SEC-020, 0063)
+        email_shared=email.shared() if email is not None else None,
         # The Email tab's "Needs you" list, and Dealt with / Not important (0058)
         email_needs_you=(
             EmailNeedsYouDesk(switches.database, laptop_db.LAPTOP_TENANT, clock=clock)

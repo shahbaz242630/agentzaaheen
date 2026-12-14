@@ -32,6 +32,17 @@ token kept in ``sync_cursor``; when Microsoft no longer knows that token, the
 Inbox is read again from the connect time (at most :data:`BACKFILL` back) and
 emails already kept are left as they are.
 
+**Shared mailboxes (ADR-SEC-020).** A connection whose owner chose "Also read shared
+mailboxes" must hold exactly the reader's scopes and ``Mail.Read.Shared`` at every refresh;
+one that did not must hold the reader's alone (``Mail.Read.Shared`` is then one too many:
+refused as wider). After the connected mailbox's read, each shared mailbox its owner listed
+is read the same way, with the same token: Inbox only, new mail only, its own delta cursor,
+the same cut-down, triage and name check; each email records the shared mailbox it came
+from. A failure on one (its access was taken away, its cursor was lost) is written down on
+that one only (its ``last_poll_code``) and never stops the connected mailbox or the others;
+a lost cursor starts again from now (at most :data:`BACKFILL` back), like the main one.
+Their addresses count as the team's own (never learned as customers' names).
+
 Once an hour every email body older than 30 days is blanked (archived
 workspaces included). Log lines and audit entries carry counts, codes and the
 project's slug: never an address, a subject or a body.
@@ -44,7 +55,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 from uuid import UUID, uuid4
 
 from pydantic import SecretStr
@@ -60,10 +71,10 @@ from agentzaaheen.core.policy.email_connect import (
 )
 from agentzaaheen.core.registry.connectors import OAUTH_SLOTS
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, elapsed_ms, get_logger, say
-from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenGrant, judge_grant
+from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenGrant, asked_scopes, judge_grant
 from agentzaaheen.core.sdk.email_triage import MailFacts, from_a_person
 from agentzaaheen.core.store import AllConnections, ConnectionRow, Connections, Scoped, SlotKey, WorkspaceRows
-from agentzaaheen.core.store.email import AllEmail, EmailMessages, Mailboxes, MailboxRow
+from agentzaaheen.core.store.email import AllEmail, EmailMessages, Mailboxes, MailboxRow, SharedMailboxRow
 
 EVERY = timedelta(minutes=5)
 BLANK_EVERY = timedelta(hours=1)
@@ -140,13 +151,20 @@ class DeltaIds(Protocol):
 
 @runtime_checkable
 class DeltaReads(Protocol):
-    """A mailbox read by delta query (``core.net.outlook.OutlookClient`` in real use, E2)."""
+    """A mailbox read by delta query (``core.net.outlook.OutlookClient`` in real use, E2).
 
-    async def delta(self, token: SecretStr, cursor: str | None, since: datetime) -> DeltaIds | None:
+    ``mailbox``: a shared mailbox's address (ADR-SEC-020), or ``None`` for the connected mailbox itself.
+    """
+
+    async def delta(
+        self, token: SecretStr, cursor: str | None, since: datetime, *, mailbox: str | None = None
+    ) -> DeltaIds | None:
         """One page of Inbox messages created since ``cursor`` (or ``since``); ``None`` if it is lost."""
         ...
 
-    async def message(self, token: SecretStr, message_id: str) -> MailMessage | None:
+    async def message(
+        self, token: SecretStr, message_id: str, *, mailbox: str | None = None
+    ) -> MailMessage | None:
         """One email, cut down; ``None`` if gone or not kept."""
         ...
 
@@ -157,6 +175,7 @@ class Reader:
 
     ``kind`` is the provider (how scopes are compared, whether refresh tokens rotate); ``tenants`` gives a
     provider whose addresses name the customer's directory (Microsoft) its calls for one directory.
+    ``shared_scopes`` is what "Also read shared mailboxes" adds to ``scopes`` (ADR-SEC-020).
     """
 
     connector: str
@@ -165,6 +184,12 @@ class Reader:
     reads: MailReads | DeltaReads = field(repr=False)
     kind: str = "google"
     tenants: Callable[[str], OAuthProvider] | None = field(default=None, repr=False)
+    shared_scopes: frozenset[str] = frozenset()
+
+    def scopes_for(self, mailbox: MailboxRow | None) -> frozenset[str]:
+        """What a refreshed grant must hold, exactly, for this connection's choice (base alone if unknown)."""
+        opted_in = mailbox is not None and mailbox.shared_read
+        return asked_scopes(self.scopes, self.shared_scopes, opted_in=opted_in)
 
     def provider_for(self, tenant: object) -> OAuthProvider:
         """The provider's calls for one connection's directory (or the plain ones)."""
@@ -259,6 +284,27 @@ class MailStore(Protocol):
         """Every connected mailbox's address in the tenant, in every workspace (our own addresses)."""
         ...
 
+    async def shared(self, row: ConnectionRow) -> Sequence[SharedMailboxRow]:
+        """The shared mailboxes listed on the connection (ADR-SEC-020)."""
+        ...
+
+    async def save_shared(  # noqa: PLR0913  # which, what was read, where to go on, when, and the counts
+        self,
+        row: ConnectionRow,
+        address: str,
+        messages: Sequence[MailMessage],
+        *,
+        cursor: str,
+        at: datetime,
+        skipped: int,
+    ) -> int | None:
+        """Keep what one shared mailbox's read gave; how many were new (``None``: removed meanwhile)."""
+        ...
+
+    async def shared_polled(self, row: ConnectionRow, address: str, code: str, at: datetime) -> None:
+        """Write down how one shared mailbox's read ended when nothing was saved."""
+        ...
+
 
 class AfterPoll(Protocol):
     """What runs on a mailbox after its poll (``core.runner.email_triage.TriageJob``, ADR-045 E3)."""
@@ -350,14 +396,14 @@ class MailPoller:
                 say(self._log, "email_bodies_blanked", count=blanked)
 
     async def poll(self, row: ConnectionRow) -> None:
-        """One mailbox: a fresh token (scopes checked again), then its new Inbox mail."""
+        """One mailbox: a fresh token (scopes checked again), its new Inbox mail, then its shared ones."""
         started = time.monotonic()
         reader = self._readers[row.connector]
         project, now = await self._store.slug(row), self._clock()
-        token = await self._token(row, reader, project, now)
+        mailbox = await self._store.mailbox(row)  # its permission set says which scopes the grant must hold
+        token = await self._token(row, reader, project, now, reader.scopes_for(mailbox))
         if token is None:
             return
-        mailbox = await self._store.mailbox(row)
         if mailbox is None:
             await self._failed(row, project, NO_MAILBOX, now)
             return
@@ -365,17 +411,20 @@ class MailPoller:
             batch = await self._new_mail(reader, token, mailbox, now)
         except SourceError as exc:
             await self._failed(row, project, exc.reason_code, now)
-            return
-        messages, skipped = batch.messages, batch.skipped
-        if batch.cursor is None:
-            added = await self._store.save(row, messages, batch.history_id, now, skipped)
-        else:
-            added = await self._store.save(row, messages, None, now, skipped, cursor=batch.cursor)
-        # Every completed poll says so, quiet ones too: the line is how anyone sees the reader is alive.
-        say(self._log, "email_polled", source=row.connector, project=project, count=added, skipped=skipped,
-            duration_ms=elapsed_ms(started))  # fmt: skip
-        await self._names_seen(row, mailbox, messages, project)
-        if self._sends is not None:
+            batch = None
+        if batch is not None:
+            messages, skipped = batch.messages, batch.skipped
+            if batch.cursor is None:
+                added = await self._store.save(row, messages, batch.history_id, now, skipped)
+            else:
+                added = await self._store.save(row, messages, None, now, skipped, cursor=batch.cursor)
+            # Every completed poll says so, quiet ones too: the line is how anyone sees the reader is alive.
+            say(self._log, "email_polled", source=row.connector, project=project, count=added,
+                skipped=skipped, duration_ms=elapsed_ms(started))  # fmt: skip
+            await self._names_seen(row, mailbox, messages, project)
+        if mailbox.shared_read and reader.shared_scopes and isinstance(reader.reads, DeltaReads):
+            await self._read_shared(row, reader.reads, token, mailbox, (project, now))
+        if batch is not None and self._sends is not None:
             try:  # with the same fresh read token: sends that may have left are settled, the sender checked
                 await self._sends.after_read(row.project_id, row.connector, token)
             except Exception as exc:  # noqa: BLE001  # settling failing never stops reading
@@ -389,18 +438,92 @@ class MailPoller:
             say(self._log, "email_poller_failed", stage="list our own addresses", kind=type(exc).__name__)
             return None
 
+    async def _read_shared(
+        self,
+        row: ConnectionRow,
+        reads: DeltaReads,
+        token: SecretStr,
+        mailbox: MailboxRow,
+        where: tuple[str, datetime],
+    ) -> None:
+        """Each shared mailbox listed on the connection in turn; one failing never stops the rest."""
+        try:
+            listed = await self._store.shared(row)
+        except Exception as exc:  # noqa: BLE001  # the connected mailbox was read; these wait for next round
+            say(self._log, "email_poller_failed", stage="list the shared mailboxes", kind=type(exc).__name__)
+            return
+        for box in listed:
+            try:
+                await self._one_shared(row, reads, token, mailbox, box=box, where=where)
+            except Exception as exc:  # noqa: BLE001  # one shared mailbox's failure never stops the others
+                say(
+                    self._log, "email_poller_failed", stage="read one shared mailbox", kind=type(exc).__name__
+                )
+
+    async def _one_shared(  # noqa: PLR0913  # the connection, its reads and token, both mailboxes, where
+        self,
+        row: ConnectionRow,
+        reads: DeltaReads,
+        token: SecretStr,
+        mailbox: MailboxRow,
+        *,
+        box: SharedMailboxRow,
+        where: tuple[str, datetime],
+    ) -> None:
+        """One shared mailbox's new Inbox mail, from its own cursor (lost: from its start again)."""
+        started = time.monotonic()
+        project, now = where
+        start = max(box.since, now - BACKFILL)
+        try:
+            page = (
+                await reads.delta(token, box.sync_cursor, start, mailbox=box.address)
+                if box.sync_cursor
+                else None
+            )
+            if page is None:  # first read, or Microsoft no longer knows the token: from its start again
+                page = await reads.delta(token, None, start, mailbox=box.address)
+            if page is None:
+                raise SourceError(SourceErrorCode.BAD_RESPONSE, "a fresh delta read was refused as lost")
+            messages, skipped = await self._read_each(reads, token, page.ids, box.since, box.address)
+        except SourceError as exc:
+            await self._store.shared_polled(row, box.address, exc.reason_code, now)
+            say(
+                self._log,
+                "email_shared_poll_failed",
+                source=row.connector,
+                project=project,
+                code=exc.reason_code,
+            )
+            return
+        skipped += page.over
+        added = await self._store.save_shared(
+            row, box.address, messages, cursor=page.cursor, at=now, skipped=skipped
+        )
+        if added is None:  # the owner removed it meanwhile: nothing was kept
+            return
+        say(self._log, "email_shared_polled", source=row.connector, project=project, count=added,
+            skipped=skipped, duration_ms=elapsed_ms(started))  # fmt: skip
+        await self._names_seen(row, mailbox, messages, project, also=box.address)
+
     async def _names_seen(
-        self, row: ConnectionRow, mailbox: MailboxRow, messages: Sequence[MailMessage], project: str
+        self,
+        row: ConnectionRow,
+        mailbox: MailboxRow,
+        messages: Sequence[MailMessage],
+        project: str,
+        *,
+        also: str | None = None,
     ) -> None:
         """Hand the names people gave to the customer-name check (the list keeps fingerprints only).
 
         Only people outside our team (:func:`~agentzaaheen.core.sdk.email_triage.from_a_person`): never the
-        name of a newsletter, a no-reply notice ("GitHub", "Google") or our own mailbox's domain.
+        name of a newsletter, a no-reply notice ("GitHub", "Google") or our own mailbox's domain. ``also``:
+        the shared mailbox the emails came to, one of our own addresses too (ADR-SEC-020).
         """
         ours = self._ours
         if ours is None:  # not read this round (or a poll outside a round): never learn without them
             return
-        own = frozenset({mailbox.address})
+        own = frozenset({mailbox.address} if also is None else {mailbox.address, also})
         names = [
             m.sender_name for m in messages if m.sender_name and from_a_person(_facts(m), own, ours=ours)
         ]
@@ -412,9 +535,9 @@ class MailPoller:
             say(self._log, "email_sender_names_failed", workspace=project, kind=type(exc).__name__)
 
     async def _token(
-        self, row: ConnectionRow, reader: Reader, project: str, now: datetime
+        self, row: ConnectionRow, reader: Reader, project: str, now: datetime, wanted: frozenset[str]
     ) -> SecretStr | None:
-        """A fresh access token whose grant is still exactly the reader's; ``None`` (handled) otherwise."""
+        """A fresh access token whose grant is still exactly ``wanted``; ``None`` (handled) otherwise."""
         client_id = row.settings.get("client_id")
         refresh = await self._store.secret(row, REFRESH_SLOT)
         secret = await self._store.secret(row, SECRET_SLOT)
@@ -438,7 +561,7 @@ class MailPoller:
                     self._log, "email_reconnect_needed", source=row.connector, project=project, count=failures
                 )
             return None
-        verdict = judge_grant(reader.kind, reader.scopes, answer.scopes)
+        verdict = judge_grant(reader.kind, wanted, answer.scopes)
         if verdict is ScopeVerdict.EXTRA:  # wider than read-only: stop at once, cancel it, keep nothing
             try:
                 revoked = await provider.revoke(refresh)
@@ -498,22 +621,39 @@ class MailPoller:
                 ids, history = listed.ids, (await reads.profile(token)).history_id
             else:
                 ids, history = found.ids, found.history_id
+        messages, skipped = await self._read_each(reads, token, ids, mailbox.since)
+        return _Batch(messages=messages, history_id=history, cursor=cursor, skipped=skipped + over)
+
+    @staticmethod
+    async def _read_each(
+        reads: MailReads | DeltaReads,
+        token: SecretStr,
+        ids: Sequence[str],
+        since: datetime,
+        shared: str | None = None,
+    ) -> tuple[list[MailMessage], int]:
+        """Each email by id, cut down; those older than ``since`` left out; how many could not be kept."""
         messages: list[MailMessage] = []
-        skipped = over
+        skipped = 0
         for message_id in ids:
             try:
-                message = await reads.message(token, message_id)
+                if shared is None:
+                    message = await reads.message(token, message_id)
+                else:  # only a delta reader (Outlook) is ever handed a shared mailbox
+                    message = await cast("DeltaReads", reads).message(token, message_id, mailbox=shared)
             except SourceError as exc:
-                if exc.code not in _SKIPPABLE:  # Gmail itself is failing: try the whole round again later
+                if (
+                    exc.code not in _SKIPPABLE
+                ):  # the provider itself is failing: try the whole round again later
                     raise
                 message = (
                     None  # this one email can never be read (too big, odd): skipped, never retried forever
                 )
             if message is None:
                 skipped += 1
-            elif message.received_at >= mailbox.since:  # never older than the connect time
+            elif message.received_at >= since:  # never older than the connect (or add) time
                 messages.append(message)
-        return _Batch(messages=messages, history_id=history, cursor=cursor, skipped=skipped)
+        return messages, skipped
 
     async def _failed(self, row: ConnectionRow, project: str, code: str, now: datetime) -> None:
         await self._store.polled(row, code, now)
@@ -629,8 +769,39 @@ class StoreMail:
         return await AllEmail(self._scope).blank_expired(at)
 
     async def own_addresses(self) -> frozenset[str]:
-        """Every connected mailbox's address in every workspace of the tenant."""
+        """Every connected mailbox's address in every workspace of the tenant (shared ones listed too)."""
         return await AllEmail(self._scope).addresses()
+
+    async def shared(self, row: ConnectionRow) -> Sequence[SharedMailboxRow]:
+        """The shared mailboxes listed on the connection."""
+        return await Mailboxes(self._here(row)).shared(row.connector)
+
+    async def save_shared(  # noqa: PLR0913  # as MailStore.save_shared
+        self,
+        row: ConnectionRow,
+        address: str,
+        messages: Sequence[MailMessage],
+        *,
+        cursor: str,
+        at: datetime,
+        skipped: int,
+    ) -> int | None:
+        """Keep one shared mailbox's read with its cursor and (if it read anything) its audit, in one go.
+
+        The audit entry says ``shared`` and the counts: never the shared mailbox's address.
+        """
+        audit = None
+        if messages or skipped:
+            draft = self._draft(row, "email.read_batch", "email.read_ok", AuditOutcome.INFO, at,
+                                read=len(messages), skipped=skipped, shared=True)  # fmt: skip
+            audit = self._ledger.chained(draft)
+        return await EmailMessages(self._here(row)).save_shared_poll(
+            row.connector, address, messages, cursor=cursor, code=READ_OK, at=at, audit=audit
+        )
+
+    async def shared_polled(self, row: ConnectionRow, address: str, code: str, at: datetime) -> None:
+        """How one shared mailbox's read ended when nothing was saved."""
+        await Mailboxes(self._here(row)).shared_polled(row.connector, address, code, at=at)
 
     def _draft(  # each is a separate audit field
         self,

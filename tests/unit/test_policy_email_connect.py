@@ -528,7 +528,8 @@ def test_a_proven_grant_seals_both_secrets_and_connects_in_one_transaction() -> 
     writes = {number for number, sql, _ in stored if not sql.lstrip().startswith("SELECT")}
     assert len(writes) == 1  # one connection: one transaction
     [mailbox] = setup.pool.touching("email_mailboxes")
-    assert mailbox[2][3:] == ("support@example.com", back, "4321")  # nothing older than the connect is read
+    # Nothing older than the connect is read; no shared mailboxes were asked for (ADR-SEC-020).
+    assert mailbox[2][3:] == ("support@example.com", back, "4321", False)
     [upsert] = [args for _, sql, args in setup.pool.touching("workspace_connectors") if "INSERT" in sql]
     assert upsert[4] == {"client_id": CLIENT_ID}  # the settings: the client id only, never the secret
     assert upsert[8] == ["oauth.scopes_exact", "probe.read.passed", "probe.read.http_200"]

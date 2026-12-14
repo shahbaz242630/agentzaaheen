@@ -18,6 +18,9 @@ counts them; the morning report counts only those received since the last
 report, the same window as its "new" number (V1-REVIEW item 6, 11 Dec 2026).
 Only the subject, the sender's address, the time and the class are read, never
 a body. They are ``customer-pii`` and untrusted: never logged.
+
+Emails read from a connection's shared mailboxes (ADR-SEC-020) are kept under the same connector, so every
+count and list here includes them as they are.
 """
 
 from __future__ import annotations
@@ -79,14 +82,14 @@ WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3 AND c.class
 # that class, its newest email (whose rules say why it was flagged); severe first, then the newest.
 _NEEDS_YOU = f"""
 WITH waiting AS (
-    SELECT m.id, m.connector, m.provider_message_id, m.received_at, m.sender, m.subject,
+    SELECT m.id, m.connector, m.provider_message_id, m.mailbox, m.received_at, m.sender, m.subject,
         c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids, c.model_outcome,
         {REPEAT_KEY} AS repeat_key
     {CLASSIFIED}
     WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
         AND {WAITING_FOR_A_PERSON}
 ), grouped AS (
-    SELECT DISTINCT ON (repeat_key) id, connector, provider_message_id, received_at, sender, subject,
+    SELECT DISTINCT ON (repeat_key) id, connector, provider_message_id, mailbox, received_at, sender, subject,
         mail_class, category, rule_ids, model_outcome,
         count(*) OVER (PARTITION BY repeat_key) AS repeats,
         max(received_at) OVER (PARTITION BY repeat_key) AS newest_at
@@ -146,6 +149,7 @@ class NeedsYouGroup:
     rule_ids: tuple[str, ...]
     model_outcome: str
     repeats: int  # how many emails the group holds (1: no repeats)
+    mailbox: str | None = None  # the shared mailbox it came to (0063, ADR-SEC-020); None: the connected one
 
 
 @dataclass(frozen=True)
@@ -219,6 +223,7 @@ class EmailReportRows:
                     rule_ids=tuple(r["rule_ids"]),
                     model_outcome=str(r["model_outcome"]),
                     repeats=int(r["repeats"]),
+                    mailbox=r["mailbox"],
                 )
                 for r in rows
             ),

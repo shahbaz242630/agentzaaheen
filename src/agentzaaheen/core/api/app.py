@@ -76,6 +76,7 @@ from agentzaaheen.core.api.email_needs_you import EmailNeedsYou, email_needs_you
 from agentzaaheen.core.api.email_retriage import EmailRetriageApi, email_retriage_routes
 from agentzaaheen.core.api.email_sends import EmailSendPages, email_send_routes
 from agentzaaheen.core.api.email_settings import EmailSettingsApi, email_settings_routes
+from agentzaaheen.core.api.email_shared import SharedMailboxesApi, email_shared_routes
 from agentzaaheen.core.api.emails_waiting import EmailsWaiting, emails_waiting_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
 from agentzaaheen.core.api.folders import LaptopFolders, folder_routes
@@ -635,6 +636,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     email_retriage: EmailRetriageApi | None = None,
     emails_waiting: EmailsWaiting | None = None,
     email_needs_you: EmailNeedsYou | None = None,
+    email_shared: SharedMailboxesApi | None = None,
     board: WorkspaceBoard | None = None,
     folders: LaptopFolders | None = None,
     asking: AgentAsk | None = None,
@@ -831,6 +833,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     email_retriage_routes(app, email_retriage, _refuse_foreign)
     emails_waiting_routes(app, emails_waiting)  # Home's Action required counts (V1 review, item 2)
     email_needs_you_routes(app, email_needs_you, _refuse_foreign)  # the Email tab's list and marks (0059)
+    email_shared_routes(app, email_shared, _refuse_foreign)  # an Outlook connection's shared mailboxes (0063)
     board_routes(app, board, _refuse_foreign)
     folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)

@@ -80,6 +80,7 @@ from agentzaaheen.core.store.migrations import (
     m0060_chat_allow_grants,
     m0061_email_mark_undo,
     m0062_name_prints_remove,
+    m0063_shared_mailboxes,
 )
 
 
@@ -161,6 +162,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(60, m0060_chat_allow_grants.NAME, m0060_chat_allow_grants.SQL),
     Migration(61, m0061_email_mark_undo.NAME, m0061_email_mark_undo.SQL),
     Migration(62, m0062_name_prints_remove.NAME, m0062_name_prints_remove.SQL),
+    Migration(63, m0063_shared_mailboxes.NAME, m0063_shared_mailboxes.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

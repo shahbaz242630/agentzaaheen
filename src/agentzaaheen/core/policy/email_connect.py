@@ -48,6 +48,14 @@ is live. Disconnecting the sender needs no passkey and deletes its token at once
 revoked at Google: the grant is shared with the reader's client); disconnecting or
 removing the reader stops its sender too.
 
+**Shared mailboxes (ADR-SEC-020).** For a provider whose manifest offers it (Outlook's
+``shared_scopes``), the **owner** may tick "Also read shared mailboxes" when connecting
+(``Operation.ADD_SHARED_MAILBOX`` too, with the same passkey, which signs the choice:
+``...:oauth:shared``). The sign-in then asks for the reader's scopes and ``Mail.Read.Shared``,
+the grant must equal exactly that set, and the mailbox row remembers the choice
+(``shared_read``) for every refresh. Without the tick nothing changes: the grant must be the
+reader's scopes alone, so ``Mail.Read.Shared`` is one too many and refused.
+
 Access tokens live in memory for one call and are never logged; the policy layer
 never talks to the network or the vault itself (all handed in).
 """
@@ -82,6 +90,7 @@ from agentzaaheen.core.sdk.email import (
     ScopeVerdict,
     TokenAnswer,
     TokenGrant,
+    asked_scopes,
     compared_scopes,
     judge_grant,
     microsoft_tenant,
@@ -151,6 +160,8 @@ class OAuthVerdict(StrEnum):
     SENDER_SCOPES_MISSING = "connections.sender_scopes_missing"
     SENDER_NO_ADDRESS = "connections.sender_no_address"
     SENDER_MISMATCH = "email.sender_mismatch"
+    # "Also read shared mailboxes" was ticked for a service that has no such choice (ADR-SEC-020).
+    SHARED_NOT_OFFERED = "connections.shared_not_offered"
 
 
 SAYS: dict[OAuthVerdict, str] = {
@@ -205,6 +216,8 @@ SAYS: dict[OAuthVerdict, str] = {
     OAuthVerdict.SENDER_MISMATCH: "You signed in with a different mailbox from the one being read, so "
     "nothing was saved. Sign in with the same mailbox: replies must come from the address the emails "
     "came to.",
+    OAuthVerdict.SHARED_NOT_OFFERED: "This service cannot read shared mailboxes, so nothing was started. "
+    "Connect it without 'Also read shared mailboxes'.",
 }
 _SCOPE_REFUSALS = {
     ScopeVerdict.EXTRA: OAuthVerdict.SCOPES_EXTRA,
@@ -225,11 +238,13 @@ MICROSOFT_SAYS: dict[OAuthVerdict, str] = {
     OAuthVerdict.TOKEN_REFUSED: "Microsoft refused to finish the sign-in, so nothing was saved. Check the "
     "client secret's Value (not its ID), the directory, and that the app's Web redirect URI matches the one "
     "shown, then start again.",
-    OAuthVerdict.SCOPES_EXTRA: "Microsoft gave more access than read-only (the app has another permission, "
+    OAuthVerdict.SCOPES_EXTRA: "Microsoft gave more access than asked for (the app has another permission, "
     "such as Mail.ReadWrite or Mail.Send), so nothing was saved. Leave only Mail.Read, User.Read and "
-    f"offline_access on the app, {_REMOVE_ACCESS}, then connect again.",
-    OAuthVerdict.SCOPES_MISSING: "Microsoft did not give read access to the mailbox, so nothing was saved. "
-    "Add the delegated permissions Mail.Read, User.Read and offline_access to the app, then connect again.",
+    f"offline_access on the app, {_REMOVE_ACCESS}, then connect again. If the extra one is Mail.Read.Shared "
+    "and you want shared mailboxes read, connect again with 'Also read shared mailboxes' ticked.",
+    OAuthVerdict.SCOPES_MISSING: "Microsoft did not give all the read access asked for, so nothing was "
+    "saved. Add the delegated permissions Mail.Read, User.Read and offline_access to the app (and "
+    "Mail.Read.Shared if you ticked 'Also read shared mailboxes'), then connect again.",
     OAuthVerdict.NO_REFRESH_TOKEN: "Microsoft gave no lasting access (offline_access was not allowed), so "
     "nothing was saved. Add the delegated permission offline_access to the app, then connect again.",
     OAuthVerdict.READ_FAILED: "The mailbox could not be read with this access (does this account have an "
@@ -337,6 +352,15 @@ class OAuthPlan:
         return self.spec.oauth.scopes
 
     @property
+    def shared_scopes(self) -> frozenset[str]:
+        """What "Also read shared mailboxes" adds (ADR-SEC-020); empty when the manifest offers none."""
+        return frozenset() if self.spec.oauth is None else self.spec.oauth.shared
+
+    def scopes_for(self, shared: bool) -> frozenset[str]:
+        """What a granted token must hold, exactly, with or without the shared-mailbox choice."""
+        return asked_scopes(self.scopes, self.shared_scopes, opted_in=shared)
+
+    @property
     def provider_name(self) -> str:
         """``google`` or ``microsoft``: how its scopes are compared and its words chosen."""
         return "google" if self.spec.oauth is None else self.spec.oauth.provider
@@ -355,16 +379,24 @@ def _short(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:_HASH_CHARS]
 
 
-def oauth_purpose(
-    workspace_id: UUID, connector: str, client_id: str, client_secret: SecretStr, tenant: str | None = None
+def oauth_purpose(  # noqa: PLR0913  # what the touch signs: each part of the sign-in, named
+    workspace_id: UUID,
+    connector: str,
+    client_id: str,
+    client_secret: SecretStr,
+    tenant: str | None = None,
+    *,
+    shared: bool = False,
 ) -> str:
     """What Windows Hello signs to start a sign-in: this client (in this directory), connector and project.
 
     For Microsoft the directory is signed too: ``{directory}/{client id}`` is hashed in the client id's place.
+    The owner's "Also read shared mailboxes" is signed as ``:shared`` at the end (ADR-SEC-020).
     """
     secret = _short(client_secret.get_secret_value())
     client = client_id if tenant is None else f"{tenant}/{client_id}"
-    return f"step:conn:{workspace_id}:{connector}:{_short(client)}:{secret}:oauth"
+    purpose = f"step:conn:{workspace_id}:{connector}:{_short(client)}:{secret}:oauth"
+    return f"{purpose}:shared" if shared else purpose
 
 
 def sender_purpose(workspace_id: UUID, connector: str, client_id: str, tenant: str | None = None) -> str:
@@ -429,6 +461,7 @@ class Pending:
     expires_at: datetime | None = None
     tenant: str | None = None  # the Microsoft directory signed with the client (None for Google)
     role: Literal["reader", "sender"] = "reader"  # a sender is added beside a live reader (ADR-SEC-002)
+    shared: bool = False  # the owner's "Also read shared mailboxes" (ADR-SEC-020): signed with the start
 
 
 class OAuthStates:
@@ -559,16 +592,22 @@ class OAuthControl:
     # ---- start
 
     async def start_options(
-        self, connector: str, client_id: str, client_secret: SecretStr, *, tenant: str | None = None
+        self,
+        connector: str,
+        client_id: str,
+        client_secret: SecretStr,
+        *,
+        tenant: str | None = None,
+        shared: bool = False,
     ) -> dict[str, object]:
         """Options for Windows Hello to sign starting a sign-in with exactly this client, if allowed."""
-        checked = await self._checked(connector, client_id, client_secret, tenant)
+        checked = await self._checked(connector, client_id, client_secret, tenant, shared=shared)
         if isinstance(checked, OAuthVerdict):
             raise PasskeyError(checked.value)
         if self._passkeys is None or self._sealer is None:
             raise PasskeyError(OAuthVerdict.NO_VAULT.value)
         return await self._passkeys.step_up_options(
-            oauth_purpose(self._workspace, connector, client_id, client_secret, checked[1])
+            oauth_purpose(self._workspace, connector, client_id, client_secret, checked[1], shared=shared)
         )
 
     async def start(  # noqa: PLR0911, PLR0913  # one return per reason; the client, the signature, who, where
@@ -584,38 +623,40 @@ class OAuthControl:
         redirect_uri: str,
         binding: str,
         tenant: str | None = None,
+        shared: bool = False,
     ) -> OAuthOutcome:
-        """Start a sign-in once Windows Hello signed it: the provider's page to send the browser to."""
+        """Start a sign-in once Windows Hello signed it: the provider's page to send the browser to.
+
+        ``shared``: the owner's "Also read shared mailboxes" (ADR-SEC-020); the owner's alone.
+        """
         action, actor = "connections.oauth_start", principal.actor
-        if not authorize(
-            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=now, now=now
-        ).allowed:
+        if not self._may_start(principal, channel, now, now, shared=shared):
             return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
         if credential is None:
             return OAuthOutcome(OAuthVerdict.NEEDS_PASSKEY, SAYS[OAuthVerdict.NEEDS_PASSKEY])
         if not self._limiter.allow(self._tenant, now):
             return await self._refused(action, OAuthVerdict.RATE_LIMITED, actor, connector, now)
-        checked = await self._checked(connector, client_id, client_secret, tenant)
+        checked = await self._checked(connector, client_id, client_secret, tenant, shared=shared)
         if isinstance(checked, OAuthVerdict):
             return await self._refused(action, checked, actor, connector, now)
         plan, directory = checked
         if self._passkeys is None or self._sealer is None:
             return await self._refused(action, OAuthVerdict.NO_VAULT, actor, connector, now)
-        purpose = oauth_purpose(self._workspace, connector, client_id, client_secret, directory)
+        purpose = oauth_purpose(
+            self._workspace, connector, client_id, client_secret, directory, shared=shared
+        )
         signed = await self._passkeys.step_up(purpose, credential, by=principal)
         if signed is None:
             return await self._refused(action, OAuthVerdict.PASSKEY_FAILED, actor, connector, now)
         # The signature itself must be fresh now (a passkey service with a stale clock is refused). It was
         # made after this request began, so it is judged at the later of the two: never "in the future".
-        if not authorize(
-            principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=signed, now=max(now, signed)
-        ).allowed:
+        if not self._may_start(principal, channel, signed, max(now, signed), shared=shared):
             return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
         verifier, challenge = pkce_pair()
         pending = Pending(
             tenant_id=self._tenant, workspace_id=self._workspace, connector=connector, actor=actor,
             binding=binding, client_id=client_id, client_secret=client_secret, verifier=verifier,
-            redirect_uri=redirect_uri, signed_at=signed, tenant=directory,
+            redirect_uri=redirect_uri, signed_at=signed, tenant=directory, shared=shared,
         )  # fmt: skip
         state = self._states.put(pending, now)
         if state is None:
@@ -623,16 +664,27 @@ class OAuthControl:
         url = plan.provider_for(directory).authorize_url(
             client_id=client_id,
             redirect_uri=redirect_uri,
-            scopes=plan.scopes,
+            scopes=plan.scopes_for(shared),
             state=state,
             challenge=challenge,
         )
-        await self._audit(action, OAuthVerdict.STARTED, actor, connector, now)
+        await self._audit(action, OAuthVerdict.STARTED, actor, connector, now, shared=shared)
         say(self._log, "email_oauth_started", source=connector, project=self._project, actor=actor)
         return OAuthOutcome(OAuthVerdict.STARTED, says(OAuthVerdict.STARTED, plan.provider_name), url)
 
+    def _may_start(
+        self, principal: Principal, channel: Channel, signed: datetime, now: datetime, *, shared: bool
+    ) -> bool:
+        """Connecting is an admin's with a passkey; "Also read shared mailboxes" is the owner's too."""
+        operations = [Operation.CONNECT_CONNECTOR]
+        if shared:
+            operations.append(Operation.ADD_SHARED_MAILBOX)
+        return all(
+            authorize(principal.role, op, channel, step_up_at=signed, now=now).allowed for op in operations
+        )
+
     async def _checked(
-        self, connector: str, client_id: str, client_secret: SecretStr, tenant: str | None
+        self, connector: str, client_id: str, client_secret: SecretStr, tenant: str | None, *, shared: bool
     ) -> tuple[OAuthPlan, str | None] | OAuthVerdict:
         """The plan and its directory (``None`` for Google), or why not; before anything is sent."""
         plan = self._plans(connector)
@@ -640,6 +692,8 @@ class OAuthControl:
             return OAuthVerdict.UNKNOWN_CONNECTOR
         if plan.spec.applies_to != "any" and self._project not in plan.spec.applies_to:
             return OAuthVerdict.NOT_FOR_PROJECT
+        if shared and not plan.shared_scopes:
+            return OAuthVerdict.SHARED_NOT_OFFERED
         directory = _directory(plan.provider_name, tenant)
         if client_problem(client_id, client_secret, plan.provider_name) is not None or directory is False:
             return OAuthVerdict.BAD_CLIENT
@@ -673,6 +727,12 @@ class OAuthControl:
         connector = pending.connector
         operation = Operation.CONNECT_EMAIL_SENDER if pending.role == SENDER else Operation.CONNECT_CONNECTOR
         if not authorize(principal.role, operation, channel, step_up_at=pending.signed_at, now=now).allowed:
+            return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
+        # "Also read shared mailboxes" is still the owner's, with the same signature (ADR-SEC-020).
+        owner = authorize(
+            principal.role, Operation.ADD_SHARED_MAILBOX, channel, step_up_at=pending.signed_at, now=now
+        )
+        if pending.shared and not owner.allowed:
             return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
         plan = self._plans(connector)
         if plan is None or self._sealer is None:
@@ -712,16 +772,19 @@ class OAuthControl:
         action, connector = "connections.oauth_finish", plan.connector
         lasting = grant.refresh_token or grant.access_token
         provider, tenant = plan.provider_name, pending.tenant
-        verdict = judge_grant(provider, plan.scopes, grant.scopes)
+        # Exactly what this sign-in asked for, both ways (ADR-SEC-020).
+        wanted = plan.scopes_for(pending.shared)
+        verdict = judge_grant(provider, wanted, grant.scopes)
         if verdict is not ScopeVerdict.EXACT:
             revoked = await self._revoke(plan, lasting, connector, tenant)
             refusal = _SCOPE_REFUSALS[verdict]
             say(self._log, "email_scope_refused", source=connector, project=self._project,
                 reason=verdict.value, stage="connect")  # fmt: skip
-            asked, granted = compared_scopes(provider, plan.scopes), compared_scopes(provider, grant.scopes)
+            asked, granted = compared_scopes(provider, wanted), compared_scopes(provider, grant.scopes)
             extra, missing = len(granted - asked), len(asked - granted)
             await self._audit("email.scope_refused", refusal, actor, connector, now, scopes=verdict.value,
-                              revoked=revoked, extra=extra, missing=missing)  # fmt: skip
+                              revoked=revoked, extra=extra, missing=missing,
+                              shared=pending.shared)  # fmt: skip
             return OAuthOutcome(refusal, says(refusal, provider))
         if grant.refresh_token is None:
             await self._revoke(plan, grant.access_token, connector, tenant)
@@ -757,8 +820,10 @@ class OAuthControl:
             self._slot(connector, SECRET_SLOT), pending.client_secret, expires_at=ends, access="read_only"
         )
         draft = self._draft("email.connected", OAuthVerdict.DONE, actor, connector, now,
-                            scopes=ScopeVerdict.EXACT.value)  # fmt: skip
-        then = partial(self._start_mailbox, connector, facts.address, now, facts.history_id)
+                            scopes=ScopeVerdict.EXACT.value, shared=pending.shared)  # fmt: skip
+        then = partial(
+            self._start_mailbox, connector, facts.address, now, facts.history_id, shared=pending.shared
+        )
         settings = {"client_id": pending.client_id}
         if pending.tenant is not None:  # Microsoft: every refresh goes to this directory's token endpoint
             settings["tenant"] = pending.tenant
@@ -770,10 +835,18 @@ class OAuthControl:
         say(self._log, "email_connected", source=connector, project=self._project, actor=actor)
         return OAuthOutcome(OAuthVerdict.DONE, SAYS[OAuthVerdict.DONE])
 
-    async def _start_mailbox(  # where, which mailbox, where reading starts, the transaction
-        self, connector: str, address: str, since: datetime, history_id: str | None, conn: Connection
+    async def _start_mailbox(  # noqa: PLR0913  # which mailbox, where reading starts, the transaction, the choice
+        self,
+        connector: str,
+        address: str,
+        since: datetime,
+        history_id: str | None,
+        conn: Connection,
+        *,
+        shared: bool,
     ) -> None:
-        await start_in(conn, self._scope, connector, address=address, since=since, history_id=history_id)
+        await start_in(conn, self._scope, connector, address=address, since=since, history_id=history_id,
+                       shared_read=shared)  # fmt: skip
 
     async def _revoke(self, plan: OAuthPlan, token: SecretStr, connector: str, tenant: object = None) -> bool:
         """Revoke a grant at the provider, best effort: a failure is logged, never raised."""

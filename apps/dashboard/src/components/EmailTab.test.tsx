@@ -2,7 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BoardMessage, NeedsYou, NeedsYouRow } from "../api";
+import type { BoardMessage, NeedsYou, NeedsYouRow, SharedMailboxes } from "../api";
 import { EmailTab } from "./EmailTab";
 
 // Every address is example.com and made up here.
@@ -17,6 +17,7 @@ const SEVERE: NeedsYouRow = {
   provider: "Gmail",
   open_url: "https://mail.google.com/mail/?authuser=support%40example.com#all/18c2f0a1b2c3d4e5",
   mailbox: "support@example.com",
+  shared: false,
 };
 const ALERT: NeedsYouRow = {
   id: "00000000-0000-4000-8000-00000000e002",
@@ -29,6 +30,7 @@ const ALERT: NeedsYouRow = {
   provider: null,
   open_url: null,
   mailbox: null,
+  shared: false,
 };
 const page = (changes: Partial<NeedsYou> = {}): NeedsYou => ({
   may_read: true,
@@ -73,6 +75,31 @@ function serve(replies: Record<string, Route[]>) {
 }
 
 const NEEDS = "/api/workspaces/eva/emails/needs-you/read";
+const SHARED = "/api/workspaces/eva/emails/shared/read";
+// An Outlook connection that chose "Also read shared mailboxes", with two shared mailboxes (all made up here).
+const HELP = {
+  address: "help@example.com",
+  added_at: "2026-12-14T08:00:00Z",
+  last_checked_at: "2026-12-14T09:00:00Z",
+  problem: null,
+};
+const OUTLOOK = {
+  connector: "outlook",
+  address: "team@example.com",
+  opted_in: true,
+  live: true,
+  mailboxes: [
+    HELP,
+    { ...HELP, address: "sales@example.com", problem: "Microsoft refused to open it: the signed-in account may have lost Full Access to it in Exchange." },
+  ],
+};
+const shared = (changes: Partial<SharedMailboxes> = {}): SharedMailboxes => ({
+  may_read: true,
+  may_change: true,
+  limit: 10,
+  connections: [OUTLOOK],
+  ...changes,
+});
 const REPORTS = "/api/workspaces/eva/board/email-reports/read";
 
 function show() {
@@ -215,6 +242,106 @@ describe("the Email tab", () => {
     expect(JSON.parse((unmark?.[1]?.body as string | undefined) ?? "")).toEqual({}); // the list's window, no click
     const needs = screen.getByRole("list", { name: "Emails that need you" });
     expect(needs).toHaveTextContent("Cloud alert at 7:50 AM");
+  });
+
+  it("says an email of a shared mailbox opens there and is answered from Outlook", async () => {
+    const fromShared: NeedsYouRow = {
+      ...SEVERE,
+      id: "00000000-0000-4000-8000-00000000e005",
+      provider: "Outlook",
+      open_url: "https://outlook.office365.com/owa/help@example.com/?ItemID=AAMk&exvsurl=1&viewmodel=ReadMessageItem",
+      mailbox: "help@example.com",
+      shared: true,
+    };
+    serve({ [NEEDS]: [[200, page({ rows: [fromShared], total: 1 })]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    const open = await screen.findByRole("link", { name: "Open in Outlook (help@example.com)" });
+    expect(open).toHaveAttribute("href", fromShared.open_url);
+    expect(screen.getByText("Reply from Outlook: replies from shared mailboxes come later.")).toBeInTheDocument();
+  });
+
+  it("says how to let Outlook read shared mailboxes when the connection did not choose it", async () => {
+    serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [SHARED]: [[200, shared({ connections: [{ ...OUTLOOK, opted_in: false, mailboxes: [] }] })]],
+    });
+    show();
+    expect(await screen.findByText("Reconnect Outlook with 'Also read shared mailboxes' to add them.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Shared mailbox's address")).toBeNull();
+  });
+
+  it("lists the shared mailboxes with their last check or problem, in the strip too", async () => {
+    serve({ [NEEDS]: [[200, page()]], [REPORTS]: [[200, { messages: [] }]], [SHARED]: [[200, shared()]] });
+    show();
+    const list = await screen.findByRole("list", { name: "Shared mailboxes of Outlook (team@example.com)" });
+    const [help, sales] = within(list).getAllByRole("listitem") as [HTMLElement, HTMLElement];
+    expect(help).toHaveTextContent("help@example.com");
+    expect(help).toHaveTextContent("last checked");
+    expect(sales).toHaveTextContent("Microsoft refused to open it");
+    expect(screen.getByRole("region", { name: "Mailbox" })).toHaveTextContent("sales@example.com");
+    expect(screen.getByRole("region", { name: "Mailbox" })).toHaveTextContent("shared · Microsoft refused to open it");
+  });
+
+  it("adds a shared mailbox for the owner and shows the server's plain words", async () => {
+    const added = shared({
+      connections: [{ ...OUTLOOK, mailboxes: [...OUTLOOK.mailboxes, { ...HELP, address: "billing@example.com" }] }],
+    });
+    const fetch = serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [SHARED]: [[200, shared()]],
+      "/api/workspaces/eva/emails/shared/add": [
+        [200, { done: true, code: "email_shared.added", says: "Added. Its new emails are read from now on.", page: added }],
+      ],
+    });
+    show();
+    await userEvent.type(await screen.findByLabelText("Shared mailbox's address"), "billing@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByText("Added. Its new emails are read from now on.")).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: /Shared mailboxes of/ })).toHaveTextContent("billing@example.com");
+    const call = (fetch.mock.calls as unknown as [string, RequestInit | undefined][]).find(([p]) => p.endsWith("/shared/add"));
+    expect(JSON.parse((call?.[1]?.body as string | undefined) ?? "{}")).toEqual({
+      connector: "outlook",
+      address: "billing@example.com",
+    });
+  });
+
+  it("shows a refusal's plain words when a shared mailbox cannot be read", async () => {
+    serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [SHARED]: [[200, shared()]],
+      "/api/workspaces/eva/emails/shared/add": [
+        [200, { done: false, code: "email_shared.no_access", says: "The signed-in account has no Full Access.", page: shared() }],
+      ],
+    });
+    show();
+    await userEvent.type(await screen.findByLabelText("Shared mailbox's address"), "other@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The signed-in account has no Full Access.");
+  });
+
+  it("removes a shared mailbox, and an admin sees the list without changing it", async () => {
+    const fetch = serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [SHARED]: [[200, shared()]],
+      "/api/workspaces/eva/emails/shared/remove": [
+        [200, { done: true, code: "email_shared.removed", says: "Removed.", page: shared({ connections: [{ ...OUTLOOK, mailboxes: [] }] }) }],
+      ],
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Remove help@example.com" }));
+    expect(await screen.findByText("Removed.")).toBeInTheDocument();
+    expect(screen.getByText("No shared mailboxes are read yet.")).toBeInTheDocument();
+    const call = (fetch.mock.calls as unknown as [string, RequestInit | undefined][]).find(([p]) => p.endsWith("/shared/remove"));
+    expect(JSON.parse((call?.[1]?.body as string | undefined) ?? "{}")).toEqual({ connector: "outlook", address: "help@example.com" });
+    cleanup();
+    serve({ [NEEDS]: [[200, page()]], [REPORTS]: [[200, { messages: [] }]], [SHARED]: [[200, shared({ may_change: false })]] });
+    show();
+    expect(await screen.findByText("Only the owner can add or remove shared mailboxes.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
   });
 
   it("shows a member the counts only, and nothing to press", async () => {

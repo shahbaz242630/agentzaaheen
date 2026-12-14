@@ -261,8 +261,14 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await Connections(here).upsert(  # a connector the workspace connected itself (F21)
             "stripe", settings={}, probe_codes=["probe.read_ok"], probed_at=NOW, by=CHAIRMAN, at=NOW
         )
-        async with here.connection() as inside:  # a connected mailbox (ADR-045 E1)
-            await start_in(inside, here, "gmail", address="support@example.com", since=NOW, history_id="1")
+        async with here.connection() as inside:  # a connected mailbox (ADR-045 E1), reading shared ones too
+            await start_in(inside, here, "gmail", address="support@example.com", since=NOW, history_id="1",
+                           shared_read=True)  # fmt: skip
+            await inside.execute(  # and one shared mailbox listed on it (0063, ADR-SEC-020)
+                "INSERT INTO agentzaaheen.email_shared_mailboxes (tenant_id, project_id, connector, address,"
+                " since, added_by, added_at) VALUES ($1, $2, 'gmail', 'help@example.com', $3, $4, $3)",
+                TENANT, PROJECT, NOW, CHAIRMAN,
+            )  # fmt: skip
         await EmailMessages(here).save_poll(  # and one email read from it
             "gmail", [walled_email()], history_id="2", code="email.read_ok", at=NOW, audit=None
         )
@@ -554,6 +560,7 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "agent_mcp_tools" in left
     assert "agent_tool_grants" in left
     assert "chat_allow_grants" in left
+    assert "email_shared_mailboxes" in left
     assert "email_triage_settings" in left
     assert "email_senders" in left
     assert "email_sends" in left

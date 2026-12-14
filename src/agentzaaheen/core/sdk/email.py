@@ -87,6 +87,14 @@ INTERNET_MESSAGE_ID = r"^<[!-;=?-~]{1,996}>$"
 _INTERNET_MESSAGE_ID = re.compile(INTERNET_MESSAGE_ID)
 _GUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _DOMAIN = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+# A shared mailbox's address as an owner may add it (ADR-SEC-020): plain letters, digits and ``._+-`` before
+# the ``@``, a domain name after it, lowercase. Strict on purpose: it becomes one segment of a Graph path.
+SHARED_MAILBOX = (
+    r"^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?"
+    r"@(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
+)
+_SHARED_MAILBOX = re.compile(SHARED_MAILBOX)
+MAX_SHARED_MAILBOXES = 10  # per Outlook connection (ADR-SEC-020 decision 3)
 
 # A Reply-To that named more than one address, or one that could not be read: either way a reply could go
 # somewhere other than the sender, so it counts as differing (E3's ``high.reply_to_differs``).
@@ -155,6 +163,24 @@ def compared_scopes(provider: str, scopes: frozenset[str]) -> frozenset[str]:
 def judge_grant(provider: str, asked: frozenset[str], granted: frozenset[str]) -> ScopeVerdict:
     """:func:`judge_scopes` for one provider: both sides as :func:`compared_scopes` gives them."""
     return judge_scopes(compared_scopes(provider, asked), compared_scopes(provider, granted))
+
+
+def asked_scopes(base: frozenset[str], shared: frozenset[str], *, opted_in: bool) -> frozenset[str]:
+    """What a reader's grant must hold exactly: its base scopes, plus the shared-mailbox ones if opted in.
+
+    ADR-SEC-020: a connection remembers whether its owner chose "Also read shared mailboxes". Without that
+    choice the grant must be the base set (``Mail.Read.Shared`` is then one scope too many and refused); with
+    it, the base set and ``Mail.Read.Shared`` exactly (one missing is refused as missing).
+    """
+    return base | shared if opted_in else base
+
+
+def shared_mailbox_address(value: object) -> str | None:
+    """A shared mailbox's address as typed, trimmed and lowercased, or ``None`` if it cannot be one."""
+    if not isinstance(value, str):
+        return None
+    address = value.strip().lower()
+    return address if len(address) <= MAX_ADDRESS_CHARS and _SHARED_MAILBOX.fullmatch(address) else None
 
 
 def microsoft_tenant(value: object) -> str | None:
@@ -398,9 +424,11 @@ __all__ = [
     "INTERNET_MESSAGE_ID",
     "MAX_BODY_BYTES",
     "MAX_NAME_CHARS",
+    "MAX_SHARED_MAILBOXES",
     "MESSAGE_ID",
     "MICROSOFT_SIGN_IN",
     "REPLY_TO_FLAGS",
+    "SHARED_MAILBOX",
     "SYNC_CURSOR",
     "Attachment",
     "AuthResult",
@@ -411,6 +439,7 @@ __all__ = [
     "TokenGrant",
     "TokenRefused",
     "address_items",
+    "asked_scopes",
     "capped_body",
     "compared_scopes",
     "display_name",
@@ -425,4 +454,5 @@ __all__ = [
     "plain_address",
     "reply_to_of",
     "scope_set",
+    "shared_mailbox_address",
 ]

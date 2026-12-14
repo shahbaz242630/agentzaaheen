@@ -13,9 +13,14 @@ endpoints:
   - GET /v1.0/me/mailFolders/inbox/messages/delta
   - GET /v1.0/me/messages/{id}
   - GET /v1.0/me/messages/{id}/attachments
+  # Shared mailboxes (ADR-SEC-020): only when the owner opted in, and only the addresses the owner listed.
+  - GET /v1.0/users/{address}/mailFolders/inbox/messages
+  - GET /v1.0/users/{address}/mailFolders/inbox/messages/delta
+  - GET /v1.0/users/{address}/messages/{id}
+  - GET /v1.0/users/{address}/messages/{id}/attachments
 credentials:
   - name: oauth_reader
-    scope_hint: "refresh token for Mail.Read, User.Read and offline_access only, made by the Connect wizard's sign-in"
+    scope_hint: "refresh token for Mail.Read, User.Read and offline_access only (plus Mail.Read.Shared if the owner chose shared mailboxes), made by the Connect wizard's sign-in"
     verify: true
   - name: oauth_client_secret
     scope_hint: "the customer's own client secret, from their app in Microsoft Entra"
@@ -24,7 +29,7 @@ data_class: customer-pii
 interface:
   display_name: Outlook
   category: Email
-  description: "Reads an Outlook or Microsoft 365 mailbox's Inbox with read-only access: emails are kept 30 days, counts only on screen."
+  description: "Reads an Outlook or Microsoft 365 mailbox's Inbox (and, if you choose, shared mailboxes you can open) with read-only access: emails are kept 30 days."
 connect:
   display_name: Outlook
   applies_to: any
@@ -37,21 +42,26 @@ connect:
       - "https://graph.microsoft.com/Mail.Read"
       - "https://graph.microsoft.com/User.Read"
       - "offline_access"
+    # Only when the owner ticks "Also read shared mailboxes" (ADR-SEC-020); the grant must then hold it too.
+    shared_scopes:
+      - "https://graph.microsoft.com/Mail.Read.Shared"
   guide:
     steps:
       - "In the Microsoft Entra admin center (entra.microsoft.com), open App registrations and choose New registration."
       - "Name it Agent Zaaheen. Under Supported account types pick who signs in: your organisation only, any organisation, or personal Microsoft accounts too."
       - "Under Redirect URI choose Web and paste the address shown below, exactly. Then Register. (Microsoft accepts http only for localhost; elsewhere the address must be https.)"
       - "Open API permissions. Add a permission, Microsoft Graph, Delegated permissions, and tick only Mail.Read, User.Read and offline_access. Remove any other permission: a wider grant is refused."
+      - "Only to read shared mailboxes (such as a support@ mailbox you can open): also tick delegated Mail.Read.Shared, then tick 'Also read shared mailboxes' when you connect. Otherwise leave it off."
       - "Never add Application permissions: they would open every mailbox in your organisation."
       - "Open Certificates & secrets, New client secret, and copy its Value (not its Secret ID). From Overview copy the Application (client) ID and the Directory (tenant) ID."
       - "Paste the client ID, the secret and the directory here: your Directory (tenant) ID for one organisation, or common, organizations or consumers."
       - "Confirm with Windows Hello. Microsoft then asks you to allow read-only access."
-      - "If your organisation requires an admin to approve apps, ask them to grant consent for these three permissions only."
+      - "If your organisation requires an admin to approve apps, ask them to grant consent for these three permissions only (four with Mail.Read.Shared)."
     deep_link: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
   required_read_permissions:
     - "Graph, delegated: Mail.Read (read your mail)"
     - "Graph, delegated: User.Read (your own profile: the mailbox's address)"
     - "Graph, delegated: offline_access (keep reading while you are away)"
+    - "Graph, delegated: Mail.Read.Shared (only to read shared mailboxes)"
   cards: [email]
   reread: 5m

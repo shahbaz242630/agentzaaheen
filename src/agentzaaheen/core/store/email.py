@@ -6,6 +6,14 @@ Each email keeps the name its sender gave in From (0054), so a reply greets them
 that name, and only that one, through in a reply to them (Chairman, 9 Dec 2026). It is ``customer-pii`` and
 lives exactly as long as the body: blanked with it after 30 days, never back.
 
+**Shared mailboxes (0063, ADR-SEC-020).** A mailbox row remembers whether its connection asked for the
+shared-mailbox permission (``shared_read``). Its owner may list up to :data:`MAX_SHARED_MAILBOXES` shared
+mailboxes (:meth:`Mailboxes.add_shared`, :meth:`Mailboxes.remove_shared`, each with its audit entry in the
+same transaction); each is read like the mailbox itself with its own delta cursor
+(:meth:`EmailMessages.save_shared_poll`), and each email records which one it came from (``mailbox``; ``None``
+for the connected mailbox). Connecting again starts afresh: the list is emptied with the mailbox's restart, so
+a new sign-in proves each one again. Their addresses are the team's own (:meth:`Mailboxes.addresses`).
+
 Each email keeps its Reply-To beside its sender (0047): the first address and a flag when it named several
 or none readable. Like the sender, it is never blanked (only the body is) and goes with the workspace.
 
@@ -37,16 +45,17 @@ subject or a body.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 from uuid import uuid4
 
 import asyncpg
 
-from agentzaaheen.core.sdk.email import SYNC_CURSOR, MailMessage
+from agentzaaheen.core.sdk.email import MAX_SHARED_MAILBOXES, SYNC_CURSOR, MailMessage, shared_mailbox_address
 from agentzaaheen.core.store.audit import append_in
-from agentzaaheen.core.store.connections import AuditBuild, check_code, check_connector
+from agentzaaheen.core.store.connections import AuditBuild, check_actor, check_code, check_connector
 from agentzaaheen.core.store.db import Connection, Scoped, require_aware, written
 from agentzaaheen.core.store.errors import StoreError, StoreErrorCode
 from agentzaaheen.core.store.sealed import SealedRow
@@ -80,19 +89,76 @@ class MailboxRow:
     last_poll_code: str | None
     refresh_failures: int
     sync_cursor: str | None = None  # Graph's delta state token (Outlook, migration 0041); None for Gmail
+    shared_read: bool = False  # the connection asked for the shared-mailbox permission (0063, ADR-SEC-020)
 
+
+@dataclass(frozen=True)
+class SharedMailboxRow:
+    """One shared mailbox an owner listed on a connection (0063): the team's own address, its read state."""
+
+    connector: str
+    address: str
+    since: datetime
+    sync_cursor: str | None
+    last_poll_at: datetime | None
+    last_poll_code: str | None
+    added_by: str
+    added_at: datetime
+
+
+type SharedAdded = Literal["added", "already", "too_many", "not_opted_in"]
 
 _MAILBOX = """
-SELECT connector, address, since, history_id, last_poll_at, last_poll_code, refresh_failures, sync_cursor
+SELECT connector, address, since, history_id, last_poll_at, last_poll_code, refresh_failures, sync_cursor,
+    shared_read
 FROM agentzaaheen.email_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
 """
-# Connecting (again) starts the mailbox afresh: read from now on, from this history id (or no delta token).
+# Connecting (again) starts the mailbox afresh: read from now on, from this history id (or no delta token),
+# and with the permission set this sign-in asked for.
 _START = """
-INSERT INTO agentzaaheen.email_mailboxes AS m (tenant_id, project_id, connector, address, since, history_id)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO agentzaaheen.email_mailboxes AS m (tenant_id, project_id, connector, address, since, history_id,
+    shared_read)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (tenant_id, project_id, connector) DO UPDATE SET address = EXCLUDED.address,
     since = EXCLUDED.since, history_id = EXCLUDED.history_id, sync_cursor = NULL, last_poll_at = NULL,
-    last_poll_code = NULL, refresh_failures = 0, updated_at = now()
+    last_poll_code = NULL, refresh_failures = 0, shared_read = EXCLUDED.shared_read, updated_at = now()
+"""
+# ...and its shared mailboxes are forgotten: a new sign-in proves each one again (ADR-SEC-020).
+_SHARED_FORGET = """
+DELETE FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
+"""
+_SHARED_LIST = """
+SELECT connector, address, since, sync_cursor, last_poll_at, last_poll_code, added_by, added_at
+FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
+ORDER BY added_at, address
+"""
+# The mailbox row, locked while one is added: two adds at once never pass the cap together.
+_SHARED_OWNER = """
+SELECT shared_read FROM agentzaaheen.email_mailboxes
+WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
+FOR UPDATE
+"""
+_SHARED_COUNT = """
+SELECT count(*) FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2
+    AND connector = $3
+"""
+_SHARED_ADD = """
+INSERT INTO agentzaaheen.email_shared_mailboxes (tenant_id, project_id, connector, address, since, added_by,
+    added_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (tenant_id, project_id, connector, address) DO NOTHING
+RETURNING address
+"""
+_SHARED_REMOVE = """
+DELETE FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
+    AND address = $4
+RETURNING address
+"""
+_SHARED_POLLED = """
+UPDATE agentzaaheen.email_shared_mailboxes SET sync_cursor = COALESCE($7, sync_cursor), last_poll_at = $5,
+    last_poll_code = $6
+WHERE tenant_id = $1 AND project_id = $2 AND connector = $3 AND address = $4
+RETURNING address
 """
 _POLLED = """
 UPDATE agentzaaheen.email_mailboxes SET history_id = COALESCE($4, history_id),
@@ -126,9 +192,9 @@ _ADD = """
 INSERT INTO agentzaaheen.email_messages (id, tenant_id, project_id, connector, provider_message_id,
     provider_thread_id, received_at, fetched_at, sender, subject, body, body_cut, body_expires_at,
     attachments, spf, dkim, dmarc, auto_submitted, list_id, precedence, reply_to, reply_to_flag,
-    internet_message_id, sender_name)
+    internet_message_id, sender_name, mailbox)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
-    $23, $24)
+    $23, $24, $25)
 ON CONFLICT (tenant_id, project_id, connector, provider_message_id) DO NOTHING
 RETURNING id
 """
@@ -136,7 +202,18 @@ _COUNT_SINCE = """
 SELECT count(*) FROM agentzaaheen.email_messages
 WHERE tenant_id = $1 AND project_id = $2 AND connector = $3 AND fetched_at >= $4
 """
-_ADDRESSES = "SELECT address FROM agentzaaheen.email_mailboxes WHERE tenant_id = $1 AND project_id = $2"
+# Our own addresses here: every connected mailbox's, and every shared mailbox listed on one (ADR-SEC-020).
+_ADDRESSES = """
+SELECT address FROM agentzaaheen.email_mailboxes WHERE tenant_id = $1 AND project_id = $2
+UNION
+SELECT address FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2
+"""
+_CONNECTOR_ADDRESSES = """
+SELECT address FROM agentzaaheen.email_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
+UNION
+SELECT address FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2
+    AND connector = $3
+"""
 _SENDERS = """
 SELECT DISTINCT sender, sender_name, auto_submitted, list_id, precedence FROM agentzaaheen.email_messages
 WHERE tenant_id = $1 AND project_id = $2 AND sender_name IS NOT NULL
@@ -168,13 +245,33 @@ def _mailbox(record: asyncpg.Record) -> MailboxRow:
     return MailboxRow(**dict(record))
 
 
-async def start_in(  # noqa: PLR0913  # where, which mailbox, and where reading starts
-    conn: Connection, scope: Scoped, connector: str, *, address: str, since: datetime, history_id: str | None
+def check_shared(address: str) -> str:
+    """A shared mailbox's address exactly as kept (strict, lowercase); ``ValueError`` otherwise."""
+    if shared_mailbox_address(address) != address:
+        raise ValueError("a shared mailbox's address is one plain lowercase address")
+    return address
+
+
+async def start_in(  # noqa: PLR0913  # where, which mailbox, where reading starts, the permission set
+    conn: Connection,
+    scope: Scoped,
+    connector: str,
+    *,
+    address: str,
+    since: datetime,
+    history_id: str | None,
+    shared_read: bool = False,
 ) -> None:
-    """Start (or start again) a mailbox inside a transaction the caller holds (with its connection)."""
+    """Start (or start again) a mailbox inside a transaction the caller holds (with its connection).
+
+    ``shared_read``: the sign-in asked for the shared-mailbox permission too (ADR-SEC-020). Its shared
+    mailboxes listed before are forgotten either way: a new sign-in proves each one again.
+    """
     require_aware(since)
     key = (scope.tenant_id, scope.require_workspace())
-    await conn.execute(_START, *key, check_connector(connector), address, since, _history(history_id))
+    name = check_connector(connector)
+    await conn.execute(_START, *key, name, address, since, _history(history_id), shared_read)
+    await conn.execute(_SHARED_FORGET, *key, name)
 
 
 class Mailboxes:
@@ -191,10 +288,75 @@ class Mailboxes:
         return None if record is None else _mailbox(record)
 
     async def addresses(self) -> frozenset[str]:
-        """The addresses of every mailbox connected here (our own addresses)."""
+        """The addresses of every mailbox connected here and every shared one listed (our own addresses)."""
         async with self._scope.connection() as conn:
             records = await conn.fetch(_ADDRESSES, *self._key)
         return frozenset(record["address"] for record in records)
+
+    async def addresses_of(self, connector: str) -> frozenset[str]:
+        """One connection's own addresses: its mailbox's and its shared mailboxes' (ADR-SEC-020)."""
+        async with self._scope.connection() as conn:
+            records = await conn.fetch(_CONNECTOR_ADDRESSES, *self._key, check_connector(connector))
+        return frozenset(record["address"] for record in records)
+
+    async def shared(self, connector: str) -> list[SharedMailboxRow]:
+        """The shared mailboxes listed on ``connector`` here, the first added first."""
+        async with self._scope.connection() as conn:
+            records = await conn.fetch(_SHARED_LIST, *self._key, check_connector(connector))
+        return [SharedMailboxRow(**dict(record)) for record in records]
+
+    async def add_shared(
+        self,
+        connector: str,
+        address: str,
+        *,
+        by: str,
+        at: datetime,
+        audit: Callable[[SharedAdded], AuditBuild],
+    ) -> SharedAdded:
+        """List one shared mailbox on ``connector`` and audit how it went, in one transaction.
+
+        The mailbox row is locked first, so two adds at once never pass the cap together.
+
+        ``not_opted_in`` when the connection did not ask for the shared-mailbox permission (or has no
+        mailbox), ``too_many`` at :data:`MAX_SHARED_MAILBOXES`, ``already`` when it is listed; only ``added``
+        writes a row. Its mail is read from ``at`` on.
+        """
+        require_aware(at)
+        name, kept = check_connector(connector), check_shared(address)
+        async with self._scope.write("a shared mailbox added") as conn:
+            opted = await conn.fetchval(_SHARED_OWNER, *self._key, name)
+            verdict: SharedAdded
+            if opted is not True:
+                verdict = "not_opted_in"
+            elif int(await conn.fetchval(_SHARED_COUNT, *self._key, name)) >= MAX_SHARED_MAILBOXES:
+                verdict = "too_many"
+            elif written(await conn.fetchval(_SHARED_ADD, *self._key, name, kept, at, check_actor(by), at)):
+                verdict = "added"
+            else:
+                verdict = "already"
+            await append_in(conn, self._key[0], audit(verdict))
+        return verdict
+
+    async def remove_shared(
+        self, connector: str, address: str, *, audit: Callable[[bool], AuditBuild]
+    ) -> bool:
+        """Stop reading one shared mailbox at once (its row deleted) and audit it, in one transaction.
+
+        False (and audited so) if it was not listed. Its emails already read stay, under the 30-day body rule.
+        """
+        name, kept = check_connector(connector), check_shared(address)
+        async with self._scope.write("a shared mailbox removed") as conn:
+            removed = written(await conn.fetchval(_SHARED_REMOVE, *self._key, name, kept))
+            await append_in(conn, self._key[0], audit(removed))
+        return removed
+
+    async def shared_polled(self, connector: str, address: str, code: str, *, at: datetime) -> bool:
+        """Write down a shared mailbox's read that saved nothing (or failed). False if no longer listed."""
+        require_aware(at)
+        values = (check_connector(connector), check_shared(address), at, check_code(code), None)
+        async with self._scope.write("a shared mailbox's poll") as conn:
+            return written(await conn.fetchval(_SHARED_POLLED, *self._key, *values))
 
     async def refresh_refused(self, connector: str, code: str, *, at: datetime) -> int:
         """Count one more refused token refresh in a row; how many there are now (0 if no mailbox)."""
@@ -273,7 +435,40 @@ class EmailMessages:
                 await append_in(conn, self._key[0], audit)
         return added
 
-    def _row(self, connector: str, message: MailMessage, at: datetime) -> tuple[object, ...]:
+    async def save_shared_poll(  # noqa: PLR0913  # which, what was read, where to go on from, how, when, the audit
+        self,
+        connector: str,
+        address: str,
+        messages: Sequence[MailMessage],
+        *,
+        cursor: str,
+        code: str,
+        at: datetime,
+        audit: AuditBuild | None,
+    ) -> int | None:
+        """Add the emails one shared mailbox's read gave, move its cursor and audit, in one transaction.
+
+        ``None``, and nothing written, when the owner removed it meanwhile: a removed one is never read on.
+        Each email records the shared mailbox it came from; one already kept is left as it is.
+        """
+        require_aware(at)
+        if len(messages) > MAX_BATCH:
+            raise ValueError(f"a poll saves at most {MAX_BATCH} emails")
+        name, kept = check_connector(connector), check_shared(address)
+        values = (at, check_code(code), _cursor(cursor))
+        added = 0
+        async with self._scope.write("a shared mailbox's new emails") as conn:
+            if not written(await conn.fetchval(_SHARED_POLLED, *self._key, name, kept, *values)):
+                return None
+            for message in messages:
+                added += written(await conn.fetchval(_ADD, *self._row(name, message, at, mailbox=kept)))
+            if audit is not None:
+                await append_in(conn, self._key[0], audit)
+        return added
+
+    def _row(
+        self, connector: str, message: MailMessage, at: datetime, *, mailbox: str | None = None
+    ) -> tuple[object, ...]:
         # The pool's jsonb codec encodes it: passing a JSON string here would store a JSON *string*.
         attachments = [{"name": a.name, "type": a.mime_type, "size": a.size} for a in message.attachments]
         return (
@@ -300,6 +495,7 @@ class EmailMessages:
             message.reply_to_flag,
             message.internet_message_id,
             _kept_name(message.sender_name),  # blanked with the body (0054)
+            mailbox,  # the shared mailbox it came from (0063); None for the connected mailbox itself
         )
 
     async def read_since(self, connector: str, since: datetime) -> int:
@@ -347,4 +543,14 @@ class AllEmail:
         return frozenset(found)
 
 
-__all__ = ["AllEmail", "EmailMessages", "MailboxRow", "Mailboxes", "SenderRow", "start_in"]
+__all__ = [
+    "AllEmail",
+    "EmailMessages",
+    "MailboxRow",
+    "Mailboxes",
+    "SenderRow",
+    "SharedAdded",
+    "SharedMailboxRow",
+    "check_shared",
+    "start_in",
+]

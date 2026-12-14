@@ -6,7 +6,8 @@ same body plus the signed answer to ``.../oauth/start`` returns the provider's
 sign-in page for the browser (authorization code with PKCE; the state is kept
 here, bound to the project, the person and this browser's session, 10 minutes,
 single use). For Outlook (E2) the body also names the Microsoft app's
-directory (``tenant``), signed with the client.
+directory (``tenant``), signed with the client, and the owner may tick "Also read
+shared mailboxes" (``shared``, ADR-SEC-020), signed with it too.
 
 The provider (Google, or Microsoft for Outlook) sends the browser back to
 ``GET /api/oauth/callback``, an open route
@@ -100,6 +101,7 @@ REFUSED_STATUS: Mapping[OAuthVerdict, int] = {
     OAuthVerdict.BAD_STATE: 409,
     OAuthVerdict.SENDER_ALREADY: 409,
     OAuthVerdict.SENDER_NOT_CONNECTED: 409,
+    OAuthVerdict.SHARED_NOT_OFFERED: 422,
 }
 
 
@@ -120,6 +122,8 @@ class OAuthClientIn(_View):
     client_secret: SecretStr = Field(max_length=200)
     # A Microsoft app's directory (Outlook, E2): common, organizations, consumers, a GUID or a domain.
     tenant: str | None = Field(default=None, max_length=253)
+    # The owner's "Also read shared mailboxes" (ADR-SEC-020): signed with the client, the owner's alone.
+    shared: bool = False
 
 
 class SignedOAuthClientIn(OAuthClientIn):
@@ -178,7 +182,13 @@ class ProjectOAuth(Protocol):
         ...
 
     async def start_options(
-        self, connector: str, client_id: str, client_secret: SecretStr, *, tenant: str | None = None
+        self,
+        connector: str,
+        client_id: str,
+        client_secret: SecretStr,
+        *,
+        tenant: str | None = None,
+        shared: bool = False,
     ) -> dict[str, object]:
         """Windows Hello options to start a sign-in with exactly this client (in this directory)."""
         ...
@@ -196,6 +206,7 @@ class ProjectOAuth(Protocol):
         redirect_uri: str,
         binding: str,
         tenant: str | None = None,
+        shared: bool = False,
     ) -> OAuthOutcome:
         """Start a sign-in once signed."""
         ...
@@ -323,7 +334,11 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         control = here.control(workspace, limiter())
         found = await guarded(
             lambda: control.start_options(
-                connector, body.client_id.strip(), body.client_secret, tenant=_tenant(body)
+                connector,
+                body.client_id.strip(),
+                body.client_secret,
+                tenant=_tenant(body),
+                shared=body.shared,
             )
         )
         return StepUpOptions(options=dict(found))
@@ -340,7 +355,7 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
             lambda: control.start(
                 connector, body.client_id.strip(), body.client_secret, body.credential, principal=acting(),
                 channel=Channel.DASHBOARD, now=now(), redirect_uri=redirect_uri,
-                binding=session_binding(session_token(request)), tenant=_tenant(body),
+                binding=session_binding(session_token(request)), tenant=_tenant(body), shared=body.shared,
             )
         )  # fmt: skip
         if outcome.verdict is not OAuthVerdict.STARTED or outcome.url is None:

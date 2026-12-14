@@ -283,6 +283,16 @@ def test_a_directory_reaches_the_policy_trimmed_and_a_blank_one_is_none() -> Non
     assert world.google.urls == []
 
 
+def test_the_shared_mailbox_tick_reaches_the_policy_and_gmail_refuses_it() -> None:
+    world = _World()
+    body = {"client_id": CLIENT_ID, "client_secret": SECRET.get_secret_value(), "shared": True}
+    refused = world.post("/api/connections/zaaheen/gmail/oauth/options", body)
+    assert (refused.status_code, refused.json()["detail"]) == (409, "connect.shared_not_offered")
+    started = world.post("/api/connections/zaaheen/gmail/oauth/start", {**body, "credential": {"id": "c"}})
+    assert (started.status_code, started.json()["detail"]) == (422, "connect.shared_not_offered")
+    assert world.google.urls == []
+
+
 # ---- Google's way back, and finishing ----------------------------------------------------------------
 
 

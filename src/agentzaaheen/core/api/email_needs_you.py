@@ -25,6 +25,11 @@ Both routes sit behind the workspace door and name the person acting, so both ar
 - ``.../emails/marked/read``: the "Marked" list: the marked emails of the same window, one row per repeat
   group, the latest marked first, with which mark, who and when (owners and admins, as the list).
 
+An email read from one of an Outlook connection's **shared mailboxes** (ADR-SEC-020) says so: its row's
+``mailbox`` is that shared address, its link opens it in that mailbox
+(``outlook.office365.com/owa/{shared address}/``), and ``shared`` tells the page to say that replies from
+shared mailboxes come later (reply from Outlook itself).
+
 Log lines name codes and counts only.
 """
 
@@ -55,6 +60,7 @@ from agentzaaheen.core.policy import (
     authorize,
 )
 from agentzaaheen.core.sdk import get_logger, say
+from agentzaaheen.core.sdk.email import shared_mailbox_address
 from agentzaaheen.core.store import Database, StoreError
 from agentzaaheen.core.store.connections import AuditBuild
 from agentzaaheen.core.store.email import Mailboxes
@@ -118,20 +124,28 @@ def why_flagged(mail_class: str, rule_ids: Sequence[str], model_outcome: str) ->
     return tuple(words)
 
 
-def open_link(connector: str, provider_message_id: str, address: str | None) -> str | None:
+def open_link(
+    connector: str, provider_message_id: str, address: str | None, shared: str | None = None
+) -> str | None:
     """A link that opens the email in its provider's web mail, built from its id; ``None`` when none fits.
 
     Gmail: the message's hex id in the account of the mailbox's address. Outlook: Graph's id, as Graph's own
     ``webLink`` names it: at outlook.live.com for a personal Microsoft account (hotmail, outlook, live, msn),
-    at outlook.office365.com for a work or school mailbox.
+    at outlook.office365.com for a work or school mailbox. An email of a shared mailbox (``shared``,
+    ADR-SEC-020) opens in that mailbox: ``outlook.office365.com/owa/{shared address}/`` (shared mailboxes are
+    work mailboxes only); its address must pass the strict check, else no link.
     """
     if connector == "gmail" and _GMAIL_ID.fullmatch(provider_message_id):
         account = f"?authuser={quote(address, safe='')}" if address else ""
         return f"https://mail.google.com/mail/{account}#all/{provider_message_id}"
     if connector == "outlook" and _GRAPH_ID.fullmatch(provider_message_id):
         item = quote(provider_message_id, safe="")
+        tail = f"?ItemID={item}&exvsurl=1&viewmodel=ReadMessageItem"
+        if shared is not None:
+            box = shared_mailbox_address(shared)
+            return None if box != shared or box is None else f"https://outlook.office365.com/owa/{box}/{tail}"
         host = "outlook.live.com" if personal_microsoft(address) else "outlook.office365.com"
-        return f"https://{host}/owa/?ItemID={item}&exvsurl=1&viewmodel=ReadMessageItem"
+        return f"https://{host}/owa/{tail}"
     return None
 
 
@@ -165,7 +179,8 @@ class NeedsYouRowOut(_View):
     repeats: int = Field(ge=1)
     provider: str | None  # "Gmail" or "Outlook", where ``open_url`` opens it
     open_url: str | None
-    mailbox: str | None = None  # the connected mailbox's address, the account ``open_url`` opens it in
+    mailbox: str | None = None  # the mailbox's address (a shared one's, if it came there) ``open_url`` opens
+    shared: bool = False  # it came to a shared mailbox (ADR-SEC-020): replies from those come later
 
 
 class NeedsYouOut(_View):
@@ -417,7 +432,8 @@ class EmailNeedsYouDesk:
 
 
 def _row(group: NeedsYouGroup, address: str | None) -> NeedsYouRowOut:
-    url = open_link(group.connector, group.provider_message_id, address)
+    url = open_link(group.connector, group.provider_message_id, address, group.mailbox)
+    shown = address if group.mailbox is None else group.mailbox
     return NeedsYouRowOut(
         id=group.message_id,
         mail_class="L4" if group.mail_class == "L4" else "L3",
@@ -428,7 +444,8 @@ def _row(group: NeedsYouGroup, address: str | None) -> NeedsYouRowOut:
         repeats=group.repeats,
         provider=_PROVIDER.get(group.connector) if url else None,
         open_url=url,
-        mailbox=address if url else None,
+        mailbox=shown if url else None,
+        shared=group.mailbox is not None,
     )
 
 

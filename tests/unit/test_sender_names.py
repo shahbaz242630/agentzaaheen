@@ -83,5 +83,6 @@ def test_the_store_keeps_the_name_last_in_the_row_and_never_an_empty_one_or_an_a
 ) -> None:
     store = EmailMessages(cast(Scoped, _Scope()))
     row = store._row("gmail", message(sender_name=name), message().received_at)
-    assert row[-1] == stored
-    assert row[-2] is None  # the Message-ID before it, as the insert lists its columns
+    assert row[-1] is None  # the shared mailbox it came to (0063): none, the connected mailbox itself
+    assert row[-2] == stored
+    assert row[-3] is None  # the Message-ID before it, as the insert lists its columns

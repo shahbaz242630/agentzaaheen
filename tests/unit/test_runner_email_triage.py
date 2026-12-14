@@ -87,8 +87,8 @@ class _Store:
         self.asked.append(limit)
         return self.items[:limit]
 
-    async def own_address(self, row: ConnectionRow) -> str | None:
-        return self.address
+    async def own_addresses(self, row: ConnectionRow) -> frozenset[str]:
+        return frozenset() if self.address is None else frozenset({self.address})
 
     async def settings(self, row: ConnectionRow) -> TriageSettings:
         return self.lists
@@ -487,6 +487,10 @@ class _Mailboxes:
     async def get(self, connector: str) -> MailboxRow | None:
         return _Mailboxes.box
 
+    async def addresses_of(self, connector: str) -> frozenset[str]:
+        box = _Mailboxes.box
+        return frozenset() if box is None else frozenset({box.address, "help@example.com"})
+
 
 class _Workspaces:
     def __init__(self, scope: object) -> None:
@@ -564,12 +568,13 @@ def test_the_store_reads_waiting_emails_the_address_and_the_name(
 ) -> None:
     triage_store, _, _ = store
     assert len(run(triage_store.waiting(row(), 5))) == 1
-    assert run(triage_store.own_address(row())) == "support@example.com"
+    # The mailbox's own address and its shared mailboxes' (ADR-SEC-020).
+    assert run(triage_store.own_addresses(row())) == {"support@example.com", "help@example.com"}
     assert run(triage_store.workspace_name(row())) == "Shop"
     assert run(triage_store.workspace_name(replace(row(), project_id=uuid4()))) == "a project"
     _Mailboxes.box = None
     try:
-        assert run(triage_store.own_address(row())) is None
+        assert run(triage_store.own_addresses(row())) == frozenset()
     finally:
         _Mailboxes.box = MailboxRow("gmail", "support@example.com", NOW, None, None, None, 0)
 

@@ -1,4 +1,4 @@
-import { Check, ExternalLink, Mail, RotateCcw, Settings2, SquareX, X } from "lucide-react";
+import { Check, ExternalLink, Inbox, Mail, Plus, RotateCcw, Settings2, SquareX, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import {
@@ -11,13 +11,17 @@ import {
   type Marked,
   type NeedsYou,
   type NeedsYouRow,
+  type SharedConnection,
+  type SharedMailbox,
+  type SharedMailboxes,
 } from "../api";
+import { withPasskeyIfNeeded } from "../passkey";
 import { DayPicker } from "./DayPicker";
 import { EmailRetriagePanel } from "./EmailRetriagePanel";
 import { EmailSettingsPanel } from "./EmailSettingsPanel";
 import { DraftsInProposals } from "./ProposalsTab";
 import { Panel } from "./ui/Panel";
-import { BUTTON, BUTTON_PRIMARY, LINK_BUTTON } from "./ui/controlStyles";
+import { BUTTON, BUTTON_PRIMARY, FIELD, LINK_BUTTON } from "./ui/controlStyles";
 
 // The Email tab (agreed 12 Dec), top to bottom: the mailbox strip, "Needs you" (severe first, repeats grouped, each
 // with why it was flagged in plain words, Open in Gmail/Outlook, Dealt with, Not important), the daily email report
@@ -28,6 +32,10 @@ import { BUTTON, BUTTON_PRIMARY, LINK_BUTTON } from "./ui/controlStyles";
 // group's marks of other days); Unmark later in the folded "Marked" list takes back the group's marks on the emails
 // that list shows. Either way they wait for a person again (their class never changed).
 //
+// Shared mailboxes (ADR-SEC-020, 14 Dec): an Outlook connection made with "Also read shared mailboxes" can read the
+// shared mailboxes the owner lists here (owner only, Windows Hello for each add or remove). The strip shows each one's
+// last check or what went wrong; an email from one says to reply from Outlook (replies from them come later).
+//
 // Left out for now: "Draft a reply" (no agent has email tools yet), and "treat this sender as routine" (the triage
 // lists have VIP senders and routine *kinds*, but no routine-sender list to add a sender to).
 
@@ -37,6 +45,9 @@ const REASON: Record<string, string> = {
   "email_marks.read_only": "This needs the database. Start the dashboard with --switches.",
   "email_marks.store_unavailable": "The database did not answer. Is it running?",
   "email_marks.not_allowed": "Only the project's owners and admins can mark emails.",
+  "email_shared.not_allowed": "Only the owner can change the shared mailboxes.",
+  "email_shared.read_only": "This needs the database and a connected mailbox.",
+  "email_shared.store_unavailable": "The database did not answer. Is it running?",
 };
 
 function said(failure: unknown, otherwise: string): string {
@@ -76,6 +87,22 @@ export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
   const [needs, setNeeds] = useState<Load<NeedsYou>>({ state: "loading" });
   const [settings, setSettings] = useState(false);
   const [changes, setChanges] = useState(0); // each mark or unmark: the "Marked" list reads again
+  const [shared, setShared] = useState<SharedMailboxes | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.emailsShared(slug).then(
+      (data) => {
+        if (live) setShared(data);
+      },
+      () => {
+        if (live) setShared(null); // no section: nothing to show (no database, or no Outlook connection)
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug]);
 
   useEffect(() => {
     let live = true;
@@ -94,7 +121,10 @@ export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
 
   return (
     <div className="grid gap-3">
-      <MailboxStrip slug={slug} needs={needs.state === "ready" ? needs.data : null} />
+      <MailboxStrip slug={slug} needs={needs.state === "ready" ? needs.data : null} shared={shared} />
+      {shared !== null && shared.may_read && shared.connections.length > 0 && (
+        <SharedMailboxesPanel slug={slug} page={shared} onPage={setShared} />
+      )}
       <NeedsYouList
         slug={slug}
         load={needs}
@@ -139,8 +169,14 @@ export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
   );
 }
 
-// 1. The mailbox strip: each connected mailbox's address and last check, then today's numbers.
-function MailboxStrip({ slug, needs }: { slug: string; needs: NeedsYou | null }) {
+// A shared mailbox's state in a few words: what went wrong, or when it was last checked.
+function sharedState(box: SharedMailbox): string {
+  if (box.problem !== null) return box.problem;
+  return box.last_checked_at === null ? "not checked yet" : `last checked ${when(box.last_checked_at)}`;
+}
+
+// 1. The mailbox strip: each connected mailbox's address and last check (and each shared one's), then today's numbers.
+function MailboxStrip({ slug, needs, shared }: { slug: string; needs: NeedsYou | null; shared: SharedMailboxes | null }) {
   const [boxes, setBoxes] = useState<MailboxView[] | null>(null);
   useEffect(() => {
     let live = true;
@@ -179,6 +215,14 @@ function MailboxStrip({ slug, needs }: { slug: string; needs: NeedsYou | null })
             </span>
           </span>
         ))
+      )}
+      {(shared?.connections ?? []).flatMap((c) =>
+        c.mailboxes.map((box) => (
+          <span key={`shared-${c.connector}-${box.address}`} className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-medium text-ink">{box.address}</span>
+            <span className={box.problem === null ? "text-muted" : "text-alert"}>shared · {sharedState(box)}</span>
+          </span>
+        )),
       )}
       <span className="ml-auto flex flex-wrap gap-x-4 text-body">
         {boxes !== null && boxes.length > 0 && <span>{count(newToday, "new email")} today</span>}
@@ -306,6 +350,11 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
                   {row.repeats > 1 ? " (the newest)" : ""}
                 </p>
                 <p className="mt-0.5 text-xs text-body">Why: {row.why.join("; ")}</p>
+                {row.shared && (
+                  <p className="mt-0.5 text-xs text-muted">
+                    Reply from Outlook: replies from shared mailboxes come later.
+                  </p>
+                )}
               </div>
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 {row.open_url !== null && (
@@ -358,6 +407,176 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
         </p>
       )}
     </Panel>
+  );
+}
+
+// 1b. Shared mailboxes of an Outlook connection (ADR-SEC-020): the list, Add (an address) and Remove, both the
+// owner's with Windows Hello. Until Outlook was connected with "Also read shared mailboxes", only how to do that.
+function SharedMailboxesPanel({
+  slug,
+  page,
+  onPage,
+}: {
+  slug: string;
+  page: SharedMailboxes;
+  onPage: (page: SharedMailboxes) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [note, setNote] = useState<{ text: string; good: boolean } | null>(null);
+
+  async function change(kind: "add" | "remove", connector: string, address: string) {
+    if (busy) return;
+    const asked = { connector, address: address.trim() };
+    setBusy(true);
+    setNote(null);
+    try {
+      const result = await withPasskeyIfNeeded(
+        () => (kind === "add" ? api.addShared(slug, asked) : api.removeShared(slug, asked)),
+        () => api.sharedOptions(slug, asked, kind),
+        (credential) => (kind === "add" ? api.addShared(slug, asked, credential) : api.removeShared(slug, asked, credential)),
+      );
+      onPage(result.page);
+      setNote({ text: result.says, good: result.done });
+      if (result.done && kind === "add") setTyped((was) => ({ ...was, [connector]: "" }));
+    } catch (failure) {
+      setNote({ text: said(failure, "That change could not be made. Please try again."), good: false });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Panel title="Shared mailboxes" meta={`Up to ${String(page.limit)} per Outlook connection`} bodyClassName="p-4">
+      <div className="grid gap-4 text-[13px]">
+        {note !== null && (
+          <p role={note.good ? "status" : "alert"} className="rounded-md border border-line bg-raised px-3 py-2 text-ink">
+            {note.text}
+          </p>
+        )}
+        {page.connections.map((c) => (
+          <SharedConnectionView
+            key={c.connector}
+            connection={c}
+            limit={page.limit}
+            mayChange={page.may_change}
+            busy={busy}
+            typed={typed[c.connector] ?? ""}
+            onType={(text) => {
+              setTyped((was) => ({ ...was, [c.connector]: text }));
+            }}
+            onAdd={(address) => void change("add", c.connector, address)}
+            onRemove={(address) => void change("remove", c.connector, address)}
+          />
+        ))}
+      </div>
+    </Panel>
+  );
+}
+
+function SharedConnectionView({
+  connection,
+  limit,
+  mayChange,
+  busy,
+  typed,
+  onType,
+  onAdd,
+  onRemove,
+}: {
+  connection: SharedConnection;
+  limit: number;
+  mayChange: boolean;
+  busy: boolean;
+  typed: string;
+  onType: (text: string) => void;
+  onAdd: (address: string) => void;
+  onRemove: (address: string) => void;
+}) {
+  const label = connection.address === null ? "Outlook" : `Outlook (${connection.address})`;
+  if (!connection.opted_in) {
+    return (
+      <div>
+        <p className="font-medium text-ink">{label}</p>
+        <p className="mt-1 text-body">Reconnect Outlook with 'Also read shared mailboxes' to add them.</p>
+        <p className="mt-1 text-xs text-muted">
+          On the Connectors tab: Disconnect Outlook, then Connect it again and tick 'Also read shared mailboxes' (the
+          owner only). Your Microsoft app needs the Mail.Read.Shared permission too.
+        </p>
+      </div>
+    );
+  }
+  const full = connection.mailboxes.length >= limit;
+  const inputId = `shared-add-${connection.connector}`;
+  return (
+    <div>
+      <p className="font-medium text-ink">{label}</p>
+      {connection.mailboxes.length === 0 ? (
+        <p className="mt-1 text-muted">No shared mailboxes are read yet.</p>
+      ) : (
+        <ul aria-label={`Shared mailboxes of ${label}`} className="mt-2 flex flex-col divide-y divide-line">
+          {connection.mailboxes.map((box) => (
+            <li key={box.address} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+              <Inbox className="size-4 shrink-0 text-muted" aria-hidden="true" />
+              <span className="font-medium text-ink">{box.address}</span>
+              <span className={box.problem === null ? "text-muted" : "text-alert"}>{sharedState(box)}</span>
+              {mayChange && (
+                <button
+                  type="button"
+                  className={`ml-auto ${BUTTON}`}
+                  disabled={busy}
+                  aria-label={`Remove ${box.address}`}
+                  onClick={() => {
+                    onRemove(box.address);
+                  }}
+                >
+                  <Trash2 className="size-4" aria-hidden="true" />
+                  Remove
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {mayChange && connection.live && !full && (
+        <form
+          className="mt-3 flex flex-wrap items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (typed.trim() !== "") onAdd(typed);
+          }}
+        >
+          <div className="min-w-0 flex-[1_1_16rem]">
+            <label htmlFor={inputId} className="mb-1.5 block text-xs text-muted">
+              Shared mailbox's address
+            </label>
+            <input
+              id={inputId}
+              type="email"
+              value={typed}
+              onChange={(event) => {
+                onType(event.target.value);
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={320}
+              placeholder="support@yourdomain.com"
+              className={FIELD}
+            />
+          </div>
+          <button type="submit" className={BUTTON_PRIMARY} disabled={busy || typed.trim() === ""}>
+            <Plus className="size-4" aria-hidden="true" />
+            Add
+          </button>
+        </form>
+      )}
+      {mayChange && full && <p className="mt-2 text-xs text-muted">That is the most for one connection. Remove one to add another.</p>}
+      {!mayChange && <p className="mt-2 text-xs text-muted">Only the owner can add or remove shared mailboxes.</p>}
+      <p className="mt-2 text-xs text-muted">
+        Only mailboxes the signed-in Outlook account already has Full Access to can be read. Replies from shared mailboxes
+        come later: reply from Outlook itself.
+      </p>
+    </div>
   );
 }
 

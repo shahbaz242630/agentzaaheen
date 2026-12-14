@@ -85,6 +85,13 @@ READER_SCOPES: dict[str, frozenset[str]] = {
         {"https://graph.microsoft.com/Mail.Read", "https://graph.microsoft.com/User.Read", "offline_access"}
     ),
 }
+# The one more scope an owner may opt in to, per provider (ADR-SEC-020): delegated Mail.Read.Shared reads the
+# shared mailboxes the signed-in person already has Full Access to, and only those the owner lists. Google has
+# none. Never Mail.Send.Shared, Mail.ReadWrite.Shared or an application permission.
+SHARED_READ_SCOPES: dict[str, frozenset[str]] = {
+    "google": frozenset(),
+    "microsoft": frozenset({"https://graph.microsoft.com/Mail.Read.Shared"}),
+}
 # The one host each provider's reads go to. Its sign-in and token addresses are fixed in the core's code.
 PROVIDER_EGRESS: dict[str, tuple[str, ...]] = {
     "google": ("gmail.googleapis.com",),
@@ -228,11 +235,17 @@ class OAuthSpec(_Strict):
     and never read from here. ``reader_scopes`` must be scopes that provider's reader may
     ask for (:data:`READER_SCOPES`): for Google, ``gmail.readonly`` only; for Microsoft (E2), Graph's
     delegated ``Mail.Read`` and ``User.Read`` and ``offline_access`` only.
+
+    ``shared_scopes`` (ADR-SEC-020) is what an owner may opt in to on top, when connecting, to read shared
+    mailboxes: only :data:`SHARED_READ_SCOPES` (Microsoft's delegated ``Mail.Read.Shared``). Empty: no opt-in.
     """
 
     provider: Literal["google", "microsoft"]
     reader_scopes: tuple[Annotated[str, Field(min_length=1, max_length=120)], ...] = Field(
         min_length=1, max_length=4
+    )
+    shared_scopes: tuple[Annotated[str, Field(min_length=1, max_length=120)], ...] = Field(
+        default=(), max_length=1
     )
 
     @model_validator(mode="after")
@@ -242,12 +255,22 @@ class OAuthSpec(_Strict):
         wider = sorted(set(self.reader_scopes) - READER_SCOPES[self.provider])
         if wider:
             raise ValueError(f"a reader may not ask for {', '.join(wider)}: only read-only scopes")
+        unshared = sorted(set(self.shared_scopes) - SHARED_READ_SCOPES[self.provider])
+        if unshared:
+            raise ValueError(
+                f"shared_scopes may not name {', '.join(unshared)}: only reading shared mailboxes"
+            )
         return self
 
     @property
     def scopes(self) -> frozenset[str]:
         """The reader's scopes as a set: what a granted token must hold, exactly."""
         return frozenset(self.reader_scopes)
+
+    @property
+    def shared(self) -> frozenset[str]:
+        """The scopes an owner's "Also read shared mailboxes" adds (ADR-SEC-020); empty if not offered."""
+        return frozenset(self.shared_scopes)
 
 
 class ConnectSpec(_Strict):

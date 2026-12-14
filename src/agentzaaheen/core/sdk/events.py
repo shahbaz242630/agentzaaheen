@@ -2329,6 +2329,30 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="An email's words are kept 30 days from arrival, then only its subject and facts remain "
         "(ADR-045).",
     ),
+    # ---- shared mailboxes of an Outlook connection (ADR-SEC-020): counts and codes, never an address
+    "email_shared_polled": LogEvent(
+        "info",
+        what="Polled one shared mailbox of the {source} connection of {project} in {duration_ms} ms: {count} "
+        "new email(s); {skipped} could not be kept.",
+        why="The owner listed this shared mailbox to be read; it is read right after the connected mailbox, "
+        "with the same token and its own place to go on from.",
+        next="Nothing to do. The Email tab shows when each shared mailbox was last checked.",
+    ),
+    "email_shared_poll_failed": LogEvent(
+        "warning",
+        what="Reading one shared mailbox of the {source} connection of {project} failed this round ({code}).",
+        why="Microsoft did not answer or refused the read (the signed-in account may have lost Full Access "
+        "to it); the connected mailbox and the other shared ones were read as usual.",
+        next="If it keeps failing, the Email tab says why: give the account Full Access again in Exchange, "
+        "or remove the shared mailbox.",
+    ),
+    "email_shared_mailbox_changed": LogEvent(
+        "info",
+        what="A shared mailbox {stage} on the {source} connection by {actor} ended as {verdict}.",
+        why="Only the owner, with their own passkey, adds or removes a shared mailbox to read; an add is "
+        "proven first by one read of at most one message id. Every attempt is audited.",
+        next="Nothing to do; a refusal's plain words were shown on the Email tab.",
+    ),
     "email_poller_failed": LogEvent(
         "warning",
         what="The mailbox reader could not {stage} this round ({kind}).",
