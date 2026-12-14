@@ -23,6 +23,9 @@ new one in.
   message, a second read of the same one changes nothing), moves the history id
   and writes the poll's audit entry in one transaction, counts what was read, and
   blanks bodies whose 30 days are up.
+- :meth:`Mailboxes.addresses` and :meth:`EmailMessages.senders` give the server's clean-up of the
+  customer-name list (``tools.name_prints_clean``, 14 Dec 2026) who wrote the kept emails: each From,
+  its name and its list headers, never a subject or a body.
 - :class:`AllEmail` is the tenant-wide job: the blanking, one workspace at a
   time behind each wall, archived workspaces included (their emails stay until
   the workspace is deleted, their bodies do not).
@@ -35,7 +38,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import uuid4
 
@@ -52,6 +55,17 @@ from agentzaaheen.core.store.workspaces import WorkspaceRows
 _HISTORY = re.compile(r"^[0-9]{1,20}$")
 _CURSOR = re.compile(SYNC_CURSOR)
 MAX_BATCH = 200
+
+
+@dataclass(frozen=True)
+class SenderRow:
+    """Who wrote a kept email: its From, the name given (``customer-pii``, not in repr), its list headers."""
+
+    sender: str
+    sender_name: str = field(repr=False)
+    auto_submitted: str | None
+    list_id: str | None
+    precedence: str | None
 
 
 @dataclass(frozen=True)
@@ -122,6 +136,11 @@ _COUNT_SINCE = """
 SELECT count(*) FROM agentzaaheen.email_messages
 WHERE tenant_id = $1 AND project_id = $2 AND connector = $3 AND fetched_at >= $4
 """
+_ADDRESSES = "SELECT address FROM agentzaaheen.email_mailboxes WHERE tenant_id = $1 AND project_id = $2"
+_SENDERS = """
+SELECT DISTINCT sender, sender_name, auto_submitted, list_id, precedence FROM agentzaaheen.email_messages
+WHERE tenant_id = $1 AND project_id = $2 AND sender_name IS NOT NULL
+"""
 _BLANK = """
 UPDATE agentzaaheen.email_messages SET body = NULL, sender_name = NULL, body_blanked_at = $3
 WHERE tenant_id = $1 AND project_id = $2 AND body IS NOT NULL AND body_expires_at <= $3
@@ -170,6 +189,12 @@ class Mailboxes:
         async with self._scope.connection() as conn:
             record = await conn.fetchrow(_MAILBOX, *self._key, check_connector(connector))
         return None if record is None else _mailbox(record)
+
+    async def addresses(self) -> frozenset[str]:
+        """The addresses of every mailbox connected here (our own addresses)."""
+        async with self._scope.connection() as conn:
+            records = await conn.fetch(_ADDRESSES, *self._key)
+        return frozenset(record["address"] for record in records)
 
     async def refresh_refused(self, connector: str, code: str, *, at: datetime) -> int:
         """Count one more refused token refresh in a row; how many there are now (0 if no mailbox)."""
@@ -283,6 +308,12 @@ class EmailMessages:
         async with self._scope.connection() as conn:
             return int(await conn.fetchval(_COUNT_SINCE, *self._key, check_connector(connector), since))
 
+    async def senders(self) -> list[SenderRow]:
+        """Who wrote the emails kept here that still hold a sender's name (each distinct From once)."""
+        async with self._scope.connection() as conn:
+            records = await conn.fetch(_SENDERS, *self._key)
+        return [SenderRow(**dict(record)) for record in records]
+
     async def blank_expired(self, now: datetime) -> int:
         """Blank every body here whose 30 days are up, and the sender's name with it; how many."""
         require_aware(now)
@@ -307,4 +338,4 @@ class AllEmail:
         return total
 
 
-__all__ = ["AllEmail", "EmailMessages", "MailboxRow", "Mailboxes", "start_in"]
+__all__ = ["AllEmail", "EmailMessages", "MailboxRow", "Mailboxes", "SenderRow", "start_in"]

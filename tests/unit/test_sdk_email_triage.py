@@ -32,6 +32,7 @@ from agentzaaheen.core.sdk.email_triage import (
     clean_lists,
     english_likely,
     final_class,
+    from_a_person,
     higher,
     iban_ok,
     lists_change,
@@ -578,3 +579,39 @@ def test_someone_elses_list_is_still_l0(list_id: str) -> None:
     rules = rule_verdict(replace(PLAIN, list_id=list_id), ours)
     assert rules.rule_ids == ("loop.list_id",)
     assert rules.no_reply_needed
+
+
+# --- whose names the customer-name check may learn (14 Dec 2026) --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "own", "person"),
+    [
+        ({}, "support@shop.example", True),
+        ({"sender": "noreply@octohub.example"}, "support@shop.example", False),
+        ({"sender": "billing-noreply@acme.example"}, "support@shop.example", False),
+        ({"auto_submitted": "auto-replied"}, "support@shop.example", False),
+        ({"auto_submitted": "No"}, "support@shop.example", True),
+        ({"list_id": "<news.acme.example>"}, "support@shop.example", False),
+        ({"precedence": "bulk"}, "support@shop.example", False),
+        ({"sender": "support@shop.example"}, "support@shop.example", False),  # our own mailbox
+        ({"sender": "ines@shop.example"}, "support@shop.example", False),  # a colleague on our domain
+        ({"sender": "ines@SHOP.example."}, "support@shop.example", False),
+        ({"sender": "grace@mail.shop.example"}, "support@shop.example", True),  # not our exact domain
+        # A customer writing to a group of ours, rewritten "via" our domain: still a person.
+        ({"sender": "team@shop.example", "list_id": "<team.shop.example>"}, "support@shop.example", True),
+        # A mailbox on a public mail service shares its domain with strangers: they are people.
+        ({"sender": "grace@gmail.com"}, "owner@gmail.com", True),
+        ({"sender": "owner@gmail.com"}, "owner@gmail.com", False),
+    ],
+)
+def test_only_people_outside_our_team_give_names_the_check_may_learn(
+    change: dict[str, Any], own: str, person: bool
+) -> None:
+    facts = replace(MailFacts(sender="grace@customer.example", subject="Hi", body=None), **change)
+    assert from_a_person(facts, frozenset({own})) is person
+
+
+def test_with_no_mailbox_address_only_the_loop_rules_decide() -> None:
+    assert from_a_person(MailFacts(sender="a@b.example", subject="", body=None), frozenset())
+    assert not from_a_person(MailFacts(sender="noreply@b.example", subject="", body=None), frozenset())

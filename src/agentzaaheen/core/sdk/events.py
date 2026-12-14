@@ -2492,10 +2492,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "name_check_email_names": LogEvent(
         "info",
-        what="The names of {count} email senders became fingerprints; {changes} were new.",
+        what="The names of {count} email senders became fingerprints; {changes} were new and {skipped} were "
+        "left out as our own people's names.",
         why="Each sender's name is turned into a code as the email arrives, so reply drafts to other people "
         "are checked for it; the list keeps only the code (the email keeps the name, blanked with its body, "
         "so a reply to that sender greets them by it).",
+    ),
+    "name_check_removed": LogEvent(
+        "info",
+        what="Taking {count} names off the customer-name list ({how}) ended as {verdict}: {removed} "
+        "fingerprints.",
+        why="Names that were never customers' (a company that emailed us, our own people) made cloud chats "
+        "and replies that named them refused; each name was turned into a code to find its fingerprints and "
+        "the text was not kept. The audit log keeps the same counts.",
     ),
     "name_check_typed": LogEvent(
         "info",

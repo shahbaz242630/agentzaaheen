@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.llm_gateway import HeldNames, KeyedPrinter, NameKey
+from agentzaaheen.core.llm_gateway import HeldNames, KeyedPrinter, NameKey, PrintKind
 from agentzaaheen.core.policy import AuditDraft
 from agentzaaheen.core.policy import name_check as module
 from agentzaaheen.core.policy import reply_names as reply_module
@@ -31,9 +31,11 @@ from agentzaaheen.core.policy.name_check import (
     NO_NAMES_WITHDRAWN,
     NOT_SAVED,
     REFUSED,
+    REMOVED,
     SOURCE_FAILED,
     SOURCE_READ,
     SYSTEM,
+    TERMINAL,
     TURNED_ON,
     TYPED,
     NameCheck,
@@ -45,7 +47,8 @@ from agentzaaheen.core.policy.name_check import (
 )
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
-from agentzaaheen.core.store import NoNamesRow, Scoped, StoreError, StoreErrorCode, WorkspaceRow
+from agentzaaheen.core.store import NoNamesRow, Scoped, StoreError, StoreErrorCode, UserRow, WorkspaceRow
+from agentzaaheen.core.store.email import SenderRow
 from agentzaaheen.core.vault import MasterKey, NamePrinter
 from tests.fixtures.principals import ADMIN, MEMBER, OWNER
 from tests.unit.test_dashboard_model_hosts import run
@@ -85,6 +88,9 @@ class World:
         self.adds = 0
         self.no_names: NoNamesRow | None = None  # the owner's word that there are no customer names
         self.signed_at: datetime | None = None
+        self.members: list[str] = []  # our own people's display names
+        self.own: dict[UUID, frozenset[str]] = {}  # each workspace's mailbox addresses
+        self.senders: dict[UUID, list[SenderRow]] = {}  # who wrote each workspace's kept emails
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         world = self
@@ -104,6 +110,37 @@ class World:
 
             async def count(self, key_id: str) -> int:
                 return sum(1 for _, _, key in world.prints.get(self.where, set()) if key == key_id)
+
+            async def held(self, prints: Any, *, key_id: str) -> int:
+                kept = world.prints.get(self.where, set())
+                return len({(kind, value, key_id) for kind, value in prints} & kept)
+
+            async def remove(self, prints: Any, *, key_id: str) -> int:
+                kept = world.prints.get(self.where, set())
+                gone = {(kind, value, key_id) for kind, value in prints} & kept
+                kept -= gone
+                return len(gone)
+
+        class Users:
+            def __init__(self, scope: Scoped) -> None:
+                del scope
+
+            async def users(self) -> list[Any]:
+                return [UserRow(uuid4(), name, "system:test", NOW, None, None) for name in world.members]
+
+        class Boxes:
+            def __init__(self, scope: Scoped) -> None:
+                self.where = scope.require_workspace()
+
+            async def addresses(self) -> frozenset[str]:
+                return world.own.get(self.where, frozenset())
+
+        class Emails:
+            def __init__(self, scope: Scoped) -> None:
+                self.where = scope.require_workspace()
+
+            async def senders(self) -> list[SenderRow]:
+                return list(world.senders.get(self.where, []))
 
         class Audit:
             def __init__(self, scope: Scoped) -> None:
@@ -155,6 +192,9 @@ class World:
         monkeypatch.setattr(module, "AuditRows", Audit)
         monkeypatch.setattr(module, "WorkspaceRows", Workspaces)
         monkeypatch.setattr(module, "Ledger", Ledger)
+        monkeypatch.setattr(module, "UserRows", Users)
+        monkeypatch.setattr(module, "Mailboxes", Boxes)
+        monkeypatch.setattr(module, "EmailMessages", Emails)
 
     def actions(self) -> list[str]:
         return [d.action for d in self.drafts]
@@ -641,3 +681,141 @@ def test_a_word_given_for_another_key_does_not_count(monkeypatch: pytest.MonkeyP
     check, world, _, _, _ = make(monkeypatch, key=on_key(), hello=Hello())
     world.no_names = NoNamesRow("an-older-key", OWNER.actor, NOW - timedelta(days=3))
     assert run(check.status()).no_names is None
+
+
+# --- names that are not customers (14 Dec 2026) ---------------------------------------------------
+
+
+def _printer() -> NamePrinter:
+    return NamePrinter(MasterKey("names-test", bytes(range(32))))
+
+
+def _kinds(world: World, workspace: WorkspaceRow) -> list[str]:
+    return sorted(kind for kind, _, _ in world.prints.get(workspace.workspace_id, set()))
+
+
+def test_a_members_own_name_is_never_learned_from_email_but_a_customers_is(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check, world, _, _, _ = make(monkeypatch, key=on_key())
+    world.members = ["Zoë Plimbett"]  # made up; the email gives it with other case and no accent
+    assert run(check.seen(SHOP.workspace_id, ["ZOE PLIMBETT", made_up(9)])) == 2  # only the customer's
+    assert world.drafts[-1].details == {"names": 2, "prints": 2, "new": 2}
+    err = capsys.readouterr().err
+    assert '"skipped": 1' in err
+    assert "Plimbett" not in err
+    assert run(check.seen(SHOP.workspace_id, ["Zoe Plimbett"])) == 0  # all left out: nothing new
+
+
+def test_the_terminal_takes_whole_names_off_one_project_and_audits_counts_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check, world, key, _, _ = make(monkeypatch, key=on_key())
+    run(check.seen(SHOP.workspace_id, ["Acme Alerts", "Grace Example", "Octohub"]))
+    run(check.seen(CLUB.workspace_id, ["Octohub"]))
+    stale = (PrintKind.SINGLE.value, _printer()("octohub"), "an-older-key")
+    world.prints[SHOP.workspace_id].add(stale)  # made with another key: never touched
+    world.drafts.clear()
+
+    verdict, counted = run(check.remove(SHOP.workspace_id, ["  Octohub", "acme ALERTS", "Octohub", ""]))
+    assert verdict is NameCheckVerdict.DONE
+    assert (counted.names, counted.prints, counted.removed) == (2, 2, 2)
+    # Left: Grace Example (full + first), Acme's first-word hint, and the other key's print.
+    assert _kinds(world, SHOP) == ["first", "first", "full", "single"]
+    assert stale in world.prints[SHOP.workspace_id]
+    assert _kinds(world, CLUB) == ["single"]  # another project's list is its own
+    assert key.printer is not None
+    names = run(HeldNames(_AllPrints(world), key).known_names())
+    assert names is not None
+    assert not names.found_in("A notice from Acme Alerts.")
+    assert names.found_in("A notice from Octohub.")  # the other project still holds it
+    assert names.found_in("Dear Grace Example,")
+    assert [d.action for d in world.drafts] == [REMOVED]
+    assert world.drafts[0].actor == TERMINAL
+    assert world.drafts[0].details == {"verdict": "name_check.done", "names": 2, "prints": 2, "removed": 2}
+    out = capsys.readouterr().err + repr(world.drafts)
+    for name in ("Octohub", "Acme", "Grace"):
+        assert name not in out
+
+
+def test_a_dry_run_counts_what_would_go_and_changes_and_audits_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check, world, _, _, _ = make(monkeypatch, key=on_key())
+    run(check.seen(SHOP.workspace_id, ["Octohub"]))
+    before, drafts = set(world.prints[SHOP.workspace_id]), len(world.drafts)
+    verdict, counted = run(check.remove(SHOP.workspace_id, ["Octohub", "Nobody Known"], dry_run=True))
+    assert verdict is NameCheckVerdict.DONE
+    assert counted.removed == 1
+    assert world.prints[SHOP.workspace_id] == before
+    assert len(world.drafts) == drafts
+
+
+@pytest.mark.parametrize(
+    ("on", "names", "verdict"),
+    [
+        (False, ["Octohub"], NameCheckVerdict.OFF),
+        (True, [" ", ""], NameCheckVerdict.NO_NAMES),
+        (True, [f"Name{i} Here" for i in range(MAX_TYPED_NAMES + 1)], NameCheckVerdict.TOO_MANY),
+    ],
+    ids=["off", "blank", "too-many"],
+)
+def test_a_removal_that_cannot_run_removes_nothing(
+    monkeypatch: pytest.MonkeyPatch, on: bool, names: list[str], verdict: NameCheckVerdict
+) -> None:
+    check, world, _, _, _ = make(monkeypatch, key=on_key() if on else None)
+    answer, counted = run(check.remove(SHOP.workspace_id, names))
+    assert answer is verdict
+    assert counted.removed == 0
+    assert world.drafts[-1].action == REMOVED
+    assert world.drafts[-1].outcome.value == "deny"
+
+
+def test_only_the_owner_with_a_fresh_passkey_takes_names_off_the_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    check, world, _, _, _ = make(monkeypatch, key=on_key())
+    run(check.seen(SHOP.workspace_id, ["Octohub"]))
+    for who, signed in ((ADMIN, NOW), (OWNER, None), (OWNER, NOW - timedelta(days=1))):
+        verdict, counted = run(check.remove_names(SHOP, "Octohub", who, step_up_at=signed))
+        assert (verdict, counted.removed) == (NameCheckVerdict.NOT_ALLOWED, 0)
+        assert world.drafts[-1].action == REMOVED
+        assert world.drafts[-1].actor == who.actor
+    assert _kinds(world, SHOP) == ["single"]
+    verdict, counted = run(check.remove_names(SHOP, "Octohub\nNobody Known", OWNER, step_up_at=NOW))
+    assert (verdict, counted.names, counted.removed) == (NameCheckVerdict.DONE, 2, 1)
+    assert _kinds(world, SHOP) == []
+    assert world.drafts[-1].actor == OWNER.actor
+
+
+def _sender(address: str, name: str, **headers: str) -> SenderRow:
+    return SenderRow(address, name, headers.get("auto"), headers.get("list_id"), headers.get("precedence"))
+
+
+def test_the_names_mail_no_customer_wrote_are_found_and_taken_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    check, world, _, _, _ = make(monkeypatch, key=on_key())
+    world.own[SHOP.workspace_id] = frozenset({"support@shop.example"})
+    world.senders[SHOP.workspace_id] = [
+        _sender("noreply@octohub.example", "Octohub"),  # a no-reply notice
+        _sender("news@acme.example", "Acme Alerts", list_id="<news.acme.example>"),  # list mail
+        _sender("alerts@status.example", "Status Desk", auto="auto-generated"),  # automated
+        _sender("ines@shop.example", "Ines Colleague"),  # our own domain
+        _sender("grace@customer.example", "Grace Example"),  # a person: stays
+        _sender("billing-noreply@pay.example", "Grace Example"),  # the same name a person gave: stays
+    ]
+    run(check.seen(SHOP.workspace_id, [
+        "Octohub", "Acme Alerts", "Status Desk", "Ines Colleague", "Grace Example", "Ines Owner",
+    ]))  # fmt: skip  # learned before the reader left them out
+    world.members = ["Ines Owner"]  # a person who joined later
+    world.drafts.clear()
+
+    verdict, counted = run(check.remove_not_customers(SHOP.workspace_id, dry_run=True))
+    assert (verdict, counted.names, counted.removed) == (NameCheckVerdict.DONE, 5, 5)
+    assert world.drafts == []
+    verdict, counted = run(check.remove_not_customers(SHOP.workspace_id))
+    assert (verdict, counted.removed) == (NameCheckVerdict.DONE, 5)
+    assert _kinds(world, SHOP).count("full") == 1  # Grace Example's alone
+    assert world.drafts[-1].details["removed"] == 5
+
+    off, _, _, _, _ = make(monkeypatch)
+    assert run(off.remove_not_customers(SHOP.workspace_id))[0] is NameCheckVerdict.OFF

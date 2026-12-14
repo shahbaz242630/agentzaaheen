@@ -61,6 +61,7 @@ from agentzaaheen.core.policy.email_connect import (
 from agentzaaheen.core.registry.connectors import OAUTH_SLOTS
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, elapsed_ms, get_logger, say
 from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenGrant, judge_grant
+from agentzaaheen.core.sdk.email_triage import MailFacts, from_a_person
 from agentzaaheen.core.store import AllConnections, ConnectionRow, Connections, Scoped, SlotKey, WorkspaceRows
 from agentzaaheen.core.store.email import AllEmail, EmailMessages, Mailboxes, MailboxRow
 
@@ -180,6 +181,18 @@ class _Batch:
     history_id: str | None
     cursor: str | None
     skipped: int
+
+
+def _facts(message: MailMessage) -> MailFacts:
+    """What the loop rules read about who sent an email (its From and list headers; not its body)."""
+    return MailFacts(
+        sender=message.sender,
+        subject=message.subject,
+        body=None,
+        auto_submitted=message.auto_submitted,
+        list_id=message.list_id,
+        precedence=message.precedence,
+    )
 
 
 class MailStore(Protocol):
@@ -353,16 +366,23 @@ class MailPoller:
         # Every completed poll says so, quiet ones too: the line is how anyone sees the reader is alive.
         say(self._log, "email_polled", source=row.connector, project=project, count=added, skipped=skipped,
             duration_ms=elapsed_ms(started))  # fmt: skip
-        await self._names_seen(row, messages, project)
+        await self._names_seen(row, mailbox, messages, project)
         if self._sends is not None:
             try:  # with the same fresh read token: sends that may have left are settled, the sender checked
                 await self._sends.after_read(row.project_id, row.connector, token)
             except Exception as exc:  # noqa: BLE001  # settling failing never stops reading
                 say(self._log, "email_poller_failed", stage="settle sends", kind=type(exc).__name__)
 
-    async def _names_seen(self, row: ConnectionRow, messages: Sequence[MailMessage], project: str) -> None:
-        """Hand the names the senders gave to the customer-name check (the list keeps fingerprints only)."""
-        names = [m.sender_name for m in messages if m.sender_name]
+    async def _names_seen(
+        self, row: ConnectionRow, mailbox: MailboxRow, messages: Sequence[MailMessage], project: str
+    ) -> None:
+        """Hand the names people gave to the customer-name check (the list keeps fingerprints only).
+
+        Only people outside our team (:func:`~agentzaaheen.core.sdk.email_triage.from_a_person`): never the
+        name of a newsletter, a no-reply notice ("GitHub", "Google") or our own mailbox's domain.
+        """
+        own = frozenset({mailbox.address})
+        names = [m.sender_name for m in messages if m.sender_name and from_a_person(_facts(m), own)]
         if self._sender_names is None or not names:
             return
         try:

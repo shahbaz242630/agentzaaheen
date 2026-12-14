@@ -170,6 +170,10 @@ class Operation(StrEnum):
     # passkey. Taking that word back holds replies again: an admin's, at once.
     CONFIRM_NO_CUSTOMER_NAMES = "confirm_no_customer_names"
     WITHDRAW_NO_CUSTOMER_NAMES = "withdraw_no_customer_names"
+    # 14 Dec 2026: taking a name off the list (a company that emailed us, our own people: never customers)
+    # lets text holding it through to cloud models and replies, so it lowers safety: the owner's alone, with
+    # their own passkey. The server's terminal does the same for whoever already holds the database.
+    REMOVE_CUSTOMER_NAMES = "remove_customer_names"
     # ADR-042 slice 4, the Members page. Inviting someone, or giving a person a role (or a higher one), lets
     # one more person in: an admin's, with their passkey, for members and viewers in their own scope.
     # Taking a member's or viewer's role away, or revoking an invite, only closes doors (an admin's).
@@ -326,6 +330,7 @@ def _rules() -> dict[Operation, Rule]:
         Operation.TRUST_MODEL_HOST,
         Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's own word (ADR-SEC-002)
         Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
+        Operation.REMOVE_CUSTOMER_NAMES,  # a name off the list lets text holding it through (14 Dec 2026)
         Operation.LEAVE_STANDBY,  # a standby copy goes live: it reads mail and sends (ADR-047)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
