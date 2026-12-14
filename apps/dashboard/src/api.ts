@@ -407,7 +407,8 @@ export type EmailsWaiting = z.infer<typeof EmailsWaiting>;
 // The Email tab's "Needs you" list (12 Dec): the emails of the last 7 days still waiting for a person, one row per
 // repeat group, severe first. Sender and subject are a customer's words: shown as plain text only. ``why`` is our
 // own plain words for why it was flagged; ``open_url`` (built by the server from the stored message id, never a
-// stored link) opens it in Gmail or Outlook. Owners and admins read the rows; everyone gets today's counts.
+// stored link) opens it in Gmail or Outlook (outlook.live.com for a personal Microsoft account); ``mailbox`` is the
+// connected mailbox's address it opens in. Owners and admins read the rows; everyone gets today's counts.
 export const NeedsYouRow = z.strictObject({
   id: z.uuid(),
   mail_class: z.enum(["L3", "L4"]),
@@ -419,8 +420,9 @@ export const NeedsYouRow = z.strictObject({
   provider: z.string().nullable(),
   open_url: z
     .string()
-    .regex(/^https:\/\/(mail\.google\.com|outlook\.office365\.com)\//)
+    .regex(/^https:\/\/(mail\.google\.com|outlook\.office365\.com|outlook\.live\.com)\//)
     .nullable(),
+  mailbox: z.string().nullable(),
 });
 export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
 export const NeedsYou = z.strictObject({

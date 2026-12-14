@@ -176,6 +176,10 @@ describe("the Agents tab", () => {
     expect(cards.map(first)).toEqual(["Research", "Monitoring", "Add the Sales agent", "Add the Writer agent"]);
     expect(within(cards[0] as HTMLElement).getByText("Working")).toBeInTheDocument();
     expect(within(cards[1] as HTMLElement).getByText("Finished")).toBeInTheDocument();
+    // Each agent wears its role's icon in a tile hidden from screen readers; a + card keeps its +.
+    const icon = (card: HTMLElement | undefined) => card?.querySelector("[aria-hidden='true'][data-icon]")?.getAttribute("data-icon");
+    expect(cards.slice(0, 2).map(icon)).toEqual(["Telescope", "Activity"]);
+    expect(icon(cards[2])).toBeUndefined();
     expect(screen.getByRole("button", { name: "Add the Writer agent" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add the Monitoring agent" })).not.toBeInTheDocument();
   });

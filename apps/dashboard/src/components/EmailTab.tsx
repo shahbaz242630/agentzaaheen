@@ -10,6 +10,7 @@ import {
   type MailboxView,
   type Marked,
   type NeedsYou,
+  type NeedsYouRow,
 } from "../api";
 import { DayPicker } from "./DayPicker";
 import { EmailRetriagePanel } from "./EmailRetriagePanel";
@@ -53,6 +54,11 @@ function when(iso: string): string {
 }
 
 // The viewer's own date of a moment, as an ISO day ("2026-12-12").
+// The mailboxes the list's links open in, each once: the hint names them, so a person signs in to the right one.
+function opensIn(rows: readonly NeedsYouRow[]): string[] {
+  return [...new Set(rows.flatMap((r) => (r.open_url !== null && r.mailbox !== null ? [r.mailbox] : [])))];
+}
+
 export function localDay(iso: string | Date): string {
   const at = typeof iso === "string" ? new Date(iso) : iso;
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -272,6 +278,12 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
           Nothing waits for you from the last {page.window_days} days.
         </p>
       )}
+      {page?.may_read === true && opensIn(page.rows).length > 0 && (
+        <p className="px-4 pt-3 text-xs text-muted">
+          Opens in your browser's signed-in account: sign in to {opensIn(page.rows).join(" and ")} there first, or the
+          email won't be found.
+        </p>
+      )}
       {page?.may_read === true && page.rows.length > 0 && (
         <ul aria-label="Emails that need you" className="flex flex-col divide-y divide-line">
           {page.rows.map((row) => (
@@ -295,11 +307,20 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
                 </p>
                 <p className="mt-0.5 text-xs text-body">Why: {row.why.join("; ")}</p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 {row.open_url !== null && (
-                  <a href={row.open_url} target="_blank" rel="noopener noreferrer" className={`text-[13px] ${LINK_BUTTON}`}>
-                    Open in {row.provider ?? "your mail"}
-                    <ExternalLink className="ml-1 inline size-3" aria-hidden="true" />
+                  <a
+                    href={row.open_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={row.mailbox === null ? undefined : `Opens in ${row.mailbox}`}
+                    className={`inline-flex min-w-0 max-w-full items-center text-[13px] ${LINK_BUTTON}`}
+                  >
+                    <span className="truncate">
+                      Open in {row.provider ?? "your mail"}
+                      {row.mailbox !== null && ` (${row.mailbox})`}
+                    </span>
+                    <ExternalLink className="ml-1 size-3 shrink-0" aria-hidden="true" />
                   </a>
                 )}
                 {page.may_mark && (

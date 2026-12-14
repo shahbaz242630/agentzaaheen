@@ -16,6 +16,7 @@ const SEVERE: NeedsYouRow = {
   repeats: 1,
   provider: "Gmail",
   open_url: "https://mail.google.com/mail/?authuser=support%40example.com#all/18c2f0a1b2c3d4e5",
+  mailbox: "support@example.com",
 };
 const ALERT: NeedsYouRow = {
   id: "00000000-0000-4000-8000-00000000e002",
@@ -27,6 +28,7 @@ const ALERT: NeedsYouRow = {
   repeats: 94,
   provider: null,
   open_url: null,
+  mailbox: null,
 };
 const page = (changes: Partial<NeedsYou> = {}): NeedsYou => ({
   may_read: true,
@@ -93,11 +95,40 @@ describe("the Email tab", () => {
     expect(first).toHaveTextContent("Severe");
     expect(first).toHaveTextContent("<b>Refund</b> please"); // a subject's markup stays text
     expect(first).toHaveTextContent("Why: mentions a payment or money");
-    expect(within(first).getByRole("link", { name: /Open in Gmail/ })).toHaveAttribute("href", SEVERE.open_url);
+    const open = within(first).getByRole("link", { name: "Open in Gmail (support@example.com)" });
+    expect(open).toHaveAttribute("href", SEVERE.open_url);
+    expect(open).toHaveAttribute("title", "Opens in support@example.com"); // the full address when it is cut short
+    expect(
+      screen.getByText(/Opens in your browser's signed-in account: sign in to support@example.com there first/),
+    ).toBeInTheDocument();
     expect(second).toHaveTextContent("× 94");
     expect(within(second).queryByRole("link")).toBeNull(); // no usable id: no link
     expect(screen.getByRole("region", { name: "Mailbox" })).toHaveTextContent("2 need you");
     expect(screen.getByText("2 reply drafts waiting in Proposals.")).toBeInTheDocument();
+  });
+
+  it("names the mailbox each link opens in, and the hint names every mailbox once", async () => {
+    const personal: NeedsYouRow = {
+      ...SEVERE,
+      id: "00000000-0000-4000-8000-00000000e003",
+      provider: "Outlook",
+      open_url: "https://outlook.live.com/owa/?ItemID=AAMkAGI2-_x%3D&exvsurl=1&viewmodel=ReadMessageItem",
+      mailbox: "someone@outlook.example",
+    };
+    serve({ [NEEDS]: [[200, page({ rows: [SEVERE, personal, { ...SEVERE, id: "00000000-0000-4000-8000-00000000e004" }] })]], [REPORTS]: [[200, { messages: [] }]] }); // prettier-ignore
+    show();
+    const open = await screen.findByRole("link", { name: "Open in Outlook (someone@outlook.example)" });
+    expect(open).toHaveAttribute("href", personal.open_url);
+    expect(
+      screen.getByText(/sign in to support@example.com and someone@outlook.example there first, or the email won't be found/),
+    ).toBeInTheDocument();
+  });
+
+  it("gives no sign-in hint when no email has a link", async () => {
+    serve({ [NEEDS]: [[200, page({ rows: [ALERT], total: 1 })]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    await screen.findByRole("list", { name: "Emails that need you" });
+    expect(screen.queryByText(/signed-in account/)).toBeNull();
   });
 
   it("takes a group off the list when it is dealt with", async () => {

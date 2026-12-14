@@ -122,15 +122,28 @@ def open_link(connector: str, provider_message_id: str, address: str | None) -> 
     """A link that opens the email in its provider's web mail, built from its id; ``None`` when none fits.
 
     Gmail: the message's hex id in the account of the mailbox's address. Outlook: Graph's id, as Graph's own
-    ``webLink`` for a work or school mailbox names it.
+    ``webLink`` names it: at outlook.live.com for a personal Microsoft account (hotmail, outlook, live, msn),
+    at outlook.office365.com for a work or school mailbox.
     """
     if connector == "gmail" and _GMAIL_ID.fullmatch(provider_message_id):
         account = f"?authuser={quote(address, safe='')}" if address else ""
         return f"https://mail.google.com/mail/{account}#all/{provider_message_id}"
     if connector == "outlook" and _GRAPH_ID.fullmatch(provider_message_id):
         item = quote(provider_message_id, safe="")
-        return f"https://outlook.office365.com/owa/?ItemID={item}&exvsurl=1&viewmodel=ReadMessageItem"
+        host = "outlook.live.com" if personal_microsoft(address) else "outlook.office365.com"
+        return f"https://{host}/owa/?ItemID={item}&exvsurl=1&viewmodel=ReadMessageItem"
     return None
+
+
+_PERSONAL_MICROSOFT = frozenset({"hotmail", "outlook", "live", "msn"})
+
+
+def personal_microsoft(address: str | None) -> bool:
+    """Whether the address is a personal Microsoft account's: domain hotmail.*, outlook.*, live.* or msn.*."""
+    if not address or "@" not in address:
+        return False
+    label = address.rpartition("@")[2].split(".", 1)[0]
+    return label.casefold() in _PERSONAL_MICROSOFT
 
 
 _PROVIDER = {"gmail": "Gmail", "outlook": "Outlook"}
@@ -152,6 +165,7 @@ class NeedsYouRowOut(_View):
     repeats: int = Field(ge=1)
     provider: str | None  # "Gmail" or "Outlook", where ``open_url`` opens it
     open_url: str | None
+    mailbox: str | None = None  # the connected mailbox's address, the account ``open_url`` opens it in
 
 
 class NeedsYouOut(_View):
@@ -414,6 +428,7 @@ def _row(group: NeedsYouGroup, address: str | None) -> NeedsYouRowOut:
         repeats=group.repeats,
         provider=_PROVIDER.get(group.connector) if url else None,
         open_url=url,
+        mailbox=address if url else None,
     )
 
 
@@ -496,5 +511,6 @@ __all__ = [
     "UnmarkIn",
     "email_needs_you_routes",
     "open_link",
+    "personal_microsoft",
     "why_flagged",
 ]
