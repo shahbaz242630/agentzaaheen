@@ -15,7 +15,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.net import NetError, NetErrorCode
-from agentzaaheen.core.policy import AttemptLimiter
+from agentzaaheen.core.policy import AttemptLimiter, Principal, Role
 from agentzaaheen.core.policy.access import Channel
 from agentzaaheen.core.policy.email_connect import (
     MICROSOFT_SAYS,
@@ -540,3 +540,14 @@ def test_the_same_refresh_token_back_is_not_sealed_again() -> None:
     kept = _List(answer=grant("Mail.Read", "User.Read", "Mail.Read.Shared", refresh=REFRESH))
     assert kept.add() is SharedVerdict.ADDED
     assert kept.sealer.sealed == []
+
+
+def test_an_owner_lowered_to_admin_before_coming_back_cannot_finish_an_opted_in_sign_in() -> None:
+    connect = _Connect(WITH_SHARED)
+    assert connect.start(shared=True).verdict is OAuthVerdict.STARTED
+    state = str(connect.directories["common"].urls[-1]["state"])
+    lowered = Principal(role=Role.ADMIN, user_id=OWNER.user_id)  # the same person, no longer the owner
+    outcome = run(connect.control.finish(state, CODE, None, principal=lowered, channel=Channel.DASHBOARD,
+                                         now=NOW + timedelta(minutes=2), binding=BINDING))  # fmt: skip
+    assert outcome.verdict is OAuthVerdict.NOT_ALLOWED
+    assert connect.pool.touching("email_mailboxes") == []
