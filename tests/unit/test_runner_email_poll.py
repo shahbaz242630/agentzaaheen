@@ -27,7 +27,7 @@ from agentzaaheen.core.runner.email_poll import (
 )
 from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenAnswer, TokenGrant, TokenRefused
 from agentzaaheen.core.store import ConnectionRow
-from agentzaaheen.core.store.email import MailboxRow
+from agentzaaheen.core.store.email import MailboxRow, SharedMailboxRow
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
 SINCE = NOW - timedelta(days=2)
@@ -79,6 +79,12 @@ class _Store:
     ours: frozenset[str] = frozenset({"support@example.com"})  # every mailbox of the tenant
     ours_fail: bool = False
     ours_read: int = 0
+    # Shared mailboxes listed on the connection (ADR-SEC-020), and what their reads kept or said.
+    shared_boxes: list[SharedMailboxRow] = field(default_factory=list)
+    shared_fails: bool = False
+    shared_saved: list[tuple[str, list[str], str, int]] = field(default_factory=list)
+    shared_said: list[tuple[str, str]] = field(default_factory=list)
+    shared_gone: frozenset[str] = frozenset()  # removed by the owner while being read
 
     async def live(self) -> Sequence[ConnectionRow]:
         if self.live_fails:
@@ -138,6 +144,29 @@ class _Store:
         if self.ours_fail:
             raise RuntimeError("database down")
         return self.ours
+
+    async def shared(self, row: ConnectionRow) -> Sequence[SharedMailboxRow]:
+        if self.shared_fails:
+            raise RuntimeError("database down")
+        return self.shared_boxes
+
+    async def save_shared(  # as MailStore.save_shared
+        self,
+        row: ConnectionRow,
+        address: str,
+        messages: Sequence[MailMessage],
+        *,
+        cursor: str,
+        at: datetime,
+        skipped: int,
+    ) -> int | None:
+        if address in self.shared_gone:
+            return None
+        self.shared_saved.append((address, [m.message_id for m in messages], cursor, skipped))
+        return len(messages)
+
+    async def shared_polled(self, row: ConnectionRow, address: str, code: str, at: datetime) -> None:
+        self.shared_said.append((address, code))
 
 
 class _Google:

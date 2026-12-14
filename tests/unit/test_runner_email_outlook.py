@@ -87,14 +87,30 @@ class _Graph:
         default_factory=lambda: {"o1": mail("o1"), "o2": mail("o2")}
     )
     asked: list[tuple[str | None, datetime]] = field(default_factory=list)
+    # A shared mailbox's pages and emails by its address (ADR-SEC-020), and which mailbox each read named.
+    shared_pages: dict[str, list[_Page | Exception | None]] = field(default_factory=dict)
+    shared_messages: dict[str, MailMessage | Exception | None] = field(default_factory=dict)
+    read_in: list[str | None] = field(default_factory=list)
+    shared_asked: list[tuple[str | None, datetime]] = field(default_factory=list)
 
-    async def delta(self, token: SecretStr, cursor: str | None, since: datetime) -> _Page | None:
+    async def delta(
+        self, token: SecretStr, cursor: str | None, since: datetime, *, mailbox: str | None = None
+    ) -> _Page | None:
         assert token == ACCESS
+        if mailbox is not None:
+            self.read_in.append(mailbox)
+            self.shared_asked.append((cursor, since))
+            page = self.shared_pages[mailbox].pop(0)
+            if isinstance(page, Exception):
+                raise page
+            return page
         self.asked.append((cursor, since))
         return self.pages.pop(0)
 
-    async def message(self, token: SecretStr, message_id: str) -> MailMessage | None:
-        found = self.messages.get(message_id)
+    async def message(
+        self, token: SecretStr, message_id: str, *, mailbox: str | None = None
+    ) -> MailMessage | None:
+        found = (self.messages if mailbox is None else self.shared_messages).get(message_id)
         if isinstance(found, Exception):
             raise found
         return found

@@ -182,6 +182,9 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # A person's mark on a waiting email (0059): kept once, never changed; taken back (deleted, 0061, the
         # Undo); the audit log keeps the history.
         "email_marks": {"SELECT", "INSERT", "DELETE"},
+        # An Outlook connection's shared mailboxes (0063, ADR-SEC-020): listed and removed by the owner
+        # (audited by the code), plus UPDATE on their poll state only (column grants).
+        "email_shared_mailboxes": {"SELECT", "INSERT", "DELETE"},
         # A sender and each send (0048): added, then only their status moves (column grants), never deleted.
         "email_senders": read_add,
         "email_sends": read_add,

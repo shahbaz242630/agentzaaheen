@@ -39,7 +39,19 @@ OWNER_ONLY = {
     Operation.REMOVE_CUSTOMER_NAMES,  # a name off the list lets text holding it through (14 Dec 2026)
     Operation.CHANGE_ADMIN,  # who is an admin or owner is the owner's to say (ADR-042 slice 4)
     Operation.LEAVE_STANDBY,  # a standby copy goes live: it reads mail and sends (ADR-047)
+    Operation.ADD_SHARED_MAILBOX,  # one more mailbox read (ADR-SEC-020)
+    Operation.REMOVE_SHARED_MAILBOX,  # the owner keeps the list of shared mailboxes (ADR-SEC-020)
 }
+
+
+def test_shared_mailboxes_are_the_owners_alone_with_a_passkey_both_ways() -> None:
+    for operation in (Operation.ADD_SHARED_MAILBOX, Operation.REMOVE_SHARED_MAILBOX):
+        assert ACCESS[operation] == Rule(Role.OWNER, step_up=True)
+        admin = authorize(Role.ADMIN, operation, Channel.DASHBOARD, step_up_at=FRESH, now=NOW)
+        assert not admin.allowed
+        unsigned = authorize(Role.OWNER, operation, Channel.DASHBOARD, step_up_at=None, now=NOW)
+        assert not unsigned.allowed
+        assert authorize(Role.OWNER, operation, Channel.DASHBOARD, step_up_at=FRESH, now=NOW).allowed
 
 
 def test_sending_a_reply_is_an_admins_passkey_a_severe_one_the_owners_and_a_sender_stops_freely() -> None:

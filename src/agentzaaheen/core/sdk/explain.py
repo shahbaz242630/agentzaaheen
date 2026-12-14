@@ -350,6 +350,13 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The model's own safety check stopped the answer.",
         "Ask again in other words.",
     ),
+    # ---- email: an approved reply to an email that came to a shared mailbox (ADR-SEC-020)
+    "email.shared_mailbox_reply": (
+        "The reply was not sent: the email came to a shared mailbox.",
+        "Sending from a shared mailbox needs another permission (Mail.Send.Shared) that is not part of "
+        "Agent Zaaheen yet, so such a reply is refused before anything leaves.",
+        "Reply from Outlook itself. Replies from shared mailboxes come later.",
+    ),
     "policy.bad_switch_row": (
         "A kill-switch record is unreadable, so all agents were stopped.",
         "The switch data is damaged; Agent Zaaheen fails safe by stopping everything.",

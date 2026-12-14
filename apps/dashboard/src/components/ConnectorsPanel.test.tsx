@@ -1266,12 +1266,22 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
     expect(go).toBeDisabled();
     await userEvent.clear(screen.getByLabelText("Directory"));
     await userEvent.type(screen.getByLabelText("Directory"), ` ${DIRECTORY.toUpperCase()} `);
+    // Shared mailboxes (ADR-SEC-020): off unless the owner ticks it; the choice goes with the signed client.
+    const shared = screen.getByRole("checkbox", { name: "Also read shared mailboxes" });
+    expect(shared).not.toBeChecked();
+    await userEvent.click(shared);
     await userEvent.click(go);
 
     expect(await screen.findByText(/Taking you to Microsoft/)).toBeInTheDocument();
     expect(navigate).toHaveBeenCalledWith(SIGN_IN);
     const posts = sent(fetch);
-    expect(posts[2]?.body).toEqual({ client_id: CLIENT_ID, client_secret: SECRET, tenant: DIRECTORY, credential: SIGNED });
+    expect(posts[2]?.body).toEqual({
+      client_id: CLIENT_ID,
+      client_secret: SECRET,
+      tenant: DIRECTORY,
+      shared: true,
+      credential: SIGNED,
+    });
     expect(document.body.innerHTML).not.toContain(SECRET);
   });
 

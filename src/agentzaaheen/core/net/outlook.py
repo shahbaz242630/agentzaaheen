@@ -25,6 +25,15 @@ call and never kept.
   SPF/DKIM/DMARC verdicts Microsoft's own receiving servers wrote, and the loop
   headers.
 
+**Shared mailboxes (ADR-SEC-020).** :meth:`~OutlookClient.any_message`,
+:meth:`~OutlookClient.delta` and :meth:`~OutlookClient.message` take an optional
+``mailbox``: ``None`` reads the signed-in mailbox (``/v1.0/me/...``); an address
+reads that shared mailbox (``/v1.0/users/{address}/...``, the address checked
+strictly by :func:`~agentzaaheen.core.sdk.email.shared_mailbox_address` and
+url-quoted into one path segment). A delta link is kept only when its path is the
+one of the mailbox being read: a ``/users/{x}`` link never counts for mailbox
+``y``, nor for ``me``, and a ``/me`` link never for a shared one.
+
 An email's words are someone else's: they are never logged here, and only
 counts leave this module in log lines.
 """
@@ -36,7 +45,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from pydantic import SecretStr, ValidationError
 
@@ -58,6 +67,7 @@ from agentzaaheen.core.sdk.email import (
     one_line,
     plain_address,
     reply_to_of,
+    shared_mailbox_address,
 )
 from agentzaaheen.core.sdk.email_send import ReplyMail, SendAnswer, answer_for, unanswered
 
@@ -79,12 +89,17 @@ MESSAGE_FIELDS = (
 ATTACHMENT_FIELDS = "name,contentType,size"
 PREFER_TEXT = 'outlook.body-content-type="text"'
 PREFER_PAGE = f"odata.maxpagesize={PAGE}"
-# Graph's own delta address, as its links write it: the folder by name or id, the function plain or qualified.
+USERS = "/v1.0/users"
+# Graph's own delta address, as its links write it: the mailbox (``me``, or ``users`` and one segment, plain
+# or as ``users('...')``), the folder by name or id, the function plain or qualified. The mailbox segment is
+# then compared with the one being read (:func:`_same_mailbox`).
 _DELTA_PATH = re.compile(
-    r"^/v1\.0/me/mailFolders(?:/[A-Za-z0-9_=-]{1,256}|\('[A-Za-z0-9_=-]{1,256}'\))"
+    r"^/v1\.0/(?:me|users/(?P<plain>[^/()']{1,400})|users\('(?P<quoted>[^/()']{1,400})'\))"
+    r"/mailFolders(?:/[A-Za-z0-9_=-]{1,256}|\('[A-Za-z0-9_=-]{1,256}'\))"
     r"/messages/(?:microsoft\.graph\.)?delta(?:\(\))?$"
 )
 _TOKEN = re.compile(r"^[A-Za-z0-9._~=+/-]{1,4000}$")
+_OBJECT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _CURSOR = re.compile(SYNC_CURSOR)
 _ID = re.compile(MESSAGE_ID)
 _VERDICT = re.compile(r"\b(spf|dkim|dmarc)=([a-z]+)", re.IGNORECASE)
@@ -133,10 +148,38 @@ def _error_code(body: Mapping[str, object]) -> str:
     return code.lower() if isinstance(code, str) else ""
 
 
-def cursor_from(link: object, kind: str) -> str | None:
+def mailbox_path(mailbox: str | None) -> str:
+    """A mailbox's Graph path: ``/v1.0/me`` (the signed-in one) or ``/v1.0/users/{address}`` (a shared one).
+
+    The address must already be exactly as :func:`~agentzaaheen.core.sdk.email.shared_mailbox_address` keeps
+    it (lowercase, strict); it is url-quoted into one path segment (its ``@`` too). Anything else is
+    ``BLOCKED``.
+    """
+    if mailbox is None:
+        return ME
+    if shared_mailbox_address(mailbox) != mailbox:
+        raise NetError(NetErrorCode.BLOCKED, "not a shared mailbox's address")
+    return f"{USERS}/{quote(mailbox, safe='')}"
+
+
+def _same_mailbox(match: re.Match[str], mailbox: str | None) -> bool:
+    """Whether a delta link's mailbox segment is the one being read (``me`` only for the signed-in one)."""
+    segment = match.group("plain") or match.group("quoted")
+    if segment is None:
+        return mailbox is None
+    if mailbox is None:
+        return False
+    named = unquote(segment).strip().lower()
+    # Graph may name the shared mailbox by its directory object id instead of its address. Only the state
+    # token is kept and the next address is rebuilt from ``mailbox`` itself, so an id is never followed.
+    return named == mailbox or _OBJECT_ID.fullmatch(named) is not None
+
+
+def cursor_from(link: object, kind: str, mailbox: str | None = None) -> str | None:
     """The state token of Graph's own ``nextLink`` (``skip``) or ``deltaLink`` (``delta``), as a cursor.
 
-    ``None`` unless the link is https to :data:`GRAPH_HOST` exactly, on Graph's Inbox delta address, holding a
+    ``None`` unless the link is https to :data:`GRAPH_HOST` exactly, on Graph's Inbox delta address **of the
+    mailbox being read** (``me`` when ``mailbox`` is ``None``, else ``users`` and that address), holding a
     plain ``$skiptoken`` (or ``$deltatoken``). Nothing else of the link is kept, so it is never followed.
     """
     if not isinstance(link, str) or len(link) > MAX_PARSED:
@@ -148,7 +191,8 @@ def cursor_from(link: object, kind: str) -> str | None:
         return None
     if parts.scheme != "https" or parts.hostname != GRAPH_HOST or port is not None or parts.username:
         return None
-    if not _DELTA_PATH.fullmatch(parts.path) or parts.fragment:
+    found = _DELTA_PATH.fullmatch(parts.path)
+    if found is None or parts.fragment or not _same_mailbox(found, mailbox):
         return None
     name = "$skiptoken" if kind == "skip" else "$deltatoken"
     tokens = [value for key, value in parse_qsl(parts.query, keep_blank_values=True) if key == name]
@@ -192,14 +236,24 @@ class OutlookClient:
             raise NetError(NetErrorCode.BAD_RESPONSE, "Microsoft Graph's profile had no usable address")
         return Mailbox(address=address)
 
-    async def any_message(self, token: SecretStr) -> int:
-        """How many Inbox message ids one listing of at most one gives (0 or 1): the token can list mail."""
+    async def any_message(self, token: SecretStr, *, mailbox: str | None = None) -> int:
+        """How many Inbox message ids one listing of at most one gives (0 or 1): the token can list mail.
+
+        With ``mailbox``, that shared mailbox's Inbox (the probe before an owner's address is kept): Graph's
+        403 or 404 there means the signed-in person has no Full Access to it (``NetError`` with the status).
+        """
         params = {"$top": "1", "$select": "id"}
-        body = _checked(await self._get(INBOX_MESSAGES, token, params, MAX_LIST_BYTES))
+        path = f"{mailbox_path(mailbox)}/mailFolders/inbox/messages"
+        body = _checked(await self._get(path, token, params, MAX_LIST_BYTES))
         return len(_ids(body.get("value")))
 
-    async def delta(self, token: SecretStr, cursor: str | None, since: datetime) -> DeltaPage | None:
-        """One page of Inbox messages created since ``cursor`` (or ``since``); ``None`` if it is lost."""
+    async def delta(
+        self, token: SecretStr, cursor: str | None, since: datetime, *, mailbox: str | None = None
+    ) -> DeltaPage | None:
+        """One page of Inbox messages created since ``cursor`` (or ``since``); ``None`` if it is lost.
+
+        ``mailbox``: a shared mailbox's address (ADR-SEC-020), or ``None`` for the signed-in one.
+        """
         if cursor is None:
             when = since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             params = {"changeType": "created", "$select": "id,receivedDateTime",
@@ -209,26 +263,32 @@ class OutlookClient:
             params = {"$skiptoken" if kind == "skip" else "$deltatoken": value}
         else:
             raise NetError(NetErrorCode.BLOCKED, "not a Graph delta cursor")
-        answer = await self._get(DELTA, token, params, MAX_LIST_BYTES, PREFER_PAGE)
+        path = f"{mailbox_path(mailbox)}/mailFolders/inbox/messages/delta"
+        answer = await self._get(path, token, params, MAX_LIST_BYTES, PREFER_PAGE)
         if answer.status == _GONE or (
             answer.status == _BAD_REQUEST and _error_code(answer.body) in _LOST_TOKEN
         ):
             return None
         body = _checked(answer)
         ids = _ids(body.get("value"))
-        following = cursor_from(body.get("@odata.nextLink"), "skip")
-        finished = cursor_from(body.get("@odata.deltaLink"), "delta")
+        following = cursor_from(body.get("@odata.nextLink"), "skip", mailbox)
+        finished = cursor_from(body.get("@odata.deltaLink"), "delta", mailbox)
         found = following or finished
         if found is None:
             raise NetError(NetErrorCode.BAD_RESPONSE, "Microsoft Graph's delta page had no usable next step")
         return DeltaPage(ids=tuple(ids[:MAX_PAGE]), cursor=found, more=following is not None,
                          over=max(0, len(ids) - MAX_PAGE))  # fmt: skip
 
-    async def message(self, token: SecretStr, message_id: str) -> MailMessage | None:
-        """One email, cut down; ``None`` if gone or not kept. Attachments are listed, never downloaded."""
+    async def message(
+        self, token: SecretStr, message_id: str, *, mailbox: str | None = None
+    ) -> MailMessage | None:
+        """One email, cut down; ``None`` if gone or not kept. Attachments are listed, never downloaded.
+
+        ``mailbox``: a shared mailbox's address (ADR-SEC-020), or ``None`` for the signed-in one.
+        """
         if not _ID.fullmatch(message_id):
             raise NetError(NetErrorCode.BLOCKED, "not a Graph message id")
-        path = f"{MESSAGES}/{message_id}"
+        path = f"{mailbox_path(mailbox)}/messages/{message_id}"
         answer = await self._get(path, token, {"$select": MESSAGE_FIELDS}, MAX_MESSAGE_BYTES, PREFER_TEXT)
         if answer.status == _NOT_FOUND:
             return None
@@ -449,4 +509,5 @@ __all__ = [
     "auth_verdicts",
     "cursor_from",
     "cut_down",
+    "mailbox_path",
 ]

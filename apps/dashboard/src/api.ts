@@ -420,7 +420,8 @@ export type EmailsWaiting = z.infer<typeof EmailsWaiting>;
 // repeat group, severe first. Sender and subject are a customer's words: shown as plain text only. ``why`` is our
 // own plain words for why it was flagged; ``open_url`` (built by the server from the stored message id, never a
 // stored link) opens it in Gmail or Outlook (outlook.live.com for a personal Microsoft account); ``mailbox`` is the
-// connected mailbox's address it opens in. Owners and admins read the rows; everyone gets today's counts.
+// connected mailbox's address it opens in. Owners and admins read the rows; everyone gets today's counts. An email
+// of a shared mailbox (ADR-SEC-020) has ``shared`` true and ``mailbox`` that shared address: reply from Outlook.
 export const NeedsYouRow = z.strictObject({
   id: z.uuid(),
   mail_class: z.enum(["L3", "L4"]),
@@ -435,8 +436,45 @@ export const NeedsYouRow = z.strictObject({
     .regex(/^https:\/\/(mail\.google\.com|outlook\.office365\.com|outlook\.live\.com)\//)
     .nullable(),
   mailbox: z.string().nullable(),
+  shared: z.boolean(),
 });
 export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
+// An Outlook connection's shared mailboxes (ADR-SEC-020): the team's own addresses, each with when it was last
+// checked or, in plain words, what went wrong. Owners and admins read them; only the owner adds or removes one,
+// with Windows Hello. ``opted_in`` is false until Outlook was connected with "Also read shared mailboxes".
+export const SharedMailbox = z.strictObject({
+  address: z.string(),
+  added_at: time,
+  last_checked_at: time.nullable(),
+  problem: z.string().nullable(),
+});
+export type SharedMailbox = z.infer<typeof SharedMailbox>;
+export const SharedConnection = z.strictObject({
+  connector: z.string(),
+  address: z.string().nullable(),
+  opted_in: z.boolean(),
+  live: z.boolean(),
+  mailboxes: z.array(SharedMailbox),
+});
+export type SharedConnection = z.infer<typeof SharedConnection>;
+export const SharedMailboxes = z.strictObject({
+  may_read: z.boolean(),
+  may_change: z.boolean(),
+  limit: z.int().positive(),
+  connections: z.array(SharedConnection),
+});
+export type SharedMailboxes = z.infer<typeof SharedMailboxes>;
+export const SharedResult = z.strictObject({
+  done: z.boolean(),
+  code: z.string(),
+  says: z.string(),
+  page: SharedMailboxes,
+});
+export type SharedResult = z.infer<typeof SharedResult>;
+export interface SharedChange {
+  connector: string;
+  address: string;
+}
 export const NeedsYou = z.strictObject({
   may_read: z.boolean(),
   may_mark: z.boolean(),
@@ -1361,6 +1399,8 @@ export interface OAuthClientInput {
   client_secret: string;
   // A Microsoft app's directory (Outlook): common, organizations, consumers, its GUID or its domain.
   tenant?: string;
+  // Outlook only (ADR-SEC-020): the owner's "Also read shared mailboxes", signed with the client.
+  shared?: boolean;
 }
 // What came back from the provider, moved by the server from the address into the page's fragment.
 export interface OAuthReturn {
@@ -1825,6 +1865,16 @@ export const api = {
   // The Email tab's list (a POST: it names the senders) and a mark: Dealt with or Not important takes the email and
   // its repeats off the list and Home's Action required; the email's class never changes.
   emailsNeedsYou: (slug: string) => postJson(`${workspacePath(slug)}/emails/needs-you/read`, {}, NeedsYou),
+  // An Outlook connection's shared mailboxes (ADR-SEC-020): add and remove answer `email_shared.needs_passkey`
+  // until Windows Hello signs exactly that change; any other answer is a result with plain words.
+  emailsShared: (slug: string) => postJson(`${workspacePath(slug)}/emails/shared/read`, {}, SharedMailboxes),
+  sharedOptions: async (slug: string, change: SharedChange, kind: "add" | "remove") =>
+    (await postJson(`${workspacePath(slug)}/emails/shared/options`, { ...change, change: kind }, PasskeyOptions))
+      .options,
+  addShared: (slug: string, change: SharedChange, credential?: unknown) =>
+    postJson(`${workspacePath(slug)}/emails/shared/add`, { ...change, credential }, SharedResult),
+  removeShared: (slug: string, change: SharedChange, credential?: unknown) =>
+    postJson(`${workspacePath(slug)}/emails/shared/remove`, { ...change, credential }, SharedResult),
   markEmail: (slug: string, id: string, mark: EmailMark) =>
     postJson(`${workspacePath(slug)}/emails/${encodeURIComponent(id)}/mark`, { mark }, NeedsYou),
   // Undo (``markedAt``: the click's moment) takes back only that click's marks; Unmark on the "Marked" list (no

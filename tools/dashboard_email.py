@@ -46,6 +46,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -55,6 +56,7 @@ from pydantic import SecretStr
 from agentzaaheen.core.api.email_connect import OAuthDesk, ProjectOAuth
 from agentzaaheen.core.api.email_morning import EmailReporting
 from agentzaaheen.core.api.email_sends import EmailSendPages
+from agentzaaheen.core.api.email_shared import SharedMailboxesApi
 from agentzaaheen.core.api.summary import InboxFact, inbox_fact
 from agentzaaheen.core.broker import BrokerError, KeySealer, open_credential
 from agentzaaheen.core.llm_gateway import NameSource
@@ -76,6 +78,7 @@ from agentzaaheen.core.policy.email_connect import (
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
 from agentzaaheen.core.policy.email_retriage import RetriageAsk, RetriageControl, RetriageView
 from agentzaaheen.core.policy.email_send import EmailSending, SendOutcome, SendPlan, SendsPage
+from agentzaaheen.core.policy.email_shared import SharedMailboxes, SharedOutcome, SharedPage
 from agentzaaheen.core.policy.reply_names import NoNamesConfirmed, ReplyNames, reply_names
 from agentzaaheen.core.registry import Registry
 from agentzaaheen.core.registry.connectors import ConnectSpec, read_connect
@@ -135,8 +138,9 @@ def provider_plans(
         if spec.oauth.provider == "microsoft":
             plans[connector] = OAuthPlan(connector, spec, microsoft, outlook, tenants=directory)
             readers[connector] = Reader(
-                connector, scopes, microsoft, outlook, kind="microsoft", tenants=directory
-            )
+                connector, scopes, microsoft, outlook, kind="microsoft", tenants=directory,
+                shared_scopes=spec.oauth.shared,
+            )  # fmt: skip
         else:
             plans[connector] = OAuthPlan(connector, spec, google, gmail)
             readers[connector] = Reader(connector, scopes, google, gmail)
@@ -167,6 +171,7 @@ def send_plans(
             plans[connector] = SendPlan(
                 connector, "microsoft", spec.oauth.scopes, MicrosoftOAuth(microsoft_http),
                 OutlookClient(microsoft_http), OutlookSender(microsoft_http), tenants=directory,
+                shared_scopes=spec.oauth.shared,
             )  # fmt: skip
         else:
             plans[connector] = SendPlan(
@@ -217,9 +222,17 @@ class _Later:
         return await (await self._control()).mail_status(rows, since)
 
     async def start_options(
-        self, connector: str, client_id: str, client_secret: SecretStr, *, tenant: str | None = None
+        self,
+        connector: str,
+        client_id: str,
+        client_secret: SecretStr,
+        *,
+        tenant: str | None = None,
+        shared: bool = False,
     ) -> dict[str, object]:
-        return await (await self._control()).start_options(connector, client_id, client_secret, tenant=tenant)
+        return await (await self._control()).start_options(
+            connector, client_id, client_secret, tenant=tenant, shared=shared
+        )
 
     async def start(  # noqa: PLR0913  # as OAuthControl.start
         self,
@@ -234,11 +247,12 @@ class _Later:
         redirect_uri: str,
         binding: str,
         tenant: str | None = None,
+        shared: bool = False,
     ) -> OAuthOutcome:
         control = await self._control()
         return await control.start(
             connector, client_id, client_secret, credential, principal=principal, channel=channel, now=now,
-            redirect_uri=redirect_uri, binding=binding, tenant=tenant,
+            redirect_uri=redirect_uri, binding=binding, tenant=tenant, shared=shared,
         )  # fmt: skip
 
     async def finish(  # noqa: PLR0913  # as OAuthControl.finish
@@ -296,6 +310,52 @@ class _Later:
         )
 
 
+class _LaterShared:
+    """The Email tab's shared mailboxes (ADR-SEC-020), made once the database is open."""
+
+    def __init__(self, made: Callable[[], Awaitable[SharedMailboxes]]) -> None:
+        self._made = made
+
+    async def page(self, workspace_id: UUID, principal: Principal) -> SharedPage:
+        return await (await self._made()).page(workspace_id, principal)
+
+    async def options(
+        self,
+        workspace_id: UUID,
+        connector: str,
+        address: str,
+        change: Literal["add", "remove"],
+        principal: Principal,
+    ) -> dict[str, object]:
+        return await (await self._made()).options(workspace_id, connector, address, change, principal)
+
+    async def add(
+        self,
+        workspace_id: UUID,
+        connector: str,
+        address: str,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+    ) -> SharedOutcome:
+        return await (await self._made()).add(
+            workspace_id, connector, address, credential, principal=principal
+        )
+
+    async def remove(
+        self,
+        workspace_id: UUID,
+        connector: str,
+        address: str,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+    ) -> SharedOutcome:
+        return await (await self._made()).remove(
+            workspace_id, connector, address, credential, principal=principal
+        )
+
+
 class EmailWiring:
     """Connect a mailbox and read it, for a dashboard run with ``--switches``."""
 
@@ -323,6 +383,7 @@ class EmailWiring:
         self._names = names  # the customer names for the send's leak check (none: nothing is sent)
         self._no_names = no_names  # the owner's word that there are none (an empty list otherwise holds)
         self._sending: EmailSending | None = None
+        self._shared: SharedMailboxes | None = None
         self.states = OAuthStates()
         self._database = database
         self._passkeys = passkeys
@@ -405,6 +466,18 @@ class EmailWiring:
     def sends(self) -> EmailSendPages:
         """The drafts page's approve-and-send part."""
         return _LaterSends(self.sending)
+
+    async def _shared_mailboxes(self) -> SharedMailboxes:
+        if self._shared is None:
+            self._shared = SharedMailboxes(
+                await self._db(), self._tenant, plans=self.plans.get, connectors=tuple(self.plans),
+                passkeys=self._passkeys, opener=self.open_secret, sealer=self._sealer, clock=self._clock,
+            )  # fmt: skip
+        return self._shared
+
+    def shared(self) -> SharedMailboxesApi:
+        """The Email tab's shared mailboxes of an Outlook connection (ADR-SEC-020)."""
+        return _LaterShared(self._shared_mailboxes)
 
     async def alert(self, title: str, message: str) -> None:
         """Tell the owner's phone about a severe email (no content); raises ``SourceError`` if it fails."""

@@ -428,3 +428,28 @@ def test_the_desk_offers_adding_and_stopping_a_sender() -> None:
     )
     assert started.verdict is OAuthVerdict.NEEDS_PASSKEY
     assert run(control.disconnect_sender("gmail", **common)).verdict is OAuthVerdict.SENDER_NOT_CONNECTED
+
+
+def test_outlooks_shared_mailbox_permission_reaches_the_reader_the_sender_and_the_email_tab() -> None:
+    shared = frozenset({"https://graph.microsoft.com/Mail.Read.Shared"})
+    made = wiring(_ListPool())
+    assert made.readers["outlook"].shared_scopes == made.send_plans["outlook"].shared_scopes == shared
+    assert made.readers["gmail"].shared_scopes == made.send_plans["gmail"].shared_scopes == frozenset()
+    desk = made.shared()
+    page = run(desk.page(WORKSPACE.workspace_id, OWNER))
+    assert (page.may_read, page.may_change, page.connections) == (True, True, ())  # nothing connected here
+    with pytest.raises(PasskeyError):  # not connected: nothing to sign
+        run(desk.options(WORKSPACE.workspace_id, "outlook", "help@example.com", "add", OWNER))
+    added = run(desk.add(WORKSPACE.workspace_id, "outlook", "help@example.com", None, principal=OWNER))
+    assert added.verdict.value == "email_shared.not_connected"
+    removed = run(desk.remove(WORKSPACE.workspace_id, "outlook", "help@example.com", None, principal=OWNER))
+    assert removed.verdict.value == "email_shared.needs_passkey"
+    assert run(made._shared_mailboxes()) is run(made._shared_mailboxes())  # made once
+    control = made.desk().control(WORKSPACE, AttemptLimiter())
+    client_id = "0000aaaa-11bb-4cc2-8dd3-eeeeee444444"
+    options = run(control.start_options("outlook", client_id, SECRET, tenant="common", shared=True))
+    assert options == {"challenge": "x"}
+    common: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
+    started = run(control.start("outlook", client_id, SECRET, None, redirect_uri="http://localhost/cb",
+                                binding="b", tenant="common", shared=True, **common))  # fmt: skip
+    assert started.verdict is OAuthVerdict.NEEDS_PASSKEY

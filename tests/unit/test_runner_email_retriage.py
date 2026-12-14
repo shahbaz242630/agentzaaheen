@@ -67,8 +67,8 @@ class _Again:
         self.limits.append(limit)
         return self.items[:limit]
 
-    async def own_address(self, row: ConnectionRow) -> str | None:
-        return "support@example.com"
+    async def own_addresses(self, row: ConnectionRow) -> frozenset[str]:
+        return frozenset({"support@example.com"})
 
     async def settings(self, row: ConnectionRow) -> TriageSettings:
         return self.lists

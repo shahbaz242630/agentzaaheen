@@ -144,6 +144,11 @@ class Operation(StrEnum):
     # The Email tab (0059, 12 Dec 2026): a person's own mark that an email waiting for them was dealt with
     # or was not important. It takes the email off "Needs you"; its class, alerts and record never change.
     MARK_EMAIL = "mark_email"
+    # ADR-SEC-020: reading an Outlook connection's shared mailboxes. Opting in when connecting, and listing a
+    # shared mailbox to read, widen what is read: the owner's alone, with their passkey. Removing one is the
+    # owner's too, with their passkey (the decision keeps the list in the owner's hands both ways).
+    ADD_SHARED_MAILBOX = "add_shared_mailbox"
+    REMOVE_SHARED_MAILBOX = "remove_shared_mailbox"
     # ADR-042 slice 3: a person's own passkeys (never anyone else's). Adding one is a new way into the
     # account, and removing one could lock its owner out or leave only a stolen device in: both need a
     # step-up with one of that person's own passkeys (removing: a *different* one). A name changes nothing.
@@ -332,6 +337,8 @@ def _rules() -> dict[Operation, Rule]:
         Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
         Operation.REMOVE_CUSTOMER_NAMES,  # a name off the list lets text holding it through (14 Dec 2026)
         Operation.LEAVE_STANDBY,  # a standby copy goes live: it reads mail and sends (ADR-047)
+        Operation.ADD_SHARED_MAILBOX,  # one more mailbox read (ADR-SEC-020)
+        Operation.REMOVE_SHARED_MAILBOX,  # the owner keeps the list (ADR-SEC-020)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     # Who is an admin or owner is the owner's to say (ADR-042 §2), with their passkey either way.

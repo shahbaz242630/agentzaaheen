@@ -852,6 +852,8 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [directory, setDirectory] = useState("common");
+  // Outlook only (ADR-SEC-020): the owner may also let it read shared mailboxes their account can open.
+  const [shared, setShared] = useState(false);
   const [signInUrl, setSignInUrl] = useState<string | null>(null);
   const intent = start.intent;
 
@@ -937,7 +939,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
   function signIn() {
     if (!clientReady || slug === null || connector === null) return;
     const input: OAuthClientInput = microsoft
-      ? { client_id: cleanClientId, client_secret: cleanSecret, tenant: cleanDirectory }
+      ? { client_id: cleanClientId, client_secret: cleanSecret, tenant: cleanDirectory, shared }
       : { client_id: cleanClientId, client_secret: cleanSecret };
     setClientSecret("");
     setProblem(null);
@@ -1316,6 +1318,26 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
               <p className="mt-1 text-xs text-muted">
                 Your Directory (tenant) ID for one organisation; common for any work or personal account; organizations
                 for work accounts only; consumers for personal accounts only. Not secret: kept with the connection.
+              </p>
+            </div>
+          )}
+          {microsoft && (
+            <div className="text-[13px] text-ink">
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  checked={shared}
+                  onChange={(event) => {
+                    setShared(event.target.checked);
+                  }}
+                  className="mt-0.5 accent-brand"
+                />
+                Also read shared mailboxes
+              </label>
+              <p className="mt-1 text-xs text-muted">
+                Only the owner can tick this. Tick it only if your app also has the Mail.Read.Shared permission. Then
+                list the shared mailboxes to read (such as support@) on the project's Email tab; only those your
+                account can already open are read. Leave it unticked otherwise.
               </p>
             </div>
           )}
