@@ -184,6 +184,11 @@ _TAIL = "/mailFolders('inbox')/messages/microsoft.graph.delta()?$deltatoken=fake
         (f"{GRAPH}/v1.0/users/help%40example.com{_TAIL}", SALES, False),  # never for another
         (f"{GRAPH}/v1.0/users/sales%40example.com{_TAIL}", HELP, False),
         (f"{GRAPH}/v1.0/users('sales@example.com'){_TAIL}", HELP, False),
+        # Graph may name the shared mailbox by its object id: only the token is kept, the address rebuilt
+        (f"{GRAPH}/v1.0/users/0f2b9c1e-5a7d-4e3b-9c8a-1d2e3f4a5b6c{_TAIL}", HELP, True),
+        (f"{GRAPH}/v1.0/users('0F2B9C1E-5A7D-4E3B-9C8A-1D2E3F4A5B6C'){_TAIL}", HELP, True),
+        (f"{GRAPH}/v1.0/users/0f2b9c1e-5a7d-4e3b-9c8a-1d2e3f4a5b6c{_TAIL}", None, False),  # never for me
+        (f"{GRAPH}/v1.0/users/0f2b9c1e-5a7d-4e3b-9c8a{_TAIL}", HELP, False),  # not an id
         (f"{GRAPH}/v1.0/users/help%40example.com%2F..{_TAIL}", HELP, False),
         (f"{GRAPH}/v1.0/users/help%40example.com/me{_TAIL}", HELP, False),
         (f"https://evil.example.com/v1.0/users/help%40example.com{_TAIL}", HELP, False),

@@ -99,6 +99,7 @@ _DELTA_PATH = re.compile(
     r"/messages/(?:microsoft\.graph\.)?delta(?:\(\))?$"
 )
 _TOKEN = re.compile(r"^[A-Za-z0-9._~=+/-]{1,4000}$")
+_OBJECT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _CURSOR = re.compile(SYNC_CURSOR)
 _ID = re.compile(MESSAGE_ID)
 _VERDICT = re.compile(r"\b(spf|dkim|dmarc)=([a-z]+)", re.IGNORECASE)
@@ -166,7 +167,12 @@ def _same_mailbox(match: re.Match[str], mailbox: str | None) -> bool:
     segment = match.group("plain") or match.group("quoted")
     if segment is None:
         return mailbox is None
-    return mailbox is not None and unquote(segment).strip().lower() == mailbox
+    if mailbox is None:
+        return False
+    named = unquote(segment).strip().lower()
+    # Graph may name the shared mailbox by its directory object id instead of its address. Only the state
+    # token is kept and the next address is rebuilt from ``mailbox`` itself, so an id is never followed.
+    return named == mailbox or _OBJECT_ID.fullmatch(named) is not None
 
 
 def cursor_from(link: object, kind: str, mailbox: str | None = None) -> str | None:
