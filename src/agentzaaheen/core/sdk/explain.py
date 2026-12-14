@@ -291,6 +291,65 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The vault's master key is missing, or changed since the key was saved.",
         "Connect {vendor} again on the Customize page.",
     ),
+    # ---- the model gate and the models' own answers (core.llm_gateway): nothing was sent, or no answer came
+    "model.customer_data": (
+        "Not sent to the cloud model: the question, this conversation or the project facts hold what looks "
+        "like a customer's name or details.",
+        "Customer data never leaves for a cloud model; a name on the customer-name list, an email address, "
+        "a phone or card number or a customer ID counts, and so does having no name list at all.",
+        "Start a New chat without them, or ask the local model. If a name that is not a customer's is "
+        "caught, the owner can take it off the list (Customize, Settings, Customer names).",
+    ),
+    "model.secret": (
+        "Not sent to the model: something in it looks like a secret key.",
+        "A key or password never leaves for any model.",
+        "Start a New chat without it.",
+    ),
+    "model.no_model": (
+        "Not sent: this job runs as plain code, with no model.",
+        "Its role's model level is 0.",
+        "Nothing to do unless the job should use a model; then give its role a model level.",
+    ),
+    "model.above_role_level": (
+        "Not sent: this job asked for a stronger model than its role may use.",
+        "Each role has a highest model level, and the gate never lets a call go above it.",
+        "Nothing to do unless the job really needs the stronger model; then raise its role's level.",
+    ),
+    "model.no_use": (
+        "Not sent to the cloud model: the call did not say what it was for.",
+        "Every cloud call names its use, so its monthly cap can count it.",
+        _TELL_CLAUDE,
+    ),
+    "model.use_cap_reached": (
+        "Not sent: this month's spending cap for this use of cloud models is reached.",
+        "The cap stops spending before it runs over.",
+        "Wait for next month, or use the local model.",
+    ),
+    "model.total_stop_reached": (
+        "Not sent: this month's total spending stop for cloud models is reached.",
+        "The total stop holds every cloud call until next month.",
+        "Wait for next month, or use the local model.",
+    ),
+    "model.no_host": (
+        "Not sent: no model host is set up to do this job.",
+        "No connected model host does this model level.",
+        "Add a model host that does this job (Customize, Model hosts).",
+    ),
+    "model.no_price": (
+        "Not sent to the cloud model host: it has no price saved.",
+        "Without a price the spending caps could not count the call, so it is never sent.",
+        "Save the host's prices (Customize, Model hosts).",
+    ),
+    "model.unreachable": (
+        "The model could not be reached.",
+        "The model server is not running, or the connection to it failed.",
+        "Check the model server is running, then ask again.",
+    ),
+    "model.declined": (
+        "The model declined to answer.",
+        "The model's own safety check stopped the answer.",
+        "Ask again in other words.",
+    ),
     "policy.bad_switch_row": (
         "A kill-switch record is unreadable, so all agents were stopped.",
         "The switch data is damaged; Agent Zaaheen fails safe by stopping everything.",

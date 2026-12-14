@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from agentzaaheen.core.broker import BrokerErrorCode
+from agentzaaheen.core.llm_gateway.ask import DECLINED, UNREACHABLE
+from agentzaaheen.core.llm_gateway.route import Refusal
 from agentzaaheen.core.metrics import Freshness, KeyHealth
 from agentzaaheen.core.net import RETRY_BUSY, RETRY_SERVER_ERROR, NetErrorCode
 from agentzaaheen.core.policy.name_check import NOT_SAVED, SOURCE_FAILED
@@ -23,6 +25,8 @@ RAISED = sorted(
     | {RETRY_BUSY, RETRY_SERVER_ERROR}  # a retry's log line (the net client)
     | {NO_TOPIC, UNMAKEABLE, "scout.unreadable"}  # the daily summaries (F17 slice 6)
     | {SOURCE_FAILED, NOT_SAVED, KEY_UNOPENED}  # the customer-name check (G24)
+    | {r.value for r in Refusal}
+    | {UNREACHABLE, DECLINED}  # the model gate and the models' answers
 )
 
 
@@ -52,6 +56,13 @@ def test_the_vendor_is_named_and_capitalised() -> None:
     assert explain("net.timeout").what == "The service took too long to answer."
     assert explain("source.auth", vendor="GitHub").what == "GitHub refused our API key."
     assert said.line() == f"{said.what} Why: {said.why} What to do: {said.fix}"
+
+
+def test_a_refusal_for_customer_data_says_what_to_do_in_plain_words() -> None:
+    said = explain("model.customer_data")
+    assert "customer's name or details" in said.what
+    assert "New chat" in said.fix
+    assert "no description" not in said.what
 
 
 def test_an_unknown_code_still_gets_an_answer() -> None:

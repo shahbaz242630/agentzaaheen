@@ -36,6 +36,7 @@ OWNER_ONLY = {
     Operation.TRUST_MODEL_HOST,  # customer data may go to a model host: the owner's word (ADR-046)
     Operation.SEND_SEVERE_EMAIL,  # a severe (L4) reply leaves on the owner's word (ADR-SEC-002 rule 3)
     Operation.CONFIRM_NO_CUSTOMER_NAMES,  # an empty name list lets replies through (8 Dec 2026)
+    Operation.REMOVE_CUSTOMER_NAMES,  # a name off the list lets text holding it through (14 Dec 2026)
     Operation.CHANGE_ADMIN,  # who is an admin or owner is the owner's to say (ADR-042 slice 4)
     Operation.LEAVE_STANDBY,  # a standby copy goes live: it reads mail and sends (ADR-047)
 }
@@ -300,6 +301,16 @@ def test_only_the_owner_says_there_are_no_customer_names_and_an_admin_may_take_i
     ).allowed
     assert may_on_dashboard(Role.ADMIN, Operation.WITHDRAW_NO_CUSTOMER_NAMES, NOW)
     assert not may_on_dashboard(Role.MEMBER, Operation.WITHDRAW_NO_CUSTOMER_NAMES, NOW)
+
+
+def test_only_the_owner_takes_names_off_the_customer_name_list_with_a_passkey() -> None:
+    assert ACCESS[Operation.REMOVE_CUSTOMER_NAMES] == Rule(Role.OWNER, step_up=True)
+    assert Operation.REMOVE_CUSTOMER_NAMES in INCREASES_RISK
+    assert not may_on_dashboard(Role.ADMIN, Operation.REMOVE_CUSTOMER_NAMES, NOW)
+    assert may_on_dashboard(Role.OWNER, Operation.REMOVE_CUSTOMER_NAMES, NOW)
+    assert not authorize(
+        Role.OWNER, Operation.REMOVE_CUSTOMER_NAMES, Channel.DASHBOARD, step_up_at=None, now=NOW
+    ).allowed
 
 
 def test_the_members_page_follows_the_direction_of_risk() -> None:

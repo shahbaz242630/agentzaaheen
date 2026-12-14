@@ -131,7 +131,8 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "agent_tasks": read_add,  # plus UPDATE on how it moves, ends and is seen only (column grants, 0058)
         "model_calls": read_add,  # a cost is added, never changed: a cap can only fill up
         "model_call_misses": read_add,  # a run that did not run stays written down
-        "customer_name_prints": read_add,  # fingerprints only; removed only with the workspace
+        # Fingerprints only; removed with the workspace, or one by one when never a customer's (0062).
+        "customer_name_prints": {"SELECT", "INSERT", "DELETE"},
         "run_starts": read_add,  # a run's start, written before it works, never changed (F11)
         "bookmarks": mirror,  # moved with a run's end; removed only with the workspace (F11 slice 4)
         "chat_conversations": read_add,  # plus UPDATE on last use and how it ended (column grants, F19)

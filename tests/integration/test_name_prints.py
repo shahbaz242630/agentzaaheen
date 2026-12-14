@@ -1,6 +1,7 @@
 """Our customers' names as keyed fingerprints only, against a real Postgres (F10 slice 2b, ADR-023).
 
-Each workspace's prints sit behind its wall and are added, never changed; the
+Each workspace's prints sit behind its wall and are added, never changed (since 0062 one can be
+removed, only behind the wall: a name that was never a customer's); the
 tenant-wide read gathers every workspace's (archived ones too) made with one
 key; nothing new lands in an archived workspace; deleting a workspace for good
 removes its prints. The gate then refuses a stored name, read fresh.
@@ -116,16 +117,15 @@ def test_prints_are_behind_the_workspace_wall_and_never_change(test_db: ScratchD
             assert (
                 await conn.fetchval("SELECT count(*) FROM agentzaaheen.customer_name_prints") == 0
             )  # no filter
+            # A delete (0062) only ever sees its own workspace's prints: from here it removes nothing.
+            assert await conn.execute("DELETE FROM agentzaaheen.customer_name_prints") == "DELETE 0"
         finally:
             await conn.close()
         conn = await connect_as(test_db.app_url, TENANT, SHOP_ID)
         try:
-            for statement in (
-                "UPDATE agentzaaheen.customer_name_prints SET key_id = 'x'",
-                "DELETE FROM agentzaaheen.customer_name_prints",
-            ):
-                with pytest.raises(Exception, match="permission denied"):
-                    await conn.execute(statement)
+            with pytest.raises(Exception, match="permission denied"):
+                await conn.execute("UPDATE agentzaaheen.customer_name_prints SET key_id = 'x'")
+            assert await conn.execute("DELETE FROM agentzaaheen.customer_name_prints") == "DELETE 1"
         finally:
             await conn.close()
 

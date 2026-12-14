@@ -189,6 +189,15 @@ _BULK = frozenset({"bulk", "list", "junk"})
 LIST_RULES: frozenset[str] = frozenset({"loop.list_id", "loop.precedence"})
 # The loop rules that mean automated mail: L0 unless a severe rule fired.
 AUTOMATED_RULES: frozenset[str] = frozenset({"loop.auto_submitted", "loop.noreply_sender"})
+# The loop rules that mean no person outside our team wrote it, so its sender's name is no customer's
+# (:func:`from_a_person`): list mail, automated mail, and our own address.
+NOT_A_PERSON_RULES: frozenset[str] = LIST_RULES | AUTOMATED_RULES | {"loop.own_address"}
+# Public mail services: strangers share these domains, so a sender there is never "on our own domain".
+PUBLIC_MAIL_DOMAINS: frozenset[str] = frozenset({
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
+    "ymail.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com", "pm.me",
+    "gmx.com", "gmx.net", "mail.com", "zoho.com", "yandex.com", "fastmail.com", "hey.com",
+})  # fmt: skip
 # Never made L0 by the two rules above: a proven VIP, and text addressed to the AI.
 _KEEPS_CLASS: frozenset[str] = frozenset({"high.vip", "severe.instructions"})
 # The list's own id in a List-Id header: ``"Team" <team.example.com>`` gives ``team.example.com``.
@@ -434,6 +443,35 @@ def _loop_hits(facts: MailFacts, settings: TriageSettings) -> list[RuleHit]:
     if facts.sender.lower() in {a.lower() for a in settings.own_addresses}:
         hits.append(RuleHit("loop.own_address", MailClass.L0, "own_send"))
     return hits
+
+
+def _domain(address: str) -> str:
+    return address.rpartition("@")[2].strip().lower().rstrip(".")
+
+
+def from_a_person(
+    facts: MailFacts, own_addresses: frozenset[str], *, ours: frozenset[str] = frozenset()
+) -> bool:
+    """Whether a person outside our own team wrote this email: only their names are customers' names.
+
+    The customer-name check learns the name each sender gave (14 Dec 2026: it had learned "GitHub",
+    "Google" and the owner's own name, so every cloud chat about our own tech stack was refused). Not a
+    person's: what the loop rules call list mail or automated mail, or our own address
+    (:data:`NOT_A_PERSON_RULES`); nor a sender on the connected mailbox's own domain (a colleague),
+    unless that domain is a public mail service strangers share (:data:`PUBLIC_MAIL_DOMAINS`) or the
+    email came through a group of ours (a customer writing to team@ may arrive "via" our domain). Nor a
+    sender at ``ours``: every mailbox the tenant connected, in any workspace (the owner writing from his
+    personal mailbox to another workspace's team@ is not a customer).
+    """
+    settings = TriageSettings(own_addresses=own_addresses)
+    if {hit.rule_id for hit in _loop_hits(facts, settings)} & NOT_A_PERSON_RULES:
+        return False
+    if facts.sender.strip().lower() in {address.strip().lower() for address in ours}:
+        return False
+    if facts.list_id and _own_list(facts.list_id, own_addresses):
+        return True
+    domains = {_domain(a) for a in own_addresses if "@" in a} - PUBLIC_MAIL_DOMAINS
+    return _domain(facts.sender) not in domains
 
 
 def _severe_hits(facts: MailFacts, text: str) -> list[RuleHit]:
@@ -727,6 +765,8 @@ __all__ = [
     "LIST_RULES",
     "MAX_LANGUAGES",
     "MAX_VIPS",
+    "NOT_A_PERSON_RULES",
+    "PUBLIC_MAIL_DOMAINS",
     "ROUTINE_CHOICES",
     "RULES_ONLY",
     "ListsChange",
@@ -743,6 +783,7 @@ __all__ = [
     "clean_lists",
     "english_likely",
     "final_class",
+    "from_a_person",
     "higher",
     "iban_ok",
     "lists_change",

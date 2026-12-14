@@ -18,10 +18,22 @@ from a terminal; here a customer's admin does it alone:
   each email arrives (the mailbox reader hands them over; the list keeps only
   the fingerprints, while the email itself keeps the name, blanked with its
   body, so a reply to that sender may greet them by it: ``core.runner.leak``).
+  Only people outside our team: the reader leaves out automated and list mail
+  and our own domain (``core.sdk.email_triage.from_a_person``), and here a name
+  that is a member's own display name is left out too (14 Dec 2026).
 - **Typed names** (:meth:`NameCheck.add_typed`): one per line, fingerprinted in
   the request at once. The text is never stored, logged or audited.
 
-More names only make every check stricter, so none of this needs a passkey;
+- **Removing names** that were never customers' (14 Dec 2026: "GitHub",
+  "Google", our own people's names had made every cloud chat about our own
+  tech stack refused). :meth:`NameCheck.remove` takes names off one project's
+  list (the server's terminal, ``tools.name_prints_clean``);
+  :meth:`NameCheck.remove_not_customers` works out which, from the emails still
+  kept; :meth:`NameCheck.remove_names` is the owner's, with their own passkey
+  (``REMOVE_CUSTOMER_NAMES``). Only whole-name fingerprints go
+  (:func:`whole_prints`). Audited as ``name_check.removed`` with counts only.
+
+More names only make every check stricter, so filling needs no passkey;
 it is an admin's (``TURN_ON_NAME_CHECK``, ``FILL_NAME_CHECK``). Logs and audit
 entries carry counts and codes only. The last fill of each project is read
 back from its audit entry (``name_check.filled``), so no table is needed.
@@ -39,7 +51,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -47,13 +59,14 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.llm_gateway import KeyedPrinter, NameKey, prints_of
+from agentzaaheen.core.llm_gateway import KeyedPrinter, NameKey, NamePrint, PrintKind, prints_of
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome, DetailValue
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.policy.reply_names import NoNamesRead
 from agentzaaheen.core.sdk import SourceError, get_logger, say
+from agentzaaheen.core.sdk.email_triage import MailFacts, from_a_person
 from agentzaaheen.core.store import (
     AllNamePrints,
     AuditRows,
@@ -62,9 +75,11 @@ from agentzaaheen.core.store import (
     NoNamesRow,
     NoNamesRows,
     StoreError,
+    UserRows,
     WorkspaceRow,
     WorkspaceRows,
 )
+from agentzaaheen.core.store.email import AllEmail, EmailMessages, Mailboxes
 
 TURNED_ON = "name_check.turned_on"
 FILLED = "name_check.filled"
@@ -72,8 +87,10 @@ EMAIL_NAMES = "name_check.email_names"
 TYPED = "name_check.typed"
 NO_NAMES_CONFIRMED = "name_check.no_names_confirmed"  # the owner said there are no customer names
 NO_NAMES_WITHDRAWN = "name_check.no_names_withdrawn"  # that word was taken back: replies are held again
+REMOVED = "name_check.removed"  # names that were never customers' taken off a project's list
 REFUSED = "name_check.refresh_refused"  # a Refresh that was not allowed, or came while the check was off
 SYSTEM = "system:name-check"  # the daily fill and the mailbox reader act as this
+TERMINAL = "system:ops-terminal"  # the server's terminal command (python -m tools.name_prints_clean)
 MAX_TYPED_NAMES = 5_000  # lines in one typed batch
 MAX_TYPED_CHARS = 200_000  # characters in one typed batch
 SOURCE_READ = "name_check.read"  # a source that was read
@@ -159,6 +176,28 @@ class TypedCount:
     names: int
     prints: int
     new: int
+
+
+@dataclass(frozen=True)
+class RemovedCount:
+    """What a removal gave: names read, their whole-name fingerprints, and how many went (or would)."""
+
+    names: int
+    prints: int
+    removed: int
+
+
+_NONE_REMOVED = RemovedCount(0, 0, 0)
+
+
+def whole_prints(names: Iterable[str], printer: KeyedPrinter) -> set[NamePrint]:
+    """The fingerprints of ``names`` written whole (case and accents ignored), without first-word hints.
+
+    Two names are the same name when they share one of these. Taking them off the list stops every match
+    the name made: a first-word hint alone never matches (it only says which whole names to try), and it is
+    shared by every name that starts with the same word ("Grace Example" and "Grace Other"), so it stays.
+    """
+    return {p for p in prints_of(names, printer) if p.kind is not PrintKind.FIRST}
 
 
 @dataclass(frozen=True)
@@ -407,16 +446,26 @@ class NameCheck:
     async def seen(self, workspace_id: UUID, names: Sequence[str]) -> int:
         """Fingerprint the names email senders gave (the mailbox reader, as emails arrive); new prints.
 
-        Quiet while the check is off. The names are dropped as soon as they are fingerprinted.
+        Quiet while the check is off. A name that is a member's own display name is left out (our own
+        people are never customers). The names are dropped as soon as they are fingerprinted.
         """
         printer = self._key.printer
         if printer is None or not names:
             return 0
         now = self._clock()
-        prints = prints_of(names, printer)
-        rows = NamePrints((await self._database()).scoped(self._tenant, workspace_id))
+        db = await self._database()
+        ours = whole_prints(await self._members(db), printer)  # our own people are never customers
+        kept = [name for name in names if not whole_prints([name], printer) & ours]
+        prints = prints_of(kept, printer)
+        rows = NamePrints(db.scoped(self._tenant, workspace_id))
         new = await rows.add(((p.kind.value, p.print) for p in prints), key_id=printer.key_id, at=now)
-        say(self._log, "name_check_email_names", count=len(prints), changes=new)
+        say(
+            self._log,
+            "name_check_email_names",
+            count=len(prints),
+            changes=new,
+            skipped=len(names) - len(kept),
+        )
         if new:
             details: dict[str, DetailValue] = {"names": len(names), "prints": len(prints), "new": new}
             await self._ledger_record(EMAIL_NAMES, NameCheckVerdict.DONE, SYSTEM, now, workspace_id, details)
@@ -456,6 +505,109 @@ class NameCheck:
         rows = NamePrints((await self._database()).scoped(self._tenant, workspace.workspace_id))
         new = await rows.add(((p.kind.value, p.print) for p in prints), key_id=printer.key_id, at=now)
         return NameCheckVerdict.DONE, TypedCount(len(lines), len(prints), new)
+
+    # ---- taking names that were never customers' off the list (14 Dec 2026)
+
+    async def remove_names(
+        self, workspace: WorkspaceRow, text: str, principal: Principal, *, step_up_at: datetime | None
+    ) -> tuple[NameCheckVerdict, RemovedCount]:
+        """Take names typed one per line off one project's list: the owner's, with their own passkey."""
+        now = self._clock()
+        if not authorize(
+            principal.role, Operation.REMOVE_CUSTOMER_NAMES, Channel.DASHBOARD, step_up_at=step_up_at, now=now
+        ).allowed:
+            await self._said_removed(workspace.workspace_id, NameCheckVerdict.NOT_ALLOWED, _NONE_REMOVED,
+                                     principal.actor, now, dry_run=False)  # fmt: skip
+            return NameCheckVerdict.NOT_ALLOWED, _NONE_REMOVED
+        return await self.remove(workspace.workspace_id, text.splitlines(), actor=principal.actor)
+
+    async def remove(
+        self, workspace_id: UUID, names: Sequence[str], *, actor: str = TERMINAL, dry_run: bool = False
+    ) -> tuple[NameCheckVerdict, RemovedCount]:
+        """Take ``names`` off one project's list, for code that already holds the database (the terminal).
+
+        Only their whole-name fingerprints go (:func:`whole_prints`). With ``dry_run`` nothing changes and
+        nothing is audited: the count says how many would go. Only counts are said or audited, never a name.
+        """
+        now = self._clock()
+        lines = list(dict.fromkeys(name.strip() for name in names if name.strip()))
+        verdict, counted = await self._removed(workspace_id, lines, dry_run)
+        del lines  # the names go no further than this call
+        await self._said_removed(workspace_id, verdict, counted, actor, now, dry_run=dry_run)
+        return verdict, counted
+
+    async def remove_not_customers(
+        self, workspace_id: UUID, *, actor: str = TERMINAL, dry_run: bool = False
+    ) -> tuple[NameCheckVerdict, RemovedCount]:
+        """Take off one project's list the names it learned from people and mail that are not customers.
+
+        Read from the emails still kept there (their bodies' 30 days): each name given on mail no person
+        outside our team wrote (:func:`~agentzaaheen.core.sdk.email_triage.from_a_person`: automated mail,
+        list mail, our own address or domain, or any mailbox the tenant connected), unless a person
+        outside our team gave that same name on another email; and our own people's display names.
+        """
+        printer = self._key.printer
+        names: list[str] = []
+        if printer is not None:
+            db = await self._database()
+            here = db.scoped(self._tenant, workspace_id)
+            own = await Mailboxes(here).addresses()
+            ours = await AllEmail(db.scoped(self._tenant)).addresses()  # every workspace's mailboxes
+            people: list[str] = []
+            machines: list[str] = []
+            for row in await EmailMessages(here).senders():
+                facts = MailFacts(sender=row.sender, subject="", body=None, auto_submitted=row.auto_submitted,
+                                  list_id=row.list_id, precedence=row.precedence)  # fmt: skip
+                (people if from_a_person(facts, own, ours=ours) else machines).append(row.sender_name)
+            by_people = whole_prints(people, printer)
+            names = [name for name in machines if not whole_prints([name], printer) & by_people]
+            names += await self._members(db)
+        return await self.remove(workspace_id, names, actor=actor, dry_run=dry_run)
+
+    async def _removed(
+        self, workspace_id: UUID, lines: list[str], dry_run: bool
+    ) -> tuple[NameCheckVerdict, RemovedCount]:
+        printer = self._key.printer
+        if printer is None:
+            return NameCheckVerdict.OFF, _NONE_REMOVED
+        if not lines:
+            return NameCheckVerdict.NO_NAMES, _NONE_REMOVED
+        if len(lines) > MAX_TYPED_NAMES or sum(len(line) for line in lines) > MAX_TYPED_CHARS:
+            return NameCheckVerdict.TOO_MANY, RemovedCount(len(lines), 0, 0)
+        pairs = [(p.kind.value, p.print) for p in whole_prints(lines, printer)]
+        rows = NamePrints((await self._database()).scoped(self._tenant, workspace_id))
+        if dry_run:
+            gone = await rows.held(pairs, key_id=printer.key_id)
+        else:
+            gone = await rows.remove(pairs, key_id=printer.key_id)
+        return NameCheckVerdict.DONE, RemovedCount(len(lines), len(pairs), gone)
+
+    async def _said_removed(  # noqa: PLR0913  # where, how it ended, the counts, who, when, and whether for real
+        self,
+        workspace_id: UUID,
+        verdict: NameCheckVerdict,
+        counted: RemovedCount,
+        actor: str,
+        now: datetime,
+        *,
+        dry_run: bool,
+    ) -> None:
+        how = "dry run" if dry_run else "removed"
+        say(self._log, "name_check_removed", verdict=verdict.value, how=how, count=counted.names,
+            removed=counted.removed)  # fmt: skip
+        if dry_run:
+            return
+        details: dict[str, DetailValue] = {
+            "verdict": verdict.value,
+            "names": counted.names,
+            "prints": counted.prints,
+            "removed": counted.removed,
+        }
+        await self._ledger_record(REMOVED, verdict, actor, now, workspace_id, details)
+
+    async def _members(self, db: Database) -> list[str]:
+        """Our own people's display names (every person of the tenant)."""
+        return [user.display_name for user in await UserRows(db.scoped(self._tenant)).users()]
 
     async def _fill(
         self, workspace: WorkspaceRow, printer: KeyedPrinter, actor: str
@@ -575,9 +727,11 @@ __all__ = [
     "NO_NAMES_CONFIRMED",
     "NO_NAMES_WITHDRAWN",
     "REFUSED",
+    "REMOVED",
     "SOURCE_FAILED",
     "SOURCE_READ",
     "SYSTEM",
+    "TERMINAL",
     "TURNED_ON",
     "TYPED",
     "KeyFile",
@@ -588,8 +742,10 @@ __all__ = [
     "NameFeeds",
     "NoNamesSigner",
     "ProjectNames",
+    "RemovedCount",
     "SourceFill",
     "TypedCount",
     "no_feeds",
     "no_names_purpose",
+    "whole_prints",
 ]
