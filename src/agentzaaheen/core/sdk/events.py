@@ -140,6 +140,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Revoking takes power away at once: the next time, the chat asks again. The audit log keeps "
         "the same entry.",
     ),
+    "chat_tool_offer_failed": LogEvent(
+        "warning",
+        what="The chat could not work out what {tool} may offer for this question, so it was left out.",
+        why="A tool whose choices depend on who asks (ADR-SEC-021) reads them fresh for every question; that "
+        "read failed (often the database is not reachable). The other tools still work.",
+        next="If it keeps happening, check that the laptop database is running.",
+    ),
+    "chat_setup_offered": LogEvent(
+        "info",
+        what="The chat offered {count} choices for {kind} to the person asking.",
+        why="The setup helper (ADR-SEC-021) offers only what this person may do in this chat, made fresh for "
+        "every question: the projects they see, the roles not yet added, the services Connect offers.",
+    ),
     "chat_tool_failed": LogEvent(
         "warning",
         what="The chat tried to read {tool}, but the read failed.",

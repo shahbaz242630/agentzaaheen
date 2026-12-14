@@ -112,13 +112,22 @@ describe("a streamed answer", () => {
       await Promise.resolve();
     });
     expect(await screen.findByText(/MRR is up\.$/)).toBeInTheDocument();
+    const open = {
+      kind: "connect.open",
+      says: "Open the Connect screen for Example Pay in Shop. You type any key there.",
+      screen: "connect",
+      project: "shop",
+      connector: "examplepay",
+    };
     await act(async () => {
-      stream.send("done", ANSWER);
+      stream.send("done", { ...ANSWER, opens: [open] });
       stream.close();
       await Promise.resolve();
     });
     expect(await screen.findByText(/MRR is up 4% this week\./)).toBeInTheDocument();
     expect(screen.queryByText(/MRR is up\.$/)).toBeNull();
+    // The cards of the answer come with done, exactly as with the plain answer (ADR-SEC-021).
+    expect(screen.getByRole("group", { name: "Agent Zaaheen offers a screen" })).toHaveTextContent(open.says);
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
   });
 
@@ -213,6 +222,7 @@ describe("api.askStream", () => {
       ...ANSWER,
       asks: [],
       done: [],
+      opens: [],
     });
     expect(seen).toEqual([]);
   });

@@ -42,6 +42,8 @@ from agentzaaheen.core.llm_gateway import (
 )
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, heard, install_log_sink, restarted
 from tests.unit.test_api_chat import NOW, OURS, QUESTION
+from tests.unit.test_api_chat_allow import FakeAllow, LinkingAllow
+from tests.unit.test_api_chat_allow import client as allowing
 from tests.unit.test_api_chat_records import FakeRecords
 from tests.unit.test_cloud_chat_model import DEC, FakeDoor, gate_of
 
@@ -471,3 +473,12 @@ def test_the_stream_header_is_read_from_accept_only() -> None:
     assert not wants_stream("application/json")
     assert not wants_stream(None)
     assert sse("delta", {"text": "é"}) == 'event: delta\ndata: {"text":"é"}\n\n'.encode()
+
+
+@pytest.mark.parametrize("allow", [FakeAllow, LinkingAllow], ids=["asks_and_done", "opens"])
+def test_the_cards_go_with_the_streamed_answer_exactly_as_with_the_plain_one(allow: type[FakeAllow]) -> None:
+    """Deny/Allow cards, what ran under a grant, and Connect cards (ADR-SEC-019/021) are in ``done``."""
+    plain = allowing(allow()).post(BOARD, json=QUESTION, headers=OURS).json()
+    streamed = parse(allowing(allow()).post(BOARD, json=QUESTION, headers=STREAMED).content)
+    assert streamed[-1] == ("done", plain)
+    assert plain["asks"] or plain["done"] or plain["opens"]  # the cards are really there

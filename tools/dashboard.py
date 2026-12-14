@@ -154,6 +154,7 @@ from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
 from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
+from agentzaaheen.core.api.principal import current
 from agentzaaheen.core.api.registry import RegistryPage, Use, registry_page, uses_from_cards
 from agentzaaheen.core.api.session import SessionGate
 from agentzaaheen.core.api.uptime import CARD_ID as UPTIME_CARD
@@ -191,6 +192,7 @@ from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
 from tools.dashboard_ask import LaptopAsk, Phone, ntfy_phone
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
+from tools.dashboard_chat_setup import setup_kinds
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_cloud_chat import LaptopCloudChats, LaptopOpenAIKeys
 from tools.dashboard_connections import (
@@ -966,7 +968,10 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # Where the dashboard answers (ADR-042 §8): localhost, and the owner's https site address once one is
     # saved (read at start, changed on save with no restart); the site only where sign-in is on.
     sites = Sites(Site(origin=f"http://localhost:{ns.port}"))
-    kinds = chat_kinds(env)  # what the chat may ask to do (ADR-SEC-019): only the test note, behind a flag
+    # What the chat may ask to do (ADR-SEC-019): the setup helper's kinds (ADR-SEC-021), and the test note
+    # behind its flag. Their doors are bound below as the database, the project list and Connect are ready.
+    setup_doors, setup = setup_kinds(library, clock)
+    kinds = (*setup, *chat_kinds(env))
     if connected is not None:
         code = secrets.token_hex(4) if ns.recover_owner is not None else None
         switches = LaptopSwitches(
@@ -988,6 +993,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             names=NameKey(_name_printer(ns.names_key)),
             chat_kinds=kinds,
         )
+        setup_doors.bind_switches(switches)
         if ours is not None:
             ours.connect(switches)
         gate.connect(rows_now(switches))
@@ -1098,7 +1104,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
             slo=slo,
             repos=repos,
-            actions=[kind.tool_for_chat() for kind in kinds],
+            actions=[kind.tool_for_chat(current) for kind in kinds],
         )
         if chat is None:
             return 1
@@ -1199,6 +1205,9 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and sign_in_gate is not None
         else None
     )
+    # The Connectors tab's Connect; the chat's Connect cards offer the same services (ADR-SEC-021).
+    desk = wiring.desk() if wiring is not None else None
+    setup_doors.bind(directory, None if desk is None else (lambda: desk.catalogue))
     # Claude or GPT in the chat on the owner's own key (V1-REVIEW item 7): offered once the key is saved and
     # its notice accepted; every reply cleared by the model gate (customer data, the monthly cap).
     cloud = (
@@ -1207,7 +1216,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             keyring,
             clock=clock,
             transport=transport,
-            actions=[kind.tool_for_chat() for kind in kinds],
+            actions=[kind.tool_for_chat(current) for kind in kinds],
         )
         if switches is not None
         else None
@@ -1264,7 +1273,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None,  # ADR-047 slice 5b-1
         chats=switches,
         custom_mcp=LaptopCustomMcp(switches) if switches is not None else None,
-        connections=wiring.desk() if wiring is not None else None,
+        connections=desk,
         custom_plugins=LaptopCustomPlugins(switches) if switches is not None else None,
         proposals=LaptopProposals(switches) if switches is not None else None,
         email_drafts=LaptopEmailDrafts(switches) if switches is not None else None,  # ADR-045 E4

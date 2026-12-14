@@ -1,4 +1,4 @@
-import { api, type ChatAsk, type ChatDone, type ChatTurn } from "./api";
+import { api, type ChatAsk, type ChatDone, type ChatOpen, type ChatTurn } from "./api";
 
 // A conversation per project (F19 slice 3; Chairman, 27 Oct 2026). Each chat (every workspace's, and
 // the Board's) keeps its own messages here while the Chairman is signed in, so switching Zaaheen ↔
@@ -15,6 +15,7 @@ export interface Message {
   stopping?: boolean; // Stop was pressed: words still arriving are no longer shown
   asks?: readonly ChatAsk[]; // questions before an action (ADR-SEC-019): answered only by the person's click
   done?: readonly ChatDone[]; // actions that ran at once under a standing "Always allow"
+  opens?: readonly ChatOpen[] | undefined; // cards that open a screen, e.g. Connect (ADR-SEC-021): change nothing
 }
 
 // An answer with what it asks before acting, and what ran under a standing grant (ADR-SEC-019).
@@ -22,6 +23,7 @@ export interface Reply {
   text: string;
   asks: readonly ChatAsk[];
   done: readonly ChatDone[];
+  opens?: readonly ChatOpen[] | undefined;
 }
 
 export interface Thread {
@@ -142,7 +144,7 @@ export class ChatThreads {
       const shown: Message =
         typeof reply === "string"
           ? { id, from: "agentzaaheen", text: reply }
-          : { id, from: "agentzaaheen", text: reply.text, asks: reply.asks, done: reply.done };
+          : { id, from: "agentzaaheen", text: reply.text, asks: reply.asks, done: reply.done, opens: reply.opens };
       this.change(workspace, (thread) => ({
         ...thread,
         waiting: false,
