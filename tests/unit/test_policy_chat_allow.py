@@ -154,6 +154,7 @@ def verdicts() -> list[str]:
 
 
 async def _ran(target: str) -> str:
+    assert TEST_NOTE.run is not None
     return await TEST_NOTE.run(target)
 
 

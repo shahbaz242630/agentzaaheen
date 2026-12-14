@@ -1,4 +1,4 @@
-import { api, type ChatAsk, type ChatDone, type ChatTurn } from "./api";
+import { api, type ChatAsk, type ChatDone, type ChatOpen, type ChatTurn } from "./api";
 
 // A conversation per project (F19 slice 3; Chairman, 27 Oct 2026). Each chat (every workspace's, and
 // the Board's) keeps its own messages here while the Chairman is signed in, so switching Zaaheen ↔
@@ -11,8 +11,11 @@ export interface Message {
   from: "you" | "agentzaaheen";
   text: string;
   pending?: boolean;
+  growing?: boolean; // the answer is being written: its words so far are shown (streamed chat)
+  stopping?: boolean; // Stop was pressed: words still arriving are no longer shown
   asks?: readonly ChatAsk[]; // questions before an action (ADR-SEC-019): answered only by the person's click
   done?: readonly ChatDone[]; // actions that ran at once under a standing "Always allow"
+  opens?: readonly ChatOpen[] | undefined; // cards that open a screen, e.g. Connect (ADR-SEC-021): change nothing
 }
 
 // An answer with what it asks before acting, and what ran under a standing grant (ADR-SEC-019).
@@ -20,6 +23,7 @@ export interface Reply {
   text: string;
   asks: readonly ChatAsk[];
   done: readonly ChatDone[];
+  opens?: readonly ChatOpen[] | undefined;
 }
 
 export interface Thread {
@@ -40,6 +44,7 @@ export const LOAD_FAILED = "The earlier conversation could not be loaded. New qu
 export const IDLE_ENDED = "The earlier conversation ended after 3 hours with no questions. It is kept as a record.";
 export const NEW_FAILED = "A new chat could not be started (the records could not be reached). Try again.";
 export const STOPPING = "Stopping…";
+export const THINKING = "Thinking…";
 export const STOP_FAILED = "The question could not be stopped (the dashboard did not answer). It may still finish.";
 
 const EMPTY: Thread = { messages: [], waiting: false, loading: false, note: null, lastAt: null, round: 0 };
@@ -111,8 +116,13 @@ export class ChatThreads {
   }
 
   // Ask the model. `answer` gives the reply in words (with its questions before acting), a failure too; it must
-  // not throw.
-  send(workspace: string | null, question: string, answer: () => Promise<string | Reply>): void {
+  // not throw. While it comes, it may `grow` the answer with its words so far ("" when they were taken back);
+  // the reply it ends with replaces them.
+  send(
+    workspace: string | null,
+    question: string,
+    answer: (grow: (text: string) => void) => Promise<string | Reply>,
+  ): void {
     const before = this.get(workspace);
     if (before.waiting) return;
     const idle = before.lastAt !== null && this.now() - before.lastAt >= IDLE_MS;
@@ -125,7 +135,7 @@ export class ChatThreads {
       messages: [
         ...(idle ? [] : thread.messages),
         asked,
-        { id, from: "agentzaaheen", text: "Thinking…", pending: true },
+        { id, from: "agentzaaheen", text: THINKING, pending: true },
       ],
     }));
     const round = before.round;
@@ -134,7 +144,7 @@ export class ChatThreads {
       const shown: Message =
         typeof reply === "string"
           ? { id, from: "agentzaaheen", text: reply }
-          : { id, from: "agentzaaheen", text: reply.text, asks: reply.asks, done: reply.done };
+          : { id, from: "agentzaaheen", text: reply.text, asks: reply.asks, done: reply.done, opens: reply.opens };
       this.change(workspace, (thread) => ({
         ...thread,
         waiting: false,
@@ -142,7 +152,18 @@ export class ChatThreads {
         messages: thread.messages.map((m) => (m.id === id ? shown : m)),
       }));
     };
-    answer().then(settle, () => {
+    const grow = (text: string) => {
+      if (this.get(workspace).round !== round) return; // New chat came first
+      this.change(workspace, (thread) => ({
+        ...thread,
+        messages: thread.messages.map((m) =>
+          m.id === id && m.pending === true && m.stopping !== true
+            ? { ...m, text: text === "" ? THINKING : text, growing: text !== "" }
+            : m,
+        ),
+      }));
+    };
+    answer(grow).then(settle, () => {
       settle("Something went wrong asking the model. Nothing was changed.");
     });
   }
@@ -153,7 +174,9 @@ export class ChatThreads {
     if (!this.get(workspace).waiting) return true;
     this.change(workspace, (thread) => ({
       ...thread,
-      messages: thread.messages.map((m) => (m.pending === true ? { ...m, text: STOPPING } : m)),
+      messages: thread.messages.map((m) =>
+        m.pending === true ? { ...m, text: STOPPING, growing: false, stopping: true } : m,
+      ),
     }));
     try {
       await api.stopChat(workspace);

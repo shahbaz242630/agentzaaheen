@@ -26,7 +26,7 @@ import {
 import { AlertKeysPanel } from "./AlertKeysPanel";
 import { ChatAllowPanel } from "./ChatAllowPanel";
 import { ClaudeKeyPanel } from "./ClaudeKeyPanel";
-import { ConnectorsPanel } from "./ConnectorsPanel";
+import { type ConnectAt, ConnectorsPanel } from "./ConnectorsPanel";
 import { CustomPluginsPanel } from "./CustomPluginsPanel";
 import { McpPanel, mcpProblem } from "./McpPanel";
 import { ServerTokenPanel } from "./ServerTokenPanel";
@@ -101,6 +101,9 @@ interface Props {
   onSettings?: (saved: TenantSettings) => void;
   // Opened from the drafts page's "set it up" link: the Settings tab, scrolled to Customer names (G24).
   focusNames?: boolean;
+  // Opened from a chat's "Open the Connect screen" card (ADR-SEC-021): the Connectors tab, its wizard open.
+  // ``round`` changes with every click, so the same card opens the wizard again.
+  connect?: (ConnectAt & { round: number }) | null;
 }
 
 function matches(query: string, ...texts: string[]): boolean {
@@ -108,9 +111,16 @@ function matches(query: string, ...texts: string[]): boolean {
   return wanted === "" || texts.some((text) => text.toLowerCase().includes(wanted));
 }
 
-export function CustomizeView({ page, projectName, onChange, onSettings, focusNames = false }: Props) {
+export function CustomizeView({ page, projectName, onChange, onSettings, focusNames = false, connect = null }: Props) {
   const [tab, setTab] = useState<Tab>(focusNames ? "settings" : "connector");
   const [shelf, setShelf] = useState<Shelf>("yours");
+  // A Connect card clicked while Customize is open: back to the Connectors tab (adjusted while rendering).
+  const [connectSeen, setConnectSeen] = useState(connect?.round ?? null);
+  if (connect !== null && connect.round !== connectSeen) {
+    setConnectSeen(connect.round);
+    setTab("connector");
+    setShelf("yours");
+  }
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -550,7 +560,13 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
         </div>
       ) : (
         <>
-          {tab === "connector" && shelf === "yours" && page.switches && <ConnectorsPanel canSign={canSign} />}
+          {tab === "connector" && shelf === "yours" && page.switches && (
+            <ConnectorsPanel
+              key={connect === null ? "connectors" : `connect-${String(connect.round)}`}
+              canSign={canSign}
+              startWith={connect}
+            />
+          )}
           {tab === "plugin" && shelf === "yours" && page.switches && <CustomPluginsPanel />}
           {shelf === "discover" && (
             <p className="flex items-center gap-2 text-[13px] text-muted">

@@ -30,7 +30,13 @@ fails with a code and the HTTP status only, never the prompt, the answer or a
 key.
 
 The answer is not streamed: a cloud API answers well within its own limits,
-and the counts come with the whole answer. The counts are what the spend caps
+and the counts come with the whole answer. The one exception is the dashboard
+chat showing an answer as it is written (``core.sdk.listening``): then the
+request asks for a stream (``"stream": true``, and from OpenAI itself its
+counts at the end), each text piece goes to ``core.sdk.heard`` as it comes, and
+the pieces are put back into one answer with the same checks as below. A stream
+must end with ``[DONE]`` (one cut off is refused); a host that ignores
+``stream`` and sends one JSON answer is accepted too. The counts are what the spend caps
 are worked out from: ``prompt_tokens`` less the cached ones in, cached ones as
 cache reads, ``completion_tokens`` out (reasoning included, as OpenAI bills
 it). A host that sends no counts is counted at its worst case (one token per
@@ -43,6 +49,7 @@ gateway says it declined instead of passing an empty answer on.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -62,7 +69,7 @@ from agentzaaheen.core.net.model import (
 )
 from agentzaaheen.core.net.model_probe import OPENAI_HOST, CheckedAddress, Trust, check_address, pin
 from agentzaaheen.core.net.public import AddressClass, Resolver, is_ip_literal, pinned_url, resolve
-from agentzaaheen.core.sdk import SourceError, elapsed_ms, get_logger, say, span
+from agentzaaheen.core.sdk import SourceError, elapsed_ms, get_logger, heard, listening, say, span
 
 OPENAI_BASE = f"https://{OPENAI_HOST}"
 CHAT_PATH = "/v1/chat/completions"
@@ -70,6 +77,9 @@ _OPERATION = f"POST {CHAT_PATH}"
 REFUSAL = "refusal"  # the stop reason the gateway reads as "the model declined"
 _FILTERED = "content_filter"
 MAX_STOP_CHARS = 40
+STREAM_TYPE = "text/event-stream"
+_DATA = b"data:"
+_DONE = "[DONE]"
 
 
 @dataclass(frozen=True)
@@ -163,8 +173,8 @@ class OpenAIDoor:
         started = time.monotonic()
         try:
             with span(f"POST {host}", kind="client", attributes={"server.address": host}):
-                raw = await self._post(body)
-                reply = _reply(decode_object(raw), worst_in=_chars(system, messages), worst_out=max_tokens)
+                payload = await self._post(body)
+                reply = _reply(payload, worst_in=_chars(system, messages), worst_out=max_tokens)
                 say(self._log, "model_door_answered", duration_ms=elapsed_ms(started))
                 return reply
         except NetError as exc:
@@ -182,9 +192,15 @@ class OpenAIDoor:
         # OpenAI's own API counts the newer field (reasoning models refuse the older one); every other
         # OpenAI-compatible server reads ``max_tokens``.
         limit = "max_completion_tokens" if self.fixed_openai else "max_tokens"
-        return {"model": model, "messages": said, limit: max(1, max_tokens), "stream": False}
+        body: dict[str, object] = {"model": model, "messages": said, limit: max(1, max_tokens)}
+        body["stream"] = False
+        if listening():  # the chat shows this answer as it is written
+            body["stream"] = True
+            if self.fixed_openai:  # OpenAI sends the counts only when asked; others count at the worst case
+                body["stream_options"] = {"include_usage": True}
+        return body
 
-    async def _post(self, body: dict[str, object]) -> bytes:
+    async def _post(self, body: dict[str, object]) -> dict[str, object]:
         address = self._address
         extensions = (
             {"sni_hostname": address.host}
@@ -205,7 +221,9 @@ class OpenAIDoor:
                         "POST", url, json=body, headers=headers, extensions=extensions
                     ) as response:
                         refuse_status(response.status_code)
-                        return await read_capped(response, self._limit)
+                        if response.headers.get("Content-Type", "").startswith(STREAM_TYPE):
+                            return await _read_stream(response, self._limit)
+                        raw = await read_capped(response, self._limit)
                 finally:
                     del headers
         except (httpx.TimeoutException, TimeoutError):
@@ -214,6 +232,7 @@ class OpenAIDoor:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the model host") from None
         except httpx.RequestError:  # e.g. a corrupt compressed body: a refusal, never a crash
             raise NetError(NetErrorCode.BAD_RESPONSE, "the answer could not be read") from None
+        return decode_object(raw)
 
     async def _access_headers(self) -> dict[str, str]:
         if self._access is None:
@@ -235,6 +254,77 @@ class OpenAIDoor:
         except SourceError:
             raise NetError(NetErrorCode.AUTH, "the host's key could not be opened") from None
         return {"Authorization": f"Bearer {secret.get_secret_value()}"}
+
+
+class _Streamed:
+    """A streamed answer put back together: its text, a refusal, why it stopped, and its counts."""
+
+    def __init__(self) -> None:
+        self.text: list[str] = []
+        self.refusal: list[str] = []
+        self.finish: object = None
+        self.usage: object = None
+
+    def take(self, event: dict[str, object]) -> None:
+        """Add one piece; a piece that says ``error`` ends the answer as a failure."""
+        if "error" in event:
+            raise NetError(NetErrorCode.SERVER_ERROR, "the model stopped with an error", status=200)
+        if event.get("usage") is not None:
+            self.usage = event["usage"]
+        choices = event.get("choices")
+        first = choices[0] if isinstance(choices, list) and choices else None
+        if not isinstance(first, dict):
+            return  # the last piece with only the counts, or a piece with nothing in it
+        if first.get("finish_reason") is not None:
+            self.finish = first["finish_reason"]
+        delta = first.get("delta")
+        if not isinstance(delta, dict):
+            return
+        if isinstance(delta.get("refusal"), str):
+            self.refusal.append(str(delta["refusal"]))  # never shown: the gateway says it declined
+        if isinstance(delta.get("content"), str):
+            self.text.append(str(delta["content"]))
+            heard(self.text[-1])  # to the chat's page as it is written (never logged)
+
+    def payload(self) -> dict[str, object]:
+        """The answer as one JSON reply, for the same checks as an answer sent whole."""
+        message = {"content": "".join(self.text), "refusal": "".join(self.refusal) or None}
+        return {"choices": [{"message": message, "finish_reason": self.finish}], "usage": self.usage}
+
+
+async def _read_stream(response: httpx.Response, limit: int) -> dict[str, object]:
+    """Read a streamed answer to its ``[DONE]``; over ``limit`` bytes or cut off part way is refused."""
+    streamed = _Streamed()
+    pending = b""
+    size = 0
+    async for chunk in response.aiter_bytes():
+        size += len(chunk)
+        if size > limit:
+            raise NetError(NetErrorCode.TOO_LARGE, "the response is over the size cap", status=200)
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            if _take_line(line.strip(), streamed):
+                return streamed.payload()
+    if _take_line(pending.strip(), streamed):
+        return streamed.payload()
+    raise NetError(NetErrorCode.BAD_RESPONSE, "the answer stopped before it finished", status=200)
+
+
+def _take_line(line: bytes, streamed: _Streamed) -> bool:
+    """One line of the stream; ``True`` at ``[DONE]`` (``:`` pings and other lines carry nothing)."""
+    if not line.startswith(_DATA):
+        return False
+    data = line.removeprefix(_DATA).strip()
+    if data == _DONE.encode():
+        return True
+    try:
+        event = json.loads(data)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise NetError(NetErrorCode.BAD_RESPONSE, "a piece of the answer is not JSON", status=200) from None
+    if not isinstance(event, dict):
+        raise NetError(NetErrorCode.BAD_RESPONSE, "a piece of the answer is not a JSON object", status=200)
+    streamed.take(event)
+    return False
 
 
 def _chars(system: Sequence[str], messages: Sequence[Mapping[str, str]]) -> int:

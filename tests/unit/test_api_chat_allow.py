@@ -233,3 +233,29 @@ def test_revoking_names_the_chat_by_its_project_address_among_those_the_person_s
     allow.revoked = AllowVerdict.NOT_FOUND
     gone = post(c, "/api/chat-allow/grants/revoke", {"grant_id": str(grant)})
     assert (gone.status_code, gone.json()["detail"]) == (409, "chat_allow.not_found")
+
+
+# ---- the setup helper's Connect card (ADR-SEC-021) --------------------------------------------------------
+
+
+class LinkingAllow(FakeAllow):
+    async def wanted(
+        self, principal: Principal, workspace: WorkspaceRow | None, wants: Sequence[ToolCall]
+    ) -> list[Outcome]:
+        says = "Open the Connect screen for Paddle in Shop. You type any key or sign in there."
+        return [Outcome("connect.open", says, link="shop/paddle")]
+
+
+def test_a_connect_card_goes_with_the_answer_and_asks_nothing() -> None:
+    answer = post(client(LinkingAllow()), "/api/chat", QUESTION).json()
+    assert answer["asks"] == []
+    assert answer["done"] == []
+    assert answer["opens"] == [
+        {
+            "kind": "connect.open",
+            "says": "Open the Connect screen for Paddle in Shop. You type any key or sign in there.",
+            "screen": "connect",
+            "project": "shop",
+            "connector": "paddle",
+        }
+    ]

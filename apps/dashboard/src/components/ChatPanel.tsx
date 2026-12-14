@@ -1,10 +1,10 @@
 import { Bot, FileText, Mic, SendHorizontal, Square, SquarePen } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
-import { ApiError, api, type ChatAnswer, type ModelChoice } from "../api";
+import { ApiError, api, type ChatAnswer, type ChatOpen, type ModelChoice } from "../api";
 import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, type Message, type Reply, SAMPLE_NOTE } from "../chatThreads";
 import { type FoundKey, PROVIDER_NAME, findKey } from "../keyShapes";
-import { ChatAskCard } from "./ChatAskCard";
+import { ChatAskCard, ChatOpenCard } from "./ChatAskCard";
 import { ChatCloudSetup } from "./ChatCloudSetup";
 import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, FOCUS_RING, LABEL, NOTE_WARN } from "./ui/controlStyles";
 
@@ -31,7 +31,7 @@ const USED_MARK = "\n\nUsed: ";
 
 // The answer as shown: the model's words, then the sample note and what it used (skills, reads).
 // When product documents were used, the note says those are real and only the cards are samples.
-export function answerText(answer: Omit<ChatAnswer, "asks" | "done">): string {
+export function answerText(answer: Omit<ChatAnswer, "asks" | "done" | "opens">): string {
   const documents = answer.used.some((label) => label.startsWith("Document: "));
   const sample = documents ? DOCUMENT_SAMPLE_NOTE : SAMPLE_NOTE;
   const notes = [answer.from_sample ? sample : null, answer.used.length > 0 ? `Used: ${answer.used.join(" · ")}` : null];
@@ -39,8 +39,8 @@ export function answerText(answer: Omit<ChatAnswer, "asks" | "done">): string {
 }
 
 // The answer with its questions before acting and what ran under a standing "Always allow" (ADR-SEC-019).
-export function answerReply(answer: ChatAnswer): Reply {
-  return { text: answerText(answer), asks: answer.asks, done: answer.done };
+export function answerReply(answer: Omit<ChatAnswer, "opens"> & Partial<Pick<ChatAnswer, "opens">>): Reply {
+  return { text: answerText(answer), asks: answer.asks, done: answer.done, opens: answer.opens ?? [] };
 }
 
 // An answer's last paragraph "Used: a · b" (what it read: skills, documents, folder files), split off so each
@@ -103,6 +103,7 @@ interface Props {
   projectName: string | null;
   threads: ChatThreads; // every chat's conversation, kept while signed in (F19 slice 3)
   onModels?: (models: ModelChoice[]) => void; // the menu after a cloud model's key or notice (V1-REVIEW 7)
+  onOpen?: (open: ChatOpen) => void; // a setup card's "Open the Connect screen" (ADR-SEC-021)
 }
 
 // Whether a cloud model still needs its key or its notice before it can answer.
@@ -112,7 +113,7 @@ function needsSetup(model: ModelChoice | undefined): boolean {
 
 const ICON_BUTTON = "size-[42px] shrink-0 px-0 py-0";
 
-export function ChatPanel({ models, projectId, projectName, threads, onModels }: Props) {
+export function ChatPanel({ models, projectId, projectName, threads, onModels, onOpen }: Props) {
   // Never fall back to an arbitrary (possibly cloud) model: only the local default.
   const fallback = models.find((m) => m.default && m.where === "local");
   const [modelId, setModelId] = useState<string | null>(null);
@@ -161,10 +162,11 @@ export function ChatPanel({ models, projectId, projectName, threads, onModels }:
       return;
     }
     const chosen = model;
-    // The answer lands in this chat even if another project is open by then.
-    threads.send(projectId, question, () =>
+    // The answer lands in this chat even if another project is open by then. Its words show as they are
+    // written; the checked answer the server ends with replaces them.
+    threads.send(projectId, question, (grow) =>
       api
-        .ask(projectId, chosen.id, question)
+        .askStream(projectId, chosen.id, question, grow)
         .then(answerReply, (error: unknown) => failureReply(error, chosen, projectName)),
     );
   }
@@ -281,7 +283,7 @@ export function ChatPanel({ models, projectId, projectName, threads, onModels }:
             </div>
           </div>
         ) : (
-          messages.map((message) => <Bubble key={message.id} message={message} />)
+          messages.map((message) => <Bubble key={message.id} message={message} onOpen={onOpen} />)
         )}
         <div ref={endRef} />
       </div>
@@ -358,7 +360,7 @@ export function ChatPanel({ models, projectId, projectName, threads, onModels }:
 
 // One message (design A2): yours on the right in a raised bubble; Agent Zaaheen's on the left, open, with
 // what it read as small tags under it ("Folder file: README.md"). Every text is plain text, never markup.
-function Bubble({ message }: { message: Message }) {
+function Bubble({ message, onOpen }: { message: Message; onOpen?: ((open: ChatOpen) => void) | undefined }) {
   const mine = message.from === "you";
   const { body, used } = mine ? { body: message.text, used: [] } : splitUsed(message.text);
   return (
@@ -371,7 +373,7 @@ function Bubble({ message }: { message: Message }) {
         className={[
           "max-w-full text-[13.5px] break-words whitespace-pre-wrap",
           mine ? "rounded-lg border border-line-strong bg-raised px-[13px] py-2.5" : "",
-          message.pending === true ? "animate-pulse text-muted" : "text-ink",
+          message.pending === true && message.growing !== true ? "animate-pulse text-muted" : "text-ink",
         ].join(" ")}
       >
         <span className="sr-only">{mine ? "You: " : "Agent Zaaheen: "}</span>
@@ -401,6 +403,9 @@ function Bubble({ message }: { message: Message }) {
         ))}
         {message.asks?.map((ask) => (
           <ChatAskCard key={ask.ask_id} ask={ask} />
+        ))}
+        {message.opens?.map((open, index) => (
+          <ChatOpenCard key={`open-${String(index)}`} open={open} onOpen={onOpen} />
         ))}
       </div>
     </div>

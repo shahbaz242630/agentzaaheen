@@ -41,6 +41,10 @@ The chat asks before it acts (ADR-SEC-019, ADR-048 step 2): a tool that acts is 
 the model's word. The answer carries a card for each action it wanted (``asks``), answered only
 by the signed-in person's own click (``api.chat_allow``); a standing "Always allow" for exactly
 that person, chat, kind and target runs it at once (``done``).
+
+Asked with ``Accept: text/event-stream``, the same two chat routes answer as a stream
+(``api.chat_stream``): the answer's words as the model writes them, a heartbeat while it
+thinks, and at the end the same answer the plain route returns, after the same checks.
 """
 
 from __future__ import annotations
@@ -57,7 +61,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid5
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from agentzaaheen.core.api.adding import WorkspaceAdding, adding_routes
@@ -65,7 +69,15 @@ from agentzaaheen.core.api.agent_ask import AgentAsk, ask_routes
 from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.alert_keys import AlertKeysApi, alert_key_routes
 from agentzaaheen.core.api.board import WorkspaceBoard, board_routes
-from agentzaaheen.core.api.chat_allow import ChatAllowApi, chat_allow_routes
+from agentzaaheen.core.api.chat_allow import ChatAllowApi, chat_allow_routes, open_card
+from agentzaaheen.core.api.chat_stream import (
+    STREAM_HEADERS,
+    STREAM_TYPE,
+    AnswerStream,
+    events,
+    unexpected,
+    wants_stream,
+)
 from agentzaaheen.core.api.chat_threads import ChatThreads, chat_thread_routes
 from agentzaaheen.core.api.claude_key import ClaudeKeys, claude_key_routes, openai_key_routes
 from agentzaaheen.core.api.connections import ConnectionsDesk, connection_routes
@@ -120,6 +132,7 @@ from agentzaaheen.core.api.views import (
     ChatAnswer,
     ChatAskOut,
     ChatDoneOut,
+    ChatOpenOut,
     ChatQuestion,
     ChatStopped,
     Health,
@@ -133,7 +146,16 @@ from agentzaaheen.core.auth import PasskeyError, Site, Sites, is_local
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange, key_in_text
 from agentzaaheen.core.policy import Verdict
 from agentzaaheen.core.registry import Kind
-from agentzaaheen.core.sdk import SourceError, elapsed_ms, failed, get_logger, say, span, traceparent
+from agentzaaheen.core.sdk import (
+    SourceError,
+    elapsed_ms,
+    failed,
+    get_logger,
+    pieces_to,
+    say,
+    span,
+    traceparent,
+)
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
 LOCAL_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost")
@@ -200,6 +222,9 @@ NO_DOCUMENTS = Documents()
 # More documents found only once a question's turn has come (folder passages, F18 slice 3a): what they
 # record as leaving the laptop is then sure to leave.
 MoreDocuments = Callable[[], Awaitable[Documents]]
+# The documents found for a question, searched when called (a streamed answer searches them once its
+# stream is open, so the page hears a heartbeat meanwhile).
+FindDocuments = Callable[[], Awaitable[Documents]]
 
 
 class ChatBackend(Protocol):
@@ -980,7 +1005,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
                 status = 409 if exc.reason_code.startswith("model.") else 502
                 raise HTTPException(status_code=status, detail=exc.reason_code) from None
             used = [*reply.used, *(d for d in documents.labels if d not in reply.used)]
-            asks, done = await asked(workspace, reply)
+            asks, done, opens = await asked(workspace, reply)
             answered = ChatAnswer(
                 model_id=chat.model_id,
                 answer=reply.answer,
@@ -988,6 +1013,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
                 used=tuple(used[:8]),
                 asks=asks,
                 done=done,
+                opens=opens,
             )
             await kept(workspace, question.question, answered, sample)
         finally:
@@ -996,24 +1022,25 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
 
     async def asked(
         workspace: WorkspaceRow | None, reply: ChatReply
-    ) -> tuple[tuple[ChatAskOut, ...], tuple[ChatDoneOut, ...]]:
+    ) -> tuple[tuple[ChatAskOut, ...], tuple[ChatDoneOut, ...], tuple[ChatOpenOut, ...]]:
         """Ask the person about each action the model wanted (ADR-SEC-019); none of them has run yet.
 
         A standing "Always allow" runs it now; otherwise its card goes with the answer. Asked only for
-        the signed-in person acting, never on the model's word.
+        the signed-in person acting, never on the model's word. A link (ADR-SEC-021) is only a card that
+        opens one of our screens: nothing to allow.
         """
         if not reply.wants:
-            return (), ()
+            return (), (), ()
         principal = current()
         if chat_allow is None or principal is None:
             for want in reply.wants:
                 say(log, "chat_action_refused", tool=want.name, reason="no_person")
-            return (), ()
+            return (), (), ()
         try:
             outcomes = await chat_allow.wanted(principal, workspace, reply.wants)
         except StoreError as exc:
             say(log, "chat_action_refused", tool=reply.wants[0].name, reason=exc.code.value)
-            return (), ()
+            return (), (), ()
         asks = tuple(
             ChatAskOut(
                 ask_id=o.ask.ask_id,
@@ -1029,7 +1056,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         done = tuple(
             ChatDoneOut(kind=o.kind, says=o.says, result=o.ran) for o in outcomes if o.ran is not None
         )
-        return asks, done
+        return asks, done, tuple(open_card(o) for o in outcomes if o.link is not None)
 
     def stop(where: str) -> ChatStopped:
         found = [task for task in in_chat.get(where, ()) if not task.done()]
@@ -1047,21 +1074,80 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     async def stop_a_workspaces_question(workspace: InWorkspace) -> ChatStopped:
         return stop(_where(workspace))
 
-    @app.post("/api/chat", dependencies=[Depends(_refuse_foreign)])
-    async def ask_the_board(question: ChatQuestion) -> ChatAnswer:
+    async def streamed(  # noqa: PLR0913  # what answer() is given, and how to find the documents
+        question: ChatQuestion,
+        facts: str,
+        sample: bool,
+        workspace: WorkspaceRow | None,
+        documents: FindDocuments,
+        *,
+        more: MoreDocuments | None = None,
+    ) -> StreamingResponse:
+        """The answer as Server-Sent Events (``chat_stream``), after the same refusals as :func:`answer`.
+
+        Everything that can refuse the question before a model is asked does so here, as a plain HTTP
+        error: a model that is not set up, a full queue. The documents are searched once the stream is
+        open (a heartbeat goes while they are), then the question takes its turn exactly as in
+        :func:`answered_by`, which checks, keeps and logs it. The answer runs as its own task: Stop
+        cancels it, and the page going away does not (the answer is still kept, once).
+        """
+        model, on_cloud = await chosen(question.model_id)
+        if on_cloud:
+            more = None  # Our server folders' passages never go to a cloud model (F18 slice 3a)
+        if queue.waiting >= MAX_WAITING:
+            raise HTTPException(status_code=429, detail="chat.busy")
+        stream = AnswerStream()
+
+        async def run() -> ChatAnswer:
+            with pieces_to(stream):  # this task's model pieces, and no one else's, go to this page
+                found = await documents()
+                return await answered_by(
+                    model,
+                    question,
+                    facts=facts,
+                    sample=sample,
+                    workspace=workspace,
+                    documents=found,
+                    more=more,
+                )
+
+        task = asyncio.create_task(run())
+        where = _where(workspace)
+        in_chat.setdefault(where, set()).add(task)
+
+        def settled(finished: asyncio.Task[ChatAnswer]) -> None:
+            in_chat[where].discard(finished)
+            was_stopped = finished in stopped
+            stopped.discard(finished)
+            unexpected(finished)
+            stream.end(stopped=was_stopped)
+
+        task.add_done_callback(settled)
+        start = {"model_id": model.model_id, "chat": where}
+        return StreamingResponse(events(task, stream, start), media_type=STREAM_TYPE, headers=STREAM_HEADERS)
+
+    @app.post("/api/chat", dependencies=[Depends(_refuse_foreign)], response_model=None)
+    async def ask_the_board(question: ChatQuestion, request: Request) -> ChatAnswer | StreamingResponse:
         no_keys(question, None)
         projects = tuple(listed for listed in portfolio.projects() if directory.find(listed.id) is not None)
         facts = portfolio_facts(projects)
-        found = [] if company is None else await company.search(question.question)
-        documents = Documents.of(found, COMPANY_DOCUMENTS)
-        return await answer(question, facts, any(p.sample for p in projects), None, documents)
+        sample = any(p.sample for p in projects)
 
-    @app.post("/api/workspaces/{slug}/chat", dependencies=[Depends(_refuse_foreign)])
-    async def ask_a_workspace(question: ChatQuestion, workspace: InWorkspace) -> ChatAnswer:
+        async def documents() -> Documents:
+            found = [] if company is None else await company.search(question.question)
+            return Documents.of(found, COMPANY_DOCUMENTS)
+
+        if wants_stream(request.headers.get("accept")):
+            return await streamed(question, facts, sample, None, documents)
+        return await answer(question, facts, sample, None, await documents())
+
+    @app.post("/api/workspaces/{slug}/chat", dependencies=[Depends(_refuse_foreign)], response_model=None)
+    async def ask_a_workspace(
+        question: ChatQuestion, workspace: InWorkspace, request: Request
+    ) -> ChatAnswer | StreamingResponse:
         no_keys(question, workspace)
         detail = detail_of(workspace)
         facts = project_facts(detail)
-        found = [] if knowledge is None else await knowledge.search(workspace, question.question)
         more = None
         if folder_passages is not None:
             search = folder_passages.search
@@ -1069,7 +1155,13 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
             async def more() -> Documents:  # inside the question's turn: nothing recorded for a refused one
                 return await search(workspace, question.question)
 
-        return await answer(question, facts, uses_sample(detail), workspace, Documents.of(found), more=more)
+        async def documents() -> Documents:
+            found = [] if knowledge is None else await knowledge.search(workspace, question.question)
+            return Documents.of(found)
+
+        if wants_stream(request.headers.get("accept")):
+            return await streamed(question, facts, uses_sample(detail), workspace, documents, more=more)
+        return await answer(question, facts, uses_sample(detail), workspace, await documents(), more=more)
 
     if static_dir is not None:
         index = static_dir / "index.html"

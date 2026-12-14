@@ -1709,15 +1709,24 @@ export function OAuthReturnNote({ back, onOpen }: { back: OAuthReturn; onOpen: (
   );
 }
 
+// Where the Connect wizard opens straight away: a chat's "Open the Connect screen" card (ADR-SEC-021).
+export interface ConnectAt {
+  slug: string;
+  connector: string;
+}
+
 interface Props {
   canSign: boolean;
   navigate?: ((url: string) => void) | undefined;
+  startWith?: ConnectAt | null | undefined;
 }
 
 // The Connectors tab's own part: the grid of each project's services, and the Connect wizard.
-export function ConnectorsPanel({ canSign, navigate }: Props) {
+export function ConnectorsPanel({ canSign, navigate, startWith = null }: Props) {
   const [load, setLoad] = useState<Load<ConnectionsPage>>({ state: "loading" });
-  const [start, setStart] = useState<Start | null>(null);
+  const [start, setStart] = useState<Start | null>(
+    startWith === null ? null : { intent: "connect", slug: startWith.slug, connector: startWith.connector },
+  );
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);

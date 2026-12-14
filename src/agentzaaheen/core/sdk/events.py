@@ -140,6 +140,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Revoking takes power away at once: the next time, the chat asks again. The audit log keeps "
         "the same entry.",
     ),
+    "chat_tool_offer_failed": LogEvent(
+        "warning",
+        what="The chat could not work out what {tool} may offer for this question, so it was left out.",
+        why="A tool whose choices depend on who asks (ADR-SEC-021) reads them fresh for every question; that "
+        "read failed (often the database is not reachable). The other tools still work.",
+        next="If it keeps happening, check that the laptop database is running.",
+    ),
+    "chat_setup_offered": LogEvent(
+        "info",
+        what="The chat offered {count} choices for {kind} to the person asking.",
+        why="The setup helper (ADR-SEC-021) offers only what this person may do in this chat, made fresh for "
+        "every question: the projects they see, the roles not yet added, the services Connect offers.",
+    ),
     "chat_tool_failed": LogEvent(
         "warning",
         what="The chat tried to read {tool}, but the read failed.",
@@ -394,6 +407,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="The Chairman pressed Stop in the {workspace} chat: {count} question(s) dropped, nothing kept.",
         why="Stop (or New chat while an answer was coming) ends the question; the model stops working on it.",
+    ),
+    "chat_stream_closed": LogEvent(
+        "info",
+        what=(
+            "A streamed chat answer in the {workspace} chat closed ({outcome}) after {count} piece(s) "
+            "and {entries} reset(s)."
+        ),
+        why=(
+            "The page reads the answer as it is written; done or error is its end, stopped is Stop, and "
+            "left means the page went away first (the answer still finishes and is kept)."
+        ),
+    ),
+    "chat_answer_failed": LogEvent(
+        "error",
+        what="A chat answer failed in a way that has no code ({reason}).",
+        why="Something broke while the question was answered; the page was told it went wrong.",
+        next="Tell Claude: the trace of this request shows where it failed.",
     ),
     "chat_answer_asked_again": LogEvent(
         "info",
