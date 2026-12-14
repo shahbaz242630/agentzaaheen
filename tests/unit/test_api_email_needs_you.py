@@ -27,6 +27,7 @@ from agentzaaheen.core.api.email_needs_you import (
     NeedsYouOut,
     NeedsYouRowOut,
     open_link,
+    personal_microsoft,
     why_flagged,
 )
 from agentzaaheen.core.policy import Principal
@@ -83,8 +84,22 @@ def test_a_link_opens_the_email_only_where_its_id_makes_one() -> None:
     assert outlook == (
         "https://outlook.office365.com/owa/?ItemID=AAMkAGI2-_x%3D&exvsurl=1&viewmodel=ReadMessageItem"
     )
+    for personal in ("someone@hotmail.co.uk", "someone@Outlook.com", "someone@live.com", "someone@MSN.com"):
+        assert open_link("outlook", "AAMkAGI2-_x=", personal) == (
+            "https://outlook.live.com/owa/?ItemID=AAMkAGI2-_x%3D&exvsurl=1&viewmodel=ReadMessageItem"
+        )
+    assert open_link("outlook", "AAMkAGI2-_x=", None) == outlook  # no address known: the work or school door
     assert open_link("gmail", "not-hex", None) is None  # a made-up or test id: no link
     assert open_link("imap", "18c2f0a1", None) is None  # no web route known
+
+
+def test_a_personal_microsoft_account_is_known_by_its_domain_label() -> None:
+    personal = ("a@hotmail.com", "a@hotmail.co.uk", "a@OUTLOOK.com", "a@outlook.fr", "a@live.ie", "a@msn.com")
+    for address in personal:
+        assert personal_microsoft(address)
+    other = (None, "", "no-at-sign", "a@example.com", "a@outlook-team.example.com", "a@mail.live.example")
+    for not_personal in other:
+        assert not personal_microsoft(not_personal)  # a work or school domain, or no address at all
 
 
 def _page(*, marked: int = 0) -> NeedsYouOut:

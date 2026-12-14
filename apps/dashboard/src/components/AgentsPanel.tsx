@@ -1,4 +1,4 @@
-import { ArrowLeft, Bot, ChevronRight, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
@@ -16,6 +16,7 @@ import {
 import { capWords, centsFrom, money } from "../format";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { AgentTaskBox } from "./AgentTasks";
+import { AgentIcon } from "./agentIcons";
 import { EmailDraftGrant } from "./EmailDraftsPanel";
 import { ScoutPanel } from "./ScoutPanel";
 import { BTN, CHIP, FIELD, LABEL, OnOffSwitch, Sect } from "./ui/AgentsKit";
@@ -479,9 +480,7 @@ function AgentCard({ agent, role, status, busy, onOpen, onSwitch }: CardProps) {
   return (
     <article className="relative flex w-full flex-col gap-2 rounded-lg border border-line bg-panel px-4 py-3.5 shadow-panel hover:border-line-strong">
       <div className="flex items-center gap-2.5">
-        <span aria-hidden="true" className="grid size-[30px] shrink-0 place-items-center rounded-[7px] bg-brand-soft text-brand">
-          <Bot className="size-4" strokeWidth={1.8} />
-        </span>
+        <AgentIcon roleId={agent.role_id} />
         <h3 className="min-w-0 flex-1 text-[14.5px] font-semibold tracking-[-0.015em] text-ink">
           <button
             type="button"
@@ -567,9 +566,7 @@ function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onGive,
         </button>
       </div>
       <header className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-panel px-4 py-3.5 shadow-panel">
-        <span aria-hidden="true" className="grid size-[34px] shrink-0 place-items-center rounded-[7px] bg-brand-soft text-brand">
-          <Bot className="size-[18px]" strokeWidth={1.8} />
-        </span>
+        <AgentIcon roleId={agent.role_id} large />
         <div className="min-w-0 flex-[1_1_16rem]">
           <h2 id={heading} className="text-[17px] font-semibold tracking-[-0.015em] text-ink">
             {agent.title}
