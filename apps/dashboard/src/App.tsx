@@ -35,7 +35,7 @@ type View =
   | { kind: "board" }
   | { kind: "workspace"; slug: string; tab: Tab; scout?: boolean; agent?: string | null }
   | { kind: "logs" }
-  | { kind: "customize"; names?: boolean };
+  | { kind: "customize"; names?: boolean; connect?: { slug: string; connector: string; round: number } };
 
 // Signing in (ADR-SEC-010). "open": no sign-in asked here (our server's copy, sample mode), or the check
 // itself failed, in which case the dashboard shows its own "could not load" and any 401 brings sign-in back.
@@ -193,6 +193,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
   // or focused again. The old figures stay on screen until the new ones arrive (no flicker, and a read that
   // fails keeps them); a read still going is never started twice; leaving Home stops the timer.
   const refreshing = useRef(false);
+  const connectRound = useRef(0); // each Connect card click opens the wizard afresh
   const onHome = view.kind === "board";
   useEffect(() => {
     if (!onHome) return;
@@ -306,6 +307,14 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
           onModels={setModels}
           projectId={slug}
           projectName={slug === null ? null : nameOf(slug)}
+          onOpen={(card) => {
+            // The chat's Connect card (ADR-SEC-021): the Connectors tab with that project's wizard open.
+            connectRound.current += 1;
+            open({
+              kind: "customize",
+              connect: { slug: card.project, connector: card.connector, round: connectRound.current },
+            });
+          }}
         />
       }
     >
@@ -363,6 +372,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
                 setSettings(valuesOf(saved));
               }}
               focusNames={view.names === true}
+              connect={view.connect ?? null}
             />
           )}
         </>

@@ -1,4 +1,5 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelChoice } from "../api";
@@ -92,5 +93,38 @@ describe("ChatPanel asks before it acts (ADR-SEC-019)", () => {
     expect(card).toHaveTextContent(ask.says);
     expect(within(card).getByRole("button", { name: "Allow once" })).toBeInTheDocument();
     expect(screen.getByText(/Always allowed, so done without asking/)).toHaveTextContent("Written.");
+  });
+});
+
+describe("ChatPanel shows the setup helper's Connect card (ADR-SEC-021)", () => {
+  it("opens the Connect screen for that project and service when clicked", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response("{}", { status: 404 }))),
+    );
+    const threads = new ChatThreads();
+    const open = {
+      kind: "connect.open",
+      says: "Open the Connect screen for Paddle in Shop. You type any key or sign in there, with Windows Hello.",
+      screen: "connect" as const,
+      project: "shop",
+      connector: "paddle",
+    };
+    const reply = answerReply({
+      model_id: "local-gemma",
+      answer: "Use the card to connect Paddle.",
+      from_sample: false,
+      used: [],
+      asks: [],
+      done: [],
+      opens: [open],
+    });
+    threads.send("shop", "Connect Paddle", () => Promise.resolve(reply));
+    const onOpen = vi.fn();
+    render(<ChatPanel models={MODELS} projectId="shop" projectName="Shop" threads={threads} onOpen={onOpen} />);
+    const card = await screen.findByRole("group", { name: "Agent Zaaheen offers a screen" });
+    expect(card).toHaveTextContent(open.says);
+    await userEvent.click(within(card).getByRole("button", { name: "Open the Connect screen" }));
+    expect(onOpen).toHaveBeenCalledWith(open);
   });
 });

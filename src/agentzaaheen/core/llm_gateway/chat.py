@@ -287,11 +287,14 @@ class FactChat:
         ``documents`` are the passages found for this question, sent with it (never kept).
         """
         inspecting = workspace is None and self._inspect is not None
-        tools = {
-            name: narrowed
-            for name, tool in self._tools.items()
-            if (narrowed := tool.for_workspace(workspace, inspecting=inspecting)) is not None
-        }
+        tools = await offered(
+            {
+                name: narrowed
+                for name, tool in self._tools.items()
+                if (narrowed := tool.for_workspace(workspace, inspecting=inspecting)) is not None
+            },
+            workspace,
+        )
         earlier = remembered(history)
         if history:
             say(self._log, "chat_remembered", entries=len(earlier), count=len(history))
@@ -350,12 +353,13 @@ class FactChat:
             say(self._log, "chat_tool_refused", reason="unknown_tool")  # never the asked-for name
             allowed = ", ".join(tools)
             return wrap_result("refused", f"There is no tool '{name}'. Tools: {allowed}.", trusted=True), None
-        if arg not in tool.choices:
+        if not tool.allows(arg):
             say(self._log, "chat_tool_refused", tool=name, reason="choice_not_allowed")
-            allowed = " | ".join(tool.choices)
+            allowed = tool.allowed_words()
             return wrap_result(name, f"'{arg}' is not allowed. Allowed: {allowed}.", trusted=True), None
         if tool.acts:  # never run here: the person is asked after the answer (ADR-SEC-019)
-            return wrap_result(name, self._wanted(wants, ToolCall(name, arg)), trusted=True), None
+            told = self._wanted(wants, ToolCall(name, arg))
+            return wrap_result(name, tool.asked if told == ASKED and tool.asked else told, trusted=True), None
         inspected = board and tool.workspace_of is not None
         if (
             tool.workspace_of is not None
@@ -402,6 +406,26 @@ class FactChat:
     def _refused(self, workspace: str, tool: str) -> bool:
         say(self._log, "board_inspection_refused", workspace=workspace, tool=tool)
         return False
+
+
+async def offered(tools: Mapping[str, Tool], workspace: str | None) -> dict[str, Tool]:
+    """``tools`` as this chat may offer them now: each ``offer`` narrows its tool, or hides it (ADR-SEC-021).
+
+    A tool whose offer fails is left out on its own; the others stay.
+    """
+    kept: dict[str, Tool] = {}
+    for name, tool in tools.items():
+        if tool.offer is None:
+            kept[name] = tool
+            continue
+        try:
+            narrowed = await tool.offer(workspace)
+        except Exception:  # noqa: BLE001  # one tool failing to offer must not take the chat away
+            say(get_logger("agentzaaheen.chat"), "chat_tool_offer_failed", tool=name)
+            continue
+        if narrowed is not None:
+            kept[name] = narrowed
+    return kept
 
 
 def _final(reply: str) -> str:

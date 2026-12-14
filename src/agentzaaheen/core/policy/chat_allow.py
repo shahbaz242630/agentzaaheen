@@ -29,13 +29,23 @@ model's words never reach it. The rules, in order:
 Every ask, answer, refusal, run and revoke is one audit entry, with the kind
 and a short hash of the target (never its words). Revoking (Customize →
 Access) is a member's brake and takes effect at the next check.
+
+The setup helper's kinds (ADR-SEC-021, ``policy.chat_setup``) add four things
+a kind may have, all asked again at every step (ask, answer, run), never only
+once: ``offer`` (the closed choices for this person in this chat, or none),
+``scope`` (where the person's role is judged: tenant-wide, or the project the
+target names, inside the walls), ``card`` (the card's words, from our own
+template) and ``act`` (the change itself, with the time the passkey signed it).
+``also`` lists more operations the same change needs: one passkey covers them
+all, or nothing is done. A ``link`` kind changes nothing: it only shows a card
+that opens one of our screens (audited, never asked).
 """
 
 from __future__ import annotations
 
 import hashlib
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from uuid import UUID, uuid4
@@ -56,6 +66,7 @@ MAX_PENDING = 20  # pending asks kept per person; the oldest goes first
 _HASH_CHARS = 16
 BOARD = "board"  # how logs and the page name the Board's chat
 FAILED_TEXT = "It was allowed, but it failed. Nothing more was done."
+MAX_SAYS = 600  # a card's words at most (the page's limit); a longer one is cut, never refused
 
 
 class Level(StrEnum):
@@ -63,6 +74,7 @@ class Level(StrEnum):
 
     DRAFT = "draft"
     ACT = "act"
+    LINK = "link"  # changes nothing: a card that opens one of our screens (ADR-SEC-021)
 
 
 class Answer(StrEnum):
@@ -91,6 +103,29 @@ class AllowVerdict(StrEnum):
     NEVER_ALWAYS = "chat_allow.never_always"
     REVOKED = "chat_allow.revoked"
     NOT_FOUND = "chat_allow.not_found"  # revoke: no live grant with that id here
+    LINKED = "chat_allow.linked"  # a link card was shown (nothing to allow: it changes nothing)
+
+
+class TenantWide:
+    """A kind's scope when the person's tenant-wide role counts (adding a project)."""
+
+
+TENANT_WIDE = TenantWide()
+
+
+class ActFailed(Exception):  # noqa: N818  # a refusal with its own plain sentence, not a crash
+    """The allowed action did not happen, for a reason the page may show (our own sentence)."""
+
+    def __init__(self, says: str) -> None:
+        super().__init__(says)
+        self.says = says
+
+
+# Which chat a kind is asked in: the project's slug, or ``None`` for the Board's.
+type Offer = Callable[[Principal, str | None], Awaitable[tuple[str, ...] | None]]
+type Scope = Callable[[Principal, str | None, str], Awaitable[WorkspaceRow | TenantWide | None]]
+type Card = Callable[[str | None, str], Awaitable[str]]
+type Act = Callable[[Principal, str | None, str, datetime | None], Awaitable[str]]
 
 
 @dataclass(frozen=True)
@@ -98,8 +133,12 @@ class ActionKind:
     """One kind of action the chat may ask to do, from a closed list in code.
 
     ``says`` is what the card shows, in our own words, with ``{target}`` for the chosen value.
-    ``operation`` is what the same change needs when made by hand (the access table).
+    ``operation`` is what the same change needs when made by hand (the access table), and ``also``
+    any more it needs (one passkey covers them all).
     ``run`` does it and returns one short plain sentence for the page.
+    ``always``: whether "Always allow" may ever be offered (still only for a draft kind with no passkey).
+    The rest are the setup helper's (ADR-SEC-021, see the module text); a kind without them keeps
+    its fixed ``choices`` and is judged where its chat is.
     """
 
     kind: str
@@ -109,29 +148,72 @@ class ActionKind:
     choices: tuple[str, ...]
     description: str
     says: str
-    run: Callable[[str], Awaitable[str]]
+    run: Callable[[str], Awaitable[str]] | None = None
+    also: tuple[Operation, ...] = ()
+    always: bool = True
+    offer: Offer | None = None
+    accepts: Callable[[str], bool] | None = None
+    hint: str = ""
+    scope: Scope | None = None
+    card: Card | None = None
+    act: Act | None = None
+    asked: str | None = None
+
+    @property
+    def operations(self) -> tuple[Operation, ...]:
+        """Every operation the change needs by hand."""
+        return (self.operation, *self.also)
 
     @property
     def may_always(self) -> bool:
         """Whether "Always allow" may ever be given: inside only, and no passkey for it by hand."""
-        return self.level is Level.DRAFT and not ACCESS[self.operation].step_up
+        return (
+            self.always
+            and self.level is Level.DRAFT
+            and not any(ACCESS[op].step_up for op in self.operations)
+        )
 
     @property
     def once_needs_passkey(self) -> bool:
         """Whether "Allow once" needs a passkey: every outward action, and what needs one by hand."""
-        return self.level is Level.ACT or ACCESS[self.operation].step_up
+        return self.level is Level.ACT or any(ACCESS[op].step_up for op in self.operations)
 
-    def tool_for_chat(self) -> Tool:
-        """The chat's tool for this kind: it acts, so the chat only asks for it and never runs it."""
-        return Tool(
+    def tool_for_chat(self, acting: Callable[[], Principal | None] | None = None) -> Tool:
+        """The chat's tool for this kind: it acts, so the chat only asks for it and never runs it.
+
+        With an ``offer``, the tool is narrowed for each question to the person ``acting`` returns
+        (hidden when nobody acts, or nothing is offered to them in that chat).
+        """
+        tool = Tool(
             name=self.tool,
             description=self.description,
             choices=self.choices,
-            run=self.run,
+            run=self.run or _never_here,
             trusted=True,
             label=self.kind,
             acts=True,
+            accepts=self.accepts,
+            hint=self.hint,
+            asked=self.asked,
         )
+        if self.offer is None:
+            return tool
+        offer = self.offer
+
+        async def offered(chat: str | None) -> Tool | None:
+            principal = None if acting is None else acting()
+            if principal is None or principal.user_id is None:
+                return None
+            choices = await offer(principal, chat)
+            if choices is None or (not choices and self.accepts is None):
+                return None
+            return replace(tool, choices=choices)
+
+        return replace(tool, offer=offered)
+
+
+async def _never_here(_target: str) -> str:
+    raise RuntimeError("an acting tool is never run by the chat")  # pragma: no cover  # the chat never does
 
 
 async def _write_test_note(_target: str) -> str:
@@ -196,6 +278,7 @@ class Outcome:
     says: str
     ask: Pending | None = None
     ran: str | None = None
+    link: str | None = None  # a link kind's target: the card opens that screen (nothing to allow)
 
 
 @dataclass(frozen=True)
@@ -284,11 +367,43 @@ class ChatAllowControl:
         outcomes: list[Outcome] = []
         for want in wants:
             kind = self._kinds.get(want.name)
-            if kind is None or want.arg not in kind.choices or principal.user_id is None:
+            if (
+                kind is None
+                or principal.user_id is None
+                or not await self._askable(principal, place, kind, want.arg)
+            ):
                 say(self._log, "chat_action_refused", tool=want.name, reason="not_askable")
                 continue
             outcomes.append(await self._one(principal, principal.user_id, place, kind, want.arg, tainted))
         return outcomes
+
+    async def _askable(self, principal: Principal, place: Place, kind: ActionKind, target: str) -> bool:
+        """Whether this person may be asked about this target here: on the closed list now, in their walls."""
+        if kind.offer is None:
+            listed = target in kind.choices
+        else:
+            choices = await kind.offer(principal, _chat(place))
+            listed = choices is not None and (
+                target in choices or (kind.accepts is not None and kind.accepts(target))
+            )
+        return listed and await self._where(principal, place, kind, target) is not None
+
+    async def _where(self, principal: Principal, place: Place, kind: ActionKind, target: str) -> Place | None:
+        """Where the person's role counts for this target (``None``: refused, e.g. a project not theirs)."""
+        if kind.scope is None:
+            return place
+        found = await kind.scope(principal, _chat(place), target)
+        if found is None:
+            return None
+        return self.place(None) if isinstance(found, TenantWide) else self.place(found)
+
+    async def _says(self, kind: ActionKind, place: Place, target: str) -> str:
+        """The card's words: our own template, filled with the chosen target (cut to :data:`MAX_SAYS`)."""
+        if kind.card is not None:
+            says = await kind.card(_chat(place), target)
+        else:
+            says = kind.says.format(target=target)
+        return says if len(says) <= MAX_SAYS else says[: MAX_SAYS - 1].rstrip() + "…"
 
     async def _one(  # noqa: PLR0913, PLR0917  # who, where, what, and the taint
         self,
@@ -300,11 +415,16 @@ class ChatAllowControl:
         tainted: bool,
     ) -> Outcome:
         now = self._clock()
-        says = kind.says.format(target=target)
+        says = await self._says(kind, place, target)
+        if kind.level is Level.LINK:  # nothing to allow: the card only opens one of our screens
+            linked = AllowVerdict.LINKED
+            say(self._log, "chat_allow_asked", kind=kind.kind, workspace=place.name, verdict=linked.value)
+            await self._audit(principal, linked, place, kind, target, uuid4(), now, action="link")
+            return Outcome(kind.kind, says, link=target)
         grant = None
         if kind.may_always and not tainted:
             grant = await self._rows(place).live(principal.actor, kind.kind, target, now)
-        if grant is not None and self._may_by_hand(principal, place, kind, now):
+        if grant is not None and await self._may_by_hand(principal, place, kind, target, now):
             say(
                 self._log,
                 "chat_allow_asked",
@@ -370,6 +490,7 @@ class ChatAllowControl:
             return await self._closed(principal, pending, judged, answer, now)
         if self._asks.by_id.pop(ask_id, None) is None:  # answered meanwhile: never twice
             return await self._refused(principal, AllowVerdict.UNKNOWN, pending, answer, now)
+        signed = judged
         if answer is Answer.ALWAYS:
             await self._keep_grant(principal, pending, judged, now)
             verdict = AllowVerdict.ALWAYS_ALLOWED
@@ -393,7 +514,9 @@ class ChatAllowControl:
             action=answer.value,
             verdict=verdict.value,
         )
-        return await self._run(principal, pending.place, pending.kind, pending.target, ask_id, answer.value)
+        return await self._run(
+            principal, pending.place, pending.kind, pending.target, ask_id, answer.value, signed=signed
+        )
 
     async def _judged(  # noqa: PLR0911  # one return per rule, read top to bottom
         self,
@@ -403,23 +526,30 @@ class ChatAllowControl:
         credential: dict[str, object] | None,
         now: datetime,
     ) -> AllowVerdict | datetime | None:
-        """Why this answer may not be given, or when the passkey signed it (``None``: none was needed)."""
-        kind, role = pending.kind, self._role(principal, pending.place)
+        """Why this answer may not be given, or when the passkey signed it (``None``: none was needed).
+
+        The walls and the role are judged again now, for where the target is (never only at ask time).
+        """
+        kind = pending.kind
+        if answer is Answer.ALWAYS and not kind.may_always:
+            return AllowVerdict.NEVER_ALWAYS
+        if not await self._askable(principal, pending.place, kind, pending.target):
+            return AllowVerdict.NOT_ALLOWED  # off the closed list now, or outside this person's walls
+        where = await self._where(principal, pending.place, kind, pending.target)
+        role = None if where is None else self._role(principal, where)
         if answer is Answer.ALWAYS:
-            if not kind.may_always:
-                return AllowVerdict.NEVER_ALWAYS
             if role is None or not _signed_may(
-                role, (Operation.ALWAYS_ALLOW_CHAT_ACTION, kind.operation), now
+                role, (Operation.ALWAYS_ALLOW_CHAT_ACTION, *kind.operations), now
             ):
                 return AllowVerdict.NOT_ALLOWED
             purpose = always_purpose(pending.ask_id, kind.kind, pending.target)
         elif not kind.once_needs_passkey:
-            allowed = (
-                role is not None
-                and authorize(role, kind.operation, Channel.DASHBOARD, step_up_at=None, now=now).allowed
+            allowed = role is not None and all(
+                authorize(role, op, Channel.DASHBOARD, step_up_at=None, now=now).allowed
+                for op in kind.operations
             )
             return None if allowed else AllowVerdict.NOT_ALLOWED
-        elif role is None or not _signed_may(role, (kind.operation,), now):
+        elif role is None or not _signed_may(role, kind.operations, now):
             return AllowVerdict.NOT_ALLOWED
         else:
             purpose = once_purpose(pending.ask_id, kind.kind, pending.target)
@@ -460,17 +590,32 @@ class ChatAllowControl:
             await self._ledger.record(draft)  # one was live already: the answer is still written down
 
     async def _run(  # noqa: PLR0913, PLR0917  # who, where, what, from which ask, and how it was allowed
-        self, principal: Principal, place: Place, kind: ActionKind, target: str, ask_id: UUID, how: str
+        self,
+        principal: Principal,
+        place: Place,
+        kind: ActionKind,
+        target: str,
+        ask_id: UUID,
+        how: str,
+        *,
+        signed: datetime | None = None,
     ) -> Answered:
-        """Do the allowed action once; its end is written down either way."""
+        """Do the allowed action once (``signed``: when its passkey signed); its end is written down."""
+        said: str | None = None
         try:
-            result = await kind.run(target)
-        except Exception:  # noqa: BLE001  # whatever failed, the page and the audit log say it failed
+            if kind.act is not None:
+                result = await kind.act(principal, _chat(place), target, signed)
+            elif kind.run is not None:
+                result = await kind.run(target)
+            else:  # pragma: no cover  # every kind but a link has one; a link is never asked
+                raise ActFailed(FAILED_TEXT)
+        except Exception as exc:  # noqa: BLE001  # whatever failed, the page and the audit log say it failed
+            said = exc.says if isinstance(exc, ActFailed) else None
             say(self._log, "chat_allow_ran", kind=kind.kind, action=how, verdict=AllowVerdict.FAILED.value)
             await self._audit(
                 principal, AllowVerdict.FAILED, place, kind, target, ask_id, self._clock(), action="done"
             )
-            return Answered(AllowVerdict.FAILED)
+            return Answered(AllowVerdict.FAILED, said)
         done = AllowVerdict.ALWAYS_ALLOWED if how == "always" else AllowVerdict.ALLOWED_ONCE
         say(self._log, "chat_allow_ran", kind=kind.kind, action=how, verdict="done")
         draft = self._draft(principal, done, place, kind.kind, target, ask_id, self._clock(), action="done")
@@ -539,7 +684,7 @@ class ChatAllowControl:
             )
             for grant in await self._rows(place).listed(now):
                 kind = self._by_kind.get(grant.kind)
-                says = grant.kind if kind is None else kind.says.format(target=grant.target)
+                says = grant.kind if kind is None else await self._says(kind, place, grant.target)
                 shown.append(GrantView(grant, place, says, may))
         return shown
 
@@ -598,12 +743,14 @@ class ChatAllowControl:
             return None
         return principal.role_in(None if place.board else place.workspace_id)
 
-    def _may_by_hand(self, principal: Principal, place: Place, kind: ActionKind, now: datetime) -> bool:
-        """Whether the person may still do the kind's operation by hand here (a grant never widens a role)."""
-        role = self._role(principal, place)
-        return (
-            role is not None
-            and authorize(role, kind.operation, Channel.DASHBOARD, step_up_at=None, now=now).allowed
+    async def _may_by_hand(  # who, where, what, on which target, when
+        self, principal: Principal, place: Place, kind: ActionKind, target: str, now: datetime
+    ) -> bool:
+        """Whether the person may still do the kind's operations by hand (a grant never widens a role)."""
+        where = await self._where(principal, place, kind, target)
+        role = None if where is None else self._role(principal, where)
+        return role is not None and all(
+            authorize(role, op, Channel.DASHBOARD, step_up_at=None, now=now).allowed for op in kind.operations
         )
 
     async def _audit(  # noqa: PLR0913, PLR0917  # each is a separate audit field
@@ -664,6 +811,11 @@ class ChatAllowControl:
         )
 
 
+def _chat(place: Place) -> str | None:
+    """How a kind names the chat: the project's slug, or ``None`` for the Board's."""
+    return None if place.board else place.name
+
+
 def _signed_may(role: Role, operations: Sequence[Operation], now: datetime) -> bool:
     """Whether ``role`` may do every one of ``operations`` on the dashboard with a passkey signed just now."""
     return all(authorize(role, op, Channel.DASHBOARD, step_up_at=now, now=now).allowed for op in operations)
@@ -674,7 +826,9 @@ __all__ = [
     "BOARD",
     "FAILED_TEXT",
     "GRANT_DAYS",
+    "TENANT_WIDE",
     "TEST_NOTE",
+    "ActFailed",
     "ActionKind",
     "AllowVerdict",
     "Answer",
@@ -685,6 +839,7 @@ __all__ = [
     "Outcome",
     "Pending",
     "Place",
+    "TenantWide",
     "always_purpose",
     "once_purpose",
     "target_print",

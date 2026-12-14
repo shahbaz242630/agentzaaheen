@@ -2,9 +2,9 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, type ChatAsk } from "../api";
+import { ApiError, type ChatAsk, type ChatOpen } from "../api";
 import { PasskeyProblem } from "../passkey";
-import { askProblem, ChatAskCard } from "./ChatAskCard";
+import { askProblem, ChatAskCard, ChatOpenCard } from "./ChatAskCard";
 
 const ID = "00000000-0000-4000-8000-0000000060e0";
 const PATH = `/api/chat/asks/${ID}`;
@@ -131,5 +131,59 @@ describe("ChatAskCard", () => {
     expect(askProblem(new ApiError("/x", 409, "chat_allow.something_new"))).toMatch(/nothing was done/);
     expect(askProblem(new Error("boom"))).toMatch(/nothing was done/);
     expect(askProblem(new PasskeyProblem("cancelled"))).not.toBe("");
+  });
+});
+
+describe("the setup helper's cards (ADR-SEC-021)", () => {
+  const ADD: ChatAsk = {
+    ...ASK,
+    kind: "agent.add",
+    says: "Add the Researcher agent to Shop and switch it on. Monthly cap: Shop has no monthly cap yet.",
+    may_always: false,
+    once_needs_passkey: true,
+  };
+  const OPEN: ChatOpen = {
+    kind: "connect.open",
+    says: "Open the Connect screen for Paddle in Shop. You type any key or sign in there, with Windows Hello.",
+    screen: "connect",
+    project: "shop",
+    connector: "paddle",
+  };
+
+  it("adding an agent offers no Always allow and says it needs Windows Hello", () => {
+    serve({});
+    render(<ChatAskCard ask={ADD} />);
+    expect(screen.getByRole("group", { name: "Agent Zaaheen asks before acting" })).toHaveTextContent(ADD.says);
+    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(screen.getByText(/Allowing needs Windows Hello\./)).toBeInTheDocument();
+  });
+
+  it("an allowed action that failed says why in the server's own words", async () => {
+    serve({ [PATH]: [[200, { verdict: "chat_allow.failed", result: "That project already has this agent, so nothing changed." }]] });
+    render(<ChatAskCard ask={ASK} />);
+    await userEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Allowed, but: That project already has this agent, so nothing changed.",
+    );
+  });
+
+  it("the Connect card opens the screen and sends nothing", async () => {
+    const fetch = serve({});
+    const onOpen = vi.fn();
+    render(<ChatOpenCard open={OPEN} onOpen={onOpen} />);
+    const card = screen.getByRole("group", { name: "Agent Zaaheen offers a screen" });
+    expect(card).toHaveTextContent(OPEN.says);
+    expect(card).toHaveTextContent("Keys and sign-ins are never typed into the chat.");
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open the Connect screen" }));
+    expect(onOpen).toHaveBeenCalledWith(OPEN);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("without a way to open it, the Connect card says where to go", () => {
+    serve({});
+    render(<ChatOpenCard open={OPEN} />);
+    expect(screen.queryByRole("button", { name: "Open the Connect screen" })).toBeNull();
+    expect(screen.getByText("Open Customize, Connectors to connect it.")).toBeInTheDocument();
   });
 });
