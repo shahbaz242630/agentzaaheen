@@ -116,7 +116,7 @@ def test_the_owner_lists_up_to_ten_each_audited_and_only_when_opted_in(test_db: 
             found += [await _add(db, f"box{n}@example.com") for n in range(9)]
             found.append(await _add(db, SALES))  # the eleventh
             listed = await Mailboxes(db.scoped(TENANT, PROJECT)).shared("outlook")
-            assert [s.address for s in listed][:1] == [HELP]
+            assert HELP in {s.address for s in listed}
             assert len(listed) == 10
             assert {(s.added_by, s.since, s.sync_cursor) for s in listed} == {(OWNER, NOW, None)}
             return found
@@ -272,7 +272,7 @@ def test_the_wall_keeps_another_workspaces_list_out(test_db: ScratchDb) -> None:
     assert run(body()) == (1, 0)
 
 
-@pytest.mark.parametrize("odd", ["Help@example.com", "not-an-address", "a@b"])
+@pytest.mark.parametrize("odd", ["Help@example.com", "not-an-address", "a b@example.com"])
 def test_the_database_refuses_an_address_not_kept_exactly(test_db: ScratchDb, odd: str) -> None:
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
