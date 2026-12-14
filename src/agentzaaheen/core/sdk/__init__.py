@@ -132,6 +132,7 @@ from agentzaaheen.core.sdk.models import (
     make_idempotency_key,
     max_data_class,
 )
+from agentzaaheen.core.sdk.pieces import PieceListener, heard, listening, pieces_to, restarted
 from agentzaaheen.core.sdk.repo_files import (
     MAX_FILE_BYTES,
     MAX_FILE_CHARS,
@@ -264,6 +265,7 @@ __all__ = [
     "MultiCard",
     "Payment",
     "PaymentStatus",
+    "PieceListener",
     "ProbeAnswer",
     "ProbeHttp",
     "ProbeKind",
@@ -318,6 +320,7 @@ __all__ = [
     "failed",
     "fill_path",
     "get_logger",
+    "heard",
     "install_log_sink",
     "install_tracing",
     "is_doc",
@@ -329,6 +332,7 @@ __all__ = [
     "judge_read",
     "judge_write",
     "judge_writes",
+    "listening",
     "log_digest",
     "make_failed_step_log",
     "make_idempotency_key",
@@ -337,9 +341,11 @@ __all__ = [
     "pick_code",
     "pick_files",
     "pick_manifests",
+    "pieces_to",
     "probe_failed",
     "redact",
     "redact_text",
+    "restarted",
     "say",
     "span",
     "trace_ids",

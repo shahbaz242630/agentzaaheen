@@ -20,7 +20,7 @@ What it does (so far):
     records its cost; a refused or failed call is never answered by a weaker model.
 
 Public interface:
-    ``FactChat``, ``ChatReply``, ``ChatModel``, ``Tool``, ``SYSTEM_PROMPT``,
+    ``FactChat``, ``ChatReply``, ``ChatModel``, ``MAX_ANSWER_CHARS``, ``Tool``, ``SYSTEM_PROMPT``,
     ``build_messages``, ``catalogue``; ``ModelGate``, ``Clearance``,
     ``Refusal``, ``PromptPart``, ``SpendLedger``, ``SpendBook``, ``MemoryBook``, ``StoreBook``,
     ``Use``, ``month_bounds``, ``Usage``, ``MODELS``, ``CAPS_USD``, ``TOTAL_STOP_USD``; ``KnownNames``,
@@ -57,6 +57,7 @@ from agentzaaheen.core.llm_gateway.ask import (
     StoreMisses,
 )
 from agentzaaheen.core.llm_gateway.chat import (
+    MAX_ANSWER_CHARS,
     SYSTEM_PROMPT,
     ChatModel,
     ChatReply,
@@ -108,6 +109,7 @@ __all__ = [
     "CAPS_USD",
     "CLAUDE_CHAT",
     "GPT_CHAT",
+    "MAX_ANSWER_CHARS",
     "MODELS",
     "SYSTEM_PROMPT",
     "TOTAL_STOP_USD",

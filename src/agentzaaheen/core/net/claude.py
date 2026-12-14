@@ -20,10 +20,20 @@ The API version is ``2026-10-21``, which refuses sampling settings such as
 ``temperature``, so none are sent. Opus 5.5 always thinks; its thinking
 blocks come back empty and are ignored, and their tokens are counted in
 ``output_tokens`` (billed as output).
+
+While the dashboard chat streams an answer to the page (``core.sdk.listening``),
+the request asks for Claude's stream (``"stream": true``): each text piece is
+passed to ``core.sdk.heard`` as it comes, thinking pieces are skipped, and the
+reply returned is the same as a whole answer's (text, stop reason, the API's
+counts from ``message_start`` and ``message_delta``). A stream that stops
+before ``message_stop`` is refused, never half-used; an ``error`` event in it
+is a failure like an HTTP error. A server that answers with one JSON reply is
+accepted too. Nobody listening: nothing is streamed, exactly as before.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -35,7 +45,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.net.client import decode_object, read_capped
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
-from agentzaaheen.core.sdk import elapsed_ms, get_logger, say, span
+from agentzaaheen.core.sdk import elapsed_ms, get_logger, heard, listening, say, span
 
 CLAUDE_HOST = "api.anthropic.com"
 MESSAGES_PATH = "/v1/messages"
@@ -44,6 +54,9 @@ _OPERATION = f"POST {MESSAGES_PATH}"
 _AUTH = frozenset({401, 403})
 _BUSY = frozenset({429, 529})
 _EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+STREAM_TYPE = "text/event-stream"
+_DATA = b"data:"
+_BUSY_ERRORS = frozenset({"overloaded_error", "rate_limit_error"})
 
 KeySource = Callable[[], Awaitable[SecretStr]]
 
@@ -115,6 +128,8 @@ class ClaudeClient:
         if effort is not None and effort not in _EFFORTS:
             raise NetError(NetErrorCode.BLOCKED, "that effort level does not exist")
         body = _body(model, system, messages, max_tokens, effort)
+        if listening():  # the chat shows this answer as it is written
+            body["stream"] = True
         started = time.monotonic()
         try:
             with span(f"POST {CLAUDE_HOST}", kind="client", attributes={"server.address": CLAUDE_HOST}):
@@ -138,6 +153,8 @@ class ClaudeClient:
         try:
             async with self._http.stream("POST", MESSAGES_PATH, json=body, headers=headers) as response:
                 _refuse(response.status_code)
+                if response.headers.get("Content-Type", "").startswith(STREAM_TYPE):
+                    return _reply(await _read_stream(response, self._limit))
                 raw = await read_capped(response, self._limit)
         except httpx.TimeoutException:
             raise NetError(NetErrorCode.TIMEOUT, "Claude took too long") from None
@@ -168,6 +185,81 @@ def _body(
     if effort is not None:
         body["output_config"] = {"effort": effort}
     return body
+
+
+class _Streamed:
+    """A streamed reply put back together: its text, its counts so far, and whether it finished."""
+
+    def __init__(self) -> None:
+        self.text: list[str] = []
+        self.usage: dict[str, object] = {}
+        self.stop: object = None
+        self.finished = False
+
+    def take(self, event: dict[str, object]) -> None:
+        """Add one event of the stream (``ping`` and the block starts and stops carry nothing we use)."""
+        kind = event.get("type")
+        if kind == "error":
+            error = event.get("error")
+            busy = isinstance(error, dict) and error.get("type") in _BUSY_ERRORS
+            code = NetErrorCode.RATE_LIMITED if busy else NetErrorCode.SERVER_ERROR
+            raise NetError(code, "Claude stopped the answer with an error", status=200)
+        if kind == "message_start":
+            message = event.get("message")
+            usage = message.get("usage") if isinstance(message, dict) else None
+            if isinstance(usage, dict):
+                self.usage.update(usage)
+        elif kind == "content_block_delta":
+            delta = event.get("delta")
+            said = isinstance(delta, dict) and delta.get("type") == "text_delta"
+            text = delta.get("text") if said and isinstance(delta, dict) else None
+            if isinstance(text, str):  # thinking and signature pieces are never shown
+                self.text.append(text)
+                heard(self.text[-1])  # to the chat's page as it is written (never logged)
+        elif kind == "message_delta":
+            delta, usage = event.get("delta"), event.get("usage")
+            if isinstance(delta, dict) and "stop_reason" in delta:
+                self.stop = delta["stop_reason"]
+            if isinstance(usage, dict):
+                self.usage.update(usage)  # counts here are the running totals
+        elif kind == "message_stop":
+            self.finished = True
+
+    def payload(self) -> dict[str, object]:
+        """The reply as a whole Messages answer, for the same checks as an answer sent in one piece."""
+        if not self.finished:
+            raise NetError(NetErrorCode.BAD_RESPONSE, "the answer stopped before it finished", status=200)
+        content = [{"type": "text", "text": "".join(self.text)}]
+        return {"content": content, "usage": self.usage, "stop_reason": self.stop}
+
+
+async def _read_stream(response: httpx.Response, limit: int) -> dict[str, object]:
+    """Read Claude's event stream to its end; over ``limit`` bytes or cut off part way is refused."""
+    streamed = _Streamed()
+    pending = b""
+    size = 0
+    async for chunk in response.aiter_bytes():
+        size += len(chunk)
+        if size > limit:
+            raise NetError(NetErrorCode.TOO_LARGE, "the response is over the size cap", status=200)
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            _take_line(line.strip(), streamed)
+    _take_line(pending.strip(), streamed)
+    return streamed.payload()
+
+
+def _take_line(line: bytes, streamed: _Streamed) -> None:
+    """One line of the stream: only ``data:`` lines carry an event (``event:`` names it again)."""
+    if not line.startswith(_DATA):
+        return
+    try:
+        event = json.loads(line.removeprefix(_DATA).strip())
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise NetError(NetErrorCode.BAD_RESPONSE, "a piece of the answer is not JSON", status=200) from None
+    if not isinstance(event, dict):
+        raise NetError(NetErrorCode.BAD_RESPONSE, "a piece of the answer is not a JSON object", status=200)
+    streamed.take(event)
 
 
 def _refuse(status: int) -> None:

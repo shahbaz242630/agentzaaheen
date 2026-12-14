@@ -162,10 +162,11 @@ export function ChatPanel({ models, projectId, projectName, threads, onModels, o
       return;
     }
     const chosen = model;
-    // The answer lands in this chat even if another project is open by then.
-    threads.send(projectId, question, () =>
+    // The answer lands in this chat even if another project is open by then. Its words show as they are
+    // written; the checked answer the server ends with replaces them.
+    threads.send(projectId, question, (grow) =>
       api
-        .ask(projectId, chosen.id, question)
+        .askStream(projectId, chosen.id, question, grow)
         .then(answerReply, (error: unknown) => failureReply(error, chosen, projectName)),
     );
   }
@@ -372,7 +373,7 @@ function Bubble({ message, onOpen }: { message: Message; onOpen?: ((open: ChatOp
         className={[
           "max-w-full text-[13.5px] break-words whitespace-pre-wrap",
           mine ? "rounded-lg border border-line-strong bg-raised px-[13px] py-2.5" : "",
-          message.pending === true ? "animate-pulse text-muted" : "text-ink",
+          message.pending === true && message.growing !== true ? "animate-pulse text-muted" : "text-ink",
         ].join(" ")}
       >
         <span className="sr-only">{mine ? "You: " : "Agent Zaaheen: "}</span>
