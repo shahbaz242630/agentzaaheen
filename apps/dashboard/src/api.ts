@@ -1628,6 +1628,94 @@ function askChat(workspace: string | null, modelId: string, question: string): P
   return postJson(chatPath(workspace), { model_id: modelId, question }, ChatAnswer);
 }
 
+// The streamed answer's events (Server-Sent Events, core/api/chat_stream.py): start, the answer's pieces as the
+// model writes them, reset (the pieces so far were not the answer), then done (the whole answer, exactly as the
+// plain route returns it) or error (the same codes as the plain route's HTTP errors).
+const STREAM_TYPE = "text/event-stream";
+const StreamDelta = z.strictObject({ text: z.string().min(1).max(4000) });
+const StreamError = z.strictObject({ code: code.nullable(), status: z.int() });
+
+// One event of the stream: its name and its JSON, or null for a heartbeat (a ":" comment line) or a broken one.
+function streamEvent(block: string): { event: string; data: unknown } | null {
+  let event = "message";
+  const data: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+  }
+  if (data.length === 0) return null;
+  try {
+    return { event, data: JSON.parse(data.join("\n")) as unknown };
+  } catch {
+    return null;
+  }
+}
+
+// The same question, its answer shown as it is written: `onText` gets the whole text so far after each piece
+// ("" when it was taken back). The answer that counts is the last one (done), checked by the server; the page
+// shows that one. A server that answers in one JSON (an older one, or tests) is read the plain way.
+async function askChatStreamed(
+  workspace: string | null,
+  modelId: string,
+  question: string,
+  onText: (text: string) => void,
+): Promise<ChatAnswer> {
+  const path = chatPath(workspace);
+  const response = await fetch(path, {
+    method: "POST",
+    headers: {
+      Accept: `${STREAM_TYPE}, application/json`,
+      "Content-Type": "application/json",
+      "X-AgentZaaheen-Request": "1",
+      ...ACTIVE,
+    },
+    body: JSON.stringify({ model_id: modelId, question }),
+  });
+  checkSignedIn(response);
+  if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
+  if (!(response.headers.get("Content-Type") ?? "").startsWith(STREAM_TYPE) || response.body === null) {
+    const parsed = ChatAnswer.safeParse(await response.json());
+    if (!parsed.success) throw new ApiError(path, null);
+    return parsed.data;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n");
+    let end = buffer.indexOf("\n\n");
+    while (end !== -1) {
+      const found = streamEvent(buffer.slice(0, end));
+      buffer = buffer.slice(end + 2);
+      end = buffer.indexOf("\n\n");
+      if (found === null) continue;
+      if (found.event === "delta") {
+        const delta = StreamDelta.safeParse(found.data);
+        if (delta.success) {
+          text += delta.data.text;
+          onText(text);
+        }
+      } else if (found.event === "reset") {
+        text = "";
+        onText(text);
+      } else if (found.event === "done") {
+        void reader.cancel();
+        const parsed = ChatAnswer.safeParse(found.data);
+        if (!parsed.success) throw new ApiError(path, null);
+        return parsed.data;
+      } else if (found.event === "error") {
+        void reader.cancel();
+        const failed = StreamError.safeParse(found.data);
+        throw new ApiError(path, failed.success ? failed.data.status : null, failed.success ? failed.data.code : null);
+      }
+    }
+  }
+  throw new ApiError(path, null); // the stream ended with no answer (the connection dropped)
+}
+
 async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   const response = await fetch(path, { headers: { Accept: "application/json", ...ACTIVE } });
   checkSignedIn(response);
@@ -2050,6 +2138,8 @@ export const api = {
   firstRunOptions: async () => (await postJson("/api/passkey/first/options", {}, PasskeyOptions)).options,
   firstRun: (credential: unknown) => postJson("/api/passkey/first", { credential }, PasskeyStatus),
   ask: askChat,
+  // The same question, its answer shown as it is written (streamed chat); the final answer is the same.
+  askStream: askChatStreamed,
   // The chat asks before it acts (ADR-SEC-019): the person's own answer, and Windows Hello's options for it.
   answerAsk: (askId: string, answer: AskAnswer, credential?: unknown) =>
     postJson(`/api/chat/asks/${encodeURIComponent(askId)}`, { answer, credential }, AskAnswered),

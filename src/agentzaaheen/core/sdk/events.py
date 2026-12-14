@@ -395,6 +395,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The Chairman pressed Stop in the {workspace} chat: {count} question(s) dropped, nothing kept.",
         why="Stop (or New chat while an answer was coming) ends the question; the model stops working on it.",
     ),
+    "chat_stream_closed": LogEvent(
+        "info",
+        what=(
+            "A streamed chat answer in the {workspace} chat closed ({outcome}) after {count} piece(s) "
+            "and {entries} reset(s)."
+        ),
+        why=(
+            "The page reads the answer as it is written; done or error is its end, stopped is Stop, and "
+            "left means the page went away first (the answer still finishes and is kept)."
+        ),
+    ),
+    "chat_answer_failed": LogEvent(
+        "error",
+        what="A chat answer failed in a way that has no code ({reason}).",
+        why="Something broke while the question was answered; the page was told it went wrong.",
+        next="Tell Claude: the trace of this request shows where it failed.",
+    ),
     "chat_answer_asked_again": LogEvent(
         "info",
         what="The model's reply held no usable answer, so it was asked once more for a plain answer.",

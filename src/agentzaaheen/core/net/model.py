@@ -36,7 +36,10 @@ prompt on the server's CPU takes minutes to read. Streamed, llama.cpp sends its
 headers as soon as it starts reading the prompt and a ``:`` ping every 30
 seconds until the first word, so the call stays open. The pieces are joined here
 and the caller still gets one text. A server that ignores ``stream`` and sends
-one JSON answer is accepted too.
+one JSON answer is accepted too. While the dashboard chat streams an answer to
+the page, each piece is also passed to ``core.sdk.heard`` as it is read (the
+whole answer at once from a server that sent one JSON answer); with nobody
+listening that does nothing.
 
 Redirects are refused, the answer is size-capped, a stream must end with
 ``[DONE]`` (one cut off part way is refused, never half-used), the whole call
@@ -80,7 +83,7 @@ from agentzaaheen.core.net.client import (
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.net.host_gateway import HOST_GATEWAY_NAME, GatewaySource, is_this_machine, this_machine
 from agentzaaheen.core.net.public import Resolver, resolve
-from agentzaaheen.core.sdk import SourceError, elapsed_ms, get_logger, say, span
+from agentzaaheen.core.sdk import SourceError, elapsed_ms, get_logger, heard, say, span
 
 LOOPBACK = "127.0.0.1"
 MAX_MODEL_NAME_CHARS = 200  # an upstream model name (``qwen3:8b``, ``Qwen/Qwen3-8B``), as a host row keeps it
@@ -421,7 +424,9 @@ class ModelClient:
             raise NetError(NetErrorCode.TIMEOUT, "the model took too long") from None
         except httpx.TransportError:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the model server") from None
-        return _first_answer(decode_object(raw))
+        answer = _first_answer(decode_object(raw))
+        heard(answer)  # a server that does not stream: the whole answer is its one piece
+        return answer
 
     async def _on_this_machine(self) -> None:
         """For ``host.docker.internal``, before each call: the name must still mean the gateway (§6).
@@ -506,6 +511,7 @@ def _take_line(line: bytes, pieces: list[str]) -> bool:
         delta = choices[0].get("delta")
         if isinstance(delta, dict) and isinstance(delta.get("content"), str):
             pieces.append(str(delta["content"]))
+            heard(pieces[-1])  # to the chat's page as it is written, if it streams (never logged)
     return False  # a role, progress, reasoning or finish piece has no answer text
 
 
