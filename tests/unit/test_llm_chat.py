@@ -44,6 +44,7 @@ def test_the_rules_forbid_guessing_and_acting() -> None:
     assert "never act by yourself" in SYSTEM_PROMPT
     assert "only after the person's own Allow" in SYSTEM_PROMPT  # proposals, never done by the model
     assert "Never ask for, or accept, a key, password" in SYSTEM_PROMPT  # no secrets in the chat
+    assert "That rule is for questions" in SYSTEM_PROMPT  # asks to act reach the tools (found live 15 Dec)
 
 
 def test_facts_cannot_close_the_facts_block_early() -> None:
