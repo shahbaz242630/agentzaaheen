@@ -22,7 +22,12 @@ person" (V1-REVIEW item 6, 11 Dec 2026: nearly every email was L3 or L4):
   a bank comes from a no-reply sender and stays severe, with its alert.
 
 Neither applies to mail from a proven VIP, nor when text addressed to the AI was
-found (``severe.instructions``): that keeps the class it would have had. A **mailing
+found (``severe.instructions``): that keeps the class it would have had, except on
+**proven list mail** (list headers and a DMARC pass, :attr:`RuleVerdict.sender_proven`): a project
+notification such as GitHub's about our own pull requests talks about prompts and
+tools by nature, no reply ever goes to it, and its sign stays in its rule ids (CEO,
+15 Dec 2026: 58 of one day's 69 severe emails were such notifications). A list header
+on mail whose sender is not proven still keeps the sign's class. A **mailing
 list on one of our own domains** (a List-Id ending in the domain of the connected
 mailbox, as a Google Group such as ``team@`` adds to a customer's email) is not list
 mail at all: its list headers are ignored and it is read like any person's email
@@ -198,7 +203,8 @@ PUBLIC_MAIL_DOMAINS: frozenset[str] = frozenset({
     "ymail.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com", "pm.me",
     "gmx.com", "gmx.net", "mail.com", "zoho.com", "yandex.com", "fastmail.com", "hey.com",
 })  # fmt: skip
-# Never made L0 by the two rules above: a proven VIP, and text addressed to the AI.
+# Never made L0 by the two rules above: a proven VIP, and text addressed to the AI (except on list
+# mail whose sender is proven: :attr:`RuleVerdict.sender_proven`).
 _KEEPS_CLASS: frozenset[str] = frozenset({"high.vip", "severe.instructions"})
 # The list's own id in a List-Id header: ``"Team" <team.example.com>`` gives ``team.example.com``.
 _LIST_HOST = re.compile(r"<([^<>\s]+)>")
@@ -348,6 +354,8 @@ class RuleVerdict:
     """What the rules found: every hit in order, and the highest class among them (``None``: no hit)."""
 
     hits: tuple[RuleHit, ...] = ()
+    # The sender's domain is proven (DMARC pass). Not stored: a verdict rebuilt without it is unproven.
+    sender_proven: bool = False
 
     @property
     def mail_class(self) -> MailClass | None:
@@ -378,9 +386,13 @@ class RuleVerdict:
     def no_reply_needed(self) -> bool:
         """L0 whatever the model says: list mail, or automated mail with no severe rule fired.
 
-        Never for a proven VIP, nor when text addressed to the AI was found.
+        Never for a proven VIP, nor when text addressed to the AI was found, unless it is proven
+        list mail whose sender is proven (:attr:`sender_proven`).
         """
-        if set(self.rule_ids) & _KEEPS_CLASS:
+        keeps = set(self.rule_ids) & _KEEPS_CLASS
+        if self.list_mail and self.sender_proven:
+            keeps.discard("severe.instructions")
+        if keeps:
             return False
         return self.list_mail or (self.automated and self.mail_class is not MailClass.L4)
 
@@ -526,7 +538,7 @@ def rule_verdict(facts: MailFacts, settings: TriageSettings | None = None) -> Ru
     chosen = settings or TriageSettings()
     text = scanned_text(facts.subject, facts.body)
     hits = [*_severe_hits(facts, text), *_high_hits(facts, chosen, text), *_loop_hits(facts, chosen)]
-    return RuleVerdict(tuple(hits))
+    return RuleVerdict(tuple(hits), sender_proven=facts.dmarc.strip().lower() == "pass")
 
 
 class ModelVerdict(BaseModel):
