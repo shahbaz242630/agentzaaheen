@@ -225,3 +225,44 @@ def test_the_other_routes_stay_read_only() -> None:
     for method in ("PUT", "PATCH", "DELETE"):
         assert c.request(method, "/api/chat").status_code == 405
     assert c.get("/api/chat").status_code == 405
+
+
+# --- the "what happened" block: the suggested questions can be answered (counts only) ------------------
+
+
+def test_the_boards_chat_can_answer_its_suggested_questions() -> None:
+    from tests.unit.test_api_switches import FakeSwitches  # noqa: PLC0415  # only this test needs it
+    from tests.unit.test_home_facts import SECRETS, FakeEmails, FakeProposals  # noqa: PLC0415
+
+    chat = FakeChat()
+    app = create_app(
+        SamplePortfolio(NOW),
+        chat=chat,
+        proposals=FakeProposals(),  # type: ignore[arg-type]  # only the listing is read here
+        emails_waiting=FakeEmails(),
+        switches=FakeSwitches(),
+    )
+    post(TestClient(app, base_url="http://127.0.0.1"), QUESTION, path=BOARD)
+    facts = chat.asked[0][1]
+    assert "Yesterday:" in facts
+    assert "Changes today: none" in facts
+    assert (
+        "  - Zaaheen: 2 escalated for review; 2 proposals to approve; 4 emails need a person (1 severe)"
+        in facts
+    )
+    assert "Customize request" in facts
+    assert "Revenue (no weekly figure is kept" in facts
+    assert "  - Zaaheen (Paddle; SAMPLE (made-up numbers)): MRR USD 1240.00" in facts
+    assert "Card:" not in facts
+    assert not any(secret in facts for secret in SECRETS)
+
+
+def test_a_workspaces_chat_gets_what_waits_there_but_no_second_revenue_list() -> None:
+    chat = FakeChat()
+    post(client(chat), QUESTION)
+    facts = chat.asked[0][1]
+    assert (
+        "Escalated to you (Action required; emails from the last 7 days):\n  - Zaaheen: 2 escalated" in facts
+    )
+    assert "Revenue (no weekly figure" not in facts  # its revenue cards are already in the facts
+    assert "Customize" not in facts

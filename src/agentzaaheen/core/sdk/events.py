@@ -1635,6 +1635,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "Action required: {said}",
         explains="code",
     ),
+    "home_facts_not_read": LogEvent(
+        "warning",
+        what='Could not read the {source} for the chat\'s "what happened" facts, so the chat says it '
+        "could not check them: {said}",
+        explains="code",
+    ),
     "email_marked": LogEvent(
         "info",
         what="A person ({actor}) marked {count} waiting email(s) of one group in project {project_id} "

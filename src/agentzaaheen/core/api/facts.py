@@ -44,7 +44,8 @@ def money_text(money: Money) -> str:
     return f"{money.currency} {amount:.{places}f}"
 
 
-def _value(metric: Metric) -> str:
+def metric_text(metric: Metric) -> str:
+    """One number as the chat model reads it: its value (or why it is unknown), then its detail."""
     value = metric.value
     if isinstance(value, Money):
         text = money_text(value)
@@ -74,7 +75,7 @@ def _card(card: Card) -> list[str]:
         seen = time_text(card.last_success_at) if card.last_success_at is not None else "never"
         head += f"; last read {seen}"
     lines = [f"{head})"]
-    lines += [f"  - {m.label}: {_value(m)}" for m in card.metrics]
+    lines += [f"  - {m.label}: {metric_text(m)}" for m in card.metrics]
     lines += [_entry(e) for e in card.entries]
     return lines
 

@@ -27,7 +27,9 @@ Each project is a workspace (ADR-039) with its own address,
 (:class:`WorkspaceDirectory`), from the server's own list; no request body
 names one. The workspace's chat sees only that workspace's facts and tools.
 ``/api/chat`` is the Board's chat: every workspace's summary line, and no
-tool that reads one workspace's data.
+tool that reads one workspace's data. Both chats also get a small block of
+counts (``home_facts``): yesterday's summary, today's changes, what waits for
+the person and, on the Board, revenue; never an email's words.
 
 The chat may also answer with Claude or GPT on the owner's own key (V1-REVIEW item 7,
 ADR-048 step 1: ``cloud``). Such a model is offered in the menu once its key is saved
@@ -92,6 +94,7 @@ from agentzaaheen.core.api.email_shared import SharedMailboxesApi, email_shared_
 from agentzaaheen.core.api.emails_waiting import EmailsWaiting, emails_waiting_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
 from agentzaaheen.core.api.folders import LaptopFolders, folder_routes
+from agentzaaheen.core.api.home_facts import HomeFacts, Project
 from agentzaaheen.core.api.knowledge import (
     COMPANY_DOCUMENTS,
     CompanySearch,
@@ -1126,11 +1129,22 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         start = {"model_id": model.model_id, "chat": where}
         return StreamingResponse(events(task, stream, start), media_type=STREAM_TYPE, headers=STREAM_HEADERS)
 
+    # What happened, what waits and revenue, so the chat's suggested questions can be answered (counts only).
+    what_happened = HomeFacts(
+        summaries=summaries, timeline=timeline, proposals=proposals, emails=emails_waiting
+    )
+
+    async def requests_waiting() -> int:
+        return len((page() if switches is None else await switches.page()).requests)
+
     @app.post("/api/chat", dependencies=[Depends(_refuse_foreign)], response_model=None)
     async def ask_the_board(question: ChatQuestion, request: Request) -> ChatAnswer | StreamingResponse:
         no_keys(question, None)
         projects = tuple(listed for listed in portfolio.projects() if directory.find(listed.id) is not None)
-        facts = portfolio_facts(projects)
+        seen = {w.slug: w for w in visible(request)}
+        covered = [Project(p, seen[p.id], portfolio.project(p.id)) for p in projects if p.id in seen]
+        happened = await what_happened.text(covered, requests=requests_waiting)
+        facts = f"{portfolio_facts(projects)}\n{happened}"
         sample = any(p.sample for p in projects)
 
         async def documents() -> Documents:
@@ -1147,7 +1161,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ) -> ChatAnswer | StreamingResponse:
         no_keys(question, workspace)
         detail = detail_of(workspace)
-        facts = project_facts(detail)
+        happened = await what_happened.text([Project(detail.project, workspace, detail)], revenue=False)
+        facts = f"{project_facts(detail)}\n{happened}"
         more = None
         if folder_passages is not None:
             search = folder_passages.search
