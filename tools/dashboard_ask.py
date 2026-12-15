@@ -19,6 +19,13 @@ AU-2). A dashboard that stops while a task runs marks it failed
 The agent first reads the brief of the workspace it was asked in, and only
 that one (``tools.dashboard_briefs``, ``--briefs``): what the project is, in our
 own words. Without one it works as before.
+
+Each task also leaves notes on its project's message board (ADR-049 slice a,
+:mod:`agentzaaheen.core.runner.work_posts`): "started" when its worker takes it,
+then "finished" with its first answer's title, or "blocked" with why in plain
+words (a task interrupted by a stop too, at the next start). The run that works
+a task shares the task's id, so the notes name it. A note that is not kept never
+changes how the task ends.
 """
 
 from __future__ import annotations
@@ -39,12 +46,29 @@ from agentzaaheen.core.llm_gateway import ChatModel
 from agentzaaheen.core.net import PushClient
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
 from agentzaaheen.core.registry.roles import RoleLibrary
-from agentzaaheen.core.runner import Runner, WorkspaceTools
+from agentzaaheen.core.runner import (
+    TASK_ERROR,
+    Runner,
+    WorkBoard,
+    WorkNote,
+    WorkspaceTools,
+    WorkStep,
+    blocked_text,
+    finished_text,
+    started_text,
+)
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
 from agentzaaheen.core.sdk import ModelLevel, RunOutcome, SourceError, get_logger, say
-from agentzaaheen.core.store import AgentRun, AgentTask, AgentTasks, StoreError, TaskState, WorkspaceRow
+from agentzaaheen.core.store import (
+    TASK_INTERRUPTED,
+    AgentRun,
+    AgentTask,
+    AgentTasks,
+    StoreError,
+    TaskState,
+    WorkspaceRow,
+)
 
-TASK_ERROR = "task.error"  # the run broke in a way nothing else names
 MAX_WAITING = 5  # tasks queued or running per agent: more waits for one of them to end
 ANSWERED = frozenset({RunOutcome.OK, RunOutcome.NOTHING_FOUND})
 Phone = Callable[[str, str], Awaitable[None]]  # (title, message): one phone alert, never raises
@@ -208,19 +232,26 @@ class LaptopAsk:
             self._running.pop(agent_id, None)
 
     async def _work(self, workspace: WorkspaceRow, tasks: AgentTasks, task: AgentTask) -> None:
-        """Work one task as one run, and keep how it ended."""
+        """Work one task as one run (its notes on the board around it), and keep how it ended."""
         role_id = await self._role_of(workspace, task.agent_id)
+        name = self._title(role_id)
         # The brief of the workspace asked in, which is the one the run below works in: never another's.
         brief = "" if self._briefs is None else self._briefs(workspace.slug)
         work = ToolLoopWork(role_id, task.task, brief=brief)
+        board: WorkBoard | None = None
+        opened: UUID | None = None  # the "started" note, which the last note answers
         try:
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
-            report = await runner.run(workspace.workspace_id, task.agent_id, work)
+            board = runner.work_board()
+            opened = await self._note(
+                workspace, board, task, WorkStep.STARTED, started_text(name, task.task), answers=None
+            )
+            report = await runner.run(workspace.workspace_id, task.agent_id, work, run_id=task.task_id)
         except StoreError as exc:
-            await self._failed(workspace, tasks, task, role_id, exc.code.value)
+            await self._failed(workspace, tasks, task, role_id, exc.code.value, board=board, opened=opened)
             return
         except Exception:  # noqa: BLE001  # whatever broke, the task ends as failed, never stuck as running
-            await self._failed(workspace, tasks, task, role_id, TASK_ERROR)
+            await self._failed(workspace, tasks, task, role_id, TASK_ERROR, board=board, opened=opened)
             return
         finished = report.outcome in ANSWERED
         await tasks.end(
@@ -240,14 +271,61 @@ class LaptopAsk:
             code=report.code,
             findings=report.findings,
         )
+        if finished:
+            title = await self._first_title(workspace, report.run_id) if report.findings else None
+            words = finished_text(name, title, report.findings)
+            step = WorkStep.FINISHED
+        else:
+            words, step = blocked_text(name, report.code or TASK_ERROR), WorkStep.BLOCKED
+        tainted = finished and report.customer_side  # its answer's title may hold customer words
+        await self._note(workspace, board, task, step, words, answers=opened, customer_side=tainted)
         await self._tell(workspace, task, role_id, finished=finished)
 
-    async def _failed(
-        self, workspace: WorkspaceRow, tasks: AgentTasks, task: AgentTask, role_id: str, code: str
+    async def _failed(  # noqa: PLR0913  # the task, how it ended, and its notes so far
+        self,
+        workspace: WorkspaceRow,
+        tasks: AgentTasks,
+        task: AgentTask,
+        role_id: str,
+        code: str,
+        *,
+        board: WorkBoard | None,
+        opened: UUID | None,
     ) -> None:
         say(self._log, "agent_ask_failed", workspace=workspace.slug, role=role_id, code=code)
         await tasks.end(task.task_id, TaskState.FAILED, self._clock(), code=code)
+        if board is not None:  # without the runner there is no board to write to (the log says why)
+            words = blocked_text(self._title(role_id), code)
+            await self._note(workspace, board, task, WorkStep.BLOCKED, words, answers=opened)
         await self._tell(workspace, task, role_id, finished=False)
+
+    async def _note(  # noqa: PLR0913  # where, which task, which note, its words, what it answers
+        self,
+        workspace: WorkspaceRow,
+        board: WorkBoard,
+        task: AgentTask,
+        step: WorkStep,
+        words: str,
+        *,
+        answers: UUID | None,
+        customer_side: bool = False,
+    ) -> UUID | None:
+        """Post one note about ``task`` (checked, logged and audited by the runner); its id when kept."""
+        note = WorkNote(
+            task.task_id, task.agent_id, step, words, answers=answers, customer_side=customer_side
+        )
+        return (await board.post(workspace.slug, workspace.workspace_id, note)).message_id
+
+    async def _first_title(self, workspace: WorkspaceRow, run_id: UUID | None) -> str | None:
+        """The title of the run's first answer, for its "finished" note; ``None`` if it cannot be read."""
+        if run_id is None:  # pragma: no cover  # a run that answered always has its row
+            return None
+        try:
+            runs = await self._switches.runs_by_id(workspace.workspace_id, [run_id])
+        except StoreError:
+            return None
+        found = [f for r in runs for f in r.findings]
+        return found[0].title if found else None
 
     async def _role_of(self, workspace: WorkspaceRow, agent_id: UUID) -> str:
         view = await (await self._switches.agent_control()).view(workspace.workspace_id)
@@ -277,6 +355,7 @@ class LaptopAsk:
                 tasks = await self._switches.agent_tasks(workspace.workspace_id)
                 stopped = await tasks.interrupt(self._clock())
                 queued = await tasks.queued_agents()
+                await self._interrupted(workspace, stopped)
             except StoreError as exc:
                 say(
                     self._log, "agent_ask_failed", workspace=workspace.slug, role="asked", code=exc.code.value
@@ -287,11 +366,20 @@ class LaptopAsk:
                     self._log,
                     "agent_tasks_resumed",
                     workspace=workspace.slug,
-                    count=stopped,
+                    count=len(stopped),
                     waiting=len(queued),
                 )
             for agent_id in queued:
                 self._wake(workspace, agent_id)
+
+    async def _interrupted(self, workspace: WorkspaceRow, stopped: Sequence[AgentTask]) -> None:
+        """A "blocked" note for each task cut off by a stop (its own conversation: the first is long gone)."""
+        if not stopped:
+            return
+        board = (await self._switches.runner(self._model, workspace_tools=self._workspace_tools)).work_board()
+        for task in stopped:
+            words = blocked_text(self._title(await self._role_of(workspace, task.agent_id)), TASK_INTERRUPTED)
+            await self._note(workspace, board, task, WorkStep.BLOCKED, words, answers=None)
 
     async def close(self) -> None:
         """Stop every worker (a task cut off is marked interrupted at the next start)."""

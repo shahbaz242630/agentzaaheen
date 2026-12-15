@@ -72,6 +72,8 @@ WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3 AND state IN ('queued'
 _INTERRUPT = """
 UPDATE agentzaaheen.agent_tasks SET state = 'failed', finished_at = $3, code = $4
 WHERE tenant_id = $1 AND project_id = $2 AND state = 'running'
+RETURNING task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome, code,
+    seen_at
 """
 _QUEUED_AGENTS = """
 SELECT DISTINCT agent_id FROM agentzaaheen.agent_tasks
@@ -151,12 +153,11 @@ class AgentTasks:
         async with self._scope.write("an agent task ended") as conn:
             await conn.execute(_END, *self._key, task_id, state.value, now, run_id, outcome, code)
 
-    async def interrupt(self, now: datetime) -> int:
-        """Mark every running task failed (the dashboard stopped while it ran); how many."""
+    async def interrupt(self, now: datetime) -> list[AgentTask]:
+        """Mark every running task failed (the dashboard stopped while it ran); those tasks, as they ended."""
         require_aware(now)
         async with self._scope.write("agent tasks interrupted") as conn:
-            done = await conn.execute(_INTERRUPT, *self._key, now, TASK_INTERRUPTED)
-        return int(done.split()[-1])
+            return [_task(row) for row in await conn.fetch(_INTERRUPT, *self._key, now, TASK_INTERRUPTED)]
 
     async def queued_agents(self) -> list[UUID]:
         """The agents with a task waiting to start."""

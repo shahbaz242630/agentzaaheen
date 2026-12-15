@@ -13,6 +13,11 @@ theirs only through the runner (after the leak check). Every message was
 written by an agent or the Chairman: the page shows it as plain text, never
 as markup.
 
+A note an agent's task left (ADR-049 slice a: started, finished, blocked) names
+its task: ``task`` gives the task's and its agent's ids, so the page can open
+the agent's page with that task's full answer. The note itself is information
+only.
+
 The morning email report (``author: "email-report"``, written by code) names
 emails waiting for a person: their senders and subjects are a customer's words.
 The GET gives everyone only its counts (``detail_hidden``: the rest was cut);
@@ -55,6 +60,13 @@ class _View(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class TaskRef(_View):
+    """The task a message came from: its agent's page opens it."""
+
+    task_id: UUID
+    agent_id: UUID
+
+
 class BoardMessageOut(_View):
     """One message on the page."""
 
@@ -69,6 +81,7 @@ class BoardMessageOut(_View):
     answers: bool  # it answers a thread rather than starting one
     thread_closed: bool
     customer_side: bool
+    task: TaskRef | None = None  # the task whose run wrote it (ADR-049), when there is one
     detail_hidden: bool = (
         False  # an email report's waiting emails were left out (owners and admins read them)
     )
@@ -142,7 +155,15 @@ def _out(message: BoardMessage, *, full: bool = False) -> BoardMessageOut:
         answers=message.is_answer,
         thread_closed=bool(message.thread_closed),
         customer_side=message.customer_side,
+        task=_task_of(message),
     )
+
+
+def _task_of(message: BoardMessage) -> TaskRef | None:
+    """The task an agent's message came from, when its run worked one (the run shares the task's id)."""
+    if message.task_id is None or not message.author.startswith("agent:"):
+        return None
+    return TaskRef(task_id=message.task_id, agent_id=UUID(message.author.removeprefix("agent:")))
 
 
 POSTED = "board.posted"

@@ -357,6 +357,162 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "Agent Zaaheen yet, so such a reply is refused before anything leaves.",
         "Reply from Outlook itself. Replies from shared mailboxes come later.",
     ),
+    # ---- an agent's run or task that did not end with an answer (ADR-049: its "blocked" note on the board)
+    "run.stop_all": (
+        "It did not run: the stop-all switch is on.",
+        "The stop-all switch holds every agent until it is switched off.",
+        "Switch stop-all off when it is safe, then give the task again.",
+    ),
+    "run.workspace_frozen": (
+        "It did not run: this project's stop switch is on.",
+        "A stopped project's agents do not run.",
+        "Switch the project's stop off when it is safe, then give the task again.",
+    ),
+    "run.agent_paused": (
+        "It did not run: this agent is paused.",
+        "A paused agent does not run until it is resumed.",
+        "Resume the agent on the Agents tab, then give the task again.",
+    ),
+    "run.no_agent": (
+        "It did not run: the agent is no longer in this project.",
+        "The agent was removed after the task was given.",
+        "Add the agent again on the Agents tab if it is still needed.",
+    ),
+    "run.agent_off": (
+        "It did not run: this agent is switched off.",
+        "An agent works only while it is switched on.",
+        "Switch the agent on on the Agents tab, then give the task again.",
+    ),
+    "run.workspace_off": (
+        "It did not run: this project's agents are switched off.",
+        "A project's agents work only while the project's switch is on.",
+        "Switch the project's agents on, then give the task again.",
+    ),
+    "run.no_workspace_cap": (
+        "It did not run: this project has no monthly cap.",
+        "Without a cap nothing may be spent, so no agent runs.",
+        "Set a monthly cap for the project, then give the task again.",
+    ),
+    "run.no_agent_cap": (
+        "It did not run: this agent has no monthly cap.",
+        "Without a cap nothing may be spent, so the agent does not run.",
+        "Set a monthly cap for the agent on its page, then give the task again.",
+    ),
+    "run.workspace_cap_used": (
+        "It did not run: this project's monthly cap is used up.",
+        "The cap stops spending before it runs over.",
+        "Wait for next month, or raise the project's cap.",
+    ),
+    "run.agent_cap_used": (
+        "It did not run: this agent's monthly cap is used up.",
+        "The cap stops spending before it runs over.",
+        "Wait for next month, or raise the agent's cap.",
+    ),
+    "run.no_frozen_pack": (
+        "It did not run: the agent's saved job description could not be found.",
+        "Every run works from the role version saved when the agent was added.",
+        _TELL_CLAUDE,
+    ),
+    "run.wrong_role": (
+        "It did not run: the work given does not belong to this agent's role.",
+        "A run only does its own role's work.",
+        _TELL_CLAUDE,
+    ),
+    "run.too_many_tools": (
+        "It did not run: it was given more tools than one run may use.",
+        "A run holds only a small set of tools, to keep it focused and safe.",
+        "Take some tools away from the agent, then give the task again.",
+    ),
+    "run.unknown_tool": (
+        "It did not run: it was given a tool that does not exist.",
+        "A tool was removed or renamed after it was given.",
+        "Check the agent's tools on its page, then give the task again.",
+    ),
+    "run.tool_not_in_role": (
+        "It did not run: it was given a tool its job description does not name.",
+        "An agent only uses the tools its role lists.",
+        "Take that tool away from the agent, then give the task again.",
+    ),
+    "run.tool_not_granted": (
+        "It did not run: it needs a tool that a person has not given it yet.",
+        "Some tools need a person's yes before an agent may use them.",
+        "Give the tool on the agent's page if it should have it, then give the task again.",
+    ),
+    "run.tool_above_permission": (
+        "It did not run: one of its tools needs more permission than its role has.",
+        "An agent never uses a tool above its role's highest permission.",
+        "Take that tool away from the agent, then give the task again.",
+    ),
+    "run.start_not_written": (
+        "It did not run: its start could not be saved.",
+        "The database did not take the run's start, so the run never began.",
+        "Check the database is running, then give the task again.",
+    ),
+    "run.time_budget": (
+        "It ran out of time.",
+        "Every run has a time limit, and this one used it all.",
+        "Give the task again, smaller if you can.",
+    ),
+    "run.crashed": (
+        "It stopped on an error in its own code.",
+        "Something in the agent broke while it worked.",
+        _TELL_IF_REPEATS,
+    ),
+    "run.bad_result": (
+        "Its result came back in the wrong form, so it was not kept.",
+        "Every run must hand back its result in one fixed form.",
+        _TELL_CLAUDE,
+    ),
+    "run.end_not_written": (
+        "Its end could not be saved.",
+        "The database did not take the run's result.",
+        "Check the database is running, then give the task again.",
+    ),
+    "run.leak_held_back": (
+        "Something it found was not kept: it held a key, a password or private details.",
+        "The leak check never keeps a secret.",
+        "Nothing to do: the rest of its work was kept.",
+    ),
+    "run.message_held_back": (
+        "A note for the message board was not kept: it held a key, a password or private details.",
+        "The leak check never keeps a secret on the board.",
+        "Nothing to do: the agent's work was kept; only the note was not.",
+    ),
+    "run.message_refused": (
+        "A note for the message board was not kept.",
+        "The note was outside the agent's channels, or its conversation was closed.",
+        "Nothing to do: the agent's work was kept; only the note was not.",
+    ),
+    "run.bookmarks_unreadable": (
+        "It did not run: where it got to last time could not be read.",
+        "The database did not answer when the run started.",
+        "Check the database is running, then give the task again.",
+    ),
+    "run.needs_a_look": (
+        "It kept answering in the wrong shape, so it stopped.",
+        "The model's answers did not follow the form the agent must use.",
+        "Give the task again in other words; " + _TELL_IF_REPEATS[:1].lower() + _TELL_IF_REPEATS[1:],
+    ),
+    "loop.no_model": (
+        "It could not work: no model was reachable.",
+        "The agent needs a model, and none answered.",
+        "Check the model server is running, then give the task again.",
+    ),
+    "loop.no_door": (
+        "It could not work: it was started without its tools.",
+        "A model agent works only through its own tools.",
+        _TELL_CLAUDE,
+    ),
+    "task.interrupted": (
+        "The dashboard stopped while it worked.",
+        "A task cut off half way cannot finish.",
+        "Give the task again if you still need it.",
+    ),
+    "task.error": (
+        "Its run broke in a way nothing else names.",
+        "An unexpected error stopped the run.",
+        _TELL_IF_REPEATS,
+    ),
     "policy.bad_switch_row": (
         "A kill-switch record is unreadable, so all agents were stopped.",
         "The switch data is damaged; Agent Zaaheen fails safe by stopping everything.",

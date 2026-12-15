@@ -711,6 +711,36 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The database could not be reached for the run's own checks.",
         explains="code",
     ),
+    # ADR-049 slice a: every task leaves notes on its project's board (started / finished / blocked)
+    "agent_work_noted": LogEvent(
+        "info",
+        what='The {role} agent of {workspace} posted its task\'s "{stage}" note to the {channel} channel '
+        "of its project's message board (task {run_id}).",
+        why="Every task given to an agent leaves a note when it starts, finishes or is blocked (ADR-049); "
+        "the note passed the leak check before it was kept. It is information only, never an order.",
+    ),
+    "agent_work_note_held_back": LogEvent(
+        "warning",
+        what='The {role} agent of {workspace}: its task\'s "{stage}" note was not kept on the message '
+        "board (task {run_id}).",
+        why="The leak check found a key, a password, customer details or a customer's name in it (the log "
+        "never says which words).",
+        next="Nothing to do: the task itself carries on and is kept; only the note was not.",
+    ),
+    "agent_work_note_refused": LogEvent(
+        "warning",
+        what='The {role} agent of {workspace}: its task\'s "{stage}" note was not kept on the message '
+        "board (task {run_id}).",
+        why="The conversation it answers is closed to agents (10 messages or 24 hours, ADR-038 slice 2a).",
+        next="Nothing to do: the task itself carries on and is kept; only the note was not.",
+    ),
+    "agent_work_note_not_saved": LogEvent(
+        "warning",
+        what='The {role} agent of {workspace}: its task\'s "{stage}" note could not be saved on the '
+        "message board (task {run_id}).",
+        next="Nothing to do for the task: it carries on and is kept; only the note was not.",
+        explains="code",
+    ),
     "proposal_decided": LogEvent(
         "info",
         what="A decision on a proposal ({action}) ended as {verdict}.",

@@ -10,6 +10,7 @@ is a finding, and the task ends finished or failed and waits for the bell.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable, Sequence
 from datetime import timedelta
 from pathlib import Path
@@ -284,8 +285,14 @@ def test_without_a_brief_the_agent_works_as_before(
         await plain.wait()
 
     rig(test_db, library, use)
-    assert with_none.seen[0] == without.seen[0]
+    # The board differs: the second run also reads the first task's notes (ADR-049); nothing else does.
+    assert [_without_board(m) for m in with_none.seen[0]] == [_without_board(m) for m in without.seen[0]]
     assert "project_brief" not in with_none.seen[0][0]["content"]
+
+
+def _without_board(message: dict[str, str]) -> dict[str, str]:
+    board = re.compile(r"<board_messages.*?</board_messages>", re.DOTALL)
+    return {**message, "content": board.sub("", message["content"])}
 
 
 def test_the_runs_own_door_answers_first(test_db: ScratchDb, library: RoleLibrary) -> None:

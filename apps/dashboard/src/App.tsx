@@ -395,6 +395,9 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
               onAgent={(agentId) => {
                 open({ ...view, agent: agentId });
               }}
+              onOpenAgent={(agentId) => {
+                open({ ...view, tab: "agents", agent: agentId });
+              }}
               onTab={(tab) => {
                 open({ ...view, tab, agent: null });
               }}

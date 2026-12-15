@@ -18,6 +18,13 @@ Every morning the email report (code, migration 0052) writes one post per worksp
 connected mailbox: counts, and the emails waiting for a person (their senders and subjects). It
 holds outsiders' words, so it is customer side, in ``team-customers`` (never ``board``, which
 Claude-based heads read), and no agent is ever given it (:meth:`Board.readable` leaves it out).
+
+Every task given to an agent (``agent_tasks``) posts its own notes to its project's ``project`` channel
+(ADR-049 slice a): started, then finished or blocked, answering the started note. The runner writes
+them (:meth:`Board.add_work_note`) under the agent's own name, after the same leak check, and the
+database's turn limit holds them like any agent's answer. The run that works a task shares the task's
+id, so each note names its task (``task_id``, read only) and the page can open it. A note is
+information only: nothing reads it to start work.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
+import asyncpg
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agentzaaheen.core.store.db import Scoped, require_aware
@@ -98,6 +106,7 @@ class BoardMessage(BaseModel):
     thread_id: UUID | None = None  # the thread's first message; ``None`` (or its own id): it starts one
     customer_side: bool = False
     thread_closed: bool | None = None
+    task_id: UUID | None = None  # read only: the task whose run wrote it (ADR-049), when there is one
 
     @field_validator("posted_at")
     @classmethod
@@ -164,8 +173,10 @@ _COLUMNS = """
 SELECT id, tenant_id, project_id, author, role, run_id, kind, body, posted_at, channel, thread_id,
     customer_side,
     agentzaaheen.board_thread_closed(tenant_id, project_id, thread_id, COALESCE($3::timestamptz, now()))
-        AS thread_closed
-FROM agentzaaheen.board_messages
+        AS thread_closed,
+    (SELECT t.task_id FROM agentzaaheen.agent_tasks t
+        WHERE t.tenant_id = m.tenant_id AND t.project_id = m.project_id AND t.task_id = m.run_id) AS task_id
+FROM agentzaaheen.board_messages m
 """
 _NEWEST = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 ORDER BY seq DESC LIMIT $4"
 _ONE = _COLUMNS + "WHERE tenant_id = $1 AND project_id = $2 AND id = $4"
@@ -230,6 +241,8 @@ _MINUTES_SINCE = """
 SELECT EXISTS (SELECT 1 FROM agentzaaheen.board_messages
     WHERE tenant_id = $1 AND project_id = $2 AND author = 'system:board-secretary' AND posted_at >= $3)
 """
+_SAVEPOINT = "SAVEPOINT work_note"
+_BACK_TO_SAVEPOINT = "ROLLBACK TO SAVEPOINT work_note"
 _REPORT_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':email-report', 52))"
 _REPORT_SINCE = """
 SELECT EXISTS (SELECT 1 FROM agentzaaheen.board_messages
@@ -298,6 +311,27 @@ class Board:
             raise ValueError("a message belongs to the handle's own workspace")
         async with self._scope.write("a message on the board") as conn:
             await conn.execute(INSERT_MESSAGE, *message_values(message))
+
+    async def add_work_note(self, message: BoardMessage) -> bool:
+        """Keep an agent's note about its task (ADR-049); ``False`` when its conversation is closed.
+
+        Written by the runner only, after the leak check. The database's turn limit decides an answer
+        like any agent's: a closed conversation refuses it, and nothing else of the task changes.
+        """
+        if not message.author.startswith("agent:") or message.run_id is None or message.role is None:
+            raise ValueError("only an agent's own note about its task is kept here")
+        if (message.tenant_id, message.project_id) != self._key:
+            raise ValueError("a message belongs to the handle's own workspace")
+        async with self._scope.write("an agent's note about its task") as conn:
+            await conn.execute(_SAVEPOINT)  # a closed conversation drops only this note
+            try:
+                await conn.execute(INSERT_MESSAGE, *message_values(message))
+            except asyncpg.CheckViolationError as exc:
+                if exc.constraint_name != THREAD_CLOSED:
+                    raise
+                await conn.execute(_BACK_TO_SAVEPOINT)
+                return False
+        return True
 
     async def add_minutes(self, message: BoardMessage, *, since: datetime) -> bool:
         """Keep the Board Secretary's minutes unless some were kept since ``since``; ``False`` if so.

@@ -75,7 +75,7 @@ def test_tasks_are_taken_oldest_first_ended_once_and_seen_once(test_db: ScratchD
             # The second is cut off by a stop: interrupted at the next start.
             assert await shop.claim(agent, NOW + timedelta(minutes=6)) is not None
             assert await shop.claim(agent, NOW + timedelta(minutes=6)) is None  # nothing else waits
-            assert await shop.interrupt(NOW + timedelta(minutes=7)) == 1
+            assert len(await shop.interrupt(NOW + timedelta(minutes=7))) == 1
             states = [(t.task_id, t.state, t.code) for t in await shop.of_agent(agent)]
             assert states == [
                 (UUID(int=2), TaskState.FAILED, "task.interrupted"),

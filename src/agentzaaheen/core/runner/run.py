@@ -83,6 +83,7 @@ from agentzaaheen.core.runner.agent import AgentResult, AgentWork, MessageDraft,
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings, check_messages
 from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, NeedsALookError
+from agentzaaheen.core.runner.work_posts import WorkBoard
 from agentzaaheen.core.sdk import (
     Action,
     DataClass,
@@ -168,6 +169,9 @@ class RunReport:
     messages: int = 0  # message-board posts kept (F14)
     messages_held_back: int = 0  # posts not kept: the leak check found something (checkpoint 4)
     messages_refused: int = 0  # posts not kept: not its channel, not shown to it, or a closed thread
+    # What it wrote may hold customer words: it was shown a customer-side message, read private data, or
+    # its role works with customers' words. Its "finished" note on the board is customer side then (ADR-049).
+    customer_side: bool = False
 
     @property
     def started(self) -> bool:
@@ -209,10 +213,18 @@ class Runner:
         self._ledger = Ledger(db, tenant_id)
         self._log = get_logger("agentzaaheen.runner")
 
+    def work_board(self) -> WorkBoard:
+        """The notes of tasks given to this tenant's agents (ADR-049): the same leak check and turn limit."""
+        return WorkBoard(self._db, self._tenant, self._clock, names=self._known_names, ledger=self._ledger)
+
     async def run(  # noqa: PLR0911  # each check can end the run
-        self, workspace_id: UUID, agent_id: UUID, work: AgentWork
+        self, workspace_id: UUID, agent_id: UUID, work: AgentWork, *, run_id: UUID | None = None
     ) -> RunReport:
-        """Run ``work`` as agent ``agent_id`` of ``workspace_id``, if every check says yes."""
+        """Run ``work`` as agent ``agent_id`` of ``workspace_id``, if every check says yes.
+
+        ``run_id`` lets a task given to the agent share its id with the run that works it (ADR-049: the
+        task's notes on the board name that run, so the page can open the task from them).
+        """
         await self._agents.close_interrupted(workspace_id)
         now = self._clock()
         scope = self._db.scoped(self._tenant, workspace_id)
@@ -226,27 +238,28 @@ class Runner:
         if agent is None:  # pragma: no cover  # may_run said the agent exists a moment ago
             return await self._not_started(workspace_id, agent_id, RunRefusal.NO_AGENT, now)
         who = _Who(agent_id, agent.role_id, agent.version)
+        run_id = run_id or uuid4()
         if permit.refusal is not None:
-            return await self._denied(scope, who, permit.refusal, now)
+            return await self._denied(scope, who, permit.refusal, now, run_id=run_id)
         pack = await RoleVersionRows(self._db.scoped(self._tenant)).get(agent.role_id, agent.version)
         if pack is None:
-            return await self._denied(scope, who, RunCode.NO_FROZEN_PACK, now)
+            return await self._denied(scope, who, RunCode.NO_FROZEN_PACK, now, run_id=run_id)
         named = tools_of(pack.files.get("ROLE.md", ""))
         # A tool that needs a person's yes (email.draft) is only eligible from the card until it was given.
         ungranted = GRANTED_ONLY - await self._granted(workspace_id, agent_id)
         work = self._with_role_tools(work, named - ungranted, pack.permission)
         if work.tools & ungranted:
-            return await self._denied(scope, who, RunCode.TOOL_NOT_GRANTED, now)
+            return await self._denied(scope, who, RunCode.TOOL_NOT_GRANTED, now, run_id=run_id)
         refused = self._check_tools(work, agent.role_id, pack.permission, named=named)
         if refused is not None:
-            return await self._denied(scope, who, refused, now)
+            return await self._denied(scope, who, refused, now, run_id=run_id)
         return await self._start_and_work(
             scope,
             who,
             work,
             pack=pack.files,
             now=now,
-            run_id=uuid4(),
+            run_id=run_id,
             ceiling=ToolLevel(pack.permission),
             seat=seat_for(agent.role_id, pack.files),
         )
@@ -298,7 +311,7 @@ class Runner:
         try:
             bookmarks = await Bookmarks(scope).of(who.agent_id)
         except StoreError:
-            return await self._denied(scope, who, RunCode.BOOKMARKS_UNREADABLE, now)
+            return await self._denied(scope, who, RunCode.BOOKMARKS_UNREADABLE, now, run_id=run_id)
         board = await self._board(scope, who, seat, now)
         deadline = now + timedelta(seconds=work.budget.seconds) + CLOSE_GRACE
         start = RunStart(run_id, who.agent_id, who.role_id, who.version, now, deadline)
@@ -665,6 +678,7 @@ class Runner:
             len(kept),
             posts_held,
             len(refused),
+            customer_side=_tainted(seen) or data_class is DataClass.CUSTOMER_PII,
         )
 
     async def _board(
@@ -826,10 +840,13 @@ class Runner:
         )
         return RunReport(None, code)
 
-    async def _denied(self, scope: Scoped, who: _Who, code: str, now: datetime) -> RunReport:
+    async def _denied(  # where, who, why, when, and which run
+        self, scope: Scoped, who: _Who, code: str, now: datetime, *, run_id: UUID | None = None
+    ) -> RunReport:
         """A run that did not run: its own row (outcome ``denied``), so the briefing names it."""
         workspace = scope.require_workspace()
         record = RunRecord(
+            id=run_id or uuid4(),
             tenant_id=self._tenant,
             project_id=workspace,
             agent=str(who.agent_id),
@@ -948,7 +965,7 @@ def _place(post: MessageDraft, seen: _Seen) -> tuple[BoardChannel, UUID | None, 
     it posts is customer side then, and never goes to ``board`` (whose readers run on Claude). So is
     everything a run posts after reading a laptop folder's passages (F18 slice 3b).
     """
-    tainted = seen.private or seen.seat.posts_customer_side or any(m.customer_side for m in seen.board)
+    tainted = _tainted(seen)
     channel, thread = post.channel, None
     if post.reply_to is not None:
         shown = next((m for m in seen.board if m.id == post.reply_to), None)
@@ -962,6 +979,11 @@ def _place(post: MessageDraft, seen: _Seen) -> tuple[BoardChannel, UUID | None, 
     if tainted and channel is BoardChannel.BOARD:
         return _CUSTOMER_SIDE_IN_BOARD
     return channel, thread, tainted
+
+
+def _tainted(seen: _Seen) -> bool:
+    """Whether what the run writes may hold customer words (what it read, or its role's own work)."""
+    return seen.private or seen.seat.posts_customer_side or any(m.customer_side for m in seen.board)
 
 
 def system_agent_id(role_id: str) -> UUID:

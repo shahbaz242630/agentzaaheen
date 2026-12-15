@@ -9,11 +9,13 @@ from agentzaaheen.core.llm_gateway.ask import DECLINED, UNREACHABLE
 from agentzaaheen.core.llm_gateway.route import Refusal
 from agentzaaheen.core.metrics import Freshness, KeyHealth
 from agentzaaheen.core.net import RETRY_BUSY, RETRY_SERVER_ERROR, NetErrorCode
+from agentzaaheen.core.policy import RunRefusal
 from agentzaaheen.core.policy.email_send import SendCode
 from agentzaaheen.core.policy.name_check import NOT_SAVED, SOURCE_FAILED
+from agentzaaheen.core.runner import NEEDS_A_LOOK, TASK_ERROR, RunCode
 from agentzaaheen.core.scheduler.collect import _CRASHED, _where
 from agentzaaheen.core.sdk import KNOWN_CODES, SourceError, SourceErrorCode, explain
-from agentzaaheen.core.store import StoreError, StoreErrorCode
+from agentzaaheen.core.store import TASK_INTERRUPTED, StoreError, StoreErrorCode
 from agentzaaheen.core.vault import VaultErrorCode
 from tools.dashboard_names import KEY_UNOPENED
 from tools.dashboard_summaries import NO_TOPIC, UNMAKEABLE
@@ -29,6 +31,10 @@ RAISED = sorted(
     | {r.value for r in Refusal}
     | {UNREACHABLE, DECLINED}  # the model gate and the models' answers
     | {SendCode.SHARED_MAILBOX.value}  # a reply to a shared mailbox's email, refused (ADR-SEC-020)
+    # how an agent's run or task ended without an answer (its "blocked" note on the board, ADR-049)
+    | {c.value for c in RunCode}
+    | {r.value for r in RunRefusal}
+    | {NEEDS_A_LOOK, TASK_INTERRUPTED, TASK_ERROR, "loop.no_model", "loop.no_door"}
 )
 
 
