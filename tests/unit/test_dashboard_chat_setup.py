@@ -13,12 +13,18 @@ from uuid import UUID
 
 import pytest
 
+from agentzaaheen.core.api.email_needs_you import NOT_ALLOWED
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
+from agentzaaheen.core.policy import Principal
+from agentzaaheen.core.policy.chat_manage import AGENT_CAPS, AGENT_SWITCH, EMAIL_MARK, WaitingEmail
 from agentzaaheen.core.policy.chat_setup import AGENT_ADD, CONNECT_OPEN, PROJECT_CREATE
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.registry.roles import load_roles
 from agentzaaheen.core.store import WorkspaceRow
+from agentzaaheen.core.store.email_marks import EmailMark
+from tests.fixtures.principals import ADMIN
 from tests.unit.test_registry_roles import pack
+from tools import dashboard_chat_setup
 from tools.dashboard_chat_setup import LaptopSetupDoors, setup_kinds
 from tools.dashboard_switches import LaptopSwitches
 
@@ -41,11 +47,50 @@ class _Projects:
 class _Switches:
     projects: _Projects = field(default_factory=_Projects)
 
+    async def database(self) -> object:
+        return _Database()
+
     async def agent_control(self) -> str:
         return "agents"
 
     async def workspace_control(self) -> _Projects:
         return self.projects
+
+
+class _Database:
+    def scoped(self, tenant_id: UUID, workspace_id: UUID | None = None) -> tuple[UUID, UUID | None]:
+        return tenant_id, workspace_id
+
+
+MAIL = UUID("00000000-0000-4000-8000-0000000064c3")
+
+
+@dataclass
+class _Report:
+    scope: object
+    asked: list[tuple[datetime, int]] = field(default_factory=list)
+
+    async def needs_you(self, *, since: datetime, limit: int) -> Any:
+        self.asked.append((since, limit))
+        group = SimpleNamespace(
+            message_id=MAIL,
+            mail_class="L4",
+            received_at=NOW,
+            repeats=2,
+            rule_ids=("severe.money",),
+            model_outcome="triage.model_answered",
+        )
+        return SimpleNamespace(groups=(group,), total=1)
+
+
+@dataclass
+class _Desk:
+    verdict: str
+    marks: list[tuple[UUID, str, UUID, EmailMark]] = field(default_factory=list)
+
+    async def mark(self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark) -> Any:
+        self.marks.append((workspace_id, principal.actor, message_id, mark))
+        return SimpleNamespace(verdict=self.verdict, marked=2)
 
 
 def _spec(name: str, applies_to: object) -> ConnectSpec:
@@ -55,7 +100,14 @@ def _spec(name: str, applies_to: object) -> ConnectSpec:
 def test_the_kinds_are_the_setup_helpers(tmp_path: Path) -> None:
     pack(tmp_path, "monitoring")
     doors, kinds = setup_kinds(load_roles(tmp_path), lambda: NOW)
-    assert [k.kind for k in kinds] == [PROJECT_CREATE, AGENT_ADD, CONNECT_OPEN]
+    assert [k.kind for k in kinds] == [
+        PROJECT_CREATE,
+        AGENT_ADD,
+        CONNECT_OPEN,
+        AGENT_SWITCH,
+        AGENT_CAPS,
+        EMAIL_MARK,
+    ]
     assert [p.id for p in doors.library().packs] == ["monitoring"]
 
 
@@ -89,3 +141,19 @@ def test_bound_doors_read_the_dashboards_own_lists(tmp_path: Path) -> None:
     agents, projects = asyncio.run(body())
     assert (agents, projects) == ("agents", switches.projects)
     assert directory.find("new-site") == NEW
+
+
+def test_bound_doors_read_and_mark_emails_as_the_email_tab_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dashboard_chat_setup, "EmailReportRows", _Report)
+    doors = LaptopSetupDoors(load_roles(tmp_path), lambda: NOW)
+    doors.bind_switches(cast(LaptopSwitches, _Switches()))
+    waiting = asyncio.run(doors.waiting_emails(SHOP.workspace_id))
+    assert waiting == [WaitingEmail(MAIL, "L4", NOW, 2, ("mentions a payment or money",))]
+    marked = _Desk("email_marks.marked")
+    doors._emails = cast(Any, marked)
+    assert asyncio.run(doors.mark_email(SHOP.workspace_id, ADMIN, MAIL, EmailMark.DEALT_WITH)) == 2
+    assert marked.marks == [(SHOP.workspace_id, ADMIN.actor, MAIL, EmailMark.DEALT_WITH)]
+    doors._emails = cast(Any, _Desk(NOT_ALLOWED))
+    assert asyncio.run(doors.mark_email(SHOP.workspace_id, ADMIN, MAIL, EmailMark.DEALT_WITH)) is None

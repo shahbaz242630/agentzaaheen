@@ -119,7 +119,7 @@ def usd(minor: int) -> str:
     return f"USD {minor / 100:,.2f}"
 
 
-def _may(role: Role | None, now: datetime, *operations: Operation) -> bool:
+def may(role: Role | None, now: datetime, *operations: Operation) -> bool:
     """Whether ``role`` may do every operation on the dashboard, with a passkey signed now where needed."""
     return role is not None and all(may_on_dashboard(role, op, now) for op in operations)
 
@@ -167,8 +167,9 @@ class ChatSetup:
                 ),
                 says="Add and switch on the agent {target}.",
                 always=False,
+                hint="<project>/<role>, e.g. shop/researcher (in a project's chat, the role alone)",
                 offer=self._offer_agents,
-                scope=self._project_of,
+                scope=self.project_of,
                 card=self._card_agent,
                 act=self._add_agent,
             ),
@@ -185,8 +186,9 @@ class ChatSetup:
                 ),
                 says="Open the Connect screen for {target}.",
                 always=False,
+                hint="<project>/<service>, e.g. shop/github (in a project's chat, the service alone)",
                 offer=self._offer_connect,
-                scope=self._project_of,
+                scope=self.project_of,
                 card=self._card_connect,
                 asked=CONNECT_ASKED,
             ),
@@ -194,7 +196,7 @@ class ChatSetup:
 
     # ---- which projects, for whom
 
-    def _projects(self, principal: Principal, chat: str | None) -> list[WorkspaceRow]:
+    def projects(self, principal: Principal, chat: str | None) -> list[WorkspaceRow]:
         """The projects this chat may name: its own (a project's chat), or every one this person sees."""
         return [
             w
@@ -208,15 +210,15 @@ class ChatSetup:
             return None
         return TENANT_WIDE
 
-    async def _project_of(self, principal: Principal, chat: str | None, target: str) -> WorkspaceRow | None:
+    async def project_of(self, principal: Principal, chat: str | None, target: str) -> WorkspaceRow | None:
         """The project a target names, if this chat may name it and its person sees it."""
         slug, _ = split_target(target)
-        return next((w for w in self._projects(principal, chat) if w.slug == slug), None)
+        return next((w for w in self.projects(principal, chat) if w.slug == slug), None)
 
     # ---- the closed choices, made for the person acting in this chat
 
     async def _offer_project(self, principal: Principal, _chat: str | None) -> tuple[str, ...] | None:
-        offered = _may(principal.tenant_role, self._clock(), Operation.ADD_WORKSPACE)
+        offered = may(principal.tenant_role, self._clock(), Operation.ADD_WORKSPACE)
         say(self._log, "chat_setup_offered", kind=PROJECT_CREATE, count=int(offered))
         return () if offered else None
 
@@ -224,9 +226,9 @@ class ChatSetup:
         packs = self._doors.library().packs
         control = await self._doors.agent_control()
         choices: list[str] = []
-        for workspace in self._projects(principal, chat):
+        for workspace in self.projects(principal, chat):
             role = principal.role_in(workspace.workspace_id)
-            if not _may(role, self._clock(), Operation.ASSIGN_AGENT, Operation.RESUME):
+            if not may(role, self._clock(), Operation.ASSIGN_AGENT, Operation.RESUME):
                 continue
             given = await control.given(workspace.workspace_id)
             choices += [f"{workspace.slug}{SEP}{p.id}" for p in packs if p.id not in given]
@@ -236,8 +238,8 @@ class ChatSetup:
     async def _offer_connect(self, principal: Principal, chat: str | None) -> tuple[str, ...] | None:
         choices = [
             f"{workspace.slug}{SEP}{connector}"
-            for workspace in self._projects(principal, chat)
-            if _may(principal.role_in(workspace.workspace_id), self._clock(), Operation.CONNECT_CONNECTOR)
+            for workspace in self.projects(principal, chat)
+            if may(principal.role_in(workspace.workspace_id), self._clock(), Operation.CONNECT_CONNECTOR)
             for connector, _ in self._doors.connectors(workspace.slug)
         ]
         say(self._log, "chat_setup_offered", kind=CONNECT_OPEN, count=len(choices))
@@ -303,7 +305,7 @@ class ChatSetup:
     async def _add_agent(
         self, principal: Principal, chat: str | None, target: str, signed: datetime | None
     ) -> str:
-        workspace = await self._project_of(principal, chat, target)
+        workspace = await self.project_of(principal, chat, target)
         _, role_id = split_target(target)
         pack = self._doors.library().get(role_id)
         if workspace is None:  # outside this person's walls now, or not this chat's project
@@ -331,8 +333,10 @@ __all__ = [
     "CONNECT_ASKED",
     "CONNECT_OPEN",
     "PROJECT_CREATE",
+    "SEP",
     "ChatSetup",
     "SetupDoors",
+    "may",
     "project_name",
     "split_target",
     "usd",

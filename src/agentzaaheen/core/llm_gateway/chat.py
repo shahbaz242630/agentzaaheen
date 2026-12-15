@@ -359,7 +359,7 @@ class FactChat:
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
         raise AssertionError("unreachable: the last step always answers")  # pragma: no cover
 
-    async def _run(  # one return per refusal, then the result
+    async def _run(  # noqa: PLR0911  # one return per refusal, then the result
         self, tools: dict[str, Tool], name: str, arg: str, *, board: bool, wants: list[ToolCall]
     ) -> tuple[str, str | None]:
         """The wrapped result to show the model, and a label for ``used`` (``None`` if refused)."""
@@ -368,6 +368,12 @@ class FactChat:
             say(self._log, "chat_tool_refused", reason="unknown_tool")  # never the asked-for name
             allowed = ", ".join(tools)
             return wrap_result("refused", f"There is no tool '{name}'. Tools: {allowed}.", trusted=True), None
+        if tool.resolve is not None:  # free text, matched against the closed list made for this person
+            found, why = tool.resolve(arg)
+            if found is None:
+                say(self._log, "chat_tool_refused", tool=name, reason="choice_not_found")
+                return wrap_result(name, why, trusted=True), None
+            arg = found
         if not tool.allows(arg):
             say(self._log, "chat_tool_refused", tool=name, reason="choice_not_allowed")
             allowed = tool.allowed_words()

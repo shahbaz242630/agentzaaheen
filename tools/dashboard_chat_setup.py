@@ -1,24 +1,36 @@
-"""The chat's setup helper on this laptop (ADR-SEC-021): its kinds, over the dashboard's own doors.
+"""The chat's setup helper on this laptop (ADR-SEC-021, amended): its kinds, over the dashboard's doors.
 
 The kinds are made before the database opens and before the project list and
 the Connect catalogue exist, so the doors are bound as each part is ready
 (:meth:`LaptopSetupDoors.bind_switches`, :meth:`LaptopSetupDoors.bind`). Until
 then the kinds offer nothing: the chat simply has no setup tools yet.
+
+The amendment's kinds (``policy.chat_manage``: switch an agent, set its cap,
+mark an email) use the same doors; an email is marked through the Email tab's
+own desk (:class:`~agentzaaheen.core.api.email_needs_you.EmailNeedsYouDesk`), so
+its audit entry and its repeat group are the tab's.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
+from uuid import UUID
 
 from agentzaaheen.core.api.connections import offered
+from agentzaaheen.core.api.email_needs_you import NOT_ALLOWED, EmailNeedsYouDesk, why_flagged
+from agentzaaheen.core.api.emails_waiting import HOME_WAITING_WINDOW
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
-from agentzaaheen.core.policy import AgentControl, WorkspaceControl
+from agentzaaheen.core.policy import AgentControl, Principal, WorkspaceControl
 from agentzaaheen.core.policy.chat_allow import ActionKind
+from agentzaaheen.core.policy.chat_manage import MAX_EMAILS, ChatManage, WaitingEmail
 from agentzaaheen.core.policy.chat_setup import ChatSetup
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.store import WorkspaceRow
+from agentzaaheen.core.store.email_marks import EmailMark
+from agentzaaheen.core.store.email_report import EmailReportRows
+from tools import laptop_db
 from tools.dashboard_switches import LaptopSwitches
 
 Catalogue = Callable[[], Mapping[str, ConnectSpec]]
@@ -27,15 +39,18 @@ Catalogue = Callable[[], Mapping[str, ConnectSpec]]
 class LaptopSetupDoors:
     """What the setup kinds read and change, bound late (see the module text)."""
 
-    def __init__(self, library: RoleLibrary) -> None:
+    def __init__(self, library: RoleLibrary, clock: Callable[[], datetime] | None = None) -> None:
         self._library = library
+        self._clock = clock or (lambda: datetime.now(UTC))
         self._switches: LaptopSwitches | None = None
+        self._emails: EmailNeedsYouDesk | None = None
         self._directory: WorkspaceDirectory | None = None
         self._catalogue: Catalogue | None = None
 
     def bind_switches(self, switches: LaptopSwitches) -> None:
-        """Use these switches' agents and projects (the laptop database)."""
+        """Use these switches' agents, projects and emails (the laptop database)."""
         self._switches = switches
+        self._emails = EmailNeedsYouDesk(switches.database, laptop_db.LAPTOP_TENANT, clock=self._clock)
 
     def bind(self, directory: WorkspaceDirectory, catalogue: Catalogue | None) -> None:
         """Use the dashboard's own project list, and the Connect screen's catalogue (``None``: no Connect)."""
@@ -71,6 +86,32 @@ class LaptopSetupDoors:
         if self._directory is not None:
             self._directory.replace(await (await self.workspace_control()).active())
 
+    async def waiting_emails(self, workspace_id: UUID) -> list[WaitingEmail]:
+        """The project's email groups waiting for a person, as the Email tab lists them (our words only)."""
+        database = await self._ready().database()
+        rows = EmailReportRows(database.scoped(laptop_db.LAPTOP_TENANT, workspace_id))
+        found = await rows.needs_you(since=self._clock() - HOME_WAITING_WINDOW, limit=MAX_EMAILS)
+        return [
+            WaitingEmail(
+                message_id=g.message_id,
+                mail_class=g.mail_class,
+                received_at=g.received_at,
+                repeats=g.repeats,
+                why=why_flagged(g.mail_class, g.rule_ids, g.model_outcome),
+            )
+            for g in found.groups
+        ]
+
+    async def mark_email(
+        self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
+    ) -> int | None:
+        """Mark the email's group through the Email tab's own desk (its audit entry); ``None``: may not."""
+        self._ready()
+        if self._emails is None:  # pragma: no cover  # bound with the switches
+            raise RuntimeError("the chat's setup helper needs the laptop database")
+        done = await self._emails.mark(workspace_id, principal, message_id, mark)
+        return None if done.verdict == NOT_ALLOWED else done.marked
+
     def _ready(self) -> LaptopSwitches:
         if self._switches is None:
             raise RuntimeError("the chat's setup helper needs the laptop database")
@@ -80,6 +121,6 @@ class LaptopSetupDoors:
 def setup_kinds(
     library: RoleLibrary, clock: Callable[[], datetime]
 ) -> tuple[LaptopSetupDoors, tuple[ActionKind, ...]]:
-    """The setup helper's kinds and the doors to bind once each part of the dashboard is ready."""
-    doors = LaptopSetupDoors(library)
-    return doors, ChatSetup(doors, clock).kinds()
+    """The setup helper's kinds (and its amendment's) and the doors to bind once each part is ready."""
+    doors = LaptopSetupDoors(library, clock)
+    return doors, (*ChatSetup(doors, clock).kinds(), *ChatManage(doors, clock).kinds())

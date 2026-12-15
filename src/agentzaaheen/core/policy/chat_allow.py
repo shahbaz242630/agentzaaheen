@@ -39,11 +39,30 @@ template) and ``act`` (the change itself, with the time the passkey signed it).
 ``also`` lists more operations the same change needs: one passkey covers them
 all, or nothing is done. A ``link`` kind changes nothing: it only shows a card
 that opens one of our screens (audited, never asked).
+
+The next kinds (ADR-SEC-021 amendment, ``policy.chat_manage``) add three more:
+``operations_by`` (the operations depend on the target, as on the page:
+switching an agent off is a member's brake, switching it on needs an admin's
+passkey), ``stems`` (the offered choices are ``<project>/<thing>`` and the
+model adds one typed value after a ``/``, checked by ``accepts``: an agent's
+new cap) and ``resolve_by`` (a kind's own way to read the model's words, e.g.
+an email's place on the Needs you list).
+
+**The prompt never lists the choices.** An offered tool is described once (its
+``hint``); the model writes free text (``shop/sales``, ``Shop / Sales``, or just
+``sales`` in Shop's chat) and :meth:`ActionKind.resolve` matches it against the
+same closed list made for this person (exactly, or ignoring case and spaces;
+in a project's chat the project may be left out). No match, or more than one,
+is a plain sentence back to the model with at most :data:`MAX_SUGGESTIONS`
+suggestions, never an action. Only a value on the closed list becomes an ask,
+and it is judged again at answer time, as before.
 """
 
 from __future__ import annotations
 
+import difflib
 import hashlib
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -126,6 +145,16 @@ type Offer = Callable[[Principal, str | None], Awaitable[tuple[str, ...] | None]
 type Scope = Callable[[Principal, str | None, str], Awaitable[WorkspaceRow | TenantWide | None]]
 type Card = Callable[[str | None, str], Awaitable[str]]
 type Act = Callable[[Principal, str | None, str, datetime | None], Awaitable[str]]
+type ResolveBy = Callable[[str, tuple[str, ...], str | None], str | None]
+STEM = "/"  # a stem kind's target: ``<stem>/<typed value>``
+MAX_SUGGESTIONS = 3  # "did you mean" names at most this many choices
+MAX_ECHO = 80  # of the model's own words said back to it
+_AROUND_SLASH = re.compile(r"\s*/\s*")
+
+
+def plain(text: str) -> str:
+    """The model's words as a choice is written: trimmed, ``/`` without spaces, case and spaces folded."""
+    return _AROUND_SLASH.sub("/", " ".join(text.split())).casefold().replace(" ", "-")
 
 
 @dataclass(frozen=True)
@@ -158,11 +187,74 @@ class ActionKind:
     card: Card | None = None
     act: Act | None = None
     asked: str | None = None
+    operations_by: Callable[[str], tuple[Operation, ...]] | None = None
+    stems: bool = False
+    resolve_by: ResolveBy | None = None
 
     @property
     def operations(self) -> tuple[Operation, ...]:
-        """Every operation the change needs by hand."""
+        """Every operation the change needs by hand (for a kind with ``operations_by``: its strictest)."""
         return (self.operation, *self.also)
+
+    def operations_for(self, target: str) -> tuple[Operation, ...]:
+        """Every operation the change to ``target`` needs by hand (``operations_by``, else the kind's)."""
+        return self.operations if self.operations_by is None else self.operations_by(target)
+
+    def may_always_for(self, target: str) -> bool:
+        """Whether "Always allow" may ever be given for this target (see :attr:`may_always`)."""
+        return (
+            self.always
+            and self.level is Level.DRAFT
+            and not any(ACCESS[op].step_up for op in self.operations_for(target))
+        )
+
+    def once_needs_passkey_for(self, target: str) -> bool:
+        """Whether "Allow once" needs a passkey for this target (see :attr:`once_needs_passkey`)."""
+        return self.level is Level.ACT or any(ACCESS[op].step_up for op in self.operations_for(target))
+
+    def resolve(self, words: str, choices: tuple[str, ...], chat: str | None) -> tuple[str | None, str]:
+        """The one target on ``choices`` the model's ``words`` name, or ``None`` and why, in plain words."""
+        echo = words.strip()[:MAX_ECHO]
+        found = self._found(words, choices, chat)
+        if isinstance(found, str):
+            return found, ""
+        if found:
+            some = " | ".join(found[:MAX_SUGGESTIONS])
+            return None, f"'{echo}' fits more than one choice: {some}. Say which. Nothing was asked."
+        if self.accepts is not None and not self.stems and self.accepts(words):
+            return words, ""  # a typed value (a new project's name): checked as the form checks it
+        near = difflib.get_close_matches(plain(words), choices, n=MAX_SUGGESTIONS, cutoff=0.5)
+        if self.resolve_by is not None or not near:
+            return None, f"I couldn't find '{echo}'. Write it as: {self.hint}. Nothing was asked."
+        return None, f"I couldn't find '{echo}'. Did you mean: {' | '.join(near)}? Nothing was asked."
+
+    def _found(self, words: str, choices: tuple[str, ...], chat: str | None) -> str | list[str]:
+        """The one choice ``words`` name (a string), or every one they might (none, or more than one)."""
+        if self.resolve_by is not None:
+            one = self.resolve_by(words, choices, chat)
+            return one if one is not None else []
+        wanted, value = plain(words), ""
+        if self.stems:  # ``<stem>/<value>``: the stem is matched, the typed value kept as written
+            stem, sep, value = wanted.rpartition(STEM)
+            if not sep:
+                return []
+            wanted, value = stem, STEM + words.strip().rpartition(STEM)[2].strip().casefold()
+        exact = [c for c in choices if c.casefold() == wanted]
+        if not exact and chat is not None:  # in a project's chat its name may be left out
+            exact = [c for c in choices if c.casefold() == f"{chat}{STEM}{wanted}"]
+        if not exact:  # in the Board's chat too, when only one project has it
+            exact = [c for c in choices if c.casefold().partition(STEM)[2] == wanted]
+        if len(exact) != 1:
+            return exact
+        target = exact[0] + value
+        return target if self.lists(choices, target) else []
+
+    def lists(self, choices: tuple[str, ...], target: str) -> bool:
+        """Whether ``target`` is on the closed list ``choices`` made for the person (or typed as allowed)."""
+        if self.stems:
+            stem, sep, _ = target.rpartition(STEM)
+            return bool(sep) and stem in choices and self.accepts is not None and self.accepts(target)
+        return target in choices or (self.accepts is not None and self.accepts(target))
 
     @property
     def may_always(self) -> bool:
@@ -205,9 +297,15 @@ class ActionKind:
             if principal is None or principal.user_id is None:
                 return None
             choices = await offer(principal, chat)
-            if choices is None or (not choices and self.accepts is None):
+            if choices is None or (not choices and (self.accepts is None or self.stems)):
                 return None
-            return replace(tool, choices=choices)
+            # Described once, never with every choice listed: the model's words are matched to the list.
+            return replace(
+                tool,
+                choices=(),
+                accepts=lambda arg: self.lists(choices, arg),
+                resolve=lambda words: self.resolve(words, choices, chat),
+            )
 
         return replace(tool, offer=offered)
 
@@ -383,9 +481,7 @@ class ChatAllowControl:
             listed = target in kind.choices
         else:
             choices = await kind.offer(principal, _chat(place))
-            listed = choices is not None and (
-                target in choices or (kind.accepts is not None and kind.accepts(target))
-            )
+            listed = choices is not None and kind.lists(choices, target)
         return listed and await self._where(principal, place, kind, target) is not None
 
     async def _where(self, principal: Principal, place: Place, kind: ActionKind, target: str) -> Place | None:
@@ -422,7 +518,7 @@ class ChatAllowControl:
             await self._audit(principal, linked, place, kind, target, uuid4(), now, action="link")
             return Outcome(kind.kind, says, link=target)
         grant = None
-        if kind.may_always and not tainted:
+        if kind.may_always_for(target) and not tainted:
             grant = await self._rows(place).live(principal.actor, kind.kind, target, now)
         if grant is not None and await self._may_by_hand(principal, place, kind, target, now):
             say(
@@ -460,7 +556,7 @@ class ChatAllowControl:
             return {}
         if answer is Answer.ALWAYS:
             purpose = always_purpose(ask_id, pending.kind.kind, pending.target)
-        elif answer is Answer.ONCE and pending.kind.once_needs_passkey:
+        elif answer is Answer.ONCE and pending.kind.once_needs_passkey_for(pending.target):
             purpose = once_purpose(ask_id, pending.kind.kind, pending.target)
         else:
             return {}
@@ -531,25 +627,23 @@ class ChatAllowControl:
         The walls and the role are judged again now, for where the target is (never only at ask time).
         """
         kind = pending.kind
-        if answer is Answer.ALWAYS and not kind.may_always:
+        operations = kind.operations_for(pending.target)
+        if answer is Answer.ALWAYS and not kind.may_always_for(pending.target):
             return AllowVerdict.NEVER_ALWAYS
         if not await self._askable(principal, pending.place, kind, pending.target):
             return AllowVerdict.NOT_ALLOWED  # off the closed list now, or outside this person's walls
         where = await self._where(principal, pending.place, kind, pending.target)
         role = None if where is None else self._role(principal, where)
         if answer is Answer.ALWAYS:
-            if role is None or not _signed_may(
-                role, (Operation.ALWAYS_ALLOW_CHAT_ACTION, *kind.operations), now
-            ):
+            if role is None or not _signed_may(role, (Operation.ALWAYS_ALLOW_CHAT_ACTION, *operations), now):
                 return AllowVerdict.NOT_ALLOWED
             purpose = always_purpose(pending.ask_id, kind.kind, pending.target)
-        elif not kind.once_needs_passkey:
+        elif not kind.once_needs_passkey_for(pending.target):
             allowed = role is not None and all(
-                authorize(role, op, Channel.DASHBOARD, step_up_at=None, now=now).allowed
-                for op in kind.operations
+                authorize(role, op, Channel.DASHBOARD, step_up_at=None, now=now).allowed for op in operations
             )
             return None if allowed else AllowVerdict.NOT_ALLOWED
-        elif role is None or not _signed_may(role, kind.operations, now):
+        elif role is None or not _signed_may(role, operations, now):
             return AllowVerdict.NOT_ALLOWED
         else:
             purpose = once_purpose(pending.ask_id, kind.kind, pending.target)
@@ -750,7 +844,8 @@ class ChatAllowControl:
         where = await self._where(principal, place, kind, target)
         role = None if where is None else self._role(principal, where)
         return role is not None and all(
-            authorize(role, op, Channel.DASHBOARD, step_up_at=None, now=now).allowed for op in kind.operations
+            authorize(role, op, Channel.DASHBOARD, step_up_at=None, now=now).allowed
+            for op in kind.operations_for(target)
         )
 
     async def _audit(  # noqa: PLR0913, PLR0917  # each is a separate audit field
