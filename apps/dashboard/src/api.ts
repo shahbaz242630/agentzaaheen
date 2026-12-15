@@ -1233,6 +1233,9 @@ export const NameCheck = z.strictObject({
 export type NameCheck = z.infer<typeof NameCheck>;
 const TypedNames = z.strictObject({ names: count, prints: count, new: count, page: NameCheck });
 export type TypedNames = z.infer<typeof TypedNames>;
+// What taking names off the list gave (15 Dec 2026): counts only, and the panel after it.
+const RemovedNames = z.strictObject({ names: count, removed: count, page: NameCheck });
+export type RemovedNames = z.infer<typeof RemovedNames>;
 export type ModelHosts = z.infer<typeof ModelHosts>;
 // What one Test found: our own codes and counts, and the names the host lists (never an answer or a body).
 export const HostTest = z.strictObject({
@@ -2042,6 +2045,14 @@ export const api = {
   confirmNoNamesOptions: async () => (await postJson("/api/name-check/no-names/options", {}, PasskeyOptions)).options,
   confirmNoNames: (credential?: unknown) => postJson("/api/name-check/no-names/confirm", { credential }, NameCheck),
   withdrawNoNames: () => postJson("/api/name-check/no-names/withdraw", {}, NameCheck),
+  // Taking names that are not customers off every project's list (owner only, their own passkey signs exactly
+  // those names): typed one per line, or the names automated and own-team mail gave. Answers counts only.
+  removeNamesOptions: async (names: string) =>
+    (await postJson("/api/name-check/remove/options", { names }, PasskeyOptions)).options,
+  removeNames: (names: string, credential?: unknown) =>
+    postJson("/api/name-check/remove", { names, credential }, RemovedNames),
+  removeSendersOptions: async () => (await postJson("/api/name-check/remove-senders/options", {}, PasskeyOptions)).options,
+  removeSenders: (credential?: unknown) => postJson("/api/name-check/remove-senders", { credential }, RemovedNames),
   saveSettings: (values: SettingsValues, credential?: unknown) =>
     postJson("/api/settings", { ...values, credential }, TenantSettings),
   // The site address: setting, changing or clearing it (empty) answers `site.needs_passkey` until the owner's

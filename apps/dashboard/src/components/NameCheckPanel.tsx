@@ -6,12 +6,24 @@
 // names typed one per line (the text goes to the server once and is cleared from the page).
 // While the list holds no names, every email reply is held (Chairman, 8 Dec 2026): the panel says so plainly, and
 // the owner alone may confirm "we have no customer names" with their own passkey; an admin can take it back.
-import { CircleCheck, Fingerprint, Plus, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
+// Names that are not customers (a company that emailed, one of your own team) the owner takes off every project's
+// list with their own passkey (15 Dec 2026): typed one per line, or the names automated and team mail gave. The
+// answer is a count only.
+import {
+  CircleCheck,
+  Eraser,
+  Fingerprint,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  TriangleAlert,
+} from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type NameCheck, type NameProject } from "../api";
 import { ago } from "../format";
-import { PASSKEY_PROBLEM, PasskeyProblem, confirmNoNamesWithPasskey } from "../passkey";
+import { PASSKEY_PROBLEM, PasskeyProblem, confirmNoNamesWithPasskey, removeNamesWithPasskey } from "../passkey";
 import { BADGE, BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_ALERT, NOTE_PLAIN, NOTE_WARN } from "./ui/controlStyles";
 import { Panel } from "./ui/Panel";
 import { StateTag } from "./ui/StateTag";
@@ -37,6 +49,12 @@ const PROBLEM: Record<string, string> = {
 // Saying there are no customer names is the owner's alone (with their own passkey).
 const CONFIRM_PROBLEM: Record<string, string> = {
   "name_check.not_allowed": "Only the owner can confirm that there are no customer names, with their own passkey.",
+  "passkey.no_passkey": "There is no passkey here to confirm with. Set up your passkey first.",
+};
+
+// Taking names off is the owner's alone (with their own passkey).
+const REMOVE_PROBLEM: Record<string, string> = {
+  "name_check.not_allowed": "Only the owner can take names off the list, with their own passkey.",
   "passkey.no_passkey": "There is no passkey here to confirm with. Set up your passkey first.",
 };
 
@@ -99,6 +117,64 @@ function EmptyList({ page, busy, onConfirm, onWithdraw }: EmptyListProps) {
 
 function codes(n: number): string {
   return n === 1 ? "1 code" : `${n.toLocaleString("en")} codes`;
+}
+
+interface NotCustomersProps {
+  busy: boolean;
+  onRemove: (names: string | null) => Promise<boolean>;
+}
+
+// Names that are not customers: taken off every project's list, so text naming them is no longer stopped.
+function NotCustomers({ busy, onRemove }: NotCustomersProps) {
+  const [text, setText] = useState("");
+  const fieldId = useId();
+  return (
+    <div className="flex flex-col gap-2 border-t border-line px-4 py-3">
+      <label htmlFor={fieldId} className={LABEL}>
+        Names that are not customers
+      </label>
+      <p className="text-[12.5px] text-muted">
+        This list stops customer names reaching cloud models. If a company or one of your own team got on it by
+        mistake, type them here, one per line, to take them off every project.
+      </p>
+      <textarea
+        id={fieldId}
+        className={`${FIELD} min-h-20`}
+        value={text}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => {
+          setText(event.target.value);
+        }}
+      />
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={BUTTON}
+          disabled={busy || text.trim() === ""}
+          onClick={() => {
+            void onRemove(text).then((removed) => {
+              if (removed) setText("");
+            });
+          }}
+        >
+          <Eraser className="size-3.5" aria-hidden="true" />
+          Remove
+        </button>
+        <button
+          type="button"
+          className={BUTTON_GHOST}
+          disabled={busy}
+          onClick={() => {
+            void onRemove(null);
+          }}
+        >
+          Remove automated and team senders
+        </button>
+      </div>
+      <p className="text-[12.5px] text-muted">The owner only, with their own passkey. The names are not kept.</p>
+    </div>
+  );
 }
 
 interface ProjectProps {
@@ -374,6 +450,25 @@ export function NameCheckPanel({ focus = false }: { focus?: boolean }) {
               />
             ))}
           </ul>
+        )}
+        {page !== null && page.switches && page.on && (
+          <NotCustomers
+            busy={busy}
+            onRemove={async (names) => {
+              let said = "";
+              const ok = await change(
+                async () => {
+                  const removed = await removeNamesWithPasskey(names);
+                  said = `Removed ${removed.removed.toLocaleString("en")}.`;
+                  return removed.page;
+                },
+                null,
+                REMOVE_PROBLEM,
+              );
+              if (ok) setDone(said);
+              return ok;
+            }}
+          />
         )}
       </Panel>
     </div>

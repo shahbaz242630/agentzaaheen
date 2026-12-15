@@ -2560,6 +2560,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "and replies that named them refused; each name was turned into a code to find its fingerprints and "
         "the text was not kept. The audit log keeps the same counts.",
     ),
+    "name_check_removed_everywhere": LogEvent(
+        "info",
+        what="The owner's request to take names off every project's customer-name list ({how}) ended as "
+        "{verdict}: {count} names, {removed} fingerprints removed across {checked} projects.",
+        why="Names that were never customers' (a company that emailed us, our own people) stop cloud chats "
+        "and replies that name them; the owner signed the change with their own passkey from Customize, "
+        "Customer names. Only counts are kept: the names were turned into codes and dropped.",
+    ),
     "name_check_typed": LogEvent(
         "info",
         what="Names typed under Customize, Customer names ended as {verdict}: {count} lines, {changes} new "

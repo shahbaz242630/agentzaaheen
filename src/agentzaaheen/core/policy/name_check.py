@@ -32,6 +32,10 @@ from a terminal; here a customer's admin does it alone:
   kept; :meth:`NameCheck.remove_names` is the owner's, with their own passkey
   (``REMOVE_CUSTOMER_NAMES``). Only whole-name fingerprints go
   (:func:`whole_prints`). Audited as ``name_check.removed`` with counts only.
+  From the dashboard (15 Dec 2026) the owner takes typed names, or the
+  senders' names the terminal's ``--automated-senders`` finds, off every
+  project's list at once (:meth:`NameCheck.remove_everywhere`), after their own
+  passkey signed exactly that change (:meth:`NameCheck.removal_options`).
 
 More names only make every check stricter, so filling needs no passkey;
 it is an admin's (``TURN_ON_NAME_CHECK``, ``FILL_NAME_CHECK``). Logs and audit
@@ -50,6 +54,7 @@ back from its audit entry (``name_check.filled``), so no table is needed.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -188,6 +193,11 @@ class RemovedCount:
 
 
 _NONE_REMOVED = RemovedCount(0, 0, 0)
+
+
+def _lines(names: Iterable[str]) -> list[str]:
+    """Each name once, trimmed, in the order given; blank lines dropped."""
+    return list(dict.fromkeys(name.strip() for name in names if name.strip()))
 
 
 def whole_prints(names: Iterable[str], printer: KeyedPrinter) -> set[NamePrint]:
@@ -530,7 +540,7 @@ class NameCheck:
         nothing is audited: the count says how many would go. Only counts are said or audited, never a name.
         """
         now = self._clock()
-        lines = list(dict.fromkeys(name.strip() for name in names if name.strip()))
+        lines = _lines(names)
         verdict, counted = await self._removed(workspace_id, lines, dry_run)
         del lines  # the names go no further than this call
         await self._said_removed(workspace_id, verdict, counted, actor, now, dry_run=dry_run)
@@ -563,6 +573,116 @@ class NameCheck:
             names = [name for name in machines if not whole_prints([name], printer) & by_people]
             names += await self._members(db)
         return await self.remove(workspace_id, names, actor=actor, dry_run=dry_run)
+
+    # ---- the owner takes names off every project's list from the dashboard (15 Dec 2026)
+
+    def _removable(
+        self, principal: Principal, text: str | None, now: datetime
+    ) -> KeyedPrinter | NameCheckVerdict:
+        """The key names may be taken off with now (as if signing at ``now``), or why not."""
+        if not authorize(
+            principal.role, Operation.REMOVE_CUSTOMER_NAMES, Channel.DASHBOARD, step_up_at=now, now=now
+        ).allowed:
+            return NameCheckVerdict.NOT_ALLOWED
+        printer = self._key.printer
+        if printer is None:
+            return NameCheckVerdict.OFF
+        if text is not None:
+            lines = _lines(text.splitlines())
+            if not lines:
+                return NameCheckVerdict.NO_NAMES
+            if len(lines) > MAX_TYPED_NAMES or sum(len(line) for line in lines) > MAX_TYPED_CHARS:
+                return NameCheckVerdict.TOO_MANY
+        return printer
+
+    def _removal_purpose(self, printer: KeyedPrinter, text: str | None) -> str:
+        """The challenge's purpose: exactly these names (their fingerprints, never the names) and this key.
+
+        ``text`` ``None``: the senders' way (the names are worked out here, so only the way is named).
+        """
+        digest = hashlib.sha256(printer.key_id.encode())
+        if text is None:
+            digest.update(b"\x00senders")
+        else:
+            found = whole_prints(_lines(text.splitlines()), printer)
+            for kind, value in sorted((p.kind.value, p.print) for p in found):
+                digest.update(b"\x00" + kind.encode() + b"\x00" + value)
+        return f"step:remove_names:{self._tenant}:{digest.hexdigest()[:32]}"
+
+    async def removal_options(self, text: str | None, principal: Principal) -> dict[str, object]:
+        """Options for the owner's own passkey to take these names (or the senders') off every list."""
+        found = self._removable(principal, text, self._clock())
+        if isinstance(found, NameCheckVerdict):
+            raise PasskeyError(found.value)
+        signer = await self._signer()
+        if signer is None:
+            raise PasskeyError(NameCheckVerdict.NO_VAULT.value)
+        return await signer.step_up_options(self._removal_purpose(found, text), by=principal)
+
+    async def remove_everywhere(
+        self, text: str | None, credential: dict[str, object] | None, principal: Principal
+    ) -> tuple[NameCheckVerdict, RemovedCount]:
+        """Take names off every project's list (archived ones too), once the owner's own passkey signed it.
+
+        ``text``: names typed one per line; ``None``: the names automated, list and own mail gave, and our
+        own people's (:meth:`remove_not_customers`). Each project's removal is audited on its own
+        (``name_check.removed``, counts only); a refusal is audited once, for no project.
+        """
+        now = self._clock()
+        how = "senders" if text is None else "typed"
+        verdict = await self._signed_removal(text, credential, principal, now)
+        if verdict is not NameCheckVerdict.DONE:
+            if verdict is not NameCheckVerdict.NEEDS_PASSKEY:
+                say(self._log, "name_check_removed_everywhere", verdict=verdict.value, how=how, count=0,
+                    removed=0, checked=0)  # fmt: skip
+                await self._audit(REMOVED, verdict, principal.actor, now, None, {"names": 0, "removed": 0})
+            return verdict, _NONE_REMOVED
+        rows = WorkspaceRows((await self._database()).scoped(self._tenant))
+        projects = [*await rows.workspaces(), *await rows.archived()]
+        names = prints = removed = 0
+        for project in projects:
+            if text is None:
+                ended, counted = await self.remove_not_customers(project.workspace_id, actor=principal.actor)
+                names += counted.names
+            else:
+                typed = text.splitlines()
+                ended, counted = await self.remove(project.workspace_id, typed, actor=principal.actor)
+                names = max(names, counted.names)
+            if ended is NameCheckVerdict.OFF:  # the key was taken away meanwhile: nothing more can go
+                verdict = ended
+                break
+            prints, removed = prints + counted.prints, removed + counted.removed
+        say(self._log, "name_check_removed_everywhere", verdict=verdict.value, how=how, count=names,
+            removed=removed, checked=len(projects))  # fmt: skip
+        return verdict, RemovedCount(names, prints, removed)
+
+    async def _signed_removal(  # noqa: PLR0911  # one return per rule
+        self, text: str | None, credential: dict[str, object] | None, principal: Principal, now: datetime
+    ) -> NameCheckVerdict:
+        found = self._removable(principal, text, now)
+        if isinstance(found, NameCheckVerdict):
+            return found
+        signer = await self._signer()
+        if signer is None or principal.user_id is None:
+            return NameCheckVerdict.NO_VAULT
+        if credential is None:
+            return NameCheckVerdict.NEEDS_PASSKEY
+        signed = await signer.step_up(self._removal_purpose(found, text), credential, by=principal)
+        if signed is None:
+            return NameCheckVerdict.PASSKEY_FAILED
+        # Judged again at the signature (made after this request began): still the owner, with a fresh
+        # signature, and the same key.
+        if not authorize(
+            principal.role,
+            Operation.REMOVE_CUSTOMER_NAMES,
+            Channel.DASHBOARD,
+            step_up_at=signed,
+            now=max(self._clock(), signed),
+        ).allowed:
+            return NameCheckVerdict.NOT_ALLOWED
+        if self._key.printer is None or self._key.printer.key_id != found.key_id:
+            return NameCheckVerdict.OFF
+        return NameCheckVerdict.DONE
 
     async def _removed(
         self, workspace_id: UUID, lines: list[str], dry_run: bool

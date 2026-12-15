@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type NameCheck, type NameProject } from "../api";
 import { NameCheckPanel } from "./NameCheckPanel";
 
-const passkey = vi.hoisted(() => ({ confirm: vi.fn() }));
+const passkey = vi.hoisted(() => ({ confirm: vi.fn(), remove: vi.fn() }));
 vi.mock("../passkey", async (original) => ({
   ...(await original<typeof import("../passkey")>()),
   confirmNoNamesWithPasskey: passkey.confirm,
+  removeNamesWithPasskey: passkey.remove,
 }));
 
 const EXPLAINS =
@@ -74,6 +75,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   passkey.confirm.mockReset();
+  passkey.remove.mockReset();
 });
 
 describe("the Customer names panel (white label G24)", () => {
@@ -241,5 +243,49 @@ describe("the Customer names panel (white label G24)", () => {
     expect(await screen.findByText("6 codes")).toBeInTheDocument();
     expect(screen.queryByText(/Empty list/)).toBeNull();
     expect(screen.queryByText(/Owner confirmed/)).toBeNull();
+  });
+
+  it("takes names that are not customers off with the owner's passkey and says only how many", async () => {
+    serve({ "GET /api/name-check": [page(true, [SHOP])] });
+    passkey.remove.mockResolvedValue({ names: 2, removed: 3, page: page(true, [{ ...SHOP, prints: 3 }]).body });
+    render(<NameCheckPanel />);
+    expect(await screen.findByText(/stops customer names reaching cloud models/)).toBeInTheDocument();
+    const remove = screen.getByRole("button", { name: "Remove" });
+    expect(remove).toBeDisabled();
+    const box = screen.getByLabelText("Names that are not customers");
+    fireEvent.change(box, { target: { value: `${TYPED}\nExample Vendor` } });
+    fireEvent.click(remove);
+    expect(await screen.findByRole("status")).toHaveTextContent("Removed 3.");
+    expect(passkey.remove).toHaveBeenCalledWith(`${TYPED}\nExample Vendor`);
+    expect(screen.getByLabelText("Names that are not customers")).toHaveValue("");
+    expect(screen.getByText("3 codes")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(TYPED);
+  });
+
+  it("removes the automated and team senders' names the same way", async () => {
+    serve({ "GET /api/name-check": [page(true, [SHOP])] });
+    passkey.remove.mockResolvedValue({ names: 4, removed: 1234, page: page(true, [SHOP]).body });
+    render(<NameCheckPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove automated and team senders" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Removed 1,234.");
+    expect(passkey.remove).toHaveBeenCalledWith(null);
+  });
+
+  it("tells an admin only the owner may take names off, and keeps the typed names", async () => {
+    serve({ "GET /api/name-check": [page(true, [SHOP])] });
+    passkey.remove.mockRejectedValue(new ApiError("/api/name-check/remove/options", 409, "name_check.not_allowed"));
+    render(<NameCheckPanel />);
+    const box = await screen.findByLabelText("Names that are not customers");
+    fireEvent.change(box, { target: { value: "Example Vendor" } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only the owner can take names off the list");
+    expect(screen.getByLabelText("Names that are not customers")).toHaveValue("Example Vendor");
+  });
+
+  it("offers no removal while the check is off", async () => {
+    serve({ "GET /api/name-check": [page(false)] });
+    render(<NameCheckPanel />);
+    expect(await screen.findByText("Name check off")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Names that are not customers")).toBeNull();
   });
 });
