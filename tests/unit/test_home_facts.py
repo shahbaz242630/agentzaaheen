@@ -301,7 +301,8 @@ def test_read_from_every_source_it_counts_and_never_copies_words() -> None:
         "Changes today (2030-01-02):\n  - Alpha Vault: health changed 1x, site down 1x, site back up 1x"
         in text
     )
-    assert "Yesterday (daily summary of 2030-01-02; counts only):\n  - Alpha Vault: needs you now" in text
+    yesterday = "Yesterday's actions and events (daily summary of 2030-01-02; counts only):"
+    assert f"{yesterday}\n  - Alpha Vault: needs you now" in text
     assert "Revenue (no weekly figure is kept" in text
     assert not any(secret in text for secret in SECRETS)
 
@@ -310,7 +311,7 @@ def test_a_projects_chat_has_no_revenue_section_and_no_customize_requests() -> N
     projects, *_ = busy_portfolio()
     text = asyncio.run(HomeFacts().text(projects[:1], revenue=False))
     assert text == (
-        "Yesterday:\n  - Alpha Vault: no summary yet\nChanges today: none\n"
+        "Yesterday's actions and events:\n  - Alpha Vault: no summary yet\nChanges today: none\n"
         "Escalated to you (Action required; emails from the last 7 days):\n"
         "  - Alpha Vault: urgent health; 3 escalated for review"
     )
@@ -329,7 +330,7 @@ def test_a_source_that_cannot_be_read_says_so_and_is_logged(capsys: pytest.Captu
         emails=FakeEmails(fail=True),
     )
     text = asyncio.run(facts.text(projects[:1], requests))
-    assert "Yesterday (daily summaries): could not check" in text
+    assert "Yesterday's actions and events (daily summaries): could not check" in text
     assert "Changes today: could not check" in text
     assert "proposals could not check; emails could not check" in text
     assert "Customize requests: could not check" in text
@@ -372,7 +373,7 @@ def test_yesterday_says_when_a_summary_is_missing_unreadable_or_older() -> None:
     broken = SummaryRow(day=DAY, made_at=NOW, facts={"not": "a summary"})
     older = heavy_summary("charlie", "Charlie").model_copy(update={"day": DAY - timedelta(days=3)})
     lines = yesterday_lines([first, second, third], {"alpha": broken, "charlie": row(older)})
-    assert lines[0] == "Yesterday (daily summary of 2030-01-02; counts only):"
+    assert lines[0] == "Yesterday's actions and events (daily summary of 2030-01-02; counts only):"
     assert lines[1:3] == ["  - Alpha: unreadable", "  - Bravo: no summary yet"]
     assert lines[3].startswith("  - Charlie (2029-12-30): needs you now")
 

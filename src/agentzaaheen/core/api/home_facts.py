@@ -116,10 +116,11 @@ def yesterday_lines(projects: Sequence[Project], newest: Mapping[str, SummaryRow
     The day is said once, in the heading; a project whose newest summary is older says its own.
     """
     if newest is None:
-        return [f"Yesterday (daily summaries): {_NOT_CHECKED}"]
+        return [f"Yesterday's actions and events (daily summaries): {_NOT_CHECKED}"]
     rows = {p.workspace.slug: newest[p.workspace.slug] for p in projects if p.workspace.slug in newest}
     day = max((r.day for r in rows.values()), default=None)
-    lines = [f"Yesterday (daily summary of {day.isoformat()}; counts only):" if day else "Yesterday:"]
+    heading = "Yesterday's actions and events"  # the words people ask with ("summarise yesterday's actions")
+    lines = [f"{heading} (daily summary of {day.isoformat()}; counts only):" if day else f"{heading}:"]
     for project in projects:
         row = rows.get(project.workspace.slug)
         if row is None:

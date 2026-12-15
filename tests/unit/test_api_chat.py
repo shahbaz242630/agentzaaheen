@@ -244,7 +244,7 @@ def test_the_boards_chat_can_answer_its_suggested_questions() -> None:
     )
     post(TestClient(app, base_url="http://127.0.0.1"), QUESTION, path=BOARD)
     facts = chat.asked[0][1]
-    assert "Yesterday:" in facts
+    assert "Yesterday's actions and events" in facts
     assert "Changes today: none" in facts
     assert (
         "  - Zaaheen: 2 escalated for review; 2 proposals to approve; 4 emails need a person (1 severe)"
