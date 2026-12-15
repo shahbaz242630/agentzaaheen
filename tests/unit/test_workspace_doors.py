@@ -68,6 +68,9 @@ DOORS = {
     # The chat's email.mark (ADR-SEC-021 amended): the Needs you list of one project from the server's own
     # list, after the chat's offer judged the person's walls and role there; marks go through the desk above.
     "tools/dashboard_chat_setup.py",
+    # Agents' work notes on the Messages board (ADR-049 slice a): the workspace is the task's own, from the
+    # agent_tasks row the task worker already read behind that workspace's wall; the note is kept there.
+    "src/agentzaaheen/core/runner/work_posts.py",
     # The Claude key's slot: always the fixed Agent Zaaheen workspace (Chairman, 25 Oct 2026), never chosen.
     "tools/vault_key.py",
     # Our model's key, sealed by the server's one-time import (--model-key): that same fixed Agent Zaaheen

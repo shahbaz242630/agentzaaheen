@@ -219,16 +219,20 @@ class WorkBoard:
         message: BoardMessage | None,
     ) -> None:
         """One line and one audit entry, as for every agent post (never the note's words)."""
-        event, action, code = _SAID[verdict]
-        say(
-            self._log,
-            event,
-            workspace=workspace,
-            role=role,
-            stage=note.step.value,
-            run_id=str(note.task_id),
-            channel=BoardChannel.PROJECT.value,
-        )
+        _, action, code = _SAID[verdict]
+        fields = {
+            "workspace": workspace,
+            "role": role,
+            "stage": note.step.value,
+            "run_id": str(note.task_id),
+            "channel": BoardChannel.PROJECT.value,
+        }
+        if verdict is NoteVerdict.POSTED:  # each event by its literal name (tests/unit/test_log_events.py)
+            say(self._log, "agent_work_noted", **fields)
+        elif verdict is NoteVerdict.HELD_BACK:
+            say(self._log, "agent_work_note_held_back", **fields)
+        else:
+            say(self._log, "agent_work_note_refused", **fields)
         details: dict[str, str | int | bool | None] = {
             "agent_id": str(note.agent_id),
             "run_id": str(note.task_id),
