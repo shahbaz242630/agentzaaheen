@@ -116,9 +116,11 @@ def test_an_asked_agent_reads_our_server_passages_and_then_nothing_outbound(
     assert "gate.split_run_required" in model.seen[2][-1]["content"]
     (finding,) = found
     assert finding["data_class"] == "customer-pii"  # never to a cloud model
-    ((channel, customer_side),) = board
-    assert customer_side  # its note is customer side, never in "board" (whose readers run on Claude)
-    assert channel != "board"
+    # The run's own note, plus its task's "started" and "finished" notes (ADR-049 slice a).
+    assert len(board) == 3
+    assert all(channel != "board" for channel, _ in board)  # never in "board" (whose readers run on Claude)
+    # The run read the folder's private passages: its note and the "finished" note are customer side.
+    assert sum(customer_side for _, customer_side in board) >= 2
 
 
 def test_a_project_with_only_a_local_only_folder_gives_no_folder_tool(
