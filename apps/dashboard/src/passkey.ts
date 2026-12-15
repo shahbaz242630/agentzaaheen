@@ -1,7 +1,16 @@
 // Windows Hello through the browser's own WebAuthn (ADR-SEC-007, ADR-SEC-010). The server
 // makes the options and checks the answers; this file only hands them over.
 // It uses the browser's JSON helpers (Chrome and Edge 129+), so no library.
-import { ApiError, api, type Decided, type NameCheck, type PasskeysPage, type RegistryPage, type SendResult } from "./api";
+import {
+  ApiError,
+  api,
+  type Decided,
+  type NameCheck,
+  type PasskeysPage,
+  type RegistryPage,
+  type RemovedNames,
+  type SendResult,
+} from "./api";
 
 export class PasskeyProblem extends Error {
   constructor(readonly reason: "unsupported" | "wrong_address" | "cancelled") {
@@ -180,6 +189,19 @@ export async function confirmNoNamesWithPasskey(): Promise<NameCheck> {
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
   return api.confirmNoNames(asJson(credential));
+}
+
+// The owner takes names that are not customers off every project's list (15 Dec 2026): the server first says
+// whether they may (the owner, the check on, the names sound); then their own passkey signs exactly those names
+// (or, with null, the names automated and own-team mail gave).
+export async function removeNamesWithPasskey(names: string | null): Promise<RemovedNames> {
+  ready();
+  const options = names === null ? await api.removeSendersOptions() : await api.removeNamesOptions(names);
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(
+    options as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const credential = asJson(await windowsHello(() => navigator.credentials.get({ publicKey })));
+  return names === null ? api.removeSenders(credential) : api.removeNames(names, credential);
 }
 
 // Add a passkey on this device (ADR-042): Windows Hello first signs with one of your existing passkeys

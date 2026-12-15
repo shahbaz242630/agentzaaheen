@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
-from agentzaaheen.core.api.name_check import EXPLAINS, MAX_BODY_BYTES, label_of
+from agentzaaheen.core.api.name_check import EXPLAINS, MAX_BODY_BYTES, MAX_SIGNED_BYTES, label_of
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.name_check import (
@@ -24,6 +24,7 @@ from agentzaaheen.core.policy.name_check import (
     NameCheckStatus,
     NameCheckVerdict,
     ProjectNames,
+    RemovedCount,
     SourceFill,
     TypedCount,
 )
@@ -47,6 +48,7 @@ class FakeCheck:
         self.codes = 6
         self.no_names: NoNamesRow | None = None
         self.refuse_options: str | None = None
+        self.removals: list[tuple[str | None, dict[str, object] | None]] = []
 
     async def status(self) -> NameCheckStatus:
         if self.broken:
@@ -86,6 +88,21 @@ class FakeCheck:
         self.calls.append(("typed", workspace.slug))
         self.texts.append(text)
         return self.verdict, TypedCount(2, 3, 1)
+
+    async def removal_options(self, text: str | None, principal: Principal) -> dict[str, object]:
+        self.calls.append(("removal_options", principal.actor))
+        if text is not None:
+            self.texts.append(text)
+        if self.refuse_options is not None:
+            raise PasskeyError(self.refuse_options)
+        return {"challenge": "rm"}
+
+    async def remove_everywhere(
+        self, text: str | None, credential: dict[str, object] | None, principal: Principal
+    ) -> tuple[NameCheckVerdict, RemovedCount]:
+        self.calls.append(("remove_everywhere", principal.actor))
+        self.removals.append((text, credential))
+        return self.verdict, RemovedCount(2, 2, 5)
 
 
 def client(check: FakeCheck | None) -> TestClient:
@@ -267,3 +284,102 @@ def test_the_owners_word_needs_our_own_page() -> None:
     c = client(FakeCheck())
     for path in ("/api/name-check/no-names/confirm", "/api/name-check/no-names/withdraw"):
         assert c.post(path, json={}).status_code == 403
+
+
+# --- the owner takes names off every list (15 Dec 2026) ------------------------------------------------
+
+
+def test_the_owner_removes_typed_names_with_a_passkey_and_hears_counts_only() -> None:
+    check = FakeCheck()
+    c = client(check)
+    options = post(c, "/api/name-check/remove/options", json={"names": SECRET_NAME})
+    assert options.json() == {"options": {"challenge": "rm"}}
+    answer = post(c, "/api/name-check/remove", json={"names": SECRET_NAME, "credential": {"id": "x"}})
+    assert answer.status_code == 200
+    body = answer.json()
+    assert (body["names"], body["removed"]) == (2, 5)
+    assert body["page"]["on"]
+    assert SECRET_NAME not in options.text + answer.text
+    assert check.texts == [SECRET_NAME]  # the options; the removal is recorded below
+    assert check.removals == [(SECRET_NAME, {"id": "x"})]
+    assert [call for call, _ in check.calls] == ["removal_options", "remove_everywhere"]
+    assert post(c, "/api/name-check/remove", json={"names": SECRET_NAME}).status_code == 200
+    assert check.removals[-1] == (SECRET_NAME, None)  # not signed yet: the policy asks for the passkey
+
+
+def test_the_senders_names_are_removed_the_same_way() -> None:
+    check = FakeCheck()
+    c = client(check)
+    assert post(c, "/api/name-check/remove-senders/options").json() == {"options": {"challenge": "rm"}}
+    body = post(c, "/api/name-check/remove-senders", json={"credential": {"id": "y"}}).json()
+    assert (body["names"], body["removed"]) == (2, 5)
+    assert check.removals == [(None, {"id": "y"})]
+    assert check.texts == []
+
+
+def test_a_removal_refused_answers_its_code() -> None:
+    check = FakeCheck()
+    c = client(check)
+    check.refuse_options = NameCheckVerdict.NOT_ALLOWED.value
+    refused = post(c, "/api/name-check/remove/options", json={"names": SECRET_NAME})
+    assert (refused.status_code, refused.json()) == (409, {"detail": "name_check.not_allowed"})
+    for verdict, status in (
+        (NameCheckVerdict.NOT_ALLOWED, 403),
+        (NameCheckVerdict.NEEDS_PASSKEY, 409),
+        (NameCheckVerdict.PASSKEY_FAILED, 403),
+        (NameCheckVerdict.NO_NAMES, 422),
+        (NameCheckVerdict.OFF, 409),
+        (NameCheckVerdict.NO_VAULT, 503),
+    ):
+        check.verdict = verdict
+        for path, body in (
+            ("/api/name-check/remove", {"names": SECRET_NAME, "credential": None}),
+            ("/api/name-check/remove-senders", {"credential": None}),
+        ):
+            answer = post(c, path, json=body)
+            assert (answer.status_code, answer.json()) == (status, {"detail": verdict.value}), path
+            assert SECRET_NAME not in answer.text
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"not json " + SECRET_NAME.encode(),
+        b'{"names": ["' + SECRET_NAME.encode() + b'"]}',
+        b'{"names": "' + SECRET_NAME.encode() + b'", "more": 1}',
+        b'{"names": "' + SECRET_NAME.encode() + b'", "credential": "' + SECRET_NAME.encode() + b'"}',
+        b'["' + SECRET_NAME.encode() + b'"]',
+    ],
+    ids=["not-json", "a-list", "another-field", "credential-not-an-object", "not-an-object"],
+)
+def test_a_removal_body_that_is_not_one_text_is_refused_without_echoing_it(raw: bytes) -> None:
+    check = FakeCheck()
+    answer = post(client(check), "/api/name-check/remove", content=raw)
+    assert (answer.status_code, answer.json()) == (422, {"detail": "name_check.bad_names"})
+    assert SECRET_NAME not in answer.text
+    assert check.removals == []
+
+
+def test_the_options_take_the_names_alone_and_a_body_too_big_is_refused() -> None:
+    check = FakeCheck()
+    c = client(check)
+    signed = b'{"names": "a", "credential": {}}'
+    answer = post(c, "/api/name-check/remove/options", content=signed)
+    assert (answer.status_code, answer.json()) == (422, {"detail": "name_check.bad_names"})
+    raw = b'{"names": "' + b"a" * MAX_SIGNED_BYTES + b'"}'
+    answer = post(c, "/api/name-check/remove", content=raw)
+    assert (answer.status_code, answer.json()) == (413, {"detail": "name_check.too_many"})
+    assert check.removals == []
+
+
+def test_removing_needs_the_database_and_our_own_page() -> None:
+    assert post(client(None), "/api/name-check/remove", json={"names": "a"}).status_code == 503
+    assert post(client(None), "/api/name-check/remove-senders/options").status_code == 503
+    c = client(FakeCheck())
+    for path in (
+        "/api/name-check/remove/options",
+        "/api/name-check/remove",
+        "/api/name-check/remove-senders/options",
+        "/api/name-check/remove-senders",
+    ):
+        assert c.post(path, json={"names": "a"}).status_code == 403

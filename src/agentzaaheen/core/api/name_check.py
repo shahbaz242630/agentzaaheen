@@ -13,13 +13,20 @@
   owner says "we have no customer names" with their own passkey, only while the
   list is empty (Chairman, 8 Dec 2026: until then an empty list holds every email
   reply). ``.../no-names/withdraw``: an admin takes it back at once.
+- ``POST /api/name-check/remove/options`` and ``/api/name-check/remove``: the
+  owner takes names that were never customers' (typed one per line) off every
+  project's list, with their own passkey signing exactly those names (15 Dec
+  2026). ``.../remove-senders/options`` and ``.../remove-senders``: the same for
+  the names automated, list and own mail gave, and our own people's. The answer
+  is counts only.
 
 The typed names are read from the raw body by hand, on purpose: a field the
 framework checked could echo the text back in a refusal. Every refusal here is
 one fixed code; the request log line names the route template only, and the
 audit entry and log line say counts only. Nothing here is ever stored but the
 fingerprints. All changes are same-origin only and an admin's (no passkey:
-more names only make every check stricter).
+more names only make every check stricter). Taking names off is the owner's
+alone, with their own passkey: fewer names let more text through.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ from agentzaaheen.core.policy.name_check import (
     NameCheckStatus,
     NameCheckVerdict,
     ProjectNames,
+    RemovedCount,
     SourceFill,
     TypedCount,
 )
@@ -53,6 +61,7 @@ EXPLAINS = (
     "name they gave in their email."
 )
 MAX_BODY_BYTES = MAX_TYPED_CHARS * 4 + 1024  # every character at its widest in UTF-8, and the JSON around it
+MAX_SIGNED_BYTES = MAX_BODY_BYTES + 64 * 1024  # the same, with a passkey's signed answer
 _LABEL = {"paddle": "Paddle", "stripe": "Stripe"}
 _STATUS = {
     NameCheckVerdict.NOT_ALLOWED: 403,
@@ -134,6 +143,14 @@ class TypedOut(_View):
     page: NameCheckOut
 
 
+class RemovedOut(_View):
+    """What a removal gave (counts only: names asked for, fingerprints removed), and the panel after it."""
+
+    names: int
+    removed: int
+    page: NameCheckOut
+
+
 class NameCheckApi(Protocol):
     """What the routes need (``core.policy.name_check.NameCheck`` in real use)."""
 
@@ -167,6 +184,16 @@ class NameCheckApi(Protocol):
 
     async def withdraw_no_names(self, principal: Principal) -> NameCheckVerdict:
         """Take that word back: an empty list holds every email reply again."""
+        ...
+
+    async def removal_options(self, text: str | None, principal: Principal) -> dict[str, object]:
+        """Options for the owner's own passkey to take these names (``None``: the senders') off."""
+        ...
+
+    async def remove_everywhere(
+        self, text: str | None, credential: dict[str, object] | None, principal: Principal
+    ) -> tuple[NameCheckVerdict, RemovedCount]:
+        """Take them off every project's list, once the owner's own passkey signed it."""
         ...
 
 
@@ -222,17 +249,30 @@ def page_of(status: NameCheckStatus) -> NameCheckOut:
 
 async def typed_text(request: Request) -> str:
     """The ``names`` text of the raw JSON body; one fixed code for anything else (never echoing it)."""
+    text, _ = await _typed(request, signed=False)
+    return text
+
+
+async def typed_and_signed(request: Request) -> tuple[str, dict[str, Any] | None]:
+    """The ``names`` text and the passkey's signed ``credential`` (absent or ``null``: not signed yet)."""
+    return await _typed(request, signed=True)
+
+
+async def _typed(request: Request, *, signed: bool) -> tuple[str, dict[str, Any] | None]:
     raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
+    if len(raw) > (MAX_SIGNED_BYTES if signed else MAX_BODY_BYTES):
         raise HTTPException(status_code=413, detail=NameCheckVerdict.TOO_MANY.value)
     try:
         body = json.loads(raw)
     except ValueError:
         raise HTTPException(status_code=422, detail=BAD_NAMES) from None
-    text = body.get("names") if isinstance(body, dict) else None
-    if not isinstance(text, str) or set(body) != {"names"}:
+    if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail=BAD_NAMES)
-    return text
+    text, credential = body.get("names"), body.get("credential")
+    allowed = {"names", "credential"} if signed else {"names"}
+    if not isinstance(text, str) or not set(body) <= allowed or not isinstance(credential, dict | None):
+        raise HTTPException(status_code=422, detail=BAD_NAMES)
+    return text, credential
 
 
 def name_check_routes(app: FastAPI, check: NameCheckApi | None, refuse_foreign: Callable[..., Any]) -> None:
@@ -297,6 +337,35 @@ def name_check_routes(app: FastAPI, check: NameCheckApi | None, refuse_foreign: 
         judged(verdict)
         return TypedOut(names=counted.names, prints=counted.prints, new=counted.new, page=await page())
 
+    async def removed(text: str | None, credential: dict[str, Any] | None) -> RemovedOut:
+        verdict, counted = await stored(ready().remove_everywhere(text, credential, acting()))
+        judged(verdict)
+        return RemovedOut(names=counted.names, removed=counted.removed, page=await page())
+
+    @app.post("/api/name-check/remove/options", dependencies=[Depends(refuse_foreign)])
+    async def remove_options(request: Request) -> OptionsOut:
+        desk, principal = ready(), acting()
+        text = await typed_text(request)
+        options = await stored(desk.removal_options(text, principal))
+        del text  # the names go no further than this request
+        return OptionsOut(options=options)
+
+    @app.post("/api/name-check/remove", dependencies=[Depends(refuse_foreign)])
+    async def remove_names(request: Request) -> RemovedOut:
+        ready()
+        text, credential = await typed_and_signed(request)
+        answer = await removed(text, credential)
+        del text  # the names go no further than this request
+        return answer
+
+    @app.post("/api/name-check/remove-senders/options", dependencies=[Depends(refuse_foreign)])
+    async def remove_senders_options() -> OptionsOut:
+        return OptionsOut(options=await stored(ready().removal_options(None, acting())))
+
+    @app.post("/api/name-check/remove-senders", dependencies=[Depends(refuse_foreign)])
+    async def remove_senders(signed: SignedIn) -> RemovedOut:
+        return await removed(None, signed.credential)
+
 
 __all__ = [
     "BAD_NAMES",
@@ -304,10 +373,12 @@ __all__ = [
     "NameCheckApi",
     "NameCheckOut",
     "OptionsOut",
+    "RemovedOut",
     "SignedIn",
     "TypedOut",
     "label_of",
     "name_check_routes",
     "page_of",
+    "typed_and_signed",
     "typed_text",
 ]

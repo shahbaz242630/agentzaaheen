@@ -82,6 +82,7 @@ class World:
 
     def __init__(self) -> None:
         self.workspaces = [SHOP, CLUB]
+        self.archived: list[WorkspaceRow] = []
         self.prints: dict[UUID, set[tuple[str, bytes, str]]] = {}
         self.drafts: list[AuditDraft] = []
         self.add_fails: set[int] = set()  # the n-th add (from 1) fails
@@ -163,6 +164,9 @@ class World:
 
             async def workspaces(self) -> list[WorkspaceRow]:
                 return list(world.workspaces)
+
+            async def archived(self) -> list[WorkspaceRow]:
+                return list(world.archived)
 
         class Ledger:
             def __init__(self, db: object, tenant: UUID) -> None:
@@ -830,3 +834,161 @@ def test_the_names_mail_no_customer_wrote_are_found_and_taken_off(monkeypatch: p
 
     off, _, _, _, _ = make(monkeypatch)
     assert run(off.remove_not_customers(SHOP.workspace_id))[0] is NameCheckVerdict.OFF
+
+
+# --- the owner takes names off every project's list from the dashboard (15 Dec 2026) -------------------
+
+
+OLD = WorkspaceRow(uuid4(), "old", "Old")
+
+
+def _purpose_of(hello: Hello, check: NameCheck, text: str | None) -> str:
+    """The purpose the owner's passkey is asked to sign for ``text``."""
+    run(check.removal_options(text, OWNER))
+    return hello.purposes[-1]
+
+
+def test_the_owner_takes_typed_names_off_every_project_with_their_own_passkey(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hello = Hello()
+    check, world, _, _, _ = make(monkeypatch, key=on_key(), hello=hello)
+    world.archived = [OLD]
+    for where in (SHOP, CLUB, OLD):
+        run(check.seen(where.workspace_id, ["Octohub", made_up(len(where.slug))]))
+    world.drafts.clear()
+    text = "Octohub\n  octohub \nNobody Known\n"
+
+    purpose = _purpose_of(hello, check, text)
+    assert purpose.startswith(f"step:remove_names:{TENANT}:")
+    assert "ctohub" not in purpose
+    assert _purpose_of(hello, check, "Nobody Known\nOctohub") == purpose  # the same names, any order
+    assert _purpose_of(hello, check, "Octohub") != purpose  # other names: another signature
+
+    assert run(check.remove_everywhere(text, None, OWNER))[0] is NameCheckVerdict.NEEDS_PASSKEY
+    assert world.drafts == []  # asking for the passkey is not a decision
+    verdict, counted = run(check.remove_everywhere(text, _signed(purpose), OWNER))
+    assert verdict is NameCheckVerdict.DONE
+    assert (counted.names, counted.removed) == (3, 3)  # lines read; Octohub's print in each of three projects
+    for where in (SHOP, CLUB, OLD):
+        assert _kinds(world, where) == ["first", "full"]  # the customer stays
+    assert world.actions() == [REMOVED, REMOVED, REMOVED]
+    assert {d.actor for d in world.drafts} == {OWNER.actor}
+    assert {d.project_id for d in world.drafts} == {SHOP.workspace_id, CLUB.workspace_id, OLD.workspace_id}
+    out = capsys.readouterr().err + repr(world.drafts)
+    assert "name_check_removed_everywhere" in out
+    assert '"checked": 3' in out
+    assert "Octohub" not in out
+    assert "Nobody" not in out
+
+
+def test_only_the_owner_with_a_good_signature_for_exactly_those_names_takes_them_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hello = Hello()
+    check, world, _, _, _ = make(monkeypatch, key=on_key(), hello=hello)
+    run(check.seen(SHOP.workspace_id, ["Octohub", "Acme Alerts"]))
+    purpose = _purpose_of(hello, check, "Octohub")
+    world.drafts.clear()
+
+    with pytest.raises(PasskeyError, match=NameCheckVerdict.NOT_ALLOWED.value):
+        run(check.removal_options("Octohub", ADMIN))
+    assert run(check.remove_everywhere("Octohub", _signed(purpose), ADMIN))[0] is NameCheckVerdict.NOT_ALLOWED
+    # A signature for other names does not fit these.
+    wrong = run(check.remove_everywhere("Acme Alerts", _signed(purpose), OWNER))
+    assert wrong[0] is NameCheckVerdict.PASSKEY_FAILED
+    hello.refuse = True
+    assert (
+        run(check.remove_everywhere("Octohub", _signed(purpose), OWNER))[0] is NameCheckVerdict.PASSKEY_FAILED
+    )
+    assert len(world.prints[SHOP.workspace_id]) == 3  # nothing went (one single, one full, one first)
+    assert world.actions() == [REMOVED, REMOVED, REMOVED]
+    assert all(d.project_id is None and d.outcome.value == "deny" for d in world.drafts)
+    assert [d.reason_code for d in world.drafts] == [
+        NameCheckVerdict.NOT_ALLOWED.value,
+        NameCheckVerdict.PASSKEY_FAILED.value,
+        NameCheckVerdict.PASSKEY_FAILED.value,
+    ]
+
+
+def test_a_signature_that_is_stale_or_made_for_a_key_since_changed_removes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hello = Hello()
+    check, world, key, _, clock = make(monkeypatch, key=on_key(), hello=hello)
+    run(check.seen(SHOP.workspace_id, ["Octohub"]))
+    purpose = _purpose_of(hello, check, "Octohub")
+    clock.now = NOW + timedelta(days=1)  # the signature (made at NOW) is no longer fresh
+    assert run(check.remove_everywhere("Octohub", _signed(purpose), OWNER))[0] is NameCheckVerdict.NOT_ALLOWED
+    clock.now = NOW
+    hello.during = lambda: key.use(NamePrinter(MasterKey("names-other", bytes(range(1, 33)))))
+    assert run(check.remove_everywhere("Octohub", _signed(purpose), OWNER))[0] is NameCheckVerdict.OFF
+    assert len(world.prints[SHOP.workspace_id]) == 1
+
+
+@pytest.mark.parametrize(
+    ("on", "text", "verdict"),
+    [
+        (False, "Octohub", NameCheckVerdict.OFF),
+        (True, " \n", NameCheckVerdict.NO_NAMES),
+        (True, "\n".join(f"Name{i} Here" for i in range(MAX_TYPED_NAMES + 1)), NameCheckVerdict.TOO_MANY),
+        (True, "x" * (MAX_TYPED_CHARS + 1), NameCheckVerdict.TOO_MANY),
+    ],
+    ids=["off", "blank", "too-many-lines", "too-long"],
+)
+def test_names_that_cannot_be_removed_are_refused_before_the_passkey(
+    monkeypatch: pytest.MonkeyPatch, on: bool, text: str, verdict: NameCheckVerdict
+) -> None:
+    hello = Hello()
+    check, world, _, _, _ = make(monkeypatch, key=on_key() if on else None, hello=hello)
+    with pytest.raises(PasskeyError, match=verdict.value):
+        run(check.removal_options(text, OWNER))
+    assert run(check.remove_everywhere(text, {"purpose": "x"}, OWNER))[0] is verdict
+    assert hello.purposes == []
+    assert world.drafts[-1].reason_code == verdict.value
+
+
+def test_without_a_passkey_here_nothing_is_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    check, _, _, _, _ = make(monkeypatch, key=on_key(), hello=None)
+    with pytest.raises(PasskeyError, match=NameCheckVerdict.NO_VAULT.value):
+        run(check.removal_options("Octohub", OWNER))
+    assert run(check.remove_everywhere("Octohub", {}, OWNER))[0] is NameCheckVerdict.NO_VAULT
+
+
+def test_the_owner_takes_the_senders_names_off_every_project(monkeypatch: pytest.MonkeyPatch) -> None:
+    hello = Hello()
+    check, world, _, _, _ = make(monkeypatch, key=on_key(), hello=hello)
+    world.senders[SHOP.workspace_id] = [
+        _sender("noreply@octohub.example", "Octohub"),
+        _sender("grace@customer.example", "Grace Example"),
+    ]
+    run(check.seen(SHOP.workspace_id, ["Octohub", "Grace Example"]))
+    world.drafts.clear()
+    purpose = _purpose_of(hello, check, None)
+    assert purpose != _purpose_of(hello, check, "Octohub")
+
+    verdict, counted = run(check.remove_everywhere(None, _signed(purpose), OWNER))
+    assert (verdict, counted.names, counted.removed) == (NameCheckVerdict.DONE, 1, 1)
+    assert _kinds(world, SHOP) == ["first", "full"]  # Grace Example stays
+    # Club had no such mail: nothing to remove there, said as such.
+    assert [d.reason_code for d in world.drafts] == [
+        NameCheckVerdict.DONE.value,
+        NameCheckVerdict.NO_NAMES.value,
+    ]
+
+
+def test_a_key_taken_away_part_way_stops_the_removal(monkeypatch: pytest.MonkeyPatch) -> None:
+    hello = Hello()
+    check, _, _, _, _ = make(monkeypatch, key=on_key(), hello=hello)
+    purpose = _purpose_of(hello, check, "Octohub")
+    asked: list[UUID] = []
+
+    async def gone(workspace_id: UUID, names: Sequence[str], *, actor: str) -> tuple[Any, Any]:
+        del names, actor
+        asked.append(workspace_id)
+        return NameCheckVerdict.OFF, module.RemovedCount(0, 0, 0)
+
+    monkeypatch.setattr(check, "remove", gone)
+    verdict, counted = run(check.remove_everywhere("Octohub", _signed(purpose), OWNER))
+    assert (verdict, counted.removed) == (NameCheckVerdict.OFF, 0)
+    assert asked == [SHOP.workspace_id]  # Club was never tried
