@@ -686,6 +686,8 @@ export const BoardMessage = z.strictObject({
   answers: z.boolean(),
   thread_closed: z.boolean(),
   customer_side: z.boolean(),
+  // The task whose run wrote it (ADR-049: an agent's started / finished / blocked note), when there is one.
+  task: z.strictObject({ task_id: z.uuid(), agent_id: z.uuid() }).nullable().optional(),
   detail_hidden: z.boolean().optional(),
 });
 export type BoardMessage = z.infer<typeof BoardMessage>;

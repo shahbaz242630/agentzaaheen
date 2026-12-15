@@ -53,6 +53,47 @@ afterEach(() => {
 });
 
 describe("BoardPanel", () => {
+  it("shows a task's started and finished notes as one conversation that opens the task", async () => {
+    const task = { task_id: "44444444-2222-4333-8444-555555555555", agent_id: "55555555-2222-4333-8444-555555555555" };
+    const started: BoardMessage = {
+      ...request,
+      id: "66666666-2222-4333-8444-555555555555",
+      thread_id: "66666666-2222-4333-8444-555555555555",
+      role: "research",
+      kind: "discussion",
+      body: "Research started: Find open-source status pages.",
+      task,
+    };
+    const finished: BoardMessage = {
+      ...started,
+      id: "77777777-2222-4333-8444-555555555555",
+      body: "Research finished: Status pages",
+      posted_at: "2026-12-03T09:05:00Z",
+      answers: true,
+    };
+    serve(200, { messages: [finished, started, { ...note, task: null }] });
+    const onOpenTask = vi.fn();
+    render(<BoardPanel slug="eva" name="Eva" onOpenTask={onOpenTask} />);
+    const talks = [...(await screen.findByRole("list", { name: "Conversations" })).children];
+    expect(talks[0]).toHaveTextContent("Research agent → everyone on the project");
+    expect(talks[0]).toHaveTextContent("Research started: Find open-source status pages.");
+    expect(talks[0]).toHaveTextContent("Research finished: Status pages");
+    expect(screen.getByText("Nothing needs your answer.")).toBeInTheDocument(); // a note is never a request
+    const open = within(talks[0] as HTMLElement).getAllByRole("button", { name: "Open the task" });
+    expect(open).toHaveLength(2);
+    fireEvent.click(open[1] as HTMLElement);
+    expect(onOpenTask).toHaveBeenCalledWith(task.agent_id);
+    expect(within(talks[1] as HTMLElement).queryByRole("button", { name: "Open the task" })).toBeNull();
+  });
+
+  it("shows no task link without a way to open it", async () => {
+    const task = { task_id: "44444444-2222-4333-8444-555555555555", agent_id: "55555555-2222-4333-8444-555555555555" };
+    serve(200, { messages: [{ ...request, kind: "discussion", task }] });
+    render(<BoardPanel slug="eva" name="Eva" />);
+    await screen.findByRole("list", { name: "Conversations" });
+    expect(screen.queryByRole("button", { name: "Open the task" })).toBeNull();
+  });
+
   it("reads every channel and shows each conversation by name, newest first", async () => {
     const fetch = serve(200, { messages: [note, request] });
     render(<BoardPanel slug="eva" name="Eva" />);

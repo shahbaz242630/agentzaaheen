@@ -16,7 +16,9 @@ import { Panel } from "./ui/Panel";
 // shown as plain text, never as markup. You see every channel; each agent sees only its own.
 // The morning email report (written by code) is kept on this board but shown on the Email tab (12 Dec);
 // this page leaves it out and says where it went. The weekly minutes stay here.
-// Later (not built): agents post started / finished / blocked here, and the same events feed notifications.
+// Every task given to an agent posts here too (ADR-049): "<agent> started: …", then "finished: …" or "is
+// blocked: …" answering it, in Project. Such a note names its task: "Open the task" opens the agent's page,
+// where the task's full answer is. A note is information only: no agent starts work because of it.
 
 const MAX_CHARS = 1000;
 
@@ -161,7 +163,14 @@ export function useAsking(slug: string): { asking: number | null; setAsking: (n:
   return { asking: seen.slug === slug ? seen.n : null, setAsking };
 }
 
-function Line({ message }: { message: BoardMessage }) {
+// Opens an agent's own page (its tasks and their full answers) on the Agents tab.
+type OpenTask = (agentId: string) => void;
+
+const SMALL_LINK =
+  "inline-flex items-center gap-1 rounded text-xs font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
+
+function Line({ message, onOpenTask }: { message: BoardMessage; onOpenTask?: OpenTask | undefined }) {
+  const task = message.task;
   return (
     <>
       <p className="text-xs text-muted">
@@ -171,12 +180,20 @@ function Line({ message }: { message: BoardMessage }) {
         <time dateTime={message.posted_at}>{new Date(message.posted_at).toLocaleString()}</time>
       </p>
       <p className="mt-1 text-[13px] break-words whitespace-pre-wrap text-ink">{message.body}</p>
+      {task && onOpenTask && (
+        <button
+          type="button"
+          onClick={() => {
+            onOpenTask(task.agent_id);
+          }}
+          className={`mt-1 ${SMALL_LINK}`}
+        >
+          Open the task
+        </button>
+      )}
     </>
   );
 }
-
-const SMALL_LINK =
-  "inline-flex items-center gap-1 rounded text-xs font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
 
 interface ReplyProps {
   talk: Conversation;
@@ -244,9 +261,11 @@ interface Props {
   name: string;
   // Told how many conversations wait for your answer, after reading and after each reply (the tab's count).
   onAsking?: ((n: number) => void) | undefined;
+  // Opens the agent's page from a task's note (ADR-049); without it the note has no link.
+  onOpenTask?: OpenTask | undefined;
 }
 
-export function BoardPanel({ slug, name, onAsking }: Props) {
+export function BoardPanel({ slug, name, onAsking, onOpenTask }: Props) {
   const [items, setItems] = useState<BoardMessage[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [shown, setShown] = useState<BoardChannel | "all">("all");
@@ -374,7 +393,8 @@ export function BoardPanel({ slug, name, onAsking }: Props) {
       </p>
       {explained && (
         <p className="text-[13px] text-muted">
-          Agents leave notes here: requests and discussion. Each one was checked for keys, passwords and customer
+          Agents leave notes here: requests and discussion, and a note when a task starts, finishes or is blocked
+          (open the task for its full answer). Each one was checked for keys, passwords and customer
           details before it was kept. You see every channel; each agent sees only its own. A conversation closes to
           agents after 10 messages or 24 hours; your reply reopens it. To give an agent new work, use its page on the
           Agents tab or the main chat.
@@ -401,7 +421,7 @@ export function BoardPanel({ slug, name, onAsking }: Props) {
                       {CHANNEL_NAMES[talk.channel]}
                     </span>
                   </p>
-                  {last && <Line message={last} />}
+                  {last && <Line message={last} onOpenTask={onOpenTask} />}
                   {replyControls(talk, "asking")}
                 </li>
               );
@@ -457,7 +477,7 @@ export function BoardPanel({ slug, name, onAsking }: Props) {
                 <ol className="flex flex-col gap-2">
                   {talk.messages.map((message) => (
                     <li key={message.id} className={message.answers ? "border-l-2 border-line pl-3" : undefined}>
-                      <Line message={message} />
+                      <Line message={message} onOpenTask={onOpenTask} />
                     </li>
                   ))}
                 </ol>

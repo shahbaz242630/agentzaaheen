@@ -47,6 +47,8 @@ interface Props {
   // The agent whose own page is open on the Agents tab (null: the grid), and choosing another.
   agent?: string | null | undefined;
   onAgent?: ((agentId: string | null) => void) | undefined;
+  // Opens an agent's own page on the Agents tab (a task's note on the Messages tab, ADR-049).
+  onOpenAgent?: ((agentId: string) => void) | undefined;
   // Opens Customize -> Customer names (the reply drafts' link on Proposals while the name check is off, G24).
   onSetUpNames?: (() => void) | undefined;
   // Opens Customize -> Connectors (Tech stack's Connect button).
@@ -63,6 +65,7 @@ export function WorkspaceView({
   askScout = false,
   agent,
   onAgent,
+  onOpenAgent,
   onSetUpNames,
   onConnect,
 }: Props) {
@@ -205,7 +208,13 @@ export function WorkspaceView({
           />
         )}
         {tab === "messages" && (
-          <BoardPanel key={`board-${project.id}`} slug={project.id} name={project.name} onAsking={setAsking} />
+          <BoardPanel
+            key={`board-${project.id}`}
+            slug={project.id}
+            name={project.name}
+            onAsking={setAsking}
+            onOpenTask={onOpenAgent}
+          />
         )}
         {tab === "stack" && (
           <div className="flex flex-col gap-3">
