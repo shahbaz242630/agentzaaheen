@@ -17,6 +17,7 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.llm_gateway import ToolCall
+from agentzaaheen.core.llm_gateway.tools import tools_prompt
 from agentzaaheen.core.policy import (
     Added,
     AgentControl,
@@ -215,7 +216,13 @@ def test_the_chats_tool_is_narrowed_for_whoever_asks(doors: _Doors) -> None:
     assert tool.choices == ()
     narrowed = run(tool.offer("blog"))
     assert narrowed is not None
-    assert narrowed.choices == ("blog/monitoring", "blog/sales")
+    assert narrowed.choices == ()  # never listed in the prompt: the model's words are matched instead
+    assert narrowed.allowed_words() == add.hint
+    assert narrowed.resolve is not None
+    assert narrowed.resolve("Sales") == ("blog/sales", "")  # Blog's chat: the project left out
+    assert narrowed.resolve("blog / Monitoring") == ("blog/monitoring", "")
+    assert narrowed.allows("blog/sales")
+    assert not narrowed.allows("shop/sales")  # another project's: not on this chat's list
     assert narrowed.acts
     asking[0] = None
     assert run(tool.offer("blog")) is None  # nobody signed in: no tool at all
@@ -495,3 +502,43 @@ def test_a_card_longer_than_the_page_takes_is_cut(doors: _Doors) -> None:
     (outcome,) = run(control(doors).wanted(OWNER, None, [ToolCall("add_agent", "shop/sales")]))
     assert len(outcome.says) == module.MAX_SAYS
     assert outcome.says.endswith("…")
+
+
+def test_free_text_that_fits_none_or_many_is_a_plain_sentence_never_an_ask(doors: _Doors) -> None:
+    kinds = kinds_of(doors)
+    add, create = kinds[AGENT_ADD], kinds[PROJECT_CREATE]
+    choices = ("shop/sales", "blog/monitoring", "blog/sales")
+    assert add.resolve("sales", choices, None) == (
+        None,
+        "'sales' fits more than one choice: shop/sales | blog/sales. Say which. Nothing was asked.",
+    )
+    assert add.resolve("monitoring", choices, None) == ("blog/monitoring", "")  # only one project lacks it
+    assert add.resolve("shop/sale", choices, None) == (
+        None,
+        "I couldn't find 'shop/sale'. Did you mean: shop/sales | blog/sales? Nothing was asked.",
+    )
+    found, why = add.resolve("zzz/qqq", choices, None)
+    assert found is None
+    assert why.startswith("I couldn't find 'zzz/qqq'. Write it as: <project>/<role>")
+    assert create.resolve("New site", (), None) == ("New site", "")  # a typed name, checked as the form does
+    assert create.resolve("a/b", (), None)[0] is None
+
+
+def test_the_prompt_does_not_grow_with_projects_roles_or_services(doors: _Doors, tmp_path: Path) -> None:
+    def prompt(projects: int, roles: int) -> int:
+        library = tmp_path / f"lib-{projects}-{roles}"
+        for r in range(roles):
+            pack(library, f"role{r}")
+        doors.lib = load_roles(library)
+        doors.rows = [
+            WorkspaceRow(workspace_id=UUID(int=1000 + i), slug=f"p{i}", name=f"P{i}") for i in range(projects)
+        ]
+
+        async def body() -> list[Any]:
+            return [await k.tool_for_chat(lambda: OWNER).offer(None) for k in kinds_of(doors).values()]
+
+        tools = [t for t in run(body()) if t is not None]
+        assert len(tools) == 3
+        return len(tools_prompt(tools, ""))
+
+    assert prompt(2, 2) == prompt(30, 12)

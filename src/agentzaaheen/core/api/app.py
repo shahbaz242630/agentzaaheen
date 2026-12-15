@@ -1049,8 +1049,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
                 ask_id=o.ask.ask_id,
                 kind=o.kind,
                 says=o.says,
-                may_always=o.ask.kind.may_always,
-                once_needs_passkey=o.ask.kind.once_needs_passkey,
+                may_always=o.ask.kind.may_always_for(o.ask.target),
+                once_needs_passkey=o.ask.kind.once_needs_passkey_for(o.ask.target),
                 expires_at=o.ask.expires_at,
             )
             for o in outcomes

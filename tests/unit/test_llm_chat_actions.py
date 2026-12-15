@@ -121,3 +121,18 @@ def test_a_tool_may_say_what_the_model_is_told_instead_of_the_ask() -> None:
     told = script.sent[1][-1]["content"]
     assert "A card opens the screen." in told
     assert ASKED not in told
+
+
+def test_the_models_words_are_resolved_to_one_choice_or_refused_in_plain_words() -> None:
+    def resolve(words: str) -> tuple[str | None, str]:
+        return (
+            ("first", "")
+            if words.casefold() == "the first"
+            else (None, "I couldn't find it. Nothing was asked.")
+        )
+
+    words = replace(acting(Ran()), resolve=resolve)
+    script = Script(block("test_note", "nowhere"), block("test_note", "The First"), "Asked.")
+    reply = asyncio.run(FactChat(script, "local", tools=(words,)).ask("Note it", "facts"))
+    assert reply.wants == (ToolCall("test_note", "first"),)  # the exact choice, never the model's words
+    assert "I couldn't find it. Nothing was asked." in script.sent[1][-1]["content"]

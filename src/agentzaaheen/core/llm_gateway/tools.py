@@ -67,6 +67,9 @@ class Tool:
     ``accepts`` takes a typed value instead of (or as well as) the listed choices; ``hint`` says how
     to write the value in the prompt (instead of listing every choice).
     ``asked`` is what the model is told when it asks for an acting tool (``None``: the default).
+    ``resolve`` turns the model's free text into one exact allowed value, or says in plain words why
+    it found none (``(None, why)``): offered tools are described once, never with every choice listed,
+    so the prompt stays the same size however many projects, agents or services there are.
     """
 
     name: str
@@ -81,6 +84,7 @@ class Tool:
     accepts: Callable[[str], bool] | None = None
     hint: str = ""
     asked: str | None = None
+    resolve: Callable[[str], tuple[str | None, str]] | None = None
 
     def allows(self, arg: str) -> bool:
         """Whether ``arg`` may be given: one of the listed choices, or a value ``accepts`` takes."""
