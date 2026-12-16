@@ -18,6 +18,7 @@ from agentzaaheen.core.api.home_facts import (
     HomeFacts,
     Project,
     Waiting,
+    agents_lines,
     home_facts_text,
     revenue_lines,
     summary_counts,
@@ -49,8 +50,9 @@ from agentzaaheen.core.api.views import (
     Tone,
 )
 from agentzaaheen.core.metrics import Freshness
+from agentzaaheen.core.policy.agents import AgentView, WorkspaceAgents
 from agentzaaheen.core.policy.proposals import ProposalView
-from agentzaaheen.core.store import Change, StoreError, StoreErrorCode, SummaryRow, WorkspaceRow
+from agentzaaheen.core.store import AgentRow, Change, StoreError, StoreErrorCode, SummaryRow, WorkspaceRow
 
 NOW = datetime(2030, 1, 2, 5, 0, tzinfo=UTC)
 DAY = date(2030, 1, 2)
@@ -455,3 +457,107 @@ def test_revenue_takes_only_money_numbers_and_tags_sample_stale_and_unread_cards
     ]
     bare = Project(projects[0].summary, projects[0].workspace, None)
     assert revenue_lines([bare]) == ["Revenue: no revenue source is connected"]
+
+
+# --- the agents ----------------------------------------------------------------------------------------
+
+
+def agent(role_id: str, title: str, *, on: bool, cap: int | None = 500, spent: int = 0) -> AgentView:
+    row = AgentRow(
+        agent_id=uuid4(),
+        role_id=role_id,
+        version="1",
+        enabled=on,
+        model="local",
+        cap_minor=cap,
+        created_by="owner",
+        created_at=NOW,
+        changed_by="owner",
+        changed_at=NOW,
+        step_up_at=None,
+    )
+    return AgentView(agent=row, title=title, spent_minor=spent, newer_version=False)
+
+
+def agents_of(
+    *agents: AgentView, on: bool = True, cap: int | None = 1_000, spent: int = 0
+) -> WorkspaceAgents:
+    return WorkspaceAgents(enabled=on, cap_minor=cap, spent_minor=spent, agents=agents)
+
+
+def test_each_agent_is_one_line_with_its_title_role_and_switch() -> None:
+    first, second, third, fourth = (project(s, n) for s, n in SIX[:4])
+    seen: dict[str, WorkspaceAgents | None] = {
+        "alpha": agents_of(
+            agent("analytics", "Analytics", on=True),
+            agent("researcher", "Researcher", on=False, cap=None),
+            agent("writer", "Writer", on=True, cap=200, spent=200),
+        ),
+        "bravo-kin": agents_of(agent("analytics", "Analytics", on=True), on=False, cap=None),
+        "charlie": agents_of(),
+        "delta": None,
+    }
+    assert agents_lines([first, second, third, fourth, project("echo", "Echo")], seen) == [
+        "Agents (an agent runs only when it and its project's switch are on and both have a cap left):",
+        "  - Alpha Vault: agents switch on",
+        "    - Analytics (role analytics): on",
+        "    - Researcher (role researcher): off; no monthly cap set",
+        "    - Writer (role writer): on; this month's cap used up",
+        "  - Bravo Kin: agents switch off; no monthly cap set",
+        "    - Analytics (role analytics): on",
+        "  - Charlie Platform: no agents",
+        "  - Delta Agent: could not check",
+    ]
+    assert agents_lines([first], {}) == []
+
+
+def test_the_agents_lines_name_no_spend_so_they_stay_the_same_while_nothing_is_switched() -> None:
+    first = project("alpha", "Alpha")
+    before = agents_lines([first], {"alpha": agents_of(agent("analytics", "Analytics", on=True, spent=1))})
+    after = agents_lines([first], {"alpha": agents_of(agent("analytics", "Analytics", on=True, spent=99))})
+    assert before == after
+    assert not any(ch.isdigit() for ch in "".join(before))
+
+
+class FakeAgents:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.asked: list[UUID] = []
+
+    async def view(self, workspace_id: UUID) -> WorkspaceAgents:
+        self.asked.append(workspace_id)
+        if self.fail:
+            raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+        return agents_of(agent("analytics", "Analytics", on=True))
+
+
+def test_the_agents_come_first_for_each_project_asked_about() -> None:
+    projects, *_ = busy_portfolio()
+    found = FakeAgents()
+    text = asyncio.run(HomeFacts(agents=found).text(projects[:2], revenue=False))
+    assert text.startswith(
+        "Agents (an agent runs only when it and its project's switch are on and both have a cap left):\n"
+        "  - Alpha Vault: agents switch on\n    - Analytics (role analytics): on\n"
+        "  - Bravo Kin: agents switch on\n    - Analytics (role analytics): on\n"
+        "Yesterday's actions"
+    )
+    assert found.asked == [p.workspace.workspace_id for p in projects[:2]]
+
+
+def test_agents_that_cannot_be_read_say_so_and_are_logged(capsys: pytest.CaptureFixture[str]) -> None:
+    projects, *_ = busy_portfolio()
+    text = asyncio.run(HomeFacts(agents=FakeAgents(fail=True)).text(projects[:1], revenue=False))
+    assert "  - Alpha Vault: could not check\n" in text
+    assert "home_facts_not_read" in capsys.readouterr().err
+
+
+def test_six_projects_with_their_agents_stay_bounded() -> None:
+    projects, newest, changes, waiting = busy_portfolio()
+    crew = tuple(agent(f"role-{n}", f"Role number {n}", on=n % 2 == 0) for n in range(4))
+    seen: dict[str, WorkspaceAgents | None] = {p.workspace.slug: agents_of(*crew) for p in projects}
+    alone = "\n".join(agents_lines(projects, seen))
+    assert len(alone) <= 1_500, len(alone)  # four agents in each of six projects
+    text = home_facts_text(
+        projects, newest=newest, changes=changes, today=DAY, waiting=waiting, requests=2, agents=seen
+    )
+    assert all(len(line) <= MAX_LINE for line in text.splitlines())

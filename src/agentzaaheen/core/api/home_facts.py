@@ -11,6 +11,9 @@ chat also gets this small block, written by code from what the dashboard already
   severe), and Customize requests.
 - **Revenue:** the revenue cards' money numbers as the project chat shows them (MRR, this month's
   revenue). No weekly figure is kept, and the block says so, so the model never makes one up.
+- **Agents:** each project's agents switch and each agent's title, role and on/off, so "is the analytics
+  agent on?" can be answered. Plain state only, never spend figures: the block stays the same between
+  questions while nothing is switched, so the model server can reuse what it already read.
 
 Only counts, our own words, card labels and our own project names. Never an email's subject, sender or
 body, and never a customer's name: this text can go to a cloud model (ADR-023, ADR-026). Kept small
@@ -32,6 +35,7 @@ from agentzaaheen.core.api.facts import metric_text
 from agentzaaheen.core.api.summary import AgentsFact, DailySummary, InboxFact, read_summary
 from agentzaaheen.core.api.views import Card, Health, Money, NotKnown, ProjectDetail, ProjectSummary
 from agentzaaheen.core.metrics import Freshness
+from agentzaaheen.core.policy.agents import WorkspaceAgents
 from agentzaaheen.core.policy.proposals import ProposalView
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Change, StoreError, SummaryRow, WorkspaceRow
@@ -219,6 +223,44 @@ def revenue_lines(projects: Sequence[Project]) -> list[str]:
     return ["Revenue (no weekly figure is kept: MRR, and this month for the rest):", *found]
 
 
+def _cap_words(cap_minor: int | None, spent_minor: int) -> str | None:
+    """Why a cap stops runs, or ``None`` when it does not: no cap set, or this month's used up."""
+    if cap_minor is None:
+        return "no monthly cap set"
+    return "this month's cap used up" if spent_minor >= cap_minor else None
+
+
+def agents_lines(projects: Sequence[Project], seen: Mapping[str, WorkspaceAgents | None]) -> list[str]:
+    """Each project's agents switch, then one line per agent: its title, role and on/off.
+
+    Only the projects in ``seen`` are listed (none when the agents are not kept here). A cap is named only
+    when it stops runs; the amounts never are, so the lines change only when something is switched.
+    """
+    found: list[str] = []
+    for project in projects:
+        name = project.summary.name
+        if project.workspace.slug not in seen:
+            continue
+        view = seen[project.workspace.slug]
+        if view is None:
+            found.append(f"  - {name}: {_NOT_CHECKED}")
+            continue
+        if not view.agents:
+            found.append(f"  - {name}: no agents")
+            continue
+        bits = ["agents switch on" if view.enabled else "agents switch off"]
+        bits += [w for w in [_cap_words(view.cap_minor, view.spent_minor)] if w]
+        found.append(_cut(f"  - {name}: {'; '.join(bits)}"))
+        for one in view.agents:
+            state = ["on" if one.agent.enabled else "off"]
+            state += [w for w in [_cap_words(one.agent.cap_minor, one.spent_minor)] if w]
+            found.append(_cut(f"    - {one.title} (role {one.agent.role_id}): {'; '.join(state)}"))
+    if not found:
+        return []
+    heading = "Agents (an agent runs only when it and its project's switch are on and both have a cap left):"
+    return [heading, *found]
+
+
 def home_facts_text(  # noqa: PLR0913  # the projects, then each source the block is written from
     projects: Sequence[Project],
     *,
@@ -228,12 +270,15 @@ def home_facts_text(  # noqa: PLR0913  # the projects, then each source the bloc
     waiting: Mapping[str, Waiting],
     requests: int | None,
     revenue: bool = True,
+    agents: Mapping[str, WorkspaceAgents | None] | None = None,
 ) -> str:
-    """The whole block: yesterday, today so far, what waits for you, and revenue.
+    """The whole block: the agents, yesterday, today so far, what waits for you, and revenue.
 
     ``revenue=False`` leaves revenue out: a project's chat already has its revenue cards in full.
+    ``agents`` (by project address) come first: they change least, so the start of the block stays the same.
     """
     lines = [
+        *agents_lines(projects, agents or {}),
         *yesterday_lines(projects, newest),
         *today_lines(projects, changes, today),
         *waiting_lines(projects, waiting, requests),
@@ -270,6 +315,14 @@ class Proposals(Protocol):
         ...
 
 
+class Agents(Protocol):
+    """A workspace's agents and switch (``policy.AgentControl`` has it)."""
+
+    async def view(self, workspace_id: UUID) -> WorkspaceAgents:
+        """The workspace's switch and cap, and each agent."""
+        ...
+
+
 @dataclass(frozen=True)
 class HomeFacts:
     """Reads the block's sources for one chat question (each ``None`` here: nothing of it is kept).
@@ -281,6 +334,7 @@ class HomeFacts:
     timeline: Timeline | None = None
     proposals: Proposals | None = None
     emails: EmailsWaiting | None = None
+    agents: Agents | None = None
 
     async def text(
         self,
@@ -304,6 +358,12 @@ class HomeFacts:
             changes = None if today is None else await self._read("timeline", self.timeline.board_day(today))
         waiting = {p.workspace.slug: await self._waiting(p.workspace) for p in projects}
         counted = 0 if requests is None else await self._read("Customize requests", requests())
+        seen: dict[str, WorkspaceAgents | None] = {}
+        if self.agents is not None:
+            for project in projects:
+                seen[project.workspace.slug] = await self._read(
+                    "agents", self.agents.view(project.workspace.workspace_id)
+                )
         return home_facts_text(
             projects,
             newest=newest,
@@ -312,6 +372,7 @@ class HomeFacts:
             waiting=waiting,
             requests=counted,
             revenue=revenue,
+            agents=seen,
         )
 
     async def _waiting(self, workspace: WorkspaceRow) -> Waiting:
@@ -336,9 +397,11 @@ class HomeFacts:
 
 __all__ = [
     "MAX_LINE",
+    "Agents",
     "HomeFacts",
     "Project",
     "Waiting",
+    "agents_lines",
     "home_facts_text",
     "revenue_lines",
     "summary_counts",

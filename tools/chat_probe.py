@@ -61,11 +61,15 @@ TEMPERATURE = 0.2  # the chat's own
 BUNDLE_VAULT_KEY = bundle_start.DATA / "keys" / "vault.key"
 SAMPLE_FACTS = """\
 Project: Zaaheen; health good; open alerts 0
-  Agents: analytics (on), researcher (off), writer (off)
 Project: Agent Zaaheen; health good; open alerts 0
-  Agents: none
 Card: Action required (source our records); 3 waiting
-Card: Revenue (source Paddle); MRR unknown: not connected"""
+Card: Revenue (source Paddle); MRR unknown: not connected
+Agents (an agent runs only when it and its project's switch are on and both have a cap left):
+  - Zaaheen: agents switch on
+    - Analytics (role analytics): on
+    - Researcher (role researcher): off
+    - Writer (role writer): off; no monthly cap set
+  - Agent Zaaheen: no agents"""  # the agents as ``home_facts.agents_lines`` writes them
 
 SetUp = Callable[[str], Coroutine[Any, Any, SecretStr]]
 Prepare = Callable[[], Coroutine[Any, Any, SecretStr | None]]

@@ -232,7 +232,12 @@ def test_the_other_routes_stay_read_only() -> None:
 
 def test_the_boards_chat_can_answer_its_suggested_questions() -> None:
     from tests.unit.test_api_switches import FakeSwitches  # noqa: PLC0415  # only this test needs it
-    from tests.unit.test_home_facts import SECRETS, FakeEmails, FakeProposals  # noqa: PLC0415
+    from tests.unit.test_home_facts import (  # noqa: PLC0415
+        SECRETS,
+        FakeAgents,
+        FakeEmails,
+        FakeProposals,
+    )
 
     chat = FakeChat()
     app = create_app(
@@ -240,6 +245,7 @@ def test_the_boards_chat_can_answer_its_suggested_questions() -> None:
         chat=chat,
         proposals=FakeProposals(),  # type: ignore[arg-type]  # only the listing is read here
         emails_waiting=FakeEmails(),
+        agent_states=FakeAgents(),
         switches=FakeSwitches(),
     )
     post(TestClient(app, base_url="http://127.0.0.1"), QUESTION, path=BOARD)
@@ -254,13 +260,19 @@ def test_the_boards_chat_can_answer_its_suggested_questions() -> None:
     assert "Revenue (no weekly figure is kept" in facts
     assert "  - Zaaheen (Paddle; SAMPLE (made-up numbers)): MRR USD 1240.00" in facts
     assert "Card:" not in facts
+    assert "  - Zaaheen: agents switch on\n    - Analytics (role analytics): on" in facts  # each project's
     assert not any(secret in facts for secret in SECRETS)
 
 
 def test_a_workspaces_chat_gets_what_waits_there_but_no_second_revenue_list() -> None:
+    from tests.unit.test_home_facts import FakeAgents  # noqa: PLC0415  # only this test needs it
+
     chat = FakeChat()
-    post(client(chat), QUESTION)
+    app = create_app(SamplePortfolio(NOW), chat=chat, agent_states=FakeAgents())
+    post(TestClient(app, base_url="http://127.0.0.1"), QUESTION)
     facts = chat.asked[0][1]
+    assert "Agents (an agent runs only when" in facts
+    assert "  - Zaaheen: agents switch on\n    - Analytics (role analytics): on\n" in facts
     assert (
         "Escalated to you (Action required; emails from the last 7 days):\n  - Zaaheen: 2 escalated" in facts
     )

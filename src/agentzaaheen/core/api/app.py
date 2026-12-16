@@ -94,7 +94,7 @@ from agentzaaheen.core.api.email_shared import SharedMailboxesApi, email_shared_
 from agentzaaheen.core.api.emails_waiting import EmailsWaiting, emails_waiting_routes
 from agentzaaheen.core.api.facts import portfolio_facts, project_facts, uses_sample
 from agentzaaheen.core.api.folders import LaptopFolders, folder_routes
-from agentzaaheen.core.api.home_facts import HomeFacts, Project
+from agentzaaheen.core.api.home_facts import Agents, HomeFacts, Project
 from agentzaaheen.core.api.knowledge import (
     COMPANY_DOCUMENTS,
     CompanySearch,
@@ -663,6 +663,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     email_settings: EmailSettingsApi | None = None,
     email_retriage: EmailRetriageApi | None = None,
     emails_waiting: EmailsWaiting | None = None,
+    agent_states: Agents | None = None,
     email_needs_you: EmailNeedsYou | None = None,
     email_shared: SharedMailboxesApi | None = None,
     board: WorkspaceBoard | None = None,
@@ -698,6 +699,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``profiles`` reads what each workspace is built with (with a GitHub token); without it,
     the panel says GitHub is not connected. ``scout`` reads a workspace's repository on the local
     model and advises which agents it needs (with a database, a token and a model).
+    ``agent_states`` tells the chat each project's agents and whether they are on (with a database).
     ``summaries`` keeps each workspace's daily summary and the Board's briefings (with a database).
     ``timeline`` reads each workspace's record of what changed and when (with a database).
     ``logs`` reads the kept log files for the Logs page (with ``--log-dir``); without it the page says
@@ -1129,9 +1131,14 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         start = {"model_id": model.model_id, "chat": where}
         return StreamingResponse(events(task, stream, start), media_type=STREAM_TYPE, headers=STREAM_HEADERS)
 
-    # What happened, what waits and revenue, so the chat's suggested questions can be answered (counts only).
+    # What happened, what waits and revenue, so the chat's suggested questions can be answered (counts only);
+    # and each project's agents, so "is the analytics agent on?" can be.
     what_happened = HomeFacts(
-        summaries=summaries, timeline=timeline, proposals=proposals, emails=emails_waiting
+        summaries=summaries,
+        timeline=timeline,
+        proposals=proposals,
+        emails=emails_waiting,
+        agents=agent_states,
     )
 
     async def requests_waiting() -> int:

@@ -654,6 +654,7 @@ def test_the_agents_tab_and_removal_reach_the_laptop_database(laptop_url: Secret
             agents = [
                 switches.roles(),
                 (await switches.view(eva)).agents,
+                (await dashboard_switches.LaptopAgentStates(switches).view(eva.workspace_id)).agents,  # chat
                 await switches.give(eva, "monitoring"),  # the library here is empty
                 await switches.set_agent(eva, uuid4(), on, None),
                 await switches.set_workspace(eva, on, None),
@@ -672,6 +673,7 @@ def test_the_agents_tab_and_removal_reach_the_laptop_database(laptop_url: Secret
         return [*agents, caught.value.code, *removal]
 
     assert run(body()) == [
+        (),
         (),
         (),
         AgentVerdict.UNKNOWN_ROLE,
