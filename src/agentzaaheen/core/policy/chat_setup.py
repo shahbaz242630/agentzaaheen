@@ -168,6 +168,7 @@ class ChatSetup:
                 says="Add and switch on the agent {target}.",
                 always=False,
                 hint="<project>/<role>, e.g. shop/researcher (in a project's chat, the role alone)",
+                example=("add a researcher agent to Shop", "Shop/researcher"),
                 offer=self._offer_agents,
                 scope=self.project_of,
                 card=self._card_agent,

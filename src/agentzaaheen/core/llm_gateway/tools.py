@@ -52,6 +52,16 @@ NO_SECRETS = (
     "For a service that needs one, offer the Connect screen (if a tool for it is listed): the person types "
     "it there."
 )
+# Last in the prompt, so a small local model reads it right before the question (session 58: CPU Gemma
+# answered "I don't have that information yet" to "switch off the analytics agent in Zaaheen" until
+# this rule and a worked example came last; tried against the live model with tools.chat_probe).
+ACT_NOW = (
+    "Asks to act: when the person asks for something a tool marked (asks first) does, reply with ONLY "
+    "that tool's block, straight away. Do not ask them to confirm first, do not ask for exact names, and "
+    "do not say you lack information: use the names they gave (our page matches them and shows them a "
+    'card to Allow or Deny). Write the tool name without "(asks first)".'
+)
+_ASKS_FIRST_IN_NAME = re.compile(r"\s*\(\s*asks\s+first\s*\)\s*$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -70,6 +80,8 @@ class Tool:
     ``resolve`` turns the model's free text into one exact allowed value, or says in plain words why
     it found none (``(None, why)``): offered tools are described once, never with every choice listed,
     so the prompt stays the same size however many projects, agents or services there are.
+    ``example`` is an acting tool's worked example, ``(what a person asks, the arg)``: the prompt shows
+    the first offered one as a full tool block, so a small model sees exactly what to write.
     """
 
     name: str
@@ -85,6 +97,7 @@ class Tool:
     hint: str = ""
     asked: str | None = None
     resolve: Callable[[str], tuple[str | None, str]] | None = None
+    example: tuple[str, str] | None = None
 
     def allows(self, arg: str) -> bool:
         """Whether ``arg`` may be given: one of the listed choices, or a value ``accepts`` takes."""
@@ -127,7 +140,9 @@ def parse_call(reply: str) -> ToolCall | None:
         if found:
             key = "name" if found.group(1).lower() in {"name", "tool"} else "arg"
             fields.setdefault(key, found.group(2).strip().strip("\"'`").strip())
-    return ToolCall(name=fields.get("name", ""), arg=fields.get("arg", ""))
+    # A small model may copy the prompt's "(asks first)" mark into the name (seen live, session 58).
+    name = _ASKS_FIRST_IN_NAME.sub("", fields.get("name", "")).strip("\"'`").strip()
+    return ToolCall(name=name, arg=fields.get("arg", ""))
 
 
 def strip_calls(reply: str) -> str:
@@ -190,4 +205,10 @@ def tools_prompt(tools: Sequence[Tool], skills: str) -> str:
     ]
     if skills:
         parts += ["", "Skills (open one with load_skill when the question fits it, then follow it):", skills]
+    if any(t.acts for t in tools):
+        parts += ["", ACT_NOW]
+        example = next((t for t in tools if t.acts and t.example is not None), None)
+        if example is not None and example.example is not None:
+            asks, arg = example.example
+            parts.append(f'Example, for "{asks}":\n```tool\nname: {example.name}\narg: {arg}\n```')
     return "\n".join(parts)

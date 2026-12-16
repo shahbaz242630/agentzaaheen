@@ -163,6 +163,7 @@ class ChatManage:
                 says="Switch the agent {target}.",
                 always=False,
                 hint="<project>/<role>/on or <project>/<role>/off (in a project's chat, <role>/on or /off)",
+                example=("switch off the writer agent in Shop", "Shop/writer/off"),
                 offer=self._offer_switch,
                 scope=self._project_of,
                 card=self._card_switch,
