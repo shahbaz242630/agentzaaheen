@@ -117,8 +117,10 @@ def test_a_question_finds_a_passage_by_meaning_with_none_of_its_words(laptop_url
             await rows.replace(
                 "docs/budget.md", SHA_A, PIECES, at=NOW, meanings=meanings, meant_by="model-a@768"
             )
-            question = "which machine costs were agreed?"  # no word in common with either passage
+            question = "what money goes on a machine?"  # no word in common with either passage
             by_words = [p.title for p in await rows.search(question, limit=1)]
+            far = "which machine costs were agreed?"  # its meaning is too far from both (0.68 from Budget)
+            too_far = await rows.search(far, meaning=meaning_of(far), meant_by="model-a@768")
             by_meaning = [
                 p.title
                 for p in await rows.search(
@@ -133,6 +135,7 @@ def test_a_question_finds_a_passage_by_meaning_with_none_of_its_words(laptop_url
             ]
             return [
                 by_words,
+                [p.title for p in too_far],
                 by_meaning,
                 other_model,
                 await rows.unmeant("model-a@768"),
@@ -141,8 +144,9 @@ def test_a_question_finds_a_passage_by_meaning_with_none_of_its_words(laptop_url
         finally:
             await db.close()
 
-    by_words, by_meaning, other_model, unmeant_a, unmeant_b = run(body())
-    assert by_words == ["Budget"]  # no word matched: only the openings top-up, in path order
+    by_words, too_far, by_meaning, other_model, unmeant_a, unmeant_b = run(body())
+    assert by_words == []  # no word matched, and nothing is added to make up the number
+    assert too_far == []  # the nearest meaning, but still far away: not sent
     assert by_meaning == ["Budget"]
     assert other_model[0] == "Sign-in"  # another model's numbers are never compared: words only
     assert unmeant_a == set()
@@ -274,7 +278,7 @@ def test_a_workspace_never_finds_another_workspaces_passage_by_meaning(laptop_ur
                 meanings=[meaning_of("vault")], meant_by="m@768",
             )  # fmt: skip
             found = await project(db, "sandoq-kin").search(
-                "vps", meaning=meaning_of("vps budget"), meant_by="m@768"
+                "family vps", meaning=meaning_of("vps budget vault"), meant_by="m@768"
             )
             return [p.body for p in found]
         finally:
@@ -472,7 +476,7 @@ def test_the_test_set_scores_the_boards_questions_by_words_and_by_meaning(
             await board(db).replace(
                 "docs/05-DECISIONS.md", SHA_A, PIECES, at=NOW, meanings=meanings, meant_by=EMBEDDING_GEMMA
             )
-            for name in "abc":  # openings first by path, so words alone show only these three
+            for name in "abc":  # other documents, which match nothing asked
                 await board(db).replace(f"docs/00-{name}.md", SHA_A, [("Other", "Nothing much.")], at=NOW)
         finally:
             await db.close()
@@ -488,7 +492,7 @@ def test_the_test_set_scores_the_boards_questions_by_words_and_by_meaning(
 
     monkeypatch.setattr(laptop_db, "prepare", prepare)
     questions = tmp_path / "board.yaml"
-    questions.write_text("- {q: 'which machine costs were agreed?', expect: 'USD 20'}\n", encoding="utf-8")
+    questions.write_text("- {q: 'what money goes on a machine?', expect: 'USD 20'}\n", encoding="utf-8")
     argv = [
         "--board",
         "--questions",
@@ -499,13 +503,13 @@ def test_the_test_set_scores_the_boards_questions_by_words_and_by_meaning(
         "1",
     ]
     (tmp_path / "none.yaml").write_text("zaaheen: [README.md]\n", encoding="utf-8")
-    assert knowledge_check.main(argv, meaning_for=pretend) == 1  # words alone: no match, 3 openings
+    assert knowledge_check.main(argv, meaning_for=pretend) == 1  # words alone: no match, nothing shown
     by_words = capsys.readouterr().out
     assert knowledge_check.main([*argv, "--meaning"], meaning_for=pretend) == 0
     by_meaning = capsys.readouterr().out
-    assert "MISS [board] which machine costs were agreed?" in by_words
+    assert "MISS [board] what money goes on a machine?" in by_words
     assert "score 0/1 by words (pass mark 1)" in by_words
-    assert "PASS [board] which machine costs were agreed?" in by_meaning
+    assert "PASS [board] what money goes on a machine?" in by_meaning
     assert "score 1/1 by words and meaning (pass mark 1)" in by_meaning
     assert len(model.asked) == 1
 

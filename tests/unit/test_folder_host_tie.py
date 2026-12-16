@@ -121,6 +121,17 @@ def test_nothing_is_offered_or_sent_while_the_host_may_not_have_customer_data(
     assert lines(capsys, "model_host_data_closed")[-1]["use"] == "folder passages"
 
 
+def test_with_no_room_left_no_folder_is_even_asked_for_so_nothing_is_recorded() -> None:
+    class Untouched(Control):
+        async def folders(self, workspace: WorkspaceRow) -> list[FolderRow]:
+            raise AssertionError("no room: the folders are not read")
+
+    control = Untouched([_folder()])
+    found = run(_passages(control, HOST).search(WORKSPACE, "invoice totals for march", room=0))
+    assert (found.text, found.labels) == ("", ())
+    assert control.left.items == []
+
+
 def test_without_a_gate_every_our_server_folder_is_searched_as_before() -> None:
     async def opened() -> Any:
         return Control([_folder(host=None)])

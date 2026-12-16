@@ -9,10 +9,21 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from hypothesis import given
+from hypothesis import strategies as st
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
-from agentzaaheen.core.api.knowledge import COMPANY_DOCUMENTS, document_labels, with_documents
+from agentzaaheen.core.api.knowledge import (
+    COMPANY_DOCUMENTS,
+    JOIN,
+    MAX_DOCUMENT_CHARS,
+    Documents,
+    document_labels,
+    documents_text,
+    fitted,
+    with_documents,
+)
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.store import Passage, WorkspaceRow
 from tools import dashboard
@@ -53,6 +64,42 @@ def test_each_document_is_named_once() -> None:
     assert labels[0] == "Document: README.md"
     assert len(labels) == 2
     assert len(labels[1]) == 120
+
+
+# ---- at most MAX_DOCUMENT_CHARS with one question
+
+
+def test_only_the_best_passages_that_fit_are_sent_and_only_they_are_named() -> None:
+    long = [passage(f"doc{n}.md", "Part", "x" * 700) for n in range(5)]
+    sent = Documents.of(long)
+    assert len(sent.text) <= MAX_DOCUMENT_CHARS
+    assert sent.labels == ("Document: doc0.md", "Document: doc1.md", "Document: doc2.md")
+    assert "[doc3.md]" not in sent.text
+    assert sent.text == documents_text(long[:3])  # whole passages, best first, marked as before
+
+
+def test_a_passage_too_long_for_the_room_ends_what_is_sent_even_if_a_later_one_is_short() -> None:
+    found = [passage("a.md", "A", "short"), passage("b.md", "B", "x" * 3000), passage("c.md", "C", "short")]
+    assert Documents.of(found).labels == ("Document: a.md",)
+    assert Documents.of(found, room=10) == Documents()
+
+
+def test_the_room_left_counts_the_joining_line_and_never_goes_below_nothing() -> None:
+    assert Documents().room == MAX_DOCUMENT_CHARS
+    assert Documents("abc").room == MAX_DOCUMENT_CHARS - 3 - len(JOIN)
+    assert Documents("x" * MAX_DOCUMENT_CHARS).room == 0
+
+
+@given(sizes=st.lists(st.integers(0, 900), max_size=8), room=st.integers(0, 4000))
+def test_what_is_sent_always_fits_and_is_the_longest_run_of_best_passages_that_does(
+    sizes: list[int], room: int
+) -> None:
+    found = [passage(f"d{n}.md", "T", "y" * size) for n, size in enumerate(sizes)]
+    sent = fitted(found, documents_text, room)
+    assert sent == found[: len(sent)]
+    assert len(documents_text(sent)) <= room
+    if len(sent) < len(found):
+        assert len(documents_text(found[: len(sent) + 1])) > room
 
 
 class FakeChat:
@@ -143,6 +190,23 @@ def test_a_projects_chat_never_gets_our_own_documents() -> None:
     assert company.asked == []
     assert COMPANY_DOCUMENTS not in chat.documents[0]
     assert "docs/05-DECISIONS.md" not in chat.documents[0]
+
+
+class ManyFound(FakeCompany):
+    async def search(self, question: str) -> list[Passage]:
+        return [passage(f"docs/{n}.md", "Part", "z" * 700) for n in range(6)]
+
+
+def test_the_boards_chat_sends_at_most_the_cap_of_our_own_documents() -> None:
+    chat = FakeChat()
+    answer = client(chat, None, ManyFound()).post("/api/chat", json=QUESTION, headers=OURS)
+    assert len(chat.documents[0]) <= MAX_DOCUMENT_CHARS
+    assert answer.json()["used"] == [
+        "Skill: x",
+        "Document: docs/0.md",
+        "Document: docs/1.md",
+        "Document: docs/2.md",
+    ]
 
 
 def test_without_a_knowledge_bank_the_chat_answers_from_the_numbers() -> None:

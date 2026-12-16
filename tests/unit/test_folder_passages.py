@@ -9,6 +9,7 @@ chat's model is our own server.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,7 +27,7 @@ from agentzaaheen.core.api.folder_passages import (
     passage_labels,
     passages_text,
 )
-from agentzaaheen.core.api.knowledge import Documents
+from agentzaaheen.core.api.knowledge import JOIN, MAX_DOCUMENT_CHARS, Documents, documents_text
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.llm_gateway.chat import build_messages
 from agentzaaheen.core.policy import data_allowed
@@ -144,16 +145,28 @@ class FakeChat:
 class FakeFolders:
     def __init__(self) -> None:
         self.asked: list[tuple[str, str]] = []
+        self.rooms: list[int] = []
 
-    async def search(self, workspace: WorkspaceRow, question: str) -> Documents:
+    async def search(self, workspace: WorkspaceRow, question: str, *, room: int = 0) -> Documents:
         self.asked.append((workspace.slug, question))
+        self.rooms.append(room)
         found = [FolderPassage("abcdef12", "notes.md", "The orchid launch is on 9 March.")]
+        if len(passages_text(found)) > room:
+            return Documents()
         return Documents(passages_text(found), passage_labels(found))
 
 
 class FakeKnowledge:
+    def __init__(self, body: str = "Eva helps.", count: int = 1) -> None:
+        self._found = [
+            Passage(source=f"doc{n}.md", position=0, title="Eva", body=body, read_at=NOW)
+            for n in range(count)
+        ]
+        if count == 1:
+            self._found = [replace(self._found[0], source="README.md")]
+
     async def search(self, workspace: WorkspaceRow, question: str) -> list[Passage]:
-        return [Passage(source="README.md", position=0, title="Eva", body="Eva helps.", read_at=NOW)]
+        return self._found
 
 
 def test_a_projects_chat_gets_its_folder_passages_after_its_documents_and_names_the_files() -> None:
@@ -168,6 +181,36 @@ def test_a_projects_chat_gets_its_folder_passages_after_its_documents_and_names_
     assert documents.index("[README.md]") < documents.index("[notes.md]\nThe orchid launch is on 9 March.")
     assert "orchid" not in chat.facts[0]  # with the question, never in the facts kept for follow-ups
     assert answer.json()["used"] == ["Document: README.md", "Folder file: notes.md"]
+
+
+def test_folder_passages_get_only_the_room_our_documents_left() -> None:
+    chat, folders = FakeChat(), FakeFolders()
+    app = create_app(SamplePortfolio(NOW), chat=chat, knowledge=FakeKnowledge(), folder_passages=folders)
+    TestClient(app, base_url="http://127.0.0.1").post("/api/workspaces/eva/chat", json=QUESTION, headers=OURS)
+    ours = chat.documents[0].split(JOIN + "Files from")[0]
+    assert folders.rooms == [MAX_DOCUMENT_CHARS - len(ours) - len(JOIN)]
+
+
+def test_our_documents_and_a_folders_together_stay_within_the_cap() -> None:
+    chat, folders = FakeChat(), FakeFolders()
+    big = FakeKnowledge("orchid " * 100, count=8)  # 700 characters each: only three fit
+    app = create_app(SamplePortfolio(NOW), chat=chat, knowledge=big, folder_passages=folders)
+    answer = TestClient(app, base_url="http://127.0.0.1").post(
+        "/api/workspaces/eva/chat", json=QUESTION, headers=OURS
+    )
+    assert len(chat.documents[0]) <= MAX_DOCUMENT_CHARS
+    assert folders.rooms == [MAX_DOCUMENT_CHARS - len(chat.documents[0]) - len(JOIN)]
+    assert answer.json()["used"] == ["Document: doc0.md", "Document: doc1.md", "Document: doc2.md"]
+
+
+def test_when_our_documents_fill_the_room_the_folders_are_not_searched_so_nothing_is_recorded() -> None:
+    chat, folders = FakeChat(), FakeFolders()
+    heading = len(documents_text([Passage("README.md", 0, "Eva", "", NOW)]))
+    full = FakeKnowledge("o" * (MAX_DOCUMENT_CHARS - 1 - heading))  # no room left after the joining line
+    app = create_app(SamplePortfolio(NOW), chat=chat, knowledge=full, folder_passages=folders)
+    TestClient(app, base_url="http://127.0.0.1").post("/api/workspaces/eva/chat", json=QUESTION, headers=OURS)
+    assert len(chat.documents[0]) == MAX_DOCUMENT_CHARS - 1
+    assert folders.asked == []
 
 
 def test_the_boards_chat_never_gets_folder_passages() -> None:

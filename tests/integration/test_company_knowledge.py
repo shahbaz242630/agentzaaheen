@@ -81,7 +81,7 @@ def test_the_boards_passages_are_kept_searched_replaced_whole_and_dropped(laptop
             await rows.replace("docs/01-BRD.md", SHA_A, [("BRD", "What the business needs.")], at=NOW)
             found = [p.title for p in await rows.search("which ADR covers the knowledge bank?")]
             await rows.replace("docs/05-DECISIONS.md", SHA_B, [("Decisions", "Rewritten.")], at=NOW)
-            after = [p.body for p in await rows.search("workspace walled")]
+            after = [p.body for p in await rows.search("rewritten business walled")]
             gone = await rows.drop(["docs/01-BRD.md", "never-kept.md"])
             return [found, after, gone, await rows.known()]
         finally:

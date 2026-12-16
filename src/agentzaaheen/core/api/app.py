@@ -223,8 +223,8 @@ class ChatConversations(ChatRecords, ChatThreads, Protocol):
 
 NO_DOCUMENTS = Documents()
 # More documents found only once a question's turn has come (folder passages, F18 slice 3a): what they
-# record as leaving the laptop is then sure to leave.
-MoreDocuments = Callable[[], Awaitable[Documents]]
+# record as leaving the laptop is then sure to leave. Given the room (characters) our documents left.
+MoreDocuments = Callable[[int], Awaitable[Documents]]
 # The documents found for a question, searched when called (a streamed answer searches them once its
 # stream is open, so the page hears a heartbeat meanwhile).
 FindDocuments = Callable[[], Awaitable[Documents]]
@@ -994,8 +994,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         # answer is kept before the next question reads it, so a waiting follow-up sees what it follows.
         try:
             history = await earlier(workspace)
-            if more is not None:  # found (and recorded as leaving) only now that this question is sent
-                documents = documents.joined(await more())
+            if more is not None and documents.room:  # found (and recorded as leaving) only now, in the room
+                documents = documents.joined(await more(documents.room))
             try:
                 reply = await chat.ask(
                     question.question,
@@ -1174,8 +1174,8 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         if folder_passages is not None:
             search = folder_passages.search
 
-            async def more() -> Documents:  # inside the question's turn: nothing recorded for a refused one
-                return await search(workspace, question.question)
+            async def more(room: int) -> Documents:  # inside the question's turn: nothing recorded if refused
+                return await search(workspace, question.question, room=room)
 
         async def documents() -> Documents:
             found = [] if knowledge is None else await knowledge.search(workspace, question.question)

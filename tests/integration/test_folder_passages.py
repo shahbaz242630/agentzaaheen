@@ -156,6 +156,29 @@ def test_a_question_gets_passages_from_our_server_folders_only_and_each_is_recor
     assert all(isinstance(r, tuple) and "notes" not in str(r) for r in left)
 
 
+def test_only_the_passages_that_fit_the_room_are_sent_and_recorded(
+    test_db: ScratchDb, tmp_path: Path
+) -> None:
+    root = _folder(tmp_path)
+    hello = Hello()
+
+    async def body() -> tuple[Documents, Documents, int]:
+        async with open_db(test_db.app_url) as db:
+            laptop, control, passages = _set_up(db, tmp_path, hello)
+            await _pick(laptop, hello, root, "our_server")
+            await _indexed(control, tmp_path, EVA_ROW)
+            both = await passages.search(EVA_ROW, QUESTION)
+            room = both.text.index("\n\n[docs/guide.txt]")  # the first passage, whole, and no more
+            one = await passages.search(EVA_ROW, QUESTION, room=room)
+            return both, one, len(await _left(db, EVA_ROW.workspace_id))
+
+    both, one, recorded = run(body())
+    assert both.labels == ("Folder file: notes.md", "Folder file: docs/guide.txt")
+    assert one.labels == ("Folder file: notes.md",)
+    assert both.text.startswith(one.text)
+    assert recorded == 3  # two, then one: the passage that did not fit was never recorded as leaving
+
+
 def test_a_question_without_telling_words_or_matches_sends_and_records_nothing(
     test_db: ScratchDb, tmp_path: Path
 ) -> None:

@@ -1,8 +1,9 @@
 """The knowledge bank's product documents on a real database (ADR-037, F12 slice 1).
 
 Passages sit behind each workspace's walls; a changed file is replaced whole,
-an unlisted one is dropped; word search finds the right passage and a vague
-question still gets each document's opening. The update job reads a pretend
+an unlisted one is dropped; word search finds the right passage, a question
+nothing matches gets no passage, and only a question with no telling words
+gets the project's overview. The update job reads a pretend
 GitHub: only listed documents, only when changed.
 """
 
@@ -56,7 +57,7 @@ def test_passages_stay_behind_their_workspace_and_a_change_replaces_them_whole(l
                 at=NOW,
             )
             await s.replace("README.md", SHA_A, [("Sandoq Kin", "A family vault for documents.")], at=NOW)
-            seen_by_sandoq = [p.body for p in await s.search("private memory")]
+            seen_by_sandoq = [p.body for p in await s.search("private memory family")]
             await z.replace("README.md", SHA_B, [("Zaaheen", "A private memory, now on Mac too.")], at=NOW)
             after = [(p.title, p.body) for p in await z.search("memory mac")]
             known = await z.known()
@@ -65,12 +66,12 @@ def test_passages_stay_behind_their_workspace_and_a_change_replaces_them_whole(l
             await db.close()
 
     seen_by_sandoq, after, known = run(body())
-    assert seen_by_sandoq == ["A family vault for documents."]  # only its own opening, never Zaaheen's
+    assert seen_by_sandoq == ["A family vault for documents."]  # only its own, never Zaaheen's
     assert after == [("Zaaheen", "A private memory, now on Mac too.")]  # the old passages are gone
     assert known == {"README.md": SHA_B}
 
 
-def test_word_search_ranks_the_best_passage_first_and_tops_up_with_openings(laptop_url: SecretStr) -> None:
+def test_word_search_ranks_the_best_passage_first_and_adds_nothing_unmatched(laptop_url: SecretStr) -> None:
     async def body() -> list[list[str]]:
         db = await opened(laptop_url)
         try:
@@ -96,10 +97,33 @@ def test_word_search_ranks_the_best_passage_first_and_tops_up_with_openings(lapt
             await db.close()
 
     priced, vague, nothing = run(body())
-    assert priced[:2] == ["Zaaheen > Pricing", "Pricing"]  # "yearly" and "plan" (stemmed) match
-    assert len(priced) == 3
-    assert vague == ["Zaaheen", "Pricing"]  # nothing matches: each document's opening
-    assert nothing == ["Zaaheen", "Pricing"]
+    assert priced == ["Zaaheen > Pricing", "Pricing"]  # "yearly" and "plan" (stemmed) match; nothing else
+    assert vague == []  # nothing matches, and nothing is added to make up the number
+    assert nothing == []
+
+
+def test_only_a_question_with_no_telling_words_gets_the_overview(laptop_url: SecretStr) -> None:
+    async def body() -> list[list[str]]:
+        db = await opened(laptop_url)
+        try:
+            z = rows(db, "zaaheen")
+            about = (
+                "Zaaheen gives your AI apps one private memory, kept encrypted on your own computer at home."
+            )
+            await z.replace("README.md", SHA_A, [("Zaaheen", about), ("Zaaheen > Plans", "Monthly.")], at=NOW)
+            vague = [p.title for p in await z.search("What is this for?", overview="README.md")]
+            act = [p.title for p in await z.search("switch off the analytics agent", overview="README.md")]
+            counts = [p.title for p in await z.search("What is escalated to me?", overview="README.md")]
+            asked = [p.title for p in await z.search("monthly plans", overview="README.md")]
+            return [vague, act, counts, asked]
+        finally:
+            await db.close()
+
+    vague, act, counts, asked = run(body())
+    assert vague == ["Zaaheen"]  # only the overview can answer it
+    assert act == []  # a request to act: no passage matches, so no documents are sent
+    assert counts == []
+    assert asked == ["Zaaheen > Plans"]  # the overview is not added to a question it does not match
 
 
 def test_dropping_documents_removes_only_those(laptop_url: SecretStr) -> None:
@@ -289,7 +313,7 @@ def test_the_job_reads_only_listed_documents_and_only_when_they_changed(laptop_u
 def test_a_changed_file_is_read_again_and_an_unlisted_one_dropped(laptop_url: SecretStr) -> None:
     github = PretendGitHub()
     _sync(laptop_url, github, {"zaaheen": ("README.md", "site/pages/")})
-    github.files["shahbaz242630/zaaheen"]["README.md"] = (SHA_B, "# Zaaheen\n\nNow on Mac too.")
+    github.files["shahbaz242630/zaaheen"]["README.md"] = (SHA_B, "# Zaaheen\n\nNow a memory app on Mac too.")
     github.reads.clear()
     first, _, found = _sync(laptop_url, github, {"zaaheen": ("README.md",)})
     assert first == ["shahbaz242630/zaaheen:README.md"]
@@ -394,7 +418,12 @@ def test_the_test_set_scores_real_searches_and_fails_below_the_pass_mark(
             await rows(db, "zaaheen").replace(
                 "README.md",
                 SHA_A,
-                [("Zaaheen", "One private memory for all your AI apps, on your computer.")],
+                [
+                    (
+                        "Zaaheen",
+                        "One private memory for all your AI apps, kept encrypted on your own home computer.",
+                    )
+                ],
                 at=NOW,
             )
         finally:

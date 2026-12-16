@@ -304,7 +304,8 @@ class KnowledgeSync:
 class LaptopKnowledge:
     """The chat's search: the passages of the one workspace asked in that best match the question.
 
-    Each project's first listed document is its overview: its first passage leads every answer.
+    Each project's first listed document is its overview: its first passage answers a question with no
+    telling words ("what is this for?"). A question nothing matches gets no passages.
     """
 
     def __init__(
@@ -322,7 +323,7 @@ class LaptopKnowledge:
         self._log = get_logger("agentzaaheen.knowledge")
 
     async def search(self, workspace: WorkspaceRow, question: str) -> list[Passage]:
-        """Up to 3 passages; none (logged) if the database can't be read, so the chat still answers."""
+        """Up to 3 matching passages; none (logged) if the database can't be read: the chat still answers."""
         meaning, by = await _question_meaning(self._meaning, question)
         try:
             rows = await self._rows(workspace)
