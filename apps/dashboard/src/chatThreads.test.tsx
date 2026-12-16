@@ -6,6 +6,13 @@ import { App } from "./App";
 import { ChatThreads, IDLE_ENDED, IDLE_MS, LOAD_FAILED, NEW_FAILED, SAMPLE_NOTE, STOP_FAILED } from "./chatThreads";
 import sample from "./contract/sample.json";
 
+// The whole chat bubble a piece of an answer sits in (the answer's markdown splits it into paragraphs).
+function bubbleOf(element: HTMLElement): HTMLElement {
+  const bubble = element.closest<HTMLElement>("[data-message]");
+  if (bubble === null) throw new Error("not inside a chat message");
+  return bubble;
+}
+
 // A conversation per project (F19 slice 3): read back on opening, kept while switching, New chat.
 
 const connected = { models: sample.models.models.map((m) => ({ ...m, available: m.id === "local-gemma" })) };
@@ -80,7 +87,7 @@ describe("a conversation per project", () => {
     render(<App />);
     await open("Zaaheen");
     expect(await screen.findByText("How is revenue?")).toBeInTheDocument();
-    expect(screen.getByText(/MRR is up\./)).toHaveTextContent(SAMPLE_NOTE);
+    expect(bubbleOf(screen.getByText(/MRR is up\./))).toHaveTextContent(SAMPLE_NOTE);
     await open("Eva");
     expect(screen.queryByText("How is revenue?")).not.toBeInTheDocument(); // Eva's chat is Eva's own
   });
