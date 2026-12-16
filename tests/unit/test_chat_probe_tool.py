@@ -215,4 +215,4 @@ def test_a_label_nobody_has_is_said(
 
 def test_the_bundle_paths_are_the_bundles() -> None:
     assert chat_probe.BUNDLE_VAULT_KEY == bundle_start.DATA / "keys" / "vault.key"
-    assert "Agents:" in chat_probe.SAMPLE_FACTS  # counts and made-up names only
+    assert "Analytics (role analytics): on" in chat_probe.SAMPLE_FACTS  # counts and made-up names only

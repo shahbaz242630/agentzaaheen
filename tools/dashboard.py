@@ -268,6 +268,7 @@ from tools.dashboard_summaries import AlertLog, EmailMorning, Inbox, LaptopSumma
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
     Connected,
+    LaptopAgentStates,
     LaptopBoard,
     LaptopChatAllow,
     LaptopClaudeKeys,
@@ -1294,6 +1295,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             if switches is not None
             else None
         ),
+        # The chat's facts name each project's agents and whether they are on (counts and state only)
+        agent_states=LaptopAgentStates(switches) if switches is not None else None,
         # The Email tab's shared mailboxes of an Outlook connection (ADR-SEC-020, 0063)
         email_shared=email.shared() if email is not None else None,
         # The Email tab's "Needs you" list, and Dealt with / Not important (0058)

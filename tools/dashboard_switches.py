@@ -104,6 +104,7 @@ from agentzaaheen.core.policy import (
     Standing,
     SummaryControl,
     Verdict,
+    WorkspaceAgents,
     WorkspaceControl,
     owner_made,
     owner_of,
@@ -1169,6 +1170,17 @@ class LaptopBoard:
         """Keep the acting person's message: its verdict, and the message when kept."""
         done = await self._switches.post_to_board(workspace_id, posted)
         return done.verdict.value, done.message
+
+
+class LaptopAgentStates:
+    """Each project's agents and switch for the chat's facts (opens the laptop database on first use)."""
+
+    def __init__(self, switches: LaptopSwitches) -> None:
+        self._switches = switches
+
+    async def view(self, workspace_id: UUID) -> WorkspaceAgents:
+        """The workspace's switch and cap, and each agent."""
+        return await (await self._switches.agent_control()).view(workspace_id)
 
 
 class LaptopProposals:
