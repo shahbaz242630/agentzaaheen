@@ -6,6 +6,13 @@ import type { ModelChoice } from "../api";
 import { ChatThreads } from "../chatThreads";
 import { answerReply, answerText, ChatPanel, splitUsed } from "./ChatPanel";
 
+// The whole chat bubble a piece of an answer sits in (the answer's markdown splits it into paragraphs).
+function bubbleOf(element: HTMLElement): HTMLElement {
+  const bubble = element.closest<HTMLElement>("[data-message]");
+  if (bubble === null) throw new Error("not inside a chat message");
+  return bubble;
+}
+
 const MODELS: ModelChoice[] = [
   {
     id: "local-gemma",
@@ -55,7 +62,7 @@ describe("ChatPanel", () => {
     const threads = new ChatThreads();
     threads.say(null, "What is it?", "A memory app.\n\nUsed: Folder file: README.md · Document: <b>x</b>");
     const { container } = render(<ChatPanel models={MODELS} projectId={null} projectName={null} threads={threads} />);
-    const answer = screen.getByText(/A memory app\./);
+    const answer = bubbleOf(screen.getByText(/A memory app\./));
     expect(answer).toHaveTextContent("Used: Folder file: README.md · Document: <b>x</b>");
     expect(within(answer).getByText("Folder file: README.md")).toBeInTheDocument();
     expect(container.querySelector("a")).toBeNull();

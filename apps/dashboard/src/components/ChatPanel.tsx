@@ -6,6 +6,7 @@ import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, type Message, type Reply, SAMPL
 import { type FoundKey, PROVIDER_NAME, findKey } from "../keyShapes";
 import { ChatAskCard, ChatOpenCard } from "./ChatAskCard";
 import { ChatCloudSetup } from "./ChatCloudSetup";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, FOCUS_RING, LABEL, NOTE_WARN } from "./ui/controlStyles";
 
 export { DOCUMENT_SAMPLE_NOTE, SAMPLE_NOTE };
@@ -359,16 +360,20 @@ export function ChatPanel({ models, projectId, projectName, threads, onModels, o
 }
 
 // One message (design A2): yours on the right in a raised bubble; Agent Zaaheen's on the left, open, with
-// what it read as small tags under it ("Folder file: README.md"). Every text is plain text, never markup.
+// what it read as small tags under it ("Folder file: README.md"). Yours is plain text; the answer's simple
+// markdown (bold, italic, code, lists) shows as formatting, built from React text, never HTML or links.
 function Bubble({ message, onOpen }: { message: Message; onOpen?: ((open: ChatOpen) => void) | undefined }) {
   const mine = message.from === "you";
   const { body, used } = mine ? { body: message.text, used: [] } : splitUsed(message.text);
+  // The placeholder ("Thinking…") is ours, not the model's, so it stays plain text.
+  const plain = mine || (message.pending === true && message.growing !== true);
   return (
     <div className={`flex max-w-[92%] flex-col ${mine ? "items-end self-end" : "items-start self-start"}`}>
       <span aria-hidden="true" className="mb-1 text-xs text-muted">
         {mine ? "You" : "Agent Zaaheen"}
       </span>
       <div
+        data-message={message.from}
         aria-busy={message.pending === true ? true : undefined}
         className={[
           "max-w-full text-[13.5px] break-words whitespace-pre-wrap",
@@ -377,7 +382,7 @@ function Bubble({ message, onOpen }: { message: Message; onOpen?: ((open: ChatOp
         ].join(" ")}
       >
         <span className="sr-only">{mine ? "You: " : "Agent Zaaheen: "}</span>
-        {body}
+        {plain ? body : <ChatMarkdown text={body} />}
         {used.length > 0 && (
           <span className="mt-2 flex flex-wrap gap-1.5 whitespace-normal">
             <span className="sr-only">{USED_MARK}</span>

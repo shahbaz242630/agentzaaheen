@@ -6,6 +6,13 @@ import { App, HOME_REFRESH_MS } from "./App";
 import { DOCUMENT_SAMPLE_NOTE, failureReply, notConnectedReply, SAMPLE_NOTE } from "./components/ChatPanel";
 import sample from "./contract/sample.json";
 
+// The whole chat bubble a piece of an answer sits in (the answer's markdown splits it into paragraphs).
+function bubbleOf(element: HTMLElement): HTMLElement {
+  const bubble = element.closest<HTMLElement>("[data-message]");
+  if (bubble === null) throw new Error("not inside a chat message");
+  return bubble;
+}
+
 const NO_AGENTS = { enabled: false, cap_minor: null, spent_minor: 0, agents: [], switches: false };
 // Sample mode has no database: the settings are today's defaults, read-only.
 const DEFAULT_SETTINGS_ANSWER = {
@@ -372,7 +379,7 @@ describe("the chat with the local model connected", () => {
       Promise.resolve(reply({ model_id: "local-gemma", answer: "There are 2 escalations.", from_sample: true, used: [] })),
     );
     await ask("What is escalated to me?");
-    expect(await screen.findByText(/There are 2 escalations\./)).toHaveTextContent(SAMPLE_NOTE);
+    expect(bubbleOf(await screen.findByText(/There are 2 escalations\./))).toHaveTextContent(SAMPLE_NOTE);
   });
 
   it("says the documents are real when an answer quoted them on a sample project", async () => {
@@ -381,7 +388,7 @@ describe("the chat with the local model connected", () => {
       Promise.resolve(reply({ model_id: "local-gemma", answer: "Pro is on the pricing page.", from_sample: true, used })),
     );
     await ask("How much is Pro?");
-    const shown = await screen.findByText(/Pro is on the pricing page\./);
+    const shown = bubbleOf(await screen.findByText(/Pro is on the pricing page\./));
     expect(shown).toHaveTextContent(DOCUMENT_SAMPLE_NOTE);
     expect(shown).not.toHaveTextContent(SAMPLE_NOTE);
   });
@@ -392,7 +399,7 @@ describe("the chat with the local model connected", () => {
       Promise.resolve(reply({ model_id: "local-gemma", answer: "Two escalations.", from_sample: true, used })),
     );
     await ask("What is escalated to me?");
-    const shown = await screen.findByText(/Two escalations\./);
+    const shown = bubbleOf(await screen.findByText(/Two escalations\./));
     expect(shown).toHaveTextContent(SAMPLE_NOTE);
     expect(shown).not.toHaveTextContent(DOCUMENT_SAMPLE_NOTE);
   });
@@ -403,7 +410,7 @@ describe("the chat with the local model connected", () => {
       Promise.resolve(reply({ model_id: "local-gemma", answer: "A test broke.", from_sample: false, used })),
     );
     await ask("Why is Eva red?");
-    expect(await screen.findByText(/A test broke\./)).toHaveTextContent(
+    expect(bubbleOf(await screen.findByText(/A test broke\./))).toHaveTextContent(
       "Used: Skill: triage-failing-build · Build log: eva",
     );
   });
