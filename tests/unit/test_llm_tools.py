@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 import pytest
 
 from agentzaaheen.core.llm_gateway import ChatReply, FactChat, Tool, catalogue
 from agentzaaheen.core.llm_gateway.chat import LAST_STEP
-from agentzaaheen.core.llm_gateway.tools import parse_call, strip_calls, tools_prompt, wrap_result
+from agentzaaheen.core.llm_gateway.tools import (
+    ACT_NOW,
+    MAX_GIST_CHARS,
+    gist,
+    parse_call,
+    strip_calls,
+    tools_prompt,
+    wrap_result,
+)
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 
 
@@ -74,6 +83,15 @@ def test_a_tool_block_is_read_leniently(reply: str) -> None:
     assert (call.name, call.arg) == ("load_skill", "fix-build")
 
 
+@pytest.mark.parametrize(
+    "name", ["switch_agent (asks first)", "switch_agent(asks first)", "`switch_agent (Asks First)`"]
+)
+def test_the_asks_first_mark_copied_into_the_name_is_dropped(name: str) -> None:
+    call = parse_call(f"```tool\nname: {name}\narg: Shop/writer/off\n```")
+    assert call is not None
+    assert (call.name, call.arg) == ("switch_agent", "Shop/writer/off")
+
+
 def test_a_plain_answer_or_an_empty_block_is_not_a_full_call() -> None:
     assert parse_call("Eva's build failed because a test broke.") is None
     call = parse_call("```tool\n\n```")
@@ -104,6 +122,21 @@ def test_the_catalogue_fits_its_budget() -> None:
     assert catalogue([("a", "b")]) == "- a: b"
 
 
+def test_each_skill_is_listed_by_its_gist() -> None:
+    # The first sentence or clause only: the whole descriptions were ~400 tokens of a first question.
+    assert (
+        gist("Read the logs for one project - its warnings. Use when asked.")
+        == "Read the logs for one project"
+    )
+    assert gist("Say how each project is doing.  Use when someone asks.") == "Say how each project is doing"
+    long_clauses = "Work out why a build failed, explain it in plain English, and propose a fix " * 2
+    assert gist(long_clauses) == "Work out why a build failed, explain it in plain English"
+    no_comma = gist("word " * 60)
+    assert no_comma.endswith("word…")
+    assert len(no_comma) <= MAX_GIST_CHARS
+    assert catalogue([("read-logs", "Read the logs - and more.")]) == "- read-logs: Read the logs"
+
+
 def test_shortening_alone_can_make_the_catalogue_fit() -> None:
     text = catalogue([("a", "x" * 300), ("b", "short"), ("c", "short")], budget=200)
     assert text.splitlines()[1:] == ["- b: short", "- c: short"]
@@ -126,6 +159,24 @@ def test_the_prompt_says_untrusted_results_are_data() -> None:
     assert "Skills (open one with load_skill" in text
 
 
+def test_acting_tools_end_the_prompt_with_the_act_rule_and_the_first_example() -> None:
+    plain = tool("load_skill", ("fix-build",), Ran(), trusted=True)
+    acting = replace(tool("switch_agent", (), Ran(), trusted=True), acts=True)
+    shown = replace(
+        tool("add_agent", (), Ran(), trusted=True), acts=True, example=("add a writer to Shop", "Shop/writer")
+    )
+    later = replace(shown, name="other", example=("x", "y"))
+    text = tools_prompt([plain, acting, shown, later], "- fix-build: Fix a build.")
+    assert text.endswith(
+        'Example, for "add a writer to Shop":\n```tool\nname: add_agent\narg: Shop/writer\n```'
+    )
+    assert text.index("Skills (") < text.index(ACT_NOW)
+    assert "name: other" not in text
+    no_example = tools_prompt([plain, acting], "")
+    assert no_example.endswith(ACT_NOW)
+    assert ACT_NOW not in tools_prompt([plain], "")
+
+
 # ---------------------------------------------------------------- the loop
 
 
@@ -133,7 +184,7 @@ def test_without_tools_the_chat_answers_directly() -> None:
     script = Script("Eva's build failed.")
     reply = asyncio.run(FactChat(script, "local-gemma").ask("q", "f"))
     assert reply == ChatReply("Eva's build failed.")
-    assert "You may use the tools" not in script.sent[0][0]["content"]
+    assert "Tools: to use one" not in script.sent[0][0]["content"]
 
 
 def test_a_skill_then_a_log_then_an_answer() -> None:

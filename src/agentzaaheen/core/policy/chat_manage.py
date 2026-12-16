@@ -155,14 +155,11 @@ class ChatManage:
                 level=Level.DRAFT,
                 operation=Operation.RESUME,  # the strictest; off is judged as the page's brake
                 choices=(),
-                description=(
-                    "Switch one agent of a project on or off, as the Agents tab does (its cap stays as it "
-                    "is). Switching on needs Windows Hello. The arg is <project>/<role>/on or "
-                    "<project>/<role>/off."
-                ),
+                description="Switch one agent of a project on or off (its cap stays as it is).",
                 says="Switch the agent {target}.",
                 always=False,
                 hint="<project>/<role>/on or <project>/<role>/off (in a project's chat, <role>/on or /off)",
+                example=("switch off the writer agent in Shop", "Shop/writer/off"),
                 offer=self._offer_switch,
                 scope=self._project_of,
                 card=self._card_switch,
@@ -175,18 +172,15 @@ class ChatManage:
                 level=Level.DRAFT,
                 operation=Operation.RESUME,  # a cap is money: an admin's passkey every time
                 choices=(),
-                description=(
-                    "Set one agent's monthly spending cap, as the Agents tab does (its switch stays as it "
-                    "is). It always needs Windows Hello."
-                ),
+                description="Set one agent's monthly spending cap (its switch stays as it is).",
                 says="Set the agent's cap {target}.",
                 always=False,
                 offer=self._offer_caps,
                 accepts=lambda target: cap_minor(split3(target)[2]) != -1,
                 stems=True,
                 hint=(
-                    "<project>/<role>/<amount in USD, like 25 or 25.50, up to 1000000; or none to remove the "
-                    "cap> (in a project's chat, <role>/<amount>)"
+                    "<project>/<role>/<amount in USD like 25 or 25.50, up to 1000000, or none to remove "
+                    "the cap> (in a project's chat, <role>/<amount>)"
                 ),
                 scope=self._project_of,
                 card=self._card_caps,
@@ -199,16 +193,15 @@ class ChatManage:
                 operation=Operation.MARK_EMAIL,
                 choices=(),
                 description=(
-                    'Mark one waiting email (and its repeats) "Dealt with" or "Not important", as the Email '
-                    "tab does: it leaves the Needs you list; nothing is sent. Undo: Unmark on the Email tab."
+                    'Mark one waiting email (and its repeats) "Dealt with" or "Not important"; '
+                    "nothing is sent."
                 ),
                 says="Mark the email {target}.",
                 always=False,
                 offer=self._offer_emails,
                 hint=(
-                    "<project>/<n>/dealt_with or <project>/<n>/not_important, where n is the email's place "
-                    "on the project's Needs you list on the Email tab (1 = top); in a project's chat, "
-                    "<n>/<mark>"
+                    "<project>/<n>/dealt_with or <project>/<n>/not_important, n = the email's place on the "
+                    "project's Needs you list (1 = top); in a project's chat, <n>/<mark>"
                 ),
                 resolve_by=_email_by_place,
                 scope=self._project_of,

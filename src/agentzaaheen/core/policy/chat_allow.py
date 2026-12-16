@@ -190,6 +190,7 @@ class ActionKind:
     operations_by: Callable[[str], tuple[Operation, ...]] | None = None
     stems: bool = False
     resolve_by: ResolveBy | None = None
+    example: tuple[str, str] | None = None  # (what a person asks, the arg): shown to the model as a block
 
     @property
     def operations(self) -> tuple[Operation, ...]:
@@ -287,6 +288,7 @@ class ActionKind:
             accepts=self.accepts,
             hint=self.hint,
             asked=self.asked,
+            example=self.example,
         )
         if self.offer is None:
             return tool
