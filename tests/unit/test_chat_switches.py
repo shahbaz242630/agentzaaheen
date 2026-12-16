@@ -209,7 +209,7 @@ def test_approved_plugin_skills_are_offered_by_their_plugin_name_and_opened_as_r
     prompt = model.sent[0][0]["content"]
     assert "load_skill" in prompt  # our own skills stay
     assert "Skills from uploaded plugins (open with load_plugin_skill):" in prompt
-    assert "- note-tools/tidy: (uploaded plugin, approved) Tidy the notes." in prompt
+    assert "- note-tools/tidy: (uploaded plugin, approved) Tidy the notes" in prompt.splitlines()
     assert "note-tools/sum-up" not in prompt  # manual skills are never picked by the model
     opened = model.sent[1][-1]["content"]
     assert "Sort them by date." in opened

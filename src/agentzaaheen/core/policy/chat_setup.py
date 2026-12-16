@@ -141,10 +141,7 @@ class ChatSetup:
                 level=Level.DRAFT,
                 operation=Operation.ADD_WORKSPACE,
                 choices=(),
-                description=(
-                    "Create a new project with this name (it starts with no agents, switched off, with no "
-                    "monthly cap). Undo: archive it from its page."
-                ),
+                description="Create a new project with this name (no agents, switched off, no monthly cap).",
                 says='Create the project "{target}".',
                 always=False,
                 offer=self._offer_project,
@@ -161,10 +158,7 @@ class ChatSetup:
                 operation=Operation.ASSIGN_AGENT,
                 also=(Operation.RESUME,),
                 choices=(),
-                description=(
-                    "Add one starter-role agent to a project and switch it on (the person confirms with "
-                    "Windows Hello; the card shows the monthly cap). The arg is <project>/<role>."
-                ),
+                description="Add one starter-role agent to a project and switch it on.",
                 says="Add and switch on the agent {target}.",
                 always=False,
                 hint="<project>/<role>, e.g. shop/researcher (in a project's chat, the role alone)",
@@ -181,9 +175,8 @@ class ChatSetup:
                 operation=Operation.CONNECT_CONNECTOR,
                 choices=(),
                 description=(
-                    "Show the person a card that opens the Connect screen for one service in one project, "
-                    "where they type the key or sign in themselves (never in this chat). It changes "
-                    "nothing. The arg is <project>/<service>."
+                    "Show a card that opens one service's Connect screen in one project, where the person "
+                    "types the key or signs in (never in this chat). It changes nothing."
                 ),
                 says="Open the Connect screen for {target}.",
                 always=False,

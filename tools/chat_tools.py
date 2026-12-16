@@ -211,7 +211,7 @@ def skill_tool(
 
     tool = Tool(
         name="load_skill",
-        description="Open a skill's instructions (Agent Zaaheen's own playbook).",
+        description="Open a skill's instructions.",
         choices=tuple(reviewed),
         run=run,
         trusted=True,

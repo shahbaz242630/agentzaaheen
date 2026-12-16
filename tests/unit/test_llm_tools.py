@@ -10,7 +10,15 @@ import pytest
 
 from agentzaaheen.core.llm_gateway import ChatReply, FactChat, Tool, catalogue
 from agentzaaheen.core.llm_gateway.chat import LAST_STEP
-from agentzaaheen.core.llm_gateway.tools import ACT_NOW, parse_call, strip_calls, tools_prompt, wrap_result
+from agentzaaheen.core.llm_gateway.tools import (
+    ACT_NOW,
+    MAX_GIST_CHARS,
+    gist,
+    parse_call,
+    strip_calls,
+    tools_prompt,
+    wrap_result,
+)
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 
 
@@ -114,6 +122,21 @@ def test_the_catalogue_fits_its_budget() -> None:
     assert catalogue([("a", "b")]) == "- a: b"
 
 
+def test_each_skill_is_listed_by_its_gist() -> None:
+    # The first sentence or clause only: the whole descriptions were ~400 tokens of a first question.
+    assert (
+        gist("Read the logs for one project - its warnings. Use when asked.")
+        == "Read the logs for one project"
+    )
+    assert gist("Say how each project is doing.  Use when someone asks.") == "Say how each project is doing"
+    long_clauses = "Work out why a build failed, explain it in plain English, and propose a fix " * 2
+    assert gist(long_clauses) == "Work out why a build failed, explain it in plain English"
+    no_comma = gist("word " * 60)
+    assert no_comma.endswith("word…")
+    assert len(no_comma) <= MAX_GIST_CHARS
+    assert catalogue([("read-logs", "Read the logs - and more.")]) == "- read-logs: Read the logs"
+
+
 def test_shortening_alone_can_make_the_catalogue_fit() -> None:
     text = catalogue([("a", "x" * 300), ("b", "short"), ("c", "short")], budget=200)
     assert text.splitlines()[1:] == ["- b: short", "- c: short"]
@@ -161,7 +184,7 @@ def test_without_tools_the_chat_answers_directly() -> None:
     script = Script("Eva's build failed.")
     reply = asyncio.run(FactChat(script, "local-gemma").ask("q", "f"))
     assert reply == ChatReply("Eva's build failed.")
-    assert "You may use the tools" not in script.sent[0][0]["content"]
+    assert "Tools: to use one" not in script.sent[0][0]["content"]
 
 
 def test_a_skill_then_a_log_then_an_answer() -> None:
