@@ -167,6 +167,14 @@ def test_the_model_service_is_off_by_default_private_and_locked_down() -> None:
             assert "profiles" not in service, f"{name} must start without a profile"
 
 
+def test_the_model_keeps_a_slot_for_the_chat_apart_from_triage() -> None:
+    command = COMPOSE["services"]["model"]["command"]
+    assert command[command.index("--parallel") + 1] == "2"  # one slot for the chat, one for the rest
+    assert "--kv-unified" in command  # each slot may use the whole context
+    assert "--no-cache-idle-slots" in command  # the chat's slot is kept while the other one works
+    assert float(command[command.index("--slot-prompt-similarity") + 1]) < 0.1  # each goes to its own slot
+
+
 def test_the_tunnel_is_off_by_default_locked_down_and_reads_its_token_from_memory_only() -> None:
     tunnel = COMPOSE["services"]["tunnel"]
     assert tunnel["profiles"] == ["tunnel"]

@@ -107,6 +107,12 @@ services:
     image: ghcr.io/ggml-org/llama.cpp:server-b13043@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
     restart: unless-stopped
     user: "10001:10001"
+    # Two slots, so the chat keeps what the model already read while email triage and agents use the
+    # other: with one slot every triage wiped the chat's prompt, and each chat's first answer read it all
+    # again (about a minute on a processor; seconds with its own slot). One shared memory for both (each may
+    # use the whole context), the idle slot is kept, and a request goes to the slot it shares most with
+    # (measured on our own server, 16 Dec 2026).
+    command: ["--parallel", "2", "--kv-unified", "--no-cache-idle-slots", "--slot-prompt-similarity", "0.01"]
     environment:
       LLAMA_ARG_MODEL: /models/${AGENTZAAHEEN_MODEL_FILE:-model.gguf}
       LLAMA_ARG_HOST: 0.0.0.0

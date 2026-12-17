@@ -218,6 +218,12 @@ to `http://172.18.0.1:8766` (and `:8767`) and restart it. It still reaches the a
 this computer. (A second listener on `127.0.0.1` would need an extra relay program; one address is
 simpler and nothing else needs loopback.)
 
+**Give the chat model two slots** (recommended): add `--parallel 2 --kv-unified --no-cache-idle-slots
+--slot-prompt-similarity 0.01` to the chat model's `llama-server`. The chat then keeps what the model
+already read while email triage and agents use the other slot, so a chat's first answer comes in
+seconds instead of the model reading the whole prompt again (the bundle's own `model` service does
+the same).
+
 **SearXNG** in its own Docker project (for example `compose-searxng-1`, published on
 `127.0.0.1:8768`): Docker can publish one port on two addresses, so keep loopback and **add** the
 gateway in that project's compose file, then `docker compose up -d` there:
