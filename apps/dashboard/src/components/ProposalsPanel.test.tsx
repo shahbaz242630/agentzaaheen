@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -127,7 +127,10 @@ describe("the proposals panel", () => {
     const onWaiting = vi.fn();
     render(<ProposalsPanel slug="eva" name="Eva" onWaiting={onWaiting} />);
     await screen.findAllByRole("listitem");
-    expect(onWaiting).toHaveBeenLastCalledWith(1);
+    // The count is told after the list shows (an effect): wait for it, never race it (seen flaky in CI, 17 Dec).
+    await waitFor(() => {
+      expect(onWaiting).toHaveBeenLastCalledWith(1);
+    });
   });
 
   it("names who made a proposal in words, never guessing", () => {
