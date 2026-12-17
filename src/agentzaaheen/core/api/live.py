@@ -340,6 +340,26 @@ class LivePortfolio:
         with self._lock:
             self._offers = new
 
+    def wiring(self) -> dict[str, tuple[str, tuple[str, ...]]]:
+        """Which card each connected service feeds, on which projects: every workspace it shows on now.
+
+        Shaped like the Customize page's wiring (connector id → (card id, project ids)), so a service
+        connected on any workspace (a customer's own, not only those named at start) is judged there.
+        The card is the one its offer names (its "Not connected" card's place); without an offer, the
+        first card it fills.
+        """
+        with self._lock:
+            cards, offers = self._cards, self._offers
+        named = {offer.connector: offer.card_id for offer in offers}
+        out: dict[str, tuple[str, tuple[str, ...]]] = {}
+        for (project_id, card_id), slot in cards.items():
+            if slot.connector is None:
+                continue
+            card, projects = out.get(slot.connector, (named.get(slot.connector, card_id), ()))
+            if project_id not in projects:
+                out[slot.connector] = (card, (*projects, project_id))
+        return out
+
     # ---- the Portfolio the dashboard reads
 
     def projects(self) -> tuple[ProjectSummary, ...]:

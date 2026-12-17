@@ -26,8 +26,13 @@ from agentzaaheen.core.api.views import (
     Percent,
     ProjectDetail,
     ProjectSummary,
+    Tone,
 )
 from agentzaaheen.core.metrics import Freshness
+
+_ALERT = frozenset(
+    {Tone.ALERT, Tone.WARN}
+)  # what the page's "Open alerts" list shows (WorkspaceView ALERT_TONES)
 
 # ISO 4217 currencies whose minor unit is not hundredths.
 _DECIMALS: dict[str, int] = {
@@ -93,9 +98,21 @@ def _project_line(project: ProjectSummary) -> str:
     )
 
 
+def _open_alerts(cards: Sequence[Card]) -> list[str]:
+    """The page's "Open alerts" list: every card entry marked alert or needs-a-look, with its card.
+
+    Said once, counted, so "how many alerts are open?" is answered from the same list the person sees
+    (the small model guessed from scattered entries and the escalation count before, 17 Dec).
+    """
+    open_ = [
+        f"  - {card.title}: {entry.text}" for card in cards for entry in card.entries if entry.tone in _ALERT
+    ]
+    return [f"Open alerts (as the page lists them): {len(open_) or 'none'}", *open_]
+
+
 def project_facts(detail: ProjectDetail) -> str:
     """One project's cards, as the chat model's only source of facts."""
-    lines = [_project_line(detail.project)]
+    lines = [_project_line(detail.project), *_open_alerts(detail.cards)]
     for card in detail.cards:
         lines += _card(card)
     return "\n".join(lines)
