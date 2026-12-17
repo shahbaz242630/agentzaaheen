@@ -215,7 +215,7 @@ def registry_page(
         ),
         skills=tuple(
             SkillView(
-                **s.model_dump(),
+                **s.model_dump(exclude={"triggers"}),  # the chat's own routing, not shown on the page
                 missing=tuple(r for r in s.requires if r not in known),
                 state=state(Kind.SKILL, s.id, s.fingerprint),
             )

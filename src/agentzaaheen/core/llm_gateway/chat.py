@@ -29,8 +29,9 @@ asks for one with a listed choice, the chat writes down what it wants
 again: the answer is our own fixed sentence (:data:`ACTED`, or the tool's own
 ``asked`` words), never the model's, so it can never say the thing is done. A
 second model call only to write "I asked you" took ~14 s on our CPU model.
-So one answer asks about one action (one card); the person can ask for the
-next one in their next question. Whether it happens is decided after the
+Other action blocks in that same reply are written down too (at most
+:data:`MAX_WANTS` in all; the answer is then :data:`ACTED_MANY`), so "switch off
+X and Y" still gets two cards from one model call. Whether it happens is decided after the
 answer, by the person's own click on our page, never by the model. A choice
 that is not on the list is refused and the model is told so, as with any tool,
 and it may try again.
@@ -42,20 +43,29 @@ earlier reply that turned out to ask for a tool. A tool runs with nobody
 listening. The answer returned is still the checked whole (:func:`_final`), and
 the page shows that one at the end. When an action ends the answer, the page is
 told to drop the reply that asked for it and is sent our fixed sentence instead.
+
+Before the model is first asked, a reading tool may ``route`` the question to
+one of its choices (``load_skill``: the skill whose trigger phrases the
+question uses, see :func:`routed`). The chat then runs that choice through the
+same checks as a model's call, and if it was not refused, the conversation
+carries the call and its result exactly as if the model had asked; it counts as
+one of the ``max_steps``. A small local model rarely opens a skill by itself.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from agentzaaheen.core.llm_gateway.tools import (
     Tool,
     ToolCall,
+    call_block,
     parse_call,
+    parse_calls,
     strip_calls,
     tools_prompt,
     wrap_result,
@@ -104,6 +114,8 @@ UPDATED = "Updated since the facts above (newer: these replace the cards with th
 LAST_STEP = "You have used all your tool calls. Write the final answer now, with no tool block."
 # The whole answer when the model asks for an acting tool (ADR-SEC-019): our words, never the model's.
 ACTED = "I've asked you about this in the card below. Nothing happens unless you allow it."
+ACTED_MANY = "I've asked you about each of these in the cards below. Nothing happens unless you allow it."
+MAX_WANTS = 3  # actions one answer may ask the person about (ADR-SEC-019): blocks after these are ignored
 
 
 class ChatModel(Protocol):
@@ -129,8 +141,8 @@ class ChatReply:
     """The answer, what was used to reach it (e.g. ``"Skill: triage-failing-build"``), and what it wants done.
 
     ``wants`` are the acting tools the model asked for, with a listed choice: none of them ran
-    (ADR-SEC-019); the door asks the person about each one. The first one ends the answer, so
-    there is at most one.
+    (ADR-SEC-019); the door asks the person about each one. The first one ends the answer; others in
+    the same reply come with it (at most :data:`MAX_WANTS`).
     """
 
     answer: str
@@ -304,8 +316,8 @@ class FactChat:
         """The trimmed answer and what it used, or ``SourceError(BAD_RESPONSE)`` if the model said nothing.
 
         When the model asks for an acting tool with an allowed choice, the answer ends at once
-        (no further model call): it is :data:`ACTED` (or the tool's ``asked``) and ``wants`` holds
-        that one action.
+        (no further model call): it is :data:`ACTED` (or the tool's ``asked``), or :data:`ACTED_MANY`
+        when the same reply asked for more actions, and ``wants`` holds them.
 
         ``workspace`` (a slug) is the one workspace this question is asked in, set by
         the door; ``None`` is the Board. Tools are narrowed to it before the model sees them.
@@ -348,7 +360,11 @@ class FactChat:
         )
         used: list[str] = []
         wants: list[ToolCall] = []
-        for step in range(self._max_steps + 1):
+        first = 0
+        route = routed(tools.values(), question) if self._max_steps > 0 else None
+        if route is not None:
+            first = await self._open_routed(tools, route, messages, used, board=workspace is None)
+        for step in range(first, self._max_steps + 1):
             last = step == self._max_steps or not tools
             if last and step > 0:
                 messages.append({"role": "user", "content": LAST_STEP})
@@ -372,13 +388,64 @@ class FactChat:
             with pieces_to(None):  # nothing a tool does reaches the page as answer text
                 result, label = await self._run(tools, call.name, call.arg, board=board, wants=wants)
             if wants:  # an action was written down: our own sentence ends the answer (no second call)
+                with pieces_to(None):
+                    await self._more_wants(tools, reply, wants, board=board)
+                answer = result if len(wants) == 1 else ACTED_MANY
                 restarted()  # the page drops the reply that asked for it
-                heard(result)
-                return ChatReply(answer=result, used=tuple(used), wants=tuple(wants))
+                heard(answer)
+                return ChatReply(answer=answer, used=tuple(used), wants=tuple(wants))
             if label:
                 used.append(label)
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
         raise AssertionError("unreachable: the last step always answers")  # pragma: no cover
+
+    async def _open_routed(
+        self,
+        tools: dict[str, Tool],
+        route: ToolCall,
+        messages: list[dict[str, str]],
+        used: list[str],
+        *,
+        board: bool,
+    ) -> int:
+        """Run the routed call as the model's would run; the step the model starts at (1 if it ran, else 0).
+
+        When it ran, ``messages`` get the call and its result, as if the model had asked.
+        """
+        wants: list[ToolCall] = []  # a routed tool only reads (see ``routed``), so nothing is wanted
+        with pieces_to(None):  # nothing a tool does reaches the page as answer text
+            result, label = await self._run(tools, route.name, route.arg, board=board, wants=wants)
+        if label is None:
+            say(self._log, "chat_route_refused", tool=route.name, arg=route.arg)
+            return 0
+        say(self._log, "chat_skill_routed", tool=route.name, arg=route.arg)
+        used.append(label)
+        messages += [
+            {"role": "assistant", "content": call_block(route.name, route.arg)},
+            {"role": "user", "content": result},
+        ]
+        return 1
+
+    async def _more_wants(
+        self, tools: dict[str, Tool], reply: str, wants: list[ToolCall], *, board: bool
+    ) -> None:
+        """Write down the other actions the same reply asked for (at most :data:`MAX_WANTS` in all).
+
+        Only acting tools count: a read block after an action is ignored, never run (the answer ends
+        here). Each goes through the same checks as the first; a refused one is left out; a repeat
+        of one already written down counts once.
+        """
+        for call in parse_calls(reply)[1:]:
+            if len(wants) >= MAX_WANTS:
+                say(self._log, "chat_action_refused", tool=call.name, reason="too_many")
+                return
+            tool = tools.get(call.name)
+            if tool is None or not tool.acts:
+                continue
+            before = list(wants)
+            await self._run(tools, call.name, call.arg, board=board, wants=wants)
+            if len(wants) > len(before) and wants[-1] in before:
+                wants.pop()  # the same action twice: one card
 
     async def _run(  # noqa: PLR0911  # one return per refusal, then the result
         self, tools: dict[str, Tool], name: str, arg: str, *, board: bool, wants: list[ToolCall]
@@ -443,6 +510,20 @@ class FactChat:
     def _refused(self, workspace: str, tool: str) -> bool:
         say(self._log, "board_inspection_refused", workspace=workspace, tool=tool)
         return False
+
+
+def routed(tools: Iterable[Tool], question: str) -> ToolCall | None:
+    """The one call the chat makes itself for ``question``, before asking the model; ``None`` if none.
+
+    Only a tool that reads may route. When more than one tool routes the question, none is
+    chosen, so the model decides.
+    """
+    picks = [
+        ToolCall(tool.name, choice)
+        for tool in tools
+        if tool.route is not None and not tool.acts and (choice := tool.route(question)) is not None
+    ]
+    return picks[0] if len(picks) == 1 else None
 
 
 async def offered(tools: Mapping[str, Tool], workspace: str | None) -> dict[str, Tool]:

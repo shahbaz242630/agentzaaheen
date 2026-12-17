@@ -10,7 +10,7 @@ import asyncio
 from dataclasses import replace
 
 from agentzaaheen.core.llm_gateway import FactChat, Tool, ToolCall
-from agentzaaheen.core.llm_gateway.chat import ACTED, offered
+from agentzaaheen.core.llm_gateway.chat import ACTED, ACTED_MANY, offered
 from agentzaaheen.core.llm_gateway.tools import ASKS_FIRST, NO_SECRETS, tools_prompt
 from tests.unit.test_llm_tools import Ran, Script, block, tool
 
@@ -61,12 +61,42 @@ def test_an_unknown_tool_is_refused_and_the_model_goes_on() -> None:
     assert reply.answer == ACTED
 
 
-def test_one_answer_asks_about_one_action() -> None:
+def test_one_answer_ends_at_the_first_reply_that_acts() -> None:
     calls = [block("test_note", c) for c in ("first", "second", "third", "fourth")]
     script = Script(*calls, "Asked.")
     chat = FactChat(script, "local", tools=(acting(Ran()),), max_steps=5)
     reply = asyncio.run(chat.ask("Note them all", "facts"))
     assert reply.wants == (ToolCall("test_note", "first"),)
+    assert len(script.sent) == 1
+
+
+def test_several_actions_in_one_reply_each_get_a_card_with_one_model_call() -> None:
+    both = f"{block('test_note', 'first')}\n{block('test_note', 'second')}"
+    script = Script(both, "never read")
+    reply = asyncio.run(FactChat(script, "local", tools=(acting(Ran()),)).ask("Note both", "facts"))
+    assert reply.wants == (ToolCall("test_note", "first"), ToolCall("test_note", "second"))
+    assert reply.answer == ACTED_MANY
+    assert len(script.sent) == 1
+
+
+def test_at_most_three_actions_and_no_repeats_or_reads_or_refusals_come_with_the_first() -> None:
+    ran = Ran()
+    reader = replace(acting(ran), name="test_read", label="test.read", acts=False)
+    blocks = [
+        block("test_note", "first"),
+        block("test_note", "first"),  # a repeat: one card
+        block("test_read", "first"),  # a read after an action is never run
+        block("no_such", "x"),  # unknown: left out
+        block("test_note", "everything"),  # not allowed: left out
+        block("test_note", "second"),
+        block("test_note", "third"),
+        block("test_note", "fourth"),  # past the limit
+    ]
+    script = Script("\n".join(blocks))
+    reply = asyncio.run(FactChat(script, "local", tools=(acting(Ran()), reader)).ask("Note", "facts"))
+    assert reply.wants == tuple(ToolCall("test_note", c) for c in ("first", "second", "third"))
+    assert ran.args == []
+    assert reply.answer == ACTED_MANY
     assert len(script.sent) == 1
 
 

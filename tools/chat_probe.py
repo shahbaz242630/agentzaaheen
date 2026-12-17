@@ -5,8 +5,11 @@ deploy signs everyone out; session 58). The prompt is built exactly as the
 chat builds it (``core.llm_gateway.build_messages``): the chat's rules, the
 skill catalogue and ``load_skill``, and every tool the chat may ask to act
 with (the setup helper's kinds), each described once as the chat describes
-it. Nothing is ever run or acted on: the probe only prints the model's first
-reply and the tool block it wrote, if any.
+it. Nothing is ever acted on: the probe only prints the model's first reply
+and the tool block it wrote, if any. When the chat would open a skill itself
+for the question (its trigger phrases, ``core.llm_gateway.chat.routed``), the
+probe opens it the same way (it only reads our own skill text), says so, and
+the messages carry it just as the chat's would.
 
 The facts are a small made-up sample (counts only, no customer data), or a
 file the owner gives (``--facts-file``). ``--dump`` writes the messages to a
@@ -40,8 +43,9 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen import plugins
-from agentzaaheen.core.llm_gateway import Tool, build_messages
-from agentzaaheen.core.llm_gateway.tools import parse_call, strip_calls
+from agentzaaheen.core.llm_gateway import Tool, ToolCall, build_messages
+from agentzaaheen.core.llm_gateway.chat import routed
+from agentzaaheen.core.llm_gateway.tools import call_block, parse_call, strip_calls, wrap_result
 from agentzaaheen.core.policy.model_routes import host_from_row
 from agentzaaheen.core.registry import load_registry
 from agentzaaheen.core.registry.roles import load_roles
@@ -91,9 +95,31 @@ def skills_catalogue(clock: Clock) -> str:
     return skills
 
 
+def routed_call(question: str, clock: Clock) -> ToolCall | None:
+    """The call the chat would make itself for ``question`` before asking the model, if any."""
+    return routed(offered_tools(clock), question)
+
+
+async def _read(tool: Tool, arg: str) -> str:
+    return await tool.run(arg)
+
+
 def probe_messages(question: str, facts: str, clock: Clock) -> Messages:
-    """The exact first messages the chat would send for ``question`` with ``facts``."""
-    return build_messages(question, facts, offered_tools(clock), skills_catalogue(clock))
+    """The exact first messages the chat would send for ``question`` with ``facts``.
+
+    A skill the chat opens itself comes after the question, as the chat sends it.
+    """
+    tools = offered_tools(clock)
+    messages = build_messages(question, facts, tools, skills_catalogue(clock))
+    call = routed(tools, question)
+    if call is not None:
+        tool = next(t for t in tools if t.name == call.name)
+        text = asyncio.run(_read(tool, call.arg))
+        messages += [
+            {"role": "assistant", "content": call_block(call.name, call.arg)},
+            {"role": "user", "content": wrap_result(call.name, text, trusted=tool.trusted)},
+        ]
+    return messages
 
 
 def reply_lines(reply: str, seconds: float) -> list[str]:
@@ -194,6 +220,9 @@ def main(  # noqa: PLR0911, PLR0913  # one return per refusal; the outside world
     else:
         facts = SAMPLE_FACTS if ns.facts_file is None else ns.facts_file.read_text(encoding="utf-8")
         messages = probe_messages(ns.question, facts, clock)
+        call = routed_call(ns.question, clock)
+        if call is not None:
+            print(f"chat-probe: the chat opens {call.arg} itself ({call.name}, by its trigger phrases).")
     if ns.dump is not None:
         ns.dump.write_text(json.dumps(messages, indent=1, ensure_ascii=False), encoding="utf-8")
         chars = sum(len(m["content"]) for m in messages)

@@ -5,6 +5,7 @@ license: Proprietary. All rights reserved.
 metadata:
   requires: grafana
   invocation: auto
+  triggers: trace, traces, trace id, traceparent, request id, tracing, trace this request, slow request, slow requests
 ---
 
 # Trace one request

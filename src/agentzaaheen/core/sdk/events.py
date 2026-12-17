@@ -103,18 +103,34 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
             " or a question may be misusing tools."
         ),
     ),
+    "chat_skill_routed": LogEvent(
+        "info",
+        what="The chat opened a skill with {tool} itself, before asking the model, and gave the model its "
+        "text (the line's arg says which).",
+        why="The question uses a phrase that skill lists as its triggers, and our small local model rarely "
+        "opens a skill on its own. It counts as one of the answer's tool steps.",
+    ),
+    "chat_route_refused": LogEvent(
+        "warning",
+        what="The chat did not open the skill a question named ({tool}), so the model answered without it.",
+        why="Opening it was refused by the same checks a model's request gets (the line before this one "
+        "says which).",
+        next="Nothing to do unless it keeps happening; then check that the skill is on and unchanged since "
+        "start.",
+    ),
     # ---- ADR-SEC-019 (ADR-048 step 2): the chat asks before it acts
     "chat_action_wanted": LogEvent(
         "info",
         what="The chat's model asked to do {tool}; nothing was done, and the person will be asked first. "
         "The answer ends here with our own words.",
         why="A tool that changes something never runs on the model's word: only the person's own click "
-        "(Allow once or Always allow) lets it happen. One answer asks about one action.",
+        "(Allow once or Always allow) lets it happen. One answer asks about at most 3 actions.",
     ),
     "chat_action_refused": LogEvent(
         "warning",
         what="The chat's model asked to do {tool}, but it was not even asked about ({reason}).",
-        why="Only a signed-in person can be asked, and the request must be written down first.",
+        why="One answer may ask about at most 3 actions, only a signed-in person can be asked, and the "
+        "request must be written down first.",
         next="Nothing to do unless it keeps happening; then the model may be confused, or a question may be "
         "misusing tools.",
     ),

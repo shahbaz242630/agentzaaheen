@@ -81,6 +81,43 @@ def test_a_skill_changed_after_start_is_not_opened(tmp_path: Path) -> None:
     assert run(tool, "triage-failing-build") == chat_tools.CHANGED_SKILL
 
 
+def route(tool: Tool | None, question: str) -> str | None:
+    assert tool is not None
+    assert tool.route is not None
+    return tool.route(question)
+
+
+def test_the_skill_tool_routes_a_question_by_the_skills_own_triggers(tmp_path: Path) -> None:
+    root = copy_plugins(tmp_path)
+    tool, _ = chat_tools.skill_tool(load_registry(root), root)
+    assert route(tool, "Why did Zaaheen's latest build fail?") == "triage-failing-build"
+    assert route(tool, "Is Zaaheen meeting its SLOs?") == "check-slo"
+    assert route(tool, "Zaaheen looks down, what's wrong?") == "triage-outage"
+    assert route(tool, "Show me the error logs") == "read-logs"
+    assert route(tool, "What happened to trace id 4bf92f?") == "trace-request"
+    assert route(tool, "How is revenue this month?") is None
+    assert route(tool, "Is the site down?") == "triage-outage"
+    assert route(tool, "Revenue went down this week, why?") is None  # "down" alone is not an outage
+    assert route(tool, "switch off the analytics agent in Zaaheen") is None
+
+
+def test_a_skill_that_is_off_or_manual_is_never_routed(tmp_path: Path) -> None:
+    root = copy_plugins(tmp_path)
+    write_skill(root, "ask-me-first", "metadata:\n  invocation: manual\n  triggers: invoices\n")
+    registry = load_registry(root)
+    assert route(chat_tools.skill_tool(registry, root)[0], "send the invoices") is None
+    only_slo, _ = chat_tools.skill_tool(registry, root, frozenset({"check-slo"}))
+    assert route(only_slo, "Why did the build fail?") is None
+    assert route(only_slo, "Are we within our error budget?") == "check-slo"
+
+
+def test_skills_without_triggers_give_the_tool_no_route(tmp_path: Path) -> None:
+    write_skill(tmp_path, "plain")
+    tool, _ = chat_tools.skill_tool(load_registry(tmp_path), tmp_path)
+    assert tool is not None
+    assert tool.route is None
+
+
 def test_no_skills_means_no_skill_tool(tmp_path: Path) -> None:
     assert chat_tools.skill_tool(load_registry(tmp_path), tmp_path) == (None, "")
 
