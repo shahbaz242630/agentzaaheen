@@ -404,6 +404,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The local model did not answer (http {status}).",
         explains="code",
     ),
+    "chat_documents_skipped": LogEvent(
+        "info",
+        what="A question in the {workspace} chat was sent without searching documents: {reason}.",
+        why="Documents only lengthen the prompt (about 10 seconds per 1,000 characters on our CPU model) "
+        "when the question asks to act or asks what the dashboard already shows; a question naming a "
+        "document or asking how or why is always searched.",
+    ),
+    "chat_documents_chosen": LogEvent(
+        "info",
+        what="A question in the {workspace} chat was sent with {entries} document(s), {chars} characters.",
+        why="Only passages that match the question by words or by close meaning are sent, best first, "
+        "within the documents' size cap; none when nothing matches.",
+    ),
     "chat_stopped": LogEvent(
         "info",
         what="The Chairman pressed Stop in the {workspace} chat: {count} question(s) dropped, nothing kept.",

@@ -101,6 +101,7 @@ from agentzaaheen.core.api.knowledge import (
     Documents,
     FolderSearch,
     KnowledgeSearch,
+    no_documents_needed,
 )
 from agentzaaheen.core.api.logs import LogReader, log_routes
 from agentzaaheen.core.api.members import MembersApi, member_routes
@@ -951,6 +952,29 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
             say(log, "chat_key_in_question", workspace=_where(workspace))
             raise HTTPException(status_code=422, detail="chat.key_in_question")
 
+    def searched(question: ChatQuestion, workspace: WorkspaceRow | None) -> bool:
+        """Whether the question's documents are searched at all; a line says why when they are not.
+
+        A request to act or a question about the dashboard's own state needs no document
+        (``knowledge.no_documents_needed``): nothing is searched, not even its meaning read, and the
+        model reads a shorter prompt. Asked after :func:`no_keys`.
+        """
+        reason = no_documents_needed(question.question)
+        if reason is not None:
+            say(log, "chat_documents_skipped", workspace=_where(workspace), reason=reason)
+        return reason is None
+
+    def chosen_documents(found: Documents, workspace: WorkspaceRow | None) -> Documents:
+        """``found``, after a line saying how many documents (and characters) go with the question."""
+        say(
+            log,
+            "chat_documents_chosen",
+            workspace=_where(workspace),
+            entries=len(found.labels),
+            chars=len(found.text),
+        )
+        return found
+
     async def chosen(model_id: str) -> tuple[ChatBackend, bool]:
         """The model the question asked for, and whether it is a cloud one; refused if it cannot answer."""
         if chat is not None and model_id == chat.model_id:
@@ -1155,8 +1179,11 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         sample = any(p.sample for p in projects)
 
         async def documents() -> Documents:
-            found = [] if company is None else await company.search(question.question)
-            return Documents.of(found, COMPANY_DOCUMENTS)
+            if company is None or not searched(question, None):
+                return NO_DOCUMENTS
+            return chosen_documents(
+                Documents.of(await company.search(question.question), COMPANY_DOCUMENTS), None
+            )
 
         if wants_stream(request.headers.get("accept")):
             return await streamed(question, facts, sample, None, documents)
@@ -1171,15 +1198,19 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
         happened = await what_happened.text([Project(detail.project, workspace, detail)], revenue=False)
         facts = f"{project_facts(detail)}\n{happened}"
         more = None
-        if folder_passages is not None:
+        wanted = searched(question, workspace)
+        if folder_passages is not None and wanted:
             search = folder_passages.search
 
             async def more(room: int) -> Documents:  # inside the question's turn: nothing recorded if refused
                 return await search(workspace, question.question, room=room)
 
         async def documents() -> Documents:
-            found = [] if knowledge is None else await knowledge.search(workspace, question.question)
-            return Documents.of(found)
+            if knowledge is None or not wanted:
+                return NO_DOCUMENTS
+            return chosen_documents(
+                Documents.of(await knowledge.search(workspace, question.question)), workspace
+            )
 
         if wants_stream(request.headers.get("accept")):
             return await streamed(question, facts, uses_sample(detail), workspace, documents, more=more)

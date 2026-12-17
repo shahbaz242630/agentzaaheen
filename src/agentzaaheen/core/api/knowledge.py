@@ -17,12 +17,22 @@ each document shown, so the Chairman sees what the answer could rest on.
 All the documents sent with one question, ours and a folder's together, are at
 most :data:`MAX_DOCUMENT_CHARS` characters, cut at whole passages, best first:
 on the server's CPU model every 1,000 characters is about half a minute's wait.
+
+Some questions are not searched at all (:func:`no_documents_needed`): a request
+to act ("switch off the analytics agent") or a question about the dashboard's own
+state ("how many alerts are open?") is answered from the facts and the chat's
+actions, and no document helps it. Meaning search cannot tell these apart: on our
+server their nearest passages sit as close as real answers do (0.39 to 0.64
+against 0.40 to 0.71), so the check is on the question's own words, before any
+search. A question that names a document, or asks how or why, is always searched.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Protocol
 
 from agentzaaheen.core.store import Passage, WorkspaceRow
@@ -131,3 +141,96 @@ def document_labels(passages: Sequence[Passage]) -> list[str]:
         if label not in seen:
             seen.append(label)
     return seen
+
+
+# ---- questions no document helps (checked before any search)
+
+# Why a question was sent without searching documents: our own words, for the log line.
+ASKS_TO_ACT = "it asks the chat to do something on the dashboard"
+ASKS_DASHBOARD_STATE = "it asks about the dashboard's own state, which the facts already hold"
+# Words a request may open with before its verb ("please switch ...", "can you add ...").
+_OPENERS: tuple[tuple[str, ...], ...] = (
+    ("can", "you"),
+    ("could", "you"),
+    ("would", "you"),
+    ("will", "you"),
+    ("can", "u"),
+    ("please",),
+    ("pls",),
+    ("kindly",),
+    ("hey",),
+    ("ok",),
+    ("okay",),
+    ("now",),
+    ("also",),
+    ("and",),
+    ("then",),
+    ("just",),
+)
+# Verbs that start a request to change something on the dashboard (the chat's actions). "show", "open",
+# "send" and "reply" are left out: "show me the VPS budget" or "reply about our prices" may need documents.
+ACT_VERBS: frozenset[str] = frozenset(
+    {
+        "switch", "turn", "enable", "disable", "pause", "resume", "start", "stop", "restart",
+        "add", "create", "connect", "disconnect", "reconnect", "mark", "set", "change", "rename",
+        "delete", "remove", "archive", "unarchive", "approve", "reject", "decline", "dismiss",
+        "assign", "invite",
+    }
+)  # fmt: skip
+# Things the dashboard itself counts and shows (its facts list them).
+DASHBOARD_THINGS: frozenset[str] = frozenset(
+    {
+        "alert", "alerts", "email", "emails", "mail", "mails", "request", "requests", "proposal",
+        "proposals", "approval", "approvals", "agent", "agents", "project", "projects", "workspace",
+        "workspaces", "connector", "connectors", "mailbox", "mailboxes", "task", "tasks", "job", "jobs",
+        "error", "errors", "incident", "incidents",
+    }
+)  # fmt: skip
+# Words that ask for those things' state right now.
+STATE_WORDS: frozenset[str] = frozenset(
+    {
+        "open", "waiting", "pending", "unread", "unanswered", "running", "paused", "stuck", "failing",
+        "failed", "overdue", "queued", "active", "down", "switched", "turned",
+    }
+)  # fmt: skip
+# Words that always send a question to the documents: it names a document, or asks how or why.
+ALWAYS_SEARCHED: frozenset[str] = frozenset(
+    {
+        "doc", "docs", "document", "documents", "brief", "briefs", "handoff", "handoffs", "readme",
+        "adr", "adrs", "decision", "decisions", "plan", "plans", "spec", "specs", "policy", "policies",
+        "rule", "rules", "guide", "notes", "wiki", "according", "says", "say", "said", "written",
+        "why", "how", "explain", "explains", "mean", "means", "meaning", "should", "supposed",
+    }
+)  # fmt: skip
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def no_documents_needed(question: str) -> str | None:
+    """Why ``question`` needs no document (:data:`ASKS_TO_ACT`, :data:`ASKS_DASHBOARD_STATE`), or ``None``.
+
+    Only plain word checks, before any search: a question that names a document or asks how or why
+    (:data:`ALWAYS_SEARCHED`) is always searched, except "how many", which asks for a count. A request
+    to act opens (after "please", "can you" ...) with one of :data:`ACT_VERBS`. A question about state
+    names one of :data:`DASHBOARD_THINGS` and asks how many, or names a state (:data:`STATE_WORDS`).
+    A question with no words at all is left to the search (the overview passage answers it).
+    """
+    words = _WORD.findall(question.lower().replace("'", ""))
+    counts = any(a == "how" and b == "many" for a, b in pairwise(words))
+    telling = [w for w in words if not (counts and w in {"how", "many"})]
+    if any(w in ALWAYS_SEARCHED for w in telling):
+        return None
+    if _opening_verb(words) in ACT_VERBS:
+        return ASKS_TO_ACT
+    if any(w in DASHBOARD_THINGS for w in words) and (counts or any(w in STATE_WORDS for w in words)):
+        return ASKS_DASHBOARD_STATE
+    return None
+
+
+def _opening_verb(words: Sequence[str]) -> str | None:
+    """The first word of ``words`` after any openers ("please", "can you", ...), or ``None``."""
+    at = 0
+    while True:
+        opener = next((o for o in _OPENERS if tuple(words[at : at + len(o)]) == o), None)
+        if opener is None:
+            return words[at] if at < len(words) else None
+        at += len(opener)

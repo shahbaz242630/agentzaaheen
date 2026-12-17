@@ -268,3 +268,14 @@ def test_a_refused_question_never_searches_the_folders_so_nothing_is_recorded() 
     )
     assert answer.status_code == 503
     assert folders.asked == []
+
+
+def test_a_request_to_act_never_searches_the_folders_so_nothing_is_recorded() -> None:
+    chat, folders = FakeChat(), FakeFolders()
+    app = create_app(SamplePortfolio(NOW), chat=chat, folder_passages=folders)
+    act = {**QUESTION, "question": "switch off the writer agent"}
+    answer = TestClient(app, base_url="http://127.0.0.1").post(
+        "/api/workspaces/eva/chat", json=act, headers=OURS
+    )
+    assert answer.status_code == 200
+    assert folders.asked == []

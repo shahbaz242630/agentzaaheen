@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,8 @@ from hypothesis import strategies as st
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.knowledge import (
+    ASKS_DASHBOARD_STATE,
+    ASKS_TO_ACT,
     COMPANY_DOCUMENTS,
     JOIN,
     MAX_DOCUMENT_CHARS,
@@ -26,6 +29,7 @@ from agentzaaheen.core.api.knowledge import (
 )
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
 from agentzaaheen.core.store import Passage, WorkspaceRow
+from tests.unit.test_log_door_lines import lines
 from tools import dashboard
 from tools.dashboard_knowledge import (
     KnowledgeListError,
@@ -321,3 +325,48 @@ def test_our_own_list_is_loaded_and_said(tmp_path: Path, capsys: pytest.CaptureF
     assert company_settings(listed) == ("docs/01-BRD.md",)
     assert company_settings(None) == ()
     assert '"setting": "company knowledge"' in capsys.readouterr().err
+
+
+# ---- questions no document helps: nothing is searched
+
+
+@pytest.mark.parametrize(
+    ("question", "reason"),
+    [("switch off the analytics agent", ASKS_TO_ACT), ("how many alerts are open?", ASKS_DASHBOARD_STATE)],
+)
+def test_a_project_chat_does_not_search_documents_for_a_request_to_act_or_a_count(
+    question: str, reason: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    chat, knowledge = FakeChat(), FakeKnowledge()
+    asked = {**QUESTION, "question": question}
+    answer = client(chat, knowledge).post("/api/workspaces/zaaheen/chat", json=asked, headers=OURS)
+    assert answer.status_code == 200
+    assert knowledge.asked == []
+    assert chat.documents == [""]
+    assert answer.json()["used"] == ["Skill: x"]
+    (line,) = lines(capsys, "chat_documents_skipped")
+    assert line["workspace"] == "zaaheen"
+    assert line["reason"] == reason
+    assert line["what"] == f"A question in the zaaheen chat was sent without searching documents: {reason}."
+
+
+def test_the_boards_chat_does_not_search_our_documents_for_a_request_to_act(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    chat, company = FakeChat(), FakeCompany()
+    asked = {**QUESTION, "question": "Please turn on the triage agent"}
+    answer = client(chat, None, company).post("/api/chat", json=asked, headers=OURS)
+    assert answer.status_code == 200
+    assert company.asked == []
+    assert chat.documents == [""]
+    (line,) = lines(capsys, "chat_documents_skipped")
+    assert line["workspace"] == "board"
+
+
+def test_a_searched_question_says_how_many_documents_went_with_it(capsys: pytest.CaptureFixture[str]) -> None:
+    chat, knowledge = FakeChat(), FakeKnowledge()
+    client(chat, knowledge).post("/api/workspaces/zaaheen/chat", json=QUESTION, headers=OURS)
+    err = capsys.readouterr().err
+    chosen = [json.loads(raw) for raw in err.splitlines() if '"chat_documents_chosen"' in raw]
+    assert [(c["entries"], c["chars"]) for c in chosen] == [(2, len(chat.documents[0]))]
+    assert "chat_documents_skipped" not in err
