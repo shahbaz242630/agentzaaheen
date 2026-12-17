@@ -96,6 +96,8 @@ def test_the_skill_tool_routes_a_question_by_the_skills_own_triggers(tmp_path: P
     assert route(tool, "Show me the error logs") == "read-logs"
     assert route(tool, "What happened to trace id 4bf92f?") == "trace-request"
     assert route(tool, "How is revenue this month?") is None
+    assert route(tool, "Is the site down?") == "triage-outage"
+    assert route(tool, "Revenue went down this week, why?") is None  # "down" alone is not an outage
     assert route(tool, "switch off the analytics agent in Zaaheen") is None
 
 

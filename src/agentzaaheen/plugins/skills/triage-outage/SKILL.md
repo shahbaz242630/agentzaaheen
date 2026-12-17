@@ -5,7 +5,7 @@ license: Proprietary. All rights reserved.
 metadata:
   requires: uptime, github
   invocation: auto
-  triggers: down, is down, looks down, went down, goes down, outage, outages, offline, not loading, not responding, unreachable, unavailable, 500s, 500 errors, 502 errors, 503 errors, erroring, site down, app down, slo burning, burning fast, fast burn, uptime alert, burn alert
+  triggers: is down, looks down, is it down, outage, outages, offline, not loading, not responding, unreachable, unavailable, 500s, 500 errors, 502 errors, 503 errors, erroring, site down, app down, slo burning, burning fast, fast burn, uptime alert, burn alert
 ---
 
 # Triage an outage

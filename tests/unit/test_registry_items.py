@@ -88,7 +88,7 @@ def test_a_trigger_list_in_yaml_form_is_refused_as_metadata_holds_only_text(tmp_
     [
         ("triage-failing-build", "build fail"),
         ("check-slo", "slos"),
-        ("triage-outage", "down"),
+        ("triage-outage", "is down"),
         ("read-logs", "logs"),
         ("trace-request", "trace id"),
     ],
