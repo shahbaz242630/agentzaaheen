@@ -70,6 +70,8 @@ def test_a_card_is_written_out_line_by_line() -> None:
     )
     facts = project_facts(_detail(card))
     assert facts.splitlines()[1:] == [
+        "Open alerts (as the page lists them): 1",
+        "  - Revenue: A payment failed",
         "Card: Revenue (source Paddle; real; data fresh)",
         "  - MRR: USD 58.50",
         "  - Trials: 3; this month",
@@ -145,3 +147,42 @@ def test_the_project_list() -> None:
     assert len(lines) == 5
     assert all(line.startswith("Project: ") for line in lines)
     assert portfolio_facts(()) == "No projects."
+
+
+def _entries_card(card_id: str, title: str, *entries: Entry) -> Card:
+    return Card(
+        id=card_id,
+        title=title,
+        source="Made-up",
+        freshness=Freshness.FRESH,
+        last_success_at=NOW,
+        sample=False,
+        metrics=(),
+        entries=entries,
+    )
+
+
+def test_open_alerts_are_counted_once_as_the_page_lists_them() -> None:
+    facts = project_facts(
+        _detail(
+            _entries_card("ovens", "Ovens", Entry(text="Oven 2 is too hot", tone=Tone.ALERT, at=None)),
+            _entries_card(
+                "orders",
+                "Orders",
+                Entry(text="Orders are slow", tone=Tone.WARN, at=None),
+                Entry(text="All orders sent", tone=Tone.OK, at=None),
+                Entry(text="Menu changed", tone=Tone.INFO, at=None),
+            ),
+        )
+    )
+    lines = facts.splitlines()
+    assert lines[1:4] == [
+        "Open alerts (as the page lists them): 2",
+        "  - Ovens: Oven 2 is too hot",
+        "  - Orders: Orders are slow",
+    ]
+
+
+def test_no_open_alerts_says_none() -> None:
+    card = _entries_card("ovens", "Ovens", Entry(text="All ovens fine", tone=Tone.OK, at=None))
+    assert project_facts(_detail(card)).splitlines()[1] == "Open alerts (as the page lists them): none"
