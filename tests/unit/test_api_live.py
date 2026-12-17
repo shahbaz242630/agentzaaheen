@@ -504,3 +504,15 @@ def test_a_connected_uptime_is_urgent_only_after_two_misses_in_a_row() -> None:
     assert health_after(up=False) is Health.WARN
     portfolio.hide("acme", "uptime")  # stopping the connection forgets its count
     assert health_after(up=False) is Health.WARN
+
+
+def test_wiring_names_every_workspace_each_connected_service_feeds() -> None:
+    portfolio = LivePortfolio(Empty(), offers=[STRIPE], names=_names, clock=Clock())
+    portfolio.put("acme", "notes", lambda: _real("notes"))  # set directly: no connector, not wiring
+    assert portfolio.wiring() == {}
+    portfolio.show("acme", "stripe", (RECIPE, CLIENTS), _batch(), read_at=NOW, schedule=HOUR)
+    portfolio.show("shop", "stripe", RECIPE, _batch(), read_at=NOW, schedule=HOUR)
+    portfolio.fail("shop", "ledger", "net.timeout")  # no offer: the card it fills names it
+    assert portfolio.wiring() == {"stripe": ("revenue", ("acme", "shop")), "ledger": ("ledger", ("shop",))}
+    portfolio.hide("acme", "stripe")
+    assert portfolio.wiring()["stripe"] == ("revenue", ("shop",))

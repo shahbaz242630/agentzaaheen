@@ -154,6 +154,7 @@ from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
 from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
+from agentzaaheen.core.api.live import LivePortfolio
 from agentzaaheen.core.api.principal import current
 from agentzaaheen.core.api.registry import RegistryPage, Use, registry_page, uses_from_cards
 from agentzaaheen.core.api.session import SessionGate
@@ -320,7 +321,8 @@ MEANING_TIMEOUT_S = 30.0  # 16 passages take about 4 s on the server; a question
 DEFAULT_PORT = 8765
 # Which card each connector feeds, on which projects (handoffs/CONNECTORS-CHECKLIST): the flags'
 # Paddle and Stripe keys feed one project's cards. GitHub is added per run, for the projects that
-# read a repository, and uptime and Supabase for the projects on their local lists.
+# read a repository, and uptime and Supabase for the projects on their local lists. A service
+# connected on the Customize page is added for whichever workspace it is connected on (``wiring_now``).
 CONNECTOR_CARDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "paddle": ("paddle", ("zaaheen",)),
     "stripe": ("stripe", ("zaaheen",)),
@@ -343,6 +345,23 @@ def wiring_for(
     if backends:
         wiring["supabase"] = ("supabase", tuple(backends))
     return wiring
+
+
+def wiring_now(
+    wired: Mapping[str, tuple[str, tuple[str, ...]]], portfolio: Portfolio
+) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """``wired`` (from the start's flags and lists) with every service connected on the Customize page now.
+
+    A connection in the vault feeds its own workspace's cards, whatever that workspace is called, so
+    the Customize page shows it as used there (any customer's workspace, not only those named at start).
+    """
+    out = dict(wired)
+    if not isinstance(portfolio, LivePortfolio):
+        return out
+    for connector, (card_id, projects) in portfolio.wiring().items():
+        card, listed = out.get(connector, (card_id, ()))
+        out[connector] = (card, (*listed, *(p for p in projects if p not in listed)))
+    return out
 
 
 def load_plugins(bundles: Sequence[Path] = ()) -> Registry:
@@ -956,7 +975,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     wired = wiring_for(uptime, backends, repos)
 
     def uses_now() -> dict[str, dict[str, Use]]:
-        return uses_from_cards(chosen.project, wired)
+        return uses_from_cards(chosen.project, wiring_now(wired, chosen))
 
     library = _library(ns.roles)
     # Whether data may go to a host is asked each time it would be sent, against the rows as they are
