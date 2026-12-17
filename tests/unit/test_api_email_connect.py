@@ -307,6 +307,28 @@ def test_the_callback_is_open_and_only_moves_the_values_into_the_fragment() -> N
     assert plain.headers["location"] == "/"
 
 
+def test_the_callback_keeps_only_microsofts_reason_number_from_its_description() -> None:
+    client = TestClient(create_app(SamplePortfolio(NOW)), base_url="http://127.0.0.1")
+    told = "AADSTS9002331: Application 'x'(y) is configured for use by Microsoft Account users only. <b>z</b>"
+    moved = client.get(
+        "/api/oauth/callback",
+        params={"state": "abc", "error": "unauthorized_client", "error_description": told},
+        follow_redirects=False,
+    )
+    assert moved.headers["location"] == "/#oauth=state=abc&error=unauthorized_client&reason=AADSTS9002331"
+    vague = client.get(
+        "/api/oauth/callback",
+        params={"state": "abc", "error": "access_denied", "error_description": "The user cancelled."},
+        follow_redirects=False,
+    )
+    assert vague.headers["location"] == "/#oauth=state=abc&error=access_denied"
+
+
+def test_a_finish_with_a_reason_that_is_not_an_aadsts_number_is_refused_by_its_shape() -> None:
+    answer = _World().post("/api/oauth/finish", {"state": "u" * 43, "error": "x", "reason": "<script>"})
+    assert answer.status_code == 422
+
+
 def test_a_finished_sign_in_connects_and_answers_with_the_page() -> None:
     world = _World()
     finished = world.post("/api/oauth/finish", {"state": world.state(), "code": CODE.get_secret_value()})

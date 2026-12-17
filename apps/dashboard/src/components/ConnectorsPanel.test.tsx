@@ -1084,7 +1084,7 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       "POST /api/oauth/finish": [[200, { accepted: true, code: "connect.done", says: "Connected.", page: page(MAIL_LIVE) }]],
     });
     const onOpen = vi.fn();
-    const back = { state: "s".repeat(43), code: "fake-code-1", error: null };
+    const back = { state: "s".repeat(43), code: "fake-code-1", error: null, reason: null };
     const { rerender } = render(<OAuthReturnNote back={back} onOpen={onOpen} />);
     expect(screen.getByRole("status")).toHaveTextContent("Checking the access you allowed");
     expect(await screen.findByText("Mailbox connected. Connected.")).toBeInTheDocument();
@@ -1100,18 +1100,30 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
         [200, { accepted: false, code: "connect.oauth_scopes_extra", says: said("connect.oauth_scopes_extra"), page: page() }],
       ],
     });
-    render(<OAuthReturnNote back={{ state: "s".repeat(43), code: "c", error: null }} onOpen={vi.fn()} />);
+    render(<OAuthReturnNote back={{ state: "s".repeat(43), code: "c", error: null, reason: null }} onOpen={vi.fn()} />);
     expect(await screen.findByRole("alert")).toHaveTextContent(`Not connected: ${said("connect.oauth_scopes_extra")}`);
   });
 
   it("a sign-in the server does not know is refused", async () => {
     serve({ "POST /api/oauth/finish": [[409, { detail: "connect.oauth_bad_state" }]] });
-    render(<OAuthReturnNote back={{ state: "s".repeat(43), code: null, error: "access_denied" }} onOpen={vi.fn()} />);
+    const back = { state: "s".repeat(43), code: null, error: "access_denied", reason: null };
+    render(<OAuthReturnNote back={back} onOpen={vi.fn()} />);
     expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.oauth_bad_state"));
   });
 
   it("the small checks", () => {
-    expect(readOAuthReturn("#oauth=state=abc&code=xyz")).toEqual({ state: "abc", code: "xyz", error: null });
+    expect(readOAuthReturn("#oauth=state=abc&code=xyz")).toEqual({
+      state: "abc",
+      code: "xyz",
+      error: null,
+      reason: null,
+    });
+    expect(readOAuthReturn("#oauth=state=abc&error=unauthorized_client&reason=AADSTS9002331")).toEqual({
+      state: "abc",
+      code: null,
+      error: "unauthorized_client",
+      reason: "AADSTS9002331",
+    });
     expect(readOAuthReturn("#oauth=error=access_denied")).toBeNull();
     expect(readOAuthReturn("#other")).toBeNull();
     expect(clientProblem("", "")).toBeNull();

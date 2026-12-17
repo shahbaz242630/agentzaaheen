@@ -258,6 +258,44 @@ MICROSOFT_SAYS: dict[OAuthVerdict, str] = {
     "again.",
     OAuthVerdict.SENDER_NO_ADDRESS: "Microsoft did not say which address signed in, so nothing was saved.",
 }
+# Microsoft's own reason for a refused sign-in (the AADSTS number in its error_description), in plain words.
+# Only the number travels (the description is Microsoft's free text, never shown or logged); an unknown number
+# is named so the person can look it up.
+MICROSOFT_REASON = re.compile(r"^AADSTS\d{4,9}$")
+MICROSOFT_REASONS: dict[str, str] = {
+    "AADSTS9002331": "Microsoft says this app is set up for personal Microsoft accounts only. For a work "
+    "mailbox use an app registered in your organisation's own directory (and its client ID), or change the "
+    "app's supported account types.",
+    "AADSTS50194": "Microsoft says this app belongs to one organisation only. Set the directory to your "
+    "Directory (tenant) ID or your domain instead of common, then connect again.",
+    "AADSTS50020": "Microsoft says this account is not in the app's directory. Sign in with an account of "
+    "that organisation, or set the directory to the account's own organisation.",
+    "AADSTS700016": "Microsoft could not find this client ID in the directory. Check the Application "
+    "(client) ID and the directory, then connect again.",
+    "AADSTS50011": "Microsoft says the redirect address does not match. Add the redirect URI shown here to "
+    "the app's Web platform exactly, then connect again.",
+    "AADSTS65001": "Microsoft says the access was not allowed yet. Sign in again and click Accept, or ask an "
+    "admin to grant consent for the app.",
+    "AADSTS65004": "The access request was declined at Microsoft. Connect again and click Accept.",
+    "AADSTS90094": "Microsoft says an admin must approve this app first. Ask an admin to grant consent for "
+    "the app in Microsoft Entra, then connect again.",
+    "AADSTS90095": "Microsoft says an admin must approve this app first. Ask an admin to grant consent for "
+    "the app in Microsoft Entra, then connect again.",
+    "AADSTS70011": "Microsoft refused one of the permissions asked for. Check the app has the delegated "
+    "permissions listed here (and the directory is right for them), then connect again.",
+    "AADSTS50105": "Microsoft says this account is not assigned to the app. Ask an admin to assign it in "
+    "Enterprise applications, then connect again.",
+}
+
+
+def microsoft_reason(reason: str | None) -> str | None:
+    """Microsoft's reason in plain words: known numbers explained, others named; None without one."""
+    if reason is None or MICROSOFT_REASON.match(reason) is None:
+        return None
+    named = f"Microsoft's own reason code is {reason} (look it up on Microsoft Learn)."
+    return MICROSOFT_REASONS.get(reason, named)
+
+
 # The sender's own proof refuses with its own words (the reader's say "read-only").
 _SENDER_SCOPE_REFUSALS = {
     ScopeVerdict.EXTRA: OAuthVerdict.SENDER_SCOPES_EXTRA,
@@ -714,8 +752,12 @@ class OAuthControl:
         channel: Channel,
         now: datetime,
         binding: str,
+        reason: str | None = None,
     ) -> OAuthOutcome:
-        """Finish a sign-in that came back from Google: prove it, then seal and connect (or refuse)."""
+        """Finish a sign-in that came back from Google: prove it, then seal and connect (or refuse).
+
+        ``reason`` is Microsoft's AADSTS number when it refused the sign-in: logged, audited and explained.
+        """
         action, actor = "connections.oauth_finish", principal.actor
         if not authorize(
             principal.role, Operation.CONNECT_CONNECTOR, channel, step_up_at=now, now=now
@@ -738,7 +780,11 @@ class OAuthControl:
         if plan is None or self._sealer is None:
             return await self._refused(action, OAuthVerdict.UNKNOWN_CONNECTOR, actor, connector, now)
         if error is not None or code is None:
-            return await self._refused(action, OAuthVerdict.DECLINED, actor, connector, now)
+            why = reason if reason is not None and MICROSOFT_REASON.match(reason) else None
+            said = ":".join(part for part in (error, why) if part) or None
+            return await self._refused(
+                action, OAuthVerdict.DECLINED, actor, connector, now, code=said, hint=microsoft_reason(why)
+            )
         try:
             answer = await plan.provider_for(pending.tenant).exchange(
                 client_id=pending.client_id, client_secret=pending.client_secret, code=code,
@@ -1111,13 +1157,15 @@ class OAuthControl:
         now: datetime,
         *,
         code: str | None = None,
+        hint: str | None = None,
     ) -> OAuthOutcome:
-        """Audit and say a refusal. Nothing was stored."""
+        """Audit and say a refusal (with the provider's own reason, when it gave one). Nothing was stored."""
         say(self._log, "email_oauth_refused", source=connector, project=self._project, reason=verdict.value,
             code=code or "none")  # fmt: skip
         await self._audit(action, verdict, actor, connector, now, code=code)
         plan = self._plans(connector)
-        return OAuthOutcome(verdict, says(verdict, None if plan is None else plan.provider_name))
+        said = says(verdict, None if plan is None else plan.provider_name)
+        return OAuthOutcome(verdict, said if hint is None else f"{said} {hint}")
 
     async def _audit(  # each is a separate audit field
         self,
@@ -1155,6 +1203,8 @@ class OAuthControl:
 
 __all__ = [
     "CALLBACK_PATH",
+    "MICROSOFT_REASON",
+    "MICROSOFT_REASONS",
     "MICROSOFT_SAYS",
     "SAYS",
     "MailStatus",
@@ -1169,6 +1219,7 @@ __all__ = [
     "OAuthVerdict",
     "Pending",
     "client_problem",
+    "microsoft_reason",
     "oauth_purpose",
     "pkce_pair",
     "says",

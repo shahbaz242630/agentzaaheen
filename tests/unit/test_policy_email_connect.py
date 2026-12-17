@@ -35,6 +35,7 @@ from agentzaaheen.core.policy.email_connect import (
     OAuthVerdict,
     Pending,
     client_problem,
+    microsoft_reason,
     oauth_purpose,
     pkce_pair,
     session_binding,
@@ -580,6 +581,33 @@ def test_a_cancelled_sign_in_is_declined_without_asking_google() -> None:
     setup = _Setup()
     assert setup.finish(setup.started(), code=None, error="access_denied").verdict is OAuthVerdict.DECLINED
     assert setup.google.exchanged == []
+
+
+def test_a_refused_sign_in_keeps_and_explains_microsofts_reason() -> None:
+    setup = _Setup()
+    outcome = setup.finish(setup.started(), code=None, error="unauthorized_client", reason="AADSTS9002331")
+    assert outcome.verdict is OAuthVerdict.DECLINED
+    assert "personal Microsoft accounts only" in outcome.says
+    audited = [str(args) for args in setup.pool.audits()]
+    assert any("unauthorized_client:AADSTS9002331" in args for args in audited)
+    assert setup.google.exchanged == []
+
+
+def test_a_reason_that_is_not_an_aadsts_number_is_dropped() -> None:
+    setup = _Setup()
+    outcome = setup.finish(setup.started(), code=None, error="access_denied", reason="<b>hi</b>")
+    assert outcome.verdict is OAuthVerdict.DECLINED
+    assert "<b>" not in outcome.says
+    assert not any("<b>" in str(args) for args in setup.pool.audits())
+
+
+def test_microsofts_reasons_in_plain_words() -> None:
+    assert microsoft_reason(None) is None
+    assert microsoft_reason("not-a-code") is None
+    assert "Directory (tenant) ID" in (microsoft_reason("AADSTS50194") or "")
+    assert microsoft_reason("AADSTS1234567") == (
+        "Microsoft's own reason code is AADSTS1234567 (look it up on Microsoft Learn)."
+    )
 
 
 def test_a_state_works_once() -> None:
