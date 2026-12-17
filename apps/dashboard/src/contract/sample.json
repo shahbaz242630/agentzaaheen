@@ -1361,7 +1361,7 @@
           "uptime"
         ],
         "missing": [],
-        "fingerprint": "620990d9ed4e80a967e1ad6b3dfec31c31fd0c40e57aab5f5909957be0a3ca4c",
+        "fingerprint": "128df62bad1dd011c618df01bca7ef360cde3fbaa252e58aa83e3ed092bc225f",
         "state": "on"
       },
       {
@@ -1370,7 +1370,7 @@
         "invocation": "auto",
         "requires": [],
         "missing": [],
-        "fingerprint": "54403bd38b3a4a8e97c84ca1210765f5de8a73a8b560f007a985bdeeca91428e",
+        "fingerprint": "2ff029c7acac2899667742f02acdbd4f0f93499227b0d444660a5e7c3529be6f",
         "state": "on"
       },
       {
@@ -1383,7 +1383,7 @@
         "missing": [
           "grafana"
         ],
-        "fingerprint": "da50b111de3be4f401a628aa4fcb3d1f0a9198d37bdb5a56d8bb9e7a80200cd6",
+        "fingerprint": "200e066e828892d6bbfee1e0861f2c44c057c3c8e9db4cca2561d2e3e085e1a6",
         "state": "on"
       },
       {
@@ -1394,7 +1394,7 @@
           "github"
         ],
         "missing": [],
-        "fingerprint": "5ee34aa01d9a2ac5359cc252b40e0d7464016735dc2b476f1b461b17d924ddc6",
+        "fingerprint": "b16f947ecd95fc1a422b04108a77902ca9644b669e0bda599393df87f4fe71b6",
         "state": "on"
       },
       {
@@ -1406,7 +1406,7 @@
           "github"
         ],
         "missing": [],
-        "fingerprint": "08596485ad8b5dccdd841ac62af8d3b4712012720750d1518b549e8b29a1d719",
+        "fingerprint": "c2f2421ad577a8a89eabd95370efa49d812b699b47db66f050c101828c33b2f3",
         "state": "on"
       }
     ],
