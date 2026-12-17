@@ -241,3 +241,24 @@ def test_plugin_skills_alone_make_the_catalogue() -> None:
 
     assert asyncio.run(opened()) == TIDY.instructions
     assert chat_tools.plugin_skill_tool([]) == (None, "")
+
+
+def test_an_approved_plugin_skill_is_routed_by_its_own_triggers() -> None:
+    sorting = PluginSkill("note-tools", "sort", "Sort.", Invocation.AUTO, "Sort by date.", ("tidy up",))
+    assert chat_tools.plugin_skill_tool([TIDY])[0].route is None  # type: ignore[union-attr]
+    model = Script("Sorted.")
+    reply = asyncio.run(plugin_chat(model, [TIDY, sorting]).ask("please tidy up my notes", "facts"))
+    assert reply.used == ("Plugin skill: note-tools/sort",)
+    [sent] = model.sent
+    assert sent[-2]["content"] == "```tool\nname: load_plugin_skill\narg: note-tools/sort\n```"
+    assert "Sort by date." in sent[-1]["content"]
+
+
+def test_a_skill_switched_off_is_never_routed_in_the_chat() -> None:
+    model = Script("I don't know.")
+    reply = asyncio.run(chat(Switches(standing(skill=State.OFF)), model).ask("Why did the build fail?", "f"))
+    assert reply.used == ()
+    assert len(model.sent[0]) == 4  # rules, facts, noted, question: no skill opened
+    model = Script("A test broke.")
+    reply = asyncio.run(chat(Switches(standing()), model).ask("Why did the build fail?", "f"))
+    assert reply.used == (f"Skill: {SKILL}",)

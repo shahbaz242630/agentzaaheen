@@ -67,13 +67,18 @@ class Connector(_Shape):
 
 
 class Skill(_Shape):
-    """A written playbook (``SKILL.md``). ``requires`` lists the connector ids it needs."""
+    """A written playbook (``SKILL.md``). ``requires`` lists the connector ids it needs.
+
+    ``triggers`` are short lowercase phrases that, found whole in a question, let the chat open the
+    skill itself before asking the model (a small local model rarely opens one on its own).
+    """
 
     id: str = Field(pattern=ITEM_ID, max_length=64)
     description: str = Field(min_length=1, max_length=1024)
     invocation: Invocation
     requires: tuple[str, ...]
     fingerprint: str = Field(pattern=FINGERPRINT)
+    triggers: tuple[str, ...] = ()
 
 
 class Plugin(_Shape):

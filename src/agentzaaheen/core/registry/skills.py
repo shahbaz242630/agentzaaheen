@@ -8,8 +8,16 @@ what the format allows there:
     metadata:
       requires: github          # connector ids, comma-separated
       invocation: manual        # auto (default) or manual
+      triggers: build failed, ci red   # phrases that let the chat open it itself
 
 Claude Code's ``disable-model-invocation: true`` also means manual.
+
+``triggers`` are comma-separated, because the format's ``metadata`` holds only
+plain text. Each is a short phrase of lowercase letters and digits, words split
+by single spaces (at most :data:`MAX_TRIGGERS` of them, each at most
+:data:`MAX_TRIGGER_CHARS` characters and :data:`MAX_TRIGGER_WORDS` words). A
+phrase matches only whole words, so a word form the skill wants matched
+(``fail``, ``failed``, ``failing``) must be listed itself.
 """
 
 from __future__ import annotations
@@ -42,7 +50,11 @@ ALLOWED_FIELDS = frozenset(
 MAX_NAME = 64
 MAX_DESCRIPTION = 1024
 MAX_BODY_LINES = 500
+MAX_TRIGGERS = 40
+MAX_TRIGGER_CHARS = 40
+MAX_TRIGGER_WORDS = 5
 _ID = re.compile(ITEM_ID)
+_TRIGGER = re.compile(r"^[a-z0-9]+( [a-z0-9]+)*$")
 
 
 def read_skill(folder: Path) -> Skill:
@@ -84,6 +96,7 @@ def parse_skill(text: str, folder: str, files_print: str) -> Skill:
         invocation=_invocation(metadata.get("invocation"), fields.get("disable-model-invocation")),
         requires=_requires(metadata.get("requires")),
         fingerprint=files_print,
+        triggers=_triggers(metadata.get("triggers")),
     )
 
 
@@ -141,6 +154,28 @@ def _requires(value: str | None) -> tuple[str, ...]:
     if any(not _ID.match(part) for part in ids):
         raise ItemError("registry.bad_metadata", "'requires' must list connector ids separated by commas")
     return tuple(dict.fromkeys(ids))
+
+
+def _triggers(value: str | None) -> tuple[str, ...]:
+    if value is None or not value.strip():
+        return ()
+    phrases = tuple(part.strip() for part in value.split(","))
+    if any(
+        len(phrase) > MAX_TRIGGER_CHARS
+        or len(phrase.split(" ")) > MAX_TRIGGER_WORDS
+        or not _TRIGGER.match(phrase)
+        for phrase in phrases
+    ):
+        raise ItemError(
+            "registry.bad_metadata",
+            "'triggers' must list short phrases separated by commas: lowercase letters and digits, "
+            f"words split by single spaces, at most {MAX_TRIGGER_WORDS} words and {MAX_TRIGGER_CHARS} "
+            "characters each",
+        )
+    kept = tuple(dict.fromkeys(phrases))
+    if len(kept) > MAX_TRIGGERS:
+        raise ItemError("registry.bad_metadata", f"'triggers' may list at most {MAX_TRIGGERS} phrases")
+    return kept
 
 
 def skill_instructions(folder: Path, expected_fingerprint: str) -> str:

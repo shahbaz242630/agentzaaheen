@@ -103,6 +103,21 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
             " or a question may be misusing tools."
         ),
     ),
+    "chat_skill_routed": LogEvent(
+        "info",
+        what="The chat opened a skill with {tool} itself, before asking the model, and gave the model its "
+        "text (the line's arg says which).",
+        why="The question uses a phrase that skill lists as its triggers, and our small local model rarely "
+        "opens a skill on its own. It counts as one of the answer's tool steps.",
+    ),
+    "chat_route_refused": LogEvent(
+        "warning",
+        what="The chat did not open the skill a question named ({tool}), so the model answered without it.",
+        why="Opening it was refused by the same checks a model's request gets (the line before this one "
+        "says which).",
+        next="Nothing to do unless it keeps happening; then check that the skill is on and unchanged since "
+        "start.",
+    ),
     # ---- ADR-SEC-019 (ADR-048 step 2): the chat asks before it acts
     "chat_action_wanted": LogEvent(
         "info",

@@ -27,6 +27,7 @@ rules below, and written to the audit log, refusals included.
 from __future__ import annotations
 
 import hashlib
+import posixpath
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -43,7 +44,7 @@ from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.registry import Invocation, ItemError, PluginUpload, read_upload
 from agentzaaheen.core.registry.bundles import MAX_NAME, PLUGIN_NAME
 from agentzaaheen.core.registry.files import split_frontmatter
-from agentzaaheen.core.registry.skills import SKILL_FILE
+from agentzaaheen.core.registry.skills import SKILL_FILE, parse_skill
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import CustomPluginRow, CustomPluginRows, Database, NewPlugin
 
@@ -83,13 +84,17 @@ class Refusal:
 
 @dataclass(frozen=True)
 class PluginSkill:
-    """An approved skill as the chat gets it: the plugin, the skill, and its instructions (untrusted)."""
+    """An approved skill as the chat gets it: the plugin, the skill, and its instructions (untrusted).
+
+    ``triggers`` are the phrases its reviewed SKILL.md declares (the chat may open it by them).
+    """
 
     plugin: str
     id: str
     description: str
     invocation: Invocation
     instructions: str
+    triggers: tuple[str, ...] = ()
 
     @property
     def choice(self) -> str:
@@ -356,4 +361,19 @@ def _usable_skill(review: PluginUpload, skill_id: str) -> PluginSkill | None:
         description=skill.description,
         invocation=skill.invocation,
         instructions=body.strip(),
+        triggers=_triggers(text, skill.folder, skill.fingerprint),
     )
+
+
+def _triggers(text: str, folder: str, files_print: str | None) -> tuple[str, ...]:
+    """The trigger phrases the reviewed ``SKILL.md`` declares; none if they cannot be read.
+
+    Read from the kept text itself, so a review kept before triggers existed gets them too, and a
+    phrase list the rules now refuse only means the chat never opens the skill by itself.
+    """
+    if files_print is None:  # pragma: no cover  # a usable skill always has its fingerprint
+        return ()
+    try:
+        return parse_skill(text, posixpath.basename(folder), files_print).triggers
+    except ItemError:
+        return ()

@@ -39,6 +39,23 @@ def test_the_prompt_is_the_chats_own_with_every_acting_tool_and_the_rule_last() 
     assert messages[-1]["content"] == "Question: switch off the analytics agent in Zaaheen"
 
 
+def test_a_skill_the_chat_would_open_itself_is_opened_and_said(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    messages = chat_probe.probe_messages("Why did Zaaheen's latest build fail?", "Project: Zaaheen", clock)
+    assert messages[-3]["content"] == "Question: Why did Zaaheen's latest build fail?"
+    assert messages[-2]["content"] == "```tool\nname: load_skill\narg: triage-failing-build\n```"
+    assert "# Triage a failing build" in messages[-1]["content"]
+    out = tmp_path / "m.json"
+    assert (
+        chat_probe.main(["--question", "Is Zaaheen meeting its SLOs?", "--dump", str(out)], clock=clock) == 0
+    )
+    said = capsys.readouterr().out
+    assert said.startswith(
+        "chat-probe: the chat opens check-slo itself (load_skill, by its trigger phrases)."
+    )
+
+
 def test_reply_lines_show_the_block_and_the_answer() -> None:
     lines = chat_probe.reply_lines("```tool\nname: switch_agent\narg: Zaaheen/analytics/off\n```", 12.4)
     assert lines == [

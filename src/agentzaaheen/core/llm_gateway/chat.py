@@ -42,19 +42,27 @@ earlier reply that turned out to ask for a tool. A tool runs with nobody
 listening. The answer returned is still the checked whole (:func:`_final`), and
 the page shows that one at the end. When an action ends the answer, the page is
 told to drop the reply that asked for it and is sent our fixed sentence instead.
+
+Before the model is first asked, a reading tool may ``route`` the question to
+one of its choices (``load_skill``: the skill whose trigger phrases the
+question uses, see :func:`routed`). The chat then runs that choice through the
+same checks as a model's call, and if it was not refused, the conversation
+carries the call and its result exactly as if the model had asked; it counts as
+one of the ``max_steps``. A small local model rarely opens a skill by itself.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from agentzaaheen.core.llm_gateway.tools import (
     Tool,
     ToolCall,
+    call_block,
     parse_call,
     strip_calls,
     tools_prompt,
@@ -348,7 +356,11 @@ class FactChat:
         )
         used: list[str] = []
         wants: list[ToolCall] = []
-        for step in range(self._max_steps + 1):
+        first = 0
+        route = routed(tools.values(), question) if self._max_steps > 0 else None
+        if route is not None:
+            first = await self._open_routed(tools, route, messages, used, board=workspace is None)
+        for step in range(first, self._max_steps + 1):
             last = step == self._max_steps or not tools
             if last and step > 0:
                 messages.append({"role": "user", "content": LAST_STEP})
@@ -379,6 +391,33 @@ class FactChat:
                 used.append(label)
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
         raise AssertionError("unreachable: the last step always answers")  # pragma: no cover
+
+    async def _open_routed(
+        self,
+        tools: dict[str, Tool],
+        route: ToolCall,
+        messages: list[dict[str, str]],
+        used: list[str],
+        *,
+        board: bool,
+    ) -> int:
+        """Run the routed call as the model's would run; the step the model starts at (1 if it ran, else 0).
+
+        When it ran, ``messages`` get the call and its result, as if the model had asked.
+        """
+        wants: list[ToolCall] = []  # a routed tool only reads (see ``routed``), so nothing is wanted
+        with pieces_to(None):  # nothing a tool does reaches the page as answer text
+            result, label = await self._run(tools, route.name, route.arg, board=board, wants=wants)
+        if label is None:
+            say(self._log, "chat_route_refused", tool=route.name, arg=route.arg)
+            return 0
+        say(self._log, "chat_skill_routed", tool=route.name, arg=route.arg)
+        used.append(label)
+        messages += [
+            {"role": "assistant", "content": call_block(route.name, route.arg)},
+            {"role": "user", "content": result},
+        ]
+        return 1
 
     async def _run(  # noqa: PLR0911  # one return per refusal, then the result
         self, tools: dict[str, Tool], name: str, arg: str, *, board: bool, wants: list[ToolCall]
@@ -443,6 +482,20 @@ class FactChat:
     def _refused(self, workspace: str, tool: str) -> bool:
         say(self._log, "board_inspection_refused", workspace=workspace, tool=tool)
         return False
+
+
+def routed(tools: Iterable[Tool], question: str) -> ToolCall | None:
+    """The one call the chat makes itself for ``question``, before asking the model; ``None`` if none.
+
+    Only a tool that reads may route. When more than one tool routes the question, none is
+    chosen, so the model decides.
+    """
+    picks = [
+        ToolCall(tool.name, choice)
+        for tool in tools
+        if tool.route is not None and not tool.acts and (choice := tool.route(question)) is not None
+    ]
+    return picks[0] if len(picks) == 1 else None
 
 
 async def offered(tools: Mapping[str, Tool], workspace: str | None) -> dict[str, Tool]:

@@ -9,7 +9,7 @@ from agentzaaheen.core.registry import Invocation, Layout
 from agentzaaheen.core.registry.bundles import read_bundle
 from agentzaaheen.core.registry.connectors import read_connector
 from agentzaaheen.core.registry.files import ItemError
-from agentzaaheen.core.registry.skills import read_skill
+from agentzaaheen.core.registry.skills import MAX_TRIGGER_CHARS, MAX_TRIGGERS, read_skill
 from agentzaaheen.core.sdk import ToolLevel
 
 PLUGINS = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
@@ -46,6 +46,55 @@ def test_our_fields_live_under_metadata(tmp_path: Path) -> None:
     found = read_skill(skill(tmp_path, header))
     assert found.requires == ("github", "paddle")
     assert found.invocation is Invocation.MANUAL
+
+
+def test_trigger_phrases_live_under_metadata_comma_separated(tmp_path: Path) -> None:
+    header = GOOD + "metadata:\n  triggers: build failed,  ci red , ci, build failed\n"
+    assert read_skill(skill(tmp_path, header)).triggers == ("build failed", "ci red", "ci")
+
+
+def test_a_skill_without_triggers_has_none(tmp_path: Path) -> None:
+    assert read_skill(skill(tmp_path, GOOD)).triggers == ()
+    blank = "name: x\ndescription: X.\nmetadata:\n  triggers: ' '\n"
+    assert read_skill(skill(tmp_path, blank, name="x")).triggers == ()
+
+
+@pytest.mark.parametrize(
+    "triggers",
+    [
+        "Build failed",  # lowercase only
+        "build  failed",  # single spaces
+        "build-failed",  # letters, digits and spaces only
+        "build failed,",  # an empty phrase
+        "a b c d e f",  # too many words
+        "x" * (MAX_TRIGGER_CHARS + 1),  # too long
+        ", ".join(f"p{n}" for n in range(MAX_TRIGGERS + 1)),  # too many
+    ],
+)
+def test_bad_trigger_phrases_refuse_the_skill(tmp_path: Path, triggers: str) -> None:
+    header = GOOD + f"metadata:\n  triggers: '{triggers}'\n"
+    error = refused(lambda: read_skill(skill(tmp_path, header)))
+    assert error.code == "registry.bad_metadata"
+    assert "'triggers'" in error.message
+
+
+def test_a_trigger_list_in_yaml_form_is_refused_as_metadata_holds_only_text(tmp_path: Path) -> None:
+    header = GOOD + "metadata:\n  triggers: [build failed]\n"
+    assert refused(lambda: read_skill(skill(tmp_path, header))).code == "registry.bad_metadata"
+
+
+@pytest.mark.parametrize(
+    ("name", "phrase"),
+    [
+        ("triage-failing-build", "build fail"),
+        ("check-slo", "slos"),
+        ("triage-outage", "down"),
+        ("read-logs", "logs"),
+        ("trace-request", "trace id"),
+    ],
+)
+def test_our_skills_declare_their_triggers(name: str, phrase: str) -> None:
+    assert phrase in read_skill(PLUGINS / "skills" / name).triggers
 
 
 def test_claude_codes_manual_flag_is_understood(tmp_path: Path) -> None:

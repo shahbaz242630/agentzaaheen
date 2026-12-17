@@ -5,6 +5,8 @@ each with a closed list of arguments:
 
 - ``load_skill``: the instructions of a skill the model may use on its own
   (``invocation: auto``), refused if the skill's files changed since start.
+  When a question uses one of an offered skill's ``triggers`` (its SKILL.md),
+  the chat opens that skill itself before asking the model (``Tool.route``).
 - ``failed_build_log``: the newest failed build's log on one project's main
   branch, read from GitHub only when asked, with that project's own read-only
   key (its GitHub connection in the vault, else the key given at start;
@@ -21,7 +23,8 @@ each with a closed list of arguments:
 - ``load_plugin_skill`` (with switches, F20 slice 4b): the instructions of a
   skill from an uploaded plugin that the Chairman approved with Windows Hello
   after reading it (``<plugin>/<skill>``). Its text is exactly what he read
-  and can never change; like every chat tool it only reads.
+  and can never change; like every chat tool it only reads. Its ``triggers``
+  route a question to it the same way.
 
 The skill catalogue in the prompt lists the same skills, one line each.
 
@@ -53,6 +56,7 @@ from agentzaaheen.core.llm_gateway import (
     Tool,
     catalogue,
 )
+from agentzaaheen.core.llm_gateway.tools import pick_by_triggers
 from agentzaaheen.core.net import (
     DownloadPolicy,
     JsonClient,
@@ -209,6 +213,7 @@ def skill_tool(
         except (ItemError, OSError):
             return CHANGED_SKILL
 
+    triggers = {skill.id: skill.triggers for skill in skills if skill.triggers}
     tool = Tool(
         name="load_skill",
         description="Open a skill's instructions.",
@@ -216,6 +221,7 @@ def skill_tool(
         run=run,
         trusted=True,
         label="Skill",
+        route=(lambda question: pick_by_triggers(question, triggers)) if triggers else None,
     )
     return tool, catalogue([(skill.id, skill.description) for skill in skills])
 
@@ -229,6 +235,7 @@ def plugin_skill_tool(approved: Sequence[PluginSkill]) -> tuple[Tool | None, str
     async def run(choice: str) -> str:
         return picked[choice].instructions
 
+    triggers = {choice: skill.triggers for choice, skill in picked.items() if skill.triggers}
     tool = Tool(
         name="load_plugin_skill",
         description="Open the instructions of a skill from an uploaded plugin the Chairman approved.",
@@ -236,6 +243,7 @@ def plugin_skill_tool(approved: Sequence[PluginSkill]) -> tuple[Tool | None, str
         run=run,
         trusted=True,  # exactly the text he read and signed for; it never changes, and every tool only reads
         label="Plugin skill",
+        route=(lambda question: pick_by_triggers(question, triggers)) if triggers else None,
     )
     lines = catalogue(
         [(choice, f"(uploaded plugin, approved) {skill.description}") for choice, skill in picked.items()],

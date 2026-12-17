@@ -5,6 +5,7 @@ license: Proprietary. All rights reserved.
 metadata:
   requires: uptime
   invocation: auto
+  triggers: slo, slos, service level, service levels, error budget, error budgets, budget left, burn rate, reliability, how reliable, downtime left, within target, meeting its target
 ---
 
 # Check SLOs

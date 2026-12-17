@@ -4,6 +4,7 @@ description: Read Agent Zaaheen's own log lines for one project - its recent war
 license: Proprietary. All rights reserved.
 metadata:
   invocation: auto
+  triggers: logs, log lines, error log, error logs, logged, warnings, recent errors, what went wrong, went wrong, keeps failing, keeps repeating, error keeps, errors keep
 ---
 
 # Read Agent Zaaheen's logs
