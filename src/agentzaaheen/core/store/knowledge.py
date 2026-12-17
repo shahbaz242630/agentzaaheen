@@ -58,13 +58,14 @@ MEANING_WEIGHT = 2.0  # meaning leads the blend (measured 3 Dec 2026: see the mo
 WORD_WEIGHT = 1.0
 STEEP = 1  # how much more a list's first place counts than its next (rank fusion's k: small = steep)
 # How far (cosine distance, 0 = the same way, 1 = unrelated) a passage's meaning may be from the question's
-# and still be sent. EmbeddingGemma, asked as we ask it, puts a passage that answers a question at about
-# 0.3 to 0.5 from it, one on a neighbouring subject at about 0.5 to 0.6, and one on another subject at 0.65
-# or more (its model card's own example: 0.36 for the answer, 0.51 for its neighbours, 0.70 for the wrong
-# one). Without a limit, the nearest passages came back for every question, however far: a request to
-# switch an agent off was sent handoff passages. 0.65 keeps neighbours (a paraphrased question still finds
-# its passage) and drops the rest. Re-check with ``tools.knowledge_check --meaning`` after changing it.
-MAX_DISTANCE = 0.65
+# and still be sent. Measured on our server (17 Dec 2026, EmbeddingGemma over our own documents, the Board's
+# 25 test questions): the passage that answers a question sits 0.40 to 0.71 from it (median about 0.57).
+# A request to act or a question about counts, which needs no document, finds its nearest passage at 0.39
+# to 0.64: our documents talk about agents and projects all the time, so meaning alone cannot tell the two
+# apart. The limit therefore only drops what is truly far off (0.72 keeps every answer measured); dropping
+# the "openings" top-up and the documents' size cap (``api.knowledge.MAX_DOCUMENT_CHARS``) keep the rest
+# small. Re-measure before changing it: the answers' distances, not a model card's example.
+MAX_DISTANCE = 0.72
 # Whether a question has no telling words at all ("what is this for?"): only the overview can answer it.
 _VAGUE = "SELECT numnode(plainto_tsquery('english', $1)) = 0"
 

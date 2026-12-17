@@ -119,7 +119,7 @@ def test_a_question_finds_a_passage_by_meaning_with_none_of_its_words(laptop_url
             )
             question = "what money goes on a machine?"  # no word in common with either passage
             by_words = [p.title for p in await rows.search(question, limit=1)]
-            far = "which machine costs were agreed?"  # its meaning is too far from both (0.68 from Budget)
+            far = "which colours were agreed?"  # nothing in common: 0.97 from Budget
             too_far = await rows.search(far, meaning=meaning_of(far), meant_by="model-a@768")
             by_meaning = [
                 p.title
