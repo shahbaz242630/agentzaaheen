@@ -25,16 +25,23 @@ workspace it looked into.
 
 A tool that acts (``Tool.acts``, ADR-SEC-019) is never run here. When the model
 asks for one with a listed choice, the chat writes down what it wants
-(:attr:`ChatReply.wants`, at most :data:`MAX_WANTS`) and tells the model that
-nothing was done and the person is being asked. Whether it happens is decided
-after the answer, by the person's own click on our page, never by the model.
+(:attr:`ChatReply.wants`) and the answer ends there, without asking the model
+again: the answer is our own fixed sentence (:data:`ACTED`, or the tool's own
+``asked`` words), never the model's, so it can never say the thing is done. A
+second model call only to write "I asked you" took ~14 s on our CPU model.
+So one answer asks about one action (one card); the person can ask for the
+next one in their next question. Whether it happens is decided after the
+answer, by the person's own click on our page, never by the model. A choice
+that is not on the list is refused and the model is told so, as with any tool,
+and it may try again.
 
 When the page streams the answer (``core.sdk.pieces_to``), each model reply's
 pieces go to it as they are written; before each reply the chat says
 :func:`~agentzaaheen.core.sdk.restarted`, so the page drops the text of an
 earlier reply that turned out to ask for a tool. A tool runs with nobody
 listening. The answer returned is still the checked whole (:func:`_final`), and
-the page shows that one at the end.
+the page shows that one at the end. When an action ends the answer, the page is
+told to drop the reply that asked for it and is sent our fixed sentence instead.
 """
 
 from __future__ import annotations
@@ -53,7 +60,16 @@ from agentzaaheen.core.llm_gateway.tools import (
     tools_prompt,
     wrap_result,
 )
-from agentzaaheen.core.sdk import SourceError, SourceErrorCode, explain, get_logger, pieces_to, restarted, say
+from agentzaaheen.core.sdk import (
+    SourceError,
+    SourceErrorCode,
+    explain,
+    get_logger,
+    heard,
+    pieces_to,
+    restarted,
+    say,
+)
 
 SYSTEM_PROMPT = """\
 You are Agent Zaaheen, the assistant on a private operations dashboard for a small company.
@@ -86,12 +102,8 @@ Inspect = Callable[[str, str, str], Awaitable[None]]
 FACTS_NOTED = "Noted. I will answer only from these facts."
 UPDATED = "Updated since the facts above (newer: these replace the cards with the same name):"
 LAST_STEP = "You have used all your tool calls. Write the final answer now, with no tool block."
-MAX_WANTS = 3  # actions one answer may ask the person about (ADR-SEC-019)
-ASKED = (
-    "Nothing was done. The person now sees a card asking them to Deny or Allow exactly this; it happens only "
-    "if they allow it. Tell them you asked, and do not say it is done."
-)
-TOO_MANY = "Nothing was done: one answer may ask about at most 3 actions. Ask about the rest later."
+# The whole answer when the model asks for an acting tool (ADR-SEC-019): our words, never the model's.
+ACTED = "I've asked you about this in the card below. Nothing happens unless you allow it."
 
 
 class ChatModel(Protocol):
@@ -117,7 +129,8 @@ class ChatReply:
     """The answer, what was used to reach it (e.g. ``"Skill: triage-failing-build"``), and what it wants done.
 
     ``wants`` are the acting tools the model asked for, with a listed choice: none of them ran
-    (ADR-SEC-019); the door asks the person about each one.
+    (ADR-SEC-019); the door asks the person about each one. The first one ends the answer, so
+    there is at most one.
     """
 
     answer: str
@@ -290,6 +303,10 @@ class FactChat:
     ) -> ChatReply:
         """The trimmed answer and what it used, or ``SourceError(BAD_RESPONSE)`` if the model said nothing.
 
+        When the model asks for an acting tool with an allowed choice, the answer ends at once
+        (no further model call): it is :data:`ACTED` (or the tool's ``asked``) and ``wants`` holds
+        that one action.
+
         ``workspace`` (a slug) is the one workspace this question is asked in, set by
         the door; ``None`` is the Board. Tools are narrowed to it before the model sees them.
         ``history`` is this conversation's earlier exchanges, oldest first, read from the
@@ -354,6 +371,10 @@ class FactChat:
             board = workspace is None
             with pieces_to(None):  # nothing a tool does reaches the page as answer text
                 result, label = await self._run(tools, call.name, call.arg, board=board, wants=wants)
+            if wants:  # an action was written down: our own sentence ends the answer (no second call)
+                restarted()  # the page drops the reply that asked for it
+                heard(result)
+                return ChatReply(answer=result, used=tuple(used), wants=tuple(wants))
             if label:
                 used.append(label)
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
@@ -362,7 +383,11 @@ class FactChat:
     async def _run(  # noqa: PLR0911  # one return per refusal, then the result
         self, tools: dict[str, Tool], name: str, arg: str, *, board: bool, wants: list[ToolCall]
     ) -> tuple[str, str | None]:
-        """The wrapped result to show the model, and a label for ``used`` (``None`` if refused)."""
+        """The wrapped result to show the model, and a label for ``used`` (``None`` if refused).
+
+        For an acting tool with an allowed choice it is instead the person's whole answer, and the
+        action is added to ``wants``.
+        """
         tool = tools.get(name)
         if tool is None:
             say(self._log, "chat_tool_refused", reason="unknown_tool")  # never the asked-for name
@@ -379,8 +404,9 @@ class FactChat:
             allowed = tool.allowed_words()
             return wrap_result(name, f"'{arg}' is not allowed. Allowed: {allowed}.", trusted=True), None
         if tool.acts:  # never run here: the person is asked after the answer (ADR-SEC-019)
-            told = self._wanted(wants, ToolCall(name, arg))
-            return wrap_result(name, tool.asked if told == ASKED and tool.asked else told, trusted=True), None
+            wants.append(ToolCall(name, arg))
+            say(self._log, "chat_action_wanted", tool=name)
+            return tool.asked or ACTED, None
         inspected = board and tool.workspace_of is not None
         if (
             tool.workspace_of is not None
@@ -402,16 +428,6 @@ class FactChat:
         return wrap_result(
             name, text, trusted=tool.trusted
         ), f"Board inspection: {label}" if inspected else label
-
-    def _wanted(self, wants: list[ToolCall], call: ToolCall) -> str:
-        """Write down an action the model wants (once each, at most :data:`MAX_WANTS`); what it is told."""
-        if call not in wants and len(wants) >= MAX_WANTS:
-            say(self._log, "chat_action_refused", tool=call.name, reason="too_many")
-            return TOO_MANY
-        if call not in wants:
-            wants.append(call)
-            say(self._log, "chat_action_wanted", tool=call.name)
-        return ASKED
 
     async def _recorded(self, workspace: str, tool: str, choice: str) -> bool:
         """Write a Board inspection down before it happens; False (and nothing read) if that failed."""

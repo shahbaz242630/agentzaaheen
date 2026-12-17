@@ -1,6 +1,7 @@
 """A tool that acts is never run by the chat: it only records what the model wants (ADR-SEC-019).
 
-The person is asked afterwards, on our own page; nothing the model writes can answer.
+The person is asked afterwards, on our own page; nothing the model writes can answer. An accepted action
+ends the answer at once with our own sentence: the model is not called again.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ import asyncio
 from dataclasses import replace
 
 from agentzaaheen.core.llm_gateway import FactChat, Tool, ToolCall
-from agentzaaheen.core.llm_gateway.chat import ASKED, MAX_WANTS, TOO_MANY, offered
+from agentzaaheen.core.llm_gateway.chat import ACTED, offered
 from agentzaaheen.core.llm_gateway.tools import ASKS_FIRST, NO_SECRETS, tools_prompt
 from tests.unit.test_llm_tools import Ran, Script, block, tool
 
@@ -26,32 +27,67 @@ def acting(run: Ran, choices: tuple[str, ...] = ("first", "second", "third", "fo
     )
 
 
-def test_an_acting_tool_is_never_run_and_the_reply_lists_what_was_wanted() -> None:
+def test_an_acting_tool_is_never_run_and_ends_the_answer_with_one_model_call() -> None:
     ran = Ran()
-    script = Script(block("test_note", "first"), block("test_note", "first"), "I asked you.")
+    script = Script(block("test_note", "first"), "never read")
     reply = asyncio.run(FactChat(script, "local", tools=(acting(ran),)).ask("Note it", "facts"))
     assert ran.args == []  # never run here
-    assert reply.answer == "I asked you."
-    assert reply.wants == (ToolCall("test_note", "first"),)  # once, even when asked twice
+    assert len(script.sent) == 1  # no second call only to say "I asked you"
+    assert reply.answer == ACTED  # our words, never the model's
+    assert reply.wants == (ToolCall("test_note", "first"),)
     assert reply.used == ()
-    told = script.sent[1][-1]["content"]
-    assert ASKED in told
-    assert 'trust="trusted"' in told
 
 
-def test_a_choice_not_on_the_list_is_refused_and_not_wanted() -> None:
+def test_the_models_own_words_around_an_action_are_not_the_answer() -> None:
+    script = Script(f"Done, it is noted!\n{block('test_note', 'first')}")
+    reply = asyncio.run(FactChat(script, "local", tools=(acting(Ran()),)).ask("Note it", "facts"))
+    assert reply.answer == ACTED  # it can never claim the action happened
+
+
+def test_a_choice_not_on_the_list_is_refused_and_the_model_goes_on() -> None:
     script = Script(block("test_note", "everything"), "Fine.")
     reply = asyncio.run(FactChat(script, "local", tools=(acting(Ran()),)).ask("Note it", "facts"))
     assert reply.wants == ()
+    assert reply.answer == "Fine."
+    assert len(script.sent) == 2
+    assert "'everything' is not allowed" in script.sent[1][-1]["content"]
 
 
-def test_one_answer_asks_about_at_most_three_actions() -> None:
+def test_an_unknown_tool_is_refused_and_the_model_goes_on() -> None:
+    script = Script(block("no_such", "first"), block("test_note", "second"))
+    reply = asyncio.run(FactChat(script, "local", tools=(acting(Ran()),)).ask("Note it", "facts"))
+    assert "There is no tool" in script.sent[1][-1]["content"]
+    assert reply.wants == (ToolCall("test_note", "second"),)
+    assert reply.answer == ACTED
+
+
+def test_one_answer_asks_about_one_action() -> None:
     calls = [block("test_note", c) for c in ("first", "second", "third", "fourth")]
     script = Script(*calls, "Asked.")
     chat = FactChat(script, "local", tools=(acting(Ran()),), max_steps=5)
     reply = asyncio.run(chat.ask("Note them all", "facts"))
-    assert len(reply.wants) == MAX_WANTS
-    assert TOO_MANY in script.sent[4][-1]["content"]
+    assert reply.wants == (ToolCall("test_note", "first"),)
+    assert len(script.sent) == 1
+
+
+def test_a_read_tool_still_lets_the_model_answer_and_then_act() -> None:
+    read = tool("read_it", ("a",), Ran("the note"), trusted=True, label="Read")
+    script = Script(block("read_it", "a"), block("test_note", "first"))
+    reply = asyncio.run(FactChat(script, "local", tools=(read, acting(Ran()))).ask("Note it", "facts"))
+    assert len(script.sent) == 2  # the read's result goes back to the model for a second call
+    assert "the note" in script.sent[1][-1]["content"]
+    assert reply.used == ("Read: a",)
+    assert reply.wants == (ToolCall("test_note", "first"),)
+    assert reply.answer == ACTED
+
+
+def test_a_read_tool_alone_still_takes_a_second_call() -> None:
+    read = tool("read_it", ("a",), Ran("the note"), trusted=True, label="Read")
+    script = Script(block("read_it", "a"), "It says the note.")
+    reply = asyncio.run(FactChat(script, "local", tools=(read, acting(Ran()))).ask("What?", "facts"))
+    assert len(script.sent) == 2
+    assert reply.answer == "It says the note."
+    assert reply.wants == ()
 
 
 def test_the_prompt_marks_acting_tools_and_says_using_one_does_not_do_it() -> None:
@@ -80,9 +116,10 @@ def test_a_typed_value_is_taken_only_when_its_check_says_so() -> None:
     assert not named.allows("Shop 2")
     assert named.allowed_words() == "a name in letters"
     assert "Allowed arg: a name in letters" in tools_prompt([named], "")
-    script = Script(block("test_note", "Shop 2"), block("test_note", "Shop"), "Asked.")
+    script = Script(block("test_note", "Shop 2"), block("test_note", "Shop"))
     reply = asyncio.run(FactChat(script, "local", tools=(named,)).ask("Make it", "facts"))
     assert reply.wants == (ToolCall("test_note", "Shop"),)
+    assert reply.answer == ACTED
     assert "Allowed: a name in letters" in script.sent[1][-1]["content"]
 
 
@@ -94,7 +131,7 @@ def test_an_offer_narrows_the_tool_for_this_chat_or_hides_it() -> None:
         return replace(acting(Ran()), choices=("shop",)) if chat == "shop" else None
 
     offered_tool = replace(acting(Ran(), ()), offer=offer)
-    script = Script(block("test_note", "shop"), "Asked.")
+    script = Script(block("test_note", "shop"))
     reply = asyncio.run(FactChat(script, "local", tools=(offered_tool,)).ask("Do it", "facts", "shop"))
     assert reply.wants == (ToolCall("test_note", "shop"),)
     assert "Allowed arg: shop" in script.sent[0][0]["content"]
@@ -113,14 +150,13 @@ def test_an_offer_that_fails_leaves_the_other_tools() -> None:
     assert list(kept) == ["read_it"]
 
 
-def test_a_tool_may_say_what_the_model_is_told_instead_of_the_ask() -> None:
-    link = replace(acting(Ran()), asked="Nothing was done. A card opens the screen.")
-    script = Script(block("test_note", "first"), "Use the card.")
+def test_a_tool_may_say_what_the_person_is_told_instead_of_the_default() -> None:
+    link = replace(acting(Ran()), asked="I've put a card below that opens the screen.")
+    script = Script(block("test_note", "first"))
     reply = asyncio.run(FactChat(script, "local", tools=(link,)).ask("Connect it", "facts"))
     assert reply.wants == (ToolCall("test_note", "first"),)
-    told = script.sent[1][-1]["content"]
-    assert "A card opens the screen." in told
-    assert ASKED not in told
+    assert reply.answer == "I've put a card below that opens the screen."
+    assert len(script.sent) == 1
 
 
 def test_the_models_words_are_resolved_to_one_choice_or_refused_in_plain_words() -> None:
@@ -132,7 +168,7 @@ def test_the_models_words_are_resolved_to_one_choice_or_refused_in_plain_words()
         )
 
     words = replace(acting(Ran()), resolve=resolve)
-    script = Script(block("test_note", "nowhere"), block("test_note", "The First"), "Asked.")
+    script = Script(block("test_note", "nowhere"), block("test_note", "The First"))
     reply = asyncio.run(FactChat(script, "local", tools=(words,)).ask("Note it", "facts"))
     assert reply.wants == (ToolCall("test_note", "first"),)  # the exact choice, never the model's words
     assert "I couldn't find it. Nothing was asked." in script.sent[1][-1]["content"]

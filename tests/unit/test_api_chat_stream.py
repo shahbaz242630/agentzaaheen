@@ -40,6 +40,7 @@ from agentzaaheen.core.llm_gateway import (
     SpendLedger,
     Tool,
 )
+from agentzaaheen.core.llm_gateway.chat import ACTED
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, heard, install_log_sink, restarted
 from tests.unit.test_api_chat import NOW, OURS, QUESTION
 from tests.unit.test_api_chat_allow import FakeAllow, LinkingAllow
@@ -465,6 +466,37 @@ def test_the_done_answer_replaces_the_preview_after_a_tool_and_the_limit() -> No
     assert done[0] == "done"
     assert done[1]["answer"] == "b" * (MAX_ANSWER_CHARS - 1) + "…"  # the checked answer, cut as before
     assert done[1]["used"] == ["Skill: triage"]
+
+
+def test_an_action_ends_the_stream_with_our_own_sentence() -> None:
+    """The real chat: the model asks for an acting tool; the page drops it and shows our sentence."""
+
+    class Writer:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def chat(
+            self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
+        ) -> str:
+            self.calls += 1
+            reply = "Done!\n```tool\nname: test_note\narg: first\n```"
+            for at in range(0, len(reply), 7):
+                heard(reply[at : at + 7])
+            return reply
+
+    async def never(arg: str) -> str:
+        raise AssertionError("an acting tool never runs in the chat")
+
+    tool = Tool("test_note", "Writes a note.", ("first",), never, trusted=True, label="Note", acts=True)
+    model = Writer()
+    events = parse(asked(app_with(FactChat(model, "local-gemma", tools=(tool,)))).content)
+    names = [name for name, _ in events]
+    assert model.calls == 1  # no second call only to say "I asked you"
+    after = names.index("reset")
+    shown = "".join(data["text"] for name, data in events[after:] if name == "delta")
+    assert shown == ACTED
+    assert events[-1][0] == "done"
+    assert events[-1][1]["answer"] == ACTED
 
 
 def test_the_stream_header_is_read_from_accept_only() -> None:
