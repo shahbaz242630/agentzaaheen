@@ -169,7 +169,7 @@ export function readOAuthReturn(hash: string | undefined): OAuthReturn | null {
   const values = new URLSearchParams(hash.slice("#oauth=".length));
   const state = values.get("state");
   if (state === null || state === "") return null;
-  return { state, code: values.get("code"), error: values.get("error") };
+  return { state, code: values.get("code"), error: values.get("error"), reason: values.get("reason") };
 }
 
 // The redirect address the customer registers with their OAuth app: this dashboard's own, as the browser reaches it.

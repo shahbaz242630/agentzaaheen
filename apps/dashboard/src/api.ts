@@ -1412,6 +1412,8 @@ export interface OAuthReturn {
   state: string;
   code: string | null;
   error: string | null;
+  // Microsoft's AADSTS number when it refused the sign-in (the server keeps only that, never its text).
+  reason: string | null;
 }
 // What the page sends: the settings, the key (sent once, never kept on the page) and maybe its end date.
 export interface ConnectInput {

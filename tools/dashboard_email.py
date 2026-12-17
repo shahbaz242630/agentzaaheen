@@ -265,10 +265,11 @@ class _Later:
         channel: Channel,
         now: datetime,
         binding: str,
+        reason: str | None = None,
     ) -> OAuthOutcome:
         control = await self._control()
         return await control.finish(state, code, error, principal=principal, channel=channel, now=now,
-                                    binding=binding)  # fmt: skip
+                                    binding=binding, reason=reason)  # fmt: skip
 
     async def disconnect(
         self, connector: str, *, principal: Principal, channel: Channel, now: datetime

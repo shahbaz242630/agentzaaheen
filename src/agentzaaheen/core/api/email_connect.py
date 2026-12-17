@@ -33,6 +33,7 @@ every token are ``SecretStr`` and are never echoed, logged or sent back.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Protocol
@@ -53,6 +54,7 @@ from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import AttemptLimiter, Channel, Principal
 from agentzaaheen.core.policy.email_connect import (
     CALLBACK_PATH,
+    MICROSOFT_REASON,
     MailStatus,
     OAuthOutcome,
     OAuthStates,
@@ -68,6 +70,10 @@ MAX_STATE = 128
 MAX_CODE = 2048
 _STATE = r"^[A-Za-z0-9_-]{16,128}$"
 _ERROR = r"^[a-z0-9_.\-]{1,64}$"
+_REASON = r"^AADSTS\d{4,9}$"
+# Microsoft's free-text error_description: only its AADSTS number is kept (never the text itself).
+MAX_DESCRIPTION = 4096
+_AADSTS = re.compile(r"AADSTS\d{4,9}")
 
 # The proof ran and said no: an answer to show on the page, not an error.
 PROVEN = frozenset(
@@ -158,6 +164,7 @@ class OAuthFinishIn(_View):
     state: str = Field(pattern=_STATE, max_length=MAX_STATE)
     code: SecretStr | None = Field(default=None, max_length=MAX_CODE)
     error: str | None = Field(default=None, pattern=_ERROR)
+    reason: str | None = Field(default=None, pattern=_REASON)
 
 
 class OAuthResult(_View):
@@ -221,6 +228,7 @@ class ProjectOAuth(Protocol):
         channel: Channel,
         now: datetime,
         binding: str,
+        reason: str | None = None,
     ) -> OAuthOutcome:
         """Prove and keep (or refuse) a sign-in that came back."""
         ...
@@ -414,10 +422,15 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         state: Annotated[str | None, Query(max_length=MAX_STATE)] = None,
         code: Annotated[str | None, Query(max_length=MAX_CODE)] = None,
         error: Annotated[str | None, Query(max_length=64)] = None,
+        error_description: Annotated[str | None, Query(max_length=MAX_DESCRIPTION)] = None,
     ) -> RedirectResponse:
         # Nothing is decided here: the values move to the page's fragment (never logged, never a Referer),
-        # and the page sends them on, signed in, from our own origin.
-        kept = {name: value for name, value in (("state", state), ("code", code), ("error", error)) if value}
+        # and the page sends them on, signed in, from our own origin. Of Microsoft's error_description only
+        # its AADSTS number moves on (as `reason`), so the refusal can say why.
+        found = None if error_description is None else _AADSTS.search(error_description)
+        reason = None if found is None or MICROSOFT_REASON.match(found.group()) is None else found.group()
+        pairs = (("state", state), ("code", code), ("error", error), ("reason", reason))
+        kept = {name: value for name, value in pairs if value}
         response = RedirectResponse(url=f"/#oauth={urlencode(kept)}" if kept else "/", status_code=303)
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -434,7 +447,7 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         outcome = await guarded(
             lambda: control.finish(
                 body.state, body.code, body.error, principal=acting(), channel=Channel.DASHBOARD, now=at,
-                binding=session_binding(session_token(request)),
+                binding=session_binding(session_token(request)), reason=body.reason,
             )
         )  # fmt: skip
         if outcome.verdict in DONE or outcome.verdict in PROVEN:
