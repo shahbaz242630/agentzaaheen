@@ -77,7 +77,8 @@ class Tool:
     model sees it, or hides it (``None``); asked for every question, as the person acting.
     ``accepts`` takes a typed value instead of (or as well as) the listed choices; ``hint`` says how
     to write the value in the prompt (instead of listing every choice).
-    ``asked`` is what the model is told when it asks for an acting tool (``None``: the default).
+    ``asked`` is the person's whole answer when the model asks for this acting tool: the chat ends
+    the answer there with these words, never the model's (``None``: the chat's default sentence).
     ``resolve`` turns the model's free text into one exact allowed value, or says in plain words why
     it found none (``(None, why)``): offered tools are described once, never with every choice listed,
     so the prompt stays the same size however many projects, agents or services there are.

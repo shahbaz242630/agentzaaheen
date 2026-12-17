@@ -54,9 +54,10 @@ CONNECT_OPEN = "connect.open"
 SEP = "/"  # a target naming a project and one thing in it: ``<project>/<role>``, ``<project>/<connector>``
 MAX_LISTED = 12  # more choices than this are described in the prompt instead of listed one by one
 
+# The person's whole answer when the model offers the Connect screen (the chat asks the model nothing more).
 CONNECT_ASKED = (
-    "Nothing was done. The person now sees a card that opens the Connect screen, where they type any key "
-    "or sign in themselves, never in this chat. Tell them to use it."
+    "I've put a card below that opens the Connect screen. Type any key or sign in there yourself, "
+    "never in this chat."
 )
 
 _CREATE_FAILED = {
