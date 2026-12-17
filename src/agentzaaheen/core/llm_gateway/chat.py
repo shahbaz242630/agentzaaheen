@@ -29,8 +29,9 @@ asks for one with a listed choice, the chat writes down what it wants
 again: the answer is our own fixed sentence (:data:`ACTED`, or the tool's own
 ``asked`` words), never the model's, so it can never say the thing is done. A
 second model call only to write "I asked you" took ~14 s on our CPU model.
-So one answer asks about one action (one card); the person can ask for the
-next one in their next question. Whether it happens is decided after the
+Other action blocks in that same reply are written down too (at most
+:data:`MAX_WANTS` in all; the answer is then :data:`ACTED_MANY`), so "switch off
+X and Y" still gets two cards from one model call. Whether it happens is decided after the
 answer, by the person's own click on our page, never by the model. A choice
 that is not on the list is refused and the model is told so, as with any tool,
 and it may try again.
@@ -64,6 +65,7 @@ from agentzaaheen.core.llm_gateway.tools import (
     ToolCall,
     call_block,
     parse_call,
+    parse_calls,
     strip_calls,
     tools_prompt,
     wrap_result,
@@ -112,6 +114,8 @@ UPDATED = "Updated since the facts above (newer: these replace the cards with th
 LAST_STEP = "You have used all your tool calls. Write the final answer now, with no tool block."
 # The whole answer when the model asks for an acting tool (ADR-SEC-019): our words, never the model's.
 ACTED = "I've asked you about this in the card below. Nothing happens unless you allow it."
+ACTED_MANY = "I've asked you about each of these in the cards below. Nothing happens unless you allow it."
+MAX_WANTS = 3  # actions one answer may ask the person about (ADR-SEC-019): blocks after these are ignored
 
 
 class ChatModel(Protocol):
@@ -137,8 +141,8 @@ class ChatReply:
     """The answer, what was used to reach it (e.g. ``"Skill: triage-failing-build"``), and what it wants done.
 
     ``wants`` are the acting tools the model asked for, with a listed choice: none of them ran
-    (ADR-SEC-019); the door asks the person about each one. The first one ends the answer, so
-    there is at most one.
+    (ADR-SEC-019); the door asks the person about each one. The first one ends the answer; others in
+    the same reply come with it (at most :data:`MAX_WANTS`).
     """
 
     answer: str
@@ -312,8 +316,8 @@ class FactChat:
         """The trimmed answer and what it used, or ``SourceError(BAD_RESPONSE)`` if the model said nothing.
 
         When the model asks for an acting tool with an allowed choice, the answer ends at once
-        (no further model call): it is :data:`ACTED` (or the tool's ``asked``) and ``wants`` holds
-        that one action.
+        (no further model call): it is :data:`ACTED` (or the tool's ``asked``), or :data:`ACTED_MANY`
+        when the same reply asked for more actions, and ``wants`` holds them.
 
         ``workspace`` (a slug) is the one workspace this question is asked in, set by
         the door; ``None`` is the Board. Tools are narrowed to it before the model sees them.
@@ -384,9 +388,12 @@ class FactChat:
             with pieces_to(None):  # nothing a tool does reaches the page as answer text
                 result, label = await self._run(tools, call.name, call.arg, board=board, wants=wants)
             if wants:  # an action was written down: our own sentence ends the answer (no second call)
+                with pieces_to(None):
+                    await self._more_wants(tools, reply, wants, board=board)
+                answer = result if len(wants) == 1 else ACTED_MANY
                 restarted()  # the page drops the reply that asked for it
-                heard(result)
-                return ChatReply(answer=result, used=tuple(used), wants=tuple(wants))
+                heard(answer)
+                return ChatReply(answer=answer, used=tuple(used), wants=tuple(wants))
             if label:
                 used.append(label)
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
@@ -418,6 +425,27 @@ class FactChat:
             {"role": "user", "content": result},
         ]
         return 1
+
+    async def _more_wants(
+        self, tools: dict[str, Tool], reply: str, wants: list[ToolCall], *, board: bool
+    ) -> None:
+        """Write down the other actions the same reply asked for (at most :data:`MAX_WANTS` in all).
+
+        Only acting tools count: a read block after an action is ignored, never run (the answer ends
+        here). Each goes through the same checks as the first; a refused one is left out; a repeat
+        of one already written down counts once.
+        """
+        for call in parse_calls(reply)[1:]:
+            if len(wants) >= MAX_WANTS:
+                say(self._log, "chat_action_refused", tool=call.name, reason="too_many")
+                return
+            tool = tools.get(call.name)
+            if tool is None or not tool.acts:
+                continue
+            before = list(wants)
+            await self._run(tools, call.name, call.arg, board=board, wants=wants)
+            if len(wants) > len(before) and wants[-1] in before:
+                wants.pop()  # the same action twice: one card
 
     async def _run(  # noqa: PLR0911  # one return per refusal, then the result
         self, tools: dict[str, Tool], name: str, arg: str, *, board: bool, wants: list[ToolCall]

@@ -65,7 +65,8 @@ NO_SECRETS = (
 # this rule and a worked example came last; tried against the live model with tools.chat_probe).
 ACT_NOW = (
     "Asks to act: when the person asks for something a tool marked (asks first) does, reply with ONLY "
-    "that tool's block, straight away. Do not ask them to confirm first, do not ask for exact names, and "
+    "that tool's block, straight away (one block per action if they ask for several). Do not ask them "
+    "to confirm first, do not ask for exact names, and "
     "do not say you lack information: use the names they gave (our page matches them and shows them a "
     'card to Allow or Deny). Write the tool name without "(asks first)".'
 )
@@ -144,11 +145,18 @@ class ToolCall:
 
 def parse_call(reply: str) -> ToolCall | None:
     """The first tool block in ``reply``, or ``None`` if the reply is an answer."""
-    match = _BLOCK.search(reply)
-    if match is None:
-        return None
+    calls = parse_calls(reply)
+    return calls[0] if calls else None
+
+
+def parse_calls(reply: str) -> list[ToolCall]:
+    """Every tool block in ``reply``, in order (a person may ask for several actions at once)."""
+    return [_call(match.group(1)) for match in _BLOCK.finditer(reply)]
+
+
+def _call(block: str) -> ToolCall:
     fields: dict[str, str] = {}
-    for line in match.group(1).splitlines():
+    for line in block.splitlines():
         found = _FIELD.match(line)
         if found:
             key = "name" if found.group(1).lower() in {"name", "tool"} else "arg"

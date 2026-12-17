@@ -124,12 +124,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The chat's model asked to do {tool}; nothing was done, and the person will be asked first. "
         "The answer ends here with our own words.",
         why="A tool that changes something never runs on the model's word: only the person's own click "
-        "(Allow once or Always allow) lets it happen. One answer asks about one action.",
+        "(Allow once or Always allow) lets it happen. One answer asks about at most 3 actions.",
     ),
     "chat_action_refused": LogEvent(
         "warning",
         what="The chat's model asked to do {tool}, but it was not even asked about ({reason}).",
-        why="Only a signed-in person can be asked, and the request must be written down first.",
+        why="One answer may ask about at most 3 actions, only a signed-in person can be asked, and the "
+        "request must be written down first.",
         next="Nothing to do unless it keeps happening; then the model may be confused, or a question may be "
         "misusing tools.",
     ),
