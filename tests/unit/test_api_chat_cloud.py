@@ -106,7 +106,7 @@ class Passages:
     def __init__(self) -> None:
         self.searched = 0
 
-    async def search(self, workspace: WorkspaceRow, question: str) -> Documents:
+    async def search(self, workspace: WorkspaceRow, question: str, *, room: int = 0) -> Documents:
         self.searched += 1
         return Documents()
 

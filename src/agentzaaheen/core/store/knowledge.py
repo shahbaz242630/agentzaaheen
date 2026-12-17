@@ -7,10 +7,11 @@ list, they go. Search is Postgres full-text search over each passage's
 how well each passage matches), because a question names a few words and a
 passage rarely holds all of them; a heading's words count more, and a word
 found in most of a project's passages is left out (it tells them apart too
-little). With an
-``overview`` document (the project's first listed one), its first real
-passage always comes first, so even a vague question ("what is this for?")
-sees what the product is. Too few hits are topped up with documents' openings.
+little). A question with no telling words at all ("what is this for?") is
+answered from the ``overview`` document (the project's first listed one): its
+first real passage comes first. Only passages that match are found: nothing is
+added to make up the number, so a request to act ("switch the agent off") or a
+question about counts finds none, and no unrelated passage is sent with it.
 
 Our own documents (``company``, F12 slice 2) are kept and searched the same way in
 ``company_pieces``, at tenant level: :class:`CompanyRows`. The database shows them only to
@@ -19,7 +20,9 @@ work with no workspace set (the Board's), so no project's chat or agent can find
 Meaning search (F12 slice 3): a passage may also be kept with its meaning (numbers from
 the embedding model on our own server) and that model's name. Given the question's own
 meaning, the passages that mean the most alike are found too, and the two lists are
-blended: meaning leads (it counts twice), and a passage both find rises. Measured on the
+blended: meaning leads (it counts twice), and a passage both find rises. Only meanings
+within :data:`MAX_DISTANCE` of the question's count: the nearest passage of all is not
+sent when it is still far away. Measured on the
 Board's 25 test questions: 19 found against 12 by words alone, and every project question
 still found (11/11). Without a meaning (the model unreachable) search is by words, as before.
 
@@ -54,6 +57,16 @@ POOL = MAX_RESULTS  # passages each search offers to the blend
 MEANING_WEIGHT = 2.0  # meaning leads the blend (measured 3 Dec 2026: see the module notes)
 WORD_WEIGHT = 1.0
 STEEP = 1  # how much more a list's first place counts than its next (rank fusion's k: small = steep)
+# How far (cosine distance, 0 = the same way, 1 = unrelated) a passage's meaning may be from the question's
+# and still be sent. EmbeddingGemma, asked as we ask it, puts a passage that answers a question at about
+# 0.3 to 0.5 from it, one on a neighbouring subject at about 0.5 to 0.6, and one on another subject at 0.65
+# or more (its model card's own example: 0.36 for the answer, 0.51 for its neighbours, 0.70 for the wrong
+# one). Without a limit, the nearest passages came back for every question, however far: a request to
+# switch an agent off was sent handoff passages. 0.65 keeps neighbours (a paraphrased question still finds
+# its passage) and drops the rest. Re-check with ``tools.knowledge_check --meaning`` after changing it.
+MAX_DISTANCE = 0.65
+# Whether a question has no telling words at all ("what is this for?"): only the overview can answer it.
+_VAGUE = "SELECT numnode(plainto_tsquery('english', $1)) = 0"
 
 _KNOWN = """
 SELECT source, blob_sha FROM agentzaaheen.knowledge_pieces
@@ -136,16 +149,12 @@ WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND source = $4 AND ch
 ORDER BY position
 LIMIT 1
 """
-_OPENINGS = """
-SELECT source, position, title, body, read_at, 0.0::real AS rank FROM agentzaaheen.knowledge_pieces
-WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND position = 0
-ORDER BY source
-LIMIT $4
-"""
-# The passages whose meaning (from model ``$5``) points most nearly the way of the question's (``$4``).
+# The passages whose meaning (from model ``$5``) points most nearly the way of the question's (``$4``),
+# only those no further from it than ``$7`` (cosine distance: :data:`MAX_DISTANCE`).
 _MEANING = """
 SELECT source, position, title, body, read_at, 0.0::real AS rank FROM agentzaaheen.knowledge_pieces
 WHERE tenant_id = $1 AND project_id = $2 AND section = $3 AND meaning_by = $5
+    AND meaning OPERATOR(public.<=>) $4::public.vector <= $7
 ORDER BY meaning OPERATOR(public.<=>) $4::public.vector, source, position
 LIMIT $6
 """
@@ -225,15 +234,10 @@ WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND source = $4 AND c
 ORDER BY position
 LIMIT 1
 """
-_BOARD_OPENINGS = """
-SELECT source, position, title, body, read_at, 0.0::real AS rank FROM agentzaaheen.company_pieces
-WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND position = 0
-ORDER BY source
-LIMIT $4
-"""
 _BOARD_MEANING = """
 SELECT source, position, title, body, read_at, 0.0::real AS rank FROM agentzaaheen.company_pieces
 WHERE tenant_id = $1 AND $2::uuid IS NULL AND section = $3 AND meaning_by = $5
+    AND meaning OPERATOR(public.<=>) $4::public.vector <= $7
 ORDER BY meaning OPERATOR(public.<=>) $4::public.vector, source, position
 LIMIT $6
 """
@@ -248,7 +252,6 @@ class _Queries:
     add: str
     search: str
     overview: str
-    openings: str
     meaning: str
     unmeant: str
     unread: str
@@ -258,7 +261,7 @@ class _Queries:
 
 
 _WORKSPACE = _Queries(
-    _KNOWN, _DROP, _ADD, _SEARCH, _OVERVIEW, _OPENINGS, _MEANING, _UNMEANT, _UNREAD, _TALLY, _PASSAGES, _TAKE
+    _KNOWN, _DROP, _ADD, _SEARCH, _OVERVIEW, _MEANING, _UNMEANT, _UNREAD, _TALLY, _PASSAGES, _TAKE
 )
 _BOARD = _Queries(
     _BOARD_KNOWN,
@@ -266,7 +269,6 @@ _BOARD = _Queries(
     _BOARD_ADD,
     _BOARD_SEARCH,
     _BOARD_OVERVIEW,
-    _BOARD_OPENINGS,
     _BOARD_MEANING,
     _BOARD_UNMEANT,
     _BOARD_UNREAD,
@@ -423,26 +425,33 @@ class _Rows:
         meaning: Sequence[float] | None = None,
         meant_by: str | None = None,
     ) -> list[Passage]:
-        """The ``overview`` document's first passage, then the best matches for ``question``; topped up.
+        """The passages that match ``question``, best first; none when nothing really matches.
 
-        With the question's ``meaning`` (made by the model ``meant_by``), word and meaning matches are
-        blended (:func:`blend`); without it, word matches only.
+        A question with no telling words ("what is this for?") is an overview question: the ``overview``
+        document's first real passage leads. Any other question gets only its matches: a passage
+        sharing a telling word, or, with the question's ``meaning`` (made by the model ``meant_by``),
+        one whose meaning is within :data:`MAX_DISTANCE`; the two are blended (:func:`blend`). Nothing
+        is added to make up the number: a request to act or a question about counts finds nothing,
+        and the chat sends no documents with it.
         """
         limit = max(1, min(limit, MAX_RESULTS))
+        asked = question[:2000]
         async with self._scope.connection() as conn:
             sql = self._sql
-            first = None if overview is None else await conn.fetchrow(sql.overview, *self._key, overview)
+            first = None
+            if overview is not None and await conn.fetchval(_VAGUE, asked):
+                first = await conn.fetchrow(sql.overview, *self._key, overview)
             found = [] if first is None else [_passage(first)]
             if meaning is None or meant_by is None:
                 # One more than needed, in case the overview passage is among the hits.
-                hits = await conn.fetch(sql.search, *self._key, question[:2000], limit + 1, SMALL)
+                hits = await conn.fetch(sql.search, *self._key, asked, limit + 1, SMALL)
             else:
-                worded = await conn.fetch(sql.search, *self._key, question[:2000], POOL, SMALL)
-                near = await conn.fetch(sql.meaning, *self._key, vector_text(meaning), meant_by, POOL)
+                worded = await conn.fetch(sql.search, *self._key, asked, POOL, SMALL)
+                near = await conn.fetch(
+                    sql.meaning, *self._key, vector_text(meaning), meant_by, POOL, MAX_DISTANCE
+                )
                 hits = blend(near, worded)
             for row in hits:
-                _add(found, row, limit)
-            for row in await conn.fetch(sql.openings, *self._key, limit + 1):
                 _add(found, row, limit)
         return found
 

@@ -10,7 +10,8 @@ code (never the model) picks them:
 2. Each matching file is read **again through the Folder Bridge**: blocked files,
    secret files and anything outside the folder are refused, as on the page.
 3. The best few lines around the words become a passage (at most
-   :data:`MAX_PASSAGE_CHARS`); at most :data:`MAX_PASSAGES` go with a question.
+   :data:`MAX_PASSAGE_CHARS`); at most :data:`MAX_PASSAGES` go with a question,
+   and only as many whole passages as fit in the room the chat's documents left.
 4. Each passage is scanned for secrets once more; one that holds a secret is
    stopped and never leaves.
 5. Every passage, sent or stopped, is written to **What left this laptop**
@@ -38,7 +39,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from agentzaaheen.core.api.knowledge import MAX_LABEL, Documents
+from agentzaaheen.core.api.knowledge import MAX_DOCUMENT_CHARS, MAX_LABEL, Documents, fitted
 from agentzaaheen.core.bridge import DenyList, FolderRoot, Refusal, read_text, system_places
 from agentzaaheen.core.policy import ModelHost, RunTools, Target
 from agentzaaheen.core.policy.folders import FolderControl
@@ -194,13 +195,17 @@ class FolderPassages:
             return []
         return [f for f in folders if tied(f.tie, host)]
 
-    async def search(self, workspace: WorkspaceRow, question: str, *, why: str = WHY) -> Documents:
+    async def search(
+        self, workspace: WorkspaceRow, question: str, *, why: str = WHY, room: int = MAX_DOCUMENT_CHARS
+    ) -> Documents:
         """The passages for ``question`` (text + labels), recorded first; empty if none may go.
 
         ``why`` is recorded with each: ``chat.question`` (the chat) or ``agent.run`` (an asked agent).
+        Their text is at most ``room`` characters (whole passages, best first); one that does not fit is
+        neither sent nor recorded.
         """
         words = asked_words(question)
-        if not words:
+        if not words or room <= 0:
             return Documents()
         try:
             control = await self._control()
@@ -213,6 +218,7 @@ class FolderPassages:
                 sent, blocked = await self._from(control, workspace, folder, words, MAX_PASSAGES - len(found))
                 found += sent
                 stopped += [folder.short_id] * blocked
+            found = fitted(found, passages_text, room)
             items: list[tuple[str, Literal["clean", "blocked"]]] = [(p.folder, "clean") for p in found]
             items += [(short, "blocked") for short in stopped]
             # Written down before anything leaves: if this fails, nothing is sent.

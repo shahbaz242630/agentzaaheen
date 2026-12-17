@@ -115,7 +115,9 @@ describe("BoardPanel", () => {
     expect(waiting.children).toHaveLength(1);
     expect(waiting).toHaveTextContent("Could Monitoring check");
     expect(within(waiting).getByRole("button", { name: "Reply" })).toBeInTheDocument();
-    expect(onAsking).toHaveBeenLastCalledWith(1);
+    await waitFor(() => {
+      expect(onAsking).toHaveBeenLastCalledWith(1);
+    });
   });
 
   it("says nothing needs your answer once someone has answered, or in a team's own channel", async () => {
@@ -130,7 +132,9 @@ describe("BoardPanel", () => {
     render(<BoardPanel slug="eva" name="Eva" onAsking={onAsking} />);
     expect(await screen.findByText("Nothing needs your answer.")).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Waiting for your answer" })).toBeNull();
-    expect(onAsking).toHaveBeenLastCalledWith(0);
+    await waitFor(() => {
+      expect(onAsking).toHaveBeenLastCalledWith(0);
+    });
   });
 
   it("has no write box at the top: you reply on a conversation", async () => {
@@ -267,7 +271,9 @@ describe("BoardPanel", () => {
       reply_to: request.id,
     });
     expect(screen.getByRole("list", { name: "Conversations" })).toHaveTextContent("Yes, please check.");
-    expect(onAsking).toHaveBeenLastCalledWith(0);
+    await waitFor(() => {
+      expect(onAsking).toHaveBeenLastCalledWith(0);
+    });
   });
 
   it("replies to a conversation below and says a closed one reopens; Cancel closes the box", async () => {

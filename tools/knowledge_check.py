@@ -3,8 +3,8 @@
 Each test question names a project, the question as the Chairman would ask
 it, and one or more phrases (``|`` between them) that should appear in the
 passages the chat would be shown. The check searches the laptop database
-exactly as the chat does (the project's overview first, then the best word
-matches) and passes a question when any phrase is in those passages. It
+exactly as the chat does (the best matches only; the project's overview for a
+question with no telling words) and passes a question when any phrase is in those passages. It
 prints each result and the score, and fails below ``--min``.
 
 The questions live in a local file (``projects/knowledge-questions.yaml``,
