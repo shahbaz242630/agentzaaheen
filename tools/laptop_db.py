@@ -197,6 +197,17 @@ def _url(admin: str, user: str, password: str, database: str) -> str:
     return f"postgresql://{user}:{password}@{parts.hostname}:{parts.port}/{database}"
 
 
+def app_url(admin: str, database: str = DATABASE) -> SecretStr:
+    """The dashboard's login URL for the database behind ``admin``, worked out only: nothing is connected to.
+
+    The same URL :func:`set_up` returns (the password derived from the admin's), so a read-only tool
+    inside the bundle (``tools.knowledge_check --server``) logs in as the dashboard does without setting
+    anything up.
+    """
+    admin_password = urlsplit(admin).password or ""
+    return SecretStr(_url(admin, APP, derived_password(admin_password, APP), database))
+
+
 async def prepare(run: dev_db.Runner = dev_db.run_docker) -> SecretStr | None:
     """The dashboard's connection URL to the laptop database, set up first; ``None`` if it is not running."""
     admin = dev_db.admin_url(run, name=NAME, label_value=LABEL_VALUE, port=PORT)
@@ -234,7 +245,7 @@ async def set_up(admin: str, database: str = DATABASE) -> SecretStr:
         await conn.execute(f"GRANT agentzaaheen_app TO {APP}")
     finally:
         await conn.close()
-    url = SecretStr(_url(admin, APP, app_password, database))
+    url = app_url(admin, database)
     app = await Database.open(DatabaseSettings(dsn=url))
     try:
         workspaces = WorkspaceRows(app.scoped(LAPTOP_TENANT))
