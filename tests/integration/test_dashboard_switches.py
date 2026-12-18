@@ -911,7 +911,7 @@ def test_the_chairman_posts_on_a_projects_board_from_the_laptop(laptop_url: Secr
 
 
 def test_the_chain_reviews_open_behind_the_workspaces_wall(laptop_url: SecretStr) -> None:
-    """ADR-049 slice d: the Board reviewer's notes and the Proposals tab's chain results (0066)."""
+    """ADR-049 slice d: the Board reviewer's notes and the Proposals tab's chain results (0067)."""
     eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
 
     async def body() -> tuple[int, int]:

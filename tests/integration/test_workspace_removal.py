@@ -166,7 +166,7 @@ async def _chained(db: Database, library: RoleLibrary, workspace: UUID, first: U
     step2 = AgentTask(uuid4(), second, "Step 2.", f"system:chain-{chain.chain_id}", NOW, TaskState.QUEUED,
                       chain=ChainLink(chain.chain_id, run_id, 1, step1.task_id))  # fmt: skip
     assert await tasks.add_step(step2)
-    # The Board reviewer's note on an earlier run (0066): it names a task and the chain, so it goes first.
+    # The Board reviewer's note on an earlier run (0067): it names a task and the chain, so it goes first.
     await ChainReviews(db.scoped(TENANT, workspace)).add(
         ChainReview(uuid4(), chain.chain_id, uuid4(), step1.task_id, NOW, skipped="review.no_model")
     )

@@ -1,4 +1,4 @@
-"""The Board reviewer's notes on chain runs' results (migration 0066, ADR-049 slice d).
+"""The Board reviewer's notes on chain runs' results (migration 0067, ADR-049 slice d).
 
 One row per chain run whose last step finished: the reviewer's verdict, summary
 and points, or why it was not reviewed (``skipped``), so the result lands

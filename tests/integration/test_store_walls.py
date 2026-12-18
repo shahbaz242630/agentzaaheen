@@ -218,7 +218,7 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         step = ChainLink(chain.chain_id, uuid4(), 0)
         first_step = AgentTask(uuid4(), agent_id, "Step 1.", CHAIRMAN, NOW, TaskState.QUEUED, chain=step)
         await AgentTasks(here).add_step(first_step)
-        # The Board reviewer's note on a run of it (ADR-049 slice d, 0066).
+        # The Board reviewer's note on a run of it (ADR-049 slice d, 0067).
         await ChainReviews(here).add(
             ChainReview(
                 uuid4(), chain.chain_id, uuid4(), first_step.task_id, NOW, ReviewVerdict.READY, "Walled."

@@ -1,4 +1,4 @@
-"""Migration 0066: the Board reviewer's note on a chain run's result (ADR-049 slice d, F22, 18 Dec 2026).
+"""Migration 0067: the Board reviewer's note on a chain run's result (ADR-049 slice d, F22, 18 Dec 2026).
 
 When the last step of a chain run finishes, the Board reviewer (Claude, on the
 tenant's own key) reads the owner's task and the last step's answers and

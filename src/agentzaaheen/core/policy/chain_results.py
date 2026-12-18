@@ -1,6 +1,6 @@
 """Chain results on the Proposals tab: the Board reviewer's note, then Accept or Set aside (ADR-049 slice d).
 
-Every finished chain run has one row in ``chain_reviews`` (migration 0066): the
+Every finished chain run has one row in ``chain_reviews`` (migration 0067): the
 reviewer's verdict, summary and points, or why it was not reviewed. This lists
 them with the run's result (the last step's answers, titles and bodies) for
 anyone with a role in the workspace, and records an owner's or admin's

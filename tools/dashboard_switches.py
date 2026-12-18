@@ -589,7 +589,7 @@ class LaptopSwitches:
         return AgentChains(self._db.scoped(LAPTOP_TENANT, workspace_id))
 
     async def chain_reviews(self, workspace_id: UUID) -> ChainReviews:
-        """A workspace's chain results' Board reviews (0066), behind its wall; the workspace from a task."""
+        """A workspace's chain results' Board reviews (0067), behind its wall; the workspace from a task."""
         await self._open()
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")

@@ -133,7 +133,7 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # c) their schedule and the day it last started on it, only (column grants); never deleted by the
         # app, a removed one stays as history.
         "agent_chains": read_add,
-        # The Board reviewer's notes on chain results (0066, ADR-049 slice d): added and read; only the
+        # The Board reviewer's notes on chain results (0067, ADR-049 slice d): added and read; only the
         # decision is set, once (column grants and a trigger); never deleted by the app.
         "chain_reviews": read_add,
         "model_calls": read_add,  # a cost is added, never changed: a cap can only fill up

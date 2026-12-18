@@ -1,4 +1,4 @@
-"""The Board reviewer's notes on chain results against a real Postgres (migration 0066, ADR-049 slice d).
+"""The Board reviewer's notes on chain results against a real Postgres (migration 0067, ADR-049 slice d).
 
 One review per chain run, behind its workspace's wall: added and read, never deleted; only its decision
 is set, once. Chain results list with the run's answers; an owner or admin accepts one or sets it aside
