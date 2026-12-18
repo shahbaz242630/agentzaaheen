@@ -38,6 +38,7 @@ def test_the_report_says_spend_misses_and_the_thinking_estimate(test_db: Scratch
         "  code review: USD 0.0000 of 20",
         "  computer use: USD 0.0000 of 20",
         "  Board chat: USD 0.0000 of 80",
+        "  Board review: USD 0.0000 of 10",
         "  all Claude use: USD 48.0000 of the 180 stop",
         "Last day:",
         "  1 Claude run did not run (sales: Claude declined to answer). Nothing answered in their place.",
