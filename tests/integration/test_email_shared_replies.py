@@ -174,7 +174,7 @@ async def _draft(db: Database, email_id: UUID, key: str = "draft-1") -> UUID:
 
 class _World:
     def __init__(self, db: Database) -> None:
-        self.provider, self.reads, self.sender, self.hello = _Provider(), _Reads(), _Sender(), _Hello()
+        self.provider, self.reads, self.sender, self.hello = _Provider(), _Reads(), _Sender(), _Hello(NOW)
         self.provider.answers["fake-refresh-reader"] = grant(READER | {"Mail.Read.Shared"})
         self.provider.answers["fake-refresh-sender"] = grant(SHARED_SENDER)
         self.slots = {
@@ -233,6 +233,7 @@ def test_a_reply_goes_from_the_shared_mailbox_until_it_is_removed_from_the_list(
             action_id = await _draft(db, email_id)
             world = _World(db)
             outcome = await world.sending.send(SHOP, action_id, SIGNED, principal=OWNER)
+            assert outcome.code is SendCode.SENT, outcome
             [(_token, reply)] = world.sender.sent
             audits = [
                 r for r in await AuditRows(db.scoped(TENANT)).all_rows() if r.action.startswith("email.")
