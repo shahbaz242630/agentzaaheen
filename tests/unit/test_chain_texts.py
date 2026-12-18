@@ -120,6 +120,17 @@ def test_the_model_reads_the_result_fenced_as_untrusted_never_as_its_task() -> N
     assert "previous_step" not in messages_for({}, (), "x")[0]["content"]
 
 
+def test_the_previous_results_source_markers_are_not_handed_on() -> None:
+    # Seen live 18 Dec: markers kept without their links made the next agent copy them, and every
+    # answer it wrote was refused (loop.bad_sources, loop.bad_marker).
+    result = "1. Confirm the sign-up [2, 4].\n2. One first step [3].\nKeep [ 1 ] list [x]."
+    shown = handed_text(Handed(result))
+    assert "[2, 4]" not in shown
+    assert "[3]" not in shown
+    assert "[ 1 ]" not in shown
+    assert "1. Confirm the sign-up.\n2. One first step.\nKeep list [x]." in shown  # other brackets stay
+
+
 def test_a_customer_side_result_taints_what_the_step_may_post() -> None:
     work = ToolLoopWork("research", "x", handed=Handed("y", customer_side=True))
     assert work.customer_side_input
