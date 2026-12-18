@@ -64,6 +64,7 @@ class WorkStep(StrEnum):
     BLOCKED = "blocked"
     # A chain's notes (ADR-049 slice b), under the agent whose task just ended: our own words only.
     HANDED = "handed"
+    RETRIED = "retried"  # a step whose answers kept failing the checks gets one more try
     CHAIN_STOPPED = "chain_stopped"
     CHAIN_FINISHED = "chain_finished"
     CHAIN_SKIPPED = "chain_skipped"  # a scheduled start was refused (slice c): under the chain's first agent

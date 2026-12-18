@@ -123,6 +123,10 @@ _CHAIN_BUSY = """
 SELECT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks
     WHERE tenant_id = $1 AND project_id = $2 AND chain_id = $3 AND state IN ('queued', 'running'))
 """
+_STEP_TRIES = """
+SELECT count(*) FROM agentzaaheen.agent_tasks
+WHERE tenant_id = $1 AND project_id = $2 AND chain_run = $3 AND chain_step = $4
+"""
 _CHAINS_LATEST = f"""
 SELECT DISTINCT ON (chain_id) {_COLUMNS} FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND chain_id IS NOT NULL
@@ -206,6 +210,11 @@ class AgentTasks:
         """Whether a task of the chain is queued or running (a run of it is under way)."""
         async with self._scope.connection() as conn:
             return bool(await conn.fetchval(_CHAIN_BUSY, *self._key, chain_id))
+
+    async def step_tries(self, chain_run: UUID, step: int) -> int:
+        """How many tasks one run of a chain has had at one step (its first try and any retry)."""
+        async with self._scope.connection() as conn:
+            return int(await conn.fetchval(_STEP_TRIES, *self._key, chain_run, step))
 
     async def chains_latest(self) -> dict[UUID, AgentTask]:
         """Each chain's newest step task (its last run, as far as it got)."""

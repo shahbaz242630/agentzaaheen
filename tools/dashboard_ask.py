@@ -296,7 +296,8 @@ class LaptopAsk:
             words, step = blocked_text(name, report.code or TASK_ERROR), WorkStep.BLOCKED
         tainted = finished and report.customer_side  # its answer's title may hold customer words
         await self._note(workspace, board, task, step, words, answers=opened, customer_side=tainted)
-        await self._chain_after(StepEnd(task, finished, board, opened, tainted), workspace)
+        ended = StepEnd(task, finished, board, opened, tainted, code=None if finished else report.code)
+        await self._chain_after(ended, workspace)
         await self._tell(workspace, task, role_id, finished=finished)
 
     async def _failed(  # noqa: PLR0913  # the task, how it ended, and its notes so far
@@ -315,7 +316,7 @@ class LaptopAsk:
         if board is not None:  # without the runner there is no board to write to (the log says why)
             words = blocked_text(self._title(role_id), code)
             await self._note(workspace, board, task, WorkStep.BLOCKED, words, answers=opened)
-        await self._chain_after(StepEnd(task, False, board, opened), workspace)
+        await self._chain_after(StepEnd(task, False, board, opened, code=code), workspace)
         await self._tell(workspace, task, role_id, finished=False)
 
     async def _chain_after(self, end: StepEnd, workspace: WorkspaceRow) -> None:

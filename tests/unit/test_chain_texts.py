@@ -21,6 +21,7 @@ from agentzaaheen.core.runner.chains import (
     handed_from,
     handed_note,
     not_handed_note,
+    retried_note,
     step_task,
     stopped_note,
 )
@@ -84,6 +85,14 @@ def test_the_notes_say_what_happened_in_plain_words() -> None:
     assert "Resume the chain" in stopped
     failed = stopped_note(chain(), 0, ChainCode.STEP_FAILED)
     assert failed.startswith("The chain 'Morning news' stopped at step 1: ")
+
+
+def test_a_retry_says_which_step_tries_once_more() -> None:
+    said = retried_note(chain(), "Writer", 1)
+    assert (
+        said
+        == "Writer's answer did not pass the checks; step 2 of 3 of the chain 'Morning news' tries once more."
+    )
 
 
 def test_a_next_agent_that_may_not_start_is_named_not_blamed_on_the_step_before() -> None:
