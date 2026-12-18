@@ -351,6 +351,13 @@ class StepShape:
             raise ShapeRefusal("loop.empty", "write the answer itself after the title and sources lines.")
         if len(sources) > MAX_SOURCES:
             raise ShapeRefusal("loop.many_sources", f"list at most {MAX_SOURCES} links on the sources line.")
+        # A run whose tools showed no link at all has nothing to cite: a [n] there points at nothing and
+        # claims nothing, so it is taken out with a note rather than the whole answer refused (seen live
+        # 18 Dec: agents whose tools give numbers, not links, kept writing [1] after "sources: none").
+        # When links were shown, a stray number is still sent back, so the model lists the real link.
+        unlinked_marks = 0
+        if not sources and not _URL.search(self._seen):
+            text, unlinked_marks = _UNMARK.subn("", text)
         if any(not 1 <= n <= len(sources) for m in _MARKER.finditer(text) for n in _numbers(m)):
             raise ShapeRefusal(
                 "loop.bad_marker",
@@ -361,6 +368,8 @@ class StepShape:
         if removed:
             taken = f"{removed} link(s) written in the text were taken out: links count only as sources."
             notes = (taken, *notes)
+        if unlinked_marks:
+            notes = (f"{unlinked_marks} source number(s) with no listed link were taken out.", *notes)
         return Answer(title.group(1).strip(), kept, body, board, notes)
 
     def _message(self, line: str) -> MessageDraft | None:
@@ -550,7 +559,9 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         "board: <one short note for the other agents and the Chairman, or none>\n"
         "<your answer in plain words, each claim ending with its source number, like [1]>\n```\n"
         "Sources: [1] is the first link on the sources line, [2] the second. End each claim or point with "
-        "the number of the link behind it, like [1] or [1, 3]. List only links a claim uses, at most "
+        "the number of the link behind it, like [1] or [1, 3]. "
+        "When your sources line is none, write no numbers like [1] at all. "
+        "List only links a claim uses, at most "
         f"{MAX_SOURCES}. Never write a link in the answer text: links go only on the sources line.\n"
         "Checking: a search result's short excerpt is a lead, not proof. Rate a claim strong only if a page "
         f"you opened with {WEB_READ} confirms it, or links from two or more different sites you cite "
