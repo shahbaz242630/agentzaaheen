@@ -20,6 +20,7 @@ from agentzaaheen.core.runner.chains import (
     finished_note,
     handed_from,
     handed_note,
+    not_handed_note,
     step_task,
     stopped_note,
 )
@@ -76,12 +77,20 @@ def test_a_steps_task_is_our_template_with_the_owners_words_cut_to_fit() -> None
 
 
 def test_the_notes_say_what_happened_in_plain_words() -> None:
-    assert handed_note(chain(), "Writer", 1) == "Handed to Writer (step 2 of 3 of Morning news)."
-    assert finished_note(chain()) == "Chain Morning news finished (3 steps)."
+    assert handed_note(chain(), "Writer", 1) == "Handed to Writer (step 2 of 3 of the chain 'Morning news')."
+    assert finished_note(chain()) == "The chain 'Morning news' finished (3 steps)."
     stopped = stopped_note(chain(), 1, ChainCode.PAUSED)
-    assert stopped.startswith("Chain Morning news stopped at step 2: The chain is paused.")
+    assert stopped.startswith("The chain 'Morning news' stopped after step 2: The chain is paused.")
     assert "Resume the chain" in stopped
-    assert "Agents tab" in stopped_note(chain(), 0, "run.agent_off")
+    failed = stopped_note(chain(), 0, ChainCode.STEP_FAILED)
+    assert failed.startswith("The chain 'Morning news' stopped at step 1: ")
+
+
+def test_a_next_agent_that_may_not_start_is_named_not_blamed_on_the_step_before() -> None:
+    said = not_handed_note(chain(), "Analytics", 1, "run.no_agent_cap")
+    assert said.startswith("The chain 'Morning news' could not hand over to Analytics (step 2 of 3): ")
+    assert "monthly cap" in said
+    assert "Agents tab" in not_handed_note(chain(), "Writer", 2, "run.agent_off")
 
 
 def test_the_previous_result_is_titles_and_bodies_capped_with_its_taint() -> None:

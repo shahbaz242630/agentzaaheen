@@ -329,7 +329,7 @@ def test_a_refused_scheduled_start_says_why_on_the_board_and_waits_for_its_next_
     assert counts == [0, 0]
     skipped = [n for n in said if "did not start on its schedule" in n]
     assert len(skipped) == 1  # not tried again today
-    assert skipped[0].startswith("Chain Morning news did not start on its schedule: ")
+    assert skipped[0].startswith("The chain 'Morning news' did not start on its schedule: ")
     assert [a[:2] for a in audit] == [
         ("chain.run", "run.workspace_off"),
         ("chain.schedule_skipped", "run.workspace_off"),

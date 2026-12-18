@@ -165,7 +165,7 @@ def test_a_refused_scheduled_start_is_audited_and_noted_in_plain_words(
         WorkStep.CHAIN_SKIPPED,
     )
     assert note.body == skipped_note(one, code)
-    assert note.body.startswith("Chain Morning news did not start on its schedule: ")
+    assert note.body.startswith("The chain 'Morning news' did not start on its schedule: ")
 
 
 def test_a_refused_scheduled_start_without_a_board_is_still_audited() -> None:
