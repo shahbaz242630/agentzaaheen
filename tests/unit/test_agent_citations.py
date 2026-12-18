@@ -76,6 +76,21 @@ def test_a_number_that_points_at_no_link_is_sent_back(body: str, sources: str) -
     assert refused(body, sources) == "loop.bad_marker"
 
 
+def test_numbers_in_a_run_that_saw_no_link_are_taken_out_not_refused() -> None:
+    # Seen live 18 Dec: Analytics read Paddle, Supabase and GitHub (numbers, no links), wrote
+    # "sources: none" and still ended its points with [1]; every answer was refused.
+    seen = '<untrusted source="tool:paddle.read">Active subscriptions: 12</untrusted>'
+    answer = check("1. Confirm the sign-up [1].\n2. One first step [2, 3].", "none", seen)
+    assert answer.sources == ()
+    assert answer.body == "1. Confirm the sign-up.\n2. One first step."
+    assert answer.notes == ("2 source number(s) with no listed link were taken out.",)
+
+
+def test_the_answer_format_says_no_numbers_without_sources() -> None:
+    system = messages_for({}, (), "x")[0]["content"]
+    assert "When your sources line is none, write no numbers like [1] at all." in system
+
+
 def test_a_number_cannot_lend_an_unseen_link_its_place() -> None:
     # A made-up link on the sources line is refused before any number counts.
     assert refused("A claim [1].", "https://invented.example/proof") == "loop.unseen_source"

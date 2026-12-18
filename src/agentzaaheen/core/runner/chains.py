@@ -44,6 +44,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
+from agentzaaheen.core.runner.shape import NEEDS_A_LOOK
 from agentzaaheen.core.runner.tool_loop import MAX_HANDED_CHARS, MAX_TASK_CHARS, Handed
 from agentzaaheen.core.runner.work_posts import WorkBoard, WorkNote, WorkStep
 from agentzaaheen.core.sdk import DataClass, explain, get_logger, max_data_class, say
@@ -72,6 +73,11 @@ class ChainCode(StrEnum):
     STEP_FAILED = "chain.step_failed"  # the step's task failed or was blocked
 
 
+STEP_TRIES = 2  # a step whose answers kept failing the checks is tried once more, then the run stops
+# Only a step whose model kept writing answers the checks refused is tried again: a cap, a switch, a stop
+# or a broken connection would only fail the same way twice.
+RETRIED_ON = frozenset({NEEDS_A_LOOK})
+
 # Why a run stopped (beyond the next ask's own refusal, e.g. "run.agent_off"): each in the error catalogue.
 STOP_CODES = frozenset({ChainCode.BUSY, ChainCode.PAUSED, ChainCode.REMOVED, ChainCode.STEP_FAILED})
 
@@ -96,25 +102,47 @@ def step_task(chain: AgentChain, step: int) -> str:
 
 
 def handed_note(chain: AgentChain, next_title: str, step: int) -> str:
-    """The hand-over note, e.g. 'Handed to Writer (step 2 of 3 of Morning news).'."""
-    return f"Handed to {next_title} (step {step + 1} of {len(chain.steps)} of {chain.name})."
+    """The hand-over note, e.g. "Handed to Writer (step 2 of 3 of the chain 'Morning news')."."""
+    return f"Handed to {next_title} (step {step + 1} of {len(chain.steps)} of the chain '{chain.name}')."
 
 
 def stopped_note(chain: AgentChain, step: int, code: str) -> str:
-    """The stop note: 'Chain Morning news stopped at step 2: ' and what happened and what to do."""
+    """The stop note: what happened and what to do, naming the step truthfully.
+
+    A step that failed stopped the chain *at* that step; a chain paused, removed or already running
+    again stopped *after* it (the step itself finished).
+    """
     said = explain(code)
-    return f"Chain {chain.name} stopped at step {step + 1}: {said.what} {said.fix}"
+    where = "at" if code == ChainCode.STEP_FAILED else "after"
+    return f"The chain '{chain.name}' stopped {where} step {step + 1}: {said.what} {said.fix}"
+
+
+def retried_note(chain: AgentChain, title: str, step: int) -> str:
+    """The retry note: "Writer's answer did not pass the checks; step 2 of 3 ... tries once more."."""
+    return (
+        f"{title}'s answer did not pass the checks; step {step + 1} of {len(chain.steps)} of the chain "
+        f"'{chain.name}' tries once more."
+    )
+
+
+def not_handed_note(chain: AgentChain, next_title: str, step: int, code: str) -> str:
+    """The next agent could not start: "The chain 'X' could not hand over to Writer (step 2 of 3): ..."."""
+    said = explain(code)
+    return (
+        f"The chain '{chain.name}' could not hand over to {next_title} "
+        f"(step {step + 1} of {len(chain.steps)}): {said.what} {said.fix}"
+    )
 
 
 def skipped_note(chain: AgentChain, code: str) -> str:
-    """A refused scheduled start: 'Chain Morning news did not start on its schedule: ' and why, plainly."""
+    """A refused scheduled start: "The chain 'X' did not start on its schedule: " and why, plainly."""
     said = explain(code)
-    return f"Chain {chain.name} did not start on its schedule: {said.what} {said.fix}"
+    return f"The chain '{chain.name}' did not start on its schedule: {said.what} {said.fix}"
 
 
 def finished_note(chain: AgentChain) -> str:
-    """The last note, e.g. 'Chain Morning news finished (3 steps).'."""
-    return f"Chain {chain.name} finished ({len(chain.steps)} steps)."
+    """The last note, e.g. "The chain 'Morning news' finished (3 steps)."."""
+    return f"The chain '{chain.name}' finished ({len(chain.steps)} steps)."
 
 
 def handed_from(runs: Sequence[AgentRun], *, customer_side: bool) -> Handed:
@@ -183,6 +211,7 @@ class StepEnd:
     board: WorkBoard | None = None  # none when the runner could not be made (nothing to write to)
     answers: UUID | None = None  # the task's "started" note, which the chain's note answers
     customer_side: bool = False  # what the step wrote may hold customer words
+    code: str | None = None  # why it did not finish (the run's own code), e.g. "run.needs_a_look"
 
 
 class ChainRuns:
@@ -283,6 +312,8 @@ class ChainRuns:
         if chain is None:  # pragma: no cover  # a task's chain is a foreign key: it cannot be gone
             return
         code: str | None = None
+        if not end.finished and await self._retried(workspace, chain, end, link):
+            return
         if not end.finished:
             code = ChainCode.STEP_FAILED
         elif chain.state is ChainState.REMOVED:
@@ -294,10 +325,53 @@ class ChainRuns:
             return
         else:
             code = await self._asker.step_refusal(workspace, chain.steps[link.step + 1])
+            if code is not None:  # the next agent may not start: say so by its name, not as this step's fault
+                title = await self._title(workspace, chain.steps[link.step + 1])
+                words = not_handed_note(chain, title, link.step + 1, code)
+                await self._stopped(workspace, chain, end, link, code, words=words)
+                return
         if code is None:
             code = await self._hand_over(workspace, chain, end, link)
         if code is not None:
             await self._stopped(workspace, chain, end, link, code)
+
+    async def _retried(
+        self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink
+    ) -> bool:
+        """Try a step once more when its answers kept failing the checks; whether it was queued again."""
+        if end.code not in RETRIED_ON or chain.state is not ChainState.ON:
+            return False
+        tasks = await self._data.agent_tasks(workspace.workspace_id)
+        if await tasks.step_tries(link.chain_run, link.step) >= STEP_TRIES:
+            return False
+        if await self._asker.step_refusal(workspace, end.task.agent_id) is not None:
+            return False  # the agent may not take a task now: the run stops as a failed step, saying so
+        actor = chain_actor(chain.chain_id)
+        again = self._step(chain, link.step, actor=actor, run=link.chain_run, after=link.after_task)
+        if not await tasks.add_step(again):
+            return False  # another run of the chain was started in between
+        await self._audit(
+            workspace,
+            chain.chain_id,
+            actor=actor,
+            action="chain.step_retried",
+            code="chain.step_retried",
+            allowed=True,
+            details={"chain_run": str(link.chain_run), "step": link.step, "task_id": str(again.task_id)},
+        )
+        say(
+            self._log,
+            "chain_step_retried",
+            workspace=workspace.slug,
+            stage=str(link.step + 1),
+            count=len(chain.steps),
+            run_id=str(link.chain_run),
+            code=end.code,
+        )
+        title = await self._title(workspace, end.task.agent_id)
+        await self._note(workspace, end, WorkStep.RETRIED, retried_note(chain, title, link.step))
+        self._asker.wake(workspace, end.task.agent_id)
+        return True
 
     async def _hand_over(
         self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink
@@ -330,8 +404,15 @@ class ChainRuns:
         self._asker.wake(workspace, task.agent_id)
         return None
 
-    async def _stopped(
-        self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink, code: str
+    async def _stopped(  # noqa: PLR0913  # where, which chain and step, why, and the note's own words
+        self,
+        workspace: WorkspaceRow,
+        chain: AgentChain,
+        end: StepEnd,
+        link: ChainLink,
+        code: str,
+        *,
+        words: str | None = None,
     ) -> None:
         await self._audit(
             workspace,
@@ -350,7 +431,8 @@ class ChainRuns:
             run_id=str(link.chain_run),
             code=code,
         )
-        await self._note(workspace, end, WorkStep.CHAIN_STOPPED, stopped_note(chain, link.step, code))
+        note = words if words is not None else stopped_note(chain, link.step, code)
+        await self._note(workspace, end, WorkStep.CHAIN_STOPPED, note)
 
     async def _finished(
         self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink

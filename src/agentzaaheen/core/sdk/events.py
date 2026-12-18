@@ -797,6 +797,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The step before finished, the chain is on, and the next agent may take a task now; code, not "
         "a model, moved it (ADR-049).",
     ),
+    "chain_step_retried": LogEvent(
+        "info",
+        what="An agent chain of {workspace} tries step {stage} of {count} once more (chain run {run_id}).",
+        why="The step's answers kept failing the checks; code, not a model, gives it one more try before the "
+        "chain stops (ADR-049).",
+        explains="code",
+    ),
     "chain_stopped": LogEvent(
         "info",
         what="An agent chain of {workspace} stopped at step {stage} (chain run {run_id}).",
