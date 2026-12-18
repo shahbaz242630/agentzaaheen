@@ -71,6 +71,9 @@ DOORS = {
     # Agents' work notes on the Messages board (ADR-049 slice a): the workspace is the task's own, from the
     # agent_tasks row the task worker already read behind that workspace's wall; the note is kept there.
     "src/agentzaaheen/core/runner/work_posts.py",
+    # Agent chains (ADR-049 slice b): the workspace comes from the API door's address; a chain, its steps'
+    # agents and its runs' tasks are read and kept only behind that workspace's wall.
+    "src/agentzaaheen/core/policy/chains.py",
     # The Claude key's slot: always the fixed Agent Zaaheen workspace (Chairman, 25 Oct 2026), never chosen.
     "tools/vault_key.py",
     # Our model's key, sealed by the server's one-time import (--model-key): that same fixed Agent Zaaheen
