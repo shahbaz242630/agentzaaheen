@@ -18,6 +18,7 @@ const SEVERE: NeedsYouRow = {
   open_url: "https://mail.google.com/mail/?authuser=support%40example.com#all/18c2f0a1b2c3d4e5",
   mailbox: "support@example.com",
   shared: false,
+  shared_reply: false,
 };
 const ALERT: NeedsYouRow = {
   id: "00000000-0000-4000-8000-00000000e002",
@@ -31,6 +32,7 @@ const ALERT: NeedsYouRow = {
   open_url: null,
   mailbox: null,
   shared: false,
+  shared_reply: false,
 };
 const page = (changes: Partial<NeedsYou> = {}): NeedsYou => ({
   may_read: true,
@@ -88,6 +90,7 @@ const OUTLOOK = {
   address: "team@example.com",
   opted_in: true,
   live: true,
+  replies: false,
   mailboxes: [
     HELP,
     { ...HELP, address: "sales@example.com", problem: "Microsoft refused to open it: the signed-in account may have lost Full Access to it in Exchange." },
@@ -257,7 +260,37 @@ describe("the Email tab", () => {
     show();
     const open = await screen.findByRole("link", { name: "Open in Outlook (help@example.com)" });
     expect(open).toHaveAttribute("href", fromShared.open_url);
-    expect(screen.getByText("Reply from Outlook: replies from shared mailboxes come later.")).toBeInTheDocument();
+    expect(screen.getByText("Reply from Outlook: sending from this shared mailbox is not set up here.")).toBeInTheDocument();
+  });
+
+  it("points a shared mailbox's email to the normal reply flow once the connection can send from it", async () => {
+    const fromShared: NeedsYouRow = {
+      ...SEVERE,
+      id: "00000000-0000-4000-8000-00000000e006",
+      provider: "Outlook",
+      open_url: "https://outlook.office365.com/owa/help@example.com/?ItemID=AAMk&exvsurl=1&viewmodel=ReadMessageItem",
+      mailbox: "help@example.com",
+      shared: true,
+      shared_reply: true,
+    };
+    serve({ [NEEDS]: [[200, page({ rows: [fromShared], total: 1 })]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    expect(
+      await screen.findByText("A reply goes from help@example.com: approve its draft under Email reply drafts."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Reply from Outlook/)).toBeNull();
+  });
+
+  it("says whether replies to the shared mailboxes go from here", async () => {
+    serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [SHARED]: [[200, shared({ connections: [{ ...OUTLOOK, replies: true }] })]],
+    });
+    show();
+    expect(
+      await screen.findByText("Replies to their emails go from that same shared mailbox, after the same passkey approval."),
+    ).toBeInTheDocument();
   });
 
   it("says how to let Outlook read shared mailboxes when the connection did not choose it", async () => {

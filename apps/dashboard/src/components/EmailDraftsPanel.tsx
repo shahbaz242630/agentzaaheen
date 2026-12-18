@@ -190,8 +190,13 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames, onWaiting }: Props)
     }
   }
 
+  // A shared mailbox's email (ADR-SEC-002 amendment b) is sent only by a sender added with "Also reply from shared
+  // mailboxes"; the server checks that and the mailbox's list again at send.
   const canSend = (draft: EmailDraft): boolean =>
-    !draft.held && draft.email !== null && sends?.senders[draft.email.connector] === true;
+    !draft.held &&
+    draft.email !== null &&
+    sends?.senders[draft.email.connector] === true &&
+    (!draft.email.shared || sends.shared_senders[draft.email.connector] === true);
 
   if (page === null) {
     return (

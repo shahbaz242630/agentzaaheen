@@ -26,6 +26,7 @@ from agentzaaheen.core.policy.email_send import (
     SendCode,
     SendPlan,
 )
+from agentzaaheen.core.policy.email_shared import mailbox_ref
 from agentzaaheen.core.sdk import Action, ActionLevel, DataClass, RunRecord
 from agentzaaheen.core.sdk.email import TokenAnswer, TokenGrant, TokenRefused
 from agentzaaheen.core.sdk.email_send import GMAIL_SEND, ReplyMail, SendAnswer, content_hash, send_purpose
@@ -185,6 +186,7 @@ class _Pool:
         self.refused = 1
         self.recent: list[dict[str, object]] = []
         self.unsettled: list[dict[str, object]] = []
+        self.shared: list[dict[str, object]] = []  # the connection's listed shared mailboxes (0063)
         self._borrowed = 0
 
     def acquire(self) -> _Borrowed:
@@ -206,6 +208,8 @@ class _Pool:
             return self.connection
         if "FROM agentzaaheen.email_mailboxes" in sql:
             return self.mailbox
+        if "FROM agentzaaheen.email_shared_mailboxes" in sql:
+            return self.shared
         if "FROM agentzaaheen.kill_switches" in sql:
             return self.switches
         if "count(*) FILTER" in sql:
@@ -289,9 +293,13 @@ class _Reads:
     def __init__(self) -> None:
         self.found: bool | Exception | None = False
         self.asked: list[tuple[str, str, datetime]] = []
+        self.mailboxes: list[str | None] = []  # which mailbox each was asked for (None: the connected one)
 
-    async def sent_since(self, token: SecretStr, thread_id: str, after: datetime) -> bool | None:
+    async def sent_since(
+        self, token: SecretStr, thread_id: str, after: datetime, *, mailbox: str | None = None
+    ) -> bool | None:
         self.asked.append((token.get_secret_value(), thread_id, after))
+        self.mailboxes.append(mailbox)
         if isinstance(self.found, Exception):
             raise self.found
         return self.found
@@ -961,17 +969,174 @@ def _outlook_world() -> _World:
     return world
 
 
-def test_a_reply_to_an_email_of_a_shared_mailbox_is_refused_before_any_network_call() -> None:
+HELP = "help@example.com"  # a made-up shared mailbox
+SHARED_SENDER = frozenset({"Mail.Send", "User.Read", "offline_access", "Mail.Send.Shared"})
+
+
+def shared_row(address: str = HELP) -> dict[str, object]:
+    return {
+        "connector": "gmail", "address": address, "since": NOW - timedelta(days=1), "sync_cursor": None,
+        "last_poll_at": NOW, "last_poll_code": "email.read_ok", "added_by": OWNER.actor,
+        "added_at": NOW - timedelta(days=1),
+    }  # fmt: skip
+
+
+def _replying_world() -> _World:
+    """An Outlook connection reading shared mailboxes whose sender may reply from them (amendment b)."""
     world = _outlook_world()
-    world.pool.target = target_row(internet_message_id=None, mailbox="help@example.com")
-    refused_without_sending(world, SendCode.SHARED_MAILBOX)
+    world.pool.target = target_row(internet_message_id=None, mailbox=HELP)
+    world.pool.mailbox = mailbox_row(shared_read=True)
+    world.pool.sender = sender_row(shared_send=True)
+    world.pool.shared = [shared_row()]
+    world.provider.answers["fake-refresh-reader"] = grant(
+        frozenset({"Mail.Read", "User.Read", "Mail.Read.Shared"})
+    )
+    world.provider.answers["fake-refresh-sender"] = grant(SHARED_SENDER)
+    return world
+
+
+def test_a_reply_to_a_shared_mailbox_goes_from_that_mailbox_signed_and_audited() -> None:
+    world = _replying_world()
+    outcome = world.send()
+    assert outcome.code is SendCode.SENT
+    [(_token, reply)] = world.sender.sent
+    assert reply.mailbox == HELP  # the recorded one, never chosen by a request, the model or the draft
+    assert reply.sender == MAILBOX  # the signed-in mailbox holds the Send As
+    digest = content_hash(CUSTOMER, "Re: Your order", BODY, "thread-1", HELP)
+    assert digest != content_hash(
+        CUSTOMER, "Re: Your order", BODY, "thread-1"
+    )  # the passkey signs the mailbox
+    assert world.hello.purposes == [send_purpose(world.action_id, digest)]
+    assert world.reads.mailboxes == [HELP]  # "already answered?" looks in that mailbox's Sent Items
+    approved = world.pool.audits()[0]
+    assert mailbox_ref(HELP) in str(approved)  # the sending mailbox, in the send's audit entry, as a hash
+    assert HELP not in str(world.pool.audits())  # the audit log never holds an address
+    assert CUSTOMER not in str(world.pool.audits())
+    assert world.pool.audited() == ["email.send_approved", "email.sent"]
+
+
+def test_a_draft_cannot_name_another_sender() -> None:
+    world = _replying_world()
+    world.pool.action = action_row(payload={"body": BODY, "to": CUSTOMER, "from": "boss@example.com",
+                                            "mailbox": "other@example.com"})  # fmt: skip
+    assert world.send().code is SendCode.SENT
+    [(_token, reply)] = world.sender.sent
+    assert (reply.sender, reply.mailbox) == (MAILBOX, HELP)
+
+
+def test_a_reply_to_a_shared_mailbox_without_the_send_choice_is_refused_before_any_network_call() -> None:
+    world = _replying_world()
+    world.pool.sender = sender_row(shared_send=False)
+    refused_without_sending(world, SendCode.SHARED_SEND_OFF)
     assert world.provider.refreshed == []  # no token was even refreshed
     assert world.reads.asked == []
-    assert "shared mailbox" in SAYS[SendCode.SHARED_MAILBOX]
     with pytest.raises(PasskeyError) as caught:
         run(world.sending.options(WORKSPACE, world.action_id, OWNER))
-    assert caught.value.code == SendCode.SHARED_MAILBOX.value
+    assert caught.value.code == SendCode.SHARED_SEND_OFF.value
     assert world.hello.purposes == []
+
+
+def test_a_shared_mailbox_no_longer_listed_is_refused() -> None:
+    world = _replying_world()
+    world.pool.shared = [shared_row("sales@example.com")]
+    refused_without_sending(world, SendCode.SHARED_NOT_LISTED)
+    assert world.provider.refreshed == []
+
+
+def test_a_shared_mailbox_removed_while_the_passkey_was_asked_is_refused_at_the_moment_of_sending() -> None:
+    world = _replying_world()
+    calls = {"listed": 0}
+    original = world.pool.answer
+
+    def removed_late(sql: str) -> object:
+        if "FROM agentzaaheen.email_shared_mailboxes" in sql:
+            calls["listed"] += 1
+            return [shared_row()] if calls["listed"] == 1 else []
+        return original(sql)
+
+    world.pool.answer = removed_late  # type: ignore[method-assign]  # the owner removed it meanwhile
+    refused_without_sending(world, SendCode.SHARED_NOT_LISTED)
+    assert calls["listed"] == 2  # checked again after the tokens and the thread, just before the send
+
+
+def test_a_provider_without_shared_mailboxes_never_replies_from_one() -> None:
+    world = _World()  # Gmail
+    world.pool.target = target_row(mailbox=HELP)
+    world.pool.sender = sender_row(shared_send=True)
+    world.pool.shared = [shared_row()]
+    refused_without_sending(world, SendCode.SHARED_MAILBOX)
+    assert "shared mailbox" in SAYS[SendCode.SHARED_MAILBOX]
+
+
+@pytest.mark.parametrize(
+    ("shared_send", "sender", "status"),
+    [
+        # never asked for Mail.Send.Shared and now holds it: one too many, stopped at once, token deleted
+        (False, SHARED_SENDER, "refused_now_writes"),
+        # asked for it and no longer holds it: missing, marked failing
+        (True, frozenset({"Mail.Send", "User.Read", "offline_access"}), "failing"),
+    ],
+)
+def test_a_sender_grant_that_is_not_exactly_its_set_stops_the_send(
+    shared_send: bool, sender: frozenset[str], status: str
+) -> None:
+    world = _outlook_world()
+    world.pool.sender = sender_row(shared_send=shared_send)
+    world.provider.answers["fake-refresh-reader"] = grant(frozenset({"Mail.Read", "User.Read"}))
+    world.provider.answers["fake-refresh-sender"] = grant(sender)
+    refused_without_sending(world, SendCode.SENDER_SCOPES)
+    assert world.pool.touching("UPDATE agentzaaheen.email_senders SET status")[0][2][3] == status
+
+
+def test_an_opted_in_sender_still_sends_from_the_connected_mailbox() -> None:
+    world = _replying_world()
+    world.pool.target = target_row(internet_message_id=None)  # an email of the connected mailbox itself
+    assert world.send().code is SendCode.SENT
+    [(_token, reply)] = world.sender.sent
+    assert reply.mailbox is None
+    assert world.reads.mailboxes == [None]
+
+
+def test_microsoft_refusing_send_as_is_written_down_plainly_and_never_retried() -> None:
+    world = _replying_world()
+    world.sender.answer = SendAnswer("failed", "yes", SendCode.SHARED_SEND_AS.value)
+    outcome = world.send()
+    assert outcome.code is SendCode.SHARED_SEND_AS
+    assert "Send As in the Exchange admin centre" in outcome.says
+    assert outcome.says.startswith(
+        "Microsoft refused: the signed-in person may not send as this shared mailbox"
+    )
+    assert len(world.sender.sent) == 1
+    assert world.pool.audited() == ["email.send_approved", "email.send_failed"]
+
+
+def test_a_maybe_from_a_shared_mailbox_is_looked_for_in_that_mailbox() -> None:
+    world = _replying_world()
+    world.pool.unsettled = [send_row()]
+    world.reads.found = True
+    assert run(world.sending.after_read(WORKSPACE, "gmail", SecretStr("fake-access-reader"))) == 1
+    assert world.reads.mailboxes == [HELP]
+    world.pool.target = None  # the email is gone: looked for in the connected mailbox
+    world.pool.unsettled = [send_row()]
+    assert run(world.sending.after_read(WORKSPACE, "gmail", SecretStr("fake-access-reader"))) == 1
+    assert world.reads.mailboxes == [HELP, None]
+
+
+def test_the_daily_check_judges_an_opted_in_sender_with_its_own_set() -> None:
+    world = _replying_world()
+    world.pool.sender = sender_row(shared_send=True, last_check_at=None, last_check_code=None)
+    assert run(world.sending.check_sender(WORKSPACE, "gmail", NOW)) is None
+    world.pool.sender = sender_row(shared_send=False, last_check_at=None, last_check_code=None)
+    assert run(world.sending.check_sender(WORKSPACE, "gmail", NOW)) is SendCode.SENDER_SCOPES
+
+
+def test_the_page_says_which_senders_may_reply_from_shared_mailboxes() -> None:
+    world = _replying_world()
+    page = run(world.sending.page(WORKSPACE, OWNER))
+    assert (page.senders, page.shared_senders) == ({"gmail": True}, {"gmail": True})
+    world.pool.sender = sender_row(shared_send=True, status="failing")
+    page = run(world.sending.page(WORKSPACE, OWNER))
+    assert (page.senders, page.shared_senders) == ({"gmail": False}, {"gmail": False})
 
 
 def test_an_opted_in_reader_sends_when_its_grant_is_exactly_its_set() -> None:

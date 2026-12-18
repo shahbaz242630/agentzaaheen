@@ -128,6 +128,9 @@ class MailboxView(_View):
     # Its sender beside the reader (ADR-SEC-002): live, failing, refused_now_writes, disconnected; None: none.
     sender: str | None = None
     sender_check_code: str | None = None
+    # The reader reads shared mailboxes (ADR-SEC-020); its sender may reply from them (ADR-SEC-002 b).
+    shared_read: bool = False
+    sender_shared: bool = False
 
 
 class OAuthGuideView(_View):
@@ -389,6 +392,8 @@ def mailbox_view(status: MailStatus, row: ConnectionRow) -> MailboxView:
         classes=dict(status.classes) if status.classes else None,
         sender=status.sender_status,
         sender_check_code=status.sender_check_code,
+        shared_read=status.shared_read,
+        sender_shared=status.sender_shared,
     )
 
 

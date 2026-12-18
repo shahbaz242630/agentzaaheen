@@ -141,6 +141,8 @@ class EmailForReview:
     rule_ids: tuple[str, ...]
     connector: str = ""  # its mailbox, so the page knows whether that mailbox can send (ADR-SEC-002)
     sender_name: str | None = field(default=None, repr=False)  # the name the sender gave (0054)
+    # The shared mailbox it came to (0063), so the page knows a reply would go from there (ADR-SEC-002 b).
+    mailbox: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -165,7 +167,7 @@ class RetriageCounts:
 _ONE = """
 SELECT m.id, m.received_at, m.sender, m.subject, m.body, jsonb_array_length(m.attachments) AS attachments,
     m.connector, c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids,
-    m.sender_name
+    m.sender_name, m.mailbox
 FROM agentzaaheen.email_messages AS m
 LEFT JOIN agentzaaheen.email_classifications AS c
     ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id

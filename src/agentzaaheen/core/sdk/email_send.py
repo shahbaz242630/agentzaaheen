@@ -7,6 +7,8 @@ uses these, and so do the providers' clients (``core.net.gmail``, ``core.net.out
   Gmail ``gmail.send`` and the sign-in scopes ``openid email`` (only to learn the
   sender's address); Outlook ``Mail.Send``, ``User.Read`` (the address) and
   ``offline_access``. Never a read or modify scope: the sender cannot read mail.
+  :func:`sender_scopes`: the same, plus Outlook's delegated ``Mail.Send.Shared`` for a
+  sender added with "Also reply from shared mailboxes" (ADR-SEC-002 amendment b).
 - :func:`reply_subject`: ``Re: `` and the original subject, control characters
   removed, at most :data:`MAX_SUBJECT_CHARS` characters (rule 4).
 - :func:`content_hash` and :func:`send_purpose`: what one person's passkey signs,
@@ -42,11 +44,15 @@ from agentzaaheen.core.sdk.email import message_id_header, plain_address
 
 GMAIL_SEND = "https://www.googleapis.com/auth/gmail.send"
 GRAPH_MAIL_SEND = "https://graph.microsoft.com/Mail.Send"
+GRAPH_MAIL_SEND_SHARED = "https://graph.microsoft.com/Mail.Send.Shared"
 # Exactly what a sender's grant must hold (ADR-SEC-002 rule 1), fixed in code: no manifest can widen it.
 SENDER_SCOPES: dict[str, frozenset[str]] = {
     "google": frozenset({GMAIL_SEND, "openid", "email"}),
     "microsoft": frozenset({GRAPH_MAIL_SEND, "https://graph.microsoft.com/User.Read", "offline_access"}),
 }
+# The one more scope "Also reply from shared mailboxes" adds, per provider (ADR-SEC-002 amendment b):
+# delegated Mail.Send.Shared sends only as a mailbox the signed-in person holds Send As (or on Behalf) on.
+SHARED_SENDER_SCOPES: dict[str, frozenset[str]] = {"microsoft": frozenset({GRAPH_MAIL_SEND_SHARED})}
 MAX_SEND_CHARS = 5_000  # a reply's body, at send (rule 4)
 MAX_SUBJECT_CHARS = 200
 PROPOSAL_DAYS = 7  # a draft older than this is stale at send (rule 4)
@@ -75,6 +81,8 @@ PROVIDER_AUTH = "email.provider_auth"  # it refused the sender's token: nothing 
 PROVIDER_BUSY = "email.provider_busy"  # it asked us to slow down (429): nothing was sent
 NO_ANSWER = "email.no_answer"  # it went out and no clear answer came back: it may have been sent
 NOT_SENT = "email.not_sent"  # it never left (the provider could not be reached)
+# Microsoft refused a reply from a shared mailbox (403): the signed-in person may not send as it (SEC-002 b)
+SHARED_SEND_AS_REFUSED = "email.shared_send_as_refused"
 
 
 @dataclass(frozen=True)
@@ -100,6 +108,25 @@ def answer_for(status: int, provider_ref: str | None = None) -> SendAnswer:
     return SendAnswer("maybe", "maybe", NO_ANSWER)  # 5xx or odd: it may have acted; the reader settles it
 
 
+def sender_scopes(kind: str, *, shared: bool) -> frozenset[str]:
+    """Exactly what a sender's grant must hold: the send scopes, plus ``Mail.Send.Shared`` when opted in.
+
+    ``KeyError`` for a provider with no sender; ``ValueError`` for the shared choice where none is offered.
+    """
+    base = SENDER_SCOPES[kind]
+    if not shared:
+        return base
+    extra = SHARED_SENDER_SCOPES.get(kind)
+    if extra is None:
+        raise ValueError("this provider cannot reply from shared mailboxes")
+    return base | extra
+
+
+def shared_send_offered(kind: str) -> bool:
+    """Whether a provider's sender may opt in to replying from shared mailboxes (Outlook only)."""
+    return kind in SHARED_SENDER_SCOPES
+
+
 def unanswered(went_out: bool) -> SendAnswer:
     """A send with no answer: ``maybe`` if the request had left, else ``failed`` (it never reached them)."""
     return SendAnswer("maybe", "maybe", NO_ANSWER) if went_out else SendAnswer("failed", "no", NOT_SENT)
@@ -112,9 +139,16 @@ def reply_subject(original: str) -> str:
     return f"Re: {rest}"[:MAX_SUBJECT_CHARS].rstrip() if rest else "Re:"
 
 
-def content_hash(recipient: str, subject: str, body: str, thread_ref: str) -> str:
-    """The SHA-256 of exactly what would be sent (recipient, subject, body, thread), as 64 hex characters."""
-    exact = json.dumps([recipient, subject, body, thread_ref], ensure_ascii=False, separators=(",", ":"))
+def content_hash(recipient: str, subject: str, body: str, thread_ref: str, mailbox: str | None = None) -> str:
+    """The SHA-256 of exactly what would be sent (recipient, subject, body, thread), as 64 hex characters.
+
+    A reply from a shared mailbox (ADR-SEC-002 amendment b) signs that mailbox too: the passkey then approves
+    exactly which address it leaves from. Without one the hash is what it always was.
+    """
+    parts = [recipient, subject, body, thread_ref]
+    if mailbox is not None:
+        parts.append(mailbox)
+    exact = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(exact.encode("utf-8")).hexdigest()
 
 
@@ -175,6 +209,9 @@ class ReplyMail:
     thread_ref: str  # the provider's thread (Gmail ``threadId``, Graph ``conversationId``)
     message_ref: str  # the provider's id of the email answered
     in_reply_to: str | None  # its Message-ID header, for Gmail's threading
+    # The shared mailbox it leaves from (ADR-SEC-002 amendment b): always the one the email was recorded
+    # coming to, read from the store by code. None: the connected mailbox itself.
+    mailbox: str | None = None
 
     def __repr__(self) -> str:  # never an address or a word of the reply
         return f"ReplyMail(thread={self.thread_ref!r}, chars={len(self.body)})"
@@ -184,7 +221,7 @@ class ReplyMail:
     @property
     def digest(self) -> str:
         """What the approver's passkey signs: :func:`content_hash` of this reply."""
-        return content_hash(self.recipient, self.subject, self.body, self.thread_ref)
+        return content_hash(self.recipient, self.subject, self.body, self.thread_ref, self.mailbox)
 
 
 def gmail_raw(reply: ReplyMail, now: datetime | None = None) -> str:
@@ -197,6 +234,8 @@ def gmail_raw(reply: ReplyMail, now: datetime | None = None) -> str:
     if sender is None or recipient is None or sender != reply.sender or recipient != reply.recipient:
         raise ValueError("a reply goes from one bare address to one bare address")
     in_reply_to = message_id_header(reply.in_reply_to)
+    if reply.mailbox is not None:
+        raise ValueError("Gmail has no shared mailboxes to reply from")
     if in_reply_to is None or in_reply_to != reply.in_reply_to:
         raise ValueError("a Gmail reply needs the original's Message-ID to thread")
     message = EmailMessage(policy=SMTP)
@@ -214,6 +253,7 @@ __all__ = [
     "DAY",
     "GMAIL_SEND",
     "GRAPH_MAIL_SEND",
+    "GRAPH_MAIL_SEND_SHARED",
     "IN_FLIGHT",
     "MAX_SEND_CHARS",
     "MAX_SUBJECT_CHARS",
@@ -228,6 +268,8 @@ __all__ = [
     "SENDER_SCOPES",
     "SEND_STATES",
     "SENT",
+    "SHARED_SENDER_SCOPES",
+    "SHARED_SEND_AS_REFUSED",
     "WORKSPACE_DAILY_CAP",
     "Reached",
     "ReplyMail",
@@ -240,5 +282,7 @@ __all__ = [
     "recipient_hash",
     "reply_subject",
     "send_purpose",
+    "sender_scopes",
+    "shared_send_offered",
     "unanswered",
 ]

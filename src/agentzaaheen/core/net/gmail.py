@@ -192,13 +192,17 @@ class GmailClient:
             return None
         return await cut_down(body)
 
-    async def sent_since(self, token: SecretStr, thread_id: str, after: datetime) -> bool | None:
+    async def sent_since(
+        self, token: SecretStr, thread_id: str, after: datetime, *, mailbox: str | None = None
+    ) -> bool | None:
         """Whether our mailbox sent a message in this thread after ``after``; ``None`` if the thread is gone.
 
         Read with ``format=minimal`` (ids, labels and times only, never a word): a message labelled ``SENT``
         is one this mailbox sent. ADR-SEC-002 asks it twice: before a send ("already answered?") and to
-        settle a send that may have gone out ("maybe").
+        settle a send that may have gone out ("maybe"). Gmail has no shared mailboxes: ``mailbox`` is refused.
         """
+        if mailbox is not None:
+            raise NetError(NetErrorCode.BLOCKED, "Gmail has no shared mailboxes")
         if not _ID.fullmatch(thread_id):
             raise NetError(NetErrorCode.BLOCKED, "not a Gmail thread id")
         answer = await self._get(f"{THREADS}/{thread_id}", token, {"format": "minimal"}, MAX_MESSAGE_BYTES)
