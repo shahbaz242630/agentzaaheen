@@ -813,6 +813,31 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Check that the database is running, then press Run now again if the work is still needed.",
         explains="code",
     ),
+    # ADR-049 slice c: chains started on their own schedule (codes and counts only, never a chain's words)
+    "chain_schedule_started": LogEvent(
+        "info",
+        what="An agent chain of {workspace} started on its schedule: the first of its {count} steps waits in "
+        "its agent's queue.",
+        why="Its time today has come in the owner's time zone, and it had not started on its schedule today.",
+    ),
+    "chain_schedule_skipped": LogEvent(
+        "info",
+        what="An agent chain of {workspace} did not start on its schedule today.",
+        explains="code",
+        next="It is not tried again today; it starts on its next scheduled day. The board says why.",
+    ),
+    "chain_schedules_unread": LogEvent(
+        "warning",
+        what="Could not check the scheduled agent chains of {workspace}: {said}",
+        explains="code",
+        next="It checks again in a minute; a chain whose time has come still starts once today.",
+    ),
+    "chain_schedule_job_failed": LogEvent(
+        "warning",
+        what="The agent chain schedule job could not finish this check.",
+        why="It stopped with an unexpected {kind} error.",
+        next=f"It checks again in a minute. {_SEE_DASHBOARD}",
+    ),
     "proposal_decided": LogEvent(
         "info",
         what="A decision on a proposal ({action}) ended as {verdict}.",

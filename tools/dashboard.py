@@ -180,7 +180,7 @@ from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
 from agentzaaheen.core.policy.name_check import NameCheck
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
-from agentzaaheen.core.runner import WorkspaceTools
+from agentzaaheen.core.runner import WorkBoard, WorkspaceTools
 from agentzaaheen.core.runner.email_triage import MODEL_TIMEOUT_S, ModelClassifier
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
@@ -194,6 +194,7 @@ from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
 from tools.dashboard_ask import LaptopAsk, Phone, ntfy_phone
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
+from tools.dashboard_chain_schedules import ChainSchedules
 from tools.dashboard_chat_setup import setup_kinds
 from tools.dashboard_chats import ChatSweep
 from tools.dashboard_cloud_chat import LaptopCloudChats, LaptopOpenAIKeys
@@ -1147,6 +1148,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     timeline = _timeline(
         switches, summaries, portfolio=chosen, directory=directory, alerts=alerts, clock=clock
     )
+    # Agent chains started on their own schedule, in the settings' time zone (ADR-049 slice c).
+    schedules = _chain_schedules(switches, asking, summaries, directory=directory, clock=clock)
     monitoring = _monitoring(
         switches,
         directory=directory,
@@ -1259,7 +1262,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         profiles=profiles,
         scout=scout,
         asking=asking,
-        chains=_chains(switches, asking),
+        chains=_chains(switches, asking, summaries),
         summaries=summaries,
         timeline=timeline,
         logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
@@ -1357,6 +1360,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                             reembed=reembed,
                             timeline=timeline,
                             asking=asking,
+                            schedules=schedules,
                         ),
                         wiring,
                     ),
@@ -1380,6 +1384,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 reembed=reembed,
                 timeline=timeline,
                 asking=asking,
+                schedules=schedules,
             ),
         ),
     )
@@ -1458,12 +1463,50 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
     )
 
 
-def _chains(switches: LaptopSwitches | None, asking: LaptopAsk | None) -> DashboardChains | None:
-    """The Agents tab's chains (ADR-049 slice b), if there is a database; Run now needs the task worker."""
-    if switches is None:
+def _chains(
+    switches: LaptopSwitches | None, asking: LaptopAsk | None, summaries: LaptopSummaries | None
+) -> DashboardChains | None:
+    """The Agents tab's chains (ADR-049 slice b), if there is a database; Run now needs the task worker.
+
+    Their schedules (slice c) are shown and kept in the settings' time zone, the morning briefing's.
+    """
+    if switches is None or summaries is None:
         return None
     return DashboardChains(
-        switches.chain_control, switches.agent_control, None if asking is None else asking.chains
+        switches.chain_control,
+        switches.agent_control,
+        None if asking is None else asking.chains,
+        zone=partial(_settings_zone, summaries),
+    )
+
+
+async def _settings_zone(summaries: LaptopSummaries) -> zoneinfo.ZoneInfo:
+    """The tenant's time zone now (the saved settings; the last one known if they cannot be read)."""
+    return (await summaries.schedule()).zone
+
+
+def _chain_schedules(
+    switches: LaptopSwitches | None,
+    asking: LaptopAsk | None,
+    summaries: LaptopSummaries | None,
+    *,
+    directory: WorkspaceDirectory,
+    clock: Clock,
+) -> ChainSchedules | None:
+    """Agent chains started on their own schedule (ADR-049 slice c): the database and the task worker."""
+    if switches is None or summaries is None or asking is None or asking.chains is None:
+        return None
+
+    async def board() -> WorkBoard:
+        return (await switches.runner(None)).work_board()  # code only: a refused start's note
+
+    return ChainSchedules(
+        chains=switches.agent_chains,
+        starter=asking.chains,
+        board=board,
+        directory=directory,
+        clock=clock,
+        zone=partial(_settings_zone, summaries),
     )
 
 
@@ -1645,13 +1688,16 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     reembed: Reembed | None = None,
     timeline: LaptopTimeline | None = None,
     asking: LaptopAsk | None = None,
+    schedules: ChainSchedules | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks.
 
-    ``asking`` picks up the agents' tasks still queued when the dashboard last stopped.
+    ``asking`` picks up the agents' tasks still queued when the dashboard last stopped; ``schedules``
+    (after it) starts the agent chains whose time has come.
     """
     every = (
-        summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline, asking
+        summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline, asking,
+        schedules,
     )  # fmt: skip
     jobs = [job for job in every if job is not None]
     if not jobs:
@@ -1680,16 +1726,17 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     reembed: Reembed | None = None,
     timeline: LaptopTimeline | None = None,
     asking: LaptopAsk | None = None,
+    schedules: ChainSchedules | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the agents' tasks, the jobs, the scout, then the database."""
     if switches is None:
         return None
 
     async def close() -> None:
-        # The agents' tasks first and the scout last, each in turn; then the database.
+        # The chain schedules (they queue tasks), the agents' tasks, ... the scout last; then the database.
         jobs = (
-            asking, timeline, reembed, names, retest, folders, company, drift, docs, sweep, monitoring,
-            summaries, scout,
+            schedules, asking, timeline, reembed, names, retest, folders, company, drift, docs, sweep,
+            monitoring, summaries, scout,
         )  # fmt: skip
         for job in jobs:
             if job is not None:

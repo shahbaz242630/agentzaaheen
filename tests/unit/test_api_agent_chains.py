@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
@@ -18,14 +19,15 @@ from agentzaaheen.core.api.agent_chains import (
     ChainOut,
     ChainsOut,
     DashboardChains,
+    ScheduleIn,
     StepOut,
 )
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
-from agentzaaheen.core.policy.chains import ChainChange, ChainVerdict, ChainWords
+from agentzaaheen.core.policy.chains import ChainChange, ChainSchedule, ChainVerdict, ChainWords
 from agentzaaheen.core.runner.chains import RunStarted
-from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
+from agentzaaheen.core.store import AgentChain, ChainState, StoreError, StoreErrorCode, WorkspaceRow
 from tests.fixtures.principals import MEMBER, OWNER, VIEWER, acting_as, as_owner
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -93,6 +95,16 @@ class FakeChains:
         self.calls.append(("run", actor))
         return RunStarted(self.run_code, UUID(int=20) if self.run_code == "chain.started" else None)
 
+    async def set_schedule(
+        self,
+        workspace: WorkspaceRow,
+        chain_id: UUID,
+        schedule: ScheduleIn | None,
+        credential: dict[str, Any] | None,
+    ) -> ChainVerdict:
+        self.calls.append(("schedule", (schedule, credential)))
+        return self.verdict
+
 
 def client(chains: FakeChains | None, who: Any = as_owner) -> TestClient:
     return TestClient(create_app(SamplePortfolio(NOW), chains=chains, owner=who), base_url="http://127.0.0.1")
@@ -102,7 +114,7 @@ def test_the_list_shows_each_chain_and_says_when_there_is_no_database() -> None:
     shown = client(FakeChains()).get(BASE).json()
     (one,) = shown["chains"]
     assert [s["title"] for s in one["steps"]] == ["Researcher", "Writer"]
-    assert client(None).get(BASE).json() == {"connected": False, "chains": []}
+    assert client(None).get(BASE).json() == {"connected": False, "chains": [], "zone": None}
 
 
 def test_each_change_goes_through_and_answers_the_list() -> None:
@@ -212,6 +224,10 @@ class FakeControl:
         return ChainVerdict.DONE
 
 
+async def dubai() -> ZoneInfo:
+    return ZoneInfo("Asia/Dubai")
+
+
 class FakeAgents:
     async def view(self, workspace_id: UUID) -> Any:
         class Seen:
@@ -229,7 +245,7 @@ def test_the_dashboards_part_acts_for_the_person_and_names_a_new_chain_by_its_wo
     async def get_agents() -> Any:
         return FakeAgents()
 
-    part = DashboardChains(get_control, get_agents, None)
+    part = DashboardChains(get_control, get_agents, None, zone=dubai)
     eva = WorkspaceRow(UUID(int=77), "eva", "Eva")
     words = ChainIn(name="N", task="T", steps=(A, B))
 
@@ -257,3 +273,120 @@ def test_the_dashboards_part_acts_for_the_person_and_names_a_new_chain_by_its_wo
         "options",
         (ChainChange.CREATE, eva.workspace_id, ChainWords("N", "T", (A, B))),
     )
+
+
+# ---- schedules (ADR-049 slice c)
+
+
+def test_a_schedule_is_set_and_cleared_with_its_exact_time_and_days() -> None:
+    fake = FakeChains()
+    c = client(fake)
+    wanted = {"schedule": {"time": "06:00", "days": ["monday", "friday"]}, "credential": {"id": "x"}}
+    assert c.put(f"{BASE}/{CHAIN}/schedule", json=wanted, headers=OURS).status_code == 200
+    assert c.put(f"{BASE}/{CHAIN}/schedule", json={"schedule": None}, headers=OURS).status_code == 200
+    (set_to, credential), (cleared, _) = [call for kind, call in fake.calls if kind == "schedule"]
+    assert (set_to.time, set_to.days, credential) == ("06:00", ("monday", "friday"), {"id": "x"})
+    assert cleared is None
+    opts = {"change": "schedule", "chain_id": str(CHAIN), "schedule": wanted["schedule"]}
+    assert c.post(f"{BASE}/options", json=opts, headers=OURS).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        {"time": "6:00", "days": ["monday"]},
+        {"time": "24:00", "days": ["monday"]},
+        {"time": "06:60", "days": ["monday"]},
+        {"time": "06:00", "days": []},
+        {"time": "06:00", "days": ["mon"]},
+        {"time": "06:00"},
+    ],
+)
+def test_a_schedule_that_is_not_a_time_and_weekdays_is_refused_at_the_door(schedule: object) -> None:
+    fake = FakeChains()
+    put = client(fake).put(f"{BASE}/{CHAIN}/schedule", json={"schedule": schedule}, headers=OURS)
+    assert put.status_code == 422
+    assert fake.calls == []
+
+
+def test_a_schedule_refusal_is_its_code_and_only_our_page_may_set_one() -> None:
+    c = client(FakeChains(ChainVerdict.NEEDS_PASSKEY))
+    path = f"{BASE}/{CHAIN}/schedule"
+    refused = c.put(path, json={"schedule": None}, headers=OURS)
+    assert (refused.status_code, refused.json()["detail"]) == (409, "chain.needs_passkey")
+    assert c.put(path, json={"schedule": None}).status_code == 403
+
+
+class ScheduleControl(FakeControl):
+    async def listed(self, workspace_id: UUID) -> list[object]:
+        who = OWNER.actor
+        plain = AgentChain(CHAIN, "N", "T", (A, B), ChainState.PAUSED, who, NOW, who, NOW, NOW)
+        timed = AgentChain(
+            UUID(int=10), "M", "T", (A, B), ChainState.ON, who, NOW, who, NOW, NOW, time(6, 0), 31, None
+        )
+        return [plain, timed]
+
+    async def schedule_options(self, chain_id: UUID, schedule: object) -> dict[str, object]:
+        self.calls.append(("schedule_options", (chain_id, schedule)))
+        return {"ok": "schedule"}
+
+    async def set_schedule(  # as the rules take it
+        self,
+        workspace_id: UUID,
+        chain_id: UUID,
+        schedule: object,
+        credential: object,
+        *,
+        principal: Principal,
+        zone: ZoneInfo,
+    ) -> ChainVerdict:
+        self.calls.append(("set_schedule", (schedule, principal.actor, zone.key)))
+        return ChainVerdict.DONE
+
+
+def test_the_dashboards_part_shows_schedules_in_the_zone_and_sets_them_for_the_person() -> None:
+    control = ScheduleControl()
+
+    async def get_control() -> Any:
+        return control
+
+    async def get_agents() -> Any:
+        return FakeAgents()
+
+    part = DashboardChains(get_control, get_agents, None, zone=dubai)
+    eva = WorkspaceRow(UUID(int=77), "eva", "Eva")
+    at_six = ScheduleIn(time="06:00", days=("monday", "tuesday", "wednesday", "thursday", "friday"))
+
+    async def body() -> list[object]:
+        view = await part.view(eva)
+        said: list[object] = [
+            view.zone,
+            [None if c.schedule is None else c.schedule.days for c in view.chains],
+        ]
+        said.append(await acting_as(OWNER, part.set_schedule(eva, CHAIN, at_six, None)))
+        said.append(await acting_as(OWNER, part.set_schedule(eva, CHAIN, None, None)))
+        said.append(
+            await part.options(eva, ChainOptionsIn(change="schedule", chain_id=CHAIN, schedule=at_six))
+        )
+        said.append(await part.options(eva, ChainOptionsIn(change="schedule", chain_id=CHAIN)))
+        for bad in (
+            ChainOptionsIn(change="schedule"),
+            ChainOptionsIn(
+                change="schedule", chain_id=CHAIN, chain=ChainIn(name="N", task="T", steps=(A, B))
+            ),
+            ChainOptionsIn(change="resume", chain_id=CHAIN, schedule=at_six),
+        ):
+            with pytest.raises(HTTPException):
+                await part.options(eva, bad)
+        return said
+
+    said = asyncio.run(body())
+    assert said[:2] == ["Asia/Dubai", [None, ("monday", "tuesday", "wednesday", "thursday", "friday")]]
+    assert said[2:] == [ChainVerdict.DONE, ChainVerdict.DONE, {"ok": "schedule"}, {"ok": "schedule"}]
+    six = ChainSchedule(time(6, 0), 31)
+    assert control.calls == [
+        ("set_schedule", (six, OWNER.actor, "Asia/Dubai")),
+        ("set_schedule", (None, OWNER.actor, "Asia/Dubai")),
+        ("schedule_options", (CHAIN, six)),
+        ("schedule_options", (CHAIN, None)),
+    ]
