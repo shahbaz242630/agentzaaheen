@@ -16,6 +16,7 @@ from agentzaaheen.core.api.uptime import SLOW_MS, count_misses, uptime_card
 from agentzaaheen.core.api.views import Health, Tone
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.net import NetError, NetErrorCode, StatusProbe
+from agentzaaheen.core.net.probe import CONNECT_ATTEMPT_S, CONNECT_ATTEMPTS
 from agentzaaheen.core.notify import DEFAULT_THRESHOLD
 from agentzaaheen.core.sdk import Expect, SiteCheck, SiteRule, StatusAnswer, UptimeReport, check_site, judge
 from agentzaaheen.plugins.connectors.uptime import FakeStatusGetter, UptimeSource
@@ -419,9 +420,49 @@ def test_without_a_list_uptime_is_not_in_use(ui: Path) -> None:
     assert uptime["uses"] == []
 
 
-def test_the_connect_step_may_use_the_whole_time_limit() -> None:
-    # A lost name lookup inside a container is retried after 5 s: a 5 s connect limit counted it as down.
+def test_a_connect_attempt_is_short_and_the_answer_may_use_the_whole_limit() -> None:
+    # One long connect waited on a lost packet until the limit was gone; short fresh attempts get through.
     checker = StatusProbe(frozenset({"site.example"}), timeout_s=10.0)
     timeout = checker._http.timeout  # the client's own limits are what matter here
-    assert timeout.connect == 10.0
+    assert timeout.connect == CONNECT_ATTEMPT_S
     assert timeout.read == 10.0
+    assert StatusProbe(frozenset({"site.example"}), timeout_s=1.0)._http.timeout.connect == 1.0
+
+
+def test_a_slow_connect_is_tried_again_on_a_fresh_connection() -> None:
+    tries: list[str] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        tries.append(str(request.url))
+        if len(tries) < CONNECT_ATTEMPTS:
+            raise httpx.ConnectTimeout("lost")
+        return httpx.Response(200, stream=NeverRead())
+
+    assert asyncio.run(probe(serve).status_of("https://site.example")).status == 200
+    assert len(tries) == CONNECT_ATTEMPTS
+
+
+def test_connects_that_stay_slow_end_as_a_timeout_after_the_last_attempt() -> None:
+    tries: list[str] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        tries.append(str(request.url))
+        raise httpx.ConnectTimeout("lost")
+
+    with pytest.raises(NetError) as caught:
+        asyncio.run(probe(serve).status_of("https://site.example"))
+    assert caught.value.net_code is NetErrorCode.TIMEOUT
+    assert len(tries) == CONNECT_ATTEMPTS
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError("refused"), httpx.ReadTimeout("sent, no answer")])
+def test_only_a_slow_connect_is_tried_again(failure: Exception) -> None:
+    tries: list[str] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        tries.append(str(request.url))
+        raise failure
+
+    with pytest.raises(NetError):
+        asyncio.run(probe(serve).status_of("https://site.example"))
+    assert len(tries) == 1  # refused, or something was sent: never asked again

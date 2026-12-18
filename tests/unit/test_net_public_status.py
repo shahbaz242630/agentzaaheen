@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from agentzaaheen.core.net import NetError, NetErrorCode, PublicStatusProbe, public_url_problem
+from agentzaaheen.core.net.probe import CONNECT_ATTEMPTS
 from agentzaaheen.core.net.public import Resolver
 from agentzaaheen.core.sdk import StatusGetter
 
@@ -176,8 +177,39 @@ def test_when_every_number_fails_to_connect_the_last_failure_is_said() -> None:
     with pytest.raises(NetError) as caught:
         _status(_failing(every, seen))
     assert caught.value.net_code is NetErrorCode.TIMEOUT
-    assert len(seen) == 3  # each number tried once, IPv6 last
-    assert ":" in seen[-1]
+    # One number was slow, so every number is tried again on fresh connections, IPv6 last each round.
+    assert len(seen) == 3 * CONNECT_ATTEMPTS
+    assert all(":" in seen[i] for i in range(2, len(seen), 3))
+
+
+def test_when_every_number_refuses_they_are_tried_only_once() -> None:
+    seen: list[str] = []
+    every = dict.fromkeys([PUBLIC, SECOND, "2606:2800:220:1:248:1893:25c8:1946"], httpx.ConnectError("no"))
+    with pytest.raises(NetError) as caught:
+        _status(_failing(every, seen))
+    assert caught.value.net_code is NetErrorCode.UNAVAILABLE
+    assert len(seen) == 3
+
+
+def test_a_slow_connect_to_the_only_number_is_tried_again() -> None:
+    seen: list[str] = []
+    calls = {"n": 0}
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectTimeout("lost")
+        return httpx.Response(204)
+
+    async def body() -> int:
+        async with PublicStatusProbe(
+            frozenset({"shop.example.com"}), resolver=NAMES, transport=httpx.MockTransport(serve)
+        ) as probe:
+            return (await probe.status_of("https://shop.example.com")).status
+
+    assert asyncio.run(body()) == 204
+    assert seen == [PUBLIC, PUBLIC]
 
 
 @pytest.mark.parametrize(

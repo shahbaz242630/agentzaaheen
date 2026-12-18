@@ -165,8 +165,15 @@ def test_a_good_read_logs_totals_only(ui: Path, capsys: pytest.CaptureFixture[st
     (done,) = _events(err, "stripe_read_done")
     assert (done["subscriptions"], done["payments"], done["refunds"]) == (9, 6, 3)
     assert FAKE_KEY not in err
+    # Timestamps and trace ids are ours, not Stripe's, and may hold any digits ("...42.525006Z").
+    ours = {"timestamp", "trace_id", "span_id"}
+    lines = [json.loads(raw) if raw.startswith("{") else raw for raw in err.splitlines()]
+    said = "\n".join(
+        json.dumps({k: v for k, v in line.items() if k not in ours}) if isinstance(line, dict) else line
+        for line in lines
+    )
     for private in ("cus_", "sub_", "ch_Fake", "52500", "Never Read"):
-        assert private not in err  # no customer, subscription, charge or amount in any log line
+        assert private not in said  # no customer, subscription, charge or amount in any log line
 
 
 @pytest.mark.parametrize(("environ", "words"), [({}, "S is not set"), ({"S": "rk live"}, "spaces or")])
