@@ -19,6 +19,11 @@ the code (never a model) that moves a run of a chain along:
   would be refused **stops** the run: audited ``chain.stopped`` with the code,
   and a board note says why in plain words. The last step finished: audited
   ``chain.finished`` and a note.
+- :meth:`ChainRuns.start_scheduled` is the same start, by the chain's own
+  schedule (ADR-049 slice c), as ``system:schedule-<chain_id>``. A refusal is
+  audited ``chain.schedule_skipped`` with its code, and a board note under the
+  chain's first agent says, in plain words, that it did not start and why;
+  it is not tried again until its next scheduled day.
 - :meth:`ChainRuns.handed` reads the previous step's result for a step's run,
   at work time, through ``after_task`` → its run → its answers. It is given to
   the run as **untrusted** input, never orders, and carries the previous run's
@@ -76,6 +81,11 @@ def chain_actor(chain_id: UUID) -> str:
     return f"system:chain-{chain_id}"
 
 
+def schedule_actor(chain_id: UUID) -> str:
+    """Who starts a chain on its schedule (step 0's ``asked_by``, the audit's actor)."""
+    return f"system:schedule-{chain_id}"
+
+
 def step_task(chain: AgentChain, step: int) -> str:
     """A step's own words, in our template: which step, the chain's name, the owner's task (cut to fit)."""
     head = f"Step {step + 1} of {len(chain.steps)} of the chain '{chain.name}'. The owner's task: "
@@ -94,6 +104,12 @@ def stopped_note(chain: AgentChain, step: int, code: str) -> str:
     """The stop note: 'Chain Morning news stopped at step 2: ' and what happened and what to do."""
     said = explain(code)
     return f"Chain {chain.name} stopped at step {step + 1}: {said.what} {said.fix}"
+
+
+def skipped_note(chain: AgentChain, code: str) -> str:
+    """A refused scheduled start: 'Chain Morning news did not start on its schedule: ' and why, plainly."""
+    said = explain(code)
+    return f"Chain {chain.name} did not start on its schedule: {said.what} {said.fix}"
 
 
 def finished_note(chain: AgentChain) -> str:
@@ -218,6 +234,31 @@ class ChainRuns:
         if await (await self._data.agent_tasks(workspace.workspace_id)).chain_busy(chain.chain_id):
             return ChainCode.BUSY
         return await self._asker.step_refusal(workspace, chain.steps[0])
+
+    async def start_scheduled(
+        self, workspace: WorkspaceRow, chain: AgentChain, board: WorkBoard | None
+    ) -> RunStarted:
+        """Start the chain on its schedule; a refusal is audited, logged and noted on the board (no retry)."""
+        started = await self.start_run(workspace, chain.chain_id, actor=schedule_actor(chain.chain_id))
+        if started.code == ChainCode.STARTED:
+            say(self._log, "chain_schedule_started", workspace=workspace.slug, count=len(chain.steps))
+            return started
+        await self._audit(
+            workspace,
+            chain.chain_id,
+            actor=schedule_actor(chain.chain_id),
+            action="chain.schedule_skipped",
+            code=started.code,
+            allowed=False,
+            details={"steps": len(chain.steps)},
+        )
+        say(self._log, "chain_schedule_skipped", workspace=workspace.slug, code=started.code)
+        if board is not None:
+            # No task was queued: the note stands alone, under the chain's first agent, named by a new id.
+            words = skipped_note(chain, started.code)
+            note = WorkNote(uuid4(), chain.steps[0], WorkStep.CHAIN_SKIPPED, words)
+            await board.post(workspace.slug, workspace.workspace_id, note)
+        return started
 
     # ---- after a step's task ended
 

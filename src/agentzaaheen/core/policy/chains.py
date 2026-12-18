@@ -8,6 +8,9 @@ purpose names the chain (or, for a new one, the workspace) and a fingerprint
 of the exact name, task and steps, so a signature fits nothing else.
 **Pausing** is the brake (the same rule as pausing an agent): a member's, no
 passkey. Run now is giving a task (:mod:`agentzaaheen.core.runner.chains`).
+Setting or clearing a chain's **schedule** (ADR-049 slice c) is ``SET_CHAIN``
+too: its purpose names the chain and a fingerprint of the exact time and days
+(or "clear"), so a signature for 06:00 fits nothing but 06:00 on those days.
 
 The rules, in order (the first that fails is the answer, written down): the
 words and steps are well formed, every step is an agent of this workspace
@@ -22,15 +25,17 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from enum import StrEnum
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
+from agentzaaheen.core.scheduler.chain_schedule import EVERY_DAY, passed_today, time_text
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import (
     AgentChain,
@@ -61,6 +66,7 @@ class ChainVerdict(StrEnum):
     NOT_PAUSED = "chain.not_paused"  # only a paused chain can be resumed
     BUSY = "chain.busy"  # a run of it is under way: change it once the run ends
     CHANGED = "chain.changed"  # someone else changed its state meanwhile: look again, then send it again
+    BAD_SCHEDULE = "chain.bad_schedule"  # a time of day (whole minutes) and 1 to 7 weekdays
 
 
 class ChainChange(StrEnum):
@@ -70,6 +76,35 @@ class ChainChange(StrEnum):
     EDIT = "edit"
     RESUME = "resume"
     REMOVE = "remove"
+    SCHEDULE = "schedule"  # set or clear its schedule (ADR-049 slice c)
+
+
+@dataclass(frozen=True)
+class ChainSchedule:
+    """When a chain starts on its own: a local time of day and a weekday mask (Monday 1 ... Sunday 64)."""
+
+    at: time
+    days: int
+
+    def exact(self) -> str:
+        """The words a passkey signs for it, e.g. "06:00|31" (Monday to Friday)."""
+        return f"{time_text(self.at)}|{self.days}"
+
+
+def schedule_purpose(chain_id: UUID, schedule: ChainSchedule | None) -> str:
+    """The challenge's purpose: this chain's schedule set to exactly this time and these days, or cleared."""
+    exact = "clear" if schedule is None else schedule.exact()
+    digest = hashlib.sha256(exact.encode("utf-8")).hexdigest()
+    return f"step:chain:{ChainChange.SCHEDULE.value}:{chain_id}:{digest}"
+
+
+def _bad_schedule(schedule: ChainSchedule | None) -> ChainVerdict | None:
+    if schedule is None:
+        return None
+    at = schedule.at
+    if at.tzinfo is not None or at.second or at.microsecond or not 1 <= schedule.days <= EVERY_DAY:
+        return ChainVerdict.BAD_SCHEDULE
+    return None
 
 
 @dataclass(frozen=True)
@@ -144,6 +179,12 @@ class ChainControl:
         if self._passkeys is None:
             return {}
         return await self._passkeys.step_up_options(chain_purpose(change, target, words))
+
+    async def schedule_options(self, chain_id: UUID, schedule: ChainSchedule | None) -> dict[str, object]:
+        """Options for Windows Hello to sign exactly this schedule (or clearing it) ({} without passkeys)."""
+        if self._passkeys is None:
+            return {}
+        return await self._passkeys.step_up_options(schedule_purpose(chain_id, schedule))
 
     async def create(
         self,
@@ -263,6 +304,42 @@ class ChainControl:
         await self._audit("chain.remove", verdict, workspace_id, chain_id, principal)
         return verdict
 
+    async def set_schedule(  # noqa: PLR0913  # which chain, its schedule, the signature, who, and the zone
+        self,
+        workspace_id: UUID,
+        chain_id: UUID,
+        schedule: ChainSchedule | None,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+        zone: ZoneInfo,
+    ) -> ChainVerdict:
+        """Set (or, with ``None``, clear) when a chain starts on its own, once signed.
+
+        ``zone`` is the tenant's time zone: a schedule saved after its time today first runs on its next day.
+        """
+        outcome = (
+            _bad_schedule(schedule)
+            or await self._exists(workspace_id, chain_id)
+            or await self._signed(schedule_purpose(chain_id, schedule), credential, principal)
+        )
+        if isinstance(outcome, datetime):
+            chains = self._chains(workspace_id)
+            if schedule is None:
+                saved = await chains.clear_schedule(chain_id, step_up_at=outcome)
+            else:
+                done_on = passed_today(self._clock(), zone, at=schedule.at)
+                saved = await chains.set_schedule(
+                    chain_id, at=schedule.at, days=schedule.days, done_on=done_on, step_up_at=outcome
+                )
+            verdict = ChainVerdict.DONE if saved else ChainVerdict.REMOVED
+        else:
+            verdict = outcome
+        action = "chain.schedule_clear" if schedule is None else "chain.schedule_set"
+        days = None if schedule is None else schedule.days
+        await self._audit(action, verdict, workspace_id, chain_id, principal, days=days)
+        return verdict
+
     # ---- the rules
 
     async def _exists(self, workspace_id: UUID, chain_id: UUID) -> ChainVerdict | None:
@@ -305,11 +382,14 @@ class ChainControl:
         principal: Principal,
         *,
         steps: int | None = None,
+        days: int | None = None,
     ) -> None:
         say(self._log, "chain_decided", workspace=str(workspace_id), action=action, verdict=verdict.value)
         details: dict[str, str | int] = {"verdict": verdict.value}
         if steps is not None:
             details["steps"] = steps  # how many, never which words
+        if days is not None:
+            details["days"] = days  # the weekday mask of a schedule set (its time is in the chain's row)
         await self._ledger.record(
             AuditDraft(
                 at=self._clock(),
@@ -332,4 +412,12 @@ def _may_set(principal: Principal, signed_at: datetime) -> bool:
     ).allowed
 
 
-__all__ = ["ChainChange", "ChainControl", "ChainVerdict", "ChainWords", "chain_purpose"]
+__all__ = [
+    "ChainChange",
+    "ChainControl",
+    "ChainSchedule",
+    "ChainVerdict",
+    "ChainWords",
+    "chain_purpose",
+    "schedule_purpose",
+]

@@ -66,6 +66,7 @@ class WorkStep(StrEnum):
     HANDED = "handed"
     CHAIN_STOPPED = "chain_stopped"
     CHAIN_FINISHED = "chain_finished"
+    CHAIN_SKIPPED = "chain_skipped"  # a scheduled start was refused (slice c): under the chain's first agent
 
 
 class NoteVerdict(StrEnum):

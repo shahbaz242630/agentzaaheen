@@ -10,6 +10,7 @@ from agentzaaheen.core.llm_gateway.route import Refusal
 from agentzaaheen.core.metrics import Freshness, KeyHealth
 from agentzaaheen.core.net import RETRY_BUSY, RETRY_SERVER_ERROR, NetErrorCode
 from agentzaaheen.core.policy import RunRefusal
+from agentzaaheen.core.policy.chains import ChainVerdict
 from agentzaaheen.core.policy.email_send import SendCode
 from agentzaaheen.core.policy.name_check import NOT_SAVED, SOURCE_FAILED
 from agentzaaheen.core.runner import NEEDS_A_LOOK, TASK_ERROR, RunCode
@@ -41,6 +42,8 @@ RAISED = sorted(
     # codes, and the next agent's ask refused (the run's refusals are above)
     | {c.value for c in STOP_CODES}
     | {AskVerdict.NO_MODEL.value, AskVerdict.BUSY.value, AskVerdict.UNKNOWN_ROLE.value}
+    # a chain's schedule that is not a time and 1 to 7 weekdays (ADR-049 slice c)
+    | {ChainVerdict.BAD_SCHEDULE.value}
 )
 
 

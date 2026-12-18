@@ -543,6 +543,11 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "One run of a chain at a time: a step of it is still waiting or working.",
         "Wait for the run under way to finish or stop, then press Run now again.",
     ),
+    "chain.bad_schedule": (
+        "The schedule was not saved: it needs a time of day and at least one weekday.",
+        "A chain starts on its own at a whole minute (HH:MM) on the weekdays ticked.",
+        "Pick a time and tick one or more days, then save it again.",
+    ),
     "task.error": (
         "Its run broke in a way nothing else names.",
         "An unexpected error stopped the run.",

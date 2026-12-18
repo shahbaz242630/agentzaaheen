@@ -18,6 +18,11 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
   meets the switches, caps, door and gate), so it needs no passkey; a viewer,
   who only reads, may not. A refusal is a plain code (409): ``chain.busy``,
   ``chain.paused``, the first agent's own (``run.agent_off``, ``ask.busy``...).
+- ``PUT .../chains/{id}/schedule`` (ADR-049 slice c) sets when the chain
+  starts on its own (``{"schedule": {"time": "06:00", "days": ["monday", ...]}}``)
+  or clears it (``{"schedule": null}``), signed like an edit
+  (``SET_CHAIN`` + passkey, ``change: "schedule"`` for its options). The list
+  shows each chain's schedule and the tenant's time zone it runs in.
 
 A chain's name and task are the owner's own words: shown back to people with a
 role in its workspace (as plain text), never logged.
@@ -29,6 +34,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,8 +43,9 @@ from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import AgentControl, Channel, Operation, authorize
-from agentzaaheen.core.policy.chains import ChainChange, ChainControl, ChainVerdict, ChainWords
+from agentzaaheen.core.policy.chains import ChainChange, ChainControl, ChainSchedule, ChainVerdict, ChainWords
 from agentzaaheen.core.runner.chains import ChainCode, RunStarted
+from agentzaaheen.core.scheduler.chain_schedule import day_names, days_mask, parse_time, time_text
 from agentzaaheen.core.store import AgentChain, AgentTask, StoreError, TaskState, WorkspaceRow
 from agentzaaheen.core.store.agent_chains import MAX_NAME, MAX_STEPS, MAX_TASK, MIN_STEPS
 
@@ -71,12 +78,34 @@ class SignedIn(_View):
     credential: dict[str, Any] | None = None
 
 
-class ChainOptionsIn(_View):
-    """Which change to sign: a new chain or an edit (with its exact words), a resume or a remove."""
+type Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
-    change: Literal["create", "edit", "resume", "remove"]
+
+class ScheduleIn(_View):
+    """When a chain starts on its own: a local time "HH:MM" (the tenant's zone) and 1 to 7 weekdays."""
+
+    time: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    days: tuple[Weekday, ...] = Field(min_length=1, max_length=7)
+
+    def schedule(self) -> ChainSchedule:
+        """The same, for the rules (the days as a mask)."""
+        return ChainSchedule(parse_time(self.time), days_mask(self.days))
+
+
+class ScheduleSetIn(_View):
+    """A schedule to set (``null``: clear it), with Windows Hello's signed answer for exactly that."""
+
+    schedule: ScheduleIn | None
+    credential: dict[str, Any] | None = None
+
+
+class ChainOptionsIn(_View):
+    """Which change to sign: a new chain or an edit (with its exact words), a resume, a remove, a schedule."""
+
+    change: Literal["create", "edit", "resume", "remove", "schedule"]
     chain_id: UUID | None = None  # every change but "create"
     chain: ChainIn | None = None  # "create" and "edit"
+    schedule: ScheduleIn | None = None  # "schedule": the one to set (none: clear it)
 
 
 class StepOut(_View):
@@ -94,6 +123,13 @@ class LastRunOut(_View):
     at: datetime
 
 
+class ScheduleOut(_View):
+    """A chain's schedule: its local time and weekdays, Monday first."""
+
+    time: str
+    days: tuple[Weekday, ...]
+
+
 class ChainOut(_View):
     """One chain, as its row on the Agents tab shows it."""
 
@@ -103,13 +139,18 @@ class ChainOut(_View):
     steps: tuple[StepOut, ...]
     state: Literal["on", "paused"]
     last_run: LastRunOut | None
+    schedule: ScheduleOut | None = None  # none: it starts only by Run now
 
 
 class ChainsOut(_View):
-    """A workspace's chains, oldest first. ``connected``: chains are kept here (a database)."""
+    """A workspace's chains, oldest first. ``connected``: chains are kept here (a database).
+
+    ``zone``: the tenant's time zone the schedules run in (e.g. "Asia/Dubai"); none without a database.
+    """
 
     connected: bool
     chains: tuple[ChainOut, ...]
+    zone: str | None = None
 
 
 class RunOut(_View):
@@ -168,6 +209,16 @@ class AgentChainsApi(Protocol):
         """Start a run of the chain (Run now)."""
         ...
 
+    async def set_schedule(
+        self,
+        workspace: WorkspaceRow,
+        chain_id: UUID,
+        schedule: ScheduleIn | None,
+        credential: dict[str, Any] | None,
+    ) -> ChainVerdict:
+        """Set or clear when a chain starts on its own."""
+        ...
+
 
 class ChainStarter(Protocol):
     """Starts a run of a chain (``ChainRuns`` in real use; slice c's schedule calls the same)."""
@@ -192,6 +243,14 @@ def last_run(chain: AgentChain, newest: AgentTask | None) -> LastRunOut | None:
     return LastRunOut(state=state, step=min(step + 1, MAX_STEPS), at=at)
 
 
+def schedule_out(chain: AgentChain) -> ScheduleOut | None:
+    """A chain's schedule as the page shows it, or ``None`` when it has none."""
+    if chain.schedule_time is None or chain.schedule_days is None:
+        return None
+    days: tuple[Any, ...] = day_names(chain.schedule_days)  # the names of Weekday, Monday first
+    return ScheduleOut(time=time_text(chain.schedule_time), days=days)
+
+
 class DashboardChains:
     """The Agents tab's chains on this laptop, changed by the person the request acts for (ADR-042)."""
 
@@ -200,10 +259,12 @@ class DashboardChains:
         control: Callable[[], Awaitable[ChainControl]],
         agents: Callable[[], Awaitable[AgentControl]],
         runs: ChainStarter | None,
+        zone: Callable[[], Awaitable[ZoneInfo]],
     ) -> None:
         self._control = control  # opens the database on first use
         self._agents = agents
         self._runs = runs
+        self._zone = zone  # the tenant's time zone (the settings'), read fresh each time
 
     async def view(self, workspace: WorkspaceRow) -> ChainsOut:
         """The workspace's chains, each with its agents' titles and its last run."""
@@ -222,14 +283,23 @@ class DashboardChains:
                     steps=tuple(StepOut(agent_id=s, title=titles.get(s, "An agent")) for s in c.steps),
                     state="on" if c.state.value == "on" else "paused",
                     last_run=last_run(c, newest.get(c.chain_id)),
+                    schedule=schedule_out(c),
                 )
                 for c in chains
             ),
+            zone=(await self._zone()).key,
         )
 
     async def options(self, workspace: WorkspaceRow, asked: ChainOptionsIn) -> dict[str, Any]:
         """Options to sign exactly this change (a new chain is named by its workspace)."""
         change = ChainChange(asked.change)
+        if change is ChainChange.SCHEDULE:
+            if asked.chain_id is None or asked.chain is not None:
+                raise HTTPException(status_code=422, detail="chain.bad_change")
+            wanted = None if asked.schedule is None else asked.schedule.schedule()
+            return await (await self._control()).schedule_options(asked.chain_id, wanted)
+        if asked.schedule is not None:
+            raise HTTPException(status_code=422, detail="chain.bad_change")
         target = workspace.workspace_id if change is ChainChange.CREATE else asked.chain_id
         words = None if asked.chain is None else asked.chain.words()
         if target is None or (words is None) == (change in {ChainChange.CREATE, ChainChange.EDIT}):
@@ -272,6 +342,24 @@ class DashboardChains:
         """Remove a chain for good, once signed."""
         control = await self._control()
         return await control.remove(workspace.workspace_id, chain_id, credential, principal=acting())
+
+    async def set_schedule(
+        self,
+        workspace: WorkspaceRow,
+        chain_id: UUID,
+        schedule: ScheduleIn | None,
+        credential: dict[str, Any] | None,
+    ) -> ChainVerdict:
+        """Set or clear a chain's schedule, once signed (in the tenant's time zone)."""
+        control = await self._control()
+        return await control.set_schedule(
+            workspace.workspace_id,
+            chain_id,
+            None if schedule is None else schedule.schedule(),
+            credential,
+            principal=acting(),
+            zone=await self._zone(),
+        )
 
     async def run(self, workspace: WorkspaceRow, chain_id: UUID, *, actor: str) -> RunStarted:
         """Start a run (no model to work it without the task worker: ``ask.no_model``)."""
@@ -333,6 +421,12 @@ def chain_routes(app: FastAPI, chains: AgentChainsApi | None, refuse_foreign: Ca
     @app.post("/api/workspaces/{slug}/chains/{chain_id}/remove", dependencies=[Depends(refuse_foreign)])
     async def remove_chain(workspace: InWorkspace, chain_id: UUID, signed: SignedIn) -> ChainsOut:
         return await changed(workspace, ready().remove(workspace, chain_id, signed.credential))
+
+    @app.put("/api/workspaces/{slug}/chains/{chain_id}/schedule", dependencies=[Depends(refuse_foreign)])
+    async def schedule_chain(workspace: InWorkspace, chain_id: UUID, wanted: ScheduleSetIn) -> ChainsOut:
+        return await changed(
+            workspace, ready().set_schedule(workspace, chain_id, wanted.schedule, wanted.credential)
+        )
 
     @app.post(
         "/api/workspaces/{slug}/chains/{chain_id}/run",

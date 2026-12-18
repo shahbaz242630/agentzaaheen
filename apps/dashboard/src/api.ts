@@ -346,6 +346,11 @@ export const ChainRun = z.strictObject({
   at: time,
 });
 export type ChainRun = z.infer<typeof ChainRun>;
+// A chain's own schedule (ADR-049 slice c): a local time "HH:MM" and its weekdays (as the settings name them),
+// Monday first, in the tenant's time zone (`zone` on the list, the settings' zone).
+const ChainDay = z.enum(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]);
+export const ChainSchedule = z.strictObject({ time: z.string(), days: z.array(ChainDay) });
+export type ChainSchedule = z.infer<typeof ChainSchedule>;
 export const ChainOut = z.strictObject({
   id: z.uuid(),
   name: z.string(),
@@ -353,9 +358,14 @@ export const ChainOut = z.strictObject({
   steps: z.array(ChainStep),
   state: z.enum(["on", "paused"]),
   last_run: ChainRun.nullable(),
+  schedule: ChainSchedule.nullable(),
 });
 export type ChainOut = z.infer<typeof ChainOut>;
-export const ChainsOut = z.strictObject({ connected: z.boolean(), chains: z.array(ChainOut) });
+export const ChainsOut = z.strictObject({
+  connected: z.boolean(),
+  chains: z.array(ChainOut),
+  zone: z.string().nullable(),
+});
 export type ChainsOut = z.infer<typeof ChainsOut>;
 // A chain as the person writes it: `steps` are agent ids in order (2-5, each once).
 export interface ChainIn {
@@ -363,7 +373,7 @@ export interface ChainIn {
   task: string;
   steps: string[];
 }
-export type ChainChange = "create" | "edit" | "resume" | "remove";
+export type ChainChange = "create" | "edit" | "resume" | "remove" | "schedule";
 const ChainStarted = z.strictObject({ verdict: z.literal("chain.started"), task_id: z.uuid().nullable() });
 
 // The bell: ended tasks not seen yet, in every workspace this person may see. `task` is its first words.
@@ -1682,8 +1692,8 @@ async function postJson<T>(path: string, body: unknown, schema: z.ZodType<T>): P
   return sendJson("POST", path, body, schema);
 }
 
-// A POST or a PATCH with a JSON body and the custom header, so only our own page can ask for it.
-async function sendJson<T>(method: "POST" | "PATCH", path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
+// A POST, PATCH or PUT with a JSON body and the custom header, so only our own page can ask for it.
+async function sendJson<T>(method: "POST" | "PATCH" | "PUT", path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
   const response = await fetch(path, {
     method,
     headers: {
@@ -1894,6 +1904,12 @@ export const api = {
   runChain: async (slug: string, id: string) => (await postJson(`${chainPath(slug, id)}/run`, {}, ChainStarted)).verdict,
   chainOptions: async (slug: string, change: ChainChange, chainId?: string, chain?: ChainIn) =>
     (await postJson(`${chainPath(slug)}/options`, { change, chain_id: chainId, chain }, PasskeyOptions)).options,
+  // A chain's schedule (null clears it): signed like an edit, for exactly that time and those days.
+  setChainSchedule: (slug: string, id: string, schedule: ChainSchedule | null, credential?: unknown) =>
+    sendJson("PUT", `${chainPath(slug, id)}/schedule`, { schedule, credential }, ChainsOut),
+  chainScheduleOptions: async (slug: string, id: string, schedule: ChainSchedule | null) =>
+    (await postJson(`${chainPath(slug)}/options`, { change: "schedule", chain_id: id, schedule }, PasskeyOptions))
+      .options,
   notifications: () => getJson("/api/notifications", Notifications),
   // Marks ended tasks seen: these, or every one of the workspace (no ids).
   tasksSeen: async (slug: string, taskIds?: string[]) =>

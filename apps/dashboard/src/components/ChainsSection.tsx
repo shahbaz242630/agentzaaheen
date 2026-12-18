@@ -1,9 +1,19 @@
 import { ArrowDown, ArrowUp, Fingerprint, Pause, Play, Plus, SquareX, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 
-import { ApiError, api, type AgentOut, type ChainIn, type ChainOut, type ChainRun, type ChainsOut } from "../api";
+import {
+  ApiError,
+  api,
+  type AgentOut,
+  type ChainIn,
+  type ChainOut,
+  type ChainRun,
+  type ChainSchedule,
+  type ChainsOut,
+} from "../api";
 import { ago } from "../format";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { ChainScheduleControl, scheduleWords } from "./ChainScheduleControl";
 import { BTN, BTN_PRIMARY, FIELD, LABEL } from "./ui/AgentsKit";
 
 // What the server's chain codes mean, in plain words (ADR-049 slice b).
@@ -21,6 +31,7 @@ const REASON: Record<string, string> = {
   "chain.not_paused": "This chain is not paused.",
   "chain.removed": "This chain was removed.",
   "chain.unknown": "That chain is not there any more.",
+  "chain.bad_schedule": "A schedule needs a time of day and at least one day ticked.",
   "chain.not_connected": "Chains need the database. Start the dashboard with --switches.",
   "chain.store_unavailable": "The database did not answer. Is it running?",
   "run.agent_off": "An agent in this chain is switched off. Switch it on first.",
@@ -196,6 +207,19 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
         ),
       `Removed ${chain.name}.`,
     );
+  // Set (or, with null, clear) when a chain starts on its own: signed for exactly that time and those days.
+  const schedule = (chain: ChainOut, wanted: ChainSchedule | null) =>
+    act(
+      () =>
+        withPasskeyIfNeeded(
+          () => api.setChainSchedule(slug, chain.id, wanted),
+          () => api.chainScheduleOptions(slug, chain.id, wanted),
+          (credential) => api.setChainSchedule(slug, chain.id, wanted, credential),
+        ),
+      wanted === null
+        ? `${chain.name} has no schedule now.`
+        : `${chain.name}: ${scheduleWords(wanted, loaded.state === "ready" ? loaded.data.zone : null)}.`,
+    );
 
   if (loaded.state !== "ready" || !loaded.data.connected) return null;
   const chains = loaded.data.chains;
@@ -264,7 +288,9 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
               <li key={chain.id}>
                 <ChainRow
                   chain={chain}
+                  zone={loaded.data.zone}
                   busy={busy}
+                  onSchedule={(wanted) => schedule(chain, wanted)}
                   onRun={() => void run(chain)}
                   onPause={() => void act(() => api.pauseChain(slug, chain.id), `${chain.name} is paused.`)}
                   onResume={() => void resume(chain)}
@@ -286,7 +312,9 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
 
 interface RowProps {
   chain: ChainOut;
+  zone: string | null;
   busy: boolean;
+  onSchedule: (schedule: ChainSchedule | null) => Promise<boolean>;
   onRun: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -294,7 +322,7 @@ interface RowProps {
   onEdit: () => void;
 }
 
-function ChainRow({ chain, busy, onRun, onPause, onResume, onRemove, onEdit }: RowProps) {
+function ChainRow({ chain, zone, busy, onSchedule, onRun, onPause, onResume, onRemove, onEdit }: RowProps) {
   const heading = useId();
   const [whole, setWhole] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -329,6 +357,14 @@ function ChainRow({ chain, busy, onRun, onPause, onResume, onRemove, onEdit }: R
           {whole ? "Show less" : "Show the whole task"}
         </button>
       )}
+      <ChainScheduleControl
+        name={chain.name}
+        schedule={chain.schedule}
+        zone={zone}
+        busy={busy}
+        onSave={(wanted) => onSchedule(wanted)}
+        onClear={() => onSchedule(null)}
+      />
       {confirming ? (
         <div role="group" aria-label={`Remove ${chain.name}?`} className="mt-1 flex flex-col gap-2 rounded-md border border-line bg-panel p-3">
           <p className="text-[13px] text-ink">Remove {chain.name}? It stops for good. Removing asks Windows Hello.</p>

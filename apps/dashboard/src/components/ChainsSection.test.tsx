@@ -34,12 +34,13 @@ const NEWS: ChainOut = {
   steps: [step(RESEARCHER), step(WRITER), step(REVIEWER)],
   state: "on",
   last_run: null,
+  schedule: null,
 };
-const list = (...chains: ChainOut[]): ChainsOut => ({ connected: true, chains });
+const list = (...chains: ChainOut[]): ChainsOut => ({ connected: true, chains, zone: "Asia/Dubai" });
 
 type Route = [status: number, body: unknown];
 
-// A pretend server: a GET answers the chains as they stand; each POST or PATCH answers the next reply queued
+// A pretend server: a GET answers the chains as they stand; each POST, PATCH or PUT answers the next reply queued
 // for its path (and a 200 list becomes what later GETs answer).
 function serve(start: ChainsOut, replies: Record<string, Route[]> = {}) {
   let now = start;
@@ -57,7 +58,7 @@ function serve(start: ChainsOut, replies: Record<string, Route[]> = {}) {
 
 function sent(fetch: ReturnType<typeof serve>) {
   return (fetch.mock.calls as unknown as [string, RequestInit | undefined][])
-    .filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")
+    .filter(([, init]) => init?.method === "POST" || init?.method === "PATCH" || init?.method === "PUT")
     .map(([path, init]) => ({
       call: `${init?.method ?? ""} ${path}`,
       body: JSON.parse(init?.body as string) as Record<string, unknown>,
@@ -123,7 +124,7 @@ describe("the Chains section", () => {
   });
 
   it("shows nothing when the server has no chains store", async () => {
-    const fetch = serve({ connected: false, chains: [] });
+    const fetch = serve({ connected: false, chains: [], zone: null });
     const { container } = render(<ChainsSection slug="eva" agents={AGENTS} />);
     await vi.waitFor(() => {
       expect(fetch).toHaveBeenCalled();
@@ -310,5 +311,99 @@ describe("the Chains section", () => {
     expect(await screen.findByText("<b>Bold</b>")).toBeInTheDocument();
     expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
     expect(container.querySelector("img, b")).toBeNull();
+  });
+
+  it("shows each chain's schedule in the tenant's zone, or that it has none", async () => {
+    const weekdays = { time: "06:00", days: ["monday", "tuesday", "wednesday", "thursday", "friday"] } as const;
+    serve(
+      list(
+        { ...NEWS, schedule: { ...weekdays, days: [...weekdays.days] } },
+        { ...NEWS, id: "77777777-2222-4333-8444-555555555555", name: "Weekly digest" },
+      ),
+    );
+    render(<ChainsSection slug="eva" agents={AGENTS} />);
+    const rows = within(await screen.findByRole("list", { name: "Chains in this project" })).getAllByRole("listitem");
+    const [news, weekly] = rows as [HTMLElement, HTMLElement];
+    expect(within(news).getByText("Runs at 06:00 on Mon-Fri (Asia/Dubai)")).toBeInTheDocument();
+    expect(within(news).getByRole("button", { name: "Change the schedule: Morning news" })).toHaveTextContent("Change");
+    expect(within(weekly).getByText("No schedule")).toBeInTheDocument();
+    expect(within(weekly).getByRole("button", { name: "Change the schedule: Weekly digest" })).toHaveTextContent(
+      "Set a schedule",
+    );
+  });
+
+  it("sets a schedule with Windows Hello for exactly that time and those days", async () => {
+    const credentials = windowsHello();
+    const wanted = { time: "07:30", days: ["monday", "wednesday", "friday"] };
+    const fetch = serve(list(NEWS), {
+      [`PUT ${CHAIN_PATH}/schedule`]: [
+        [409, { detail: "chain.needs_passkey" }],
+        [200, list({ ...NEWS, schedule: { time: "07:30", days: ["monday", "wednesday", "friday"] } })],
+      ],
+      [`POST ${BASE}/options`]: [[200, { options: { challenge: "c" } }]],
+    });
+    render(<ChainsSection slug="eva" agents={AGENTS} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Change the schedule: Morning news" }));
+    const form = screen.getByRole("form", { name: "Schedule for Morning news" });
+    const time = within(form).getByLabelText("Time (Asia/Dubai)");
+    await userEvent.clear(time);
+    await userEvent.type(time, "07:30");
+    for (const day of ["Tue", "Thu"]) await userEvent.click(within(form).getByRole("checkbox", { name: day }));
+    expect(within(form).queryByRole("button", { name: /Clear schedule/ })).not.toBeInTheDocument();
+    await userEvent.click(within(form).getByRole("button", { name: "Save schedule with Windows Hello" }));
+    expect(await screen.findByText("Runs at 07:30 on Mon, Wed, Fri (Asia/Dubai)")).toBeInTheDocument();
+    expect(screen.getByText("Morning news: Runs at 07:30 on Mon, Wed, Fri (Asia/Dubai).")).toBeInTheDocument();
+    expect(credentials.get).toHaveBeenCalledTimes(1);
+    expect(sent(fetch)).toEqual([
+      { call: `PUT ${CHAIN_PATH}/schedule`, body: { schedule: wanted } },
+      { call: `POST ${BASE}/options`, body: { change: "schedule", chain_id: CHAIN_ID, schedule: wanted } },
+      { call: `PUT ${CHAIN_PATH}/schedule`, body: { schedule: wanted, credential: SIGNED } },
+    ]);
+  });
+
+  it("waits for a time and a day, and Cancel changes nothing", async () => {
+    const fetch = serve(list(NEWS));
+    render(<ChainsSection slug="eva" agents={AGENTS} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Change the schedule: Morning news" }));
+    const form = screen.getByRole("form", { name: "Schedule for Morning news" });
+    for (const day of ["Mon", "Tue", "Wed", "Thu", "Fri"]) {
+      await userEvent.click(within(form).getByRole("checkbox", { name: day }));
+    }
+    expect(within(form).getByText("Tick at least one day.")).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "Save schedule with Windows Hello" })).toBeDisabled();
+    await userEvent.click(within(form).getByRole("checkbox", { name: "Sun" }));
+    await userEvent.clear(within(form).getByLabelText("Time (Asia/Dubai)"));
+    expect(within(form).getByText("Pick a time of day.")).toBeInTheDocument();
+    await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: "Schedule for Morning news" })).not.toBeInTheDocument();
+    expect(sent(fetch)).toEqual([]);
+  });
+
+  it("clears a schedule with Windows Hello; a refusal keeps the editor open and says why", async () => {
+    windowsHello();
+    const timed = { ...NEWS, schedule: { time: "06:00", days: ["saturday", "sunday"] } } satisfies ChainOut;
+    const fetch = serve(list(timed), {
+      [`PUT ${CHAIN_PATH}/schedule`]: [
+        [409, { detail: "chain.bad_schedule" }],
+        [409, { detail: "chain.needs_passkey" }],
+        [200, list(NEWS)],
+      ],
+      [`POST ${BASE}/options`]: [[200, { options: { challenge: "c" } }]],
+    });
+    render(<ChainsSection slug="eva" agents={AGENTS} />);
+    expect(await screen.findByText("Runs at 06:00 on Sat, Sun (Asia/Dubai)")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Change the schedule: Morning news" }));
+    const form = screen.getByRole("form", { name: "Schedule for Morning news" });
+    await userEvent.click(within(form).getByRole("button", { name: "Save schedule with Windows Hello" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("A schedule needs a time of day");
+    expect(screen.getByRole("form", { name: "Schedule for Morning news" })).toBeInTheDocument();
+    await userEvent.click(within(form).getByRole("button", { name: "Clear schedule" }));
+    expect(await screen.findByText("No schedule")).toBeInTheDocument();
+    expect(screen.getByText("Morning news has no schedule now.")).toBeInTheDocument();
+    expect(sent(fetch).slice(1)).toEqual([
+      { call: `PUT ${CHAIN_PATH}/schedule`, body: { schedule: null } },
+      { call: `POST ${BASE}/options`, body: { change: "schedule", chain_id: CHAIN_ID, schedule: null } },
+      { call: `PUT ${CHAIN_PATH}/schedule`, body: { schedule: null, credential: SIGNED } },
+    ]);
   });
 });
