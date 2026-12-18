@@ -1,0 +1,220 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ChainResult, ChainResults, ReviewOut } from "../api";
+import { ChainResultsPanel, decisionWords } from "./ChainResultsPanel";
+
+// Made-up chains, answers and reviews only.
+const ID = "11111111-2222-4333-8444-555555555555";
+const OTHER = "22222222-2222-4333-8444-555555555555";
+const CHAIN = "33333333-2222-4333-8444-555555555555";
+const RUN = "44444444-2222-4333-8444-555555555555";
+const DECIDE = `/api/workspaces/eva/chain-results/${ID}/decide`;
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+
+const REVIEW: ReviewOut = {
+  verdict: "needs_changes",
+  summary: "Mostly fine, but <b>one date</b> looks wrong.",
+  points: ["Check the date in story two.", "<i>Shorten</i> the last paragraph."],
+  skipped: null,
+  reason: null,
+  model: "claude-sonnet-5-5",
+  cost_usd: "0.0123",
+  at: minutesAgo(5),
+  decision: null,
+  decided_by: null,
+  decided_at: null,
+};
+const RESULT: ChainResult = {
+  id: ID,
+  chain_id: CHAIN,
+  chain_name: "Morning news",
+  chain_run: RUN,
+  answers: [
+    { title: "Garden tips", body: "Water early.\n<script>alert(1)</script>" },
+    { title: "Weather", body: "Sunny all week." },
+  ],
+  tainted: true,
+  review: REVIEW,
+};
+const NOT_REVIEWED: ChainResult = {
+  ...RESULT,
+  id: OTHER,
+  chain_name: "Weekly digest",
+  answers: [],
+  tainted: false,
+  review: {
+    ...REVIEW,
+    verdict: null,
+    summary: null,
+    points: [],
+    skipped: "review.no_model",
+    reason: "Not reviewed: no Claude key is saved for the Board reviewer.",
+    model: null,
+    cost_usd: "0",
+  },
+};
+const list = (...results: ChainResult[]): ChainResults => ({
+  connected: true,
+  undecided: results.filter((r) => r.review.decision === null).length,
+  results,
+});
+
+type Route = [status: number, body: unknown];
+
+// A pretend server: a GET answers the list as it stands; each POST answers the next reply queued for its path.
+function serve(start: ChainResults, replies: Record<string, Route[]> = {}) {
+  let now = start;
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return Promise.resolve(new Response(JSON.stringify(now), { status: 200 }));
+    const [status, body] = replies[path]?.shift() ?? [404, { detail: "nope" }];
+    if (status === 200) now = body as ChainResults;
+    return Promise.resolve(new Response(JSON.stringify(body), { status }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function posts(fetch: ReturnType<typeof serve>) {
+  return (fetch.mock.calls as unknown as [string, RequestInit | undefined][])
+    .filter(([, init]) => init?.method === "POST")
+    .map(([path, init]) => ({ path, body: JSON.parse(init?.body as string) as Record<string, unknown> }));
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("the Chain results panel", () => {
+  it("shows each result with the reviewer's note: verdict, summary and points, all as plain text", async () => {
+    serve(list(RESULT));
+    const { container } = render(<ChainResultsPanel slug="eva" name="Eva" />);
+    const panel = await screen.findByRole("region", { name: "Chain results" });
+    expect(await within(panel).findByText("Morning news")).toBeInTheDocument();
+    expect(within(panel).getByText("1 waiting")).toBeInTheDocument();
+    expect(within(panel).getByText("May hold customer data")).toBeInTheDocument();
+    const note = within(panel).getByRole("region", { name: "Board reviewer's note on Morning news" });
+    expect(within(note).getByText("Needs changes")).toBeInTheDocument();
+    expect(within(note).getByText("Mostly fine, but <b>one date</b> looks wrong.")).toBeInTheDocument();
+    const points = within(note).getByRole("list", { name: "The reviewer's points" });
+    expect(within(points).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Check the date in story two.",
+      "<i>Shorten</i> the last paragraph.",
+    ]);
+    expect(note).toHaveTextContent("advice only");
+    // The result: the answers' titles and bodies, plain text too.
+    expect(within(panel).getByText("The result (2 answers)")).toBeInTheDocument();
+    expect(within(panel).getByText("Garden tips")).toBeInTheDocument();
+    expect(within(panel).getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument();
+    expect(container.querySelector("b, i, script")).toBeNull();
+    // The reviewer never approves anything: the copy says so.
+    expect(panel).not.toHaveTextContent(/approved/i);
+  });
+
+  it("shows our own words when a result was not reviewed", async () => {
+    serve(list(NOT_REVIEWED));
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    const note = await screen.findByRole("region", { name: "Board reviewer's note on Weekly digest" });
+    expect(within(note).getByText("Not reviewed: no Claude key is saved for the Board reviewer.")).toBeInTheDocument();
+    expect(within(note).queryByRole("list")).not.toBeInTheDocument();
+    expect(screen.getByText("The last step gave no answers.")).toBeInTheDocument();
+    expect(screen.queryByText("May hold customer data")).not.toBeInTheDocument();
+  });
+
+  it("Accept sends the decision with no passkey and shows the new state", async () => {
+    const accepted = {
+      ...RESULT,
+      review: { ...REVIEW, decision: "accepted" as const, decided_by: "user:00000000-0000-4000-8000-000000000001", decided_at: minutesAgo(0) },
+    };
+    const fetch = serve(list(RESULT, NOT_REVIEWED), { [DECIDE]: [[200, list(accepted, NOT_REVIEWED)]] });
+    const onWaiting = vi.fn();
+    render(<ChainResultsPanel slug="eva" name="Eva" onWaiting={onWaiting} />);
+    await waitFor(() => {
+      expect(onWaiting).toHaveBeenLastCalledWith(2);
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Accept: Morning news" }));
+    expect(posts(fetch)).toEqual([{ path: DECIDE, body: { decision: "accepted" } }]);
+    expect(await screen.findByRole("status")).toHaveTextContent("Accepted Morning news's result.");
+    expect(screen.getByText("Accepted · just now by an owner or admin")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept: Morning news" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept: Weekly digest" })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(onWaiting).toHaveBeenLastCalledWith(1);
+    });
+  });
+
+  it("Set aside sends that decision", async () => {
+    const aside = { ...RESULT, review: { ...REVIEW, decision: "set_aside" as const, decided_by: "user:x", decided_at: minutesAgo(0) } };
+    const fetch = serve(list(RESULT), { [DECIDE]: [[200, list(aside)]] });
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Set aside: Morning news" }));
+    expect(posts(fetch)).toEqual([{ path: DECIDE, body: { decision: "set_aside" } }]);
+    expect(await screen.findByText("Set aside · just now by an owner or admin")).toBeInTheDocument();
+    expect(screen.getByText("0 waiting")).toBeInTheDocument();
+  });
+
+  it("says a refusal in plain words and reads the list again", async () => {
+    const fetch = serve(list(RESULT), { [DECIDE]: [[409, { detail: "chain_result.not_allowed" }]] });
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept: Morning news" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You can read chain results here, but only an owner or admin can accept one or set it aside.",
+    );
+    await waitFor(() => {
+      expect(fetch.mock.calls.filter(([, init]) => init?.method !== "POST")).toHaveLength(2);
+    });
+  });
+
+  it("says an already-decided result in words, and an unknown code itself", async () => {
+    serve(list(RESULT), {
+      [DECIDE]: [
+        [409, { detail: "chain_result.decided" }],
+        [409, { detail: "chain_result.something_new" }],
+      ],
+    });
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept: Morning news" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That chain result was already decided.");
+    await userEvent.click(screen.getByRole("button", { name: "Accept: Morning news" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That did not work (chain_result.something_new).");
+  });
+
+  it("says when there are no results yet", async () => {
+    serve(list());
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/No chain results yet\./)).toBeInTheDocument();
+  });
+
+  it("shows nothing without the database", async () => {
+    const fetch = serve({ connected: false, undecided: 0, results: [] });
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Chain results" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("says a failed read in words", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify({ detail: "chain_result.store_unavailable" }), { status: 503 }))),
+    );
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The database did not answer. Is it running?");
+  });
+});
+
+describe("decisionWords", () => {
+  it("says the decision, when and by whom, or nothing while undecided", () => {
+    const now = new Date("2026-12-18T10:00:00Z");
+    expect(decisionWords(REVIEW, now)).toBeNull();
+    expect(
+      decisionWords({ ...REVIEW, decision: "accepted", decided_by: "user:abc", decided_at: "2026-12-18T09:55:00Z" }, now),
+    ).toBe("Accepted · 5 min ago by an owner or admin");
+    expect(decisionWords({ ...REVIEW, decision: "set_aside", decided_by: null, decided_at: null }, now)).toBe("Set aside");
+  });
+});

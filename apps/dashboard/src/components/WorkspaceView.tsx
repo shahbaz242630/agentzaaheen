@@ -73,7 +73,7 @@ export function WorkspaceView({
   const ids = useId();
   const tabs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const hasMailbox = useMailbox(project.id);
-  const { waiting, setProposals, setDrafts } = useWaiting(project.id);
+  const { waiting, setProposals, setDrafts, setChainResults } = useWaiting(project.id);
   const waitingNow = waitingTotal(waiting);
   // Agents asking you something on the Messages tab (12 Dec): its own count, like Proposals.
   const { asking, setAsking } = useAsking(project.id);
@@ -183,6 +183,7 @@ export function WorkspaceView({
             drafts={waiting.drafts}
             onProposals={setProposals}
             onDrafts={setDrafts}
+            onChainResults={setChainResults}
             onSetUpNames={onSetUpNames}
           />
         )}

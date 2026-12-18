@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BoardMessage, Card, ProjectDetail, ProjectSummary, Proposal, WorkspaceAgents } from "../api";
+import type { BoardMessage, Card, ChainResults, ProjectDetail, ProjectSummary, Proposal, WorkspaceAgents } from "../api";
 import { BoardView, INSTALL_WORKSPACE } from "./BoardView";
 import { actionCount, greeting, healthSentence, keyFigure, spendThisMonth, waitingSentence, weekMinutes } from "./homeData";
 
@@ -61,6 +61,9 @@ const MINUTES: BoardMessage = {
   customer_side: false,
 };
 
+// How many chain results wait in a workspace (the list itself is the Proposals tab's; Home only counts).
+const chainResults = (undecided: number): ChainResults => ({ connected: true, undecided, results: [] });
+
 type Answers = Record<string, unknown>;
 
 // An error answer, made fresh for each call (a Response's body can be read only once).
@@ -100,6 +103,8 @@ const BASE: Answers = {
   "/api/workspaces/rook/board": { messages: [] },
   "/api/workspaces/sage/emails-waiting": { waiting: 0, severe: 0 },
   "/api/workspaces/rook/emails-waiting": { waiting: 0, severe: 0 },
+  "/api/workspaces/sage/chain-results": chainResults(0),
+  "/api/workspaces/rook/chain-results": new Refusal(503, { detail: "chain_result.not_connected" }),
 };
 
 function show(answers: Answers = BASE) {
@@ -223,6 +228,31 @@ describe("the Home screen", () => {
     expect(needs).not.toHaveTextContent("waiting for a person");
   });
 
+  it("counts chain results waiting for a decision and leads to the project's Proposals tab", async () => {
+    const onOpen = show({ ...BASE, "/api/workspaces/sage/chain-results": chainResults(2) });
+    // Rook's 2 escalated + Sage's proposal + Sage's 2 chain results = 5 items.
+    const figures = screen.getByText("projects all good").closest("dl") as HTMLElement;
+    expect(await within(figures).findByText("5")).toBeInTheDocument();
+    expect(await screen.findByText(/Sage has 1 proposal waiting for your approval and 2 chain results waiting for your decision/)).toBeInTheDocument();
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
+    expect(within(needs).getByText("5 items")).toBeInTheDocument();
+    expect(within(needs).getByText("2 chain results in Sage are waiting for your decision.")).toBeInTheDocument();
+    // Decided on the Proposals tab, never from Home.
+    expect(within(needs).queryByRole("button", { name: /Accept/ })).not.toBeInTheDocument();
+    await userEvent.click(within(needs).getByRole("button", { name: "Open Sage's Proposals" }));
+    expect(onOpen).toHaveBeenLastCalledWith("sage", "proposals");
+  });
+
+  it("never counts chain results it could not read, and says which projects it could not check", async () => {
+    show({ ...BASE, "/api/workspaces/sage/chain-results": new Refusal(503, { detail: "chain_result.store_unavailable" }) });
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
+    expect(await within(needs).findByText("Chain results could not be checked for Sage.")).toBeInTheDocument();
+    expect(within(needs).getByText("3 items")).toBeInTheDocument(); // Rook's 2 escalated + Sage's proposal
+    expect(needs).not.toHaveTextContent("chain results in");
+  });
+
   it("shows this week's minutes as plain text and opens the project for the rest", async () => {
     const onOpen = show();
     await openTab("Board minutes");
@@ -292,6 +322,8 @@ describe("the Home screen's figures", () => {
     expect(actionCount([SAGE], { sage: [PROPOSAL] }, { sage: { waiting: 4, severe: 2 } }, 0)).toBe(5);
     expect(actionCount([SAGE], { sage: "failed" }, { sage: "failed" }, 0)).toBe(0);
     expect(actionCount([SAGE, urgent], {}, { sage: { waiting: 1, severe: 0 } }, 0)).toBe(2);
+    expect(actionCount([SAGE, ROOK], {}, {}, 0, { sage: chainResults(3), rook: "failed" })).toBe(5); // 3 + Rook's 2 escalated
+    expect(actionCount([SAGE], {}, {}, 0, { sage: { connected: false, undecided: 4, results: [] } })).toBe(0);
   });
 
   it("words the headline honestly", () => {
@@ -299,6 +331,8 @@ describe("the Home screen's figures", () => {
     expect(healthSentence([SAGE, { ...ROOK, health: "unknown" }])).toBe("1 of 2 projects is all good; 1 unknown.");
     expect(waitingSentence([SAGE], {}, 0)).toBe("Nothing is waiting for you.");
     expect(waitingSentence([ROOK], {}, 1)).toBe("Rook has 2 things escalated to you; 1 Customize request waits for you.");
+    expect(waitingSentence([SAGE], {}, 0, {}, { sage: chainResults(1) })).toBe("Sage has 1 chain result waiting for your decision.");
+    expect(waitingSentence([SAGE], {}, 0, {}, { sage: "failed" })).toBe("Nothing is waiting for you.");
   });
 
   it("finds only the Board Secretary's minutes from the last 7 days", () => {

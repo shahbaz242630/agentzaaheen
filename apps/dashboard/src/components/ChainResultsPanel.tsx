@@ -1,0 +1,271 @@
+import { Archive, Check, SquareX, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+
+import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type ReviewOut } from "../api";
+import { ago } from "../format";
+import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
+import { Panel } from "./ui/Panel";
+
+// Chain results (ADR-049 slice d), on the workspace's Proposals tab: each finished chain run's result (its last
+// step's answers) with the Board reviewer's note on it. The reviewer advises only; the owner or an admin accepts
+// the result or sets it aside, once, with no passkey (nothing leaves either way). The answers and the reviewer's
+// summary and points are a model's words: shown as plain text only, never as markup.
+
+const REASON: Record<string, string> = {
+  "chain_result.not_allowed": "You can read chain results here, but only an owner or admin can accept one or set it aside.",
+  "chain_result.unknown": "That chain result is not there any more.",
+  "chain_result.decided": "That chain result was already decided. Each one is decided only once.",
+  "chain_result.not_connected": "Chain results need the database. Start the dashboard with --switches.",
+  "chain_result.store_unavailable": "The database did not answer. Is it running?",
+};
+
+function said(failure: unknown): string {
+  const code = failure instanceof ApiError ? failure.code : null;
+  if (code === null) return "That did not work. Please try again.";
+  return REASON[code] ?? `That did not work (${code}). Please try again.`;
+}
+
+// The reviewer's verdict as a label, and its colour.
+export const VERDICT: Record<NonNullable<ReviewOut["verdict"]>, string> = {
+  ready: "Ready",
+  needs_changes: "Needs changes",
+  do_not_use: "Do not use",
+};
+const VERDICT_TONE: Record<NonNullable<ReviewOut["verdict"]>, string> = {
+  ready: "border-ok-line bg-ok-soft",
+  needs_changes: "border-warn-line bg-warn-soft",
+  do_not_use: "border-alert-line bg-alert-soft",
+};
+export const DECISION: Record<ChainDecision, string> = { accepted: "Accepted", set_aside: "Set aside" };
+
+// Who decided, in words: only an owner or admin may, and the server names them by an id, not a name.
+function byWhom(decidedBy: string | null): string {
+  if (decidedBy === null) return "";
+  return decidedBy.startsWith("user:") ? " by an owner or admin" : ` by ${decidedBy}`;
+}
+
+// "Accepted · 5 min ago by an owner or admin", or null while undecided.
+export function decisionWords(review: ReviewOut, now?: Date): string | null {
+  if (review.decision === null) return null;
+  const when = review.decided_at === null ? "" : ` · ${ago(review.decided_at, now)}`;
+  return `${DECISION[review.decision]}${when}${byWhom(review.decided_by)}`;
+}
+
+interface Props {
+  slug: string;
+  name: string;
+  // How many wait for a decision, told after every read and decision (the Proposals tab's count).
+  onWaiting?: ((waiting: number) => void) | undefined;
+}
+
+export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
+  const [found, setFound] = useState<ChainResults | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    api.chainResults(slug).then(
+      (data) => {
+        if (live) setFound(data);
+      },
+      (failure: unknown) => {
+        if (live) {
+          setFound({ connected: true, undecided: 0, results: [] });
+          setProblem(said(failure));
+        }
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug]);
+
+  const waitingNow = found?.undecided ?? null;
+  useEffect(() => {
+    if (waitingNow !== null) onWaiting?.(waitingNow);
+  }, [waitingNow, onWaiting]);
+
+  const reload = useCallback(async () => {
+    try {
+      setFound(await api.chainResults(slug));
+    } catch {
+      // Keep what is shown; the next look tries again.
+    }
+  }, [slug]);
+
+  async function decide(result: ChainResult, decision: ChainDecision) {
+    setBusy(true);
+    setProblem(null);
+    setNote(null);
+    try {
+      setFound(await api.decideChainResult(slug, result.id, decision));
+      setNote(
+        decision === "accepted"
+          ? `Accepted ${result.chain_name}'s result.`
+          : `Set ${result.chain_name}'s result aside.`,
+      );
+    } catch (failure) {
+      setProblem(said(failure));
+      void reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (found === null) {
+    return (
+      <Panel title="Chain results">
+        <p className="text-[13px] text-muted">Loading chain results…</p>
+      </Panel>
+    );
+  }
+  // Without the database there are no chains, so nothing to show.
+  if (!found.connected) return null;
+
+  return (
+    <Panel title="Chain results" meta={`${String(found.undecided)} waiting`} bodyClassName="">
+      <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
+        <p className="text-[13px] text-body">
+          What {name}'s chains made on their last step, with the Board reviewer's note. The note is advice only: you
+          decide whether to use the result. Nothing is sent anywhere either way.
+        </p>
+        {problem !== null && (
+          <p role="alert" className="flex gap-2 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">
+            <SquareX className="mt-0.5 size-4 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
+            {problem}
+          </p>
+        )}
+        {note !== null && (
+          <p role="status" className="rounded-md border border-line bg-raised px-3 py-2 text-[13px] text-ink">
+            {note}
+          </p>
+        )}
+      </div>
+      {found.results.length === 0 ? (
+        <p className="px-4 py-3.5 text-[13px] text-muted">
+          No chain results yet. When a chain finishes, its result and the reviewer's note wait here.
+        </p>
+      ) : (
+        <ul aria-label="Chain results" className="divide-y divide-line">
+          {found.results.map((r) => (
+            <li key={r.id} className="flex flex-col gap-2 px-4 py-3.5">
+              <ResultItem result={r} busy={busy} onDecide={(decision) => void decide(r, decision)} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+// The reviewer's note: the verdict, its summary and points, or our own words for why there is no review.
+export function ReviewNote({ review }: { review: ReviewOut }) {
+  if (review.verdict === null) {
+    return <p className="text-[13px] text-body">{review.reason ?? "Not reviewed."}</p>;
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span
+        className={`inline-flex items-center self-start rounded border px-2 py-px text-xs text-ink ${VERDICT_TONE[review.verdict]}`}
+      >
+        {VERDICT[review.verdict]}
+      </span>
+      {review.summary !== null && <p className="text-[13px] whitespace-pre-wrap text-body">{review.summary}</p>}
+      {review.points.length > 0 && (
+        <ul aria-label="The reviewer's points" className="list-disc pl-5 text-[13px] text-body">
+          {review.points.map((point, n) => (
+            <li key={n} className="whitespace-pre-wrap">
+              {point}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function ResultItem({
+  result,
+  busy,
+  onDecide,
+}: {
+  result: ChainResult;
+  busy: boolean;
+  onDecide: (decision: ChainDecision) => void;
+}) {
+  const { review } = result;
+  const decided = decisionWords(review);
+  const answers = result.answers.length;
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="min-w-0 font-medium text-ink">{result.chain_name}</h3>
+        {result.tainted && (
+          <span className="inline-flex items-center gap-1 rounded border border-warn-line bg-warn-soft px-2 py-px text-xs text-ink">
+            <TriangleAlert className="size-3 shrink-0 text-warn" strokeWidth={1.8} aria-hidden="true" />
+            May hold customer data
+          </span>
+        )}
+        <span className="ml-auto text-xs text-muted" title={new Date(review.at).toLocaleString()}>
+          Ended {ago(review.at)}
+        </span>
+      </div>
+      <section aria-label={`Board reviewer's note on ${result.chain_name}`} className="rounded-md border border-line bg-well px-3 py-2.5">
+        <p className="mb-1.5 text-xs text-muted">
+          Board reviewer's note (advice only)
+          {review.model !== null ? ` · ${review.model}` : ""}
+        </p>
+        <ReviewNote review={review} />
+      </section>
+      <details className="rounded-md border border-line px-3 py-2">
+        <summary className="cursor-pointer text-[13px] font-medium text-ink">
+          The result ({answers === 1 ? "1 answer" : `${String(answers)} answers`})
+        </summary>
+        {answers === 0 ? (
+          <p className="mt-2 text-[13px] text-muted">The last step gave no answers.</p>
+        ) : (
+          <ol className="mt-2 flex flex-col gap-2.5">
+            {result.answers.map((a, n) => (
+              <li key={n}>
+                <p className="text-[13px] font-medium text-ink">{a.title}</p>
+                <p className="text-[13px] whitespace-pre-wrap text-body">{a.body}</p>
+              </li>
+            ))}
+          </ol>
+        )}
+      </details>
+      {decided === null ? (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={BTN_PRIMARY}
+            disabled={busy}
+            aria-label={`Accept: ${result.chain_name}`}
+            onClick={() => {
+              onDecide("accepted");
+            }}
+          >
+            <Check className="size-4" aria-hidden="true" />
+            Accept
+          </button>
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy}
+            aria-label={`Set aside: ${result.chain_name}`}
+            onClick={() => {
+              onDecide("set_aside");
+            }}
+          >
+            <Archive className="size-4" aria-hidden="true" />
+            Set aside
+          </button>
+        </div>
+      ) : (
+        <p className="text-[13px] text-muted">{decided}</p>
+      )}
+    </>
+  );
+}

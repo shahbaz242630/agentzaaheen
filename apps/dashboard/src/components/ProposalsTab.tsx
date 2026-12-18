@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "../api";
+import { ChainResultsPanel } from "./ChainResultsPanel";
 import { EmailDraftsPanel } from "./EmailDraftsPanel";
 import { ProposalsPanel } from "./ProposalsPanel";
 import { LINK_BUTTON } from "./ui/controlStyles";
 
 // The Proposals tab (V1 review, Chairman 12 Dec): one place in each workspace for everything waiting for the
-// Chairman's yes or no. Today that is what agents proposed to do and the email replies they drafted; each keeps
-// its own approve step (Windows Hello where the golden rule asks), unchanged. Home's Action required and the
+// Chairman's yes or no. Today that is what agents proposed to do, the email replies they drafted and the chains'
+// results with the Board reviewer's note (ADR-049 slice d); each keeps its own approve step (Windows Hello where
+// the golden rule asks; none for a chain result, as nothing leaves), unchanged. Home's Action required and the
 // Email tab lead here.
 
 // How many wait in a workspace's Proposals tab, for its count badge: ``null`` while unknown. Each part can be
@@ -15,20 +17,20 @@ import { LINK_BUTTON } from "./ui/controlStyles";
 export interface Waiting {
   proposals: number | null;
   drafts: number | null;
+  chainResults: number | null;
 }
 
-// Without the database there can be no proposals or drafts: that is none waiting, not a failure.
+// Without the database there can be no proposals, drafts or chain results: that is none waiting, not a failure.
+const WITHOUT_DATABASE = new Set(["proposals.read_only", "email_draft.read_only", "chain_result.not_connected"]);
 function noneWithoutDatabase(failure: unknown): number | null {
-  return failure instanceof ApiError && (failure.code === "proposals.read_only" || failure.code === "email_draft.read_only")
-    ? 0
-    : null;
+  return failure instanceof ApiError && failure.code !== null && WITHOUT_DATABASE.has(failure.code) ? 0 : null;
 }
 
 type Seen = { slug: string } & Waiting;
 
 // One part of one workspace's count; a count from another workspace starts that workspace afresh.
 function told(was: Seen, slug: string, part: keyof Waiting, n: number | null): Seen {
-  const base = was.slug === slug ? was : { slug, proposals: null, drafts: null };
+  const base = was.slug === slug ? was : { slug, proposals: null, drafts: null, chainResults: null };
   return { ...base, [part]: n };
 }
 
@@ -36,8 +38,9 @@ export function useWaiting(slug: string): {
   waiting: Waiting;
   setProposals: (n: number) => void;
   setDrafts: (n: number) => void;
+  setChainResults: (n: number) => void;
 } {
-  const [seen, setSeen] = useState<Seen>({ slug, proposals: null, drafts: null });
+  const [seen, setSeen] = useState<Seen>({ slug, proposals: null, drafts: null, chainResults: null });
   useEffect(() => {
     let live = true;
     const tell = (part: keyof Waiting, n: number | null) => {
@@ -61,6 +64,14 @@ export function useWaiting(slug: string): {
         tell("drafts", noneWithoutDatabase(failure));
       },
     );
+    api.chainResults(slug).then(
+      (found) => {
+        tell("chainResults", found.connected ? found.undecided : 0);
+      },
+      (failure: unknown) => {
+        tell("chainResults", noneWithoutDatabase(failure));
+      },
+    );
     return () => {
       live = false;
     };
@@ -77,14 +88,22 @@ export function useWaiting(slug: string): {
     },
     [slug],
   );
+  const setChainResults = useCallback(
+    (n: number) => {
+      setSeen((was) => told(was, slug, "chainResults", n));
+    },
+    [slug],
+  );
   const waiting: Waiting =
-    seen.slug === slug ? { proposals: seen.proposals, drafts: seen.drafts } : { proposals: null, drafts: null };
-  return { waiting, setProposals, setDrafts };
+    seen.slug === slug
+      ? { proposals: seen.proposals, drafts: seen.drafts, chainResults: seen.chainResults }
+      : { proposals: null, drafts: null, chainResults: null };
+  return { waiting, setProposals, setDrafts, setChainResults };
 }
 
 // The badge's number: everything known to wait (an unknown part adds nothing).
 export function waitingTotal(waiting: Waiting): number {
-  return (waiting.proposals ?? 0) + (waiting.drafts ?? 0);
+  return (waiting.proposals ?? 0) + (waiting.drafts ?? 0) + (waiting.chainResults ?? 0);
 }
 
 interface Props {
@@ -96,10 +115,20 @@ interface Props {
   drafts: number | null;
   onProposals: (n: number) => void;
   onDrafts: (n: number) => void;
+  onChainResults?: ((n: number) => void) | undefined;
   onSetUpNames?: (() => void) | undefined;
 }
 
-export function ProposalsTab({ slug, name, hasMailbox, drafts, onProposals, onDrafts, onSetUpNames }: Props) {
+export function ProposalsTab({
+  slug,
+  name,
+  hasMailbox,
+  drafts,
+  onProposals,
+  onDrafts,
+  onChainResults,
+  onSetUpNames,
+}: Props) {
   const showDrafts = hasMailbox !== false || (drafts ?? 0) > 0;
   return (
     <div className="grid gap-3">
@@ -118,6 +147,7 @@ export function ProposalsTab({ slug, name, hasMailbox, drafts, onProposals, onDr
           onWaiting={onDrafts}
         />
       )}
+      <ChainResultsPanel key={`chain-results-${slug}`} slug={slug} name={name} onWaiting={onChainResults} />
     </div>
   );
 }

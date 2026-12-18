@@ -6,6 +6,7 @@ import pytest
 
 from agentzaaheen.core.broker import BrokerErrorCode
 from agentzaaheen.core.llm_gateway.ask import DECLINED, UNREACHABLE
+from agentzaaheen.core.llm_gateway.board_review import SKIP_CODES
 from agentzaaheen.core.llm_gateway.route import Refusal
 from agentzaaheen.core.metrics import Freshness, KeyHealth
 from agentzaaheen.core.net import RETRY_BUSY, RETRY_SERVER_ERROR, NetErrorCode
@@ -44,6 +45,8 @@ RAISED = sorted(
     | {AskVerdict.NO_MODEL.value, AskVerdict.BUSY.value, AskVerdict.UNKNOWN_ROLE.value}
     # a chain's schedule that is not a time and 1 to 7 weekdays (ADR-049 slice c)
     | {ChainVerdict.BAD_SCHEDULE.value}
+    # why the Board reviewer did not review a finished chain run (its "Not reviewed" note, ADR-049 slice d)
+    | set(SKIP_CODES)
 )
 
 

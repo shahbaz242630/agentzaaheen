@@ -72,6 +72,7 @@ from agentzaaheen.core.api.agent_chains import AgentChainsApi, chain_routes
 from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.alert_keys import AlertKeysApi, alert_key_routes
 from agentzaaheen.core.api.board import WorkspaceBoard, board_routes
+from agentzaaheen.core.api.chain_results import ChainResultsApi, chain_result_routes
 from agentzaaheen.core.api.chat_allow import ChatAllowApi, chat_allow_routes, open_card
 from agentzaaheen.core.api.chat_stream import (
     STREAM_HEADERS,
@@ -672,6 +673,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folders: LaptopFolders | None = None,
     asking: AgentAsk | None = None,
     chains: AgentChainsApi | None = None,
+    chain_results: ChainResultsApi | None = None,
     session: SessionGate | None = None,
     owner: Owner | None = None,
     knowledge: KnowledgeSearch | None = None,
@@ -871,6 +873,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)
     chain_routes(app, chains, _refuse_foreign)  # agent chains on the Agents tab (ADR-049 slice b)
+    chain_result_routes(app, chain_results, _refuse_foreign)  # chain results on the Proposals tab (slice d)
     chat_thread_routes(app, chats, _refuse_foreign)
     settings_routes(app, settings, _refuse_foreign, site_address)
     model_host_routes(app, model_hosts, _refuse_foreign, rereading)

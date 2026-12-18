@@ -44,6 +44,9 @@ class Switches:
     async def agent_control(self) -> Any:
         raise AssertionError("not needed")
 
+    async def chain_results(self) -> Any:
+        raise AssertionError("not needed")
+
     async def agent_chains(self, workspace_id: UUID) -> Any:
         raise AssertionError("not needed")
 

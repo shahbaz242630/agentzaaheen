@@ -74,6 +74,9 @@ DOORS = {
     # Agent chains (ADR-049 slice b): the workspace comes from the API door's address; a chain, its steps'
     # agents and its runs' tasks are read and kept only behind that workspace's wall.
     "src/agentzaaheen/core/policy/chains.py",
+    # Chain results and their Board reviews (ADR-049 slice d): the workspace comes from the API door's
+    # address; a review, its chain, task and answers are read, and a decision kept, only behind that wall.
+    "src/agentzaaheen/core/policy/chain_results.py",
     # The Claude key's slot: always the fixed Agent Zaaheen workspace (Chairman, 25 Oct 2026), never chosen.
     "tools/vault_key.py",
     # Our model's key, sealed by the server's one-time import (--model-key): that same fixed Agent Zaaheen

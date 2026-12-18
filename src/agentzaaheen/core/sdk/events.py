@@ -820,6 +820,46 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Check that the database is running, then press Run now again if the work is still needed.",
         explains="code",
     ),
+    # ADR-049 slice d: the Board reviewer's note on a finished chain run (codes and counts only, never the
+    # task, the answers or the reviewer's words)
+    "chain_reviewed": LogEvent(
+        "info",
+        what="The Board reviewer read the result of an agent chain run of {workspace} (chain run {run_id}) "
+        "and said {verdict}, with {count} points.",
+        why="The chain's last step finished; the reviewer advises once per run and never approves anything.",
+        next="An owner or admin accepts the result or sets it aside on the Proposals tab.",
+    ),
+    "chain_review_skipped": LogEvent(
+        "info",
+        what="The result of an agent chain run of {workspace} was not reviewed (chain run {run_id}).",
+        explains="code",
+    ),
+    "chain_review_failed": LogEvent(
+        "warning",
+        what="The Board reviewer's note on an agent chain run of {workspace} was not kept (chain run "
+        "{run_id}).",
+        why="The database did not answer; the run's result itself is kept on its task.",
+        next="Check that the database is running; the next chain run is reviewed again.",
+        explains="code",
+    ),
+    "board_review_refused": LogEvent(
+        "info",
+        what="A review for {model} was not sent: the model gate refused it.",
+        why="Every cloud call is checked first for secrets, customer data and the monthly spend cap; "
+        "nothing is trimmed and nothing goes to another model instead.",
+        explains="code",
+    ),
+    "board_review_unreachable": LogEvent(
+        "warning",
+        what="The Board reviewer could not reach {model}.",
+        explains="code",
+    ),
+    "chain_result_decided": LogEvent(
+        "info",
+        what="A decision on an agent chain run's result of {workspace} ended as {verdict}.",
+        why="An owner or admin accepts a chain's result or sets it aside; nothing is sent either way, and "
+        "the audit log keeps the same decision.",
+    ),
     # ADR-049 slice c: chains started on their own schedule (codes and counts only, never a chain's words)
     "chain_schedule_started": LogEvent(
         "info",

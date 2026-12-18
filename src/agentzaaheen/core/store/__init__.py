@@ -75,6 +75,7 @@ from agentzaaheen.core.store.board import (
     by_person,
 )
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, Bookmarks
+from agentzaaheen.core.store.chain_reviews import ChainReview, ChainReviews, ResultDecision, ReviewVerdict
 from agentzaaheen.core.store.chats import MAX_TURNS, ChatRows, ChatThread, KeptTurn, SealedTurn, Sealer
 from agentzaaheen.core.store.connections import AllConnections, ConnectionRow, Connections
 from agentzaaheen.core.store.custom_mcp import (
@@ -226,6 +227,8 @@ __all__ = [
     "CallRow",
     "CallTokens",
     "ChainLink",
+    "ChainReview",
+    "ChainReviews",
     "ChainState",
     "Change",
     "ChatRows",
@@ -294,7 +297,9 @@ __all__ = [
     "RemoveOutcome",
     "RequestRow",
     "RequestStatus",
+    "ResultDecision",
     "RevenueRows",
+    "ReviewVerdict",
     "RoleVersion",
     "RoleVersionRows",
     "RunCalls",

@@ -89,7 +89,8 @@ const WAITING: Proposal = {
   agent: null,
 };
 
-// One waiting proposal and two reply drafts (a member's view: the count only); everything else fails.
+// One waiting proposal, two reply drafts (a member's view: the count only) and one chain result waiting for a
+// decision; everything else fails.
 function waitingServer() {
   vi.stubGlobal(
     "fetch",
@@ -101,17 +102,20 @@ function waitingServer() {
         const page = { waiting: 2, may_read: false, sending: "", drafts: [] };
         return Promise.resolve(new Response(JSON.stringify(page), { status: 200 }));
       }
+      if (path === "/api/workspaces/shop/chain-results") {
+        return Promise.resolve(new Response(JSON.stringify({ connected: true, undecided: 1, results: [] }), { status: 200 }));
+      }
       return Promise.resolve(new Response("{}", { status: 500 }));
     }),
   );
 }
 
 describe("the Proposals tab", () => {
-  it("shows how many wait on the tab itself: proposals and reply drafts together", async () => {
+  it("shows how many wait on the tab itself: proposals, reply drafts and chain results together", async () => {
     waitingServer();
     render(<Harness />);
-    const tab = await screen.findByRole("tab", { name: "Proposals, 3 waiting" });
-    expect(tab).toHaveTextContent("3");
+    const tab = await screen.findByRole("tab", { name: "Proposals, 4 waiting" });
+    expect(tab).toHaveTextContent("4");
   });
 
   it("shows no count when nothing waits, or while it cannot be read", () => {
@@ -119,11 +123,12 @@ describe("the Proposals tab", () => {
     expect(screen.getByRole("tab", { name: "Proposals" })).toHaveTextContent(/^Proposals$/);
   });
 
-  it("holds the agents' proposals and the email reply drafts in one place", async () => {
+  it("holds the agents' proposals, the email reply drafts and the chain results in one place", async () => {
     waitingServer();
     render(<Harness start="proposals" />);
     expect(await screen.findByRole("region", { name: "Agent proposals" })).toBeInTheDocument();
     expect(await screen.findByRole("region", { name: "Email reply drafts" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Chain results" })).toBeInTheDocument();
   });
 
   it("leaves one line on the Email tab that leads to the reply drafts in Proposals", async () => {
