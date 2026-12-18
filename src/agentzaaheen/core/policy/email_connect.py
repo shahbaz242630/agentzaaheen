@@ -56,6 +56,13 @@ the grant must equal exactly that set, and the mailbox row remembers the choice
 (``shared_read``) for every refresh. Without the tick nothing changes: the grant must be the
 reader's scopes alone, so ``Mail.Read.Shared`` is one too many and refused.
 
+**Replying from shared mailboxes (ADR-SEC-002 amendment b).** When the reader reads shared
+mailboxes (``shared_read``), the **owner** may add the sender with "Also reply from shared
+mailboxes" (the same owner-only operation, the passkey signing ``...:sender:shared``). The
+sender's sign-in then asks for the send scopes and delegated ``Mail.Send.Shared``; the grant
+must equal exactly that set, both ways, and the sender row remembers the choice
+(``shared_send``) for every refresh. Without the tick ``Mail.Send.Shared`` is one too many.
+
 Access tokens live in memory for one call and are never logged; the policy layer
 never talks to the network or the vault itself (all handed in).
 """
@@ -95,7 +102,7 @@ from agentzaaheen.core.sdk.email import (
     judge_grant,
     microsoft_tenant,
 )
-from agentzaaheen.core.sdk.email_send import SENDER_SCOPES, id_token_email
+from agentzaaheen.core.sdk.email_send import id_token_email, sender_scopes, shared_send_offered
 from agentzaaheen.core.store import ConnectionRow, Connections, Database, SlotKey
 from agentzaaheen.core.store.db import Connection
 from agentzaaheen.core.store.email import EmailMessages, Mailboxes, MailboxRow, start_in
@@ -162,6 +169,10 @@ class OAuthVerdict(StrEnum):
     SENDER_MISMATCH = "email.sender_mismatch"
     # "Also read shared mailboxes" was ticked for a service that has no such choice (ADR-SEC-020).
     SHARED_NOT_OFFERED = "connections.shared_not_offered"
+    # "Also reply from shared mailboxes" (ADR-SEC-002 amendment b): a service with no such choice, or a reader
+    # that does not read shared mailboxes.
+    SHARED_SEND_NOT_OFFERED = "connections.shared_send_not_offered"
+    SHARED_SEND_NEEDS_READ = "connections.shared_send_needs_read"
 
 
 SAYS: dict[OAuthVerdict, str] = {
@@ -218,6 +229,11 @@ SAYS: dict[OAuthVerdict, str] = {
     "came to.",
     OAuthVerdict.SHARED_NOT_OFFERED: "This service cannot read shared mailboxes, so nothing was started. "
     "Connect it without 'Also read shared mailboxes'.",
+    OAuthVerdict.SHARED_SEND_NOT_OFFERED: "This service cannot reply from shared mailboxes, so nothing was "
+    "started. Add the sender without 'Also reply from shared mailboxes'.",
+    OAuthVerdict.SHARED_SEND_NEEDS_READ: "Replying from shared mailboxes needs the mailbox connected with "
+    "'Also read shared mailboxes' first, so nothing was saved. Reconnect it with that ticked, then add the "
+    "sender again.",
 }
 _SCOPE_REFUSALS = {
     ScopeVerdict.EXTRA: OAuthVerdict.SCOPES_EXTRA,
@@ -252,10 +268,12 @@ MICROSOFT_SAYS: dict[OAuthVerdict, str] = {
     OAuthVerdict.SENDER_STARTED: "Sign in at Microsoft with the same mailbox and allow sending only. You "
     "come back here afterwards.",
     OAuthVerdict.SENDER_SCOPES_EXTRA: "Microsoft gave more than sending (the app asked for another "
-    "permission), so nothing was saved. The sender may hold only Mail.Send, User.Read and offline_access.",
-    OAuthVerdict.SENDER_SCOPES_MISSING: "Microsoft did not give sending access, so nothing was saved. Add "
-    "the delegated permission Mail.Send to the app (an admin may need to grant it), then add the sender "
-    "again.",
+    "permission), so nothing was saved. The sender may hold only Mail.Send, User.Read and offline_access "
+    "(and Mail.Send.Shared only with 'Also reply from shared mailboxes' ticked). If the extra one is "
+    "Mail.Send.Shared and you want replies from shared mailboxes, add the sender again with that ticked.",
+    OAuthVerdict.SENDER_SCOPES_MISSING: "Microsoft did not give all the sending access asked for, so nothing "
+    "was saved. Add the delegated permission Mail.Send to the app (and Mail.Send.Shared if you ticked 'Also "
+    "reply from shared mailboxes'; an admin may need to grant it), then add the sender again.",
     OAuthVerdict.SENDER_NO_ADDRESS: "Microsoft did not say which address signed in, so nothing was saved.",
 }
 # Microsoft's own reason for a refused sign-in (the AADSTS number in its error_description), in plain words.
@@ -437,14 +455,18 @@ def oauth_purpose(  # noqa: PLR0913  # what the touch signs: each part of the si
     return f"{purpose}:shared" if shared else purpose
 
 
-def sender_purpose(workspace_id: UUID, connector: str, client_id: str, tenant: str | None = None) -> str:
+def sender_purpose(
+    workspace_id: UUID, connector: str, client_id: str, tenant: str | None = None, *, shared: bool = False
+) -> str:
     """What Windows Hello signs to add a sender beside a reader: this project, connector and its OAuth client.
 
     The sender signs in with the reader's own client (its secret is already sealed), so only the client id
-    (in its directory, for Microsoft) is signed, and ``:sender`` marks what the touch allows.
+    (in its directory, for Microsoft) is signed, and ``:sender`` marks what the touch allows. The owner's
+    "Also reply from shared mailboxes" is signed as ``:shared`` at the end (ADR-SEC-002 amendment b).
     """
     client = client_id if tenant is None else f"{tenant}/{client_id}"
-    return f"step:conn:{workspace_id}:{connector}:{_short(client)}:sender"
+    purpose = f"step:conn:{workspace_id}:{connector}:{_short(client)}:sender"
+    return f"{purpose}:shared" if shared else purpose
 
 
 def session_binding(session_token: str | None) -> str:
@@ -499,7 +521,9 @@ class Pending:
     expires_at: datetime | None = None
     tenant: str | None = None  # the Microsoft directory signed with the client (None for Google)
     role: Literal["reader", "sender"] = "reader"  # a sender is added beside a live reader (ADR-SEC-002)
-    shared: bool = False  # the owner's "Also read shared mailboxes" (ADR-SEC-020): signed with the start
+    # The owner's "Also read shared mailboxes" (ADR-SEC-020) for a reader, or "Also reply from shared
+    # mailboxes" (ADR-SEC-002 amendment b) for a sender: signed with the start.
+    shared: bool = False
 
 
 class OAuthStates:
@@ -565,6 +589,10 @@ class MailStatus:
     # Its sender beside the reader (ADR-SEC-002): its status and last check's code; None: never connected.
     sender_status: str | None = None
     sender_check_code: str | None = None
+    # Whether the reader reads shared mailboxes (ADR-SEC-020) and its sender may reply from them (ADR-SEC-002
+    # amendment b): the card offers "Also reply from shared mailboxes" only with the first.
+    shared_read: bool = False
+    sender_shared: bool = False
 
 
 class OAuthControl:
@@ -624,6 +652,8 @@ class OAuthControl:
                 classes=classes,
                 sender_status=None if sender is None else sender.status,
                 sender_check_code=None if sender is None else sender.last_check_code,
+                shared_read=mailbox is not None and mailbox.shared_read,
+                sender_shared=sender is not None and sender.shared_send,
             )
         return out
 
@@ -906,16 +936,19 @@ class OAuthControl:
 
     # ---- the sender beside a reader (ADR-SEC-002 rule 1)
 
-    async def sender_options(self, connector: str) -> dict[str, object]:
-        """Options for Windows Hello to sign adding a sender to this mailbox, if it may be added now."""
-        checked = await self._sender_checked(connector)
+    async def sender_options(self, connector: str, *, shared: bool = False) -> dict[str, object]:
+        """Options for Windows Hello to sign adding a sender to this mailbox, if it may be added now.
+
+        ``shared``: the owner's "Also reply from shared mailboxes" (ADR-SEC-002 amendment b), signed too.
+        """
+        checked = await self._sender_checked(connector, shared=shared)
         if isinstance(checked, OAuthVerdict):
             raise PasskeyError(checked.value)
         if self._passkeys is None or self._sealer is None:
             raise PasskeyError(OAuthVerdict.NO_VAULT.value)
         _plan, client_id, tenant = checked
         return await self._passkeys.step_up_options(
-            sender_purpose(self._workspace, connector, client_id, tenant)
+            sender_purpose(self._workspace, connector, client_id, tenant, shared=shared)
         )
 
     async def start_sender(  # noqa: PLR0911, PLR0913  # one return per reason; the signature, who, where
@@ -928,29 +961,35 @@ class OAuthControl:
         now: datetime,
         redirect_uri: str,
         binding: str,
+        shared: bool = False,
     ) -> OAuthOutcome:
-        """Start the sender's sign-in once Windows Hello signed it: the provider's page, to send only."""
+        """Start the sender's sign-in once Windows Hello signed it: the provider's page, to send only.
+
+        ``shared``: the owner's "Also reply from shared mailboxes" (ADR-SEC-002 amendment b); the owner's
+        alone, only beside a reader that reads shared mailboxes; the sign-in then asks for
+        ``Mail.Send.Shared`` too.
+        """
         action, actor = "connections.sender_start", principal.actor
-        operation = Operation.CONNECT_EMAIL_SENDER
-        if not authorize(principal.role, operation, channel, step_up_at=now, now=now).allowed:
+        if not self._may_add_sender(principal, channel, now, now, shared=shared):
             return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
         if credential is None:
             return OAuthOutcome(OAuthVerdict.NEEDS_PASSKEY, SAYS[OAuthVerdict.NEEDS_PASSKEY])
         if not self._limiter.allow(self._tenant, now):
             return await self._refused(action, OAuthVerdict.RATE_LIMITED, actor, connector, now)
-        checked = await self._sender_checked(connector)
+        checked = await self._sender_checked(connector, shared=shared)
         if isinstance(checked, OAuthVerdict):
             return await self._refused(action, checked, actor, connector, now)
         plan, client_id, tenant = checked
         if self._passkeys is None or self._sealer is None:
             return await self._refused(action, OAuthVerdict.NO_VAULT, actor, connector, now)
         signed = await self._passkeys.step_up(
-            sender_purpose(self._workspace, connector, client_id, tenant), credential, by=principal
-        )
+            sender_purpose(self._workspace, connector, client_id, tenant, shared=shared), credential,
+            by=principal,
+        )  # fmt: skip
         if signed is None:
             return await self._refused(action, OAuthVerdict.PASSKEY_FAILED, actor, connector, now)
         judged = max(now, signed)  # the signature was made after this request began: never "in the future"
-        if not authorize(principal.role, operation, channel, step_up_at=signed, now=judged).allowed:
+        if not self._may_add_sender(principal, channel, signed, judged, shared=shared):
             return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
         secret = await self._opener(self._slot(connector, SECRET_SLOT))
         if secret is None:  # the reader's client secret will not open: it needs reconnecting
@@ -959,7 +998,7 @@ class OAuthControl:
         pending = Pending(
             tenant_id=self._tenant, workspace_id=self._workspace, connector=connector, actor=actor,
             binding=binding, client_id=client_id, client_secret=secret, verifier=verifier,
-            redirect_uri=redirect_uri, signed_at=signed, tenant=tenant, role="sender",
+            redirect_uri=redirect_uri, signed_at=signed, tenant=tenant, role="sender", shared=shared,
         )  # fmt: skip
         state = self._states.put(pending, now)
         if state is None:
@@ -967,28 +1006,45 @@ class OAuthControl:
         url = plan.provider_for(tenant).authorize_url(
             client_id=client_id,
             redirect_uri=redirect_uri,
-            scopes=SENDER_SCOPES[plan.provider_name],
+            scopes=sender_scopes(plan.provider_name, shared=shared),
             state=state,
             challenge=challenge,
         )
-        await self._audit(action, OAuthVerdict.SENDER_STARTED, actor, connector, now)
+        await self._audit(action, OAuthVerdict.SENDER_STARTED, actor, connector, now, shared=shared)
         say(self._log, "email_sender_started", source=connector, project=self._project, actor=actor)
         return OAuthOutcome(
             OAuthVerdict.SENDER_STARTED, says(OAuthVerdict.SENDER_STARTED, plan.provider_name), url
         )
 
-    async def _sender_checked(self, connector: str) -> tuple[OAuthPlan, str, str | None] | OAuthVerdict:
+    def _may_add_sender(
+        self, principal: Principal, channel: Channel, signed: datetime, now: datetime, *, shared: bool
+    ) -> bool:
+        """Adding a sender: an admin's with a passkey; "Also reply from shared mailboxes" the owner's too."""
+        operations = [Operation.CONNECT_EMAIL_SENDER]
+        if shared:
+            operations.append(Operation.ADD_SHARED_MAILBOX)
+        return all(
+            authorize(principal.role, op, channel, step_up_at=signed, now=now).allowed for op in operations
+        )
+
+    async def _sender_checked(  # noqa: PLR0911  # one return per reason
+        self, connector: str, *, shared: bool = False
+    ) -> tuple[OAuthPlan, str, str | None] | OAuthVerdict:
         """The plan, the reader's client id and directory, or why a sender cannot be added now."""
         plan = self._plans(connector)
         if plan is None or plan.connector != connector or plan.spec.oauth is None:
             return OAuthVerdict.UNKNOWN_CONNECTOR
         if plan.spec.applies_to != "any" and self._project not in plan.spec.applies_to:
             return OAuthVerdict.NOT_FOR_PROJECT
+        if shared and not shared_send_offered(plan.provider_name):
+            return OAuthVerdict.SHARED_SEND_NOT_OFFERED
         row = await self._connections.get(connector)
         client_id = None if row is None else row.settings.get("client_id")
         mailbox = await Mailboxes(self._scope).get(connector)
         if row is None or row.status != "live" or not isinstance(client_id, str) or mailbox is None:
             return OAuthVerdict.SENDER_NEEDS_READER
+        if shared and not mailbox.shared_read:  # offered only together with "Also read shared mailboxes"
+            return OAuthVerdict.SHARED_SEND_NEEDS_READ
         sender = await EmailSenders(self._scope).get(connector)
         if sender is not None and sender.status == "live":
             return OAuthVerdict.SENDER_ALREADY
@@ -1001,7 +1057,11 @@ class OAuthControl:
         """The sender's proof: exact send scopes, a lasting token, the mailbox's own address; then kept."""
         action, connector = "connections.sender_finish", plan.connector
         provider, tenant = plan.provider_name, pending.tenant
-        asked = SENDER_SCOPES[provider]
+        if pending.shared and not shared_send_offered(provider):  # pragma: no cover  # refused at the start
+            await self._revoke(plan, grant.refresh_token or grant.access_token, connector, tenant)
+            return await self._refused(action, OAuthVerdict.SHARED_SEND_NOT_OFFERED, actor, connector, now)
+        # Exactly what this sign-in asked for, both ways (ADR-SEC-002 amendment b).
+        asked = sender_scopes(provider, shared=pending.shared)
         verdict = judge_grant(provider, asked, grant.scopes)
         if verdict is not ScopeVerdict.EXACT:
             revoked = await self._revoke(plan, grant.refresh_token or grant.access_token, connector, tenant)
@@ -1009,7 +1069,7 @@ class OAuthControl:
             say(self._log, "email_scope_refused", source=connector, project=self._project,
                 reason=verdict.value, stage="sender connect")  # fmt: skip
             await self._audit("email.scope_refused", refused, actor, connector, now, scopes=verdict.value,
-                              revoked=revoked, role=SENDER)  # fmt: skip
+                              revoked=revoked, role=SENDER, shared=pending.shared)  # fmt: skip
             return OAuthOutcome(refused, says(refused, provider))
         if grant.refresh_token is None:
             await self._revoke(plan, grant.access_token, connector, tenant)
@@ -1023,10 +1083,16 @@ class OAuthControl:
             refusal = OAuthVerdict.SENDER_NEEDS_READER
         elif address != mailbox.address:
             refusal = OAuthVerdict.SENDER_MISMATCH
+        elif (
+            pending.shared and not mailbox.shared_read
+        ):  # the reader was connected again without it meanwhile
+            refusal = OAuthVerdict.SHARED_SEND_NEEDS_READ
         if refusal is not None:
             await self._revoke(plan, grant.refresh_token, connector, tenant)
             return await self._refused(action, refusal, actor, connector, now)
-        return await self._store_sender(plan, grant.refresh_token, str(address), actor=actor, now=now)
+        return await self._store_sender(
+            plan, grant.refresh_token, str(address), actor=actor, now=now, shared=pending.shared
+        )
 
     async def _sender_address(
         self, plan: OAuthPlan, pending: Pending, grant: TokenGrant, now: datetime
@@ -1039,8 +1105,8 @@ class OAuthControl:
         except SourceError:
             return None
 
-    async def _store_sender(
-        self, plan: OAuthPlan, refresh: SecretStr, address: str, *, actor: str, now: datetime
+    async def _store_sender(  # noqa: PLR0913  # what was proven, then who, when and the choice
+        self, plan: OAuthPlan, refresh: SecretStr, address: str, *, actor: str, now: datetime, shared: bool
     ) -> OAuthOutcome:
         """Seal the sender's token as ``oauth_sender``, write it live and audit, in one transaction."""
         if self._sealer is None:  # pragma: no cover  # checked before the sign-in started
@@ -1051,10 +1117,11 @@ class OAuthControl:
             access="read_write",
         )  # fmt: skip
         draft = self._draft("email.sender_connected", OAuthVerdict.SENDER_DONE, actor, connector, now,
-                            scopes=ScopeVerdict.EXACT.value)  # fmt: skip
+                            scopes=ScopeVerdict.EXACT.value, shared=shared)  # fmt: skip
         kept = await EmailSenders(self._scope).connect(
-            connector, address=address, sealed=sealed, by=actor, at=now, audit=self._ledger.chained(draft)
-        )
+            connector, address=address, sealed=sealed, by=actor, at=now, audit=self._ledger.chained(draft),
+            shared_send=shared,
+        )  # fmt: skip
         if not kept:  # the reader stopped meanwhile: nothing was written
             await self._revoke(plan, refresh, connector, None)
             return await self._refused("connections.sender_finish", OAuthVerdict.SENDER_NEEDS_READER, actor,

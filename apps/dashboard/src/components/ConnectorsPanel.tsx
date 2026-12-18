@@ -343,20 +343,50 @@ interface SenderProps {
   where: string;
   busy: boolean;
   canSign: boolean;
-  onAdd: () => void;
+  onAdd: (shared: boolean) => void;
   onStop: () => void;
+}
+
+// Replying from an Outlook connection's shared mailboxes (ADR-SEC-002 amendment b): offered only beside a reader
+// that reads them; the sender then also asks for Mail.Send.Shared, and Exchange decides who may send as which.
+export function sharedSenderWords(live: boolean, senderShared: boolean): string {
+  if (live && senderShared)
+    return "Replies to emails of the shared mailboxes go from that same shared mailbox, after the same passkey approval.";
+  if (live)
+    return "Replies to emails of the shared mailboxes are not sent from here. To send them, the owner disconnects the sender and adds it again with 'Also reply from shared mailboxes'.";
+  return "Only the owner can tick this. Tick it only if your app also has the delegated Mail.Send.Shared permission and the signed-in person has Send As on each shared mailbox (Exchange admin centre).";
 }
 
 // Only on a live signed-in mailbox card: Add sender (a passkey, then the provider's sign-in) or Disconnect sender.
 function SenderLine({ service, where, busy, canSign, onAdd, onStop }: SenderProps) {
+  const [shared, setShared] = useState(false);
   const mailbox = service.mailbox;
   if (service.write_proof !== "scopes" || service.status !== "live" || mailbox == null) return null;
   const sender = mailbox.sender ?? null;
   const live = sender === "live";
+  const offerShared = service.provider === "microsoft" && mailbox.shared_read === true;
   return (
     <div className="flex flex-col gap-1.5">
       <p className="text-xs text-muted">{sender === null ? senderGuide(service.provider) : (SENDER_WORDS[sender] ?? sender)}</p>
       {sender !== null && !live && <p className="text-xs text-muted">{senderGuide(service.provider)}</p>}
+      {offerShared && live && <p className="text-xs text-muted">{sharedSenderWords(true, mailbox.sender_shared === true)}</p>}
+      {offerShared && !live && (
+        <div className="text-xs text-ink">
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              checked={shared}
+              disabled={busy}
+              onChange={(event) => {
+                setShared(event.target.checked);
+              }}
+              className="mt-0.5 accent-brand"
+            />
+            Also reply from shared mailboxes
+          </label>
+          <p className="mt-1 text-muted">{sharedSenderWords(false, false)}</p>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {live ? (
           <button type="button" disabled={busy} aria-label={`Disconnect sender for ${where}`} onClick={onStop} className={BUTTON_GHOST}>
@@ -368,7 +398,9 @@ function SenderLine({ service, where, busy, canSign, onAdd, onStop }: SenderProp
             type="button"
             disabled={busy || !canSign}
             aria-label={`Add sender for ${where}`}
-            onClick={onAdd}
+            onClick={() => {
+              onAdd(offerShared && shared);
+            }}
             className={BUTTON_GHOST}
           >
             <Send className="size-3.5" aria-hidden="true" />
@@ -553,7 +585,7 @@ interface GridProps {
   onStart: (start: Start) => void;
   onDisconnect: (project: ProjectConnections, service: ConnectService) => void;
   onRemove: (project: ProjectConnections, service: ConnectService) => void;
-  onAddSender: (project: ProjectConnections, service: ConnectService) => void;
+  onAddSender: (project: ProjectConnections, service: ConnectService, shared: boolean) => void;
   onStopSender: (project: ProjectConnections, service: ConnectService) => void;
 }
 
@@ -659,8 +691,8 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove, onAddSende
                         where={where}
                         busy={busy}
                         canSign={canSign}
-                        onAdd={() => {
-                          onAddSender(project, service);
+                        onAdd={(shared) => {
+                          onAddSender(project, service, shared);
                         }}
                         onStop={() => {
                           onStopSender(project, service);
@@ -1850,16 +1882,16 @@ export function ConnectorsPanel({ canSign, navigate, startWith = null }: Props) 
             `${service.display_name} is disconnected from ${project.name}.${needsKey(service) ? " Its key was deleted." : ""}`,
           );
         }}
-        onAddSender={(project, service) => {
+        onAddSender={(project, service, shared) => {
           // Windows Hello signs adding a sender to this mailbox; then the browser goes to the provider's sign-in,
           // which comes back through the same finish as Connect. Nothing is kept until the grant is proven.
           setBusy(true);
           setProblem(null);
           setDone(null);
           withPasskeyIfNeeded(
-            () => api.senderStart(project.slug, service.connector),
-            () => api.senderOptions(project.slug, service.connector),
-            (credential) => api.senderStart(project.slug, service.connector, credential),
+            () => api.senderStart(project.slug, service.connector, undefined, shared),
+            () => api.senderOptions(project.slug, service.connector, shared),
+            (credential) => api.senderStart(project.slug, service.connector, credential, shared),
           ).then(
             (url) => {
               (navigate ?? leaveFor)(url);

@@ -1160,7 +1160,9 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       "/api/connections/eva/gmail/sender/options",
       "/api/connections/eva/gmail/sender/start",
     ]);
-    expect(sent(fetch)[2]?.body).toEqual({ credential: SIGNED });
+    expect(sent(fetch)[1]?.body).toEqual({ shared: false });
+    expect(sent(fetch)[2]?.body).toEqual({ credential: SIGNED, shared: false });
+    expect(screen.queryByRole("checkbox", { name: "Also reply from shared mailboxes" })).toBeNull(); // Gmail: none
     cleanup();
     const stopped = serve({
       "GET /api/connections": [[200, page(withSender)]],
@@ -1295,6 +1297,47 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
       credential: SIGNED,
     });
     expect(document.body.innerHTML).not.toContain(SECRET);
+  });
+
+  it("offers 'Also reply from shared mailboxes' only beside a reader of shared mailboxes, signed with the sender", async () => {
+    const credentials = windowsHello();
+    vi.stubGlobal("navigator", { credentials, clipboard: { writeText: vi.fn(() => Promise.resolve()) } });
+    vi.stubGlobal("location", { hostname: "localhost", port: "8765", origin: "http://localhost:8765" });
+    const navigate = vi.fn();
+    const box = { address: "team@example.com", read_today: 1, last_poll_at: null, last_poll_code: null, needs_reconnecting: false };
+    const plain = { ...OUTLOOK_OFF, status: "live" as const, mailbox: box };
+    serve({ "GET /api/connections": [[200, page(plain)]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByRole("button", { name: "Add sender for Outlook on Eva" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Also reply from shared mailboxes" })).toBeNull();
+    cleanup();
+    const reads = { ...plain, mailbox: { ...box, shared_read: true } };
+    const fetch = serve({
+      "GET /api/connections": [[200, page(reads)]],
+      "POST /api/connections/eva/outlook/sender/start": [NEEDS, [200, { url: SIGN_IN }]],
+      "POST /api/connections/eva/outlook/sender/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign navigate={navigate} />);
+    const tick = await screen.findByRole("checkbox", { name: "Also reply from shared mailboxes" });
+    expect(tick).not.toBeChecked();
+    expect(screen.getByText(/Mail\.Send\.Shared permission and the signed-in person has Send As/)).toBeInTheDocument();
+    await userEvent.click(tick);
+    await userEvent.click(screen.getByRole("button", { name: "Add sender for Outlook on Eva" }));
+    await waitFor(() => {
+      expect(navigate).toHaveBeenCalledWith(SIGN_IN);
+    });
+    expect(sent(fetch)[1]?.body).toEqual({ shared: true });
+    expect(sent(fetch)[2]?.body).toEqual({ credential: SIGNED, shared: true });
+    cleanup();
+    const replying = { ...reads, mailbox: { ...reads.mailbox, sender: "live", sender_check_code: "email.sender_ok", sender_shared: true } };
+    serve({ "GET /api/connections": [[200, page(replying)]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText(/Replies to emails of the shared mailboxes go from that same shared mailbox/)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Also reply from shared mailboxes" })).toBeNull();
+    cleanup();
+    serve({ "GET /api/connections": [[200, page({ ...replying, mailbox: { ...replying.mailbox, sender_shared: false } })]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText(/are not sent from here/)).toBeInTheDocument();
   });
 
   it("the small checks", () => {

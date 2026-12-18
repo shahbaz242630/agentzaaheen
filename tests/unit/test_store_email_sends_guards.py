@@ -185,7 +185,8 @@ def test_a_sender_is_kept_only_beside_a_live_reader_and_audited_in_the_same_tran
     order = [sql for sql, _ in conn.calls]
     assert any("INSERT INTO agentzaaheen.sealed_secrets" in sql for sql in order)
     upsert = conn.ran("INSERT INTO agentzaaheen.email_senders")[0]
-    assert upsert[2:] == ("gmail", "support@example.com", "user:x", AT, "email.sender_ok")
+    # the last value: shared_send (0066)
+    assert upsert[2:] == ("gmail", "support@example.com", "user:x", AT, "email.sender_ok", False)
     assert "audit_log" in order[-1]
 
 

@@ -2,7 +2,8 @@
 
 Both work in the one workspace of their handle (ADR-039):
 
-- :class:`EmailSenders`: the mailbox's **sender** connection, beside its reader.
+- :class:`EmailSenders`: the mailbox's **sender** connection, beside its reader (and
+  whether it may reply from shared mailboxes, ``shared_send``, 0066).
   :meth:`~EmailSenders.connect` seals the sender's refresh token (``oauth_sender``),
   writes the row ``live`` and the audit entry in one transaction, only while the
   reader is live; :meth:`~EmailSenders.stop` moves it to ``disconnected``,
@@ -75,6 +76,8 @@ class SenderRow:
     last_check_at: datetime | None
     last_check_code: str | None
     refresh_failures: int
+    # It asked for Mail.Send.Shared too: "Also reply from shared mailboxes" (0066, ADR-SEC-002 amendment b).
+    shared_send: bool = False
 
 
 @dataclass(frozen=True)
@@ -142,7 +145,7 @@ class NewSend:
 
 _SENDER_COLUMNS = """
 SELECT connector, address, status, connected_by, connected_at, changed_by, changed_at, last_check_at,
-    last_check_code, refresh_failures
+    last_check_code, refresh_failures, shared_send
 FROM agentzaaheen.email_senders WHERE tenant_id = $1 AND project_id = $2
 """
 _SENDER = _SENDER_COLUMNS + " AND connector = $3"
@@ -152,12 +155,13 @@ WHERE tenant_id = $1 AND project_id = $2 AND connector = $3 AND status = 'live'
 """
 _CONNECT_SENDER = """
 INSERT INTO agentzaaheen.email_senders AS s (tenant_id, project_id, connector, address, status, connected_by,
-    connected_at, changed_by, changed_at, last_check_at, last_check_code)
-VALUES ($1, $2, $3, $4, 'live', $5, $6, $5, $6, $6, $7)
+    connected_at, changed_by, changed_at, last_check_at, last_check_code, shared_send)
+VALUES ($1, $2, $3, $4, 'live', $5, $6, $5, $6, $6, $7, $8)
 ON CONFLICT (tenant_id, project_id, connector) DO UPDATE SET address = EXCLUDED.address, status = 'live',
     connected_by = EXCLUDED.connected_by, connected_at = EXCLUDED.connected_at,
     changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at,
-    last_check_at = EXCLUDED.last_check_at, last_check_code = EXCLUDED.last_check_code, refresh_failures = 0
+    last_check_at = EXCLUDED.last_check_at, last_check_code = EXCLUDED.last_check_code, refresh_failures = 0,
+    shared_send = EXCLUDED.shared_send
 RETURNING connector
 """
 # Stopping: disconnect from any state; the checks stop only a live (or failing) sender.
@@ -316,8 +320,12 @@ class EmailSenders:
         by: str,
         at: datetime,
         audit: AuditBuild,
+        shared_send: bool = False,
     ) -> bool:
-        """Seal the token, write the sender ``live``, audit: all or none. False if the reader is not live."""
+        """Seal the token, write the sender ``live``, audit: all or none. False if the reader is not live.
+
+        ``shared_send``: the grant was proven to hold ``Mail.Send.Shared`` too (ADR-SEC-002 amendment b).
+        """
         require_aware(at)
         name = check_connector(connector)
         _slot_here(self._key, name, sealed.slot)
@@ -325,7 +333,9 @@ class EmailSenders:
             if await conn.fetchval(_READER_LIVE, *self._key, name) is None:
                 return False
             await put_in(conn, sealed)
-            await conn.fetchval(_CONNECT_SENDER, *self._key, name, address, check_actor(by), at, SENDER_OK)
+            await conn.fetchval(
+                _CONNECT_SENDER, *self._key, name, address, check_actor(by), at, SENDER_OK, shared_send
+            )
             await append_in(conn, self._key[0], audit)
         return True
 

@@ -56,6 +56,7 @@ from agentzaaheen.core.sdk.email import (
 from agentzaaheen.core.store import Connections, Database, Scoped, SlotKey
 from agentzaaheen.core.store.connections import AuditBuild
 from agentzaaheen.core.store.email import Mailboxes, SharedAdded
+from agentzaaheen.core.store.email_sends import EmailSenders
 
 ADDED_ACTION = "email.shared_mailbox_added"
 REMOVED_ACTION = "email.shared_mailbox_removed"
@@ -153,6 +154,8 @@ class SharedConnection:
     opted_in: bool
     live: bool
     mailboxes: tuple[SharedRowView, ...] = ()
+    # Its sender is live and was added with "Also reply from shared mailboxes" (ADR-SEC-002 amendment b).
+    replies: bool = False
 
 
 @dataclass(frozen=True)
@@ -190,6 +193,11 @@ class _Ready:
 
 def _short(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:_HASH_CHARS]
+
+
+def mailbox_ref(address: str) -> str:
+    """A shared mailbox as the audit log names it: a short hash (the audit log never holds an address)."""
+    return _short(address)
 
 
 def shared_purpose(workspace_id: UUID, connector: str, change: Change, address: str) -> str:
@@ -255,6 +263,7 @@ class SharedMailboxes:
             mailboxes = Mailboxes(scope)
             box = await mailboxes.get(connector)
             listed = await mailboxes.shared(connector) if box is not None else []
+            sender = await EmailSenders(scope).get(connector) if box is not None else None
             found.append(
                 SharedConnection(
                     connector=connector,
@@ -264,6 +273,7 @@ class SharedMailboxes:
                     mailboxes=tuple(
                         SharedRowView(s.address, s.added_at, s.last_poll_at, s.last_poll_code) for s in listed
                     ),
+                    replies=sender is not None and sender.status == "live" and sender.shared_send,
                 )
             )
         return SharedPage(may_read=True, may_change=may_change, connections=tuple(found))
@@ -524,7 +534,7 @@ class SharedMailboxes:
         good = verdict in {SharedVerdict.ADDED, SharedVerdict.REMOVED}
         details: dict[str, str | int | bool | None] = {"verdict": verdict.value}
         if address is not None:  # which one, as a short hash: the audit log never holds an address
-            details["mailbox_ref"] = _short(address)
+            details["mailbox_ref"] = mailbox_ref(address)
         return AuditDraft(
             at=now,
             actor=actor,
@@ -549,5 +559,6 @@ __all__ = [
     "SharedProbe",
     "SharedRowView",
     "SharedVerdict",
+    "mailbox_ref",
     "shared_purpose",
 ]

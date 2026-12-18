@@ -61,6 +61,8 @@ class EmailSendsOut(_View):
     may_read: bool
     senders: dict[str, bool] = {}
     sends: tuple[SendOut, ...] = ()
+    # Which live senders may reply from shared mailboxes (ADR-SEC-002 amendment b).
+    shared_senders: dict[str, bool] = {}
 
 
 class SendOptionsOut(_View):
@@ -151,7 +153,10 @@ def email_send_routes(app: FastAPI, sends: EmailSendPages | None, refuse_foreign
             return EmailSendsOut(may_read=False)
         found = await stored(sends.page(workspace_id, principal))
         return EmailSendsOut(
-            may_read=found.may_read, senders=dict(found.senders), sends=tuple(_out(v) for v in found.sends)
+            may_read=found.may_read,
+            senders=dict(found.senders),
+            sends=tuple(_out(v) for v in found.sends),
+            shared_senders=dict(found.shared_senders),
         )
 
     @app.post("/api/workspaces/{slug}/email-sends/read", dependencies=[Depends(refuse_foreign)])

@@ -7,15 +7,20 @@ approves one ``email.draft`` proposal (an ``email_reply``) on the drafts page.
 
 1. **Who.** An owner or admin of that workspace; a severe (L4) draft the owner
    only (rule 3). The draft must still be proposed and must have passed the leak
-   check when it was made (a held draft is never approvable). An email that came to a **shared
-   mailbox** (ADR-SEC-020) is refused here, in code, before any network call
-   (``email.shared_mailbox_reply``): replies from shared mailboxes come later.
+   check when it was made (a held draft is never approvable).
 2. **Built by code.** The email answered is read from the store; its sender must
    equal the recipient frozen in the draft; the subject is ``Re: `` and the
    original's (control characters removed, at most 200 characters); From is the
    connected mailbox. Plain text, links only to allowed hosts, at most 5,000
    characters, no CC, BCC or attachments (none exist in the shape). The draft is at
    most 7 days old. A Gmail reply needs the original's Message-ID to thread.
+   **A shared mailbox's email (ADR-SEC-002 amendment b)** is answered from that shared
+   mailbox, the one recorded when it was read (never a request, the model or the draft):
+   only when the provider offers it (else ``email.shared_mailbox_reply``), the sender was
+   added with "Also reply from shared mailboxes" (``email.shared_send_not_connected``)
+   and the mailbox is still on the connection's shared list
+   (``email.shared_mailbox_not_listed``, checked again just before the send). The
+   passkey signs that mailbox too. Every other rule is the same.
 3. **The switches and the lists.** STOP ALL, the workspace's freeze and the drafting
    agent's pause; the sender and the reader both live and the sender's address the
    mailbox's; the customer-scoped leak check again with the **current** name list,
@@ -26,9 +31,11 @@ approves one ``email.draft`` proposal (an ``email_reply``) on the drafts page.
    ``step:email:{action-id}:{sha256(recipient, subject, body, thread ref)}``: one
    touch sends exactly that email once.
 5. **Again, with the network, before any send.** Both tokens refreshed and their
-   scopes still exactly the reader's and the sender's (a wider sender is stopped at
-   once and its token deleted); the thread not answered from our mailbox since the
-   email (``email.already_answered``).
+   scopes still exactly the reader's and the sender's, with ``Mail.Send.Shared``
+   exactly when the sender opted in (a wider sender is stopped at once and its token
+   deleted); the thread not answered from our mailbox (or that shared mailbox) since
+   the email (``email.already_answered``). Microsoft's 403 to a shared mailbox's reply
+   is ``email.shared_send_as_refused`` (no Send As in Exchange), never retried.
 6. **At most once (rule 6).** One transaction approves the proposal, writes the send
    ``approved`` then ``sending`` (caps counted again under a lock) and audits
    ``email.send_approved``; then the provider is asked once, never retried; then
@@ -71,6 +78,7 @@ from agentzaaheen.core.policy.email_connect import (
     OAuthProvider,
 )
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT, EMAIL_THREAD, body_problem
+from agentzaaheen.core.policy.email_shared import mailbox_ref
 from agentzaaheen.core.policy.ledger import Ledger, load_kill_switches
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.policy.reply_names import NoNamesConfirmed, ReplyNamesState, reply_names
@@ -81,13 +89,14 @@ from agentzaaheen.core.sdk.email_send import (
     MAX_SEND_CHARS,
     PROPOSAL_KEPT,
     RECIPIENT_DAILY_CAP,
-    SENDER_SCOPES,
     WORKSPACE_DAILY_CAP,
     ReplyMail,
     SendAnswer,
     recipient_hash,
     reply_subject,
     send_purpose,
+    sender_scopes,
+    shared_send_offered,
 )
 from agentzaaheen.core.store import Connections, Database, Records, Scoped, SlotKey
 from agentzaaheen.core.store.email import Mailboxes
@@ -149,8 +158,13 @@ class SendCode(StrEnum):
     ALREADY_ANSWERED = "email.already_answered"
     THREAD_UNREADABLE = "email.thread_unreadable"
     STANDBY = "email.standby"  # this copy is in standby (ADR-047): it sends nothing until the owner goes live
-    # The email came to a shared mailbox (ADR-SEC-020): no replies from those yet; never attempted.
+    # The email came to a shared mailbox (ADR-SEC-020) and this provider cannot reply from one: never tried.
     SHARED_MAILBOX = "email.shared_mailbox_reply"
+    # Replying from a shared mailbox (ADR-SEC-002 amendment b): the sender was not added with "Also reply from
+    # shared mailboxes"; the mailbox is no longer on the connection's shared list; Microsoft refused Send As.
+    SHARED_SEND_OFF = "email.shared_send_not_connected"
+    SHARED_NOT_LISTED = "email.shared_mailbox_not_listed"
+    SHARED_SEND_AS = "email.shared_send_as_refused"
     # How a send ended (``core.sdk.email_send``)
     SENT = "email.sent"
     PROVIDER_REFUSED = "email.provider_refused"
@@ -228,8 +242,17 @@ SAYS: dict[SendCode, str] = {
     SendCode.THREAD_UNREADABLE: "The conversation could not be found at the provider, so nothing was sent.",
     SendCode.STANDBY: "This copy is in standby, so it sends nothing. The owner presses Go live at the top of "
     f"the page when this copy should take over. {_COPY}",
-    SendCode.SHARED_MAILBOX: "This email came to a shared mailbox. Replies from shared mailboxes come later, "
-    f"so reply from Outlook itself. {_COPY}",
+    SendCode.SHARED_MAILBOX: "This email came to a shared mailbox, and this mailbox service cannot reply "
+    f"from one, so reply from Outlook itself. {_COPY}",
+    SendCode.SHARED_SEND_OFF: "This email came to a shared mailbox, and the sender was not added with 'Also "
+    "reply from shared mailboxes'. The owner can disconnect the sender and add it again with that ticked, or "
+    f"reply from Outlook itself. {_COPY}",
+    SendCode.SHARED_NOT_LISTED: "This email came to a shared mailbox that is no longer on this connection's "
+    "list of shared mailboxes, so no reply may go from it. The owner can add it again on the Email tab, or "
+    f"reply from Outlook itself. {_COPY}",
+    SendCode.SHARED_SEND_AS: "Microsoft refused: the signed-in person may not send as this shared mailbox "
+    "(Send As in the Exchange admin centre), so nothing was sent. An Exchange admin can give that person "
+    f"Send As on the mailbox. {_COPY}",
     SendCode.SENT: "Sent.",
     SendCode.PROVIDER_REFUSED: "The provider refused the reply, so it was not sent. Copy the text and send "
     "it yourself if it still matters.",
@@ -248,8 +271,10 @@ SAYS: dict[SendCode, str] = {
 class ThreadReads(Protocol):
     """Whether our mailbox sent in a thread since a time (``GmailClient``/``OutlookClient`` in real use)."""
 
-    async def sent_since(self, token: SecretStr, thread_id: str, after: datetime) -> bool | None:
-        """True if our mailbox sent a message in the thread after ``after``; None if the thread is gone."""
+    async def sent_since(
+        self, token: SecretStr, thread_id: str, after: datetime, *, mailbox: str | None = None
+    ) -> bool | None:
+        """True if our mailbox (or shared ``mailbox``) sent in the thread after ``after``; None if gone."""
         ...
 
 
@@ -321,6 +346,8 @@ class SendsPage:
     may_read: bool
     senders: dict[str, bool] = field(default_factory=dict)
     sends: tuple[SendView, ...] = ()
+    # Which live senders may reply from shared mailboxes (ADR-SEC-002 amendment b).
+    shared_senders: dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -333,6 +360,7 @@ class _Ready:
     tenant: str | None  # the Microsoft directory of the connection (None for Google)
     client_id: str
     shared: bool = False  # the reader asked for the shared-mailbox permission too (ADR-SEC-020)
+    shared_send: bool = False  # the sender asked for Mail.Send.Shared too (ADR-SEC-002 amendment b)
 
 
 # The draft rules' codes (``core.policy.email_drafts``) as send refusals; 8,000 is over 5,000 anyway.
@@ -398,9 +426,13 @@ class EmailSending:
         ).allowed:
             return SendsPage(may_read=False)
         scope = self._scope(workspace_id)
-        senders = {s.connector: s.status == "live" for s in await EmailSenders(scope).listed()}
+        listed = await EmailSenders(scope).listed()
+        senders = {s.connector: s.status == "live" for s in listed}
+        shared = {s.connector: s.status == "live" and s.shared_send for s in listed}
         rows = await EmailSends(scope).recent()
-        return SendsPage(may_read=True, senders=senders, sends=tuple(_view(row) for row in rows))
+        return SendsPage(
+            may_read=True, senders=senders, sends=tuple(_view(row) for row in rows), shared_senders=shared
+        )
 
     # ---- approve and send
 
@@ -446,6 +478,9 @@ class EmailSending:
         answered = await self._answered(ready, reader_token)
         if answered is not None:
             return await self._refused(workspace_id, action_id, answered, principal, now)
+        # A shared mailbox must still be listed at the moment of sending (ADR-SEC-002 amendment b, rule 3).
+        if ready.target.mailbox is not None and not await self._still_listed(workspace_id, ready.target):
+            return await self._refused(workspace_id, action_id, SendCode.SHARED_NOT_LISTED, principal, now)
         return await self._approved_and_sent(workspace_id, ready, sender_token, principal, signed)
 
     def _may(
@@ -488,8 +523,6 @@ class EmailSending:
             return SendCode.HELD
         if target is None:
             return SendCode.EMAIL_GONE
-        if target.mailbox is not None:  # a shared mailbox's email: never sent from here (ADR-SEC-020)
-            return SendCode.SHARED_MAILBOX
         if prospective is not None:
             return prospective
         built = await self._built(workspace_id, action, target, now)
@@ -552,6 +585,9 @@ class EmailSending:
             return SendCode.READER_NOT_LIVE
         if sender.address != mailbox.address:
             return SendCode.SENDER_MISMATCH
+        shared = await self._shared_refusal(workspace_id, plan.kind, sender.shared_send, target)
+        if shared is not None:
+            return shared
         if plan.kind == "google" and target.internet_message_id is None:
             return SendCode.CANNOT_THREAD
         reply = ReplyMail(
@@ -562,10 +598,31 @@ class EmailSending:
             thread_ref=target.thread_ref,
             message_ref=target.message_ref,
             in_reply_to=target.internet_message_id,
+            mailbox=target.mailbox,  # only ever the mailbox the stored email came to
         )
         tenant = row.settings.get("tenant")
         directory = tenant if isinstance(tenant, str) else None
-        return _Ready(action, target, reply, directory, client_id, shared=mailbox.shared_read)
+        return _Ready(action, target, reply, directory, client_id, shared=mailbox.shared_read,
+                      shared_send=sender.shared_send)  # fmt: skip
+
+    async def _shared_refusal(
+        self, workspace_id: UUID, kind: str, shared_send: bool, target: ReplyTarget
+    ) -> SendCode | None:
+        """For a shared mailbox's email (ADR-SEC-002 amendment b): why no reply may go from it, or None."""
+        if target.mailbox is None:
+            return None
+        if not shared_send_offered(kind):
+            return SendCode.SHARED_MAILBOX
+        if not shared_send:
+            return SendCode.SHARED_SEND_OFF
+        if not await self._still_listed(workspace_id, target):
+            return SendCode.SHARED_NOT_LISTED
+        return None
+
+    async def _still_listed(self, workspace_id: UUID, target: ReplyTarget) -> bool:
+        """Whether the shared mailbox the email came to is on its connection's shared list right now."""
+        listed = await Mailboxes(self._scope(workspace_id)).shared(target.connector)
+        return any(row.address == target.mailbox for row in listed)
 
     async def _stopped(self, workspace_id: UUID, action: Action) -> SendCode | None:
         """STOP ALL, the workspace's freeze, or the drafting agent's pause (any failure to read: STOP ALL)."""
@@ -594,7 +651,9 @@ class EmailSending:
         wanted = asked_scopes(plan.reader_scopes, plan.shared_scopes, opted_in=ready.shared)
         if judge_grant(plan.kind, wanted, reader.scopes) is not ScopeVerdict.EXACT:
             return SendCode.READER_SCOPES
-        sender = await self._sender_token(workspace_id, plan, ready.client_id, ready.tenant, now)
+        sender = await self._sender_token(
+            workspace_id, plan, ready.client_id, ready.tenant, now, shared=ready.shared_send
+        )
         if isinstance(sender, SendCode):
             return sender
         return reader.access_token, sender
@@ -616,10 +675,21 @@ class EmailSending:
             return SendCode.UNREACHABLE
         return answer if isinstance(answer, TokenGrant) else refused
 
-    async def _sender_token(
-        self, workspace_id: UUID, plan: SendPlan, client_id: str, tenant: str | None, now: datetime
+    async def _sender_token(  # noqa: PLR0913  # where, which, its client and directory, when, the choice
+        self,
+        workspace_id: UUID,
+        plan: SendPlan,
+        client_id: str,
+        tenant: str | None,
+        now: datetime,
+        *,
+        shared: bool,
     ) -> SecretStr | SendCode:
-        """A fresh sender token whose grant is exactly the send scopes; a wider one is stopped at once."""
+        """A fresh sender token whose grant is exactly the send scopes; a wider one is stopped at once.
+
+        ``shared``: the sender asked for ``Mail.Send.Shared`` too (ADR-SEC-002 amendment b): then exactly that
+        set, both ways (one too many without the choice, missing with it).
+        """
         grant = await self._refreshed(workspace_id, plan, client_id, tenant, SENDER_SLOT)
         senders = EmailSenders(self._scope(workspace_id))
         connector = plan.connector
@@ -632,7 +702,11 @@ class EmailSending:
             return SendCode.SENDER_REFUSED
         if not isinstance(grant, TokenGrant):
             return grant
-        verdict = judge_grant(plan.kind, SENDER_SCOPES[plan.kind], grant.scopes)
+        try:
+            wanted = sender_scopes(plan.kind, shared=shared)
+        except ValueError:  # pragma: no cover  # a provider without the choice never stores it
+            wanted = frozenset()
+        verdict = judge_grant(plan.kind, wanted, grant.scopes)
         if verdict is not ScopeVerdict.EXACT:
             status: Literal["refused_now_writes", "failing"] = (
                 "refused_now_writes" if verdict is ScopeVerdict.EXTRA else "failing"
@@ -687,7 +761,9 @@ class EmailSending:
         if plan is None:  # pragma: no cover  # checked before the passkey
             return SendCode.NO_SENDER
         try:
-            found = await plan.reads.sent_since(token, ready.target.thread_ref, ready.target.received_at)
+            found = await plan.reads.sent_since(
+                token, ready.target.thread_ref, ready.target.received_at, mailbox=ready.reply.mailbox
+            )
         except SourceError:
             return SendCode.UNREACHABLE
         if found is None:
@@ -712,6 +788,8 @@ class EmailSending:
         approved = self._draft(
             workspace_id, "email.send_approved", SendCode.SENT, principal.actor, f"action:{action.id}", now,
             content_hash=reply.digest, signed=signed.isoformat(), tainted=action.tainted,
+            # The shared mailbox it leaves from (amendment b), as the audit log names one: a short hash.
+            **({} if reply.mailbox is None else {"mailbox_ref": mailbox_ref(reply.mailbox)}),
         )  # fmt: skip
         sends = EmailSends(self._scope(workspace_id))
         begun = await sends.begin(new, audit=self._ledger.chained(approved))
@@ -779,8 +857,12 @@ class EmailSending:
         for row in await sends.unsettled(plan.connector, started_before=now - LEFT_BEHIND):
             if row.sending_at is None or now - row.sending_at < SETTLE_AFTER:
                 continue
+            target = await sends.target(row.email_id)  # a shared mailbox's reply is looked for there
+            mailbox = None if target is None else target.mailbox
             try:
-                found = await reads.sent_since(token, row.thread_ref, row.sending_at - CLOCK_SKEW)
+                found = await reads.sent_since(
+                    token, row.thread_ref, row.sending_at - CLOCK_SKEW, mailbox=mailbox
+                )
             except SourceError:
                 continue  # the provider is failing: try again next poll
             if found is None:
@@ -815,7 +897,9 @@ class EmailSending:
             return None
         tenant = row.settings.get("tenant")
         directory = tenant if isinstance(tenant, str) else None
-        token = await self._sender_token(workspace_id, plan, client_id, directory, now)
+        token = await self._sender_token(
+            workspace_id, plan, client_id, directory, now, shared=sender.shared_send
+        )
         if isinstance(token, SendCode):  # unreachable is not counted: it is tried again on the next poll
             return token
         await EmailSenders(scope).checked(connector, "email.sender_ok", at=now)

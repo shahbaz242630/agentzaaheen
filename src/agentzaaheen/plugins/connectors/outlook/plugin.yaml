@@ -52,6 +52,7 @@ connect:
       - "Under Redirect URI choose Web and paste the address shown below, exactly. Then Register. (Microsoft accepts http only for localhost; elsewhere the address must be https.)"
       - "Open API permissions. Add a permission, Microsoft Graph, Delegated permissions, and tick only Mail.Read, User.Read and offline_access. Remove any other permission: a wider grant is refused."
       - "Only to read shared mailboxes (such as a support@ mailbox you can open): also tick delegated Mail.Read.Shared, then tick 'Also read shared mailboxes' when you connect. Otherwise leave it off."
+      - "Only to reply from shared mailboxes: also tick delegated Mail.Send.Shared, give your account Send As on each one in Exchange, then tick 'Also reply from shared mailboxes' on Add sender."
       - "Never add Application permissions: they would open every mailbox in your organisation."
       - "Open Certificates & secrets, New client secret, and copy its Value (not its Secret ID). From Overview copy the Application (client) ID and the Directory (tenant) ID."
       - "Paste the client ID, the secret and the directory here: your Directory (tenant) ID for one organisation, or common, organizations or consumers."

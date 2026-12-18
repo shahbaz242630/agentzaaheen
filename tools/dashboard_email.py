@@ -283,8 +283,8 @@ class _Later:
     ) -> OAuthOutcome:
         return await (await self._control()).remove(connector, principal=principal, channel=channel, now=now)
 
-    async def sender_options(self, connector: str) -> dict[str, object]:
-        return await (await self._control()).sender_options(connector)
+    async def sender_options(self, connector: str, *, shared: bool = False) -> dict[str, object]:
+        return await (await self._control()).sender_options(connector, shared=shared)
 
     async def start_sender(  # noqa: PLR0913  # as OAuthControl.start_sender
         self,
@@ -296,11 +296,12 @@ class _Later:
         now: datetime,
         redirect_uri: str,
         binding: str,
+        shared: bool = False,
     ) -> OAuthOutcome:
         control = await self._control()
         return await control.start_sender(
             connector, credential, principal=principal, channel=channel, now=now, redirect_uri=redirect_uri,
-            binding=binding,
+            binding=binding, shared=shared,
         )  # fmt: skip
 
     async def disconnect_sender(

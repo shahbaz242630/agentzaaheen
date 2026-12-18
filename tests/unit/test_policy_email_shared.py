@@ -253,6 +253,7 @@ class _ListPool(_Pool):
     def __init__(self, *, mailbox: dict[str, object] | None, row: dict[str, object] | None) -> None:
         super().__init__(row, mailbox)
         self.listed: list[dict[str, object]] = []
+        self.sender: dict[str, object] | None = None  # the connection's sender (ADR-SEC-002 amendment b)
 
     def answer(self, sql: str) -> object:  # noqa: PLR0911  # one answer per kind of statement
         if "SELECT shared_read FROM agentzaaheen.email_mailboxes" in sql:
@@ -265,6 +266,8 @@ class _ListPool(_Pool):
             return HELP if any(r["address"] == HELP for r in self.listed) else None
         if "FROM agentzaaheen.email_shared_mailboxes" in sql:
             return self.listed
+        if "FROM agentzaaheen.email_senders" in sql:
+            return self.sender
         if "UPDATE agentzaaheen.sealed_secrets" in sql:
             return "oauth_reader"
         return super().answer(sql)
@@ -514,6 +517,26 @@ def test_the_page_lists_each_outlook_connection_for_owners_and_admins_only() -> 
     assert (admin.may_read, admin.may_change) == (True, False)
     member = run(kept.shared.page(WORKSPACE, MEMBER))
     assert (member.may_read, member.connections) == (False, ())
+
+
+@pytest.mark.parametrize(
+    ("status", "shared_send", "replies"),
+    [("live", True, True), ("live", False, False), ("failing", True, False)],
+)
+def test_the_page_says_whether_replies_go_from_the_shared_mailboxes(
+    status: str, shared_send: bool, replies: bool
+) -> None:
+    kept = _List()
+    kept.pool.sender = {
+        "connector": "outlook", "address": MAILBOX, "status": status, "connected_by": OWNER.actor,
+        "connected_at": NOW, "changed_by": OWNER.actor, "changed_at": NOW, "last_check_at": NOW,
+        "last_check_code": "email.sender_ok", "refresh_failures": 0, "shared_send": shared_send,
+    }  # fmt: skip
+    [connection] = run(kept.shared.page(WORKSPACE, OWNER)).connections
+    assert connection.replies is replies
+    kept.pool.sender = None
+    [connection] = run(kept.shared.page(WORKSPACE, OWNER)).connections
+    assert connection.replies is False
 
 
 def test_the_page_skips_a_removed_connection_and_one_with_no_mailbox() -> None:

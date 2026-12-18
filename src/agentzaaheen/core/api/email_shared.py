@@ -66,6 +66,9 @@ class SharedConnectionOut(_View):
     opted_in: bool
     live: bool
     mailboxes: tuple[SharedMailboxOut, ...] = ()
+    # Replies can go from these shared mailboxes (ADR-SEC-002 amendment b): its sender is live and was added
+    # with "Also reply from shared mailboxes".
+    replies: bool = False
 
 
 class SharedPageOut(_View):
@@ -170,6 +173,7 @@ def page_out(page: SharedPage) -> SharedPageOut:
                 address=c.address,
                 opted_in=c.opted_in,
                 live=c.live,
+                replies=c.replies,
                 mailboxes=tuple(
                     SharedMailboxOut(
                         address=m.address,

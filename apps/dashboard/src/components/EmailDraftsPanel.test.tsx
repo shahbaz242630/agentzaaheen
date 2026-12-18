@@ -30,6 +30,7 @@ const draft: EmailDraft = {
     category: "money",
     rule_ids: ["severe.money"],
     connector: "gmail",
+    shared: false,
   },
 };
 const page = (drafts: EmailDraft[], may_read = true): EmailDrafts => ({
@@ -196,7 +197,12 @@ describe("EmailDraftsPanel approve and send", () => {
     approved_at: "2026-12-07T09:30:00Z",
     finished_at: null,
   });
-  const sends = (live: boolean, list: EmailSend[] = []): EmailSends => ({ may_read: true, senders: { gmail: live }, sends: list });
+  const sends = (live: boolean, list: EmailSend[] = [], shared = false): EmailSends => ({
+    may_read: true,
+    senders: { gmail: live },
+    sends: list,
+    shared_senders: { gmail: live && shared },
+  });
 
   it("offers Approve and send only with a live sender and a draft that passed the leak check", async () => {
     serve(1, page([routine]), {}, sends(true));
@@ -213,6 +219,18 @@ describe("EmailDraftsPanel approve and send", () => {
     render(<EmailDraftsPanel slug="eva" name="Eva" />);
     expect(await screen.findByText(/Held by the leak check/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve and send" })).toBeNull();
+  });
+
+  it("offers Approve and send for a shared mailbox's email only when the sender may reply from shared mailboxes", async () => {
+    const fromShared: EmailDraft = { ...routine, email: routine.email && { ...routine.email, shared: true } };
+    serve(1, page([fromShared]), {}, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByRole("button", { name: "Copy text" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve and send" })).toBeNull();
+    cleanup();
+    serve(1, page([fromShared]), {}, sends(true, [], true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByRole("button", { name: "Approve and send" })).toBeInTheDocument();
   });
 
   it("says a severe draft is the owner's to approve, with the rules that fired", async () => {

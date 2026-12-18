@@ -436,6 +436,8 @@ export const EmailShown = z.strictObject({
   rule_ids: z.array(z.string()),
   // Its mailbox: a reply can be sent only from a mailbox with a live sender (ADR-SEC-002).
   connector: z.string(),
+  // It came to a shared mailbox (ADR-SEC-020): a reply would go from that one (ADR-SEC-002 amendment b).
+  shared: z.boolean(),
 });
 export const EmailDraft = z.strictObject({
   id: z.uuid(),
@@ -462,7 +464,8 @@ export type EmailsWaiting = z.infer<typeof EmailsWaiting>;
 // own plain words for why it was flagged; ``open_url`` (built by the server from the stored message id, never a
 // stored link) opens it in Gmail or Outlook (outlook.live.com for a personal Microsoft account); ``mailbox`` is the
 // connected mailbox's address it opens in. Owners and admins read the rows; everyone gets today's counts. An email
-// of a shared mailbox (ADR-SEC-020) has ``shared`` true and ``mailbox`` that shared address: reply from Outlook.
+// of a shared mailbox (ADR-SEC-020) has ``shared`` true and ``mailbox`` that shared address; ``shared_reply`` is true
+// when a reply can go from that shared mailbox now (ADR-SEC-002 amendment b), else reply from Outlook.
 export const NeedsYouRow = z.strictObject({
   id: z.uuid(),
   mail_class: z.enum(["L3", "L4"]),
@@ -478,6 +481,7 @@ export const NeedsYouRow = z.strictObject({
     .nullable(),
   mailbox: z.string().nullable(),
   shared: z.boolean(),
+  shared_reply: z.boolean(),
 });
 export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
 // An Outlook connection's shared mailboxes (ADR-SEC-020): the team's own addresses, each with when it was last
@@ -496,6 +500,9 @@ export const SharedConnection = z.strictObject({
   opted_in: z.boolean(),
   live: z.boolean(),
   mailboxes: z.array(SharedMailbox),
+  // Replies can go from these shared mailboxes (ADR-SEC-002 amendment b): a live sender added with "Also reply
+  // from shared mailboxes".
+  replies: z.boolean(),
 });
 export type SharedConnection = z.infer<typeof SharedConnection>;
 export const SharedMailboxes = z.strictObject({
@@ -585,6 +592,8 @@ export const EmailSends = z.strictObject({
   may_read: z.boolean(),
   senders: z.record(z.string(), z.boolean()),
   sends: z.array(EmailSend),
+  // Which live senders may reply from shared mailboxes (ADR-SEC-002 amendment b).
+  shared_senders: z.record(z.string(), z.boolean()),
 });
 export type EmailSends = z.infer<typeof EmailSends>;
 // Either Windows Hello options for exactly this reply, or why it cannot be sent now (plain words).
@@ -1337,6 +1346,9 @@ export const MailboxView = z.strictObject({
   // Its sender beside the reader (ADR-SEC-002): live, failing, refused_now_writes or disconnected; null: none.
   sender: z.string().nullable().optional(),
   sender_check_code: z.string().nullable().optional(),
+  // The reader reads shared mailboxes (ADR-SEC-020); its sender may reply from them (ADR-SEC-002 amendment b).
+  shared_read: z.boolean().optional(),
+  sender_shared: z.boolean().optional(),
 });
 export type MailboxView = z.infer<typeof MailboxView>;
 // The sign-in part of a guide: the provider, the exact scopes to allow, the redirect path to register.
@@ -2205,10 +2217,11 @@ export const api = {
   oauthFinish: (back: OAuthReturn) => postJson("/api/oauth/finish", back, OAuthResult),
   // A mailbox's sender beside its reader (ADR-SEC-002): start answers `connect.needs_passkey` until Windows Hello
   // signs it; the sign-in comes back through the same finish. Disconnecting needs no passkey.
-  senderOptions: async (slug: string, connector: string) =>
-    (await postJson(`${connectionPath(slug, connector)}/sender/options`, {}, PasskeyOptions)).options,
-  senderStart: async (slug: string, connector: string, credential?: unknown) =>
-    (await postJson(`${connectionPath(slug, connector)}/sender/start`, { credential }, OAuthStarted)).url,
+  // `shared`: the owner's "Also reply from shared mailboxes" (Outlook, ADR-SEC-002 amendment b), signed too.
+  senderOptions: async (slug: string, connector: string, shared = false) =>
+    (await postJson(`${connectionPath(slug, connector)}/sender/options`, { shared }, PasskeyOptions)).options,
+  senderStart: async (slug: string, connector: string, credential?: unknown, shared = false) =>
+    (await postJson(`${connectionPath(slug, connector)}/sender/start`, { credential, shared }, OAuthStarted)).url,
   senderDisconnect: (slug: string, connector: string) =>
     postJson(`${connectionPath(slug, connector)}/sender/disconnect`, {}, SenderResult),
   // The import banner (F21 slice 7): one Windows Hello touch signs the whole list; `attest` is the owner's word,

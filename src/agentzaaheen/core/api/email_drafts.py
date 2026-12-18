@@ -113,6 +113,8 @@ class EmailShownOut(_View):
     category: str | None
     rule_ids: tuple[str, ...]
     connector: str = ""  # its mailbox: whether a reply can be sent from it (ADR-SEC-002)
+    # It came to a shared mailbox (ADR-SEC-020): a reply would go from that one (ADR-SEC-002 amendment b).
+    shared: bool = False
 
 
 class DraftOut(_View):
@@ -189,6 +191,7 @@ def _out(email: EmailForReview) -> EmailShownOut:
         category=email.category,
         rule_ids=email.rule_ids,
         connector=email.connector,
+        shared=email.mailbox is not None,
     )
 
 
