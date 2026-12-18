@@ -103,6 +103,8 @@ _OBJECT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 _CURSOR = re.compile(SYNC_CURSOR)
 _ID = re.compile(MESSAGE_ID)
 _VERDICT = re.compile(r"\b(spf|dkim|dmarc)=([a-z]+)", re.IGNORECASE)
+# Exchange Online's own name at the head of its verdict, with an optional version number (RFC 8601).
+_MICROSOFT_AUTHSERV = re.compile(r"mx\.microsoft\.com(?:\s+\d+)?", re.IGNORECASE)
 _LOST_TOKEN = frozenset({"syncstatenotfound", "syncstateinvalid", "resyncrequired"})
 _GONE = 410
 _BAD_REQUEST = 400
@@ -483,12 +485,18 @@ def _line(headers: Mapping[str, Sequence[str]], name: str) -> str | None:
 def auth_verdicts(values: Sequence[str]) -> dict[str, AuthResult]:
     """SPF, DKIM and DMARC as Microsoft's own receiving servers judged them; ``unknown`` if they did not say.
 
-    Exchange Online writes its verdict as the **topmost** ``Authentication-Results`` header, in its own
-    form with no server name first (``spf=pass (...) smtp.mailfrom=...; dkim=pass ...; dmarc=pass ...``).
-    Only that header counts: one lower down, or one naming a server, is a sender's own and is ignored.
+    Exchange Online writes its verdict as the **topmost** ``Authentication-Results`` header. Since at
+    least Dec 2026 it names itself first (``mx.microsoft.com 1; spf=pass (...) ...; dmarc=pass ...``,
+    seen on both a work and an outlook.com mailbox, 18 Dec 2026); the older form had no name at all.
+    Only that header counts, and only with no name or Microsoft's own: one lower down, or one naming
+    another server, is a sender's own and is ignored (Exchange renames a sender's copy to
+    ``Authentication-Results-Original``).
     """
     verdicts: dict[str, AuthResult] = {"spf": "unknown", "dkim": "unknown", "dmarc": "unknown"}
-    if not values or "=" not in values[0].split(";", 1)[0]:
+    if not values:
+        return verdicts
+    first = values[0].split(";", 1)[0]
+    if "=" not in first and not _MICROSOFT_AUTHSERV.fullmatch(first.strip()):
         return verdicts
     seen: set[str] = set()
     for method, result in _VERDICT.findall(values[0]):
