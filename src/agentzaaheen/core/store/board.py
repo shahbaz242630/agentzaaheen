@@ -192,6 +192,13 @@ _READABLE = (
     + " AND author <> 'system:email-report' ORDER BY seq DESC LIMIT $4"
 )
 
+# A task's notes (ADR-049): whether its later note was kept, and whether any of them is customer side.
+_RUN_NOTES = """
+SELECT COALESCE(bool_or(id <> thread_id) AND NOT bool_or(customer_side), false) AS clean
+FROM agentzaaheen.board_messages
+WHERE tenant_id = $1 AND project_id = $2 AND run_id = $3 AND author LIKE 'agent:%'
+"""
+
 
 class BoardWeek(BaseModel):
     """A workspace's board over a week, in counts only (the minutes and the email reports not counted).
@@ -302,6 +309,16 @@ class Board:
         async with self._scope.connection() as conn:
             row = await conn.fetchrow(_ONE, *self._key, now, message_id)
         return None if row is None else BoardMessage.model_validate(dict(row))
+
+    async def run_customer_side(self, run_id: UUID) -> bool:
+        """Whether what a task's run wrote may hold customer words, judged by its notes (ADR-049 slice b).
+
+        ``False`` only when its finished note was kept (it answers the started one) and no note of the run
+        is customer side; anything else (a note held back, none kept) counts as customer side.
+        """
+        async with self._scope.connection() as conn:
+            clean = await conn.fetchval(_RUN_NOTES, *self._key, run_id)
+        return clean is not True
 
     async def add(self, message: BoardMessage) -> None:
         """Keep a person's own message (F14 slice 2b); agents' messages come with their run's end."""

@@ -17,6 +17,7 @@ import { capWords, centsFrom, money } from "../format";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { AgentTaskBox } from "./AgentTasks";
 import { AgentIcon } from "./agentIcons";
+import { ChainsSection } from "./ChainsSection";
 import { EmailDraftGrant } from "./EmailDraftsPanel";
 import { ScoutPanel } from "./ScoutPanel";
 import { BTN, CHIP, FIELD, LABEL, OnOffSwitch, Sect } from "./ui/AgentsKit";
@@ -349,6 +350,9 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
           ))}
         </ul>
       </section>
+
+      {/* Agent chains (ADR-049): agents that work one after another; hidden when the server has no chains. */}
+      <ChainsSection key={slug} slug={slug} agents={data.agents} pollMs={pollMs} />
 
       {/* The scout reads the project's code and says which agents fit; its picks are marked on the + cards. */}
       <details open={askScout || data.agents.length === 0} className="group rounded-lg border border-line bg-panel shadow-panel">

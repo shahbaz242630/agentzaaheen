@@ -28,10 +28,14 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.store import (
+    AgentChain,
+    AgentChains,
     AgentRows,
     AgentTask,
     AgentTasks,
     AuditRows,
+    ChainLink,
+    ChainState,
     ChatRows,
     DailySummaries,
     Database,
@@ -61,7 +65,7 @@ PROJECT_TABLES = (
     "events", "runs", "findings", "actions", "sealed_secrets", "revenue_subscriptions",
     "revenue_payments", "revenue_refunds", "source_syncs", "workspace_settings", "agents",
     "workspace_sources", "scout_runs", "daily_summaries", "run_starts", "bookmarks", "chat_conversations",
-    "chat_turns", "timeline", "agent_tasks",
+    "chat_turns", "timeline", "agent_tasks", "agent_chains",
 )  # fmt: skip
 
 
@@ -78,6 +82,7 @@ def _workspaces(test_db: ScratchDb) -> None:
 @pytest.fixture
 def library(tmp_path: Path) -> RoleLibrary:
     pack(tmp_path, "monitoring")
+    pack(tmp_path, "research")  # a second agent, for a chain (ADR-049 slice b)
     return load_roles(tmp_path)
 
 
@@ -137,6 +142,28 @@ async def _busy(db: Database, library: RoleLibrary, workspace: UUID) -> UUID:
         idle_after=timedelta(hours=3),
     )
     return agent
+
+
+async def _chained(db: Database, library: RoleLibrary, workspace: UUID, first: UUID) -> None:
+    """A chain of two agents (0064) and one run of it: step 1 finished, step 2 waiting after it."""
+    rules = agents(db, library)
+    assert await rules.give(workspace, "research", **ME) is AgentVerdict.DONE
+    second = next(v.agent.agent_id for v in (await rules.view(workspace)).agents if v.agent.agent_id != first)
+    chain = AgentChain(
+        uuid4(), "A made-up chain", "A made-up task.", (first, second), ChainState.ON,
+        "user:chairman", NOW, "user:chairman", NOW, NOW,
+    )  # fmt: skip
+    await AgentChains(db.scoped(TENANT, workspace)).add(chain)
+    tasks = AgentTasks(db.scoped(TENANT, workspace))
+    run_id = uuid4()
+    step1 = AgentTask(uuid4(), first, "Step 1.", "user:chairman", NOW, TaskState.QUEUED,
+                      chain=ChainLink(chain.chain_id, run_id, 0))  # fmt: skip
+    assert await tasks.add_step(step1)
+    assert await tasks.claim(first, NOW) is not None
+    await tasks.end(step1.task_id, TaskState.FINISHED, NOW, outcome="ok")
+    step2 = AgentTask(uuid4(), second, "Step 2.", f"system:chain-{chain.chain_id}", NOW, TaskState.QUEUED,
+                      chain=ChainLink(chain.chain_id, run_id, 1, step1.task_id))  # fmt: skip
+    assert await tasks.add_step(step2)
 
 
 async def _counts(admin_url: str, workspace: UUID) -> dict[str, int]:
@@ -237,7 +264,7 @@ def test_deleting_for_good_needs_it_archived_first_and_keeps_the_audit_log(
 ) -> None:
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
-            await _busy(db, library, EVA)
+            await _chained(db, library, EVA, await _busy(db, library, EVA))  # a chain and a run of it too
             await _busy(db, library, ZAAHEEN)  # must keep everything
             assert await removal(db).erase(EVA, **ME, step_up_at=_hello(3)) is LifecycleVerdict.NOT_ARCHIVED
             await removal(db).archive(EVA, **ME, step_up_at=_hello(4))

@@ -21,7 +21,8 @@ A note that is not kept (held back, a closed conversation, the database not
 answering) is logged and audited; the task itself carries on and ends as it
 would have. **A note is information only**: nothing reads it to start work
 (chains, ADR-049 slice b, will move work by the owner's own setting, never by
-what a note says).
+what a note says): :mod:`~agentzaaheen.core.runner.chains` posts a chain's
+hand-over, stop and finish here too, the same way.
 """
 
 from __future__ import annotations
@@ -61,6 +62,10 @@ class WorkStep(StrEnum):
     STARTED = "started"
     FINISHED = "finished"
     BLOCKED = "blocked"
+    # A chain's notes (ADR-049 slice b), under the agent whose task just ended: our own words only.
+    HANDED = "handed"
+    CHAIN_STOPPED = "chain_stopped"
+    CHAIN_FINISHED = "chain_finished"
 
 
 class NoteVerdict(StrEnum):

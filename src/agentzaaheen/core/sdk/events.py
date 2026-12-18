@@ -771,6 +771,48 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Nothing to do for the task: it carries on and is kept; only the note was not.",
         explains="code",
     ),
+    # ADR-049 slice b: agent chains (counts, codes and ids only: never a chain's name, task or model text)
+    "chain_decided": LogEvent(
+        "info",
+        what="A change to an agent chain of {workspace} ({action}) ended as {verdict}.",
+        why="Making, changing, resuming or removing a chain needs an admin's passkey; pausing it is the "
+        "brake (ADR-049). The audit log keeps the same decision.",
+    ),
+    "chain_run_started": LogEvent(
+        "info",
+        what="A run of an agent chain of {workspace} started: the first of its {count} steps waits in "
+        "its agent's queue.",
+        why="Someone pressed Run now. Each step is one task of one agent, through the same switches, caps, "
+        "door and gate as any task.",
+    ),
+    "chain_run_refused": LogEvent(
+        "info",
+        what="A run of an agent chain of {workspace} did not start.",
+        explains="code",
+    ),
+    "chain_step_queued": LogEvent(
+        "info",
+        what="An agent chain of {workspace} handed its work on to step {stage} of {count} (chain run "
+        "{run_id}).",
+        why="The step before finished, the chain is on, and the next agent may take a task now; code, not "
+        "a model, moved it (ADR-049).",
+    ),
+    "chain_stopped": LogEvent(
+        "info",
+        what="An agent chain of {workspace} stopped at step {stage} (chain run {run_id}).",
+        explains="code",
+    ),
+    "chain_finished": LogEvent(
+        "info",
+        what="An agent chain of {workspace} finished all {count} steps (chain run {run_id}).",
+        why="Its last step's task finished; anything it would send or publish waits on the Proposals tab.",
+    ),
+    "chain_hand_over_failed": LogEvent(
+        "warning",
+        what="An agent chain of {workspace} could not hand its work on after step {stage}.",
+        next="Check that the database is running, then press Run now again if the work is still needed.",
+        explains="code",
+    ),
     "proposal_decided": LogEvent(
         "info",
         what="A decision on a proposal ({action}) ended as {verdict}.",
