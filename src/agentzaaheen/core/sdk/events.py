@@ -2007,6 +2007,21 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Something in our own code went wrong; the other projects were still read.",
         next="Read the lines just before this one; the next round is in 6 hours or at the next start.",
     ),
+    # ---- the knowledge bank's scored test set (tools.knowledge_check): counts only, never a question
+    "knowledge_check_scored": LogEvent(
+        "info",
+        what="The knowledge test set passed {count} of {checked} scored questions, searched by {how} on the "
+        "{source} database.",
+        why="Someone ran tools.knowledge_check to see whether the chat's document search finds the right "
+        "passages; it only searches and writes nothing.",
+    ),
+    "knowledge_check_not_run": LogEvent(
+        "warning",
+        what="The knowledge test set did not run: {reason}.",
+        why="The check needs the bundle's database secret, which only the app container has.",
+        next="Run it inside the app container: sudo docker exec agentzaaheen-app-1 python -m "
+        "tools.knowledge_check --server --min N.",
+    ),
     # ---- which GitHub key a read uses (G25): which kind of key, never the key
     "github_key_chosen": LogEvent(
         "info",

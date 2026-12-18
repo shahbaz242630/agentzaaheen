@@ -454,6 +454,46 @@ def test_the_test_set_scores_real_searches_and_fails_below_the_pass_mark(
     assert knowledge_check.main([*argv, "--min", "2"]) == 1
 
 
+def test_the_test_set_scores_only_what_the_chat_would_send(
+    laptop_url: SecretStr, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A passage over the chat's documents cap is found but never sent, and a request to act is never
+    # searched at all: neither passes, as the live chat would show neither to the model.
+    async def body() -> None:
+        db = await opened(laptop_url)
+        try:
+            await rows(db, "zaaheen").replace(
+                "README.md",
+                SHA_A,
+                [("Zaaheen", "One private memory for all your AI apps. " + "More words. " * 250)],
+                at=NOW,
+            )
+        finally:
+            await db.close()
+
+    run(body())
+
+    async def prepare() -> SecretStr:
+        return laptop_url
+
+    monkeypatch.setattr(laptop_db, "prepare", prepare)
+    listed = tmp_path / "knowledge.yaml"
+    listed.write_text("zaaheen: [README.md]\n", encoding="utf-8")
+    questions = _questions(
+        tmp_path,
+        "- {project: zaaheen, q: 'which private memory?', expect: private memory}\n"
+        "- {project: zaaheen, q: 'switch off the analytics agent', expect: private memory}\n",
+    )
+    argv = ["--questions", str(questions), "--knowledge", str(listed), "--min", "1"]
+    assert knowledge_check.main(argv) == 1
+    out = capsys.readouterr().out
+    assert "MISS [zaaheen] which private memory?" in out
+    assert "cut (over 2,500 characters): README.md | Zaaheen" in out
+    assert "MISS [zaaheen] switch off the analytics agent" in out
+    assert "no documents searched: it asks the chat to do something on the dashboard" in out
+    assert "score 0/2 by words (pass mark 1)" in out
+
+
 @pytest.mark.parametrize(
     "text",
     ["[]", "- {project: zaaheen, q: x}", "just words", "- 3"],
