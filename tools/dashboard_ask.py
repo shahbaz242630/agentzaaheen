@@ -26,6 +26,11 @@ then "finished" with its first answer's title, or "blocked" with why in plain
 words (a task interrupted by a stop too, at the next start). The run that works
 a task shares the task's id, so the notes name it. A note that is not kept never
 changes how the task ends.
+
+A task may be one step of a run of an agent chain (ADR-049 slice b,
+:mod:`agentzaaheen.core.runner.chains`). Such a step first reads the previous
+step's result (untrusted, never orders), and when it ends the chain hands the
+work on to the next agent, or stops, or finishes, by the owner's own setting.
 """
 
 from __future__ import annotations
@@ -57,6 +62,7 @@ from agentzaaheen.core.runner import (
     finished_text,
     started_text,
 )
+from agentzaaheen.core.runner.chains import ChainData, ChainRuns, StepEnd
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
 from agentzaaheen.core.sdk import ModelLevel, RunOutcome, SourceError, get_logger, say
 from agentzaaheen.core.store import (
@@ -70,6 +76,7 @@ from agentzaaheen.core.store import (
 )
 
 MAX_WAITING = 5  # tasks queued or running per agent: more waits for one of them to end
+_CHAIN_STEP = "a chain's step"  # a step's words are ours and never empty: what the ask's checks are given
 ANSWERED = frozenset({RunOutcome.OK, RunOutcome.NOTHING_FOUND})
 Phone = Callable[[str, str], Awaitable[None]]  # (title, message): one phone alert, never raises
 
@@ -128,6 +135,7 @@ class LaptopAsk:
         briefs: Callable[[str], str] | None = None,
         workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
         phone: Phone | None = None,
+        chains: ChainData | None = None,
     ) -> None:
         self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
         self._briefs = briefs  # a workspace's brief by its slug ("" for none): ProjectBriefs in real use
@@ -140,6 +148,8 @@ class LaptopAsk:
         self._running: dict[UUID, asyncio.Task[None]] = {}  # each agent's worker while it has tasks
         self._again: set[UUID] = set()  # agents given a task while their worker was already going
         self._log = get_logger("agentzaaheen.ask")
+        # Agent chains (ADR-049 slice b): Run now, and the hand-over after each step's task ends.
+        self.chains = None if chains is None else ChainRuns(chains, self, clock=clock)
 
     # ---- giving a task
 
@@ -156,8 +166,13 @@ class LaptopAsk:
         await (await self._switches.agent_tasks(workspace.workspace_id)).add(kept)
         await self._audit(workspace, agent_id, actor, now, AskVerdict.STARTED.value, chars=len(task))
         say(self._log, "agent_asked", workspace=workspace.slug, role=role_id, chars=len(task))
-        self._wake(workspace, agent_id)
+        self.wake(workspace, agent_id)
         return Asked(AskVerdict.STARTED.value, kept.task_id)
+
+    async def step_refusal(self, workspace: WorkspaceRow, agent_id: UUID) -> str | None:
+        """Why a chain's step for this agent would be refused now (as an ask would be), or ``None``."""
+        refused, role_id = await self._refusal(workspace, agent_id, _CHAIN_STEP)
+        return refused or (AskVerdict.UNKNOWN_ROLE.value if role_id is None else None)
 
     async def _refusal(  # noqa: PLR0911  # one return per rule, read top to bottom
         self, workspace: WorkspaceRow, agent_id: UUID, task: str
@@ -207,7 +222,7 @@ class LaptopAsk:
 
     # ---- working tasks
 
-    def _wake(self, workspace: WorkspaceRow, agent_id: UUID) -> None:
+    def wake(self, workspace: WorkspaceRow, agent_id: UUID) -> None:
         """Start the agent's worker unless it is already working through its tasks."""
         if agent_id in self._running:
             # Its worker may be finding the queue empty right now: it looks once more before it stops.
@@ -237,10 +252,12 @@ class LaptopAsk:
         name = self._title(role_id)
         # The brief of the workspace asked in, which is the one the run below works in: never another's.
         brief = "" if self._briefs is None else self._briefs(workspace.slug)
-        work = ToolLoopWork(role_id, task.task, brief=brief)
         board: WorkBoard | None = None
         opened: UUID | None = None  # the "started" note, which the last note answers
         try:
+            # A chain's step reads the previous step's result: untrusted words, never orders (ADR-049).
+            handed = None if self.chains is None else await self.chains.handed(workspace, task)
+            work = ToolLoopWork(role_id, task.task, brief=brief, handed=handed)
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()
             opened = await self._note(
@@ -279,6 +296,7 @@ class LaptopAsk:
             words, step = blocked_text(name, report.code or TASK_ERROR), WorkStep.BLOCKED
         tainted = finished and report.customer_side  # its answer's title may hold customer words
         await self._note(workspace, board, task, step, words, answers=opened, customer_side=tainted)
+        await self._chain_after(StepEnd(task, finished, board, opened, tainted), workspace)
         await self._tell(workspace, task, role_id, finished=finished)
 
     async def _failed(  # noqa: PLR0913  # the task, how it ended, and its notes so far
@@ -297,7 +315,13 @@ class LaptopAsk:
         if board is not None:  # without the runner there is no board to write to (the log says why)
             words = blocked_text(self._title(role_id), code)
             await self._note(workspace, board, task, WorkStep.BLOCKED, words, answers=opened)
+        await self._chain_after(StepEnd(task, False, board, opened), workspace)
         await self._tell(workspace, task, role_id, finished=False)
+
+    async def _chain_after(self, end: StepEnd, workspace: WorkspaceRow) -> None:
+        """A chain's step ended: hand the work on, stop or finish (never raises; nothing for a plain task)."""
+        if self.chains is not None and end.task.chain is not None:
+            await self.chains.after(workspace, end)
 
     async def _note(  # noqa: PLR0913  # where, which task, which note, its words, what it answers
         self,
@@ -370,7 +394,7 @@ class LaptopAsk:
                     waiting=len(queued),
                 )
             for agent_id in queued:
-                self._wake(workspace, agent_id)
+                self.wake(workspace, agent_id)
 
     async def _interrupted(self, workspace: WorkspaceRow, stopped: Sequence[AgentTask]) -> None:
         """A "blocked" note for each task cut off by a stop (its own conversation: the first is long gone)."""
@@ -380,6 +404,7 @@ class LaptopAsk:
         for task in stopped:
             words = blocked_text(self._title(await self._role_of(workspace, task.agent_id)), TASK_INTERRUPTED)
             await self._note(workspace, board, task, WorkStep.BLOCKED, words, answers=None)
+            await self._chain_after(StepEnd(task, False, board), workspace)  # its chain run stops here
 
     async def close(self) -> None:
         """Stop every worker (a task cut off is marked interrupted at the next start)."""

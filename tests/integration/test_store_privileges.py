@@ -129,6 +129,9 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "briefings": read_add,  # plus UPDATE on whether it was sent (column grants)
         "timeline": read_add,  # what changed and when: a record, kept for good, never changed (0057)
         "agent_tasks": read_add,  # plus UPDATE on how it moves, ends and is seen only (column grants, 0058)
+        # Agent chains (0064, ADR-049 slice b): plus UPDATE on their words, steps and state only (column
+        # grants); never deleted by the app, a removed one stays as history.
+        "agent_chains": read_add,
         "model_calls": read_add,  # a cost is added, never changed: a cap can only fill up
         "model_call_misses": read_add,  # a run that did not run stays written down
         # Fingerprints only; removed with the workspace, or one by one when never a customer's (0062).

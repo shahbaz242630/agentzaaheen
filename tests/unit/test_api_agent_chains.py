@@ -1,0 +1,259 @@
+"""Agent chains on the Agents tab: behind the workspace door, only from our page; refusals are plain codes."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from agentzaaheen.core.api import SamplePortfolio, create_app
+from agentzaaheen.core.api.agent_chains import (
+    ChainIn,
+    ChainOptionsIn,
+    ChainOut,
+    ChainsOut,
+    DashboardChains,
+    StepOut,
+)
+from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy import Principal
+from agentzaaheen.core.policy.chains import ChainChange, ChainVerdict, ChainWords
+from agentzaaheen.core.runner.chains import RunStarted
+from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
+from tests.fixtures.principals import MEMBER, OWNER, VIEWER, acting_as, as_owner
+
+NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
+A, B = UUID(int=1), UUID(int=2)
+CHAIN = UUID(int=9)
+BASE = "/api/workspaces/eva/chains"
+WORDS = {"name": "Morning news", "task": "Find the news.", "steps": [str(A), str(B)]}
+
+
+class FakeChains:
+    def __init__(self, verdict: ChainVerdict = ChainVerdict.DONE, run: str = "chain.started") -> None:
+        self.verdict = verdict
+        self.run_code = run
+        self.calls: list[tuple[str, Any]] = []
+        self.fail: Exception | None = None
+
+    def _check(self) -> None:
+        if self.fail is not None:
+            raise self.fail
+
+    async def view(self, workspace: WorkspaceRow) -> ChainsOut:
+        self._check()
+        steps = (StepOut(agent_id=A, title="Researcher"), StepOut(agent_id=B, title="Writer"))
+        out = ChainOut(
+            id=CHAIN, name="Morning news", task="Find the news.", steps=steps, state="on", last_run=None
+        )
+        return ChainsOut(connected=True, chains=(out,))
+
+    async def options(self, workspace: WorkspaceRow, asked: ChainOptionsIn) -> dict[str, Any]:
+        self.calls.append(("options", asked.change))
+        return {"challenge": "x"}
+
+    async def create(
+        self, workspace: WorkspaceRow, chain: ChainIn, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        self._check()
+        self.calls.append(("create", (chain.name, credential)))
+        return self.verdict
+
+    async def edit(
+        self, workspace: WorkspaceRow, chain_id: UUID, chain: ChainIn, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        self.calls.append(("edit", (chain_id, credential)))
+        return self.verdict
+
+    async def pause(self, workspace: WorkspaceRow, chain_id: UUID) -> ChainVerdict:
+        self.calls.append(("pause", chain_id))
+        return self.verdict
+
+    async def resume(
+        self, workspace: WorkspaceRow, chain_id: UUID, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        self.calls.append(("resume", credential))
+        return self.verdict
+
+    async def remove(
+        self, workspace: WorkspaceRow, chain_id: UUID, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        self.calls.append(("remove", credential))
+        return self.verdict
+
+    async def run(self, workspace: WorkspaceRow, chain_id: UUID, *, actor: str) -> RunStarted:
+        self._check()
+        self.calls.append(("run", actor))
+        return RunStarted(self.run_code, UUID(int=20) if self.run_code == "chain.started" else None)
+
+
+def client(chains: FakeChains | None, who: Any = as_owner) -> TestClient:
+    return TestClient(create_app(SamplePortfolio(NOW), chains=chains, owner=who), base_url="http://127.0.0.1")
+
+
+def test_the_list_shows_each_chain_and_says_when_there_is_no_database() -> None:
+    shown = client(FakeChains()).get(BASE).json()
+    (one,) = shown["chains"]
+    assert [s["title"] for s in one["steps"]] == ["Researcher", "Writer"]
+    assert client(None).get(BASE).json() == {"connected": False, "chains": []}
+
+
+def test_each_change_goes_through_and_answers_the_list() -> None:
+    fake = FakeChains()
+    c = client(fake)
+    signed = {**WORDS, "credential": {"id": "x"}}
+    assert c.post(BASE, json=signed, headers=OURS).status_code == 200
+    assert c.patch(f"{BASE}/{CHAIN}", json=WORDS, headers=OURS).status_code == 200
+    assert c.post(f"{BASE}/{CHAIN}/pause", json={}, headers=OURS).status_code == 200
+    assert c.post(f"{BASE}/{CHAIN}/resume", json={}, headers=OURS).status_code == 200
+    assert c.post(f"{BASE}/{CHAIN}/remove", json={"credential": {"id": "y"}}, headers=OURS).status_code == 200
+    opts = c.post(f"{BASE}/options", json={"change": "resume", "chain_id": str(CHAIN)}, headers=OURS)
+    assert opts.json() == {"options": {"challenge": "x"}}
+    assert [k for k, _ in fake.calls] == ["create", "edit", "pause", "resume", "remove", "options"]
+    assert fake.calls[0][1] == ("Morning news", {"id": "x"})
+
+
+def test_a_refusal_is_its_plain_code_and_bad_words_are_refused_at_the_door() -> None:
+    c = client(FakeChains(ChainVerdict.NEEDS_PASSKEY))
+    refused = c.post(BASE, json=WORDS, headers=OURS)
+    assert (refused.status_code, refused.json()["detail"]) == (409, "chain.needs_passkey")
+    assert c.post(BASE, json={**WORDS, "steps": [str(A)]}, headers=OURS).status_code == 422
+    assert c.post(BASE, json={**WORDS, "name": "x" * 81}, headers=OURS).status_code == 422
+    assert c.post(BASE, json=WORDS).status_code == 403  # only our page
+    assert client(None).post(BASE, json=WORDS, headers=OURS).json()["detail"] == "chain.not_connected"
+
+
+def test_without_the_store_or_with_a_bad_passkey_it_says_why() -> None:
+    fake = FakeChains()
+    fake.fail = StoreError(StoreErrorCode.UNAVAILABLE, "down")
+    down = client(fake).get(BASE)
+    assert (down.status_code, down.json()["detail"]) == (503, "chain.store_unavailable")
+    fake.fail = PasskeyError("passkey.no_passkey")
+    bad = client(fake).post(BASE, json=WORDS, headers=OURS)
+    assert (bad.status_code, bad.json()["detail"]) == (409, "passkey.no_passkey")
+
+
+def test_run_now_is_a_members_and_not_a_viewers_and_refusals_are_codes() -> None:
+    async def as_member() -> Principal:
+        return MEMBER
+
+    async def as_viewer() -> Principal:
+        return VIEWER
+
+    fake = FakeChains()
+    started = client(fake, as_member).post(f"{BASE}/{CHAIN}/run", json={}, headers=OURS)
+    assert (started.status_code, started.json()) == (
+        202,
+        {"verdict": "chain.started", "task_id": str(UUID(int=20))},
+    )
+    assert fake.calls == [("run", MEMBER.actor)]
+    viewer = client(fake, as_viewer).post(f"{BASE}/{CHAIN}/run", json={}, headers=OURS)
+    assert (viewer.status_code, viewer.json()["detail"]) == (403, "chain.not_allowed")
+    busy = client(FakeChains(run="chain.busy")).post(f"{BASE}/{CHAIN}/run", json={}, headers=OURS)
+    assert (busy.status_code, busy.json()["detail"]) == (409, "chain.busy")
+
+
+# ---- the dashboard's own part, over fakes of the rules
+
+
+class FakeControl:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    async def listed(self, workspace_id: UUID) -> list[object]:
+        return []
+
+    async def last_steps(self, workspace_id: UUID) -> dict[UUID, object]:
+        return {}
+
+    async def options(self, change: ChainChange, target: UUID, words: ChainWords | None) -> dict[str, object]:
+        self.calls.append(("options", (change, target, words)))
+        return {"ok": True}
+
+    async def create(
+        self, workspace_id: UUID, words: ChainWords, credential: object, *, principal: Principal
+    ) -> tuple[ChainVerdict, UUID]:
+        self.calls.append(("create", principal.actor))
+        return ChainVerdict.DONE, CHAIN
+
+    async def edit(
+        self,
+        workspace_id: UUID,
+        chain_id: UUID,
+        words: ChainWords,
+        credential: object,
+        *,
+        principal: Principal,
+    ) -> ChainVerdict:
+        self.calls.append(("edit", principal.actor))
+        return ChainVerdict.DONE
+
+    async def pause(self, workspace_id: UUID, chain_id: UUID, *, principal: Principal) -> ChainVerdict:
+        self.calls.append(("pause", principal.actor))
+        return ChainVerdict.DONE
+
+    async def resume(
+        self, workspace_id: UUID, chain_id: UUID, credential: object, *, principal: Principal
+    ) -> ChainVerdict:
+        self.calls.append(("resume", principal.actor))
+        return ChainVerdict.DONE
+
+    async def remove(
+        self, workspace_id: UUID, chain_id: UUID, credential: object, *, principal: Principal
+    ) -> ChainVerdict:
+        self.calls.append(("remove", principal.actor))
+        return ChainVerdict.DONE
+
+
+class FakeAgents:
+    async def view(self, workspace_id: UUID) -> Any:
+        class Seen:
+            agents: tuple[object, ...] = ()
+
+        return Seen()
+
+
+def test_the_dashboards_part_acts_for_the_person_and_names_a_new_chain_by_its_workspace() -> None:
+    control = FakeControl()
+
+    async def get_control() -> Any:
+        return control
+
+    async def get_agents() -> Any:
+        return FakeAgents()
+
+    part = DashboardChains(get_control, get_agents, None)
+    eva = WorkspaceRow(UUID(int=77), "eva", "Eva")
+    words = ChainIn(name="N", task="T", steps=(A, B))
+
+    async def body() -> list[object]:
+        view = await part.view(eva)
+        said: list[object] = [view.chains]
+        said.append(await acting_as(OWNER, part.create(eva, words, None)))
+        said.append(await acting_as(OWNER, part.edit(eva, CHAIN, words, None)))
+        said.append(await acting_as(OWNER, part.pause(eva, CHAIN)))
+        said.append(await acting_as(OWNER, part.resume(eva, CHAIN, None)))
+        said.append(await acting_as(OWNER, part.remove(eva, CHAIN, None)))
+        said.append((await part.run(eva, CHAIN, actor=OWNER.actor)).code)  # no task worker: no model
+        said.append(await part.options(eva, ChainOptionsIn(change="create", chain=words)))
+        for bad in (
+            ChainOptionsIn(change="create"),
+            ChainOptionsIn(change="resume", chain_id=CHAIN, chain=words),
+        ):
+            with pytest.raises(HTTPException):
+                await part.options(eva, bad)
+        return said
+
+    said = asyncio.run(body())
+    assert said == [(), *([ChainVerdict.DONE] * 5), "ask.no_model", {"ok": True}]
+    assert control.calls[-1] == (
+        "options",
+        (ChainChange.CREATE, eva.workspace_id, ChainWords("N", "T", (A, B))),
+    )

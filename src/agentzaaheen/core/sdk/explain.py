@@ -508,6 +508,41 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "A task cut off half way cannot finish.",
         "Give the task again if you still need it.",
     ),
+    "ask.no_model": (
+        "It could not start: no model is ready for this agent.",
+        "The local model is not reachable, or this agent's role may not use one.",
+        "Check Customize → Models, then start it again.",
+    ),
+    "ask.busy": (
+        "It could not start: this agent already has several tasks waiting.",
+        "An agent keeps at most a few tasks waiting, so none is forgotten.",
+        "Wait for one of its tasks to end, then start it again.",
+    ),
+    "ask.unknown_role": (
+        "It could not start: this agent's role is not in the role library any more.",
+        "The role was renamed or removed after the agent was added.",
+        "Add an agent of a role that exists on the Agents tab.",
+    ),
+    "chain.step_failed": (
+        "A step of the chain did not finish its task.",
+        "The chain hands work on only when a step finished; a failed or blocked one stops the run.",
+        "Read why on the agent's task, fix it, then press Run now again.",
+    ),
+    "chain.paused": (
+        "The chain is paused.",
+        "A paused chain starts nothing new, and a run under way stops at its next hand-over.",
+        "Resume the chain on the Agents tab when it should run again.",
+    ),
+    "chain.removed": (
+        "The chain was removed.",
+        "A removed chain never runs again.",
+        "Make a new chain on the Agents tab if it is still needed.",
+    ),
+    "chain.busy": (
+        "The chain is already running.",
+        "One run of a chain at a time: a step of it is still waiting or working.",
+        "Wait for the run under way to finish or stop, then press Run now again.",
+    ),
     "task.error": (
         "Its run broke in a way nothing else names.",
         "An unexpected error stopped the run.",

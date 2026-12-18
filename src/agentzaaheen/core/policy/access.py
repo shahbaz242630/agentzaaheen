@@ -202,6 +202,10 @@ class Operation(StrEnum):
     ALWAYS_ALLOW_CHAT_ACTION = "always_allow_chat_action"
     REVOKE_CHAT_ALLOW = "revoke_chat_allow"
     CHAT_TEST_NOTE = "chat_test_note"
+    # ADR-049 slice b, agent chains: making, changing, resuming or removing a chain decides which agents
+    # start one another's work, so it is an admin's, with their passkey (like ASSIGN_AGENT + RESUME). Pausing
+    # one is the brake (PAUSE_AGENT); Run now is GIVE_TASK: every step still meets the switches and caps.
+    SET_CHAIN = "set_chain"
 
 
 REDUCES_RISK = frozenset(

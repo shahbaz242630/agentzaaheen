@@ -109,6 +109,7 @@ from agentzaaheen.core.policy import (
     owner_made,
     owner_of,
 )
+from agentzaaheen.core.policy.chains import ChainControl
 from agentzaaheen.core.policy.chat_allow import (
     ActionKind,
     AllowVerdict,
@@ -135,6 +136,7 @@ from agentzaaheen.core.scheduler import Schedule, read_schedule
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, ToolSpec
 from agentzaaheen.core.sdk.email_triage import TriageSettings
 from agentzaaheen.core.store import (
+    AgentChains,
     AgentRow,
     AgentRun,
     AgentTasks,
@@ -495,6 +497,13 @@ class LaptopSwitches:
         """The built-in tools a person gave this agent (email.draft), asked before each run."""
         return await (await self.tool_grants()).granted(workspace_id, agent_id)
 
+    async def chain_control(self) -> ChainControl:
+        """Agent chains (ADR-049 slice b): made, changed, resumed and removed with a passkey."""
+        await self._open()
+        if self._db is None or self._passkeys is None:  # pragma: no cover  # _open always sets them
+            raise RuntimeError("the laptop database is not open")
+        return ChainControl(self._db, LAPTOP_TENANT, passkeys=self._passkeys, clock=self._clock)
+
     async def tool_grants(self) -> ToolGrants:
         """Built-in tool grants (opens the database on first use)."""
         await self._open()
@@ -562,6 +571,20 @@ class LaptopSwitches:
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return AgentTasks(self._db.scoped(LAPTOP_TENANT, workspace_id))
+
+    async def agent_chains(self, workspace_id: UUID) -> AgentChains:
+        """A workspace's agent chains (0064), behind its wall; the workspace from a door."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return AgentChains(self._db.scoped(LAPTOP_TENANT, workspace_id))
+
+    async def run_customer_side(self, workspace_id: UUID, run_id: UUID) -> bool:
+        """Whether what a task's run wrote may hold customer words, by its notes (a chain's hand-over)."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return await Board(self._db.scoped(LAPTOP_TENANT, workspace_id)).run_customer_side(run_id)
 
     async def record(self, draft: AuditDraft) -> None:
         """Append one decision to the audit log (a task given to an agent)."""

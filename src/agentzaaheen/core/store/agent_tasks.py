@@ -5,6 +5,10 @@ task worker takes it, then ``finished`` (its run answered or found nothing) or
 ``failed`` (the run could not run or was refused, or the dashboard stopped half
 way). Each ended task waits as a notification until the person has seen it.
 A task only moves forward; the database refuses anything else.
+
+A task may be one step of a run of an agent chain (migration 0064, ADR-049
+slice b): :class:`ChainLink` names the chain, the run, the step and the task
+before it. At most one task of a chain waits or runs at a time.
 """
 
 from __future__ import annotations
@@ -33,6 +37,16 @@ class TaskState(StrEnum):
 
 
 @dataclass(frozen=True)
+class ChainLink:
+    """Which run of which chain a task is a step of (0064); ``after_task``: the previous step's task."""
+
+    chain_id: UUID
+    chain_run: UUID
+    step: int  # 0 for the first step
+    after_task: UUID | None = None
+
+
+@dataclass(frozen=True)
 class AgentTask:
     """One task given to one agent, and how far it got."""
 
@@ -48,33 +62,41 @@ class AgentTask:
     outcome: str | None = None
     code: str | None = None
     seen_at: datetime | None = None
+    chain: ChainLink | None = None  # the chain run it is a step of (ADR-049 slice b), if any
 
 
+_COLUMNS = """task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome,
+    code, seen_at, chain_id, chain_run, chain_step, after_task"""
 _ADD = """
 INSERT INTO agentzaaheen.agent_tasks
-    (tenant_id, project_id, task_id, agent_id, task, asked_by, asked_at, state)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued')
+    (tenant_id, project_id, task_id, agent_id, task, asked_by, asked_at, state, chain_id, chain_run,
+    chain_step, after_task)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9, $10, $11)
 """
-_CLAIM = """
+# A chain's step: kept only while none of the chain's tasks waits or runs (one run of a chain at a time).
+_ADD_STEP = (
+    _ADD
+    + """ON CONFLICT (tenant_id, project_id, chain_id)
+    WHERE chain_id IS NOT NULL AND state IN ('queued', 'running') DO NOTHING"""
+)
+_CLAIM = f"""
 UPDATE agentzaaheen.agent_tasks SET state = 'running', started_at = $4
 WHERE tenant_id = $1 AND project_id = $2 AND task_id = (
     SELECT task_id FROM agentzaaheen.agent_tasks
     WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3 AND state = 'queued'
     ORDER BY asked_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-RETURNING task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome, code,
-    seen_at
-"""
+RETURNING {_COLUMNS}
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _END = """
 UPDATE agentzaaheen.agent_tasks SET state = $4, finished_at = $5, run_id = $6, outcome = $7, code = $8
 WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3 AND state IN ('queued', 'running')
 """
-_INTERRUPT = """
+_INTERRUPT = f"""
 UPDATE agentzaaheen.agent_tasks SET state = 'failed', finished_at = $3, code = $4
 WHERE tenant_id = $1 AND project_id = $2 AND state = 'running'
-RETURNING task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome, code,
-    seen_at
-"""
+RETURNING {_COLUMNS}
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _QUEUED_AGENTS = """
 SELECT DISTINCT agent_id FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND state = 'queued'
@@ -83,25 +105,34 @@ _WAITING = """
 SELECT count(*) FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3 AND state IN ('queued', 'running')
 """
-_OF_AGENT = """
-SELECT task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome, code,
-    seen_at FROM agentzaaheen.agent_tasks
+_ONE = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks
+WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+_OF_AGENT = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3
 ORDER BY asked_at DESC, task_id LIMIT $4
-"""
-_LATEST = """
-SELECT DISTINCT ON (agent_id)
-    task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome, code,
-    seen_at FROM agentzaaheen.agent_tasks
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+_LATEST = f"""
+SELECT DISTINCT ON (agent_id) {_COLUMNS} FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2
 ORDER BY agent_id, asked_at DESC, task_id
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+_CHAIN_BUSY = """
+SELECT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks
+    WHERE tenant_id = $1 AND project_id = $2 AND chain_id = $3 AND state IN ('queued', 'running'))
 """
-_UNSEEN = """
-SELECT task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome, code,
-    seen_at FROM agentzaaheen.agent_tasks
+_CHAINS_LATEST = f"""
+SELECT DISTINCT ON (chain_id) {_COLUMNS} FROM agentzaaheen.agent_tasks
+WHERE tenant_id = $1 AND project_id = $2 AND chain_id IS NOT NULL
+ORDER BY chain_id, asked_at DESC, chain_step DESC, task_id
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+_UNSEEN = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND finished_at IS NOT NULL AND seen_at IS NULL
 ORDER BY finished_at DESC, task_id LIMIT $3
-"""
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _SEEN = """
 UPDATE agentzaaheen.agent_tasks SET seen_at = $3
 WHERE tenant_id = $1 AND project_id = $2 AND finished_at IS NOT NULL AND seen_at IS NULL
@@ -111,7 +142,18 @@ WHERE tenant_id = $1 AND project_id = $2 AND finished_at IS NOT NULL AND seen_at
 
 def _task(row: asyncpg.Record) -> AgentTask:
     values = dict(row)
-    return AgentTask(**{**values, "state": TaskState(values["state"])})
+    chain_id, run, step, after = (
+        values.pop(k) for k in ("chain_id", "chain_run", "chain_step", "after_task")
+    )
+    chain = None if chain_id is None else ChainLink(chain_id, run, step, after)
+    return AgentTask(**{**values, "state": TaskState(values["state"]), "chain": chain})
+
+
+def _link(task: AgentTask) -> tuple[UUID | None, UUID | None, int | None, UUID | None]:
+    chain = task.chain
+    if chain is None:
+        return None, None, None, None
+    return chain.chain_id, chain.chain_run, chain.step, chain.after_task
 
 
 class AgentTasks:
@@ -126,8 +168,49 @@ class AgentTasks:
         require_aware(task.asked_at)
         async with self._scope.write("an agent task") as conn:
             await conn.execute(
-                _ADD, *self._key, task.task_id, task.agent_id, task.task, task.asked_by, task.asked_at
+                _ADD,
+                *self._key,
+                task.task_id,
+                task.agent_id,
+                task.task,
+                task.asked_by,
+                task.asked_at,
+                *_link(task),
             )
+
+    async def add_step(self, task: AgentTask) -> bool:
+        """Keep a chain's step, queued; ``False`` when another task of its chain waits or runs."""
+        if task.chain is None:
+            raise ValueError("a chain step names its chain")
+        require_aware(task.asked_at)
+        async with self._scope.write("a chain step") as conn:
+            done = await conn.execute(
+                _ADD_STEP,
+                *self._key,
+                task.task_id,
+                task.agent_id,
+                task.task,
+                task.asked_by,
+                task.asked_at,
+                *_link(task),
+            )
+        return done.split()[-1] == "1"
+
+    async def get(self, task_id: UUID) -> AgentTask | None:
+        """One task of this workspace, or ``None``."""
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_ONE, *self._key, task_id)
+        return None if row is None else _task(row)
+
+    async def chain_busy(self, chain_id: UUID) -> bool:
+        """Whether a task of the chain is queued or running (a run of it is under way)."""
+        async with self._scope.connection() as conn:
+            return bool(await conn.fetchval(_CHAIN_BUSY, *self._key, chain_id))
+
+    async def chains_latest(self) -> dict[UUID, AgentTask]:
+        """Each chain's newest step task (its last run, as far as it got)."""
+        async with self._scope.connection() as conn:
+            return {row["chain_id"]: _task(row) for row in await conn.fetch(_CHAINS_LATEST, *self._key)}
 
     async def claim(self, agent_id: UUID, now: datetime) -> AgentTask | None:
         """Take the agent's oldest queued task and mark it running; ``None`` when none waits."""

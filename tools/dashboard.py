@@ -147,6 +147,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 
 from agentzaaheen.core.api import ChatBackend, Portfolio, SamplePortfolio, create_app
+from agentzaaheen.core.api.agent_chains import DashboardChains
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
 from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
@@ -1258,6 +1259,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         profiles=profiles,
         scout=scout,
         asking=asking,
+        chains=_chains(switches, asking),
         summaries=summaries,
         timeline=timeline,
         logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
@@ -1452,6 +1454,16 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
         briefs=briefs,
         workspaces=workspaces,
         phone=phone,
+        chains=switches,  # agent chains hand work on from one step's task to the next (ADR-049 slice b)
+    )
+
+
+def _chains(switches: LaptopSwitches | None, asking: LaptopAsk | None) -> DashboardChains | None:
+    """The Agents tab's chains (ADR-049 slice b), if there is a database; Run now needs the task worker."""
+    if switches is None:
+        return None
+    return DashboardChains(
+        switches.chain_control, switches.agent_control, None if asking is None else asking.chains
     )
 
 

@@ -1,0 +1,352 @@
+"""Agent chains on the Agents tab (ADR-049 slice b, F22).
+
+Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
+
+- ``GET .../chains``: each chain's name, task, its agents in order (with their
+  titles), its state, and how its last run went (running / finished /
+  stopped, at which step, when).
+- ``POST .../chains`` makes one; ``PATCH .../chains/{id}`` changes its name,
+  task or steps; ``POST .../chains/{id}/resume`` switches a paused one on
+  again; ``POST .../chains/{id}/remove`` removes it for good. Each is an
+  admin's or the owner's, signed with their own passkey for exactly that
+  change: without a signed answer the route answers ``chain.needs_passkey``;
+  the page asks ``POST .../chains/options`` for options to sign it, then
+  sends the same change again with the answer.
+- ``POST .../chains/{id}/pause`` is the brake: at once, no passkey.
+- ``POST .../chains/{id}/run`` (Run now, 202 ``chain.started``): the first
+  agent's task is queued. Like giving a task it widens nothing (each step
+  meets the switches, caps, door and gate), so it needs no passkey; a viewer,
+  who only reads, may not. A refusal is a plain code (409): ``chain.busy``,
+  ``chain.paused``, the first agent's own (``run.agent_off``, ``ask.busy``...).
+
+A chain's name and task are the owner's own words: shown back to people with a
+role in its workspace (as plain text), never logged.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any, Literal, Protocol
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.api.workspaces import InWorkspace
+from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy import AgentControl, Channel, Operation, authorize
+from agentzaaheen.core.policy.chains import ChainChange, ChainControl, ChainVerdict, ChainWords
+from agentzaaheen.core.runner.chains import ChainCode, RunStarted
+from agentzaaheen.core.store import AgentChain, AgentTask, StoreError, TaskState, WorkspaceRow
+from agentzaaheen.core.store.agent_chains import MAX_NAME, MAX_STEPS, MAX_TASK, MIN_STEPS
+
+
+class _View(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class ChainIn(_View):
+    """A chain's words and its agents in order, as the owner wrote them."""
+
+    name: str = Field(min_length=1, max_length=MAX_NAME)
+    task: str = Field(min_length=1, max_length=MAX_TASK)
+    steps: tuple[UUID, ...] = Field(min_length=MIN_STEPS, max_length=MAX_STEPS)
+
+    def words(self) -> ChainWords:
+        """The same, for the rules."""
+        return ChainWords(self.name, self.task, self.steps)
+
+
+class SignedChainIn(ChainIn):
+    """The same, with Windows Hello's signed answer for exactly this change."""
+
+    credential: dict[str, Any] | None = None
+
+
+class SignedIn(_View):
+    """Windows Hello's signed answer for a resume or a remove (none: the route says it needs one)."""
+
+    credential: dict[str, Any] | None = None
+
+
+class ChainOptionsIn(_View):
+    """Which change to sign: a new chain or an edit (with its exact words), a resume or a remove."""
+
+    change: Literal["create", "edit", "resume", "remove"]
+    chain_id: UUID | None = None  # every change but "create"
+    chain: ChainIn | None = None  # "create" and "edit"
+
+
+class StepOut(_View):
+    """One step: its agent and that agent's title."""
+
+    agent_id: UUID
+    title: str
+
+
+class LastRunOut(_View):
+    """How a chain's last run went, as far as it got."""
+
+    state: Literal["running", "finished", "stopped"]
+    step: int = Field(ge=1, le=MAX_STEPS)  # the step it is at, or ended at (1 = the first)
+    at: datetime
+
+
+class ChainOut(_View):
+    """One chain, as its row on the Agents tab shows it."""
+
+    id: UUID
+    name: str
+    task: str
+    steps: tuple[StepOut, ...]
+    state: Literal["on", "paused"]
+    last_run: LastRunOut | None
+
+
+class ChainsOut(_View):
+    """A workspace's chains, oldest first. ``connected``: chains are kept here (a database)."""
+
+    connected: bool
+    chains: tuple[ChainOut, ...]
+
+
+class RunOut(_View):
+    """Run now started the chain: its first step's task waits in its agent's queue."""
+
+    verdict: str
+    task_id: UUID | None = None
+
+
+class StepUpOptions(_View):
+    """WebAuthn options for signing one exact change."""
+
+    options: dict[str, Any]
+
+
+class AgentChainsApi(Protocol):
+    """What the routes need (``DashboardChains`` in real use)."""
+
+    async def view(self, workspace: WorkspaceRow) -> ChainsOut:
+        """The workspace's chains."""
+        ...
+
+    async def options(self, workspace: WorkspaceRow, asked: ChainOptionsIn) -> dict[str, Any]:
+        """Options for Windows Hello to sign exactly this change."""
+        ...
+
+    async def create(
+        self, workspace: WorkspaceRow, chain: ChainIn, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        """Make a chain."""
+        ...
+
+    async def edit(
+        self, workspace: WorkspaceRow, chain_id: UUID, chain: ChainIn, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        """Change a chain's words or steps."""
+        ...
+
+    async def pause(self, workspace: WorkspaceRow, chain_id: UUID) -> ChainVerdict:
+        """Pause a chain (the brake)."""
+        ...
+
+    async def resume(
+        self, workspace: WorkspaceRow, chain_id: UUID, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        """Switch a paused chain on again."""
+        ...
+
+    async def remove(
+        self, workspace: WorkspaceRow, chain_id: UUID, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        """Remove a chain for good."""
+        ...
+
+    async def run(self, workspace: WorkspaceRow, chain_id: UUID, *, actor: str) -> RunStarted:
+        """Start a run of the chain (Run now)."""
+        ...
+
+
+class ChainStarter(Protocol):
+    """Starts a run of a chain (``ChainRuns`` in real use; slice c's schedule calls the same)."""
+
+    async def start_run(self, workspace: WorkspaceRow, chain_id: UUID, *, actor: str) -> RunStarted:
+        """Queue the first step as ``actor``; ``chain.started`` or why not."""
+        ...
+
+
+def last_run(chain: AgentChain, newest: AgentTask | None) -> LastRunOut | None:
+    """How the chain's last run went, from its newest step task."""
+    if newest is None or newest.chain is None:
+        return None
+    step = newest.chain.step
+    if newest.state in {TaskState.QUEUED, TaskState.RUNNING}:
+        state: Literal["running", "finished", "stopped"] = "running"
+    elif newest.state is TaskState.FINISHED and step + 1 >= len(chain.steps):
+        state = "finished"
+    else:
+        state = "stopped"
+    at = newest.finished_at or newest.started_at or newest.asked_at
+    return LastRunOut(state=state, step=min(step + 1, MAX_STEPS), at=at)
+
+
+class DashboardChains:
+    """The Agents tab's chains on this laptop, changed by the person the request acts for (ADR-042)."""
+
+    def __init__(
+        self,
+        control: Callable[[], Awaitable[ChainControl]],
+        agents: Callable[[], Awaitable[AgentControl]],
+        runs: ChainStarter | None,
+    ) -> None:
+        self._control = control  # opens the database on first use
+        self._agents = agents
+        self._runs = runs
+
+    async def view(self, workspace: WorkspaceRow) -> ChainsOut:
+        """The workspace's chains, each with its agents' titles and its last run."""
+        control = await self._control()
+        chains = await control.listed(workspace.workspace_id)
+        newest = await control.last_steps(workspace.workspace_id)
+        seen = await (await self._agents()).view(workspace.workspace_id)
+        titles = {a.agent.agent_id: a.title for a in seen.agents}
+        return ChainsOut(
+            connected=True,
+            chains=tuple(
+                ChainOut(
+                    id=c.chain_id,
+                    name=c.name,
+                    task=c.task,
+                    steps=tuple(StepOut(agent_id=s, title=titles.get(s, "An agent")) for s in c.steps),
+                    state="on" if c.state.value == "on" else "paused",
+                    last_run=last_run(c, newest.get(c.chain_id)),
+                )
+                for c in chains
+            ),
+        )
+
+    async def options(self, workspace: WorkspaceRow, asked: ChainOptionsIn) -> dict[str, Any]:
+        """Options to sign exactly this change (a new chain is named by its workspace)."""
+        change = ChainChange(asked.change)
+        target = workspace.workspace_id if change is ChainChange.CREATE else asked.chain_id
+        words = None if asked.chain is None else asked.chain.words()
+        if target is None or (words is None) == (change in {ChainChange.CREATE, ChainChange.EDIT}):
+            raise HTTPException(status_code=422, detail="chain.bad_change")
+        return await (await self._control()).options(change, target, words)
+
+    async def create(
+        self, workspace: WorkspaceRow, chain: ChainIn, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        """Make a chain, once signed."""
+        control = await self._control()
+        verdict, _ = await control.create(
+            workspace.workspace_id, chain.words(), credential, principal=acting()
+        )
+        return verdict
+
+    async def edit(
+        self, workspace: WorkspaceRow, chain_id: UUID, chain: ChainIn, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        """Change a chain, once signed."""
+        control = await self._control()
+        return await control.edit(
+            workspace.workspace_id, chain_id, chain.words(), credential, principal=acting()
+        )
+
+    async def pause(self, workspace: WorkspaceRow, chain_id: UUID) -> ChainVerdict:
+        """Pause a chain at once."""
+        return await (await self._control()).pause(workspace.workspace_id, chain_id, principal=acting())
+
+    async def resume(
+        self, workspace: WorkspaceRow, chain_id: UUID, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        """Switch a paused chain on again, once signed."""
+        control = await self._control()
+        return await control.resume(workspace.workspace_id, chain_id, credential, principal=acting())
+
+    async def remove(
+        self, workspace: WorkspaceRow, chain_id: UUID, credential: dict[str, Any] | None
+    ) -> ChainVerdict:
+        """Remove a chain for good, once signed."""
+        control = await self._control()
+        return await control.remove(workspace.workspace_id, chain_id, credential, principal=acting())
+
+    async def run(self, workspace: WorkspaceRow, chain_id: UUID, *, actor: str) -> RunStarted:
+        """Start a run (no model to work it without the task worker: ``ask.no_model``)."""
+        if self._runs is None:
+            return RunStarted("ask.no_model")
+        return await self._runs.start_run(workspace, chain_id, actor=actor)
+
+
+def chain_routes(app: FastAPI, chains: AgentChainsApi | None, refuse_foreign: Callable[..., Any]) -> None:
+    """The Agents tab's chain routes, every one behind the workspace door."""
+
+    def ready() -> AgentChainsApi:
+        if chains is None:
+            raise HTTPException(status_code=503, detail="chain.not_connected")
+        return chains
+
+    async def stored[T](call: Awaitable[T]) -> T:
+        try:
+            return await call
+        except StoreError:
+            raise HTTPException(status_code=503, detail="chain.store_unavailable") from None
+        except PasskeyError as exc:
+            raise HTTPException(status_code=409, detail=exc.code) from None
+
+    async def changed(workspace: WorkspaceRow, call: Awaitable[ChainVerdict]) -> ChainsOut:
+        verdict = await stored(call)
+        if verdict is not ChainVerdict.DONE:
+            raise HTTPException(status_code=409, detail=verdict.value)
+        return await stored(ready().view(workspace))
+
+    @app.get("/api/workspaces/{slug}/chains")
+    async def list_chains(workspace: InWorkspace) -> ChainsOut:
+        if chains is None:
+            return ChainsOut(connected=False, chains=())
+        return await stored(chains.view(workspace))
+
+    @app.post("/api/workspaces/{slug}/chains/options", dependencies=[Depends(refuse_foreign)])
+    async def chain_options(workspace: InWorkspace, asked: ChainOptionsIn) -> StepUpOptions:
+        return StepUpOptions(options=await stored(ready().options(workspace, asked)))
+
+    @app.post("/api/workspaces/{slug}/chains", dependencies=[Depends(refuse_foreign)])
+    async def create_chain(workspace: InWorkspace, chain: SignedChainIn) -> ChainsOut:
+        wanted = ChainIn(name=chain.name, task=chain.task, steps=chain.steps)
+        return await changed(workspace, ready().create(workspace, wanted, chain.credential))
+
+    @app.patch("/api/workspaces/{slug}/chains/{chain_id}", dependencies=[Depends(refuse_foreign)])
+    async def edit_chain(workspace: InWorkspace, chain_id: UUID, chain: SignedChainIn) -> ChainsOut:
+        wanted = ChainIn(name=chain.name, task=chain.task, steps=chain.steps)
+        return await changed(workspace, ready().edit(workspace, chain_id, wanted, chain.credential))
+
+    @app.post("/api/workspaces/{slug}/chains/{chain_id}/pause", dependencies=[Depends(refuse_foreign)])
+    async def pause_chain(workspace: InWorkspace, chain_id: UUID) -> ChainsOut:
+        return await changed(workspace, ready().pause(workspace, chain_id))
+
+    @app.post("/api/workspaces/{slug}/chains/{chain_id}/resume", dependencies=[Depends(refuse_foreign)])
+    async def resume_chain(workspace: InWorkspace, chain_id: UUID, signed: SignedIn) -> ChainsOut:
+        return await changed(workspace, ready().resume(workspace, chain_id, signed.credential))
+
+    @app.post("/api/workspaces/{slug}/chains/{chain_id}/remove", dependencies=[Depends(refuse_foreign)])
+    async def remove_chain(workspace: InWorkspace, chain_id: UUID, signed: SignedIn) -> ChainsOut:
+        return await changed(workspace, ready().remove(workspace, chain_id, signed.credential))
+
+    @app.post(
+        "/api/workspaces/{slug}/chains/{chain_id}/run",
+        status_code=202,
+        dependencies=[Depends(refuse_foreign)],
+    )
+    async def run_chain(workspace: InWorkspace, chain_id: UUID) -> RunOut:
+        live = ready()
+        principal = acting()
+        if not authorize(
+            principal.role, Operation.GIVE_TASK, Channel.DASHBOARD, step_up_at=None, now=datetime.now(UTC)
+        ).allowed:  # a viewer only reads: a run spends from the agents' caps
+            raise HTTPException(status_code=403, detail="chain.not_allowed")
+        started = await stored(live.run(workspace, chain_id, actor=principal.actor))
+        if started.code != ChainCode.STARTED:
+            raise HTTPException(status_code=409, detail=started.code)
+        return RunOut(verdict=started.code, task_id=started.task_id)

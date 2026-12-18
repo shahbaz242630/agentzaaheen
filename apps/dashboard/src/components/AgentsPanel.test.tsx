@@ -80,6 +80,8 @@ function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}, st
                   ? { waiting: 0, may_read: false, sending: "", drafts: [] }
                 : path.endsWith("/answers")
                   ? { working: false, runs: [] }
+                  : path.endsWith("/chains") // the chains section has its own tests (ChainsSection.test.tsx)
+                    ? { connected: false, chains: [] }
                   : path.endsWith("/agent-status")
                     ? { agents: statuses }
                     : path.endsWith("/tasks") // each agent's tasks have their own tests (AgentTasks.test.tsx)

@@ -335,6 +335,37 @@ export const AgentStatus = z.strictObject({
 });
 export type AgentStatus = z.infer<typeof AgentStatus>;
 const AgentStatuses = z.strictObject({ agents: z.array(AgentStatus) });
+// Agent chains (ADR-049 slice b, F22): an ordered list of 2-5 agents of one project and a standing task for
+// step 1; when a step's task finishes, the next agent's task is queued. Names and tasks are the person's own
+// words: shown as plain text only. Mirrors the chains routes in src/agentzaaheen/core/api/.
+export const ChainStep = z.strictObject({ agent_id: z.uuid(), title: z.string() });
+export type ChainStep = z.infer<typeof ChainStep>;
+export const ChainRun = z.strictObject({
+  state: z.enum(["running", "finished", "stopped"]),
+  step: z.int().positive(),
+  at: time,
+});
+export type ChainRun = z.infer<typeof ChainRun>;
+export const ChainOut = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  task: z.string(),
+  steps: z.array(ChainStep),
+  state: z.enum(["on", "paused"]),
+  last_run: ChainRun.nullable(),
+});
+export type ChainOut = z.infer<typeof ChainOut>;
+export const ChainsOut = z.strictObject({ connected: z.boolean(), chains: z.array(ChainOut) });
+export type ChainsOut = z.infer<typeof ChainsOut>;
+// A chain as the person writes it: `steps` are agent ids in order (2-5, each once).
+export interface ChainIn {
+  name: string;
+  task: string;
+  steps: string[];
+}
+export type ChainChange = "create" | "edit" | "resume" | "remove";
+const ChainStarted = z.strictObject({ verdict: z.literal("chain.started"), task_id: z.uuid().nullable() });
+
 // The bell: ended tasks not seen yet, in every workspace this person may see. `task` is its first words.
 export const Notification = z.strictObject({
   workspace: slug,
@@ -1648,8 +1679,13 @@ async function errorDetail(response: Response): Promise<[string | null, string |
 // Every POST: the custom header and JSON body mean the server only answers our
 // own page (another site's request is refused).
 async function postJson<T>(path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
+  return sendJson("POST", path, body, schema);
+}
+
+// A POST or a PATCH with a JSON body and the custom header, so only our own page can ask for it.
+async function sendJson<T>(method: "POST" | "PATCH", path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
   const response = await fetch(path, {
-    method: "POST",
+    method,
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
@@ -1790,6 +1826,8 @@ const serviceKeyPath = (setting: ServiceSetting) => `/api/service-keys/${encodeU
 const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/proposals/${encodeURIComponent(id)}`;
 const draftPath = (slug: string, id: string) => `${workspacePath(slug)}/email-drafts/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
+const chainPath = (slug: string, id?: string) =>
+  `${workspacePath(slug)}/chains${id === undefined ? "" : `/${encodeURIComponent(id)}`}`;
 const folderPath = (slug: string, id?: string) =>
   `${workspacePath(slug)}/folders${id === undefined ? "" : `/${encodeURIComponent(id)}`}`;
 const connectionPath = (slug: string, connector: string) =>
@@ -1841,6 +1879,21 @@ export const api = {
     (await postJson(`${agentPath(slug, agentId)}/ask`, { task }, Asked)).verdict,
   agentTasks: (slug: string, agentId: string) => getJson(`${agentPath(slug, agentId)}/tasks`, AgentTasks),
   agentStatus: async (slug: string) => (await getJson(`${workspacePath(slug)}/agent-status`, AgentStatuses)).agents,
+  // Agent chains: create, edit, resume and remove answer `chain.needs_passkey` until Windows Hello signs exactly
+  // that change (the options are made for the same name, task and steps); pausing and running never ask.
+  chains: (slug: string) => getJson(chainPath(slug), ChainsOut),
+  createChain: (slug: string, chain: ChainIn, credential?: unknown) =>
+    postJson(chainPath(slug), { ...chain, credential }, ChainsOut),
+  editChain: (slug: string, id: string, chain: ChainIn, credential?: unknown) =>
+    sendJson("PATCH", chainPath(slug, id), { ...chain, credential }, ChainsOut),
+  pauseChain: (slug: string, id: string) => postJson(`${chainPath(slug, id)}/pause`, {}, ChainsOut),
+  resumeChain: (slug: string, id: string, credential?: unknown) =>
+    postJson(`${chainPath(slug, id)}/resume`, { credential }, ChainsOut),
+  removeChain: (slug: string, id: string, credential?: unknown) =>
+    postJson(`${chainPath(slug, id)}/remove`, { credential }, ChainsOut),
+  runChain: async (slug: string, id: string) => (await postJson(`${chainPath(slug, id)}/run`, {}, ChainStarted)).verdict,
+  chainOptions: async (slug: string, change: ChainChange, chainId?: string, chain?: ChainIn) =>
+    (await postJson(`${chainPath(slug)}/options`, { change, chain_id: chainId, chain }, PasskeyOptions)).options,
   notifications: () => getJson("/api/notifications", Notifications),
   // Marks ended tasks seen: these, or every one of the workspace (no ids).
   tasksSeen: async (slug: string, taskIds?: string[]) =>

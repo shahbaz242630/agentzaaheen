@@ -23,12 +23,16 @@ import pytest
 
 from agentzaaheen.core.policy import Ledger, first_host, health_change
 from agentzaaheen.core.store import (
+    AgentChain,
+    AgentChains,
     AgentMcpToolRows,
     AgentRows,
     AgentTask,
     AgentTasks,
     AllSealedSecrets,
     Briefings,
+    ChainLink,
+    ChainState,
     ChatRows,
     CompanyRows,
     Connections,
@@ -188,6 +192,29 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         await agents.put_settings(WorkspaceSettings(False, None, CHAIRMAN, NOW, None))
         await AgentTasks(here).add(  # a task given to that agent (0058)
             AgentTask(uuid4(), agent_id, "Find status pages.", CHAIRMAN, NOW, TaskState.QUEUED)
+        )
+        # A chain of two agents (ADR-049 slice b, 0064), and one run of it under way.
+        await RoleVersionRows(db.scoped(TENANT)).put(
+            RoleVersion("research", "e" * 64, {"ROLE.md": "# Research"}, "read", NOW)
+        )
+        second = uuid4()
+        await agents.add(NewAgent(second, "research", "e" * 64, "local-gemma", by=CHAIRMAN, at=NOW))
+        chain = AgentChain(
+            uuid4(),
+            "Walled chain",
+            "Walled.",
+            (agent_id, second),
+            ChainState.ON,
+            CHAIRMAN,
+            NOW,
+            CHAIRMAN,
+            NOW,
+            NOW,
+        )
+        await AgentChains(here).add(chain)
+        step = ChainLink(chain.chain_id, uuid4(), 0)
+        await AgentTasks(here).add_step(
+            AgentTask(uuid4(), agent_id, "Step 1.", CHAIRMAN, NOW, TaskState.QUEUED, chain=step)
         )
         await WorkspaceSources(here).connect_github("owner/walled", by=CHAIRMAN, at=NOW)
         await ScoutRuns(here).start(
@@ -559,6 +586,7 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "board_messages" in left
     assert "agent_mcp_tools" in left
     assert "agent_tool_grants" in left
+    assert "agent_chains" in left
     assert "chat_allow_grants" in left
     assert "email_shared_mailboxes" in left
     assert "email_triage_settings" in left

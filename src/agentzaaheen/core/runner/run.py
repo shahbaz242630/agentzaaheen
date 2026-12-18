@@ -380,7 +380,10 @@ class Runner:
         # A run that read data that must never reach a cloud model (a folder's passages) posts nothing to
         # ``board`` (its readers run on Claude) and its other posts are customer side (F18 slice 3b).
         private = door.state.data_class is DataClass.CUSTOMER_PII
-        return await self._end(scope, start, worked, steps, door, seen=_Seen(seat, board, private=private))
+        # A chain step handed words that may hold customer text (ADR-049 slice b): its posts are too.
+        handed = getattr(work, "customer_side_input", False) is True
+        seen = _Seen(seat, board, private=private, handed=handed)
+        return await self._end(scope, start, worked, steps, door, seen=seen)
 
     async def _door(  # noqa: PLR0913  # who, what, where, which run, when, how high
         self,
@@ -948,6 +951,7 @@ class _Seen:
     seat: BoardSeat
     board: tuple[BoardMessage, ...]
     private: bool = False  # it read data that must never reach a cloud model (a folder's passages)
+    handed: bool = False  # a chain's previous step handed it words that may hold customer text
 
 
 _NOT_YOUR_CHANNEL = "board.not_your_channel"
@@ -983,7 +987,12 @@ def _place(post: MessageDraft, seen: _Seen) -> tuple[BoardChannel, UUID | None, 
 
 def _tainted(seen: _Seen) -> bool:
     """Whether what the run writes may hold customer words (what it read, or its role's own work)."""
-    return seen.private or seen.seat.posts_customer_side or any(m.customer_side for m in seen.board)
+    return (
+        seen.private
+        or seen.handed
+        or seen.seat.posts_customer_side
+        or any(m.customer_side for m in seen.board)
+    )
 
 
 def system_agent_id(role_id: str) -> UUID:
