@@ -224,7 +224,7 @@ def checked_action(  # noqa: PLR0913  # each is a separate field of the proposal
     *,
     tenant_id: UUID,
     project_id: UUID,
-    run_id: UUID,
+    run_id: UUID | None,
     tool: str,
     level: ActionLevel,
     payload: Mapping[str, object],

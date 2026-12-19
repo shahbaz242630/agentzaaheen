@@ -374,7 +374,7 @@ def test_a_thread_that_closes_while_the_run_works_drops_only_the_note(
             agent = _agent("monitoring", MessageDraft(body="An 11th.", reply_to=root))
             agent.during = fill
             report = await _runner(db, library).run(EVA, ids["monitoring"], agent)
-            assert await Records(db.scoped(TENANT, EVA)).get_run(report.run_id) is not None  # type: ignore[arg-type]
+            assert await Records(db.scoped(TENANT, EVA)).get_run(report.run_id) is not None
             return report, await _all(db), await _audit(db)
 
     report, messages, audit = run(body())

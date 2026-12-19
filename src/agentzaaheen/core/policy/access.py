@@ -144,6 +144,10 @@ class Operation(StrEnum):
     # The Email tab (0059, 12 Dec 2026): a person's own mark that an email waiting for them was dealt with
     # or was not important. It takes the email off "Needs you"; its class, alerts and record never change.
     MARK_EMAIL = "mark_email"
+    # ADR-SEC-002 amendment d (19 Dec 2026): a person writes a reply to one email themselves on the Email tab.
+    # It becomes the same reply draft (a proposal) agents make, checked by the same draft rules, and leaves
+    # only through approve and send (SEND_EMAIL, that person's passkey on exactly that email).
+    WRITE_EMAIL_REPLY = "write_email_reply"
     # ADR-SEC-020: reading an Outlook connection's shared mailboxes. Opting in when connecting, and listing a
     # shared mailbox to read, widen what is read: the owner's alone, with their passkey. Removing one is the
     # owner's too, with their passkey (the decision keeps the list in the owner's hands both ways).
@@ -264,6 +268,9 @@ REDUCES_RISK = frozenset(
         # Marking an email dealt with or not important only takes it off a person's list: it sends nothing,
         # lowers no class and silences no alert. An admin's, like reading the emails it names.
         Operation.MARK_EMAIL,
+        # A reply a person writes is a proposal only: nothing leaves until approve and send, with a passkey.
+        # An admin's, like reading the email it answers (ADR-SEC-002 amendment d).
+        Operation.WRITE_EMAIL_REPLY,
         # A passkey's name opens nothing and closes nothing.
         Operation.RENAME_PASSKEY,
         # A model host's test sends only fixed words (never customer data); removing a host or taking

@@ -16,6 +16,17 @@ result. Nothing here sends: approve-and-send (E5, ADR-SEC-002) has its own route
   recipient read again from the stored email); the old one is rejected;
 - **Reject** (``.../reject``): at once, no passkey.
 
+**A person's own reply** (ADR-SEC-002 amendment d, 19 Dec 2026): ``.../emails/{id}/reply-draft`` lets an
+owner or admin (``WRITE_EMAIL_REPLY``) write a reply to one stored email of this workspace on the Email tab.
+The request carries the text only: the recipient (the email's sender), the thread and the mailbox it goes
+from (the one the email came to, a shared one included) are read from the stored email by code. It becomes
+the same proposal an agent's draft is (``email.draft`` on ``email_thread``), checked by the same rules (the
+body rules, links and bare addresses included; the customer-scoped leak check; an empty name list holds
+it), marked ``written_by`` that person and naming no run (migration 0069). It needs a live sender for that
+mailbox (a shared mailbox's email: one added with "Also reply from shared mailboxes", the mailbox still
+listed), else nothing is kept and the page says to add a sender first. It leaves only through approve and
+send (one passkey, one email, every rule again); the writer may approve it themselves.
+
 The Agents tab's grant (``.../agents/{id}/email-draft``) is signed with the
 person's passkey for that agent and ``email.draft`` (:mod:`~agentzaaheen.core.policy.tool_grants`);
 taking it away (``.../email-draft/remove``) is done at once.
@@ -27,7 +38,7 @@ shows as held (``no_name_list``) and cannot be copied; the page says why and lin
 names.
 
 Audit entries name references and codes only: ``email.draft_edited``,
-``email.proposal_rejected``, ``email.draft_copied`` (and the runner's
+``email.proposal_rejected``, ``email.draft_copied``, ``email.reply_written`` (and the runner's
 ``email.draft_proposed``). Never an address, a subject or a body.
 """
 
@@ -61,8 +72,10 @@ from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT, EMAIL_THREAD, MAX
 from agentzaaheen.core.policy.reply_names import NoNamesConfirmed, ReplyNames, ReplyNamesState, reply_names
 from agentzaaheen.core.policy.tool_grants import GrantVerdict
 from agentzaaheen.core.runner.leak import CustomerScope, checked_action, reply_leak_check
-from agentzaaheen.core.sdk import Action, ActionLevel, ActionStatus, get_logger, say
+from agentzaaheen.core.sdk import Action, ActionLevel, ActionStatus, DataClass, get_logger, say
 from agentzaaheen.core.store import Database, Records, StoreError, WorkspaceRow
+from agentzaaheen.core.store.email import Mailboxes
+from agentzaaheen.core.store.email_sends import EmailSenders
 from agentzaaheen.core.store.email_triage import EmailForReview, EmailTriageRows
 from agentzaaheen.core.store.tool_grants import ToolGrant
 
@@ -85,6 +98,9 @@ class DraftVerdict(StrEnum):
     HELD = "email_draft.held"  # it failed the leak check: never copied or sent
     EMAIL_GONE = "email_draft.email_gone"  # the email it answers is no longer stored
     BAD_BODY = "email_draft.bad_body"  # the edited text breaks a rule: ``detail`` says which
+    WRITTEN = "email_draft.written"  # a person's own reply kept as a draft (ADR-SEC-002 amendment d)
+    NO_SENDER = "email_draft.no_sender"  # that mailbox has no live sender: add one on the Connectors tab
+    SHARED_NO_SENDER = "email_draft.shared_no_sender"  # a shared mailbox's email, and no reply can go from it
 
 
 @dataclass(frozen=True)
@@ -125,6 +141,7 @@ class DraftOut(_View):
     to: str
     body: str
     edited_by: str | None
+    written_by: str | None = None  # a person wrote it themselves (``user:<uuid>``); None: an agent drafted it
     tainted: bool
     held: bool  # it failed the leak check when it was made: never copied or sent
     leak_hits: tuple[str, ...]  # the kinds found now (never the text)
@@ -294,11 +311,14 @@ class EmailDraftDesk:
             return DraftStep(DraftVerdict.EMAIL_GONE)
         # The recipient is read again from the stored email (code), never from the page or the old payload.
         payload: dict[str, object] = {"body": body, "to": email.sender, "edited_by": principal.actor}
+        writer = action.payload.get("written_by")
+        if isinstance(writer, str):  # a person's own reply stays theirs: it names no run (migration 0069)
+            payload["written_by"] = writer
         said = hashlib.sha256(f"{principal.actor}\n{body}".encode()).hexdigest()[:32]
         edited, _check = checked_action(
             tenant_id=self._tenant,
             project_id=workspace_id,
-            run_id=action.run_id,  # the run that drafted it: an action always names a run that exists
+            run_id=action.run_id,  # the run that drafted it (None: a person wrote it, ``written_by``)
             tool=EMAIL_DRAFT,
             level=ActionLevel.DRAFT,
             payload=payload,
@@ -315,6 +335,64 @@ class EmailDraftDesk:
         await records.reject_action(action.id, at=self._clock())  # replaced by the edit
         say(self._log, "email_draft_edited", outcome="ready" if edited.leak_check_passed else "held")
         return DraftStep(DraftVerdict.EDITED, new_id=edited.id)
+
+    async def write(self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal) -> DraftStep:
+        """A person's own reply to one stored email, kept as a draft for approve and send (amendment d)."""
+        now = self._clock()
+        step = await self._written(workspace_id, email_id, body, principal)
+        what = "email.reply_written"
+        await self._audit(what, step, workspace_id, email_id, principal, now, "email_message")
+        return step
+
+    async def _written(
+        self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal
+    ) -> DraftStep:
+        if not self._may(principal, Operation.WRITE_EMAIL_REPLY):
+            return DraftStep(DraftVerdict.NOT_ALLOWED)
+        problem = body_problem(body, self._link_hosts)
+        if problem is not None:
+            return DraftStep(DraftVerdict.BAD_BODY, problem)
+        email = await (await self._emails(workspace_id)).one(email_id)  # behind this workspace's wall
+        if email is None:
+            return DraftStep(DraftVerdict.EMAIL_GONE)
+        refused = await self._no_sender(workspace_id, email)
+        if refused is not None:
+            return DraftStep(refused)
+        # The recipient is the stored email's sender (code); the thread and the mailbox the reply goes from
+        # are read from the stored email again at send. The request gives the words only.
+        payload: dict[str, object] = {"body": body, "to": email.sender, "written_by": principal.actor}
+        said = hashlib.sha256(f"{principal.actor}\n{body}".encode()).hexdigest()[:32]
+        written, _check = checked_action(
+            tenant_id=self._tenant,
+            project_id=workspace_id,
+            run_id=None,  # no agent's run made it: the person did (migration 0069)
+            tool=EMAIL_DRAFT,
+            level=ActionLevel.DRAFT,
+            payload=payload,
+            target_kind=EMAIL_THREAD,
+            target_ref=str(email.id),
+            data_classes=[DataClass.CUSTOMER_PII],
+            idempotency_key=f"write:{email.id}:{said}",
+            names=(await self._reply_names()).names,
+            customer=CustomerScope(email.sender, email.sender_name),  # both read from the stored email
+        )
+        if not await (await self._records(workspace_id)).add_action(written):
+            return DraftStep(DraftVerdict.ALREADY_DECIDED)  # the same words for that email are already kept
+        say(self._log, "email_reply_written", outcome="ready" if written.leak_check_passed else "held")
+        return DraftStep(DraftVerdict.WRITTEN, new_id=written.id)
+
+    async def _no_sender(self, workspace_id: UUID, email: EmailForReview) -> DraftVerdict | None:
+        """Why no reply to ``email`` could be sent from its mailbox now (None: a live sender can send it)."""
+        scope = (await self._database()).scoped(self._tenant, workspace_id)
+        sender = await EmailSenders(scope).get(email.connector)
+        if sender is None or sender.status != "live":
+            return DraftVerdict.NO_SENDER
+        if email.mailbox is None:
+            return None
+        listed = await Mailboxes(scope).shared(email.connector)
+        if not sender.shared_send or all(row.address != email.mailbox for row in listed):
+            return DraftVerdict.SHARED_NO_SENDER
+        return None
 
     async def reject(self, workspace_id: UUID, action_id: UUID, principal: Principal) -> DraftStep:
         """Reject at once (no passkey: it only takes a possibility away)."""
@@ -356,9 +434,10 @@ class EmailDraftDesk:
         action_id: UUID,
         principal: Principal,
         now: datetime,
+        kind: str = "action",
     ) -> None:
         say(self._log, "email_draft_decided", action=what, verdict=step.verdict.value, reason=step.detail)
-        good = step.verdict in {DraftVerdict.EDITED, DraftVerdict.REJECTED, DraftVerdict.COPIED}
+        good = step.verdict in _DONE
         details: dict[str, str | int | bool | None] = {"verdict": step.verdict.value, "rule": step.detail}
         if step.new_id is not None:
             details["new_action_id"] = str(step.new_id)
@@ -373,7 +452,7 @@ class EmailDraftDesk:
                 reason_code=step.verdict.value,
                 correlation_id=uuid4(),
                 project_id=workspace_id,
-                target_ref=f"action:{action_id}",
+                target_ref=f"{kind}:{action_id}",
                 details=details,
             )
         )
@@ -391,6 +470,7 @@ def _draft_out(action: Action, email: EmailForReview | None, names: KnownNames |
     body = action.payload.get("body")
     to = action.payload.get("to")
     edited_by = action.payload.get("edited_by")
+    written_by = action.payload.get("written_by")
     text, recipient = (body if isinstance(body, str) else ""), (to if isinstance(to, str) else "")
     own_name = None if email is None else email.sender_name  # from the stored email, never the page
     found = reply_leak_check([text, recipient], recipient, names, own_name) if recipient else None
@@ -401,6 +481,7 @@ def _draft_out(action: Action, email: EmailForReview | None, names: KnownNames |
         to=recipient,
         body=text,
         edited_by=edited_by if isinstance(edited_by, str) else None,
+        written_by=written_by if isinstance(written_by, str) else None,
         tainted=action.tainted,
         # Held when it was made, or held now: no usable name list (none, an unconfirmed empty one, unread).
         held=not action.leak_check_passed or names is None,
@@ -422,6 +503,10 @@ class EmailDraftPages(Protocol):
 
     async def reject(self, workspace_id: UUID, action_id: UUID, principal: Principal) -> DraftStep:
         """Reject at once."""
+        ...
+
+    async def write(self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal) -> DraftStep:
+        """A person's own reply to one stored email, kept as a draft."""
         ...
 
     async def copied(self, workspace_id: UUID, action_id: UUID, principal: Principal) -> DraftStep:
@@ -459,7 +544,7 @@ class DraftGrants(Protocol):
         ...
 
 
-_DONE = frozenset({DraftVerdict.EDITED, DraftVerdict.REJECTED, DraftVerdict.COPIED})
+_DONE = frozenset({DraftVerdict.EDITED, DraftVerdict.REJECTED, DraftVerdict.COPIED, DraftVerdict.WRITTEN})
 
 
 def email_draft_routes(
@@ -521,6 +606,13 @@ def email_draft_routes(
     async def edit_draft(workspace: InWorkspace, action_id: UUID, edit: EditIn) -> DraftStepOut:
         return await stepped(
             workspace, ready_drafts().edit(workspace.workspace_id, action_id, edit.body, acting())
+        )
+
+    @app.post("/api/workspaces/{slug}/emails/{email_id}/reply-draft", dependencies=[Depends(refuse_foreign)])
+    async def write_reply(workspace: InWorkspace, email_id: UUID, reply: EditIn) -> DraftStepOut:
+        # The words only: who it goes to, the thread and the mailbox are read from the stored email by code.
+        return await stepped(
+            workspace, ready_drafts().write(workspace.workspace_id, email_id, reply.body, acting())
         )
 
     @app.post(

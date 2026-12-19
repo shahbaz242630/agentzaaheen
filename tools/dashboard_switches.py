@@ -1279,6 +1279,10 @@ class LaptopEmailDrafts:
         """Count one copy."""
         return await (await self._switches.email_drafts()).copied(workspace_id, action_id, principal)
 
+    async def write(self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal) -> DraftStep:
+        """A person's own reply to one stored email, kept as a draft (ADR-SEC-002 amendment d)."""
+        return await (await self._switches.email_drafts()).write(workspace_id, email_id, body, principal)
+
 
 class LaptopToolGrants:
     """The Agents tab's email-draft grant in the laptop database (ADR-045 E4; opens it on first use)."""

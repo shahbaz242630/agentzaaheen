@@ -19,6 +19,7 @@ const SEVERE: NeedsYouRow = {
   mailbox: "support@example.com",
   shared: false,
   shared_reply: false,
+  reply_ready: false,
 };
 const ALERT: NeedsYouRow = {
   id: "00000000-0000-4000-8000-00000000e002",
@@ -33,10 +34,12 @@ const ALERT: NeedsYouRow = {
   mailbox: null,
   shared: false,
   shared_reply: false,
+  reply_ready: false,
 };
 const page = (changes: Partial<NeedsYou> = {}): NeedsYou => ({
   may_read: true,
   may_mark: true,
+  may_write: true,
   window_days: 7,
   waiting_today: 2,
   severe_today: 1,
@@ -279,6 +282,66 @@ describe("the Email tab", () => {
       await screen.findByText("A reply goes from help@example.com: approve its draft under Email reply drafts."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Reply from Outlook/)).toBeNull();
+  });
+
+  it("lets an admin write a reply to an email whose mailbox can send, saved as a draft with the words only", async () => {
+    const ready: NeedsYouRow = { ...SEVERE, reply_ready: true };
+    const write = `/api/workspaces/eva/emails/${SEVERE.id}/reply-draft`;
+    const stepped = {
+      verdict: "email_draft.written",
+      detail: null,
+      page: { waiting: 1, may_read: true, sending: "", drafts: [], name_check: true, names: "listed", no_names_at: null },
+    };
+    const fetch = serve({
+      [NEEDS]: [[200, page({ rows: [ready, ALERT] })]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [write]: [[200, stepped]],
+    });
+    const opened = vi.fn();
+    render(<EmailTab slug="eva" name="Eva" drafts={2} onOpenProposals={opened} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Write a reply: <b>Refund</b> please" }));
+    // Only the email whose mailbox has a live sender offers it.
+    expect(screen.queryByRole("button", { name: /Write a reply: Cloud alert/ })).toBeNull();
+    const save = screen.getByRole("button", { name: "Save as draft" });
+    expect(save).toBeDisabled(); // no words yet
+    await user.type(screen.getByLabelText(/Your reply to billing@example.com/), "Hello, it is on its way.");
+    await user.click(save);
+    expect(
+      await screen.findByText(/Saved as a draft. It is sent only when you approve it with Windows Hello/),
+    ).toBeInTheDocument();
+    const call = fetch.mock.calls.find(([path]) => path === write) as unknown as [string, { body: string }] | undefined;
+    expect(call).toBeDefined();
+    expect(JSON.parse(call?.[1].body ?? "{}")).toEqual({ body: "Hello, it is on its way." }); // never an address
+    expect(screen.queryByRole("textbox")).toBeNull(); // the box closed
+    await user.click(screen.getByRole("button", { name: "Open Email reply drafts" }));
+    expect(opened).toHaveBeenCalledOnce();
+  });
+
+  it("says in plain words why a reply was not saved, and keeps the words", async () => {
+    const ready: NeedsYouRow = { ...SEVERE, reply_ready: true };
+    serve({
+      [NEEDS]: [[200, page({ rows: [ready], total: 1 })]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [`/api/workspaces/eva/emails/${SEVERE.id}/reply-draft`]: [[409, { detail: "email_draft.no_sender" }]],
+    });
+    show();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Write a reply: <b>Refund</b> please" }));
+    await user.type(screen.getByRole("textbox"), "Hi.");
+    await user.click(screen.getByRole("button", { name: "Save as draft" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Add a sender on the Connectors tab first");
+    expect(screen.getByRole("textbox")).toHaveValue("Hi.");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("offers no Write a reply to a person who may not write one, or when no reply could be sent", async () => {
+    const ready: NeedsYouRow = { ...SEVERE, reply_ready: true };
+    serve({ [NEEDS]: [[200, page({ rows: [ready], total: 1, may_write: false })]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    await screen.findByRole("list", { name: "Emails that need you" });
+    expect(screen.queryByRole("button", { name: /Write a reply/ })).toBeNull();
   });
 
   it("says whether replies to the shared mailboxes go from here", async () => {

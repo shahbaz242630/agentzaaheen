@@ -16,6 +16,7 @@ const draft: EmailDraft = {
   to: "customer@example.com",
   body: "Hi, it ships today. <img src=x onerror=alert(1)> https://example.com",
   edited_by: null,
+  written_by: null,
   tainted: true,
   held: false,
   leak_hits: [],
@@ -219,6 +220,14 @@ describe("EmailDraftsPanel approve and send", () => {
     render(<EmailDraftsPanel slug="eva" name="Eva" />);
     expect(await screen.findByText(/Held by the leak check/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve and send" })).toBeNull();
+  });
+
+  it("marks a reply a person wrote themselves and offers it the same Approve and send", async () => {
+    serve(1, page([{ ...routine, written_by: "user:x", tainted: false }]), {}, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Written by a person")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve and send" })).toBeInTheDocument();
+    expect(screen.queryByText("Edited by a person")).toBeNull();
   });
 
   it("offers Approve and send for a shared mailbox's email only when the sender may reply from shared mailboxes", async () => {
