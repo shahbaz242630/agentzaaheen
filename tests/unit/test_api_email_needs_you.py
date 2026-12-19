@@ -361,6 +361,8 @@ def test_the_confirm_numbers_ride_on_the_list() -> None:
         "as_of": "2026-12-12T09:00:00Z", "total": 813, "recent": 241, "older": 572, "severe": 595,
         "limit": 5000,
     }  # fmt: skip
+
+
 def test_recent_emails_from_our_own_page_only_and_a_store_that_does_not_answer() -> None:
     desk = FakeDesk()
     c = client(desk)
