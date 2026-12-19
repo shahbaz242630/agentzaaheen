@@ -567,6 +567,17 @@ export interface SharedChange {
   connector: string;
   address: string;
 }
+// Mark all as Not important (19 Dec): what a press would take off the list now, for the confirm words. Emails, repeats
+// each counted; `as_of` is the moment the list was read: send it back as `before`, so later emails are never swept.
+export const AllWaiting = z.strictObject({
+  as_of: time,
+  total: z.int().nonnegative(),
+  recent: z.int().nonnegative(), // within the list's window
+  older: z.int().nonnegative(),
+  severe: z.int().nonnegative(),
+  limit: z.int().positive(), // at most this many a press, the oldest first
+});
+export type AllWaiting = z.infer<typeof AllWaiting>;
 export const NeedsYou = z.strictObject({
   may_read: z.boolean(),
   may_mark: z.boolean(),
@@ -580,8 +591,18 @@ export const NeedsYou = z.strictObject({
   unmarked: z.int().nonnegative(),
   // The moment of this mark (after a mark that took something): Undo names it to take back only this click.
   marked_at: time.nullable(),
+  may_mark_all: z.boolean(), // owners and admins, with their passkey
+  all_waiting: AllWaiting.nullable(),
 });
 export type NeedsYou = z.infer<typeof NeedsYou>;
+// What a Mark all press did: how many, its moment (Undo names it), and how many still wait up to it (over the cap).
+export const MarkedAll = z.strictObject({
+  page: NeedsYou,
+  marked: z.int().nonnegative(),
+  marked_at: time.nullable(),
+  remaining: z.int().nonnegative(),
+});
+export type MarkedAll = z.infer<typeof MarkedAll>;
 export type EmailMark = "dealt_with" | "not_important";
 // The "Marked" list (Undo, 13 Dec): the emails of the same window a person marked, one row per repeat group, the
 // latest marked first. Unmarking a row takes back the whole group's marks: it waits for a person again.
@@ -2033,6 +2054,20 @@ export const api = {
       NeedsYou,
     ),
   emailsMarked: (slug: string) => postJson(`${workspacePath(slug)}/emails/marked/read`, {}, Marked),
+  // Mark all as Not important (19 Dec): signed with the person's own passkey for exactly this project, this mark and
+  // `before` (the list's `as_of`, sent back as the server wrote it). Undo names the press's moment.
+  markAllOptions: async (slug: string, before: string) =>
+    (
+      await postJson(
+        `${workspacePath(slug)}/emails/mark-all/options`,
+        { mark: "not_important", before },
+        PasskeyOptions,
+      )
+    ).options,
+  markAll: (slug: string, before: string, credential: unknown) =>
+    postJson(`${workspacePath(slug)}/emails/mark-all`, { mark: "not_important", before, credential }, MarkedAll),
+  undoMarkAll: (slug: string, markedAt: string) =>
+    postJson(`${workspacePath(slug)}/emails/mark-all/undo`, { marked_at: markedAt }, NeedsYou),
   emailDraftCount: async (slug: string) => (await getJson(`${workspacePath(slug)}/email-drafts`, EmailDrafts)).waiting,
   emailDrafts: (slug: string) => postJson(`${workspacePath(slug)}/email-drafts/read`, {}, EmailDrafts),
   editEmailDraft: (slug: string, id: string, body: string) =>

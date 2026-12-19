@@ -2,8 +2,15 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BoardMessage, NeedsYou, NeedsYouRow, SharedMailboxes } from "../api";
+import { ApiError, type AllWaiting, type BoardMessage, type NeedsYou, type NeedsYouRow, type SharedMailboxes } from "../api";
+import { PasskeyProblem } from "../passkey";
 import { EmailTab } from "./EmailTab";
+
+const passkey = vi.hoisted(() => ({ markAll: vi.fn() }));
+vi.mock("../passkey", async (original) => ({
+  ...(await original<typeof import("../passkey")>()),
+  markAllWithPasskey: passkey.markAll,
+}));
 
 // Every address is example.com and made up here.
 const SEVERE: NeedsYouRow = {
@@ -48,8 +55,19 @@ const page = (changes: Partial<NeedsYou> = {}): NeedsYou => ({
   marked: 0,
   unmarked: 0,
   marked_at: null,
+  may_mark_all: false,
+  all_waiting: null,
   ...changes,
 });
+// What Mark all would take: the moment the list was read keeps its microseconds (sent back exactly as written).
+const WAITING: AllWaiting = {
+  as_of: "2026-12-19T09:00:00.123456Z",
+  total: 813,
+  recent: 241,
+  older: 572,
+  severe: 595,
+  limit: 5000,
+};
 const report = (id: string, at: string, body: string): BoardMessage => ({
   id,
   author: "email-report",
@@ -115,6 +133,7 @@ function show() {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  passkey.markAll.mockReset();
 });
 
 describe("the Email tab", () => {
@@ -480,5 +499,87 @@ describe("the Email tab", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Email settings" }));
     expect(screen.getByRole("button", { name: "Hide email settings" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByText("Emails the model missed")).toBeNull();
+  });
+});
+
+describe("Mark all as Not important", () => {
+  const withAll = (changes: Partial<NeedsYou> = {}) => page({ may_mark_all: true, all_waiting: WAITING, ...changes });
+
+  it("is offered only to who may, and only when something waits", async () => {
+    serve({ [NEEDS]: [[200, page()]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    await screen.findByRole("list", { name: "Emails that need you" });
+    expect(screen.queryByRole("button", { name: "Mark all as Not important" })).toBeNull();
+    cleanup();
+    serve({ [NEEDS]: [[200, withAll({ all_waiting: { ...WAITING, total: 0, recent: 0, older: 0, severe: 0 } })]] });
+    show();
+    await screen.findByRole("list", { name: "Emails that need you" });
+    expect(screen.queryByRole("button", { name: "Mark all as Not important" })).toBeNull();
+  });
+
+  it("asks first with the numbers, signs exactly the list's moment, and offers Undo for the whole press", async () => {
+    const fetch = serve({
+      [NEEDS]: [[200, withAll()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      "/api/workspaces/eva/emails/mark-all/undo": [[200, withAll({ unmarked: 813 })]],
+    });
+    passkey.markAll.mockResolvedValue({
+      page: page({ rows: [], total: 0 }),
+      marked: 813,
+      marked_at: "2026-12-19T09:01:00.654321Z",
+      remaining: 0,
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Mark all as Not important" }));
+    const ask = screen.getByRole("group", { name: "Mark all as Not important" });
+    expect(ask).toHaveTextContent(
+      "Mark all 813 waiting emails as Not important? (241 from the last 7 days, 572 older; 595 rated severe). You can undo this.",
+    );
+    expect(ask).not.toHaveTextContent("press again for the rest");
+    await userEvent.click(within(ask).getByRole("button", { name: "Yes, mark all" }));
+    expect(passkey.markAll).toHaveBeenCalledWith("eva", "2026-12-19T09:00:00.123456Z");
+    expect(await screen.findByText(/813 emails marked not important: off this list/)).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Mark all as Not important" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("813 emails back on the list and in Home's Action required.")).toBeInTheDocument();
+    const call = (fetch.mock.calls as unknown as [string, RequestInit | undefined][]).find(([p]) => p.endsWith("/mark-all/undo"));
+    expect(JSON.parse((call?.[1]?.body as string | undefined) ?? "{}")).toEqual({ marked_at: "2026-12-19T09:01:00.654321Z" });
+  });
+
+  it("says how many are left over the cap, and Cancel closes the question", async () => {
+    serve({
+      [NEEDS]: [[200, withAll({ all_waiting: { ...WAITING, total: 6200, recent: 200, older: 6000, severe: 1 } })]],
+      [REPORTS]: [[200, { messages: [] }]],
+    });
+    passkey.markAll.mockResolvedValue({ page: withAll(), marked: 5000, marked_at: "2026-12-19T09:01:00Z", remaining: 1200 });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Mark all as Not important" }));
+    expect(screen.getByText("One press marks the oldest 5,000; press again for the rest.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("group", { name: "Mark all as Not important" })).toBeNull();
+    expect(passkey.markAll).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Mark all as Not important" }));
+    await userEvent.click(screen.getByRole("button", { name: "Yes, mark all" }));
+    expect(
+      await screen.findByText(/5,000 emails marked not important.*1,200 more emails still wait: press Mark all again/),
+    ).toBeInTheDocument();
+  });
+
+  it("says plainly when nothing waited any more, when Windows Hello was closed, or when it is refused", async () => {
+    serve({ [NEEDS]: [[200, withAll()]], [REPORTS]: [[200, { messages: [] }]] });
+    passkey.markAll
+      .mockResolvedValueOnce({ page: withAll(), marked: 0, marked_at: null, remaining: 0 })
+      .mockRejectedValueOnce(new PasskeyProblem("cancelled"))
+      .mockRejectedValueOnce(new ApiError("/api/workspaces/eva/emails/mark-all", 403, "email_marks.not_allowed"));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Mark all as Not important" }));
+    await userEvent.click(screen.getByRole("button", { name: "Yes, mark all" }));
+    expect(await screen.findByText("Nothing was waiting any more.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Mark all as Not important" }));
+    await userEvent.click(screen.getByRole("button", { name: "Yes, mark all" }));
+    expect(await screen.findByText(/Windows Hello was closed before confirming/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Yes, mark all" })); // the question stays open
+    expect(await screen.findByText("Only the project's owners and admins can mark emails.")).toBeInTheDocument();
   });
 });

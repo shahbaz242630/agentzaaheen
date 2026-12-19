@@ -65,6 +65,9 @@ DOORS = {
     # The Email tab's "Needs you" list and marks (0059): the workspace comes from the API door's address;
     # the list is read and a mark kept only behind that workspace's wall.
     "src/agentzaaheen/core/api/email_needs_you.py",
+    # Mark all as Not important (19 Dec 2026): the workspace comes from the API door's address; every waiting
+    # email is marked, and one press taken back, only behind that workspace's wall.
+    "src/agentzaaheen/core/api/email_mark_all.py",
     # The chat's email.mark (ADR-SEC-021 amended): the Needs you list of one project from the server's own
     # list, after the chat's offer judged the person's walls and role there; marks go through the desk above.
     "tools/dashboard_chat_setup.py",

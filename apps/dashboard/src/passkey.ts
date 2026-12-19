@@ -5,6 +5,7 @@ import {
   ApiError,
   api,
   type Decided,
+  type MarkedAll,
   type NameCheck,
   type PasskeysPage,
   type RegistryPage,
@@ -189,6 +190,18 @@ export async function confirmNoNamesWithPasskey(): Promise<NameCheck> {
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
   return api.confirmNoNames(asJson(credential));
+}
+
+// Mark all as Not important (19 Dec): the server first says whether this person may (an owner or admin, nothing later
+// than the list's moment); then their own passkey signs exactly this project, mark and moment, and the server marks.
+export async function markAllWithPasskey(slug: string, before: string): Promise<MarkedAll> {
+  ready();
+  const options = await api.markAllOptions(slug, before);
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(
+    options as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
+  return api.markAll(slug, before, asJson(credential));
 }
 
 // The owner takes names that are not customers off every project's list (15 Dec 2026): the server first says

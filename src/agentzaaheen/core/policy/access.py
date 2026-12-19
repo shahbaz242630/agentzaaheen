@@ -144,6 +144,10 @@ class Operation(StrEnum):
     # The Email tab (0059, 12 Dec 2026): a person's own mark that an email waiting for them was dealt with
     # or was not important. It takes the email off "Needs you"; its class, alerts and record never change.
     MARK_EMAIL = "mark_email"
+    # 19 Dec 2026: "Mark all as Not important" takes every email waiting for a person off the list at once,
+    # old ones too, unseen one by one: an admin's or the owner's, with their passkey for exactly that press
+    # (the workspace, the mark and up to when). Undo needs no passkey: it only puts emails back (MARK_EMAIL).
+    MARK_EMAIL_ALL = "mark_email_all"
     # ADR-SEC-002 amendment d (19 Dec 2026): a person writes a reply to one email themselves on the Email tab.
     # It becomes the same reply draft (a proposal) agents make, checked by the same draft rules, and leaves
     # only through approve and send (SEND_EMAIL, that person's passkey on exactly that email).
