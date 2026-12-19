@@ -26,6 +26,11 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
 - Each chain in the list also carries its last run's Board review (ADR-049
   slice d): the reviewer's verdict and summary, or why it was not reviewed,
   and the decision once made (the Proposals tab lists them all).
+- The list says what the person asking may do (``may_run``, ``may_pause``,
+  ``may_change``), from the access table, so the page shows only the buttons
+  their role can use (a viewer sees none).
+- A run between two steps (the step finished, the next not queued yet) reads
+  as running, not stopped: see :data:`HAND_OVER_GRACE`.
 
 A chain's name and task are the owner's own words: shown back to people with a
 role in its workspace (as plain text), never logged.
@@ -34,7 +39,7 @@ role in its workspace (as plain text), never logged.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -43,15 +48,23 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.chain_results import ReviewOut, review_out
-from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.api.principal import acting, current
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy import AgentControl, Channel, Operation, authorize
+from agentzaaheen.core.policy import (
+    AgentControl,
+    Channel,
+    Operation,
+    Principal,
+    Role,
+    authorize,
+    may_on_dashboard,
+)
 from agentzaaheen.core.policy.chain_results import ChainResults
 from agentzaaheen.core.policy.chains import ChainChange, ChainControl, ChainSchedule, ChainVerdict, ChainWords
-from agentzaaheen.core.runner.chains import ChainCode, RunStarted
+from agentzaaheen.core.runner.chains import RETRIED_ON, ChainCode, RunStarted
 from agentzaaheen.core.scheduler.chain_schedule import day_names, days_mask, parse_time, time_text
-from agentzaaheen.core.store import AgentChain, AgentTask, StoreError, TaskState, WorkspaceRow
+from agentzaaheen.core.store import AgentChain, AgentTask, ChainState, StoreError, TaskState, WorkspaceRow
 from agentzaaheen.core.store.agent_chains import MAX_NAME, MAX_STEPS, MAX_TASK, MIN_STEPS
 
 
@@ -157,6 +170,11 @@ class ChainsOut(_View):
     connected: bool
     chains: tuple[ChainOut, ...]
     zone: str | None = None
+    # What the person asking may do here (their role, from the access table): Run now (GIVE_TASK), Pause
+    # (PAUSE_AGENT), and every signed change, New chain, Edit, Resume, Remove and the schedule (SET_CHAIN).
+    may_run: bool = False
+    may_pause: bool = False
+    may_change: bool = False
 
 
 class RunOut(_View):
@@ -234,12 +252,32 @@ class ChainStarter(Protocol):
         ...
 
 
-def last_run(chain: AgentChain, newest: AgentTask | None) -> LastRunOut | None:
-    """How the chain's last run went, from its newest step task."""
+# A hand-over is not instant: after a step's task is ended, the task worker writes the step's note and only
+# then queues the next step (or the same step once more, when its answers kept failing the checks). For
+# that moment the newest step looks ended with nothing after it, which used to read as "stopped". A run
+# that ended that way this recently, on a chain still on, still reads as running; past it, nothing came
+# next, so it stopped.
+HAND_OVER_GRACE = timedelta(seconds=60)
+
+
+def _between_steps(chain: AgentChain, newest: AgentTask, step: int, now: datetime) -> bool:
+    """Whether the run is (most likely) being handed on: its step just ended in a way that goes on."""
+    if chain.state is not ChainState.ON or newest.finished_at is None:
+        return False
+    goes_on = (newest.state is TaskState.FINISHED and step + 1 < len(chain.steps)) or (
+        newest.state is TaskState.FAILED and newest.code in RETRIED_ON
+    )
+    return goes_on and now - newest.finished_at <= HAND_OVER_GRACE
+
+
+def last_run(chain: AgentChain, newest: AgentTask | None, now: datetime | None = None) -> LastRunOut | None:
+    """How the chain's last run went, from its newest step task (``now``: when it is read)."""
     if newest is None or newest.chain is None:
         return None
     step = newest.chain.step
-    if newest.state in {TaskState.QUEUED, TaskState.RUNNING}:
+    if newest.state in {TaskState.QUEUED, TaskState.RUNNING} or _between_steps(
+        chain, newest, step, now or datetime.now(UTC)
+    ):
         state: Literal["running", "finished", "stopped"] = "running"
     elif newest.state is TaskState.FINISHED and step + 1 >= len(chain.steps):
         state = "finished"
@@ -247,6 +285,23 @@ def last_run(chain: AgentChain, newest: AgentTask | None) -> LastRunOut | None:
         state = "stopped"
     at = newest.finished_at or newest.started_at or newest.asked_at
     return LastRunOut(state=state, step=min(step + 1, MAX_STEPS), at=at)
+
+
+def permitted(chains: ChainsOut, asking: Principal | None) -> ChainsOut:
+    """The list with what the person asking may do on it (a passkey signed now where a change needs one).
+
+    Nobody known (sign-in off, where a read does not look the person up): this computer's owner, as the
+    Add a project page does; every change still checks the person itself.
+    """
+    role = Role.OWNER if asking is None else asking.role
+    now = datetime.now(UTC)
+    return chains.model_copy(
+        update={
+            "may_run": may_on_dashboard(role, Operation.GIVE_TASK, now),
+            "may_pause": may_on_dashboard(role, Operation.PAUSE_AGENT, now),
+            "may_change": may_on_dashboard(role, Operation.SET_CHAIN, now),
+        }
+    )
 
 
 def schedule_out(chain: AgentChain) -> ScheduleOut | None:
@@ -402,13 +457,13 @@ def chain_routes(app: FastAPI, chains: AgentChainsApi | None, refuse_foreign: Ca
         verdict = await stored(call)
         if verdict is not ChainVerdict.DONE:
             raise HTTPException(status_code=409, detail=verdict.value)
-        return await stored(ready().view(workspace))
+        return permitted(await stored(ready().view(workspace)), current())
 
     @app.get("/api/workspaces/{slug}/chains")
     async def list_chains(workspace: InWorkspace) -> ChainsOut:
         if chains is None:
             return ChainsOut(connected=False, chains=())
-        return await stored(chains.view(workspace))
+        return permitted(await stored(chains.view(workspace)), current())
 
     @app.post("/api/workspaces/{slug}/chains/options", dependencies=[Depends(refuse_foreign)])
     async def chain_options(workspace: InWorkspace, asked: ChainOptionsIn) -> StepUpOptions:

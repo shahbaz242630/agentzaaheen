@@ -274,6 +274,17 @@ def display_name(text: str) -> str | None:
     return name if name and "@" not in name else None
 
 
+def mailbox_name(text: object) -> str | None:
+    """A shared mailbox's display name as Microsoft Graph gave it, made safe to keep and show.
+
+    Untrusted text from outside: on one line with no control characters, at most :data:`MAX_NAME_CHARS`
+    characters; ``None`` when nothing is left, or when it is an address (no name). Shown as plain text only,
+    never logged (migration 0070).
+    """
+    name = one_line(text, MAX_NAME_CHARS) if isinstance(text, str) else ""
+    return name if name and "@" not in name else None
+
+
 def address_items(value: str) -> list[str]:
     """The addresses one header lists (``Name <a@x>, b@y``), split on commas outside quotes and ``<>``.
 
@@ -447,6 +458,7 @@ __all__ = [
     "graph_scopes",
     "judge_grant",
     "judge_scopes",
+    "mailbox_name",
     "message_id_header",
     "microsoft_tenant",
     "oauth_code",

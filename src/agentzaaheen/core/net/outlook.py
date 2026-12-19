@@ -41,6 +41,13 @@ address check), with a ``Mail.Send.Shared`` token; Graph's 403 there is
 :data:`~agentzaaheen.core.sdk.email_send.SHARED_SEND_AS_REFUSED` (no Send As in Exchange), never
 retried. :meth:`OutlookClient.sent_since` reads that mailbox's Sent Items the same way.
 
+**A shared mailbox's display name (V1 review, migration 0070).** :meth:`OutlookClient.shared_name` reads the
+``from`` of one message in that mailbox's own Sent Items: Exchange writes the mailbox's display name there
+when mail leaves as it (our replies from it are kept there). ``Mail.Read.Shared`` allows nothing else that
+names it (``/users/{address}`` needs ``User.ReadBasic.All``, which the reader never asks for), so a mailbox
+that has sent nothing yet has no name here, and the address is shown alone. The name is cleaned and never
+logged.
+
 An email's words are someone else's: they are never logged here, and only
 counts leave this module in log lines.
 """
@@ -70,6 +77,7 @@ from agentzaaheen.core.sdk.email import (
     AuthResult,
     MailMessage,
     capped_body,
+    mailbox_name,
     message_id_header,
     one_line,
     plain_address,
@@ -339,6 +347,23 @@ class OutlookClient:
             if when is not None and when > after:
                 return True
         return False
+
+    async def shared_name(self, token: SecretStr, *, mailbox: str) -> str | None:
+        """A shared mailbox's display name, from the ``from`` of one message in its own Sent Items.
+
+        ``None`` when it has sent nothing kept there, or the message is not from that very address, or the
+        name is empty or an address. ``NetError`` if Graph refuses.
+        """
+        params = {"$top": "1", "$select": "from"}
+        path = f"{mailbox_path(mailbox)}/mailFolders/sentitems/messages"
+        body = _checked(await self._get(path, token, params, MAX_LIST_BYTES))
+        items = body.get("value")
+        first = items[0] if isinstance(items, list) and items else None
+        found = first.get("from") if isinstance(first, dict) else None
+        if _sender(found) != mailbox:
+            return None
+        named = found.get("emailAddress") if isinstance(found, dict) else None
+        return mailbox_name(named.get("name")) if isinstance(named, dict) else None
 
 
 class OutlookSender:

@@ -162,6 +162,13 @@ export function waitingSentence(
     if (bits.length > 0) parts.push(`${w.name} has ${bits.join(" and ")}`);
   }
   if (requests > 0) parts.push(`${count(requests, "Customize request")} ${requests === 1 ? "waits" : "wait"} for you`);
-  if (parts.length === 0) return "Nothing is waiting for you.";
+  if (parts.length === 0) {
+    // Not "nothing" while a project's proposals, emails or chain results have not answered yet (seen right after
+    // a sign-in, before a mailbox's emails arrived): a read that failed counts as answered.
+    const loading = workspaces.some(
+      (w) => proposals[w.id] === undefined || emails[w.id] === undefined || chains[w.id] === undefined,
+    );
+    return loading ? "Checking what is waiting…" : "Nothing is waiting for you.";
+  }
   return `${parts.join("; ")}.`;
 }

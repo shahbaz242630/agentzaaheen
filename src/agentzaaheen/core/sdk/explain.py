@@ -352,10 +352,11 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
     ),
     # ---- email: an approved reply to an email that came to a shared mailbox (ADR-SEC-020)
     "email.shared_mailbox_reply": (
-        "The reply was not sent: the email came to a shared mailbox.",
-        "Sending from a shared mailbox needs another permission (Mail.Send.Shared) that is not part of "
-        "Agent Zaaheen yet, so such a reply is refused before anything leaves.",
-        "Reply from Outlook itself. Replies from shared mailboxes come later.",
+        "The reply was not sent: the email came to a shared mailbox that cannot reply from here yet.",
+        "Replies go from a shared mailbox only through an Outlook sender added with 'Also reply from shared "
+        "mailboxes', so this reply was refused before anything left.",
+        "Reply from Outlook this time. To send such replies from here, the owner adds the Outlook sender on "
+        "the Connectors tab with 'Also reply from shared mailboxes'.",
     ),
     # ---- an agent's run or task that did not end with an answer (ADR-049: its "blocked" note on the board)
     "run.stop_all": (

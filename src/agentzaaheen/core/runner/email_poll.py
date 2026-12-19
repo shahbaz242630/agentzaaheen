@@ -41,7 +41,10 @@ the same cut-down, triage and name check; each email records the shared mailbox 
 from. A failure on one (its access was taken away, its cursor was lost) is written down on
 that one only (its ``last_poll_code``) and never stops the connected mailbox or the others;
 a lost cursor starts again from now (at most :data:`BACKFILL` back), like the main one.
-Their addresses count as the team's own (never learned as customers' names).
+Their addresses count as the team's own (never learned as customers' names). A shared mailbox listed with
+no display name (migration 0070) has it read after a good read, with the same token, at most once every
+:data:`NAME_RETRY` (Graph gives one only once it has sent mail kept in its own Sent Items); the name is
+never logged.
 
 Once an hour every email body older than 30 days is blanked (archived
 workspaces included). Log lines and audit entries carry counts, codes and the
@@ -69,6 +72,7 @@ from agentzaaheen.core.policy.email_connect import (
     MailboxFacts,
     OAuthProvider,
 )
+from agentzaaheen.core.policy.email_shared import SharedNamer
 from agentzaaheen.core.registry.connectors import OAUTH_SLOTS
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode, elapsed_ms, get_logger, say
 from agentzaaheen.core.sdk.email import MailMessage, ScopeVerdict, TokenGrant, asked_scopes, judge_grant
@@ -80,6 +84,7 @@ EVERY = timedelta(minutes=5)
 BLANK_EVERY = timedelta(hours=1)
 REFRESH_LIMIT = 3
 BACKFILL = timedelta(days=30)
+NAME_RETRY = timedelta(hours=6)  # how often a shared mailbox with no display name yet is asked for one
 READER = "system:email-reader"
 REFRESH_SLOT, SECRET_SLOT = OAUTH_SLOTS
 READ_OK = "email.read_ok"
@@ -306,6 +311,15 @@ class MailStore(Protocol):
         ...
 
 
+@runtime_checkable
+class SharedNames(Protocol):
+    """Where a shared mailbox's display name is kept once read (``StoreMail`` in real use, migration 0070)."""
+
+    async def shared_named(self, row: ConnectionRow, address: str, name: str) -> bool:
+        """Keep it if the mailbox has none yet; False if it is no longer listed (or already named)."""
+        ...
+
+
 class AfterPoll(Protocol):
     """What runs on a mailbox after its poll (``core.runner.email_triage.TriageJob``, ADR-045 E3)."""
 
@@ -354,6 +368,8 @@ class MailPoller:
         self._sender_names = sender_names
         self._sends = sends
         self._blanked_at: datetime | None = None
+        # When each shared mailbox with no display name yet was last asked for one (this process only).
+        self._name_asked: dict[tuple[UUID, str, str], datetime] = {}
         # Every mailbox address of the tenant, read once per round: their senders are never customers.
         self._ours: frozenset[str] | None = None
         self._log = get_logger("agentzaaheen.email")
@@ -504,6 +520,32 @@ class MailPoller:
         say(self._log, "email_shared_polled", source=row.connector, project=project, count=added,
             skipped=skipped, duration_ms=elapsed_ms(started))  # fmt: skip
         await self._names_seen(row, mailbox, messages, project, also=box.address)
+        await self._shared_name(row, reads, token, box, where)
+
+    async def _shared_name(
+        self,
+        row: ConnectionRow,
+        reads: DeltaReads,
+        token: SecretStr,
+        box: SharedMailboxRow,
+        where: tuple[str, datetime],
+    ) -> None:
+        """Read and keep a listed shared mailbox's display name if it has none (at most every NAME_RETRY)."""
+        project, now = where
+        key = (row.project_id, row.connector, box.address)
+        last = self._name_asked.get(key)
+        named = isinstance(reads, SharedNamer) and isinstance(self._store, SharedNames)
+        if box.display_name is not None or not named or (last is not None and now - last < NAME_RETRY):
+            return
+        self._name_asked[key] = now
+        try:
+            name = await cast("SharedNamer", reads).shared_name(token, mailbox=box.address)
+        except SourceError as exc:
+            say(self._log, "email_shared_name_unread", source=row.connector, code=exc.reason_code)
+            return
+        if name is not None and await cast("SharedNames", self._store).shared_named(row, box.address, name):
+            self._name_asked.pop(key, None)
+            say(self._log, "email_shared_named", source=row.connector, project=project)
 
     async def _names_seen(
         self,
@@ -776,6 +818,10 @@ class StoreMail:
         """The shared mailboxes listed on the connection."""
         return await Mailboxes(self._here(row)).shared(row.connector)
 
+    async def shared_named(self, row: ConnectionRow, address: str, name: str) -> bool:
+        """Keep a shared mailbox's display name if it has none yet (as ``SharedNames.shared_named``)."""
+        return await Mailboxes(self._here(row)).shared_named(row.connector, address, name)
+
     async def save_shared(  # noqa: PLR0913  # as MailStore.save_shared
         self,
         row: ConnectionRow,
@@ -827,11 +873,13 @@ class StoreMail:
 
 __all__ = [
     "EVERY",
+    "NAME_RETRY",
     "REFRESH_LIMIT",
     "DeltaReads",
     "MailPoller",
     "MailReads",
     "MailStore",
     "Reader",
+    "SharedNames",
     "StoreMail",
 ]

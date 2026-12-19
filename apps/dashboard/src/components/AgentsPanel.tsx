@@ -169,6 +169,9 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       live = false;
     };
   }, [onGrid, slug]);
+  const refreshStatus = useCallback(() => {
+    void loadStatus();
+  }, [loadStatus]);
   const working = statuses.some((s) => s.state === "queued" || s.state === "running");
   useEffect(() => {
     if (!onGrid || !working) return;
@@ -352,7 +355,8 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       </section>
 
       {/* Agent chains (ADR-049): agents that work one after another; hidden when the server has no chains. */}
-      <ChainsSection key={slug} slug={slug} agents={data.agents} pollMs={pollMs} />
+      {/* Each chain poll (while a chain runs) reads the cards' small status again too: a chain's steps are tasks. */}
+      <ChainsSection key={slug} slug={slug} agents={data.agents} pollMs={pollMs} onRefresh={refreshStatus} />
 
       {/* The scout reads the project's code and says which agents fit; its picks are marked on the + cards. */}
       <details open={askScout || data.agents.length === 0} className="group rounded-lg border border-line bg-panel shadow-panel">

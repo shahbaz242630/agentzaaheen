@@ -52,13 +52,15 @@ interface Props {
   name: string;
   schedule: ChainSchedule | null;
   zone: string | null;
+  // Whether this person may set or clear a schedule (an admin's or the owner's): else the words only.
+  mayChange?: boolean;
   busy: boolean;
   // Each answers whether it was saved, so the editor closes only then.
   onSave: (schedule: ChainSchedule) => Promise<boolean>;
   onClear: () => Promise<boolean>;
 }
 
-export function ChainScheduleControl({ name, schedule, zone, busy, onSave, onClear }: Props) {
+export function ChainScheduleControl({ name, schedule, zone, mayChange = true, busy, onSave, onClear }: Props) {
   const ids = useId();
   const [editing, setEditing] = useState(false);
   const [time, setTime] = useState(schedule?.time ?? "06:00");
@@ -76,15 +78,17 @@ export function ChainScheduleControl({ name, schedule, zone, busy, onSave, onCle
       <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
         <CalendarClock className="size-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
         <span>{scheduleWords(schedule, zone)}</span>
-        <button
-          type="button"
-          className="text-[12px] font-medium text-brand underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-50"
-          disabled={busy}
-          aria-label={`Change the schedule: ${name}`}
-          onClick={open}
-        >
-          {schedule === null ? "Set a schedule" : "Change"}
-        </button>
+        {mayChange && (
+          <button
+            type="button"
+            className="text-[12px] font-medium text-brand underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-50"
+            disabled={busy}
+            aria-label={`Change the schedule: ${name}`}
+            onClick={open}
+          >
+            {schedule === null ? "Set a schedule" : "Change"}
+          </button>
+        )}
       </div>
     );
   }

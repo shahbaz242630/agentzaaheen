@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Fingerprint, Pause, Play, Plus, SquareX, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
   ApiError,
@@ -97,17 +97,24 @@ interface Props {
   agents: AgentOut[];
   // How often the list looks again while a chain runs (tests make it short).
   pollMs?: number;
+  // Told each time the list was read again (on that same poll while a chain runs, and after Run now), so the
+  // agent cards' small status (Working / Finished / Could not finish) is read again with it.
+  onRefresh?: () => void;
 }
 
 // Agent chains (ADR-049 slice b, F22 decision 8): under the agents grid, each chain as "A → B → C" with its
 // state and last run, and a form for a new one. Create, edit, resume and remove ask Windows Hello to sign that
 // exact change; pause and run never do. A chain's name and task are the person's words: plain text only.
-export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
+export function ChainsSection({ slug, agents, pollMs = POLL_MS, onRefresh }: Props) {
   const [loaded, setLoaded] = useState<Load>({ state: "loading" });
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing>(null);
+  const refreshed = useRef(onRefresh);
+  useEffect(() => {
+    refreshed.current = onRefresh;
+  }, [onRefresh]);
 
   const reload = useCallback(async () => {
     try {
@@ -115,6 +122,7 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
     } catch {
       // Keep what is shown; the next look or change tries again.
     }
+    refreshed.current?.();
   }, [slug]);
 
   useEffect(() => {
@@ -237,6 +245,8 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
   if (loaded.state !== "ready" || !loaded.data.connected) return null;
   const chains = loaded.data.chains;
   const enough = agents.length >= MIN_STEPS;
+  // Only the buttons this person's role can use (a viewer sees none); the server checks each again.
+  const may: May = { run: loaded.data.may_run, pause: loaded.data.may_pause, change: loaded.data.may_change };
 
   return (
     <section aria-labelledby="chain-list" className="rounded-lg border border-line bg-panel shadow-panel">
@@ -249,7 +259,7 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
             Agents that work one after another: when one finishes, the next one starts with its answer.
           </p>
         </div>
-        {enough && editing === null && (
+        {may.change && enough && editing === null && (
           <button
             type="button"
             className={BTN}
@@ -277,7 +287,7 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
           {note}
         </p>
 
-        {!enough && (
+        {may.change && !enough && (
           <p className="text-[13px] text-muted">A chain needs at least 2 agents in this project. Add another agent above first.</p>
         )}
 
@@ -302,6 +312,7 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
                 <ChainRow
                   chain={chain}
                   zone={loaded.data.zone}
+                  may={may}
                   busy={busy}
                   onSchedule={(wanted) => schedule(chain, wanted)}
                   onRun={() => void run(chain)}
@@ -323,9 +334,17 @@ export function ChainsSection({ slug, agents, pollMs = POLL_MS }: Props) {
   );
 }
 
+// What the person may press on the chains (from the list's may_* flags).
+interface May {
+  run: boolean;
+  pause: boolean;
+  change: boolean;
+}
+
 interface RowProps {
   chain: ChainOut;
   zone: string | null;
+  may: May;
   busy: boolean;
   onSchedule: (schedule: ChainSchedule | null) => Promise<boolean>;
   onRun: () => void;
@@ -335,7 +354,7 @@ interface RowProps {
   onEdit: () => void;
 }
 
-function ChainRow({ chain, zone, busy, onSchedule, onRun, onPause, onResume, onRemove, onEdit }: RowProps) {
+function ChainRow({ chain, zone, may, busy, onSchedule, onRun, onPause, onResume, onRemove, onEdit }: RowProps) {
   const heading = useId();
   const [whole, setWhole] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -379,6 +398,7 @@ function ChainRow({ chain, zone, busy, onSchedule, onRun, onPause, onResume, onR
         name={chain.name}
         schedule={chain.schedule}
         zone={zone}
+        mayChange={may.change}
         busy={busy}
         onSave={(wanted) => onSchedule(wanted)}
         onClear={() => onSchedule(null)}
@@ -411,40 +431,47 @@ function ChainRow({ chain, zone, busy, onSchedule, onRun, onPause, onResume, onR
           </div>
         </div>
       ) : (
-        <div className="mt-1 flex flex-wrap gap-2">
-          {on && (
-            <button type="button" className={BTN_PRIMARY} disabled={busy} aria-label={`Run now: ${chain.name}`} onClick={onRun}>
-              <Play className="size-4" aria-hidden="true" />
-              Run now
-            </button>
-          )}
-          {on ? (
-            <button type="button" className={BTN} disabled={busy} aria-label={`Pause: ${chain.name}`} onClick={onPause}>
-              <Pause className="size-4" aria-hidden="true" />
-              Pause
-            </button>
-          ) : (
-            <button type="button" className={BTN} disabled={busy} aria-label={`Resume: ${chain.name}`} onClick={onResume}>
-              <Fingerprint className="size-4" aria-hidden="true" />
-              Resume
-            </button>
-          )}
-          <button type="button" className={BTN} disabled={busy} aria-label={`Edit: ${chain.name}`} onClick={onEdit}>
-            Edit
-          </button>
-          <button
-            type="button"
-            className={BTN}
-            disabled={busy}
-            aria-label={`Remove: ${chain.name}`}
-            onClick={() => {
-              setConfirming(true);
-            }}
-          >
-            <Trash2 className="size-4" aria-hidden="true" />
-            Remove
-          </button>
-        </div>
+        (may.run || may.pause || may.change) && (
+          <div className="mt-1 flex flex-wrap gap-2">
+            {on && may.run && (
+              <button type="button" className={BTN_PRIMARY} disabled={busy} aria-label={`Run now: ${chain.name}`} onClick={onRun}>
+                <Play className="size-4" aria-hidden="true" />
+                Run now
+              </button>
+            )}
+            {on && may.pause && (
+              <button type="button" className={BTN} disabled={busy} aria-label={`Pause: ${chain.name}`} onClick={onPause}>
+                <Pause className="size-4" aria-hidden="true" />
+                Pause
+              </button>
+            )}
+            {!on && may.change && (
+              <button type="button" className={BTN} disabled={busy} aria-label={`Resume: ${chain.name}`} onClick={onResume}>
+                <Fingerprint className="size-4" aria-hidden="true" />
+                Resume
+              </button>
+            )}
+            {may.change && (
+              <>
+                <button type="button" className={BTN} disabled={busy} aria-label={`Edit: ${chain.name}`} onClick={onEdit}>
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className={BTN}
+                  disabled={busy}
+                  aria-label={`Remove: ${chain.name}`}
+                  onClick={() => {
+                    setConfirming(true);
+                  }}
+                >
+                  <Trash2 className="size-4" aria-hidden="true" />
+                  Remove
+                </button>
+              </>
+            )}
+          </div>
+        )
       )}
     </article>
   );

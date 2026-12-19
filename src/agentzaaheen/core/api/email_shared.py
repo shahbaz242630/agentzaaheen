@@ -4,8 +4,9 @@ Every route sits behind the workspace door and names the person acting, so every
 
 - ``.../emails/shared/read``: each Outlook connection here that can read shared mailboxes, whether its owner
   chose "Also read shared mailboxes" when connecting, and the shared mailboxes listed on it with when each was
-  last checked or, in plain words, what went wrong. For the people who may read the emails (owners and
-  admins); anyone else gets ``may_read: false`` and nothing else.
+  last checked or, in plain words, what went wrong, and each one's display name when Microsoft gave it
+  (migration 0070; cleaned, shown as plain text, never logged). For the people who may read the emails
+  (owners and admins); anyone else gets ``may_read: false`` and nothing else.
 - ``.../emails/shared/options``: Windows Hello options to sign exactly one add or remove.
 - ``.../emails/shared/add`` and ``.../emails/shared/remove``: the owner's change, which answers
   ``email_shared.needs_passkey`` (409) until Windows Hello signed exactly it. Every other answer comes back
@@ -31,6 +32,7 @@ from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.email_shared import SharedOutcome, SharedPage, SharedVerdict
 from agentzaaheen.core.sdk import get_logger, say
+from agentzaaheen.core.sdk.email import MAX_NAME_CHARS
 from agentzaaheen.core.store import StoreError
 
 MAX_ADDRESS = 320
@@ -53,6 +55,7 @@ class SharedMailboxOut(_View):
     """One listed shared mailbox: the team's own address, and how its last check went."""
 
     address: str = Field(max_length=MAX_ADDRESS)
+    display_name: str | None = Field(default=None, max_length=MAX_NAME_CHARS)  # None: the address alone
     added_at: datetime
     last_checked_at: datetime | None  # None: not checked yet
     problem: str | None  # plain words; None when the last check was fine (or none yet)
@@ -177,6 +180,7 @@ def page_out(page: SharedPage) -> SharedPageOut:
                 mailboxes=tuple(
                     SharedMailboxOut(
                         address=m.address,
+                        display_name=m.display_name,
                         added_at=m.added_at,
                         last_checked_at=m.last_poll_at,
                         problem=problem_words(m.last_poll_code),

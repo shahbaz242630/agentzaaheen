@@ -385,6 +385,11 @@ export const ChainsOut = z.strictObject({
   connected: z.boolean(),
   chains: z.array(ChainOut),
   zone: z.string().nullable(),
+  // What the person may do here, by their role: Run now, Pause, and every signed change (New chain, Edit,
+  // Resume, Remove, the schedule). The page shows only those buttons; the server checks each again.
+  may_run: z.boolean(),
+  may_pause: z.boolean(),
+  may_change: z.boolean(),
 });
 export type ChainsOut = z.infer<typeof ChainsOut>;
 // A chain as the person writes it: `steps` are agent ids in order (2-5, each once).
@@ -460,9 +465,10 @@ export const Decided = z.strictObject({
 });
 export type Decided = z.infer<typeof Decided>;
 
-// Email drafts (ADR-045 E4): replies agents drafted, for a person to check and send by hand. Everyone gets the
-// count; owners and admins also get each draft with the email it answers. The email is an outsider's words
-// and the draft a model's: both shown as plain text only (no markup, no links, no images). Nothing sends.
+// Email drafts (ADR-045 E4): replies agents drafted or a person wrote, for an owner or admin to approve and send
+// (ADR-SEC-002). Everyone gets the count; owners and admins also get each draft with the email it answers. The
+// email is an outsider's words and the draft a model's: both shown as plain text only (no markup, no links, no
+// images). Reading sends nothing.
 export const EmailShown = z.strictObject({
   id: z.uuid(),
   received_at: time,
@@ -533,6 +539,9 @@ export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
 // with Windows Hello. ``opted_in`` is false until Outlook was connected with "Also read shared mailboxes".
 export const SharedMailbox = z.strictObject({
   address: z.string(),
+  // Its own display name from Microsoft (e.g. "Help Desk"), or null when not known: someone else's words, shown
+  // as plain text only.
+  display_name: z.string().nullable(),
   added_at: time,
   last_checked_at: time.nullable(),
   problem: z.string().nullable(),

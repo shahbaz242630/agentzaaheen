@@ -14,7 +14,8 @@ those to read, per connection, at most :data:`~agentzaaheen.core.sdk.email.MAX_S
   whose grant is still exactly the reader's set, and one listing of at most one message id in that
   mailbox's Inbox. Graph's 403 or 404 there means the signed-in account has no Full Access to it, said in
   plain words; nothing is kept. Only then is it listed (its mail read from now on), audited in the same
-  transaction.
+  transaction, with its display name when Graph gives one (:class:`SharedNamer`, migration 0070; the
+  poller fills it in later for one that had none). A name that cannot be read never stops the add.
 - :meth:`SharedMailboxes.remove`: the owner with their passkey (``REMOVE_SHARED_MAILBOX``,
   ``...:remove:...``). Its reads stop at once; the emails already read stay under the normal 30-day body
   rule. Audited.
@@ -135,6 +136,15 @@ class SharedProbe(Protocol):
         ...
 
 
+@runtime_checkable
+class SharedNamer(Protocol):
+    """A shared mailbox's display name (``OutlookClient`` in real use): cleaned, or ``None`` if unknown."""
+
+    async def shared_name(self, token: SecretStr, *, mailbox: str) -> str | None:
+        """Its display name as Graph gives it; ``SourceError`` if Graph refuses."""
+        ...
+
+
 @dataclass(frozen=True)
 class SharedRowView:
     """One listed shared mailbox as the Email tab shows it (to owners and admins): the team's own address."""
@@ -143,6 +153,7 @@ class SharedRowView:
     added_at: datetime
     last_poll_at: datetime | None
     last_poll_code: str | None
+    display_name: str | None = None  # its own display name from Graph (0070); None: the address alone
 
 
 @dataclass(frozen=True)
@@ -271,7 +282,8 @@ class SharedMailboxes:
                     opted_in=box is not None and box.shared_read,
                     live=row.status == "live",
                     mailboxes=tuple(
-                        SharedRowView(s.address, s.added_at, s.last_poll_at, s.last_poll_code) for s in listed
+                        SharedRowView(s.address, s.added_at, s.last_poll_at, s.last_poll_code, s.display_name)
+                        for s in listed
                     ),
                     replies=sender is not None and sender.status == "live" and sender.shared_send,
                 )
@@ -317,8 +329,9 @@ class SharedMailboxes:
         if not self._may(principal, Operation.ADD_SHARED_MAILBOX, signed, max(now, signed)):
             return await refuse(SharedVerdict.NOT_ALLOWED, None)
         proof = await self._proven(workspace_id, checked, now)
-        if proof is not None:
+        if isinstance(proof, SharedVerdict):
             return await refuse(proof, checked.address)
+        name = await self._name(checked, proof)
 
         def audit(stored: SharedAdded) -> AuditBuild:
             verdict = _STORED[stored]
@@ -335,7 +348,7 @@ class SharedMailboxes:
             )
 
         stored = await Mailboxes(self._scope(workspace_id)).add_shared(
-            connector, checked.address, by=principal.actor, at=now, audit=audit
+            connector, checked.address, by=principal.actor, at=now, audit=audit, name=name
         )
         verdict = _STORED[stored]
         self._said(connector, "add", verdict, principal.actor)
@@ -452,8 +465,8 @@ class SharedMailboxes:
 
     async def _proven(  # noqa: PLR0911  # one return per rule
         self, workspace_id: UUID, ready: _Ready, now: datetime
-    ) -> SharedVerdict | None:
-        """A fresh token, its grant exactly the opted-in set, one listing in the mailbox; ``None``: proven."""
+    ) -> SharedVerdict | SecretStr:
+        """A fresh token whose grant is exactly the opted-in set, one listing in the mailbox: the token."""
         plan, connector = ready.plan, ready.plan.connector
         refresh = await self._opener(self._slot(workspace_id, connector, REFRESH_SLOT))
         secret = await self._opener(self._slot(workspace_id, connector, SECRET_SLOT))
@@ -477,7 +490,18 @@ class SharedMailboxes:
             await probe.any_message(answer.access_token, mailbox=ready.address)
         except SourceError as exc:
             return SharedVerdict.NO_ACCESS if exc.status in NO_ACCESS_STATUSES else SharedVerdict.UNREACHABLE
-        return None
+        return answer.access_token
+
+    async def _name(self, ready: _Ready, token: SecretStr) -> str | None:
+        """The proven mailbox's display name, if Graph gives one; ``None`` otherwise (never stops the add)."""
+        namer = ready.plan.mailbox
+        if not isinstance(namer, SharedNamer):
+            return None
+        try:
+            return await namer.shared_name(token, mailbox=ready.address)
+        except SourceError as exc:
+            say(self._log, "email_shared_name_unread", source=ready.plan.connector, code=exc.reason_code)
+            return None
 
     async def _keep_rotated(
         self, workspace_id: UUID, plan: OAuthPlan, old: SecretStr, grant: TokenGrant, now: datetime
@@ -554,6 +578,7 @@ __all__ = [
     "SAYS",
     "SharedConnection",
     "SharedMailboxes",
+    "SharedNamer",
     "SharedOutcome",
     "SharedPage",
     "SharedProbe",

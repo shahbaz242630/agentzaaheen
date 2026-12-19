@@ -201,3 +201,55 @@ def test_a_delta_link_counts_only_for_the_mailbox_being_read(
     found = cursor_from(link, "delta", mailbox)
     assert (found == "delta:fake-d") is kept
     assert found is None or kept
+
+
+# ---- a shared mailbox's display name (migration 0070) ---------------------------------------------------
+
+SENT = "/v1.0/users/help@example.com/mailFolders/sentitems/messages"
+
+
+def _sent(*items: object) -> httpx.Response:
+    return httpx.Response(200, json={"value": list(items)})
+
+
+def _from(name: object, address: str = "Help@Example.com") -> dict[str, object]:
+    return {"from": {"emailAddress": {"name": name, "address": address}}}
+
+
+@pytest.mark.parametrize(
+    ("answer", "name"),
+    [
+        (_sent(_from("Help Desk Team")), "Help Desk Team"),
+        (_sent(_from("  Help\r\nDesk\x00 Team ")), "Help Desk Team"),  # one clean line
+        (_sent(_from("x" * 300)), "x" * 200),  # cut to the longest kept
+        (_sent(), None),  # it has sent nothing kept in its own Sent Items
+        (_sent(_from("Someone Else", "other@example.com")), None),  # not from this very mailbox
+        (_sent(_from("help@example.com")), None),  # an address is no name
+        (_sent(_from("   ")), None),
+        (_sent(_from(7)), None),
+        (_sent({"from": "odd"}), None),
+        (_sent("odd"), None),
+        (httpx.Response(200, json={"value": "odd"}), None),
+    ],
+)
+def test_a_shared_mailboxs_name_is_the_from_of_its_own_sent_mail(
+    answer: httpx.Response, name: str | None
+) -> None:
+    sent: list[httpx.Request] = []
+    client = graph({SENT: answer}, sent)
+    assert run(client.shared_name(TOKEN, mailbox=HELP)) == name
+    [request] = sent
+    assert request.method == "GET"
+    assert (
+        request.url.raw_path.split(b"?")[0].decode()
+        == "/v1.0/users/help%40example.com/mailFolders/sentitems/messages"
+    )
+    assert dict(request.url.params) == {"$top": "1", "$select": "from"}  # nothing but who sent it
+
+
+def test_a_refused_name_read_comes_back_as_graphs_status() -> None:
+    refused = httpx.Response(403, json={"error": {"code": "ErrorAccessDenied", "message": "words"}})
+    client = graph({SENT: refused}, [])
+    with pytest.raises(NetError) as caught:
+        run(client.shared_name(TOKEN, mailbox=HELP))
+    assert caught.value.status == 403

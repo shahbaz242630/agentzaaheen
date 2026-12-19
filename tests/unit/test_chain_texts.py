@@ -5,12 +5,12 @@ Also the lock: making or changing a chain is an admin's with a passkey; pausing 
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
 
-from agentzaaheen.core.api.agent_chains import last_run
+from agentzaaheen.core.api.agent_chains import HAND_OVER_GRACE, last_run
 from agentzaaheen.core.policy import ACCESS, Channel, Operation, Role, Rule, authorize
 from agentzaaheen.core.policy.board import seat_for
 from agentzaaheen.core.policy.chains import ChainChange, ChainWords, chain_purpose
@@ -166,10 +166,38 @@ def test_how_a_chains_last_run_went() -> None:
     assert last_run(chain(), None) is None
     assert last_run(chain(), AgentTask(UUID(int=5), A, "x", WHO, NOW, TaskState.QUEUED)) is None
     cases = ((1, TaskState.RUNNING), (2, TaskState.FINISHED), (1, TaskState.FINISHED), (0, TaskState.FAILED))
-    said = [last_run(chain(), step(n, s)) for n, s in cases]
+    later = NOW + HAND_OVER_GRACE + timedelta(seconds=1)  # long after the step ended: nothing came next
+    said = [last_run(chain(), step(n, s), later) for n, s in cases]
     assert [(x.state, x.step) for x in said if x is not None] == [
         ("running", 2), ("finished", 3), ("stopped", 2), ("stopped", 1),
     ]  # fmt: skip
+
+
+def test_a_run_between_two_steps_reads_as_running_not_stopped() -> None:
+    """The worker ends a step's task, writes its note, then queues the next: that moment is not a stop."""
+
+    def ended(n: int, state: TaskState, code: str | None = None) -> AgentTask:
+        return AgentTask(
+            UUID(int=60 + n), (A, B, C)[n], "x", WHO, NOW, state, started_at=NOW, finished_at=NOW, code=code,
+            chain=ChainLink(UUID(int=9), UUID(int=10), n),
+        )  # fmt: skip
+
+    def said(task: AgentTask, at: datetime, on: AgentChain | None = None) -> tuple[str, int] | None:
+        found = last_run(on or chain(), task, at)
+        return None if found is None else (found.state, found.step)
+
+    soon = NOW + timedelta(seconds=2)
+    late = NOW + HAND_OVER_GRACE + timedelta(seconds=1)
+    handing = ended(0, TaskState.FINISHED)
+    assert said(handing, soon) == ("running", 1)
+    assert said(handing, late) == ("stopped", 1)  # past the moment, nothing came next: it stopped
+    # A step whose answers kept failing the checks is tried once more: running too, for that moment.
+    assert said(ended(1, TaskState.FAILED, "run.needs_a_look"), soon) == ("running", 2)
+    assert said(ended(1, TaskState.FAILED, "run.agent_off"), soon) == ("stopped", 2)  # any other failure
+    # The last step finished: finished at once. A paused chain's run stopped at once.
+    assert said(ended(2, TaskState.FINISHED), soon) == ("finished", 3)
+    paused = AgentChain(UUID(int=9), "News", "x", (A, B, C), ChainState.PAUSED, WHO, NOW, WHO, NOW, NOW)
+    assert said(handing, soon, paused) == ("stopped", 1)
 
 
 def test_a_passkey_signs_exactly_one_change_to_one_chain() -> None:

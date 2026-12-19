@@ -329,10 +329,18 @@ describe("the Home screen's figures", () => {
   it("words the headline honestly", () => {
     expect(healthSentence([SAGE])).toBe("All 1 project is all good.");
     expect(healthSentence([SAGE, { ...ROOK, health: "unknown" }])).toBe("1 of 2 projects is all good; 1 unknown.");
-    expect(waitingSentence([SAGE], {}, 0)).toBe("Nothing is waiting for you.");
+    const none = { sage: { waiting: 0, severe: 0 } };
+    expect(waitingSentence([SAGE], { sage: [] }, 0, none, { sage: "failed" })).toBe("Nothing is waiting for you.");
     expect(waitingSentence([ROOK], {}, 1)).toBe("Rook has 2 things escalated to you; 1 Customize request waits for you.");
     expect(waitingSentence([SAGE], {}, 0, {}, { sage: chainResults(1) })).toBe("Sage has 1 chain result waiting for your decision.");
-    expect(waitingSentence([SAGE], {}, 0, {}, { sage: "failed" })).toBe("Nothing is waiting for you.");
+    expect(waitingSentence([SAGE], { sage: "failed" }, 0, { sage: "failed" }, { sage: "failed" })).toBe("Nothing is waiting for you.");
+  });
+
+  it("says it is still checking, not that nothing waits, while a project's reads have not answered", () => {
+    expect(waitingSentence([SAGE], {}, 0)).toBe("Checking what is waiting…");
+    expect(waitingSentence([SAGE], { sage: [] }, 0, {}, { sage: "failed" })).toBe("Checking what is waiting…"); // emails not in yet
+    expect(waitingSentence([SAGE], { sage: [] }, 0, { sage: { waiting: 0, severe: 0 } })).toBe("Checking what is waiting…"); // chains
+    expect(waitingSentence([], {}, 0)).toBe("Nothing is waiting for you.");
   });
 
   it("finds only the Board Secretary's minutes from the last 7 days", () => {

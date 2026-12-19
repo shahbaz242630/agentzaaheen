@@ -53,7 +53,13 @@ from uuid import uuid4
 
 import asyncpg
 
-from agentzaaheen.core.sdk.email import MAX_SHARED_MAILBOXES, SYNC_CURSOR, MailMessage, shared_mailbox_address
+from agentzaaheen.core.sdk.email import (
+    MAX_SHARED_MAILBOXES,
+    SYNC_CURSOR,
+    MailMessage,
+    mailbox_name,
+    shared_mailbox_address,
+)
 from agentzaaheen.core.store.audit import append_in
 from agentzaaheen.core.store.connections import AuditBuild, check_actor, check_code, check_connector
 from agentzaaheen.core.store.db import Connection, Scoped, require_aware, written
@@ -104,6 +110,8 @@ class SharedMailboxRow:
     last_poll_code: str | None
     added_by: str
     added_at: datetime
+    # Its own display name from Microsoft Graph (0070), cleaned; None: not known (the address alone).
+    display_name: str | None = None
 
 
 type SharedAdded = Literal["added", "already", "too_many", "not_opted_in"]
@@ -128,7 +136,7 @@ _SHARED_FORGET = """
 DELETE FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
 """
 _SHARED_LIST = """
-SELECT connector, address, since, sync_cursor, last_poll_at, last_poll_code, added_by, added_at
+SELECT connector, address, since, sync_cursor, last_poll_at, last_poll_code, added_by, added_at, display_name
 FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
 ORDER BY added_at, address
 """
@@ -144,14 +152,20 @@ SELECT count(*) FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AN
 """
 _SHARED_ADD = """
 INSERT INTO agentzaaheen.email_shared_mailboxes (tenant_id, project_id, connector, address, since, added_by,
-    added_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+    added_at, display_name)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (tenant_id, project_id, connector, address) DO NOTHING
 RETURNING address
 """
 _SHARED_REMOVE = """
 DELETE FROM agentzaaheen.email_shared_mailboxes WHERE tenant_id = $1 AND project_id = $2 AND connector = $3
     AND address = $4
+RETURNING address
+"""
+# A display name read later, for one listed before it was known (0070): only ever filled in, never changed.
+_SHARED_NAMED = """
+UPDATE agentzaaheen.email_shared_mailboxes SET display_name = $5
+WHERE tenant_id = $1 AND project_id = $2 AND connector = $3 AND address = $4 AND display_name IS NULL
 RETURNING address
 """
 _SHARED_POLLED = """
@@ -245,6 +259,13 @@ def _mailbox(record: asyncpg.Record) -> MailboxRow:
     return MailboxRow(**dict(record))
 
 
+def check_mailbox_name(name: str) -> str:
+    """A shared mailbox's display name exactly as kept (cleaned, one line); ``ValueError`` otherwise."""
+    if mailbox_name(name) != name:
+        raise ValueError("a shared mailbox's display name is one clean line of at most 200 characters")
+    return name
+
+
 def check_shared(address: str) -> str:
     """A shared mailbox's address exactly as kept (strict, lowercase); ``ValueError`` otherwise."""
     if shared_mailbox_address(address) != address:
@@ -305,7 +326,7 @@ class Mailboxes:
             records = await conn.fetch(_SHARED_LIST, *self._key, check_connector(connector))
         return [SharedMailboxRow(**dict(record)) for record in records]
 
-    async def add_shared(
+    async def add_shared(  # noqa: PLR0913  # which, what, who, when, its audit and its name
         self,
         connector: str,
         address: str,
@@ -313,6 +334,7 @@ class Mailboxes:
         by: str,
         at: datetime,
         audit: Callable[[SharedAdded], AuditBuild],
+        name: str | None = None,
     ) -> SharedAdded:
         """List one shared mailbox on ``connector`` and audit how it went, in one transaction.
 
@@ -320,18 +342,22 @@ class Mailboxes:
 
         ``not_opted_in`` when the connection did not ask for the shared-mailbox permission (or has no
         mailbox), ``too_many`` at :data:`MAX_SHARED_MAILBOXES`, ``already`` when it is listed; only ``added``
-        writes a row. Its mail is read from ``at`` on.
+        writes a row. Its mail is read from ``at`` on. ``name``: its display name from Microsoft (0070), if
+        one was read.
         """
         require_aware(at)
-        name, kept = check_connector(connector), check_shared(address)
+        shown = None if name is None else check_mailbox_name(name)
+        connection, kept = check_connector(connector), check_shared(address)
         async with self._scope.write("a shared mailbox added") as conn:
-            opted = await conn.fetchval(_SHARED_OWNER, *self._key, name)
+            opted = await conn.fetchval(_SHARED_OWNER, *self._key, connection)
             verdict: SharedAdded
             if opted is not True:
                 verdict = "not_opted_in"
-            elif int(await conn.fetchval(_SHARED_COUNT, *self._key, name)) >= MAX_SHARED_MAILBOXES:
+            elif int(await conn.fetchval(_SHARED_COUNT, *self._key, connection)) >= MAX_SHARED_MAILBOXES:
                 verdict = "too_many"
-            elif written(await conn.fetchval(_SHARED_ADD, *self._key, name, kept, at, check_actor(by), at)):
+            elif written(
+                await conn.fetchval(_SHARED_ADD, *self._key, connection, kept, at, check_actor(by), at, shown)
+            ):
                 verdict = "added"
             else:
                 verdict = "already"
@@ -350,6 +376,12 @@ class Mailboxes:
             removed = written(await conn.fetchval(_SHARED_REMOVE, *self._key, name, kept))
             await append_in(conn, self._key[0], audit(removed))
         return removed
+
+    async def shared_named(self, connector: str, address: str, name: str) -> bool:
+        """Keep a listed shared mailbox's display name, if it has none yet. False if not listed (or named)."""
+        values = (check_connector(connector), check_shared(address), check_mailbox_name(name))
+        async with self._scope.write("a shared mailbox's name") as conn:
+            return written(await conn.fetchval(_SHARED_NAMED, *self._key, *values))
 
     async def shared_polled(self, connector: str, address: str, code: str, *, at: datetime) -> bool:
         """Write down a shared mailbox's read that saved nothing (or failed). False if no longer listed."""
@@ -551,6 +583,7 @@ __all__ = [
     "SenderRow",
     "SharedAdded",
     "SharedMailboxRow",
+    "check_mailbox_name",
     "check_shared",
     "start_in",
 ]
