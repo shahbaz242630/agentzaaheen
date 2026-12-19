@@ -2497,6 +2497,16 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "deleted.",
         why="Disconnecting a sender needs no passkey and stops sending at once; reading goes on.",
     ),
+    "email_sender_revoke": LogEvent(
+        "info",
+        what="The sender of the {source} mailbox of {project} is being disconnected; taking its access "
+        "away at the provider came to {code}.",
+        why="A sender with its own Google app is revoked at Google so nothing is left behind; Microsoft has "
+        "no such call for an app, and a sender on the reader's app is kept at the provider so reading goes "
+        "on. Whatever this says, its token is deleted here.",
+        next="If it is not 'revoked', the person removes the app's access in their Google or Microsoft "
+        "account (the page says where).",
+    ),
     "email_sender_stopped": LogEvent(
         "warning",
         what="The sender of the {source} mailbox was stopped ({verdict}, {code}).",

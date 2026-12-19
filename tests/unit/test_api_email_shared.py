@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
-from agentzaaheen.core.api.email_needs_you import _row, open_link
+from agentzaaheen.core.api.email_needs_you import _ReplyState, _row, open_link
 from agentzaaheen.core.api.email_shared import OTHER_PROBLEM, PROBLEMS, problem_words
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
@@ -73,11 +73,12 @@ def _group(mailbox: str | None) -> NeedsYouGroup:
 
 
 def test_a_row_names_the_shared_mailbox_it_came_to_and_says_so() -> None:
-    shared = _row(_group(HELP), "support@example.com")
+    state = _ReplyState({"outlook": "support@example.com"}, {}, frozenset())
+    shared = _row(_group(HELP), state)
     assert (shared.mailbox, shared.shared, shared.provider) == (HELP, True, "Outlook")
     assert shared.open_url is not None
     assert "/owa/help@example.com/" in shared.open_url
-    main = _row(_group(None), "support@example.com")
+    main = _row(_group(None), state)
     assert (main.mailbox, main.shared) == ("support@example.com", False)
 
 

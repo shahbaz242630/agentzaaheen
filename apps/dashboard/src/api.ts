@@ -616,16 +616,51 @@ export const MarkedRow = z.strictObject({
   marked_by: z.string(),
   marked_at: time,
   repeats: z.int().positive(),
+  // A reply can be written to a marked email too (ADR-SEC-002 amendment d, 19 Dec): ``mailbox`` is the shared
+  // mailbox it came to (``shared``), and ``reply_ready`` says a reply to it could be sent now.
+  mailbox: z.string().nullable(),
+  shared: z.boolean(),
+  reply_ready: z.boolean(),
 });
 export type MarkedRow = z.infer<typeof MarkedRow>;
 export const Marked = z.strictObject({
   may_read: z.boolean(),
   may_mark: z.boolean(),
+  may_write: z.boolean(),
   window_days: z.int().positive(),
   total: z.int().nonnegative(),
   rows: z.array(MarkedRow),
 });
 export type Marked = z.infer<typeof Marked>;
+// "Recent emails" (19 Dec): every stored email of the last days, one row each, the newest first, waiting or not,
+// so an owner or admin can write a reply to any of them. ``mail_class`` is null when not classified yet; ``mark``
+// when someone marked it. Senders and subjects are a customer's words: plain text only.
+export const RecentRow = z.strictObject({
+  id: z.uuid(),
+  mail_class: z.enum(["L0", "L1", "L2", "L3", "L4"]).nullable(),
+  received_at: time,
+  sender: z.string(),
+  subject: z.string(),
+  mark: z.enum(["dealt_with", "not_important"]).nullable(),
+  provider: z.string().nullable(),
+  open_url: z
+    .string()
+    .regex(/^https:\/\/(mail\.google\.com|outlook\.office365\.com|outlook\.live\.com)\//)
+    .nullable(),
+  mailbox: z.string().nullable(),
+  shared: z.boolean(),
+  shared_reply: z.boolean(),
+  reply_ready: z.boolean(),
+});
+export type RecentRow = z.infer<typeof RecentRow>;
+export const Recent = z.strictObject({
+  may_read: z.boolean(),
+  may_write: z.boolean(),
+  window_days: z.int().positive(),
+  total: z.int().nonnegative(),
+  rows: z.array(RecentRow),
+});
+export type Recent = z.infer<typeof Recent>;
 export const EmailDrafts = z.strictObject({
   waiting: z.number().int().nonnegative(),
   may_read: z.boolean(),
@@ -2068,6 +2103,7 @@ export const api = {
     postJson(`${workspacePath(slug)}/emails/mark-all`, { mark: "not_important", before, credential }, MarkedAll),
   undoMarkAll: (slug: string, markedAt: string) =>
     postJson(`${workspacePath(slug)}/emails/mark-all/undo`, { marked_at: markedAt }, NeedsYou),
+  emailsRecent: (slug: string) => postJson(`${workspacePath(slug)}/emails/recent/read`, {}, Recent),
   emailDraftCount: async (slug: string) => (await getJson(`${workspacePath(slug)}/email-drafts`, EmailDrafts)).waiting,
   emailDrafts: (slug: string) => postJson(`${workspacePath(slug)}/email-drafts/read`, {}, EmailDrafts),
   editEmailDraft: (slug: string, id: string, body: string) =>

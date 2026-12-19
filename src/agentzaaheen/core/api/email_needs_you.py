@@ -40,7 +40,11 @@ normal reply flow; otherwise it says to reply from Outlook itself.
 **Write a reply** (ADR-SEC-002 amendment d): ``may_write`` says the person may write a reply themselves
 (``WRITE_EMAIL_REPLY``, an owner's or admin's); a row's ``reply_ready`` says a reply to it could be sent now
 (its mailbox's sender is live; for a shared mailbox's email, ``shared_reply``). The page offers "Write a
-reply" only when both are true; the draft route (``core.api.email_drafts``) checks the same again.
+reply" only when both are true; the draft route (``core.api.email_drafts``) checks the same again. It
+is offered on every stored email, not only the waiting ones (19 Dec 2026): the "Marked" list's rows carry
+``reply_ready`` too, and ``.../emails/recent/read`` lists every email received in the last
+:data:`RECENT_WINDOW`, one row each, the newest first (owners and admins, cleaned as the list, with the same
+link), each with ``reply_ready``. One rule decides it for all three lists (:func:`_reply_state`).
 
 Log lines name codes and counts only.
 """
@@ -48,7 +52,7 @@ Log lines name codes and counts only.
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -88,16 +92,17 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.sdk.email import shared_mailbox_address
-from agentzaaheen.core.store import Database, StoreError
+from agentzaaheen.core.store import Database, Scoped, StoreError
 from agentzaaheen.core.store.connections import AuditBuild
 from agentzaaheen.core.store.email import Mailboxes
 from agentzaaheen.core.store.email_marks import EmailMark, EmailMarks, MarkedGroup
-from agentzaaheen.core.store.email_report import EmailReportRows, NeedsYouGroup
+from agentzaaheen.core.store.email_report import EmailReportRows, NeedsYouGroup, RecentEmail
 from agentzaaheen.core.store.email_sends import EmailSenders
 
 AUDIT_ACTION = "email.marked"
 UNMARK_ACTION = "email.unmarked"
 TODAY = timedelta(hours=24)  # the mailbox strip's "today"
+RECENT_WINDOW = timedelta(days=7)  # the "Recent emails" list
 SUBJECT_CHARS = 200
 SENDER_CHARS = 120
 MARKED = "email_marks.marked"
@@ -257,6 +262,9 @@ class MarkedRowOut(_View):
     marked_by: str = Field(max_length=200)  # our own actor reference ("user:<id>"), never an address
     marked_at: datetime
     repeats: int = Field(ge=1)
+    mailbox: str | None = None  # the shared mailbox's address when it came to one (ADR-SEC-020)
+    shared: bool = False
+    reply_ready: bool = False  # a reply to it could be sent now (ADR-SEC-002 amendment d)
 
 
 class MarkedOut(_View):
@@ -264,9 +272,74 @@ class MarkedOut(_View):
 
     may_read: bool
     may_mark: bool
+    may_write: bool = False  # owners and admins: write a reply themselves (ADR-SEC-002 amendment d)
     window_days: int
     total: int = Field(ge=0)
     rows: tuple[MarkedRowOut, ...] = ()
+
+
+class RecentRowOut(_View):
+    """One row of "Recent emails": one stored email of the window, waiting or not."""
+
+    id: UUID
+    mail_class: Literal["L0", "L1", "L2", "L3", "L4"] | None  # None: not classified yet
+    received_at: datetime
+    sender: str = Field(max_length=SENDER_CHARS)  # a customer's words: plain text only
+    subject: str = Field(max_length=SUBJECT_CHARS)  # a customer's words: plain text only
+    mark: EmailMark | None = None  # someone marked it dealt with or not important
+    provider: str | None
+    open_url: str | None
+    mailbox: str | None = None
+    shared: bool = False
+    shared_reply: bool = False
+    reply_ready: bool = False
+
+
+class RecentOut(_View):
+    """The "Recent emails" list as the Email tab shows it (owners and admins only)."""
+
+    may_read: bool
+    may_write: bool = False
+    window_days: int
+    total: int = Field(ge=0)  # emails received in the window (more than shown when over the limit)
+    rows: tuple[RecentRowOut, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ReplyState:
+    """Where a reply could go now, per connection: the one rule behind every list's ``reply_ready``."""
+
+    addresses: Mapping[str, str | None]  # each connection's own mailbox address
+    shared: Mapping[str, frozenset[str]]  # the shared mailboxes a reply can go from now, per connection
+    live: frozenset[str]  # the connections whose sender is live
+
+    def shared_reply(self, connector: str, mailbox: str | None) -> bool:
+        """A reply can go from that shared mailbox now (ADR-SEC-002 amendment b)."""
+        return mailbox is not None and mailbox in self.shared.get(connector, frozenset())
+
+    def ready(self, connector: str, mailbox: str | None) -> bool:
+        """A reply to an email of this mailbox could be sent now (amendment d)."""
+        return connector in self.live and (mailbox is None or self.shared_reply(connector, mailbox))
+
+
+async def _reply_state(scope: Scoped, emails: Iterable[tuple[str, str | None]]) -> _ReplyState:
+    """Read, once per connection of ``emails`` (connector, shared mailbox), its address and its sender."""
+    found = list(emails)
+    mailboxes, senders = Mailboxes(scope), EmailSenders(scope)
+    addresses: dict[str, str | None] = {}
+    shared: dict[str, frozenset[str]] = {}
+    live: set[str] = set()
+    for connector in {c for c, _ in found}:
+        box = await mailboxes.get(connector)
+        addresses[connector] = None if box is None else box.address
+        shared[connector] = frozenset()
+        sender = await senders.get(connector)
+        if sender is None or sender.status != "live":
+            continue
+        live.add(connector)
+        if sender.shared_send and any(c == connector and m is not None for c, m in found):
+            shared[connector] = frozenset(row.address for row in await mailboxes.shared(connector))
+    return _ReplyState(addresses, shared, frozenset(live))
 
 
 @dataclass(frozen=True)
@@ -336,6 +409,10 @@ class EmailNeedsYou(Protocol):
         """Take back every mark of this person's press at ``marked_at``."""
         ...
 
+    async def recent(self, workspace_id: UUID, principal: Principal) -> RecentOut:
+        """Every email of the window for an owner or admin; nothing for anyone else."""
+        ...
+
 
 class EmailNeedsYouDesk:
     """One tenant's list and marks, read from its database (opened on first use)."""
@@ -384,37 +461,9 @@ class EmailNeedsYouDesk:
                 update={"may_mark_all": True, "all_waiting": await self._all.counts(scope, now)}
             )
         found = await rows.needs_you(since=now - HOME_WAITING_WINDOW)
-        mailboxes, senders = Mailboxes(scope), EmailSenders(scope)
-        addresses: dict[str, str | None] = {}
-        replies: dict[
-            str, frozenset[str]
-        ] = {}  # the shared mailboxes a reply can go from now, per connection
-        live: set[str] = set()  # the connections whose sender is live: a reply to their own mailbox can go
-        for connector in {g.connector for g in found.groups}:
-            box = await mailboxes.get(connector)
-            addresses[connector] = None if box is None else box.address
-            replies[connector] = frozenset()
-            sender = await senders.get(connector)
-            if sender is None or sender.status != "live":
-                continue
-            live.add(connector)
-            if sender.shared_send and any(
-                g.connector == connector and g.mailbox is not None for g in found.groups
-            ):
-                replies[connector] = frozenset(row.address for row in await mailboxes.shared(connector))
+        state = await _reply_state(scope, ((g.connector, g.mailbox) for g in found.groups))
         return base.model_copy(
-            update={
-                "total": found.total,
-                "rows": tuple(
-                    _row(
-                        g,
-                        addresses.get(g.connector),
-                        replies.get(g.connector, frozenset()),
-                        g.connector in live,
-                    )
-                    for g in found.groups
-                ),
-            }
+            update={"total": found.total, "rows": tuple(_row(g, state) for g in found.groups)}
         )
 
     async def mark(
@@ -485,16 +534,36 @@ class EmailNeedsYouDesk:
         base = MarkedOut(
             may_read=may_read,
             may_mark=may_read and self._may(principal, Operation.MARK_EMAIL),
+            may_write=may_read and self._may(principal, Operation.WRITE_EMAIL_REPLY),
             window_days=HOME_WAITING_WINDOW.days,
             total=0,
         )
         if not may_read:
             return base
         db = await self._database()
-        found = await EmailMarks(db.scoped(self._tenant, workspace_id)).marked(
-            since=self._clock() - HOME_WAITING_WINDOW
+        scope = db.scoped(self._tenant, workspace_id)
+        found = await EmailMarks(scope).marked(since=self._clock() - HOME_WAITING_WINDOW)
+        state = await _reply_state(scope, ((g.connector, g.mailbox) for g in found.groups))
+        rows = tuple(_marked_row(g, state) for g in found.groups)
+        return base.model_copy(update={"total": found.total, "rows": rows})
+
+    async def recent(self, workspace_id: UUID, principal: Principal) -> RecentOut:
+        """Every email received in :data:`RECENT_WINDOW`, the newest first, for owners and admins only."""
+        may_read = self._may(principal, Operation.READ_EMAIL_DRAFT)
+        base = RecentOut(
+            may_read=may_read,
+            may_write=may_read and self._may(principal, Operation.WRITE_EMAIL_REPLY),
+            window_days=RECENT_WINDOW.days,
+            total=0,
         )
-        return base.model_copy(update={"total": found.total, "rows": tuple(map(_marked_row, found.groups))})
+        if not may_read:
+            return base
+        db = await self._database()
+        scope = db.scoped(self._tenant, workspace_id)
+        found = await EmailReportRows(scope).recent(since=self._clock() - RECENT_WINDOW)
+        state = await _reply_state(scope, ((e.connector, e.mailbox) for e in found.emails))
+        rows = tuple(_recent_row(e, state) for e in found.emails)
+        return base.model_copy(update={"total": found.total, "rows": rows})
 
     async def mark_all_options(
         self, workspace_id: UUID, principal: Principal, mark: EmailMark, before: datetime
@@ -557,15 +626,10 @@ class EmailNeedsYouDesk:
         )
 
 
-def _row(
-    group: NeedsYouGroup,
-    address: str | None,
-    replies: frozenset[str] = frozenset(),
-    sender_live: bool = False,
-) -> NeedsYouRowOut:
+def _row(group: NeedsYouGroup, state: _ReplyState) -> NeedsYouRowOut:
+    address = state.addresses.get(group.connector)
     url = open_link(group.connector, group.provider_message_id, address, group.mailbox)
     shown = address if group.mailbox is None else group.mailbox
-    shared_reply = group.mailbox is not None and group.mailbox in replies
     return NeedsYouRowOut(
         id=group.message_id,
         mail_class="L4" if group.mail_class == "L4" else "L3",
@@ -578,12 +642,37 @@ def _row(
         open_url=url,
         mailbox=shown if url else None,
         shared=group.mailbox is not None,
-        shared_reply=shared_reply,
-        reply_ready=sender_live and (group.mailbox is None or shared_reply),
+        shared_reply=state.shared_reply(group.connector, group.mailbox),
+        reply_ready=state.ready(group.connector, group.mailbox),
     )
 
 
-def _marked_row(group: MarkedGroup) -> MarkedRowOut:
+type MailClass = Literal["L0", "L1", "L2", "L3", "L4"]
+_CLASSES: Mapping[str, MailClass] = {"L0": "L0", "L1": "L1", "L2": "L2", "L3": "L3", "L4": "L4"}
+_MARKS = frozenset(m.value for m in EmailMark)
+
+
+def _recent_row(email: RecentEmail, state: _ReplyState) -> RecentRowOut:
+    address = state.addresses.get(email.connector)
+    url = open_link(email.connector, email.provider_message_id, address, email.mailbox)
+    shown = address if email.mailbox is None else email.mailbox
+    return RecentRowOut(
+        id=email.message_id,
+        mail_class=_CLASSES.get(email.mail_class or ""),  # None: not classified yet
+        received_at=email.received_at,
+        sender=clean(email.sender, SENDER_CHARS),
+        subject=clean(email.subject, SUBJECT_CHARS) or "(no subject)",
+        mark=EmailMark(email.mark) if email.mark in _MARKS else None,
+        provider=_PROVIDER.get(email.connector) if url else None,
+        open_url=url,
+        mailbox=shown if url else None,
+        shared=email.mailbox is not None,
+        shared_reply=state.shared_reply(email.connector, email.mailbox),
+        reply_ready=state.ready(email.connector, email.mailbox),
+    )
+
+
+def _marked_row(group: MarkedGroup, state: _ReplyState) -> MarkedRowOut:
     return MarkedRowOut(
         id=group.message_id,
         mail_class="L4" if group.mail_class == "L4" else "L3",
@@ -594,6 +683,9 @@ def _marked_row(group: MarkedGroup) -> MarkedRowOut:
         marked_by=group.marked_by[:200],
         marked_at=group.marked_at,
         repeats=group.repeats,
+        mailbox=group.mailbox,
+        shared=group.mailbox is not None,
+        reply_ready=state.ready(group.connector, group.mailbox),
     )
 
 
@@ -676,6 +768,10 @@ def email_needs_you_routes(
     async def read_marked(workspace: InWorkspace) -> MarkedOut:
         return await stored(ready().marked(workspace.workspace_id, acting()), workspace.slug)
 
+    @app.post("/api/workspaces/{slug}/emails/recent/read", dependencies=[Depends(refuse_foreign)])
+    async def read_recent(workspace: InWorkspace) -> RecentOut:
+        return await stored(ready().recent(workspace.workspace_id, acting()), workspace.slug)
+
     @app.post("/api/workspaces/{slug}/emails/{message_id}/unmark", dependencies=[Depends(refuse_foreign)])
     async def unmark_email(workspace: InWorkspace, message_id: UUID, unmarking: UnmarkIn) -> NeedsYouOut:
         desk, principal = ready(), acting()
@@ -692,6 +788,7 @@ __all__ = [
     "AUDIT_ACTION",
     "MODEL_WORDS",
     "NOT_ALLOWED",
+    "RECENT_WINDOW",
     "RULE_WORDS",
     "UNMARK_ACTION",
     "EmailNeedsYou",
@@ -703,6 +800,8 @@ __all__ = [
     "MarkedRowOut",
     "NeedsYouOut",
     "NeedsYouRowOut",
+    "RecentOut",
+    "RecentRowOut",
     "UnmarkIn",
     "email_needs_you_routes",
     "open_link",

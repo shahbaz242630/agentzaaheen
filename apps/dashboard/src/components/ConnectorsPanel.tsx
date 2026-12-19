@@ -235,6 +235,17 @@ export function needsKey(of: { needs_key?: boolean | undefined }): boolean {
   return of.needs_key !== false;
 }
 
+// Microsoft has no call for an app to take its own access away (Google's is revoked by the server), so after a
+// Microsoft sign-in service is disconnected or removed the person is told where to remove the app themselves
+// (checked 19 Dec 2026 against Microsoft's own help pages).
+export const MICROSOFT_WORK_APPS = "https://myapplications.microsoft.com/";
+export const MICROSOFT_PERSONAL_APPS = "https://account.live.com/consent/Manage";
+export function removeAtProvider(of: { provider?: string | null | undefined }): string {
+  return of.provider === "microsoft"
+    ? ` Microsoft still lists the app's access until you remove it: a work or school account at ${MICROSOFT_WORK_APPS}, a personal account at ${MICROSOFT_PERSONAL_APPS}.`
+    : "";
+}
+
 function listValues(text: string): string[] {
   return text
     .split(/[,\n]/)
@@ -2004,7 +2015,7 @@ export function ConnectorsPanel({ canSign, navigate, startWith = null }: Props) 
         onDisconnect={(project, service) => {
           takeAway(
             api.disconnect(project.slug, service.connector),
-            `${service.display_name} is disconnected from ${project.name}.${needsKey(service) ? " Its key was deleted." : ""}`,
+            `${service.display_name} is disconnected from ${project.name}.${needsKey(service) ? " Its key was deleted." : ""}${removeAtProvider(service)}`,
           );
         }}
         onAddSender={(project, service, input) => {
@@ -2046,7 +2057,7 @@ export function ConnectorsPanel({ canSign, navigate, startWith = null }: Props) 
         onRemove={(project, service) => {
           takeAway(
             api.removeConnection(project.slug, service.connector),
-            `${service.display_name} is removed from ${project.name}. ${needsKey(service) ? "Its key was deleted; its" : "Its"} history is kept.`,
+            `${service.display_name} is removed from ${project.name}. ${needsKey(service) ? "Its key was deleted; its" : "Its"} history is kept.${removeAtProvider(service)}`,
           );
         }}
       />

@@ -25,6 +25,7 @@ import {
   type Marked,
   type NeedsYou,
   type NeedsYouRow,
+  type Recent,
   type SharedConnection,
   type SharedMailbox,
   type SharedMailboxes,
@@ -56,7 +57,8 @@ import { BUTTON, BUTTON_PRIMARY, FIELD, LINK_BUTTON } from "./ui/controlStyles";
 // (``reply_ready``: its mailbox has a live sender; a shared mailbox's email, one that replies from shared mailboxes).
 // The words only go to the server: who it goes to, the thread and the mailbox it goes from are the stored email's.
 // It is saved as a draft under Email reply drafts and sent only with Approve and send (Windows Hello, every rule
-// checked again).
+// checked again). Since 19 Dec it is offered on every stored email, not only the waiting ones: on the "Marked" list
+// and on "Recent emails" (folded: every email of the last days, one row each, the newest first).
 //
 // Mark all as Not important (19 Dec): when hundreds of old emails wait, an owner or admin clears them in one press. The
 // confirm step says how many (from the list's window, older, severe), Windows Hello signs exactly that press, and
@@ -187,11 +189,15 @@ export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
         <MarkedList
           slug={slug}
           changes={changes}
+          onOpenDrafts={onOpenProposals}
           onPage={(data) => {
             setNeeds({ state: "ready", data });
             setChanges((n) => n + 1);
           }}
         />
+      )}
+      {needs.state === "ready" && needs.data.may_read && (
+        <RecentEmails slug={slug} changes={changes} onOpenDrafts={onOpenProposals} />
       )}
       <EmailReport slug={slug} />
       <DraftsInProposals drafts={drafts} onOpen={onOpenProposals} />
@@ -645,13 +651,15 @@ function MarkAll({
 }
 
 // A person's own reply to one email (ADR-SEC-002 amendment d): plain text, saved as a draft; nothing is sent here.
+type ReplyTo = Pick<NeedsYouRow, "sender" | "shared" | "mailbox">;
+
 function ReplyBox({
   row,
   busy,
   onSave,
   onCancel,
 }: {
-  row: NeedsYouRow;
+  row: ReplyTo;
   busy: boolean;
   onSave: (body: string) => void;
   onCancel: () => void;
@@ -692,6 +700,75 @@ function ReplyBox({
         </span>
       </div>
     </form>
+  );
+}
+
+// "Write a reply" on one row of the Marked list or Recent emails: the button, then the box, then what came of it.
+function WriteReply({ slug, row, onOpenDrafts }: { slug: string; row: ReplyTo & { id: string; subject: string }; onOpenDrafts: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  async function save(body: string) {
+    if (busy) return;
+    setBusy(true);
+    setProblem(null);
+    setSaved(false);
+    try {
+      await api.writeEmailReply(slug, row.id, body);
+      setOpen(false);
+      setSaved(true);
+    } catch (failure) {
+      setProblem(said(failure, "That reply could not be saved. Please try again."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      {!open && (
+        <button
+          type="button"
+          className={BUTTON}
+          disabled={busy}
+          aria-label={`Write a reply: ${row.subject}`}
+          onClick={() => {
+            setOpen(true);
+            setSaved(false);
+            setProblem(null);
+          }}
+        >
+          <PenLine className="size-4" aria-hidden="true" />
+          Write a reply
+        </button>
+      )}
+      {open && (
+        <ReplyBox
+          row={row}
+          busy={busy}
+          onSave={(body) => void save(body)}
+          onCancel={() => {
+            setOpen(false);
+          }}
+        />
+      )}
+      {problem !== null && (
+        <p role="alert" className="flex w-full items-center gap-2 text-[13px] text-ink">
+          <SquareX className="size-4 shrink-0 text-alert" aria-hidden="true" />
+          {problem}
+        </p>
+      )}
+      {saved && (
+        <p role="status" className="flex w-full flex-wrap items-center gap-2 text-[13px] text-ink">
+          Saved as a draft. It is sent only when you approve it with Windows Hello under Email reply drafts.
+          <button type="button" className={LINK_BUTTON} onClick={onOpenDrafts}>
+            Open Email reply drafts
+          </button>
+        </p>
+      )}
+    </>
   );
 }
 
@@ -880,7 +957,17 @@ const MARK_WORDS: Record<EmailMark, string> = { dealt_with: "Dealt with", not_im
 
 // 2b. "Marked", folded: the emails of the same window someone marked, the latest first, each with Unmark (owners and
 // admins). Read when opened, and again after each mark or unmark.
-function MarkedList({ slug, changes, onPage }: { slug: string; changes: number; onPage: (page: NeedsYou) => void }) {
+function MarkedList({
+  slug,
+  changes,
+  onPage,
+  onOpenDrafts,
+}: {
+  slug: string;
+  changes: number;
+  onPage: (page: NeedsYou) => void;
+  onOpenDrafts: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [load, setLoad] = useState<Load<Marked>>({ state: "loading" });
   const [busy, setBusy] = useState<string | null>(null);
@@ -976,6 +1063,7 @@ function MarkedList({ slug, changes, onPage }: { slug: string; changes: number; 
                         Unmark
                       </button>
                     )}
+                    {data.may_write && row.reply_ready && <WriteReply slug={slug} row={row} onOpenDrafts={onOpenDrafts} />}
                   </li>
                 ))}
               </ul>
@@ -983,6 +1071,103 @@ function MarkedList({ slug, changes, onPage }: { slug: string; changes: number; 
             {data !== null && data.total > data.rows.length && (
               <p className="px-4 py-2 text-xs text-muted">
                 Showing {data.rows.length} of {data.total}, the latest marked first.
+              </p>
+            )}
+          </Panel>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const CLASS_WORDS: Record<string, string> = { L0: "No reply", L1: "Routine", L2: "Normal", L3: "High", L4: "Severe" };
+
+// 2c. "Recent emails", folded (19 Dec): every stored email of the last days, one row each, the newest first, waiting
+// or not, so an owner or admin can write a reply to any of them (an L1 one, or one already marked). Read when opened,
+// and again after each mark or unmark.
+function RecentEmails({ slug, changes, onOpenDrafts }: { slug: string; changes: number; onOpenDrafts: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [load, setLoad] = useState<Load<Recent>>({ state: "loading" });
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    api.emailsRecent(slug).then(
+      (data) => {
+        if (live) setLoad({ state: "ready", data });
+      },
+      (failure: unknown) => {
+        if (live) setLoad({ state: "failed", why: said(failure, "The recent emails could not be read.") });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug, open, changes]);
+
+  const data = load.state === "ready" ? load.data : null;
+  return (
+    <div>
+      <button
+        type="button"
+        className={BUTTON}
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((was) => !was);
+        }}
+      >
+        <Inbox className="size-4" aria-hidden="true" />
+        {open ? "Hide recent emails" : "Recent emails"}
+      </button>
+      <span className="ml-3 text-[13px] text-muted">Every email of the last days, to reply to any of them.</span>
+      {open && (
+        <div className="mt-3">
+          <Panel title="Recent emails" meta={data === null ? undefined : `Last ${String(data.window_days)} days · ${String(data.total)}`} bodyClassName="">
+            {load.state === "loading" && <p className="px-4 py-3 text-[13px] text-muted">Loading…</p>}
+            {load.state === "failed" && (
+              <p role="alert" className="px-4 py-3 text-[13px] text-alert">
+                {load.why}
+              </p>
+            )}
+            {data !== null && data.rows.length === 0 && (
+              <p className="px-4 py-3 text-[13px] text-muted">No emails from the last {data.window_days} days.</p>
+            )}
+            {data !== null && data.rows.length > 0 && (
+              <ul aria-label="Recent emails" className="flex flex-col divide-y divide-line">
+                {data.rows.map((row) => (
+                  <li key={row.id} className="flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3">
+                    <span className="mt-0.5 shrink-0 rounded border border-line px-1.5 py-px text-[11px] font-semibold text-body">
+                      {row.mail_class === null ? "Not sorted yet" : CLASS_WORDS[row.mail_class]}
+                    </span>
+                    <div className="min-w-0 flex-[1_1_18rem]">
+                      <p className="text-[13px] font-medium break-words text-ink">{row.subject}</p>
+                      <p className="mt-0.5 text-xs break-words text-muted">
+                        {row.sender} · <time dateTime={row.received_at}>{when(row.received_at)}</time>
+                        {row.mark !== null && ` · ${MARK_WORDS[row.mark]}`}
+                      </p>
+                    </div>
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                      {row.open_url !== null && (
+                        <a
+                          href={row.open_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={row.mailbox === null ? undefined : `Opens in ${row.mailbox}`}
+                          className={`inline-flex min-w-0 max-w-full items-center text-[13px] ${LINK_BUTTON}`}
+                        >
+                          <span className="truncate">Open in {row.provider ?? "your mail"}</span>
+                          <ExternalLink className="ml-1 size-3 shrink-0" aria-hidden="true" />
+                        </a>
+                      )}
+                      {data.may_write && row.reply_ready && <WriteReply slug={slug} row={row} onOpenDrafts={onOpenDrafts} />}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {data !== null && data.total > data.rows.length && (
+              <p className="px-4 py-2 text-xs text-muted">
+                Showing the newest {data.rows.length} of {data.total}.
               </p>
             )}
           </Panel>

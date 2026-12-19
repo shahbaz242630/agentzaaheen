@@ -77,14 +77,14 @@ RETURNING k.message_id
 # who and when; the newest email of the group is the one to unmark (unmarking takes back the whole group).
 _MARKED = f"""
 WITH marked AS (
-    SELECT m.id, m.received_at, m.sender, m.subject, c.class AS mail_class,
+    SELECT m.id, m.connector, m.mailbox, m.received_at, m.sender, m.subject, c.class AS mail_class,
         k.mark, k.marked_by, k.marked_at, {REPEAT_KEY} AS repeat_key
     {CLASSIFIED}
     JOIN agentzaaheen.email_marks AS k
         ON k.tenant_id = m.tenant_id AND k.project_id = m.project_id AND k.message_id = m.id
     WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
 ), grouped AS (
-    SELECT DISTINCT ON (repeat_key) id, sender, subject, mark, marked_by, marked_at,
+    SELECT DISTINCT ON (repeat_key) id, connector, mailbox, sender, subject, mark, marked_by, marked_at,
         max(mail_class) OVER (PARTITION BY repeat_key) AS mail_class,
         max(received_at) OVER (PARTITION BY repeat_key) AS newest_at,
         count(*) OVER (PARTITION BY repeat_key) AS repeats
@@ -150,6 +150,8 @@ class MarkedGroup:
     marked_by: str
     marked_at: datetime
     repeats: int
+    connector: str = ""  # its mailbox's connector: a reply goes from there (ADR-SEC-002 amendment d)
+    mailbox: str | None = None  # the shared mailbox it came to (0063, ADR-SEC-020); None: the connected one
 
 
 @dataclass(frozen=True)
@@ -298,6 +300,8 @@ class EmailMarks:
                     marked_by=str(r["marked_by"]),
                     marked_at=r["marked_at"],
                     repeats=int(r["repeats"]),
+                    connector=str(r["connector"]),
+                    mailbox=r["mailbox"],
                 )
                 for r in rows
             ),
