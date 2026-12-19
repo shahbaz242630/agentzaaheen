@@ -87,3 +87,14 @@ def test_a_document_with_no_words_gives_nothing() -> None:
 def test_only_document_files_are_read() -> None:
     assert all(is_doc(p) for p in ("README.md", "a.MDX", "notes.txt", "site/index.astro"))
     assert not any(is_doc(p) for p in ("a.ts", "logo.png", ".env", "README"))
+
+
+def test_a_long_section_gives_several_passages_and_loses_no_word_even_the_last() -> None:
+    words = [f"w{n:04d}" for n in range(1200)]  # about 7,200 characters under one heading
+    paragraphs = "\n\n".join(" ".join(words[i : i + 40]) for i in range(0, len(words), 40))
+    pieces = doc_pieces("a.md", f"# Guide\n\n## Long part\n\n{paragraphs}\n\nthe-tail-phrase")
+    assert len(pieces) > 5
+    assert all(p.title == "Guide > Long part" and len(p.body) <= MAX_PIECE_CHARS for p in pieces)
+    kept = " ".join(p.body for p in pieces).split()
+    assert kept == [*words, "the-tail-phrase"]  # every word, in order, once
+    assert pieces[-1].body.endswith("the-tail-phrase")

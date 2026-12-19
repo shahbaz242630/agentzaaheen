@@ -232,7 +232,7 @@ class DashboardAgents:
 
     @staticmethod
     def roles_of(library: RoleLibrary) -> tuple[RoleChoice, ...]:
-        """A library as the "+ Add an agent" list shows it."""
+        """A library as the "+ Add an agent" list shows it: the system's own packs left out."""
         return tuple(
             RoleChoice(
                 id=p.id,
@@ -241,7 +241,7 @@ class DashboardAgents:
                 permission=p.permission,
                 tools=tuple(sorted(p.tools)),
             )
-            for p in library.packs
+            for p in library.offered
         )
 
     async def runs_report(self, workspace: WorkspaceRow, since: datetime) -> RunsReport:

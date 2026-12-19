@@ -45,6 +45,7 @@ from agentzaaheen.core.store import (
     TaskState,
     WorkspaceRow,
 )
+from tests.unit.test_log_door_lines import lines
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
 A, B = UUID(int=1), UUID(int=2)
@@ -381,3 +382,85 @@ def test_a_review_that_cannot_be_kept_is_logged_and_the_run_still_finished() -> 
     asyncio.run(runs.after(SPACE, StepEnd(ended(), True, board)))  # type: ignore[arg-type]
     assert [n.step for n in board.notes] == [WorkStep.CHAIN_FINISHED]
     assert [d.action for d in data.audit] == ["chain.finished"]
+
+
+# ---- a failure no one named never ends the run (the docstring's "never raises")
+
+
+class Failing:
+    """A fake reviewer model whose call fails with ``error``."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+    async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [TimeoutError("slow"), ConnectionResetError("dropped"), OSError("no route"), RuntimeError("bug")]
+)
+def test_an_unnamed_failure_of_the_call_lands_the_result_as_not_reviewed(
+    error: Exception, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = Data()
+    kept = review(data, Failing(error))  # type: ignore[arg-type]
+    assert kept is not None
+    assert (kept.verdict, kept.skipped, kept.model, kept.cost_micro) == (
+        None,
+        ReviewSkip.UNREACHABLE,
+        None,
+        0,
+    )
+    assert [(d.action, d.reason_code) for d in data.audit] == [("chain.review_skipped", "review.unreachable")]
+    [line] = lines(capsys, "board_review_crashed")
+    assert line["kind"] == type(error).__name__
+    assert "slow" not in str(line)  # the kind only, never the message
+    assert "bug" not in str(line)
+
+
+def test_an_answer_nested_too_deep_to_read_is_a_bad_answer_not_a_crash() -> None:
+    deep = "[" * 100_000 + "]" * 100_000
+    assert parse_review(deep) is None
+    kept = review(Data(), Claude(deep, deep))
+    assert kept is not None
+    assert kept.skipped == ReviewSkip.BAD_ANSWER
+
+
+def test_a_database_failure_inside_the_call_is_left_to_the_chain_to_say() -> None:
+    data, board = ChainData(), Board()
+    failing = Failing(StoreError(StoreErrorCode.UNAVAILABLE, "down"))
+    runs = ChainRuns(data, Asker(), clock=lambda: NOW, reviewer=reviewer(data, failing))  # type: ignore[arg-type]
+    asyncio.run(runs.after(SPACE, StepEnd(ended(), True, board)))  # type: ignore[arg-type]
+    assert [n.step for n in board.notes] == [WorkStep.CHAIN_FINISHED]
+    assert data.reviews.kept == []
+
+
+class Crashing:
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+    async def review(self, *args: Any, **kw: Any) -> ChainReview | None:
+        raise self.error
+
+
+def test_a_reviewer_that_crashes_is_logged_and_the_run_still_finished(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data, board = ChainData(), Board()
+    runs = ChainRuns(data, Asker(), clock=lambda: NOW, reviewer=Crashing(KeyError("x")))
+    asyncio.run(runs.after(SPACE, StepEnd(ended(), True, board)))  # type: ignore[arg-type]
+    assert [n.step for n in board.notes] == [WorkStep.CHAIN_FINISHED]
+    assert [d.action for d in data.audit] == ["chain.finished"]
+    [line] = lines(capsys, "chain_review_crashed")
+    assert (line["kind"], line["workspace"], line["run_id"]) == ("KeyError", "demo", str(RUN))
+
+
+def test_a_cancelled_review_is_never_swallowed() -> None:
+    data, board = ChainData(), Board()
+    runs = ChainRuns(data, Asker(), clock=lambda: NOW, reviewer=Crashing(asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(runs.after(SPACE, StepEnd(ended(), True, board)))  # type: ignore[arg-type]
+    cancelled = Failing(asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        review(Data(), cancelled)  # type: ignore[arg-type]
