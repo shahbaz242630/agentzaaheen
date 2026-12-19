@@ -148,6 +148,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api import ChatBackend, Portfolio, SamplePortfolio, create_app
 from agentzaaheen.core.api.agent_chains import DashboardChains
+from agentzaaheen.core.api.chain_results import DashboardChainResults
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
 from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
@@ -248,6 +249,7 @@ from tools.dashboard_passkeys import LaptopPasskeys
 from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reembed import Reembed
 from tools.dashboard_reread import HourlyReads, Reread
+from tools.dashboard_review import board_reviewer
 from tools.dashboard_scout import LaptopScout
 from tools.dashboard_search import add_search_options, caps_usable, search_chain
 from tools.dashboard_service_keys import (
@@ -1263,6 +1265,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         scout=scout,
         asking=asking,
         chains=_chains(switches, asking, summaries),
+        # The Proposals tab's chain results: the Board reviewer's note, then Accept or Set aside (slice d)
+        chain_results=DashboardChainResults(switches.chain_results) if switches is not None else None,
         summaries=summaries,
         timeline=timeline,
         logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
@@ -1460,6 +1464,8 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
         workspaces=workspaces,
         phone=phone,
         chains=switches,  # agent chains hand work on from one step's task to the next (ADR-049 slice b)
+        # A finished chain run's result gets the Board reviewer's note, on the tenant's Claude key (slice d)
+        reviewer=board_reviewer(switches, clock=clock, transport=transport),
     )
 
 
@@ -1477,6 +1483,7 @@ def _chains(
         switches.agent_control,
         None if asking is None else asking.chains,
         zone=partial(_settings_zone, summaries),
+        results=switches.chain_results,  # each chain's last Board review (slice d)
     )
 
 

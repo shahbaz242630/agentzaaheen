@@ -4,6 +4,7 @@
 import type {
   BoardMessage,
   Card,
+  ChainResults,
   EmailsWaiting,
   Metric,
   ProjectDetail,
@@ -115,38 +116,49 @@ function known<T>(seen: Seen<T>, id: string): T | null {
   return found === undefined || found === "failed" ? null : found;
 }
 
+// How many chain results in a workspace wait for an owner's or admin's decision (none without the database).
+export function chainResultsWaiting(found: ChainResults | null): number {
+  return found === null || !found.connected ? 0 : found.undecided;
+}
+
 // Home's "Action required" number (V1 review, item 2): every ITEM that needs the Chairman, not the projects
 // with something pending. Each Urgent project, each thing escalated in a project, each agent proposal waiting
-// for Windows Hello, each email from the last 7 days waiting for a person (L3/L4, no reply approved: the morning report's list) and
-// each Customize request. A read that failed or has not answered adds nothing: Home says it could not check.
+// for Windows Hello, each email from the last 7 days waiting for a person (L3/L4, no reply approved: the morning report's list),
+// each chain result waiting to be accepted or set aside (ADR-049 slice d) and each Customize request. A read that
+// failed or has not answered adds nothing: Home says it could not check.
 export function actionCount(
   workspaces: readonly ProjectSummary[],
   proposals: Seen<readonly Proposal[]>,
   emails: Seen<EmailsWaiting>,
   requests: number,
+  chains: Seen<ChainResults> = {},
 ): number {
   return workspaces.reduce((sum, w) => {
     const urgent = w.health === "alert" ? 1 : 0;
     const waiting = waitingProposals(known(proposals, w.id) ?? []).length;
-    return sum + urgent + w.escalations + waiting + (known(emails, w.id)?.waiting ?? 0);
+    const results = chainResultsWaiting(known(chains, w.id));
+    return sum + urgent + w.escalations + waiting + (known(emails, w.id)?.waiting ?? 0) + results;
   }, requests);
 }
 
-// The headline's second sentence: what is waiting, by project, in plain words.
+// The headline's second sentence: what is waiting, by project, in plain words (the same items as actionCount).
 export function waitingSentence(
   workspaces: readonly ProjectSummary[],
   proposals: Seen<readonly Proposal[]>,
   requests: number,
   emails: Seen<EmailsWaiting> = {},
+  chains: Seen<ChainResults> = {},
 ): string {
   const parts: string[] = [];
   for (const w of workspaces) {
     const waiting = waitingProposals(known(proposals, w.id) ?? []).length;
     const mail = known(emails, w.id)?.waiting ?? 0;
+    const results = chainResultsWaiting(known(chains, w.id));
     const bits: string[] = [];
     if (w.escalations > 0) bits.push(`${count(w.escalations, "thing")} escalated to you`);
     if (waiting > 0) bits.push(`${count(waiting, "proposal")} waiting for your approval`);
     if (mail > 0) bits.push(`${count(mail, "email")} from the last 7 days waiting for a person`);
+    if (results > 0) bits.push(`${count(results, "chain result")} waiting for your decision`);
     if (bits.length > 0) parts.push(`${w.name} has ${bits.join(" and ")}`);
   }
   if (requests > 0) parts.push(`${count(requests, "Customize request")} ${requests === 1 ? "waits" : "wait"} for you`);

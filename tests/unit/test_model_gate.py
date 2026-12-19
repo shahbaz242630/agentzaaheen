@@ -212,7 +212,13 @@ def test_no_prompt_text_is_ever_logged(lines: list[dict[str, object]]) -> None:
 
 
 def test_the_caps_are_the_agreed_ones() -> None:
-    assert CAPS_USD == {Use.HEADS: 60, Use.CODE_REVIEW: 20, Use.COMPUTER_USE: 20, Use.BOARD_CHAT: 80}
+    assert CAPS_USD == {
+        Use.HEADS: 60,
+        Use.CODE_REVIEW: 20,
+        Use.COMPUTER_USE: 20,
+        Use.BOARD_CHAT: 80,
+        Use.BOARD_REVIEW: 10,
+    }
     assert TOTAL_STOP_USD == 180
 
 

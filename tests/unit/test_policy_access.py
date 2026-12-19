@@ -346,3 +346,13 @@ def test_the_chat_asking_before_it_acts_follows_the_direction_of_risk() -> None:
     assert may_on_dashboard(Role.ADMIN, Operation.ALWAYS_ALLOW_CHAT_ACTION, NOW)
     assert not may_on_dashboard(Role.VIEWER, Operation.REVOKE_CHAT_ALLOW, NOW)
     assert not may_on_dashboard(Role.VIEWER, Operation.CHAT_TEST_NOTE, NOW)
+
+
+def test_deciding_a_chain_result_is_an_admins_without_a_passkey() -> None:
+    """ADR-049 slice d: accepting or setting aside a chain run's result sends nothing: no passkey."""
+    assert Operation.DECIDE_CHAIN_RESULT in REDUCES_RISK
+    assert ACCESS[Operation.DECIDE_CHAIN_RESULT] == Rule(Role.ADMIN, step_up=False)
+    assert may_on_dashboard(Role.ADMIN, Operation.DECIDE_CHAIN_RESULT, NOW)
+    assert may_on_dashboard(Role.OWNER, Operation.DECIDE_CHAIN_RESULT, NOW)
+    assert not may_on_dashboard(Role.MEMBER, Operation.DECIDE_CHAIN_RESULT, NOW)
+    assert not may_on_dashboard(Role.VIEWER, Operation.DECIDE_CHAIN_RESULT, NOW)

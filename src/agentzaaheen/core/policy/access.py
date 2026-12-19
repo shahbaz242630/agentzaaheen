@@ -206,6 +206,10 @@ class Operation(StrEnum):
     # start one another's work, so it is an admin's, with their passkey (like ASSIGN_AGENT + RESUME). Pausing
     # one is the brake (PAUSE_AGENT); Run now is GIVE_TASK: every step still meets the switches and caps.
     SET_CHAIN = "set_chain"
+    # ADR-049 slice d: accepting a chain run's result or setting it aside. Nothing leaves Agent Zaaheen and
+    # nothing is switched on (anything that would send still waits as a proposal), so no passkey; it is still
+    # running the place, so an admin's or the owner's, never a member's. The decision is audited.
+    DECIDE_CHAIN_RESULT = "decide_chain_result"
 
 
 REDUCES_RISK = frozenset(
@@ -280,6 +284,8 @@ REDUCES_RISK = frozenset(
         # ADR-SEC-019: a standing "always allow" revoked closes a door at once; the test note changes nothing.
         Operation.REVOKE_CHAT_ALLOW,
         Operation.CHAT_TEST_NOTE,
+        # A chain run's result accepted or set aside: words kept with it, nothing sent (ADR-049 slice d).
+        Operation.DECIDE_CHAIN_RESULT,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)

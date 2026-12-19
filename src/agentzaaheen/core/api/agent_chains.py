@@ -23,6 +23,9 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
   or clears it (``{"schedule": null}``), signed like an edit
   (``SET_CHAIN`` + passkey, ``change: "schedule"`` for its options). The list
   shows each chain's schedule and the tenant's time zone it runs in.
+- Each chain in the list also carries its last run's Board review (ADR-049
+  slice d): the reviewer's verdict and summary, or why it was not reviewed,
+  and the decision once made (the Proposals tab lists them all).
 
 A chain's name and task are the owner's own words: shown back to people with a
 role in its workspace (as plain text), never logged.
@@ -39,10 +42,12 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentzaaheen.core.api.chain_results import ReviewOut, review_out
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import AgentControl, Channel, Operation, authorize
+from agentzaaheen.core.policy.chain_results import ChainResults
 from agentzaaheen.core.policy.chains import ChainChange, ChainControl, ChainSchedule, ChainVerdict, ChainWords
 from agentzaaheen.core.runner.chains import ChainCode, RunStarted
 from agentzaaheen.core.scheduler.chain_schedule import day_names, days_mask, parse_time, time_text
@@ -140,6 +145,7 @@ class ChainOut(_View):
     state: Literal["on", "paused"]
     last_run: LastRunOut | None
     schedule: ScheduleOut | None = None  # none: it starts only by Run now
+    last_review: ReviewOut | None = None  # its last finished run's Board review (slice d); none yet
 
 
 class ChainsOut(_View):
@@ -260,11 +266,13 @@ class DashboardChains:
         agents: Callable[[], Awaitable[AgentControl]],
         runs: ChainStarter | None,
         zone: Callable[[], Awaitable[ZoneInfo]],
+        results: Callable[[], Awaitable[ChainResults]] | None = None,
     ) -> None:
         self._control = control  # opens the database on first use
         self._agents = agents
         self._runs = runs
         self._zone = zone  # the tenant's time zone (the settings'), read fresh each time
+        self._results = results  # the Board reviews of finished runs (slice d)
 
     async def view(self, workspace: WorkspaceRow) -> ChainsOut:
         """The workspace's chains, each with its agents' titles and its last run."""
@@ -273,6 +281,11 @@ class DashboardChains:
         newest = await control.last_steps(workspace.workspace_id)
         seen = await (await self._agents()).view(workspace.workspace_id)
         titles = {a.agent.agent_id: a.title for a in seen.agents}
+        reviews = (
+            {}
+            if self._results is None
+            else await (await self._results()).latest_by_chain(workspace.workspace_id)
+        )
         return ChainsOut(
             connected=True,
             chains=tuple(
@@ -284,6 +297,7 @@ class DashboardChains:
                     state="on" if c.state.value == "on" else "paused",
                     last_run=last_run(c, newest.get(c.chain_id)),
                     schedule=schedule_out(c),
+                    last_review=None if c.chain_id not in reviews else review_out(reviews[c.chain_id]),
                 )
                 for c in chains
             ),

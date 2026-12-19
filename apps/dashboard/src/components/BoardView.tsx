@@ -74,6 +74,15 @@ const readProposals = (slug: string) =>
     throw failure;
   });
 
+// Without the database there can be no chain results either: none waiting, not a failure.
+const readChainResults = (slug: string) =>
+  api.chainResults(slug).catch((failure: unknown) => {
+    if (failure instanceof ApiError && failure.code === "chain_result.not_connected") {
+      return { connected: false, undecided: 0, results: [] };
+    }
+    throw failure;
+  });
+
 // Read one thing for every workspace, keeping each answer (or "failed") as it arrives.
 function useEach<T>(workspaces: readonly ProjectSummary[], read: (slug: string) => Promise<T>): Seen<T> {
   const [seen, setSeen] = useState<Seen<T>>({});
@@ -122,6 +131,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
   const details = useEach(workspaces, api.project);
   const proposals = useEach(workspaces, readProposals);
   const emails = useEach(workspaces, api.emailsWaiting);
+  const chains = useEach(workspaces, readChainResults);
   const boards = useEach(workspaces, api.board);
   const [summaries, setSummaries] = useState<BoardSummaries | "failed" | undefined>(undefined);
   const [made, setMade] = useState(0); // read the lines again after "make now"
@@ -141,7 +151,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
   }, [workspaces, made]);
 
   const requests = registry?.requests.length ?? 0;
-  const needCount = actionCount(workspaces, proposals, emails, requests);
+  const needCount = actionCount(workspaces, proposals, emails, requests, chains);
   const good = workspaces.filter((w) => w.health === "ok").length;
   const spend = spendThisMonth(workspaces, agents);
   const { hello, time } = greeting(at, settings.time_zone);
@@ -182,7 +192,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
           </h1>
           <p className="mt-2 max-w-[68ch] text-[15px] text-body">
             <strong className="font-semibold text-ink">{healthSentence(workspaces)}</strong>{" "}
-            {waitingSentence(workspaces, proposals, requests, emails)}
+            {waitingSentence(workspaces, proposals, requests, emails, chains)}
           </p>
         </div>
         <dl className="flex gap-5 min-[421px]:gap-7">
@@ -266,6 +276,7 @@ export function BoardView({ workspaces, registry, onOpen, onCustomize, notice, o
               workspaces={workspaces}
               proposals={proposals}
               emails={emails}
+              chains={chains}
               registry={registry}
               onOpen={onOpen}
               onCustomize={onCustomize}

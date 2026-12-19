@@ -351,6 +351,24 @@ export type ChainRun = z.infer<typeof ChainRun>;
 const ChainDay = z.enum(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]);
 export const ChainSchedule = z.strictObject({ time: z.string(), days: z.array(ChainDay) });
 export type ChainSchedule = z.infer<typeof ChainSchedule>;
+// The Board reviewer's note on a chain run's last step (ADR-049 slice d). It advises only: the owner or an admin
+// accepts the result or sets it aside. `summary` and `points` are a model's words: plain text only. `reason` is
+// our own plain words for `skipped` (a "review.*" code), set exactly when there is no verdict.
+export const ReviewOut = z.strictObject({
+  verdict: z.enum(["ready", "needs_changes", "do_not_use"]).nullable(),
+  summary: z.string().nullable(),
+  points: z.array(z.string()).max(5),
+  skipped: z.string().nullable(),
+  reason: z.string().nullable(),
+  model: z.string().nullable(),
+  cost_usd: z.string(),
+  at: time,
+  decision: z.enum(["accepted", "set_aside"]).nullable(),
+  decided_by: z.string().nullable(),
+  decided_at: time.nullable(),
+});
+export type ReviewOut = z.infer<typeof ReviewOut>;
+export type ChainDecision = NonNullable<ReviewOut["decision"]>;
 export const ChainOut = z.strictObject({
   id: z.uuid(),
   name: z.string(),
@@ -359,6 +377,8 @@ export const ChainOut = z.strictObject({
   state: z.enum(["on", "paused"]),
   last_run: ChainRun.nullable(),
   schedule: ChainSchedule.nullable(),
+  // The review of its last finished run, or null before one.
+  last_review: ReviewOut.nullable(),
 });
 export type ChainOut = z.infer<typeof ChainOut>;
 export const ChainsOut = z.strictObject({
@@ -375,6 +395,25 @@ export interface ChainIn {
 }
 export type ChainChange = "create" | "edit" | "resume" | "remove" | "schedule";
 const ChainStarted = z.strictObject({ verdict: z.literal("chain.started"), task_id: z.uuid().nullable() });
+// The Proposals tab's "Chain results" (ADR-049 slice d): finished chain runs, newest first (at most 20), each with
+// its last step's answers (a model's words: plain text only), its review and the decision on it. `undecided` is
+// how many wait for an owner's or admin's decision (Home's Action required counts it).
+export const ChainResult = z.strictObject({
+  id: z.uuid(), // the review's id: what a decision names
+  chain_id: z.uuid(),
+  chain_name: z.string(),
+  chain_run: z.uuid(),
+  answers: z.array(z.strictObject({ title: z.string(), body: z.string() })),
+  tainted: z.boolean(), // it may hold customer words
+  review: ReviewOut,
+});
+export type ChainResult = z.infer<typeof ChainResult>;
+export const ChainResults = z.strictObject({
+  connected: z.boolean(),
+  undecided: z.int().nonnegative(),
+  results: z.array(ChainResult),
+});
+export type ChainResults = z.infer<typeof ChainResults>;
 
 // The bell: ended tasks not seen yet, in every workspace this person may see. `task` is its first words.
 export const Notification = z.strictObject({
@@ -1922,6 +1961,11 @@ export const api = {
   chainScheduleOptions: async (slug: string, id: string, schedule: ChainSchedule | null) =>
     (await postJson(`${chainPath(slug)}/options`, { change: "schedule", chain_id: id, schedule }, PasskeyOptions))
       .options,
+  // Chain results (ADR-049 slice d): an owner or admin accepts one or sets it aside, once; no passkey (nothing
+  // leaves). Answers the fresh list.
+  chainResults: (slug: string) => getJson(`${workspacePath(slug)}/chain-results`, ChainResults),
+  decideChainResult: (slug: string, id: string, decision: ChainDecision) =>
+    postJson(`${workspacePath(slug)}/chain-results/${encodeURIComponent(id)}/decide`, { decision }, ChainResults),
   notifications: () => getJson("/api/notifications", Notifications),
   // Marks ended tasks seen: these, or every one of the workspace (no ids).
   tasksSeen: async (slug: string, taskIds?: string[]) =>

@@ -24,6 +24,11 @@ the code (never a model) that moves a run of a chain along:
   audited ``chain.schedule_skipped`` with its code, and a board note under the
   chain's first agent says, in plain words, that it did not start and why;
   it is not tried again until its next scheduled day.
+- After the last step finished, the Board reviewer (ADR-049 slice d,
+  :mod:`agentzaaheen.core.runner.chain_review`), when one is given, reviews the
+  run's result once and its note goes on the board under the last step's
+  agent: "Board review of the chain 'X': Ready: ..." or "Not reviewed: ...".
+  A run that stopped is never reviewed.
 - :meth:`ChainRuns.handed` reads the previous step's result for a step's run,
   at work time, through ``after_task`` → its run → its answers. It is given to
   the run as **untrusted** input, never orders, and carries the previous run's
@@ -44,6 +49,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
+from agentzaaheen.core.runner.chain_review import review_note
 from agentzaaheen.core.runner.shape import NEEDS_A_LOOK
 from agentzaaheen.core.runner.tool_loop import MAX_HANDED_CHARS, MAX_TASK_CHARS, Handed
 from agentzaaheen.core.runner.work_posts import WorkBoard, WorkNote, WorkStep
@@ -55,6 +61,7 @@ from agentzaaheen.core.store import (
     AgentTask,
     AgentTasks,
     ChainLink,
+    ChainReview,
     ChainState,
     StoreError,
     TaskState,
@@ -182,6 +189,16 @@ class ChainData(Protocol):
         ...
 
 
+class ResultReviewer(Protocol):
+    """The Board reviewer (``BoardReviewer`` in real use): reviews a finished run's result once."""
+
+    async def review(
+        self, workspace: WorkspaceRow, chain: AgentChain, task_id: UUID, chain_run: UUID, *, tainted: bool
+    ) -> ChainReview | None:
+        """The run's kept review (or why none), or ``None`` when the run already had one."""
+        ...
+
+
 class StepAsker(Protocol):
     """What a hand-over needs from the task worker (``LaptopAsk``)."""
 
@@ -217,10 +234,18 @@ class StepEnd:
 class ChainRuns:
     """Starts runs of chains and moves them along, one step at a time, by the owner's own setting."""
 
-    def __init__(self, data: ChainData, asker: StepAsker, *, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        data: ChainData,
+        asker: StepAsker,
+        *,
+        clock: Callable[[], datetime],
+        reviewer: ResultReviewer | None = None,
+    ) -> None:
         self._data = data
         self._asker = asker
         self._clock = clock
+        self._reviewer = reviewer  # the Board reviewer's note on a finished run (slice d); none: no note
         self._log = get_logger("agentzaaheen.chains")
 
     # ---- starting a run (Run now; slice c's schedule)
@@ -454,6 +479,24 @@ class ChainRuns:
             run_id=str(link.chain_run),
         )
         await self._note(workspace, end, WorkStep.CHAIN_FINISHED, finished_note(chain))
+        await self._reviewed(workspace, chain, end, link)
+
+    async def _reviewed(
+        self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink
+    ) -> None:
+        """The Board reviewer's note on the finished run's result (slice d), once; never raises."""
+        if self._reviewer is None:
+            return
+        try:
+            review = await self._reviewer.review(
+                workspace, chain, end.task.task_id, link.chain_run, tainted=end.customer_side
+            )
+        except StoreError as exc:  # the result still stands; the log says the review was not kept
+            say(self._log, "chain_review_failed", workspace=workspace.slug, run_id=str(link.chain_run),
+                code=exc.code.value)  # fmt: skip
+            return
+        if review is not None:
+            await self._note(workspace, end, WorkStep.CHAIN_REVIEWED, review_note(chain, review))
 
     # ---- the previous step's result, at work time
 

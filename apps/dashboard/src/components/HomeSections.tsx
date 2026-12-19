@@ -1,10 +1,11 @@
-import { Fingerprint, Mail, SlidersHorizontal, Siren, TriangleAlert } from "lucide-react";
+import { Fingerprint, ListChecks, Mail, SlidersHorizontal, Siren, TriangleAlert } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import {
   api,
   type BoardMessage,
   type BoardSummaries,
+  type ChainResults,
   type EmailsWaiting,
   type ProjectDetail,
   type ProjectSummary,
@@ -15,7 +16,7 @@ import {
 import { ago } from "../format";
 import { dayName, useSettings } from "../settings";
 import { HEALTH, HEALTH_STATUS } from "./health";
-import { agentLine, keyFigure, type Seen, waitingProposals, weekMinutes } from "./homeData";
+import { agentLine, chainResultsWaiting, keyFigure, type Seen, waitingProposals, weekMinutes } from "./homeData";
 import { Panel } from "./ui/Panel";
 import { LiveBadge } from "./ui/LiveBadge";
 import { SAMPLE_HATCH, SampleBadge } from "./ui/SampleBadge";
@@ -271,12 +272,14 @@ function Item({
 }
 
 // What needs the Chairman (V1 review, item 2): Urgent projects, things escalated in a project, emails waiting
-// for a person, agents' proposals waiting for Windows Hello, and Customize requests. Each line says what it is
-// and leads to where it is dealt with. Proposals are approved only on the project's Proposals tab, with Windows Hello.
+// for a person, agents' proposals waiting for Windows Hello, chain results waiting to be accepted or set aside
+// (ADR-049 slice d) and Customize requests. Each line says what it is and leads to where it is dealt with.
+// Proposals are approved only on the project's Proposals tab, with Windows Hello; chain results are decided there too.
 export function NeedsYou({
   workspaces,
   proposals,
   emails = {},
+  chains = {},
   registry,
   onOpen,
   onCustomize,
@@ -284,6 +287,7 @@ export function NeedsYou({
   workspaces: readonly ProjectSummary[];
   proposals: Seen<readonly Proposal[]>;
   emails?: Seen<EmailsWaiting>;
+  chains?: Seen<ChainResults>;
   registry: RegistryPage | null;
   onOpen: (slug: string, tab?: ProjectTab) => void;
   onCustomize: () => void;
@@ -298,8 +302,14 @@ export function NeedsYou({
     const found = emails[w.id];
     return found === undefined || found === "failed" || found.waiting === 0 ? [] : [{ w, found }];
   });
+  const results = workspaces.flatMap((w) => {
+    const found = chains[w.id];
+    const n = found === undefined || found === "failed" ? 0 : chainResultsWaiting(found);
+    return n === 0 ? [] : [{ w, n }];
+  });
   const unchecked = workspaces.filter((w) => proposals[w.id] === "failed").map((w) => w.name);
   const mailUnchecked = workspaces.filter((w) => emails[w.id] === "failed").map((w) => w.name);
+  const chainsUnchecked = workspaces.filter((w) => chains[w.id] === "failed").map((w) => w.name);
   const requests = registry?.requests ?? [];
   // Items, not projects: three emails waiting are three things to do.
   const total =
@@ -307,6 +317,7 @@ export function NeedsYou({
     escalated.reduce((sum, w) => sum + w.escalations, 0) +
     mail.reduce((sum, m) => sum + m.found.waiting, 0) +
     waiting.length +
+    results.reduce((sum, r) => sum + r.n, 0) +
     requests.length;
   const meta = total === 0 ? undefined : total === 1 ? "1 item" : `${String(total)} items`;
   return (
@@ -382,6 +393,29 @@ export function NeedsYou({
               </div>
             </Item>
           ))}
+          {results.map(({ w, n }) => (
+            <Item key={`chains-${w.id}`} tone="brand" icon={<ListChecks className="size-4" strokeWidth={1.6} />}>
+              <b className="block font-medium text-ink">
+                {n === 1
+                  ? `1 chain result in ${w.name} is waiting for your decision.`
+                  : `${String(n)} chain results in ${w.name} are waiting for your decision.`}
+              </b>
+              <small className="mt-px block text-[12.5px] text-muted">
+                Accept each one or set it aside. The Board reviewer's note on each is advice only.
+              </small>
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpen(w.id, "proposals");
+                  }}
+                  className={BUTTON}
+                >
+                  Open {w.name}'s Proposals
+                </button>
+              </div>
+            </Item>
+          ))}
           {escalated.map((w) => (
             <Item key={w.id} tone="warn" icon={<TriangleAlert className="size-4" strokeWidth={1.6} />}>
               <b className="block font-medium text-ink">
@@ -424,6 +458,11 @@ export function NeedsYou({
       {mailUnchecked.length > 0 && (
         <p className="border-t border-line px-4 py-2.5 text-xs text-muted">
           Emails could not be checked for {mailUnchecked.join(", ")}.
+        </p>
+      )}
+      {chainsUnchecked.length > 0 && (
+        <p className="border-t border-line px-4 py-2.5 text-xs text-muted">
+          Chain results could not be checked for {chainsUnchecked.join(", ")}.
         </p>
       )}
     </Panel>

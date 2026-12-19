@@ -57,6 +57,7 @@ CAP_NAMES: dict[str, str] = {
     "code-review": "code review",
     "computer-use": "computer use",
     "board-chat": "Board chat",
+    "board-review": "Board review",
     TOTAL: "all Claude use",
 }
 

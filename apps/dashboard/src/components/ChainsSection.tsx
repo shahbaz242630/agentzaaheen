@@ -10,9 +10,11 @@ import {
   type ChainRun,
   type ChainSchedule,
   type ChainsOut,
+  type ReviewOut,
 } from "../api";
 import { ago } from "../format";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { DECISION, VERDICT } from "./ChainResultsPanel";
 import { ChainScheduleControl, scheduleWords } from "./ChainScheduleControl";
 import { BTN, BTN_PRIMARY, FIELD, LABEL } from "./ui/AgentsKit";
 
@@ -74,6 +76,17 @@ function lastRunWords(run: ChainRun | null, now?: Date): string {
   if (run.state === "running") return `Last run: running at step ${String(run.step)} · ${when}`;
   if (run.state === "finished") return `Last run: finished · ${when}`;
   return `Last run: stopped at step ${String(run.step)} · ${when}`;
+}
+
+// The Board reviewer's note on the last finished run, in one line (ADR-049 slice d): "Last review: Ready ·
+// Accepted — its summary", or our own words for why it was not reviewed. The decision comes before the summary
+// so a long summary cut short never hides it. The summary is a model's words: plain text only. The whole note,
+// and accepting or setting aside the result, are on the Proposals tab.
+export function lastReviewWords(review: ReviewOut): string {
+  const decided = review.decision === null ? "" : ` · ${DECISION[review.decision]}`;
+  if (review.verdict === null) return `Last review: ${review.reason ?? "Not reviewed."}${decided}`;
+  const summary = review.summary === null ? "" : ` — ${review.summary}`;
+  return `Last review: ${VERDICT[review.verdict]}${decided}${summary}`;
 }
 
 type Load = { state: "loading" } | { state: "ready"; data: ChainsOut } | { state: "failed" };
@@ -341,6 +354,11 @@ function ChainRow({ chain, zone, busy, onSchedule, onRun, onPause, onResume, onR
         <span className="ml-auto text-[12px] text-muted">{lastRunWords(chain.last_run)}</span>
       </div>
       <p className="text-[13px] text-body">{chain.steps.map((s) => s.title).join(" → ")}</p>
+      {chain.last_review !== null && (
+        <p className="line-clamp-2 text-[12.5px] text-muted" title={lastReviewWords(chain.last_review)}>
+          {lastReviewWords(chain.last_review)}
+        </p>
+      )}
       <p className={`text-[12.5px] whitespace-pre-wrap text-muted ${long && !whole ? "line-clamp-2" : ""}`}>
         <span className="font-medium text-body">Task: </span>
         <span>{chain.task}</span>

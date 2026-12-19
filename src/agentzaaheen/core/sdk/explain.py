@@ -548,6 +548,37 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "A chain starts on its own at a whole minute (HH:MM) on the weekdays ticked.",
         "Pick a time and tick one or more days, then save it again.",
     ),
+    # ADR-049 slice d: why the Board reviewer did not review a chain run's result (it still lands).
+    "review.no_model": (
+        "Not reviewed: no Claude key is saved for the Board reviewer.",
+        "The Board reviewer uses Claude on your own key; without one it cannot read the result.",
+        "Save a Claude key in Customize, then the next chain run is reviewed.",
+    ),
+    "review.no_budget": (
+        "Not reviewed: this month's Claude budget for reviews is used up.",
+        "Every Claude use has a monthly cap, so one use can never eat the month's credit.",
+        "Decide on the result yourself; reviews start again next month.",
+    ),
+    "review.customer_data": (
+        "Not reviewed: it holds customer data, and the reviewer is a cloud model.",
+        "Customer data never goes to a cloud model.",
+        "Read the result yourself before you accept it.",
+    ),
+    "review.secret": (
+        "Not reviewed: the result holds something that looks like a key or password.",
+        "Nothing that looks like a secret is ever sent to a model.",
+        "Read the result yourself, and remove the secret from where the agent found it.",
+    ),
+    "review.unreachable": (
+        "Not reviewed: Claude could not be reached.",
+        "The call to Claude failed: the network, the key or Claude itself.",
+        "Check the Claude key in Customize; the next chain run is reviewed again.",
+    ),
+    "review.bad_answer": (
+        "Review failed: the reviewer's answer could not be read, twice.",
+        "The reviewer must answer in a fixed shape; it did not, even when asked again.",
+        "Decide on the result yourself; if it keeps happening, report it to Claude with the code.",
+    ),
     "task.error": (
         "Its run broke in a way nothing else names.",
         "An unexpected error stopped the run.",

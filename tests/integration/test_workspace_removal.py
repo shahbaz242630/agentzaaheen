@@ -35,6 +35,8 @@ from agentzaaheen.core.store import (
     AgentTasks,
     AuditRows,
     ChainLink,
+    ChainReview,
+    ChainReviews,
     ChainState,
     ChatRows,
     DailySummaries,
@@ -65,7 +67,7 @@ PROJECT_TABLES = (
     "events", "runs", "findings", "actions", "sealed_secrets", "revenue_subscriptions",
     "revenue_payments", "revenue_refunds", "source_syncs", "workspace_settings", "agents",
     "workspace_sources", "scout_runs", "daily_summaries", "run_starts", "bookmarks", "chat_conversations",
-    "chat_turns", "timeline", "agent_tasks", "agent_chains",
+    "chat_turns", "timeline", "agent_tasks", "agent_chains", "chain_reviews",
 )  # fmt: skip
 
 
@@ -164,6 +166,10 @@ async def _chained(db: Database, library: RoleLibrary, workspace: UUID, first: U
     step2 = AgentTask(uuid4(), second, "Step 2.", f"system:chain-{chain.chain_id}", NOW, TaskState.QUEUED,
                       chain=ChainLink(chain.chain_id, run_id, 1, step1.task_id))  # fmt: skip
     assert await tasks.add_step(step2)
+    # The Board reviewer's note on an earlier run (0067): it names a task and the chain, so it goes first.
+    await ChainReviews(db.scoped(TENANT, workspace)).add(
+        ChainReview(uuid4(), chain.chain_id, uuid4(), step1.task_id, NOW, skipped="review.no_model")
+    )
 
 
 async def _counts(admin_url: str, workspace: UUID) -> dict[str, int]:

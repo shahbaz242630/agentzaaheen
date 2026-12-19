@@ -39,9 +39,18 @@ class Use(StrEnum):
     CODE_REVIEW = "code-review"  # the Code Reviewer (Sonnet)
     COMPUTER_USE = "computer-use"  # computer use in the sandbox (Sonnet)
     BOARD_CHAT = "board-chat"  # the Board chat and the CEO's tools
+    BOARD_REVIEW = "board-review"  # the Board reviewer's note on a chain run's result (ADR-049 slice d)
 
 
-CAPS_USD: dict[Use, int] = {Use.HEADS: 60, Use.CODE_REVIEW: 20, Use.COMPUTER_USE: 20, Use.BOARD_CHAT: 80}
+# The Board reviewer's cap is small: one short call (output capped) per finished chain run, and the
+# USD 180 total still holds for every use together.
+CAPS_USD: dict[Use, int] = {
+    Use.HEADS: 60,
+    Use.CODE_REVIEW: 20,
+    Use.COMPUTER_USE: 20,
+    Use.BOARD_CHAT: 80,
+    Use.BOARD_REVIEW: 10,
+}
 TOTAL_STOP_USD = 180
 NOTICE_PERCENT = 80
 TOTAL = "total"  # the name the all-uses cap goes by in notices and logs

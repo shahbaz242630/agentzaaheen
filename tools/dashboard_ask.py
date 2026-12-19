@@ -30,7 +30,9 @@ changes how the task ends.
 A task may be one step of a run of an agent chain (ADR-049 slice b,
 :mod:`agentzaaheen.core.runner.chains`). Such a step first reads the previous
 step's result (untrusted, never orders), and when it ends the chain hands the
-work on to the next agent, or stops, or finishes, by the owner's own setting.
+work on to the next agent, or stops, or finishes, by the owner's own setting. A
+finished run's result gets the Board reviewer's note (slice d), on the board and
+the Proposals tab's "Chain results".
 """
 
 from __future__ import annotations
@@ -62,7 +64,7 @@ from agentzaaheen.core.runner import (
     finished_text,
     started_text,
 )
-from agentzaaheen.core.runner.chains import ChainData, ChainRuns, StepEnd
+from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
 from agentzaaheen.core.sdk import ModelLevel, RunOutcome, SourceError, get_logger, say
 from agentzaaheen.core.store import (
@@ -136,6 +138,7 @@ class LaptopAsk:
         workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
         phone: Phone | None = None,
         chains: ChainData | None = None,
+        reviewer: ResultReviewer | None = None,
     ) -> None:
         self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
         self._briefs = briefs  # a workspace's brief by its slug ("" for none): ProjectBriefs in real use
@@ -149,7 +152,8 @@ class LaptopAsk:
         self._again: set[UUID] = set()  # agents given a task while their worker was already going
         self._log = get_logger("agentzaaheen.ask")
         # Agent chains (ADR-049 slice b): Run now, and the hand-over after each step's task ends.
-        self.chains = None if chains is None else ChainRuns(chains, self, clock=clock)
+        # The Board reviewer's note on a finished chain run's result (ADR-049 slice d), when there is one.
+        self.chains = None if chains is None else ChainRuns(chains, self, clock=clock, reviewer=reviewer)
 
     # ---- giving a task
 

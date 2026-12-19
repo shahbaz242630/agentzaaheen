@@ -35,6 +35,7 @@ const NEWS: ChainOut = {
   state: "on",
   last_run: null,
   schedule: null,
+  last_review: null,
 };
 const list = (...chains: ChainOut[]): ChainsOut => ({ connected: true, chains, zone: "Asia/Dubai" });
 
@@ -121,6 +122,59 @@ describe("the Chains section", () => {
     expect(within(weekly).getByRole("button", { name: "Resume: Weekly digest" })).toBeInTheDocument();
     expect(within(draft).getByText("Last run: stopped at step 2 · 2 h ago")).toBeInTheDocument();
     expect(within(evening).getByText("Last run: finished · just now")).toBeInTheDocument();
+  });
+
+  it("shows the Board reviewer's last note in one line, as plain text, with the decision if there is one", async () => {
+    const review = {
+      verdict: "ready" as const,
+      summary: "Three short stories, <b>well sourced</b>.",
+      points: ["Check the second date."],
+      skipped: null,
+      reason: null,
+      model: "claude-sonnet-5-5",
+      cost_usd: "0.0123",
+      at: minutesAgo(3),
+      decision: "accepted" as const,
+      decided_by: "user:00000000-0000-4000-8000-000000000001",
+      decided_at: minutesAgo(1),
+    };
+    const skipped = {
+      ...review,
+      verdict: null,
+      summary: null,
+      points: [],
+      skipped: "review.no_model",
+      reason: "Not reviewed: no Claude key is saved for the Board reviewer.",
+      model: null,
+      cost_usd: "0",
+      decision: null,
+      decided_by: null,
+      decided_at: null,
+    };
+    serve(
+      list(
+        { ...NEWS, last_review: review },
+        { ...NEWS, id: "77777777-2222-4333-8444-555555555555", name: "Weekly digest", last_review: skipped },
+        { ...NEWS, id: "66666666-2222-4333-8444-555555555555", name: "Draft check",
+          last_review: { ...review, verdict: "do_not_use", summary: null, decision: "set_aside" } },
+      ), // prettier-ignore
+    );
+    const { container } = render(<ChainsSection slug="eva" agents={AGENTS} />);
+    const rows = within(await screen.findByRole("list", { name: "Chains in this project" })).getAllByRole("listitem");
+    const [news, weekly, draft] = rows as [HTMLElement, HTMLElement, HTMLElement];
+    expect(within(news).getByText("Last review: Ready · Accepted — Three short stories, <b>well sourced</b>.")).toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
+    expect(
+      within(weekly).getByText("Last review: Not reviewed: no Claude key is saved for the Board reviewer."),
+    ).toBeInTheDocument();
+    expect(within(draft).getByText("Last review: Do not use · Set aside")).toBeInTheDocument();
+  });
+
+  it("shows no review line before a chain's first finished run", async () => {
+    serve(list(NEWS));
+    render(<ChainsSection slug="eva" agents={AGENTS} />);
+    await screen.findByRole("list", { name: "Chains in this project" });
+    expect(screen.queryByText(/Last review/)).not.toBeInTheDocument();
   });
 
   it("shows nothing when the server has no chains store", async () => {

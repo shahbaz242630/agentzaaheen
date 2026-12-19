@@ -34,6 +34,7 @@ STARTER_IDS = {
     "cost-watcher",
     "support-triage",
     "content-writer",
+    "board-reviewer",  # the Board reviewer's rules for chain results (ADR-049 slice d)
 }
 KNOWN_TOOLS = {
     WEB_READ,
@@ -80,6 +81,7 @@ def test_models_are_what_each_card_says() -> None:
         "head-of-operations",
         "developer",
         "code-reviewer",
+        "board-reviewer",
     }
     assert all(level <= ModelLevel.SONNET for level in levels.values())  # never the strongest model
     assert levels["support-triage"] is ModelLevel.LOCAL  # it reads customer messages

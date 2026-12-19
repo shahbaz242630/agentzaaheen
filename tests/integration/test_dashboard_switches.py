@@ -908,3 +908,18 @@ def test_the_chairman_posts_on_a_projects_board_from_the_laptop(laptop_url: Secr
     verdict, bodies = run(body())
     assert verdict == "board.posted"
     assert "Who can help?" in bodies
+
+
+def test_the_chain_reviews_open_behind_the_workspaces_wall(laptop_url: SecretStr) -> None:
+    """ADR-049 slice d: the Board reviewer's notes and the Proposals tab's chain results (0067)."""
+    eva = next(w for w in sample_install.LAPTOP_WORKSPACES if w.slug == "eva")
+
+    async def body() -> tuple[int, int]:
+        switches = _switches(laptop_url)
+        try:
+            kept = await (await switches.chain_reviews(eva.workspace_id)).newest()
+            return len(kept), await (await switches.chain_results()).undecided(eva.workspace_id)
+        finally:
+            await switches.close()
+
+    assert run(body()) == (0, 0)

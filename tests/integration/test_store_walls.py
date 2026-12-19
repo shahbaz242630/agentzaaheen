@@ -32,6 +32,8 @@ from agentzaaheen.core.store import (
     AllSealedSecrets,
     Briefings,
     ChainLink,
+    ChainReview,
+    ChainReviews,
     ChainState,
     ChatRows,
     CompanyRows,
@@ -64,6 +66,7 @@ from agentzaaheen.core.store import (
     Records,
     RegistrySwitchRows,
     RevenueRows,
+    ReviewVerdict,
     RoleVersion,
     RoleVersionRows,
     RunStart,
@@ -213,8 +216,13 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         )
         await AgentChains(here).add(chain)
         step = ChainLink(chain.chain_id, uuid4(), 0)
-        await AgentTasks(here).add_step(
-            AgentTask(uuid4(), agent_id, "Step 1.", CHAIRMAN, NOW, TaskState.QUEUED, chain=step)
+        first_step = AgentTask(uuid4(), agent_id, "Step 1.", CHAIRMAN, NOW, TaskState.QUEUED, chain=step)
+        await AgentTasks(here).add_step(first_step)
+        # The Board reviewer's note on a run of it (ADR-049 slice d, 0067).
+        await ChainReviews(here).add(
+            ChainReview(
+                uuid4(), chain.chain_id, uuid4(), first_step.task_id, NOW, ReviewVerdict.READY, "Walled."
+            )
         )
         await WorkspaceSources(here).connect_github("owner/walled", by=CHAIRMAN, at=NOW)
         await ScoutRuns(here).start(
@@ -587,6 +595,7 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "agent_mcp_tools" in left
     assert "agent_tool_grants" in left
     assert "agent_chains" in left
+    assert "chain_reviews" in left
     assert "chat_allow_grants" in left
     assert "email_shared_mailboxes" in left
     assert "email_triage_settings" in left
