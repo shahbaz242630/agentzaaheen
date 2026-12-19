@@ -165,10 +165,17 @@ export function EmailTab({ slug, name, drafts, onOpenProposals, sharedPollMs = S
   const listed = (shared?.connections ?? []).some((c) => c.mailboxes.length > 0);
   useEffect(() => {
     if (!listed) return;
+    let live = true;
     const timer = window.setInterval(() => {
-      api.emailsShared(slug).then(setShared, () => undefined);
+      api.emailsShared(slug).then(
+        (data) => {
+          if (live) setShared(data);
+        },
+        () => undefined,
+      );
     }, sharedPollMs);
     return () => {
+      live = false;
       window.clearInterval(timer);
     };
   }, [listed, slug, sharedPollMs]);
