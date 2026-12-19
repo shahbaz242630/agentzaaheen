@@ -31,7 +31,7 @@ from tests.unit.test_policy_email_connect import (
     _row,
     run,
 )
-from tests.unit.test_policy_email_sender import _mailbox, _World, sender_row
+from tests.unit.test_policy_email_sender import SENDER_GUID, SENDER_SECRET, _mailbox, _World, sender_row
 
 PLAIN = frozenset({"Mail.Send", "User.Read", "offline_access"})
 SHARED = PLAIN | {"Mail.Send.Shared"}
@@ -66,8 +66,8 @@ def finish(world: _World, *, shared: bool = True, principal: Any = OWNER) -> OAu
 
 
 def test_the_shared_choice_is_signed_with_the_sender() -> None:
-    plain = sender_purpose(WORKSPACE, "gmail", CLIENT_ID, "common")
-    shared = sender_purpose(WORKSPACE, "gmail", CLIENT_ID, "common", shared=True)
+    plain = sender_purpose(WORKSPACE, "gmail", SENDER_GUID, SENDER_SECRET, "common")
+    shared = sender_purpose(WORKSPACE, "gmail", SENDER_GUID, SENDER_SECRET, "common", shared=True)
     assert shared == f"{plain}:shared"
 
 
@@ -75,8 +75,10 @@ def test_the_owner_starts_a_sender_asking_for_mail_send_shared_too() -> None:
     world = outlook()
     assert start(world).verdict is OAuthVerdict.SENDER_STARTED
     assert world.google.urls[-1]["scopes"] == SENDER_SCOPES["microsoft"] | {GRAPH_MAIL_SEND_SHARED}
-    assert world.hello.purposes == [sender_purpose(WORKSPACE, "gmail", CLIENT_ID, "common", shared=True)]
-    assert run(world.control.sender_options("gmail", shared=True)) == {"challenge": "x"}
+    assert world.hello.purposes == [
+        sender_purpose(WORKSPACE, "gmail", SENDER_GUID, SENDER_SECRET, "common", shared=True)
+    ]
+    assert world.options(shared=True) == {"challenge": "x"}
     assert world.hello.purposes[-1].endswith(":sender:shared")
 
 
@@ -108,7 +110,7 @@ def test_the_choice_is_offered_only_beside_a_reader_of_shared_mailboxes(
     assert start(made).verdict is code
     assert made.google.urls == []
     with pytest.raises(PasskeyError) as caught:
-        run(made.control.sender_options("gmail", shared=True))
+        made.options(shared=True)
     assert caught.value.code == code.value
     assert made.hello.purposes == []
     assert SAYS[code].endswith(".")
@@ -121,7 +123,7 @@ def test_an_exact_grant_keeps_the_choice_on_the_sender_row_and_audits_it() -> No
     world = outlook()
     assert finish(world).verdict is OAuthVerdict.SENDER_DONE
     [(_n, _sql, args)] = world.ran("INSERT INTO agentzaaheen.email_senders")
-    assert args[-1] is True  # shared_send
+    assert args[-3] is True  # shared_send (then the sender's own client id and directory)
     assert "email.sender_connected" in world.audited()
     [connected] = [a for a in world.pool.audits() if a[4] == "email.sender_connected"]
     details = connected[10]
@@ -133,7 +135,7 @@ def test_a_plain_sender_keeps_no_choice() -> None:
     world = outlook(PLAIN)
     assert finish(world, shared=False).verdict is OAuthVerdict.SENDER_DONE
     [(_n, _sql, args)] = world.ran("INSERT INTO agentzaaheen.email_senders")
-    assert args[-1] is False
+    assert args[-3] is False
 
 
 @pytest.mark.parametrize(

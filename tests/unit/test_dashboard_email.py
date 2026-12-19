@@ -423,10 +423,13 @@ def test_without_a_name_list_the_sender_still_exists_but_refuses_every_send() ->
 def test_the_desk_offers_adding_and_stopping_a_sender() -> None:
     control = wiring().desk().control(WORKSPACE, AttemptLimiter())
     common: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW}
+    sender_id = "5" * 12 + "-" + "s" * 32 + ".apps.google" + "usercontent.com"  # made up
     with pytest.raises(PasskeyError):  # no reader here: a sender cannot be added
-        run(control.sender_options("gmail"))
+        run(control.sender_options("gmail", sender_id, SECRET))
     started = run(
-        control.start_sender("gmail", None, redirect_uri="http://localhost/cb", binding="b", **common)
+        control.start_sender(
+            "gmail", sender_id, SECRET, None, redirect_uri="http://localhost/cb", binding="b", **common
+        )
     )
     assert started.verdict is OAuthVerdict.NEEDS_PASSKEY
     assert run(control.disconnect_sender("gmail", **common)).verdict is OAuthVerdict.SENDER_NOT_CONNECTED
@@ -458,17 +461,22 @@ def test_outlooks_shared_mailbox_permission_reaches_the_reader_the_sender_and_th
 
 
 def test_the_lazy_control_passes_the_shared_reply_choice_on() -> None:
+    SENDER = "0000bbbb-22cc-4dd3-8ee4-ffffff555555"  # noqa: N806  # a made-up sender app id
     # The live app reaches the sender's sign-in through this wrapper: a dropped "shared" would silently
     # add a sender without "Also reply from shared mailboxes" (ADR-SEC-002 amendment b).
-    seen: list[tuple[str, bool]] = []
+    seen: list[tuple[str, object, object, bool]] = []
 
     class Control:
-        async def sender_options(self, connector: str, *, shared: bool = False) -> dict[str, object]:
-            seen.append(("options", shared))
+        async def sender_options(
+            self, connector: str, client_id: str, client_secret: object, **kwargs: object
+        ) -> dict[str, object]:
+            seen.append(("options", client_id, kwargs["tenant"], bool(kwargs["shared"])))
             return {}
 
-        async def start_sender(self, connector: str, credential: object, **kwargs: object) -> str:
-            seen.append(("start", bool(kwargs["shared"])))
+        async def start_sender(
+            self, connector: str, client_id: str, client_secret: object, credential: object, **kwargs: object
+        ) -> str:
+            seen.append(("start", client_id, kwargs["tenant"], bool(kwargs["shared"])))
             return "started"
 
     async def made() -> Any:
@@ -477,11 +485,12 @@ def test_the_lazy_control_passes_the_shared_reply_choice_on() -> None:
     later = _Later(SimpleNamespace(workspace_id=uuid4()), made)  # type: ignore[arg-type]
 
     async def body() -> None:
-        await later.sender_options("outlook", shared=True)
+        await later.sender_options("outlook", SENDER, SECRET, tenant="organizations", shared=True)
         await later.start_sender(
-            "outlook", None, principal=None, channel=Channel.DASHBOARD, now=datetime.now(UTC),  # type: ignore[arg-type]
-            redirect_uri="https://app.example/cb", binding="b", shared=True,
+            "outlook", SENDER, SECRET, None, principal=None, channel=Channel.DASHBOARD, now=datetime.now(UTC),  # type: ignore[arg-type]
+            redirect_uri="https://app.example/cb", binding="b", tenant="organizations", shared=True,
         )  # fmt: skip
 
     asyncio.run(body())
-    assert seen == [("options", True), ("start", True)]
+    # The sender's own app (ADR-SEC-002 amendment c) and its directory are passed on too.
+    assert seen == [("options", SENDER, "organizations", True), ("start", SENDER, "organizations", True)]

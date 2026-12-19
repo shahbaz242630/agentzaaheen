@@ -41,6 +41,7 @@ AGENT = "00000000-0000-4000-8000-0000000051a1"
 NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
 RECEIVED = NOW - timedelta(hours=2)
 CLIENT_ID = "4" * 12 + "-" + "k" * 32 + ".apps.example"
+SENDER_ID = "5" * 12 + "-" + "s" * 32 + ".apps.example"  # the sender's own app (ADR-SEC-002 amendment c)
 MAILBOX = "support@example.com"
 CUSTOMER = "customer@example.org"
 BODY = "Hello,\nthanks for writing. We are on it."
@@ -128,7 +129,7 @@ def sender_row(**changes: object) -> dict[str, object]:
         "connector": "gmail", "address": MAILBOX, "status": "live", "connected_by": OWNER.actor,
         "connected_at": NOW - timedelta(days=2), "changed_by": OWNER.actor,
         "changed_at": NOW - timedelta(days=2), "last_check_at": NOW - timedelta(hours=1),
-        "last_check_code": "email.sender_ok", "refresh_failures": 0,
+        "last_check_code": "email.sender_ok", "refresh_failures": 0, "client_id": SENDER_ID, "tenant": None,
     }  # fmt: skip
     row.update(changes)
     return row
@@ -268,6 +269,7 @@ class _Provider:
             "fake-refresh-sender": grant(SENDER_GRANT),
         }
         self.refreshed: list[str] = []
+        self.apps: list[tuple[str, str, str]] = []  # each refresh's token, client id and client secret
 
     def authorize_url(self, **_kw: object) -> str:  # pragma: no cover  # not used by a send
         raise NotImplementedError
@@ -280,6 +282,7 @@ class _Provider:
     ) -> TokenAnswer:
         token = refresh_token.get_secret_value()
         self.refreshed.append(token)
+        self.apps.append((token, client_id, client_secret.get_secret_value()))
         found = self.answers[token]
         if isinstance(found, Exception):
             raise found
@@ -354,11 +357,13 @@ class _World:
             "oauth_reader": SecretStr("fake-refresh-reader"),
             "oauth_client_secret": SecretStr("fake-client-" + "z" * 20),
             "oauth_sender": SecretStr("fake-refresh-sender"),
+            "oauth_sender_secret": SecretStr("fake-sender-secret-" + "q" * 16),
         }
+        self.directories: list[str] = []  # each Microsoft directory a refresh went to
         self.clock = NOW
         reader_scopes = frozenset({READ}) if kind == "google" else frozenset({"Mail.Read", "User.Read"})
         self.plan = SendPlan("gmail", kind, reader_scopes, self.provider, self.reads, self.sender,
-                             tenants=(lambda _t: self.provider) if kind == "microsoft" else None)  # fmt: skip
+                             tenants=self._tenant if kind == "microsoft" else None)  # fmt: skip
         self.installed = True
 
         async def opener(slot: SlotKey) -> SecretStr | None:
@@ -369,6 +374,10 @@ class _World:
             TENANT, plans=lambda name: self.plan if name == "gmail" and self.installed else None,
             passkeys=self.hello, names=names, opener=opener, sealer=self.sealer, clock=lambda: self.clock,
         )  # fmt: skip
+
+    def _tenant(self, directory: str) -> _Provider:
+        self.directories.append(directory)
+        return self.provider
 
     def send(self, principal: Any = OWNER, credential: dict[str, object] | None = SIGNED) -> Any:
         action_id = self.action_id if self.pool.action else uuid4()
@@ -418,6 +427,61 @@ def test_an_owner_sends_exactly_the_approved_reply_once_and_it_is_audited() -> N
         assert {n for n, _sql, _ in world.pool.touching(piece)} == begun
     finished = world.pool.touching("UPDATE agentzaaheen.actions SET status = $4")
     assert finished[0][2][3:] == ("sent", NOW, "email.sent")
+
+
+def test_each_token_is_refreshed_with_its_own_app_never_the_other() -> None:
+    world = _World()
+    assert world.send().code is SendCode.SENT
+    assert world.provider.apps == [
+        ("fake-refresh-reader", CLIENT_ID, "fake-client-" + "z" * 20),  # the reader's app
+        (
+            "fake-refresh-sender",
+            SENDER_ID,
+            "fake-sender-secret-" + "q" * 16,
+        ),  # the sender's own (amendment c)
+    ]
+
+
+def test_an_outlook_sender_refreshes_at_its_own_directory() -> None:
+    world = _World(kind="microsoft")
+    world.pool.target = target_row(internet_message_id=None)
+    world.pool.connection = connection_row(settings={"client_id": CLIENT_ID, "tenant": "common"})
+    world.pool.sender = sender_row(client_id="0000bbbb-22cc-4dd3-8ee4-ffffff555555", tenant="organizations")
+    world.provider.answers["fake-refresh-reader"] = grant(
+        frozenset({"Mail.Read", "User.Read", "offline_access"})
+    )
+    world.provider.answers["fake-refresh-sender"] = grant(
+        frozenset({"Mail.Send", "User.Read", "offline_access"})
+    )
+    assert world.send().code is SendCode.SENT
+    assert world.directories == ["common", "organizations"]
+    assert world.provider.apps[-1][1] == "0000bbbb-22cc-4dd3-8ee4-ffffff555555"
+
+
+def test_a_sender_added_with_the_readers_app_before_it_had_its_own_sends_nothing() -> None:
+    world = _World()
+    world.pool.sender = sender_row(client_id=None)  # a row from before 0068
+    refused_without_sending(world, SendCode.SENDER_OWN_APP)
+    assert world.provider.refreshed == []  # never refreshed with the reader's app
+    assert "separate app for sending" in SAYS[SendCode.SENDER_OWN_APP]
+
+
+def test_a_missing_sender_secret_counts_as_a_refused_refresh() -> None:
+    world = _World()
+    world.slots["oauth_sender_secret"] = None
+    refused_without_sending(world, SendCode.SENDER_REFUSED)
+    assert world.provider.refreshed == ["fake-refresh-reader"]  # the sender's was never tried
+
+
+def test_the_daily_check_stops_an_old_sender_without_its_own_app_in_plain_words() -> None:
+    world = _World()
+    world.pool.sender = sender_row(client_id=None, last_check_at=None, last_check_code=None)
+    assert run(world.sending.check_sender(WORKSPACE, "gmail", NOW)) is SendCode.SENDER_OWN_APP
+    [(_n, _sql, args)] = world.pool.touching("UPDATE agentzaaheen.email_senders SET status")
+    assert (args[3], args[-1]) == ("failing", "email.sender_needs_own_app")
+    assert world.pool.touching("DELETE FROM agentzaaheen.sealed_secrets") == []
+    assert world.provider.refreshed == []
+    assert "email.sender_stopped" in world.pool.audited()
 
 
 def test_an_admin_sends_a_normal_reply() -> None:
@@ -731,7 +795,7 @@ def test_a_wider_sender_is_stopped_at_once_its_token_deleted_and_nothing_sent() 
     stopped = world.pool.touching("UPDATE agentzaaheen.email_senders SET status")
     assert stopped[0][2][3] == "refused_now_writes"
     deleted = world.pool.touching("DELETE FROM agentzaaheen.sealed_secrets")
-    assert [args[3] for _, _, args in deleted] == ["oauth_sender"]
+    assert [args[3] for _, _, args in deleted] == ["oauth_sender", "oauth_sender_secret"]
     assert "email.sender_stopped" in world.pool.audited()
 
 

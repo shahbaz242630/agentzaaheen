@@ -111,6 +111,9 @@ async def _sender(db: Database, *, shared_send: bool) -> bool:
         "outlook",
         address=MAILBOX,
         sealed=sealed("oauth_sender"),
+        more_keys=(sealed("oauth_sender_secret"),),
+        client_id="0000bbbb-22cc-4dd3-8ee4-ffffff555555",  # the sender's own app (made up)
+        tenant="common",
         by=OWNER.actor,
         at=NOW,
         audit=Ledger(db, TENANT).chained(draft("email.sender_connected")),
@@ -181,6 +184,7 @@ class _World:
             "oauth_reader": "fake-refresh-reader",
             "oauth_client_secret": "fake-client-" + "z" * 20,
             "oauth_sender": "fake-refresh-sender",
+            "oauth_sender_secret": "fake-sender-secret-" + "q" * 16,
         }
         plan = SendPlan(
             "outlook",

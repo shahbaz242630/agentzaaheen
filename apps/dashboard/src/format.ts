@@ -138,6 +138,9 @@ export const CONNECT_PROBLEM: Record<string, string> = {
   "connect.sender_needs_reader": "Connect the mailbox for reading first: a sender is only added beside a working reader.",
   "connect.sender_already_connected": "Sending is already connected for this mailbox.",
   "connect.sender_not_connected": "Sending is not connected for this mailbox. Reload the page.",
+  // The sender signs in with its own app (ADR-SEC-002 amendment c): one app for both widens and breaks both.
+  "connect.sender_same_app":
+    "Use a separate app for sending: one app for reading and sending breaks both. See the set-up guide.",
   "connect.oauth_bad_client":
     "That client ID, secret or directory does not look right. Copy them again from your OAuth app (Google Cloud: the client ID ends .apps.googleusercontent.com; Microsoft Entra: the Application (client) ID, a GUID, and a client secret's Value).",
   "connect.oauth_busy": "Too many sign-ins are waiting. Try again in a few minutes.",

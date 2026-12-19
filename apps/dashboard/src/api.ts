@@ -1499,6 +1499,15 @@ export interface OAuthClientInput {
   // Outlook only (ADR-SEC-020): the owner's "Also read shared mailboxes", signed with the client.
   shared?: boolean;
 }
+// A mailbox's sender's own OAuth app (ADR-SEC-002 amendment c): never the reader's. Its client id (not secret),
+// its secret (sent once, sealed in the vault), for Outlook its directory (left out: the reader's), and the owner's
+// "Also reply from shared mailboxes" (amendment b). All signed with Windows Hello.
+export interface SenderClientInput {
+  client_id: string;
+  client_secret: string;
+  tenant?: string;
+  shared: boolean;
+}
 // What came back from the provider, moved by the server from the address into the page's fragment.
 export interface OAuthReturn {
   state: string;
@@ -2261,11 +2270,12 @@ export const api = {
   oauthFinish: (back: OAuthReturn) => postJson("/api/oauth/finish", back, OAuthResult),
   // A mailbox's sender beside its reader (ADR-SEC-002): start answers `connect.needs_passkey` until Windows Hello
   // signs it; the sign-in comes back through the same finish. Disconnecting needs no passkey.
-  // `shared`: the owner's "Also reply from shared mailboxes" (Outlook, ADR-SEC-002 amendment b), signed too.
-  senderOptions: async (slug: string, connector: string, shared = false) =>
-    (await postJson(`${connectionPath(slug, connector)}/sender/options`, { shared }, PasskeyOptions)).options,
-  senderStart: async (slug: string, connector: string, credential?: unknown, shared = false) =>
-    (await postJson(`${connectionPath(slug, connector)}/sender/start`, { credential, shared }, OAuthStarted)).url,
+  // `input`: the sender's own OAuth app (ADR-SEC-002 amendment c) and the owner's "Also reply from shared
+  // mailboxes" (Outlook, amendment b), signed too.
+  senderOptions: async (slug: string, connector: string, input: SenderClientInput) =>
+    (await postJson(`${connectionPath(slug, connector)}/sender/options`, input, PasskeyOptions)).options,
+  senderStart: async (slug: string, connector: string, input: SenderClientInput, credential?: unknown) =>
+    (await postJson(`${connectionPath(slug, connector)}/sender/start`, { ...input, credential }, OAuthStarted)).url,
   senderDisconnect: (slug: string, connector: string) =>
     postJson(`${connectionPath(slug, connector)}/sender/disconnect`, {}, SenderResult),
   // The import banner (F21 slice 7): one Windows Hello touch signs the whole list; `attest` is the owner's word,

@@ -3,8 +3,10 @@
 Both work in the one workspace of their handle (ADR-039):
 
 - :class:`EmailSenders`: the mailbox's **sender** connection, beside its reader (and
-  whether it may reply from shared mailboxes, ``shared_send``, 0066).
-  :meth:`~EmailSenders.connect` seals the sender's refresh token (``oauth_sender``),
+  whether it may reply from shared mailboxes, ``shared_send``, 0066), with its own
+  OAuth app (``client_id`` and ``tenant``, 0068, ADR-SEC-002 amendment c).
+  :meth:`~EmailSenders.connect` seals the sender's refresh token (``oauth_sender``)
+  and its app's client secret (``oauth_sender_secret``),
   writes the row ``live`` and the audit entry in one transaction, only while the
   reader is live; :meth:`~EmailSenders.stop` moves it to ``disconnected``,
   ``failing`` or ``refused_now_writes``, deleting the token, audited, in one
@@ -78,6 +80,10 @@ class SenderRow:
     refresh_failures: int
     # It asked for Mail.Send.Shared too: "Also reply from shared mailboxes" (0066, ADR-SEC-002 amendment b).
     shared_send: bool = False
+    # Its own OAuth app (0068, ADR-SEC-002 amendment c): None on a sender added before, which used the
+    # reader's app and must be added again.
+    client_id: str | None = None
+    tenant: str | None = None  # the Microsoft directory of the sender's app (None for Google)
 
 
 @dataclass(frozen=True)
@@ -145,7 +151,7 @@ class NewSend:
 
 _SENDER_COLUMNS = """
 SELECT connector, address, status, connected_by, connected_at, changed_by, changed_at, last_check_at,
-    last_check_code, refresh_failures, shared_send
+    last_check_code, refresh_failures, shared_send, client_id, tenant
 FROM agentzaaheen.email_senders WHERE tenant_id = $1 AND project_id = $2
 """
 _SENDER = _SENDER_COLUMNS + " AND connector = $3"
@@ -155,13 +161,13 @@ WHERE tenant_id = $1 AND project_id = $2 AND connector = $3 AND status = 'live'
 """
 _CONNECT_SENDER = """
 INSERT INTO agentzaaheen.email_senders AS s (tenant_id, project_id, connector, address, status, connected_by,
-    connected_at, changed_by, changed_at, last_check_at, last_check_code, shared_send)
-VALUES ($1, $2, $3, $4, 'live', $5, $6, $5, $6, $6, $7, $8)
+    connected_at, changed_by, changed_at, last_check_at, last_check_code, shared_send, client_id, tenant)
+VALUES ($1, $2, $3, $4, 'live', $5, $6, $5, $6, $6, $7, $8, $9, $10)
 ON CONFLICT (tenant_id, project_id, connector) DO UPDATE SET address = EXCLUDED.address, status = 'live',
     connected_by = EXCLUDED.connected_by, connected_at = EXCLUDED.connected_at,
     changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at,
     last_check_at = EXCLUDED.last_check_at, last_check_code = EXCLUDED.last_check_code, refresh_failures = 0,
-    shared_send = EXCLUDED.shared_send
+    shared_send = EXCLUDED.shared_send, client_id = EXCLUDED.client_id, tenant = EXCLUDED.tenant
 RETURNING connector
 """
 # Stopping: disconnect from any state; the checks stop only a live (or failing) sender.
@@ -311,31 +317,39 @@ class EmailSenders:
             records = await conn.fetch(_SENDER_COLUMNS + " ORDER BY connector", *self._key)
         return [_sender(r) for r in records]
 
-    async def connect(  # noqa: PLR0913  # what, the proven address, its sealed token, who, when, the audit
+    async def connect(  # noqa: PLR0913  # what, the proven address, its sealed keys, its app, who, when, the audit
         self,
         connector: str,
         *,
         address: str,
         sealed: SealedRow,
+        client_id: str,
         by: str,
         at: datetime,
         audit: AuditBuild,
+        more_keys: Sequence[SealedRow] = (),
+        tenant: str | None = None,
         shared_send: bool = False,
     ) -> bool:
-        """Seal the token, write the sender ``live``, audit: all or none. False if the reader is not live.
+        """Seal the token (and ``more_keys``), write the sender ``live``, audit: all or none.
 
-        ``shared_send``: the grant was proven to hold ``Mail.Send.Shared`` too (ADR-SEC-002 amendment b).
+        False if the reader is not live. ``client_id`` and ``tenant``: the sender's own OAuth app (ADR-SEC-002
+        amendment c); its client secret is one of ``more_keys``. ``shared_send``: the grant was proven to hold
+        ``Mail.Send.Shared`` too (ADR-SEC-002 amendment b).
         """
         require_aware(at)
         name = check_connector(connector)
-        _slot_here(self._key, name, sealed.slot)
+        for row in (sealed, *more_keys):
+            _slot_here(self._key, name, row.slot)
         async with self._scope.write("a mailbox's sender connection") as conn:
             if await conn.fetchval(_READER_LIVE, *self._key, name) is None:
                 return False
-            await put_in(conn, sealed)
+            for row in (sealed, *more_keys):
+                await put_in(conn, row)
             await conn.fetchval(
-                _CONNECT_SENDER, *self._key, name, address, check_actor(by), at, SENDER_OK, shared_send
-            )
+                _CONNECT_SENDER, *self._key, name, address, check_actor(by), at, SENDER_OK, shared_send,
+                client_id, tenant,
+            )  # fmt: skip
             await append_in(conn, self._key[0], audit)
         return True
 
@@ -349,19 +363,21 @@ class EmailSenders:
         at: datetime,
         code: str,
         audit: AuditBuild,
+        more_slots: Sequence[SlotKey] = (),
     ) -> bool:
-        """Move the sender to ``status``, delete its token (if ``slot``) and audit: all, or none.
+        """Move the sender to ``status``, delete its token (``slot``, ``more_slots``) and audit: all or none.
 
         False (nothing written) if there is no such sender, it is already there, or a check may not stop it.
         """
         name = check_connector(connector)
-        if slot is not None:
-            _slot_here(self._key, name, slot)
+        slots = (*(() if slot is None else (slot,)), *more_slots)
+        for each in slots:
+            _slot_here(self._key, name, each)
         async with self._scope.write("a mailbox's sender stopped") as conn:
             if not await stop_sender_in(conn, self._scope, name, status, by=by, at=at, code=code):
                 return False
-            if slot is not None:
-                await delete_in(conn, slot)
+            for each in slots:
+                await delete_in(conn, each)
             await append_in(conn, self._key[0], audit)
         return True
 

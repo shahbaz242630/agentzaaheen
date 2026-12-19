@@ -1,8 +1,8 @@
 """Adding a sender beside a mailbox's reader, and taking it away (ADR-SEC-002 rule 1), with no database.
 
 The same stand-in pool, Google, Gmail, sealer and Windows Hello as the reader's tests
-(``test_policy_email_connect``), plus a sender row. Every id, token and secret is made up at run time;
-addresses are example.com.
+(``test_policy_email_connect``), plus a sender row. The sender signs in with its own OAuth app, never the
+reader's (amendment c). Every id, token and secret is made up at run time; addresses are example.com.
 """
 
 from __future__ import annotations
@@ -56,6 +56,10 @@ from tests.unit.test_policy_email_outlook import SPEC as OUTLOOK_SPEC
 from tests.unit.test_policy_email_outlook import _Graph
 
 USERINFO = "https://www.googleapis.com/auth/userinfo.email"
+# The sender's own OAuth app (ADR-SEC-002 amendment c): never the reader's CLIENT_ID. Made-up ids.
+SENDER_ID = "5" * 12 + "-" + "s" * 32 + ".apps.google" + "usercontent.com"
+SENDER_GUID = "0000bbbb-22cc-4dd3-8ee4-ffffff555555"
+SENDER_SECRET = SecretStr("fake-sender-secret-" + "q" * 16)
 EXACT = frozenset({GMAIL_SEND, "openid", USERINFO})
 
 
@@ -72,7 +76,7 @@ def _part(value: object) -> str:
 
 def id_token(email: str = "support@example.com", **claims: object) -> SecretStr:
     body: dict[str, object] = {
-        "iss": "https://accounts.google.com", "aud": CLIENT_ID,
+        "iss": "https://accounts.google.com", "aud": SENDER_ID,
         "exp": int((NOW + timedelta(hours=1)).timestamp()),
         "email": email, "email_verified": True,
     }  # fmt: skip
@@ -109,7 +113,7 @@ def sender_row(status: str = "live") -> dict[str, object]:
     return {
         "connector": "gmail", "address": "support@example.com", "status": status, "connected_by": OWNER.actor,
         "connected_at": NOW, "changed_by": OWNER.actor, "changed_at": NOW, "last_check_at": NOW,
-        "last_check_code": "email.sender_ok", "refresh_failures": 0,
+        "last_check_code": "email.sender_ok", "refresh_failures": 0, "client_id": SENDER_ID, "tenant": None,
     }  # fmt: skip
 
 
@@ -139,6 +143,7 @@ class _World:
         else:
             plan = OAuthPlan("gmail", SPEC, self.google, _Gmail())
         self.installed = True
+        self.client_id = SENDER_GUID if outlook else SENDER_ID
 
         async def opener(slot: SlotKey) -> SecretStr | None:
             self.opens.append(slot)
@@ -156,8 +161,16 @@ class _World:
         values: dict[str, Any] = {"principal": OWNER, "channel": Channel.DASHBOARD, "now": NOW,
                                   "redirect_uri": REDIRECT, "binding": BINDING}  # fmt: skip
         credential = kw.pop("credential", SIGNED)
+        client_id = kw.pop("client_id", self.client_id)
+        client_secret = kw.pop("client_secret", SENDER_SECRET)
         values.update(kw)
-        return run(self.control.start_sender("gmail", credential, **values))
+        return run(self.control.start_sender("gmail", client_id, client_secret, credential, **values))
+
+    def options(self, **kw: Any) -> dict[str, object]:
+        client_id = kw.pop("client_id", self.client_id)
+        return run(
+            self.control.sender_options("gmail", client_id, kw.pop("client_secret", SENDER_SECRET), **kw)
+        )
 
     def finish(self, **kw: Any) -> OAuthOutcome:
         started = self.start()
@@ -178,31 +191,92 @@ class _World:
 # ---- starting ---------------------------------------------------------------------------------------------
 
 
-def test_the_sender_purpose_names_the_project_connector_and_client_but_no_secret() -> None:
-    purpose = sender_purpose(WORKSPACE, "gmail", CLIENT_ID)
+def test_the_sender_purpose_names_the_project_connector_and_its_own_app_but_no_secret() -> None:
+    purpose = sender_purpose(WORKSPACE, "gmail", SENDER_ID, SENDER_SECRET)
     assert purpose.startswith(f"step:conn:{WORKSPACE}:gmail:")
     assert purpose.endswith(":sender")
-    assert CLIENT_ID not in purpose
-    assert sender_purpose(WORKSPACE, "gmail", CLIENT_ID, "common") != purpose
+    assert SENDER_ID not in purpose
+    assert SENDER_SECRET.get_secret_value() not in purpose
+    assert sender_purpose(WORKSPACE, "gmail", SENDER_ID, SENDER_SECRET, "common") != purpose
+    assert sender_purpose(WORKSPACE, "gmail", SENDER_ID, SecretStr("another-fake-secret")) != purpose
+    assert sender_purpose(WORKSPACE, "gmail", CLIENT_ID, SENDER_SECRET) != purpose
 
 
-def test_an_owner_starts_a_sender_sign_in_asking_to_send_only_with_the_readers_own_client() -> None:
+def test_an_owner_starts_a_sender_sign_in_asking_to_send_only_with_its_own_app() -> None:
     world = _World()
     outcome = world.start()
     assert outcome.verdict is OAuthVerdict.SENDER_STARTED
     assert outcome.url is not None
     asked = world.google.urls[-1]
     assert asked["scopes"] == SENDER_SCOPES["google"]
-    assert asked["client_id"] == CLIENT_ID
-    assert world.hello.purposes == [sender_purpose(WORKSPACE, "gmail", CLIENT_ID)]
-    assert [slot.name for slot in world.opens] == ["oauth_client_secret"]  # the reader's secret, opened once
+    assert asked["client_id"] == SENDER_ID  # never the reader's
+    assert world.hello.purposes == [sender_purpose(WORKSPACE, "gmail", SENDER_ID, SENDER_SECRET)]
+    assert world.opens == []  # the reader's secret is never opened for the sender
     assert "connections.sender_start" in world.audited()
 
 
 def test_sender_options_sign_exactly_adding_a_sender() -> None:
     world = _World()
-    assert run(world.control.sender_options("gmail")) == {"challenge": "x"}
-    assert world.hello.purposes == [sender_purpose(WORKSPACE, "gmail", CLIENT_ID)]
+    assert world.options() == {"challenge": "x"}
+    assert world.hello.purposes == [sender_purpose(WORKSPACE, "gmail", SENDER_ID, SENDER_SECRET)]
+
+
+@pytest.mark.parametrize("outlook", [False, True])
+def test_the_readers_own_app_is_refused_for_sending_in_plain_words(outlook: bool) -> None:
+    same = SENDER_GUID if outlook else CLIENT_ID
+    row = {**_row("live"), "settings": {"client_id": same, "tenant": "common"}} if outlook else None
+    world = _World(outlook=outlook, row=row)
+    outcome = world.start(client_id=same)
+    assert outcome.verdict is OAuthVerdict.SENDER_SAME_APP
+    assert outcome.says == (
+        "Use a separate app for sending: one app for reading and sending breaks both. See the set-up guide."
+    )
+    assert world.hello.purposes == []
+    assert world.google.urls == []
+    assert "connections.sender_same_app" in [str(args[6]) for args in world.pool.audits()]
+    with pytest.raises(PasskeyError) as caught:
+        world.options(client_id=same)
+    assert caught.value.code == OAuthVerdict.SENDER_SAME_APP.value
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"client_id": "not-a-client-id"},
+        {"client_secret": SecretStr("short")},
+        {"client_secret": SecretStr("has a space in it")},
+        {"tenant": "common"},  # Google has no directory: refused, never ignored
+    ],
+)
+def test_a_sender_app_that_does_not_look_right_is_refused_before_anything_is_signed(
+    change: dict[str, Any],
+) -> None:
+    world = _World()
+    assert world.start(**change).verdict is OAuthVerdict.BAD_CLIENT
+    assert world.hello.purposes == []
+    assert world.google.urls == []
+
+
+def test_an_outlook_sender_uses_the_readers_directory_unless_another_is_typed() -> None:
+    row = {**_row("live"), "settings": {"client_id": CLIENT_ID, "tenant": "contoso.example.com"}}
+    world = _World(outlook=True, row=row)
+    assert world.start().verdict is OAuthVerdict.SENDER_STARTED
+    assert world.hello.purposes == [
+        sender_purpose(WORKSPACE, "gmail", SENDER_GUID, SENDER_SECRET, "contoso.example.com")
+    ]
+    typed = _World(outlook=True, row=row)
+    assert typed.start(tenant="organizations").verdict is OAuthVerdict.SENDER_STARTED
+    assert typed.hello.purposes == [
+        sender_purpose(WORKSPACE, "gmail", SENDER_GUID, SENDER_SECRET, "organizations")
+    ]
+    bad = _World(outlook=True, row=row)
+    assert bad.start(tenant="not a directory").verdict is OAuthVerdict.BAD_CLIENT
+
+
+def test_an_outlook_sender_with_a_reader_from_before_directories_signs_in_at_common() -> None:
+    world = _World(outlook=True)  # the reader's settings name no directory
+    assert world.start().verdict is OAuthVerdict.SENDER_STARTED
+    assert world.hello.purposes == [sender_purpose(WORKSPACE, "gmail", SENDER_GUID, SENDER_SECRET, "common")]
 
 
 @pytest.mark.parametrize(
@@ -216,7 +290,7 @@ def test_sender_options_sign_exactly_adding_a_sender() -> None:
 def test_sender_options_refuse_when_a_sender_cannot_be_added(world: Any, code: OAuthVerdict) -> None:
     made = world()
     with pytest.raises(PasskeyError) as caught:
-        run(made.control.sender_options("gmail"))
+        made.options()
     assert caught.value.code == code.value
     assert made.hello.purposes == []
 
@@ -283,10 +357,6 @@ def test_no_vault_starts_nothing() -> None:
     assert _World(vault=False).start().verdict is OAuthVerdict.NO_VAULT
 
 
-def test_a_reader_secret_that_will_not_open_starts_nothing() -> None:
-    assert _World(secret=None).start().verdict is OAuthVerdict.SENDER_NEEDS_READER
-
-
 def test_too_many_tries_or_sign_ins_waiting_start_nothing() -> None:
     world = _World()
     world.control._limiter = AttemptLimiter(limit=0)  # no tries left
@@ -303,11 +373,16 @@ def test_an_exact_send_grant_for_the_same_mailbox_is_sealed_as_the_sender_and_au
     world = _World()
     outcome = world.finish()
     assert outcome.verdict is OAuthVerdict.SENDER_DONE
-    [(slot, secret, _ends, access)] = world.sealer.sealed
-    assert (slot.name, secret, access) == ("oauth_sender", REFRESH.get_secret_value(), "read_write")
+    token, secret = world.sealer.sealed
+    assert (token[0].name, token[1], token[3]) == ("oauth_sender", REFRESH.get_secret_value(), "read_write")
+    # The sender app's own client secret, in its own slot (ADR-SEC-002 amendment c).
+    assert (secret[0].name, secret[1]) == ("oauth_sender_secret", SENDER_SECRET.get_secret_value())
+    exchanged = world.google.exchanged[-1]
+    assert (exchanged["client_id"], exchanged["secret"]) == (SENDER_ID, SENDER_SECRET.get_secret_value())
     kept = world.ran("INSERT INTO agentzaaheen.email_senders")
     assert kept
     assert kept[0][2][3] == "support@example.com"
+    assert kept[0][2][-2:] == (SENDER_ID, None)  # its own client id kept on the row (no directory: Google)
     assert "email.sender_connected" in world.audited()
     numbers = {n for n, sql, _ in world.pool.statements() if "email_senders" in sql and "INSERT" in sql}
     assert numbers == {n for n, _sql, _ in world.ran("INSERT INTO agentzaaheen.sealed_secrets")}
@@ -398,6 +473,12 @@ def test_a_member_cannot_finish_a_senders_sign_in() -> None:
     assert back.verdict is OAuthVerdict.NOT_ALLOWED
 
 
+def test_a_google_sign_in_token_made_for_the_readers_app_proves_no_address() -> None:
+    world = _World(answer=sender_grant(token=id_token(aud=CLIENT_ID)))
+    assert world.finish().verdict is OAuthVerdict.SENDER_NO_ADDRESS
+    assert world.sealer.sealed == []
+
+
 def test_an_outlook_sender_proves_its_address_with_graph() -> None:
     scopes = frozenset({"Mail.Send", "User.Read", "offline_access"})
     graph_exact = TokenGrant(access_token=ACCESS, scopes=scopes, refresh_token=REFRESH)
@@ -406,6 +487,8 @@ def test_an_outlook_sender_proves_its_address_with_graph() -> None:
     assert world.finish().verdict is OAuthVerdict.SENDER_DONE
     assert world.graph.tokens == [ACCESS.get_secret_value()]
     assert world.google.urls[-1]["scopes"] == SENDER_SCOPES["microsoft"]
+    [(_n, _sql, args)] = world.ran("INSERT INTO agentzaaheen.email_senders")
+    assert args[-2:] == (SENDER_GUID, "common")  # its own app and directory, for every refresh
 
 
 def test_an_outlook_sender_whose_address_cannot_be_read_is_refused() -> None:
@@ -435,7 +518,7 @@ def test_disconnecting_a_sender_deletes_its_token_at_once_without_a_passkey_or_a
         world.google.revoked == []
     )  # a revoke at Google would end reading too: the token is deleted instead
     deleted = world.ran("DELETE FROM agentzaaheen.sealed_secrets")
-    assert [args[3] for _, _, args in deleted] == ["oauth_sender"]
+    assert [args[3] for _, _, args in deleted] == ["oauth_sender", "oauth_sender_secret"]
     assert "email.sender_disconnected" in world.audited()
 
 
