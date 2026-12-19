@@ -245,13 +245,16 @@ describe("the Email tab", () => {
       marked_by: "user:owner",
       marked_at: "2026-12-12T09:00:00Z",
       repeats: 94,
+      mailbox: null,
+      shared: false,
+      reply_ready: false,
     };
     const fetch = serve({
       [NEEDS]: [[200, page({ rows: [SEVERE], total: 1 })]],
       [REPORTS]: [[200, { messages: [] }]],
       [MARKED]: [
-        [200, { may_read: true, may_mark: true, window_days: 7, total: 1, rows: [row] }],
-        [200, { may_read: true, may_mark: true, window_days: 7, total: 0, rows: [] }],
+        [200, { may_read: true, may_mark: true, may_write: true, window_days: 7, total: 1, rows: [row] }],
+        [200, { may_read: true, may_mark: true, may_write: true, window_days: 7, total: 0, rows: [] }],
       ],
       [`/api/workspaces/eva/emails/${ALERT.id}/unmark`]: [[200, page({ unmarked: 94 })]],
     });
@@ -361,6 +364,111 @@ describe("the Email tab", () => {
     show();
     await screen.findByRole("list", { name: "Emails that need you" });
     expect(screen.queryByRole("button", { name: /Write a reply/ })).toBeNull();
+  });
+
+  it("offers Write a reply on a marked email whose mailbox can send", async () => {
+    const MARKED = "/api/workspaces/eva/emails/marked/read";
+    const row = {
+      id: ALERT.id,
+      mail_class: "L3",
+      received_at: ALERT.received_at,
+      sender: "alerts@example.com",
+      subject: "Cloud alert at 7:50 AM",
+      mark: "dealt_with",
+      marked_by: "user:owner",
+      marked_at: "2026-12-12T09:00:00Z",
+      repeats: 1,
+      mailbox: null,
+      shared: false,
+      reply_ready: true,
+    };
+    const write = `/api/workspaces/eva/emails/${ALERT.id}/reply-draft`;
+    const fetch = serve({
+      [NEEDS]: [[200, page({ rows: [], total: 0 })]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [MARKED]: [[200, { may_read: true, may_mark: true, may_write: true, window_days: 7, total: 1, rows: [row] }]],
+      [write]: [
+        [
+          200,
+          {
+            verdict: "email_draft.written",
+            detail: null,
+            page: { waiting: 1, may_read: true, sending: "", drafts: [], name_check: true, names: "listed", no_names_at: null },
+          },
+        ],
+      ],
+    });
+    const opened = vi.fn();
+    render(<EmailTab slug="eva" name="Eva" drafts={null} onOpenProposals={opened} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Marked emails" }));
+    const list = await screen.findByRole("list", { name: "Marked emails" });
+    await user.click(within(list).getByRole("button", { name: "Write a reply: Cloud alert at 7:50 AM" }));
+    await user.type(within(list).getByLabelText(/Your reply to alerts@example.com, from this mailbox/), "Thanks, done.");
+    await user.click(within(list).getByRole("button", { name: "Save as draft" }));
+    expect(await within(list).findByText(/Saved as a draft/)).toBeInTheDocument();
+    const call = fetch.mock.calls.find(([path]) => path === write) as unknown as [string, { body: string }] | undefined;
+    expect(JSON.parse(call?.[1].body ?? "{}")).toEqual({ body: "Thanks, done." });
+    await user.click(within(list).getByRole("button", { name: "Open Email reply drafts" }));
+    expect(opened).toHaveBeenCalledOnce();
+  });
+
+  it("lists recent emails, waiting or not, and offers Write a reply where a reply could be sent", async () => {
+    const RECENT = "/api/workspaces/eva/emails/recent/read";
+    const routine = {
+      id: "00000000-0000-4000-8000-00000000e010",
+      mail_class: "L1",
+      received_at: "2026-12-12T08:30:00Z",
+      sender: "someone@example.com",
+      subject: "Thanks for the order",
+      mark: null,
+      provider: "Gmail",
+      open_url: "https://mail.google.com/mail/#all/18c2f0a1b2c3d4e6",
+      mailbox: "support@example.com",
+      shared: false,
+      shared_reply: false,
+      reply_ready: true,
+    };
+    const unsorted = { ...routine, id: "00000000-0000-4000-8000-00000000e011", mail_class: null, subject: "Hello there", mark: "not_important", open_url: null, provider: null, reply_ready: false };
+    const write = `/api/workspaces/eva/emails/${routine.id}/reply-draft`;
+    serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [RECENT]: [[200, { may_read: true, may_write: true, window_days: 7, total: 3, rows: [routine, unsorted] }]],
+      [write]: [[409, { detail: "email_draft.email_gone" }]],
+    });
+    show();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Recent emails" }));
+    const list = await screen.findByRole("list", { name: "Recent emails" });
+    expect(list).toHaveTextContent("Routine");
+    expect(list).toHaveTextContent("Not sorted yet");
+    expect(list).toHaveTextContent("Not important");
+    expect(screen.getByText("Showing the newest 2 of 3.")).toBeInTheDocument();
+    expect(within(list).queryByRole("button", { name: "Write a reply: Hello there" })).toBeNull();
+    await user.click(within(list).getByRole("button", { name: "Write a reply: Thanks for the order" }));
+    await user.type(within(list).getByRole("textbox"), "Hi.");
+    await user.click(within(list).getByRole("button", { name: "Save as draft" }));
+    expect(await within(list).findByRole("alert")).toHaveTextContent("That email is no longer stored here.");
+    expect(within(list).getByRole("textbox")).toHaveValue("Hi.");
+  });
+
+  it("offers no Recent emails to a person who may not read the senders, and says when it could not be read", async () => {
+    serve({ [NEEDS]: [[200, page({ may_read: false, rows: [] })]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    await screen.findByText(/Only the project's owners and admins see which emails wait/);
+    expect(screen.queryByRole("button", { name: "Recent emails" })).toBeNull();
+    cleanup();
+    serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      ["/api/workspaces/eva/emails/recent/read"]: [[503, { detail: "email_marks.store_unavailable" }]],
+    });
+    show();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Recent emails" }));
+    expect(await screen.findByText("The database did not answer. Is it running?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Hide recent emails" }));
   });
 
   it("says whether replies to the shared mailboxes go from here", async () => {

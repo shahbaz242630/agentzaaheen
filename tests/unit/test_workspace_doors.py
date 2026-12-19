@@ -63,7 +63,8 @@ DOORS = {
     # address; only counts are read, behind that workspace's wall.
     "src/agentzaaheen/core/api/emails_waiting.py",
     # The Email tab's "Needs you" list and marks (0059): the workspace comes from the API door's address;
-    # the list is read and a mark kept only behind that workspace's wall.
+    # the list (and the Marked and Recent emails lists, 19 Dec) is read and a mark kept only behind that
+    # workspace's wall.
     "src/agentzaaheen/core/api/email_needs_you.py",
     # Mark all as Not important (19 Dec 2026): the workspace comes from the API door's address; every waiting
     # email is marked, and one press taken back, only behind that workspace's wall.

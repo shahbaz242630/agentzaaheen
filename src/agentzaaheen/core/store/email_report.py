@@ -19,6 +19,11 @@ report, the same window as its "new" number (V1-REVIEW item 6, 11 Dec 2026).
 Only the subject, the sender's address, the time and the class are read, never
 a body. They are ``customer-pii`` and untrusted: never logged.
 
+:meth:`EmailReportRows.recent` lists every stored email of a window, one row per email, the newest
+first, with its class (``None``: not classified yet) and its mark if any: the Email tab's "Recent
+emails", where an owner or admin may write a reply to any of them (ADR-SEC-002 amendment d), not only
+to the ones waiting.
+
 Emails read from a connection's shared mailboxes (ADR-SEC-020) are kept under the same connector, so every
 count and list here includes them as they are.
 """
@@ -32,6 +37,7 @@ from uuid import UUID
 from agentzaaheen.core.store.connections import check_connector
 from agentzaaheen.core.store.db import Scoped, require_aware
 
+MAX_RECENT = 100  # emails on the Email tab's "Recent emails" list; the rest are counted
 MAX_WAITING_LISTED = 10  # per mailbox: the oldest first; the rest are counted
 MAX_NEEDS_YOU = 100  # groups on the Email tab's "Needs you" list; the rest are counted
 
@@ -100,6 +106,21 @@ SELECT *, count(*) OVER () AS total FROM grouped
 ORDER BY mail_class DESC, newest_at DESC, id
 LIMIT $4
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+# The Email tab's "Recent emails" (19 Dec 2026): every stored email received since $3, in every mailbox,
+# one row per email (no grouping), the newest first, with its class (NULL: not classified yet) and its
+# mark (NULL: none).
+_RECENT = """
+SELECT m.id, m.connector, m.provider_message_id, m.mailbox, m.received_at, m.sender, m.subject,
+    c.class AS mail_class, k.mark, count(*) OVER () AS total
+FROM agentzaaheen.email_messages AS m
+LEFT JOIN agentzaaheen.email_classifications AS c
+    ON c.tenant_id = m.tenant_id AND c.project_id = m.project_id AND c.message_id = m.id
+LEFT JOIN agentzaaheen.email_marks AS k
+    ON k.tenant_id = m.tenant_id AND k.project_id = m.project_id AND k.message_id = m.id
+WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at >= $3
+ORDER BY m.received_at DESC, m.id DESC
+LIMIT $4
+"""
 # Reply drafts of this mailbox's emails still waiting for a person: how many, and since when the oldest.
 _DRAFTS = """
 SELECT count(*) AS drafts, min(a.created_at) AS oldest
@@ -157,6 +178,32 @@ class NeedsYou:
     """The groups shown (at most the limit asked) and how many groups wait in all."""
 
     groups: tuple[NeedsYouGroup, ...]
+    total: int
+
+
+@dataclass(frozen=True)
+class RecentEmail:
+    """One row of the Email tab's "Recent emails": one stored email, waiting or not.
+
+    Its sender and subject are ``customer-pii`` and untrusted: never logged, shown as plain text only.
+    """
+
+    message_id: UUID
+    connector: str
+    provider_message_id: str
+    received_at: datetime
+    sender: str
+    subject: str
+    mail_class: str | None  # None: not classified yet
+    mark: str | None = None  # "dealt_with" or "not_important" when someone marked it (0059)
+    mailbox: str | None = None  # the shared mailbox it came to (0063, ADR-SEC-020); None: the connected one
+
+
+@dataclass(frozen=True)
+class Recent:
+    """The emails shown (at most the limit asked) and how many were received in the window in all."""
+
+    emails: tuple[RecentEmail, ...]
     total: int
 
 
@@ -230,6 +277,31 @@ class EmailReportRows:
             total=int(rows[0]["total"]) if rows else 0,
         )
 
+    async def recent(self, *, since: datetime, limit: int = MAX_RECENT) -> Recent:
+        """Every email received since ``since``, every mailbox, one row each, the newest first."""
+        require_aware(since)
+        if not 1 <= limit <= MAX_RECENT:
+            raise ValueError(f"list 1 to {MAX_RECENT} emails")
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_RECENT, *self._key, since, limit)
+        return Recent(
+            emails=tuple(
+                RecentEmail(
+                    message_id=r["id"],
+                    connector=str(r["connector"]),
+                    provider_message_id=str(r["provider_message_id"]),
+                    received_at=r["received_at"],
+                    sender=str(r["sender"]),
+                    subject=str(r["subject"]),
+                    mail_class=None if r["mail_class"] is None else str(r["mail_class"]),
+                    mark=None if r["mark"] is None else str(r["mark"]),
+                    mailbox=r["mailbox"],
+                )
+                for r in rows
+            ),
+            total=int(rows[0]["total"]) if rows else 0,
+        )
+
     async def activity(
         self, connector: str, *, since: datetime, waiting_since: datetime, limit: int = MAX_WAITING_LISTED
     ) -> MailboxActivity:
@@ -267,6 +339,7 @@ class EmailReportRows:
 __all__ = [
     "CLASSIFIED",
     "MAX_NEEDS_YOU",
+    "MAX_RECENT",
     "MAX_WAITING_LISTED",
     "REPEAT_KEY",
     "WAITING_FOR_A_PERSON",
@@ -274,5 +347,7 @@ __all__ = [
     "MailboxActivity",
     "NeedsYou",
     "NeedsYouGroup",
+    "Recent",
+    "RecentEmail",
     "WaitingRow",
 ]

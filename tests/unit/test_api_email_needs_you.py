@@ -38,6 +38,8 @@ from agentzaaheen.core.api.email_needs_you import (
     MarkResult,
     NeedsYouOut,
     NeedsYouRowOut,
+    RecentOut,
+    RecentRowOut,
     open_link,
     personal_microsoft,
     why_flagged,
@@ -191,6 +193,15 @@ class FakeDesk:
             mark=EmailMark.DEALT_WITH, marked_by="user:owner", marked_at=NOW, repeats=3,
         )  # fmt: skip
         return MarkedOut(may_read=True, may_mark=True, window_days=7, total=1, rows=(row,))
+
+    async def recent(self, workspace_id: UUID, principal: Principal) -> RecentOut:
+        if self.fail is not None:
+            raise self.fail
+        row = RecentRowOut(
+            id=EMAIL, mail_class=None, received_at=NOW, sender="someone@example.com", subject="Hello",
+            provider=None, open_url=None, reply_ready=True,
+        )  # fmt: skip
+        return RecentOut(may_read=True, may_write=True, window_days=7, total=1, rows=(row,))
 
 
 def client(desk: FakeDesk | None) -> TestClient:
@@ -350,3 +361,14 @@ def test_the_confirm_numbers_ride_on_the_list() -> None:
         "as_of": "2026-12-12T09:00:00Z", "total": 813, "recent": 241, "older": 572, "severe": 595,
         "limit": 5000,
     }  # fmt: skip
+def test_recent_emails_from_our_own_page_only_and_a_store_that_does_not_answer() -> None:
+    desk = FakeDesk()
+    c = client(desk)
+    recent = "/api/workspaces/eva/emails/recent/read"
+    listed = post(c, recent).json()
+    assert (listed["may_write"], listed["total"], listed["window_days"]) == (True, 1, 7)
+    assert (listed["rows"][0]["mail_class"], listed["rows"][0]["reply_ready"]) == (None, True)
+    assert post(c, recent, ours=False).status_code == 403
+    desk.fail = StoreError(StoreErrorCode.UNAVAILABLE, "down")
+    down = post(c, recent)
+    assert (down.status_code, down.json()["detail"]) == (503, "email_marks.store_unavailable")
