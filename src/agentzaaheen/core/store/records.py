@@ -295,8 +295,10 @@ class Records:
                 await conn.execute(MOVE_BOOKMARK, *self._key, agent_id, name, value, run.id, moved_at)
         return frozenset(closed)
 
-    async def get_run(self, run_id: UUID) -> RunRecord | None:
-        """One run record, or None."""
+    async def get_run(self, run_id: UUID | None) -> RunRecord | None:
+        """One run record, or None (``None`` asked: a person's own reply draft names no run)."""
+        if run_id is None:
+            return None
         async with self._scope.connection() as conn:
             return _load(RunRecord, await conn.fetchrow(_SELECT_RUN, *self._key, run_id))
 

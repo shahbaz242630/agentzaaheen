@@ -266,6 +266,23 @@ def test_proposed_action_cannot_carry_an_approval() -> None:
         action(approved_by=uuid4(), approved_at=NOW)
 
 
+def test_only_a_persons_own_reply_draft_may_name_no_run() -> None:
+    """ADR-SEC-002 amendment d (migration 0069): no run only for an email.draft a person wrote."""
+    writer = f"user:{uuid4()}"
+    mine = {"tool": "email.draft", "level": ActionLevel.DRAFT, "run_id": None}
+    assert action(**mine, payload={"body": "Hi.", "to": "c@example.com", "written_by": writer}).run_id is None
+    for wrong in (
+        {**mine, "payload": {"body": "Hi."}},  # no writer named
+        {**mine, "payload": {"body": "Hi.", "written_by": "system:ai-operator"}},  # not a person
+        {**mine, "payload": {"body": "Hi.", "written_by": 7}},
+        {**mine, "level": ActionLevel.ACT, "payload": {"written_by": writer}},  # an act, not a draft
+        {**mine, "tool": "email.send", "payload": {"written_by": writer}},  # another tool
+        {**mine, "target_kind": "ticket", "payload": {"written_by": writer}},  # another target
+    ):
+        with pytest.raises(ValidationError, match="only a person"):
+            action(**wrong)
+
+
 # ---------------------------------------------------------------- run records
 
 

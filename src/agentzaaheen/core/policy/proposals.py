@@ -188,6 +188,8 @@ class Proposals:
         views = []
         records = self._records(workspace_id)
         for a in actions:
+            if a.run_id is None:  # a person's own email reply: never on this page (and never another kind)
+                continue
             run = await records.get_run(a.run_id)
             found = _tool_of(run, a, tools)
             views.append(

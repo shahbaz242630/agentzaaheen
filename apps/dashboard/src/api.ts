@@ -484,6 +484,8 @@ export const EmailDraft = z.strictObject({
   to: z.string(),
   body: z.string(),
   edited_by: z.string().nullable(),
+  // A person wrote it themselves on the Email tab (ADR-SEC-002 amendment d): their actor ref; null: an agent drafted it.
+  written_by: z.string().nullable(),
   tainted: z.boolean(),
   held: z.boolean(),
   leak_hits: z.array(z.string()),
@@ -504,7 +506,9 @@ export type EmailsWaiting = z.infer<typeof EmailsWaiting>;
 // stored link) opens it in Gmail or Outlook (outlook.live.com for a personal Microsoft account); ``mailbox`` is the
 // connected mailbox's address it opens in. Owners and admins read the rows; everyone gets today's counts. An email
 // of a shared mailbox (ADR-SEC-020) has ``shared`` true and ``mailbox`` that shared address; ``shared_reply`` is true
-// when a reply can go from that shared mailbox now (ADR-SEC-002 amendment b), else reply from Outlook.
+// when a reply can go from that shared mailbox now (ADR-SEC-002 amendment b), else reply from Outlook. ``reply_ready``
+// is true when a reply to it could be sent now (its mailbox has a live sender; a shared one's: ``shared_reply``), so
+// "Write a reply" is offered (ADR-SEC-002 amendment d).
 export const NeedsYouRow = z.strictObject({
   id: z.uuid(),
   mail_class: z.enum(["L3", "L4"]),
@@ -521,6 +525,7 @@ export const NeedsYouRow = z.strictObject({
   mailbox: z.string().nullable(),
   shared: z.boolean(),
   shared_reply: z.boolean(),
+  reply_ready: z.boolean(),
 });
 export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
 // An Outlook connection's shared mailboxes (ADR-SEC-020): the team's own addresses, each with when it was last
@@ -565,6 +570,7 @@ export interface SharedChange {
 export const NeedsYou = z.strictObject({
   may_read: z.boolean(),
   may_mark: z.boolean(),
+  may_write: z.boolean(), // owners and admins: write a reply themselves (ADR-SEC-002 amendment d)
   window_days: z.int().positive(),
   waiting_today: z.int().nonnegative(),
   severe_today: z.int().nonnegative(),
@@ -2031,6 +2037,10 @@ export const api = {
   emailDrafts: (slug: string) => postJson(`${workspacePath(slug)}/email-drafts/read`, {}, EmailDrafts),
   editEmailDraft: (slug: string, id: string, body: string) =>
     postJson(`${draftPath(slug, id)}/edit`, { body }, DraftStepped),
+  // A person's own reply to one email (ADR-SEC-002 amendment d): the words only. Who it goes to, the thread and the
+  // mailbox it goes from are the stored email's; it waits under Email reply drafts for approve and send (a passkey).
+  writeEmailReply: (slug: string, emailId: string, body: string) =>
+    postJson(`${workspacePath(slug)}/emails/${encodeURIComponent(emailId)}/reply-draft`, { body }, DraftStepped),
   rejectEmailDraft: (slug: string, id: string) => postJson(`${draftPath(slug, id)}/reject`, {}, DraftStepped),
   emailDraftCopied: (slug: string, id: string) => postJson(`${draftPath(slug, id)}/copied`, {}, DraftStepped),
   // Approve and send (ADR-SEC-002): options say why not, or sign exactly that reply; send runs every rule again.

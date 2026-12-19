@@ -303,6 +303,16 @@ def test_marking_an_email_dealt_with_is_an_admins_without_a_passkey() -> None:
     assert not may_on_dashboard(Role.MEMBER, Operation.MARK_EMAIL, NOW)
 
 
+def test_writing_a_reply_is_an_admins_without_a_passkey_and_sending_it_still_needs_one() -> None:
+    """ADR-SEC-002 amendment d: a person's reply is a draft only; approve and send keeps its passkey."""
+    assert ACCESS[Operation.WRITE_EMAIL_REPLY] == Rule(Role.ADMIN, step_up=False)
+    assert may_on_dashboard(Role.ADMIN, Operation.WRITE_EMAIL_REPLY, NOW)
+    assert may_on_dashboard(Role.OWNER, Operation.WRITE_EMAIL_REPLY, NOW)
+    assert not may_on_dashboard(Role.MEMBER, Operation.WRITE_EMAIL_REPLY, NOW)
+    assert not may_on_dashboard(Role.VIEWER, Operation.WRITE_EMAIL_REPLY, NOW)
+    assert ACCESS[Operation.SEND_EMAIL] == Rule(Role.ADMIN, step_up=True)
+
+
 def test_only_the_owner_says_there_are_no_customer_names_and_an_admin_may_take_it_back() -> None:
     assert ACCESS[Operation.CONFIRM_NO_CUSTOMER_NAMES] == Rule(Role.OWNER, step_up=True)
     assert ACCESS[Operation.WITHDRAW_NO_CUSTOMER_NAMES] == Rule(Role.ADMIN, step_up=False)

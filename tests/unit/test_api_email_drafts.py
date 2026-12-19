@@ -81,6 +81,14 @@ class FakeDrafts:
         self.calls.append(("copied", action_id))
         return DraftStep(DraftVerdict.COPIED if action_id == DRAFT else DraftVerdict.HELD)
 
+    async def write(self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal) -> DraftStep:
+        self.calls.append(("write", (email_id, body, principal.role)))
+        if principal.role is Role.VIEWER:
+            return DraftStep(DraftVerdict.NOT_ALLOWED)
+        if email_id == OTHER:
+            return DraftStep(DraftVerdict.NO_SENDER)
+        return DraftStep(DraftVerdict.WRITTEN, new_id=DRAFT)
+
 
 class FakeGrants:
     def __init__(self) -> None:
@@ -224,6 +232,41 @@ def test_a_grant_needs_options_then_a_signed_answer_and_taking_it_is_at_once() -
     again = post(c, f"/api/workspaces/eva/agents/{AGENT}/email-draft/remove")
     assert (again.status_code, again.json()["detail"]) == (409, "tool_grant.not_given")
     assert ("options", (AGENT, "email.draft")) in grants.calls
+
+
+# ---- a person writes a reply themselves (ADR-SEC-002 amendment d) ---------------------------------------
+
+
+def test_a_person_writes_a_reply_with_the_words_only_and_gets_the_page_after() -> None:
+    fake = FakeDrafts()
+    c = client(fake)
+    path = f"/api/workspaces/eva/emails/{DRAFT}/reply-draft"
+    written = post(c, path, {"body": "Hello, it ships today."})
+    assert written.status_code == 200
+    assert (written.json()["verdict"], written.json()["page"]["waiting"]) == ("email_draft.written", 1)
+    assert ("write", (DRAFT, "Hello, it ships today.", Role.OWNER)) in fake.calls
+    # The recipient, the mailbox and the thread are never the request's: any such field is refused.
+    for extra in ({"to": "else@example.com"}, {"from": "else@example.com"}, {"thread": "t9"}):
+        refused = post(c, path, {"body": "Hi.", **extra})
+        assert refused.status_code == 422
+    assert post(c, path, {"body": ""}).status_code == 422
+    no_sender = post(c, f"/api/workspaces/eva/emails/{OTHER}/reply-draft", {"body": "Hi."})
+    assert (no_sender.status_code, no_sender.json()["detail"]) == (409, "email_draft.no_sender")
+    viewer = Principal(role=Role.VIEWER, user_id=OTHER)
+    refused = post(client(FakeDrafts(), who=viewer), path, {"body": "Hi."})
+    assert (refused.status_code, refused.json()["detail"]) == (409, "email_draft.not_allowed")
+    assert post(client(None), path, {"body": "Hi."}).status_code == 503
+
+
+def test_a_persons_reply_names_its_writer_on_the_page() -> None:
+    action = Action(
+        tenant_id=OTHER, project_id=OTHER, run_id=None, tool="email.draft", level=ActionLevel.DRAFT,
+        payload={"body": "Hello, thanks.", "to": "c@example.com", "written_by": OWNER.actor},
+        target_kind="email_thread", target_ref=str(DRAFT), data_classes=(DataClass.CUSTOMER_PII,),
+        leak_check_passed=True, idempotency_key="written",
+    )  # fmt: skip
+    out = _draft_out(action, None, KnownNames.of([], lambda text: text.encode()))
+    assert (out.written_by, out.edited_by) == (OWNER.actor, None)
 
 
 # ---- the page's leak check knows the name the recipient gave (Chairman, 9 Dec 2026) ---------------------

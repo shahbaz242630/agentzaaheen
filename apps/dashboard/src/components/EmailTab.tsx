@@ -1,5 +1,5 @@
-import { Check, ExternalLink, Inbox, Mail, Plus, RotateCcw, Settings2, SquareX, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Check, ExternalLink, Inbox, Mail, PenLine, Plus, RotateCcw, Settings2, SquareX, Trash2, X } from "lucide-react";
+import { useEffect, useId, useMemo, useState } from "react";
 
 import {
   ApiError,
@@ -37,8 +37,15 @@ import { BUTTON, BUTTON_PRIMARY, FIELD, LINK_BUTTON } from "./ui/controlStyles";
 // last check or what went wrong. Replies go from that shared mailbox only when the owner added the sender with "Also
 // reply from shared mailboxes" (ADR-SEC-002 amendment b); otherwise an email from one says to reply from Outlook.
 //
-// Left out for now: "Draft a reply" (no agent has email tools yet), and "treat this sender as routine" (the triage
-// lists have VIP senders and routine *kinds*, but no routine-sender list to add a sender to).
+// Write a reply (ADR-SEC-002 amendment d, 19 Dec): an owner or admin writes a reply to an email themselves. Offered
+// only when the server says the person may (``may_write``) and a reply to that email could be sent now
+// (``reply_ready``: its mailbox has a live sender; a shared mailbox's email, one that replies from shared mailboxes).
+// The words only go to the server: who it goes to, the thread and the mailbox it goes from are the stored email's.
+// It is saved as a draft under Email reply drafts and sent only with Approve and send (Windows Hello, every rule
+// checked again).
+//
+// Left out for now: "treat this sender as routine" (the triage lists have VIP senders and routine *kinds*, but no
+// routine-sender list to add a sender to).
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed"; why: string };
 
@@ -49,7 +56,20 @@ const REASON: Record<string, string> = {
   "email_shared.not_allowed": "Only the owner can change the shared mailboxes.",
   "email_shared.read_only": "This needs the database and a connected mailbox.",
   "email_shared.store_unavailable": "The database did not answer. Is it running?",
+  "email_draft.read_only": "This needs the database. Start the dashboard with --switches.",
+  "email_draft.store_unavailable": "The database did not answer. Is it running?",
+  "email_draft.not_allowed": "Only the project's owners and admins can write a reply here.",
+  "email_draft.no_sender": "Add a sender on the Connectors tab first: replies leave only from a mailbox with a sender.",
+  "email_draft.shared_no_sender":
+    "Replies from this shared mailbox are not set up: the owner adds the sender with 'Also reply from shared mailboxes' on the Connectors tab.",
+  "email_draft.email_gone": "That email is no longer stored here.",
+  "email_draft.already_decided": "That same reply is already saved as a draft.",
+  "email.link_not_allowed": "Links and web addresses are not allowed in a reply. Take them out and try again.",
+  "email.not_plain_text": "A reply is plain text only: no markup.",
+  "email.empty_draft": "A reply needs some words.",
+  "email.draft_too_long": "A reply is at most 8,000 characters.",
 };
+const MAX_REPLY = 8000;
 
 function said(failure: unknown, otherwise: string): string {
   const code = failure instanceof ApiError ? failure.code : null;
@@ -129,6 +149,7 @@ export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
       <NeedsYouList
         slug={slug}
         load={needs}
+        onOpenDrafts={onOpenProposals}
         onPage={(data) => {
           setNeeds({ state: "ready", data });
           setChanges((n) => n + 1);
@@ -239,8 +260,20 @@ function MailboxStrip({ slug, needs, shared }: { slug: string; needs: NeedsYou |
 }
 
 // 2. "Needs you": severe first, then high priority; repeats are one row.
-function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYou>; onPage: (page: NeedsYou) => void }) {
+function NeedsYouList({
+  slug,
+  load,
+  onPage,
+  onOpenDrafts,
+}: {
+  slug: string;
+  load: Load<NeedsYou>;
+  onPage: (page: NeedsYou) => void;
+  onOpenDrafts: () => void;
+}) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [writing, setWriting] = useState<string | null>(null); // the email whose reply box is open
+  const [saved, setSaved] = useState(false); // the last reply written was saved as a draft
   // What the last press did; ``undo`` is the click a press on Undo takes back: its email and its moment.
   const [note, setNote] = useState<{ text: string; undo: { id: string; at: string } | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -283,6 +316,23 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
     }
   }
 
+  async function write(id: string, body: string) {
+    if (busy !== null) return;
+    setBusy(id);
+    setNote(null);
+    setProblem(null);
+    setSaved(false);
+    try {
+      await api.writeEmailReply(slug, id, body);
+      setWriting(null);
+      setSaved(true);
+    } catch (failure) {
+      setProblem(said(failure, "That reply could not be saved. Please try again."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const page = load.state === "ready" ? load.data : null;
   return (
     <Panel title="Needs you" meta={page === null ? undefined : `Last ${String(page.window_days)} days · ${String(page.total)}`} bodyClassName="">
@@ -316,6 +366,14 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
               Undo
             </button>
           )}
+        </p>
+      )}
+      {saved && problem === null && (
+        <p role="status" className="mx-4 mt-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-raised px-3 py-2 text-[13px] text-ink">
+          Saved as a draft. It is sent only when you approve it with Windows Hello under Email reply drafts.
+          <button type="button" className={`ml-auto shrink-0 ${LINK_BUTTON}`} onClick={onOpenDrafts}>
+            Open Email reply drafts
+          </button>
         </p>
       )}
       {page?.may_read === true && page.rows.length === 0 && (
@@ -399,7 +457,33 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
                     </button>
                   </>
                 )}
+                {page.may_write && row.reply_ready && writing !== row.id && (
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    disabled={busy !== null}
+                    aria-label={`Write a reply: ${row.subject}`}
+                    onClick={() => {
+                      setWriting(row.id);
+                      setSaved(false);
+                      setProblem(null);
+                    }}
+                  >
+                    <PenLine className="size-4" aria-hidden="true" />
+                    Write a reply
+                  </button>
+                )}
               </div>
+              {page.may_write && row.reply_ready && writing === row.id && (
+                <ReplyBox
+                  row={row}
+                  busy={busy !== null}
+                  onSave={(body) => void write(row.id, body)}
+                  onCancel={() => {
+                    setWriting(null);
+                  }}
+                />
+              )}
             </li>
           ))}
         </ul>
@@ -410,6 +494,57 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
         </p>
       )}
     </Panel>
+  );
+}
+
+// A person's own reply to one email (ADR-SEC-002 amendment d): plain text, saved as a draft; nothing is sent here.
+function ReplyBox({
+  row,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  row: NeedsYouRow;
+  busy: boolean;
+  onSave: (body: string) => void;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState("");
+  const id = useId();
+  const from = row.shared ? (row.mailbox ?? "the shared mailbox") : "this mailbox";
+  return (
+    <form
+      className="grid w-full gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (text.trim() !== "") onSave(text);
+      }}
+    >
+      <label htmlFor={id} className="text-xs text-body">
+        Your reply to {row.sender}, from {from}. Plain text, no links. It waits under Email reply drafts until you
+        approve and send it with Windows Hello.
+      </label>
+      <textarea
+        id={id}
+        className={`${FIELD} min-h-28 w-full`}
+        maxLength={MAX_REPLY}
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value);
+        }}
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="submit" className={BUTTON_PRIMARY} disabled={busy || text.trim() === ""}>
+          Save as draft
+        </button>
+        <button type="button" className={BUTTON} disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+        <span className="text-xs text-muted tabular">
+          {text.length} / {MAX_REPLY}
+        </span>
+      </div>
+    </form>
   );
 }
 

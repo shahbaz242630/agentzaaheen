@@ -32,6 +32,11 @@ when a reply can go from that shared mailbox now (ADR-SEC-002 amendment b: the c
 was added with "Also reply from shared mailboxes", and the mailbox is still listed): the page then offers the
 normal reply flow; otherwise it says to reply from Outlook itself.
 
+**Write a reply** (ADR-SEC-002 amendment d): ``may_write`` says the person may write a reply themselves
+(``WRITE_EMAIL_REPLY``, an owner's or admin's); a row's ``reply_ready`` says a reply to it could be sent now
+(its mailbox's sender is live; for a shared mailbox's email, ``shared_reply``). The page offers "Write a
+reply" only when both are true; the draft route (``core.api.email_drafts``) checks the same again.
+
 Log lines name codes and counts only.
 """
 
@@ -185,6 +190,7 @@ class NeedsYouRowOut(_View):
     mailbox: str | None = None  # the mailbox's address (a shared one's, if it came there) ``open_url`` opens
     shared: bool = False  # it came to a shared mailbox (ADR-SEC-020)
     shared_reply: bool = False  # a reply can go from that shared mailbox now (ADR-SEC-002 amendment b)
+    reply_ready: bool = False  # a reply to it could be sent now: its mailbox has a live sender (amendment d)
 
 
 class NeedsYouOut(_View):
@@ -192,6 +198,7 @@ class NeedsYouOut(_View):
 
     may_read: bool  # owners and admins: the senders and subjects
     may_mark: bool
+    may_write: bool = False  # owners and admins: write a reply themselves (ADR-SEC-002 amendment d)
     window_days: int
     waiting_today: int = Field(ge=0)  # received in the last 24 hours, repeats once
     severe_today: int = Field(ge=0)
@@ -298,6 +305,7 @@ class EmailNeedsYouDesk:
         base = NeedsYouOut(
             may_read=may_read,
             may_mark=may_read and self._may(principal, Operation.MARK_EMAIL),
+            may_write=may_read and self._may(principal, Operation.WRITE_EMAIL_REPLY),
             window_days=HOME_WAITING_WINDOW.days,
             waiting_today=waiting,
             severe_today=severe,
@@ -311,19 +319,29 @@ class EmailNeedsYouDesk:
         replies: dict[
             str, frozenset[str]
         ] = {}  # the shared mailboxes a reply can go from now, per connection
+        live: set[str] = set()  # the connections whose sender is live: a reply to their own mailbox can go
         for connector in {g.connector for g in found.groups}:
             box = await mailboxes.get(connector)
             addresses[connector] = None if box is None else box.address
             replies[connector] = frozenset()
-            if any(g.connector == connector and g.mailbox is not None for g in found.groups):
-                sender = await senders.get(connector)
-                if sender is not None and sender.status == "live" and sender.shared_send:
-                    replies[connector] = frozenset(row.address for row in await mailboxes.shared(connector))
+            sender = await senders.get(connector)
+            if sender is None or sender.status != "live":
+                continue
+            live.add(connector)
+            if sender.shared_send and any(
+                g.connector == connector and g.mailbox is not None for g in found.groups
+            ):
+                replies[connector] = frozenset(row.address for row in await mailboxes.shared(connector))
         return base.model_copy(
             update={
                 "total": found.total,
                 "rows": tuple(
-                    _row(g, addresses.get(g.connector), replies.get(g.connector, frozenset()))
+                    _row(
+                        g,
+                        addresses.get(g.connector),
+                        replies.get(g.connector, frozenset()),
+                        g.connector in live,
+                    )
                     for g in found.groups
                 ),
             }
@@ -446,9 +464,15 @@ class EmailNeedsYouDesk:
         )
 
 
-def _row(group: NeedsYouGroup, address: str | None, replies: frozenset[str] = frozenset()) -> NeedsYouRowOut:
+def _row(
+    group: NeedsYouGroup,
+    address: str | None,
+    replies: frozenset[str] = frozenset(),
+    sender_live: bool = False,
+) -> NeedsYouRowOut:
     url = open_link(group.connector, group.provider_message_id, address, group.mailbox)
     shown = address if group.mailbox is None else group.mailbox
+    shared_reply = group.mailbox is not None and group.mailbox in replies
     return NeedsYouRowOut(
         id=group.message_id,
         mail_class="L4" if group.mail_class == "L4" else "L3",
@@ -461,7 +485,8 @@ def _row(group: NeedsYouGroup, address: str | None, replies: frozenset[str] = fr
         open_url=url,
         mailbox=shown if url else None,
         shared=group.mailbox is not None,
-        shared_reply=group.mailbox is not None and group.mailbox in replies,
+        shared_reply=shared_reply,
+        reply_ready=sender_live and (group.mailbox is None or shared_reply),
     )
 
 

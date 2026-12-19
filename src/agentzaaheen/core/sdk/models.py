@@ -7,6 +7,7 @@ Changing a field here is an SDK version bump.
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
@@ -184,13 +185,33 @@ class ActionStatus(StrEnum):
     EXPIRED = "expired"
 
 
+_PERSON = r"^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+_PERSON_DRAFT = ("email.draft", "email_thread")  # the only tool and target a person's reply may have
+
+
+def _written_by_a_person(action: Action) -> bool:
+    """Whether ``action`` is a reply draft a person wrote themselves (no run: ADR-SEC-002 amendment d)."""
+    writer = action.payload.get("written_by")
+    return (
+        (action.tool, action.target_kind) == _PERSON_DRAFT
+        and action.level is ActionLevel.DRAFT
+        and isinstance(writer, str)
+        and re.fullmatch(_PERSON, writer) is not None
+    )
+
+
 class Action(_Record):
-    """An outward action an agent proposes. Nothing leaves until a human approves."""
+    """An outward action an agent proposes. Nothing leaves until a human approves.
+
+    ``run_id`` names the agent's run that proposed it. Only a reply a person wrote themselves on the Email
+    tab has none (ADR-SEC-002 amendment d, migration 0069): an ``email.draft`` draft whose payload names
+    its writer (``written_by``: ``user:<uuid>``). The database checks the same.
+    """
 
     id: UUID = Field(default_factory=uuid4)
     tenant_id: UUID
     project_id: UUID
-    run_id: UUID
+    run_id: UUID | None
     tool: str = Field(pattern=_DOTTED_NAME, max_length=80)
     level: ActionLevel
     payload: dict[str, object]
@@ -210,6 +231,8 @@ class Action(_Record):
 
     @model_validator(mode="after")
     def _approval_is_consistent(self) -> Action:
+        if self.run_id is None and not _written_by_a_person(self):
+            raise ValueError("only a person's own email reply draft has no run")
         approved_states = {ActionStatus.APPROVED, ActionStatus.SENT, ActionStatus.FAILED}
         has_approval = self.approved_by is not None and self.approved_at is not None
         if self.status in approved_states and not has_approval:

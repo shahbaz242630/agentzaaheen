@@ -6,7 +6,8 @@ import { PasskeyProblem, sendDraftWithPasskey, withPasskeyIfNeeded } from "../pa
 import { BTN, BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
-// Email drafts (ADR-045 E4): replies an agent drafted, for a person to check. From E5 (ADR-SEC-002) an owner or
+// Email drafts (ADR-045 E4): replies an agent drafted, or a person wrote on the Email tab (ADR-SEC-002 amendment d,
+// "Written by a person"), for a person to check. From E5 (ADR-SEC-002) an owner or
 // admin may approve and send one with their own passkey when the mailbox has a live sender (a severe L4 draft:
 // the owner only); otherwise they copy the text and send it from Gmail or Outlook. Everyone sees
 // how many wait; only owners and admins see the email and the reply. Both are someone else's words (the
@@ -340,6 +341,9 @@ function DraftItem({ draft, checkOn, names, busy, canSend, onSend, onCopy, onEdi
       <section aria-label="The draft reply" className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[13px] font-medium text-ink">Reply to {draft.to}</span>
+          {draft.written_by !== null && (
+            <span className="rounded border border-line-strong bg-well px-2 py-px text-xs text-body">Written by a person</span>
+          )}
           {draft.edited_by !== null && (
             <span className="rounded border border-line-strong bg-well px-2 py-px text-xs text-body">Edited by a person</span>
           )}
