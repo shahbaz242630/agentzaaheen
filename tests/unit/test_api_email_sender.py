@@ -96,9 +96,13 @@ def test_disconnecting_a_sender_says_done_and_gives_the_page() -> None:
     world = live()
     original = world.pool.answer
 
+    from tests.unit.test_policy_email_sender import sender_row  # noqa: PLC0415  # a live sender's row
+
     def answer(sql: str) -> object:
         if "UPDATE agentzaaheen.email_senders SET status" in sql:
             return "gmail"
+        if "FROM agentzaaheen.email_senders" in sql and sql.lstrip().startswith("SELECT"):
+            return sender_row("live")
         return original(sql)
 
     world.pool.answer = answer  # type: ignore[method-assign]  # a live sender to stop
