@@ -8,8 +8,10 @@ here, bound to the project, the person and this browser's session, 10 minutes,
 single use). For Outlook (E2) the body also names the Microsoft app's
 directory (``tenant``), signed with the client, and the owner may tick "Also read
 shared mailboxes" (``shared``, ADR-SEC-020), signed with it too. Adding a mailbox's
-sender (``.../sender/options`` then ``.../sender/start``) takes the owner's "Also reply
-from shared mailboxes" the same way (``shared``, ADR-SEC-002 amendment b).
+sender (``.../sender/options`` then ``.../sender/start``) takes the sender's **own** OAuth
+app the same way (its client id and secret, and for Outlook its directory; never the
+reader's app, ADR-SEC-002 amendment c) and the owner's "Also reply from shared mailboxes"
+(``shared``, ADR-SEC-002 amendment b).
 
 The provider (Google, or Microsoft for Outlook) sends the browser back to
 ``GET /api/oauth/callback``, an open route
@@ -112,6 +114,7 @@ REFUSED_STATUS: Mapping[OAuthVerdict, int] = {
     OAuthVerdict.SHARED_NOT_OFFERED: 422,
     OAuthVerdict.SHARED_SEND_NOT_OFFERED: 422,
     OAuthVerdict.SHARED_SEND_NEEDS_READ: 409,
+    OAuthVerdict.SENDER_SAME_APP: 422,
 }
 
 
@@ -149,8 +152,15 @@ class OAuthStarted(_View):
 
 
 class SenderIn(_View):
-    """Adding a sender: the owner's "Also reply from shared mailboxes" (ADR-SEC-002 b), signed too."""
+    """Adding a sender with its own OAuth app (ADR-SEC-002 amendment c), all signed with Windows Hello.
 
+    Its client id (not secret), its secret (never echoed, kept only in the vault), for Microsoft its directory
+    (the reader's when none is given), and the owner's "Also reply from shared mailboxes" (amendment b).
+    """
+
+    client_id: str = Field(max_length=200)
+    client_secret: SecretStr = Field(max_length=200)
+    tenant: str | None = Field(default=None, max_length=253)
     shared: bool = False
 
 
@@ -249,13 +259,23 @@ class ProjectOAuth(Protocol):
         """Stop reading, revoke, delete the tokens."""
         ...
 
-    async def sender_options(self, connector: str, *, shared: bool = False) -> dict[str, object]:
-        """Windows Hello options to add a sender beside this mailbox's reader (ADR-SEC-002)."""
+    async def sender_options(
+        self,
+        connector: str,
+        client_id: str,
+        client_secret: SecretStr,
+        *,
+        tenant: str | None = None,
+        shared: bool = False,
+    ) -> dict[str, object]:
+        """Windows Hello options to add a sender with its own app beside this mailbox's reader."""
         ...
 
     async def start_sender(  # noqa: PLR0913  # as OAuthControl.start_sender
         self,
         connector: str,
+        client_id: str,
+        client_secret: SecretStr,
         credential: dict[str, object] | None,
         *,
         principal: Principal,
@@ -263,6 +283,7 @@ class ProjectOAuth(Protocol):
         now: datetime,
         redirect_uri: str,
         binding: str,
+        tenant: str | None = None,
         shared: bool = False,
     ) -> OAuthOutcome:
         """Start the sender's sign-in once signed."""
@@ -299,7 +320,7 @@ class OAuthDesk:
         return self._control_for(workspace, limiter)
 
 
-def _tenant(body: OAuthClientIn) -> str | None:
+def _tenant(body: OAuthClientIn | SenderIn) -> str | None:
     """The directory as typed, trimmed; ``None`` when none was given (the policy checks it strictly)."""
     return (body.tenant or "").strip() or None
 
@@ -392,9 +413,16 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         here = ready()
         offered(here, workspace, connector)
         control = here.control(workspace, limiter())
-        return StepUpOptions(
-            options=dict(await guarded(lambda: control.sender_options(connector, shared=body.shared)))
+        found = await guarded(
+            lambda: control.sender_options(
+                connector,
+                body.client_id.strip(),
+                body.client_secret,
+                tenant=_tenant(body),
+                shared=body.shared,
+            )
         )
+        return StepUpOptions(options=dict(found))
 
     @app.post("/api/connections/{slug}/{connector}/sender/start", dependencies=[Depends(refuse_foreign)])
     async def sender_start(
@@ -406,9 +434,9 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
         redirect_uri = base_here(request) + CALLBACK_PATH
         outcome = await guarded(
             lambda: control.start_sender(
-                connector, body.credential, principal=acting(), channel=Channel.DASHBOARD, now=now(),
-                redirect_uri=redirect_uri, binding=session_binding(session_token(request)),
-                shared=body.shared,
+                connector, body.client_id.strip(), body.client_secret, body.credential, principal=acting(),
+                channel=Channel.DASHBOARD, now=now(), redirect_uri=redirect_uri,
+                binding=session_binding(session_token(request)), tenant=_tenant(body), shared=body.shared,
             )
         )  # fmt: skip
         if outcome.verdict is not OAuthVerdict.SENDER_STARTED or outcome.url is None:

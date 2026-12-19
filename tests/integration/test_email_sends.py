@@ -70,10 +70,14 @@ async def _reader(db: Database, workspace: UUID = SHOP) -> None:
     )  # fmt: skip
 
 
+SENDER_ID = "5" * 12 + "-" + "s" * 32 + ".apps.example"  # the sender's own app (ADR-SEC-002 amendment c)
+
+
 async def _sender(db: Database, workspace: UUID = SHOP) -> bool:
     return await EmailSenders(db.scoped(TENANT, workspace)).connect(
         "gmail", address=MAILBOX, sealed=sealed("oauth_sender", workspace), by=OWNER.actor, at=NOW,
-        audit=Ledger(db, TENANT).chained(draft("email.sender_connected")),
+        audit=Ledger(db, TENANT).chained(draft("email.sender_connected")), client_id=SENDER_ID,
+        more_keys=(sealed("oauth_sender_secret", workspace),),
     )  # fmt: skip
 
 
@@ -115,7 +119,8 @@ class _World:
     def __init__(self, db: Database) -> None:
         self.provider, self.reads, self.sender = _Provider(), _Reads(), _Sender()
         self.slots = {"oauth_reader": "fake-refresh-reader", "oauth_client_secret": "fake-client-" + "z" * 20,
-                      "oauth_sender": "fake-refresh-sender"}  # fmt: skip
+                      "oauth_sender": "fake-refresh-sender",
+                      "oauth_sender_secret": "fake-sender-secret-" + "q" * 16}  # fmt: skip
         plan = SendPlan("gmail", "google", frozenset({READ}), self.provider, self.reads, self.sender)
 
         async def opener(slot: SlotKey) -> SecretStr | None:
@@ -196,19 +201,22 @@ def test_the_database_keeps_a_message_id_to_its_shape(test_db: ScratchDb, value:
 
 
 def test_a_sender_is_kept_beside_a_live_reader_with_its_token_and_audit(test_db: ScratchDb) -> None:
-    async def body() -> tuple[bool, str | None, int, list[str]]:
+    async def body() -> tuple[bool, str | None, int, list[str], tuple[str | None, str | None]]:
         async with open_db(test_db.app_url) as db:
             await _reader(db)
             kept = await _sender(db)
             row = await EmailSenders(db.scoped(TENANT, SHOP)).get("gmail")
             async with db.scoped(TENANT, SHOP).connection() as conn:
                 tokens = await conn.fetchval(
-                    "SELECT count(*) FROM agentzaaheen.sealed_secrets WHERE name = 'oauth_sender'"
+                    "SELECT count(*) FROM agentzaaheen.sealed_secrets"
+                    " WHERE name IN ('oauth_sender', 'oauth_sender_secret')"
                 )
-            return kept, None if row is None else row.status, int(tokens), await _audited(db)
+            app = (None, None) if row is None else (row.client_id, row.tenant)
+            return kept, None if row is None else row.status, int(tokens), await _audited(db), app
 
-    kept, status, tokens, audited = run(body())
-    assert (kept, status, tokens) == (True, "live", 1)
+    kept, status, tokens, audited, app = run(body())
+    assert (kept, status, tokens) == (True, "live", 2)  # its token and its own app's secret
+    assert app == (SENDER_ID, None)  # its own app's client id kept (0068); no directory for Google
     assert "email.sender_connected" in audited
 
 

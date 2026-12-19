@@ -18,6 +18,10 @@ from tests.unit.test_api_email_connect import _connection, _World, no_secret
 from tests.unit.test_policy_email_connect import ACCESS, CLIENT_ID, NOW, REFRESH
 
 BASE = "/api/connections/zaaheen/gmail/sender"
+# The sender's own OAuth app (ADR-SEC-002 amendment c): made up, never the reader's CLIENT_ID.
+SENDER_ID = "5" * 12 + "-" + "s" * 32 + ".apps.google" + "usercontent.com"
+SENDER_SECRET = "fake-sender-secret-" + "q" * 16
+APP = {"client_id": SENDER_ID, "client_secret": SENDER_SECRET}
 
 
 def _part(value: object) -> str:
@@ -25,7 +29,7 @@ def _part(value: object) -> str:
 
 
 def sender_grant() -> TokenGrant:
-    claims = {"iss": "https://accounts.google.com", "aud": CLIENT_ID, "email": "support@example.com",
+    claims = {"iss": "https://accounts.google.com", "aud": SENDER_ID, "email": "support@example.com",
               "email_verified": True, "exp": int((NOW + timedelta(hours=1)).timestamp())}  # fmt: skip
     from pydantic import SecretStr  # noqa: PLC0415  # only this helper builds one
 
@@ -50,19 +54,19 @@ def live() -> _World:
 
 
 def test_sender_options_sign_adding_a_sender() -> None:
-    answered = live().post(f"{BASE}/options", {})
+    answered = live().post(f"{BASE}/options", APP)
     assert answered.status_code == 200, answered.text
     assert answered.json() == {"options": {"challenge": "x"}}
 
 
 def test_sender_options_for_a_mailbox_with_no_reader_say_so() -> None:
-    answered = _World().post(f"{BASE}/options", {})
+    answered = _World().post(f"{BASE}/options", APP)
     assert (answered.status_code, answered.json()["detail"]) == (409, "connect.sender_needs_reader")
 
 
 def test_adding_a_sender_starts_a_sign_in_that_asks_to_send_only_and_finishes_accepted() -> None:
     world = live()
-    started = world.post(f"{BASE}/start", {"credential": {"id": "c"}})
+    started = world.post(f"{BASE}/start", {**APP, "credential": {"id": "c"}})
     assert started.status_code == 200, started.text
     url = started.json()["url"]
     assert world.google.urls[-1]["scopes"] == frozenset({GMAIL_SEND, "openid", "email"})
@@ -72,10 +76,11 @@ def test_adding_a_sender_starts_a_sign_in_that_asks_to_send_only_and_finishes_ac
     body = finished.json()
     assert (body["accepted"], body["code"]) == (True, "connect.sender_done")
     no_secret(started.text, finished.text)
+    assert SENDER_SECRET not in started.text + finished.text
 
 
 def test_adding_a_sender_without_a_signature_asks_for_one() -> None:
-    answered = live().post(f"{BASE}/start", {})
+    answered = live().post(f"{BASE}/start", APP)
     assert (answered.status_code, answered.json()["detail"]) == (409, "connect.needs_passkey")
 
 
@@ -83,7 +88,7 @@ def test_a_member_cannot_add_a_sender() -> None:
     from tests.unit.test_policy_email_connect import _row  # noqa: PLC0415  # the reader's live row
 
     world = _World(row=_row("live"), principal=MEMBER)
-    answered = world.post(f"{BASE}/start", {"credential": {"id": "c"}})
+    answered = world.post(f"{BASE}/start", {**APP, "credential": {"id": "c"}})
     assert (answered.status_code, answered.json()["detail"]) == (403, "connect.not_allowed")
 
 
@@ -110,7 +115,7 @@ def test_disconnecting_a_sender_that_is_not_there_says_so() -> None:
 
 
 def test_a_sender_route_for_a_service_not_offered_is_not_found() -> None:
-    answered = live().post("/api/connections/zaaheen/nothing/sender/options", {})
+    answered = live().post("/api/connections/zaaheen/nothing/sender/options", APP)
     assert (answered.status_code, answered.json()["detail"]) == (404, "connect.unknown_connector")
 
 
@@ -119,13 +124,35 @@ def test_a_sender_route_for_a_service_not_offered_is_not_found() -> None:
 
 def test_replying_from_shared_mailboxes_is_refused_where_the_service_has_none() -> None:
     world = live()
-    options = world.post(f"{BASE}/options", {"shared": True})
+    options = world.post(f"{BASE}/options", {**APP, "shared": True})
     assert (options.status_code, options.json()["detail"]) == (409, "connect.shared_send_not_offered")
-    started = world.post(f"{BASE}/start", {"credential": {"id": "c"}, "shared": True})
+    started = world.post(f"{BASE}/start", {**APP, "credential": {"id": "c"}, "shared": True})
     assert (started.status_code, started.json()["detail"]) == (422, "connect.shared_send_not_offered")
     assert world.google.urls == []
 
 
 def test_an_unknown_field_in_a_sender_body_is_refused() -> None:
-    answered = live().post(f"{BASE}/start", {"credential": {"id": "c"}, "mailbox": "other@example.com"})
+    answered = live().post(
+        f"{BASE}/start", {**APP, "credential": {"id": "c"}, "mailbox": "other@example.com"}
+    )
     assert answered.status_code == 422
+
+
+# ---- the sender's own app (ADR-SEC-002 amendment c) ------------------------------------------------------
+
+
+def test_the_readers_own_app_is_refused_for_sending_with_its_reason() -> None:
+    world = live()
+    same = {"client_id": CLIENT_ID, "client_secret": SENDER_SECRET}
+    options = world.post(f"{BASE}/options", same)
+    assert (options.status_code, options.json()["detail"]) == (409, "connect.sender_same_app")
+    started = world.post(f"{BASE}/start", {**same, "credential": {"id": "c"}})
+    assert (started.status_code, started.json()["detail"]) == (422, "connect.sender_same_app")
+    assert world.google.urls == []
+
+
+def test_a_sender_needs_its_own_client_id_and_secret() -> None:
+    answered = live().post(f"{BASE}/start", {"credential": {"id": "c"}})
+    assert answered.status_code == 422  # no client id or secret: refused by the shape, nothing signed
+    bad = live().post(f"{BASE}/start", {**APP, "client_id": "not-a-client", "credential": {"id": "c"}})
+    assert (bad.status_code, bad.json()["detail"]) == (422, "connect.oauth_bad_client")

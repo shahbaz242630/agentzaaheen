@@ -34,7 +34,8 @@ import { BUTTON, BUTTON_PRIMARY, FIELD, LINK_BUTTON } from "./ui/controlStyles";
 //
 // Shared mailboxes (ADR-SEC-020, 14 Dec): an Outlook connection made with "Also read shared mailboxes" can read the
 // shared mailboxes the owner lists here (owner only, Windows Hello for each add or remove). The strip shows each one's
-// last check or what went wrong; an email from one says to reply from Outlook (replies from them come later).
+// last check or what went wrong. Replies go from that shared mailbox only when the owner added the sender with "Also
+// reply from shared mailboxes" (ADR-SEC-002 amendment b); otherwise an email from one says to reply from Outlook.
 //
 // Left out for now: "Draft a reply" (no agent has email tools yet), and "treat this sender as routine" (the triage
 // lists have VIP senders and routine *kinds*, but no routine-sender list to add a sender to).
@@ -580,8 +581,8 @@ function SharedConnectionView({
       {mayChange && full && <p className="mt-2 text-xs text-muted">That is the most for one connection. Remove one to add another.</p>}
       {!mayChange && <p className="mt-2 text-xs text-muted">Only the owner can add or remove shared mailboxes.</p>}
       <p className="mt-2 text-xs text-muted">
-        Only mailboxes the signed-in Outlook account already has Full Access to can be read. Replies from shared mailboxes
-        come later: reply from Outlook itself.
+        Only mailboxes the signed-in Outlook account already has Full Access to can be read. Replying from one also needs
+        Send As on it in Exchange.
       </p>
     </div>
   );

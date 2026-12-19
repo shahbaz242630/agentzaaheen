@@ -42,6 +42,7 @@ connect:
       - "Open Credentials, Create credentials, OAuth client ID, type Web application."
       - "Under Authorised redirect URIs add the address shown below, exactly. Create, then copy the client ID and client secret."
       - "Paste both here and confirm with Windows Hello. Google then asks you to allow read-only access."
+      - "To send replies (Add sender): add gmail.send under Data access, then create a second OAuth client ID the same way and paste that one on Add sender, never the reader's."
       - "A personal Gmail in Testing mode signs out after 7 days: the card then says it needs reconnecting."
     deep_link: "https://console.cloud.google.com/apis/credentials"
   required_read_permissions:

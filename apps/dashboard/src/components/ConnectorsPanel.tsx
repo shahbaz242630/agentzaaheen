@@ -47,6 +47,7 @@ import {
   type OAuthResult,
   type OAuthReturn,
   type ProjectConnections,
+  type SenderClientInput,
 } from "../api";
 import { CONNECT_PROBLEM, WRITE_UNVERIFIED_NOTE, ago, connectProblem, writeUnverified } from "../format";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
@@ -325,6 +326,10 @@ function MailboxLine({ mailbox }: { mailbox: MailboxView }) {
 }
 
 // A mailbox's sender beside its reader (ADR-SEC-002): its status in plain words, and what to allow first.
+// A sender added before it had its own app (amendment c) was stopped by its daily check with this code.
+export const SENDER_OWN_APP = "email.sender_needs_own_app";
+const SENDER_OWN_APP_WORDS =
+  "Sending stopped: this sender was added with the reader's own app, which breaks both. Add it again with a separate app for sending.";
 const SENDER_WORDS: Record<string, string> = {
   live: "Sending is on: a reply leaves only when an owner or admin approves that exact email with their passkey.",
   failing: "Sending stopped: the provider no longer accepts the sender's access. Add the sender again.",
@@ -332,10 +337,12 @@ const SENDER_WORDS: Record<string, string> = {
   disconnected: "Sending is off. Replies can be copied and sent by hand.",
 };
 
+// The sender has an OAuth app of its own, never the reader's (ADR-SEC-002 amendment c): Microsoft merges every
+// permission of one app into every token of it, so one app for reading and sending widens both and breaks both.
 export function senderGuide(provider: string | null | undefined): string {
   return provider === "microsoft"
-    ? "To send replies: add the delegated permission Mail.Send to your app in Microsoft Entra (an admin may need to grant it), then sign in with this same mailbox."
-    : "To send replies: add the scope gmail.send to your OAuth consent screen's data access in Google Cloud, then sign in with this same mailbox.";
+    ? "To send replies: in Microsoft Entra register a second app (not the reader's) with only the delegated permissions Mail.Send, User.Read and offline_access (plus Mail.Send.Shared for shared mailboxes; an admin may need to grant them), then add it here and sign in with this same mailbox."
+    : "To send replies: add the scope gmail.send to your OAuth consent screen's data access in Google Cloud, create a second OAuth client ID (not the reader's), then add it here and sign in with this same mailbox.";
 }
 
 interface SenderProps {
@@ -343,7 +350,7 @@ interface SenderProps {
   where: string;
   busy: boolean;
   canSign: boolean;
-  onAdd: (shared: boolean) => void;
+  onAdd: (input: SenderClientInput) => void;
   onStop: () => void;
 }
 
@@ -357,21 +364,118 @@ export function sharedSenderWords(live: boolean, senderShared: boolean): string 
   return "Only the owner can tick this. Tick it only if your app also has the delegated Mail.Send.Shared permission and the signed-in person has Send As on each shared mailbox (Exchange admin centre).";
 }
 
-// Only on a live signed-in mailbox card: Add sender (a passkey, then the provider's sign-in) or Disconnect sender.
+// How a sender stands in plain words: its status, or why its daily check stopped it.
+function senderWords(sender: string, checkCode: string | null | undefined): string {
+  if (sender !== "live" && checkCode === SENDER_OWN_APP) return SENDER_OWN_APP_WORDS;
+  return SENDER_WORDS[sender] ?? sender;
+}
+
+// Only on a live signed-in mailbox card: Add sender opens the sender's own app (client ID, secret and, for
+// Outlook, its directory), then a passkey and the provider's sign-in; or Disconnect sender.
 function SenderLine({ service, where, busy, canSign, onAdd, onStop }: SenderProps) {
+  const ids = useId();
   const [shared, setShared] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [directory, setDirectory] = useState("");
   const mailbox = service.mailbox;
   if (service.write_proof !== "scopes" || service.status !== "live" || mailbox == null) return null;
   const sender = mailbox.sender ?? null;
   const live = sender === "live";
-  const offerShared = service.provider === "microsoft" && mailbox.shared_read === true;
+  const microsoft = service.provider === "microsoft";
+  const offerShared = microsoft && mailbox.shared_read === true;
+  const words = providerWords(service.provider);
+  const cleanId = clientId.trim();
+  const cleanSecret = clientSecret.trim();
+  const cleanDirectory = directory.trim().toLowerCase();
+  const wrong =
+    clientProblem(cleanId, cleanSecret, service.provider ?? "google") ??
+    (microsoft && cleanDirectory !== "" ? directoryProblem(cleanDirectory) : null);
+  const ready = cleanId !== "" && cleanSecret !== "" && wrong === null;
+  function add() {
+    if (!ready) return;
+    const input: SenderClientInput = { client_id: cleanId, client_secret: cleanSecret, shared: offerShared && shared };
+    if (microsoft && cleanDirectory !== "") input.tenant = cleanDirectory;
+    setClientSecret(""); // sent once: the box empties
+    onAdd(input);
+  }
   return (
     <div className="flex flex-col gap-1.5">
-      <p className="text-xs text-muted">{sender === null ? senderGuide(service.provider) : (SENDER_WORDS[sender] ?? sender)}</p>
+      <p className="text-xs text-muted">
+        {sender === null ? senderGuide(service.provider) : senderWords(sender, mailbox.sender_check_code)}
+      </p>
       {sender !== null && !live && <p className="text-xs text-muted">{senderGuide(service.provider)}</p>}
       {offerShared && live && <p className="text-xs text-muted">{sharedSenderWords(true, mailbox.sender_shared === true)}</p>}
-      {offerShared && !live && (
-        <div className="text-xs text-ink">
+      {!live && open && (
+        <form
+          className="flex flex-col gap-2"
+          aria-label={`The sender's own app for ${where}`}
+          onSubmit={(event) => {
+            event.preventDefault();
+            add();
+          }}
+        >
+          <div>
+            <label htmlFor={`${ids}-sender-id`} className={LABEL}>
+              Sender app's client ID
+            </label>
+            <input
+              id={`${ids}-sender-id`}
+              value={clientId}
+              onChange={(event) => {
+                setClientId(event.target.value);
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={words.clientHint}
+              className={FIELD_MONO}
+            />
+            <p className="mt-1 text-xs text-muted">A separate app from the reader's. Not secret: kept with the sender.</p>
+          </div>
+          {microsoft && (
+            <div>
+              <label htmlFor={`${ids}-sender-directory`} className={LABEL}>
+                Sender app's directory
+              </label>
+              <input
+                id={`${ids}-sender-directory`}
+                value={directory}
+                onChange={(event) => {
+                  setDirectory(event.target.value);
+                }}
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={253}
+                placeholder="Same as the reader's"
+                className={FIELD_MONO}
+              />
+              <p className="mt-1 text-xs text-muted">Leave it empty to use the reader's directory.</p>
+            </div>
+          )}
+          <div>
+            <label htmlFor={`${ids}-sender-secret`} className={LABEL}>
+              Sender app's client secret
+            </label>
+            <input
+              id={`${ids}-sender-secret`}
+              type="password"
+              value={clientSecret}
+              onChange={(event) => {
+                setClientSecret(event.target.value);
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={MAX_SECRET}
+              aria-describedby={`${ids}-sender-check`}
+              className={FIELD_MONO}
+            />
+            <p id={`${ids}-sender-check`} aria-live="polite" className="mt-1 text-xs text-muted">
+              {wrong !== null ? <span className="text-ink">{wrong}</span> : "Sent once, locked in the vault, never shown again."}
+            </p>
+          </div>
+          {offerShared && (
+            <div className="text-xs text-ink">
           <label className="flex items-start gap-2">
             <input
               type="checkbox"
@@ -384,8 +488,27 @@ function SenderLine({ service, where, busy, canSign, onAdd, onStop }: SenderProp
             />
             Also reply from shared mailboxes
           </label>
-          <p className="mt-1 text-muted">{sharedSenderWords(false, false)}</p>
-        </div>
+              <p className="mt-1 text-muted">{sharedSenderWords(false, false)}</p>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setOpen(false);
+                setClientSecret("");
+              }}
+              className={BUTTON_GHOST}
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={busy || !canSign || !ready} className={BUTTON_PRIMARY}>
+              <ScanFace className="size-4" aria-hidden="true" />
+              Confirm with Windows Hello and sign in
+            </button>
+          </div>
+        </form>
       )}
       <div className="flex flex-wrap gap-2">
         {live ? (
@@ -394,18 +517,20 @@ function SenderLine({ service, where, busy, canSign, onAdd, onStop }: SenderProp
             Disconnect sender
           </button>
         ) : (
-          <button
-            type="button"
-            disabled={busy || !canSign}
-            aria-label={`Add sender for ${where}`}
-            onClick={() => {
-              onAdd(offerShared && shared);
-            }}
-            className={BUTTON_GHOST}
-          >
-            <Send className="size-3.5" aria-hidden="true" />
-            Add sender
-          </button>
+          !open && (
+            <button
+              type="button"
+              disabled={busy || !canSign}
+              aria-label={`Add sender for ${where}`}
+              onClick={() => {
+                setOpen(true);
+              }}
+              className={BUTTON_GHOST}
+            >
+              <Send className="size-3.5" aria-hidden="true" />
+              Add sender
+            </button>
+          )
         )}
       </div>
     </div>
@@ -585,7 +710,7 @@ interface GridProps {
   onStart: (start: Start) => void;
   onDisconnect: (project: ProjectConnections, service: ConnectService) => void;
   onRemove: (project: ProjectConnections, service: ConnectService) => void;
-  onAddSender: (project: ProjectConnections, service: ConnectService, shared: boolean) => void;
+  onAddSender: (project: ProjectConnections, service: ConnectService, input: SenderClientInput) => void;
   onStopSender: (project: ProjectConnections, service: ConnectService) => void;
 }
 
@@ -691,8 +816,8 @@ function Grid({ page, busy, canSign, onStart, onDisconnect, onRemove, onAddSende
                         where={where}
                         busy={busy}
                         canSign={canSign}
-                        onAdd={(shared) => {
-                          onAddSender(project, service, shared);
+                        onAdd={(input) => {
+                          onAddSender(project, service, input);
                         }}
                         onStop={() => {
                           onStopSender(project, service);
@@ -1882,16 +2007,16 @@ export function ConnectorsPanel({ canSign, navigate, startWith = null }: Props) 
             `${service.display_name} is disconnected from ${project.name}.${needsKey(service) ? " Its key was deleted." : ""}`,
           );
         }}
-        onAddSender={(project, service, shared) => {
+        onAddSender={(project, service, input) => {
           // Windows Hello signs adding a sender to this mailbox; then the browser goes to the provider's sign-in,
           // which comes back through the same finish as Connect. Nothing is kept until the grant is proven.
           setBusy(true);
           setProblem(null);
           setDone(null);
           withPasskeyIfNeeded(
-            () => api.senderStart(project.slug, service.connector, undefined, shared),
-            () => api.senderOptions(project.slug, service.connector, shared),
-            (credential) => api.senderStart(project.slug, service.connector, credential, shared),
+            () => api.senderStart(project.slug, service.connector, input),
+            () => api.senderOptions(project.slug, service.connector, input),
+            (credential) => api.senderStart(project.slug, service.connector, input, credential),
           ).then(
             (url) => {
               (navigate ?? leaveFor)(url);

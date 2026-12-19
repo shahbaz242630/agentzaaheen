@@ -114,8 +114,13 @@ def new(**kw: Any) -> NewSend:  # each field named
     return NewSend(**fields)
 
 
-def sealed(scope: _Scope, *, connector: str = "gmail", workspace: UUID | None = None) -> SealedRow:
-    slot = SlotKey(scope.tenant_id, workspace or scope.workspace, connector, "oauth_sender", "production")
+SENDER_ID = "5" * 12 + "-" + "s" * 32 + ".apps.example"  # a made-up sender app (ADR-SEC-002 amendment c)
+
+
+def sealed(
+    scope: _Scope, *, connector: str = "gmail", workspace: UUID | None = None, name: str = "oauth_sender"
+) -> SealedRow:
+    slot = SlotKey(scope.tenant_id, workspace or scope.workspace, connector, name, "production")
     return SealedRow(slot, 1, "key", b"w" * 60, b"c" * 40, AT, "read_write")
 
 
@@ -172,21 +177,32 @@ def test_a_sender_is_kept_only_beside_a_live_reader_and_audited_in_the_same_tran
     scope = _Scope(conn)
     senders = EmailSenders(cast(Scoped, scope))
     kept = run(senders.connect("gmail", address="support@example.com", sealed=sealed(scope), by="user:x",
-                               at=AT, audit=audit(scope)))  # fmt: skip
+                               at=AT, audit=audit(scope), client_id=SENDER_ID))  # fmt: skip
     assert kept is False
     assert conn.ran("sealed_secrets") == []
     assert conn.ran("audit_log") == []
     conn = _Conn({"FROM agentzaaheen.workspace_connectors": 1})
     scope = _Scope(conn)
+    secret = sealed(scope, name="oauth_sender_secret")
     kept = run(EmailSenders(cast(Scoped, scope)).connect(
         "gmail", address="support@example.com", sealed=sealed(scope), by="user:x", at=AT, audit=audit(scope),
+        client_id=SENDER_ID, tenant="organizations", more_keys=(secret,),
     ))  # fmt: skip
     assert kept is True
     order = [sql for sql, _ in conn.calls]
-    assert any("INSERT INTO agentzaaheen.sealed_secrets" in sql for sql in order)
+    assert sum("INSERT INTO agentzaaheen.sealed_secrets" in sql for sql in order) == 2  # token and secret
     upsert = conn.ran("INSERT INTO agentzaaheen.email_senders")[0]
-    # the last value: shared_send (0066)
-    assert upsert[2:] == ("gmail", "support@example.com", "user:x", AT, "email.sender_ok", False)
+    # then shared_send (0066), and the sender's own app: its client id and directory (0068)
+    assert upsert[2:] == (
+        "gmail",
+        "support@example.com",
+        "user:x",
+        AT,
+        "email.sender_ok",
+        False,
+        SENDER_ID,
+        "organizations",
+    )
     assert "audit_log" in order[-1]
 
 
@@ -195,6 +211,10 @@ def test_a_sender_slot_of_another_workspace_or_connector_is_refused() -> None:
     senders = EmailSenders(cast(Scoped, scope))
     with pytest.raises(StoreError, match="another workspace"):
         run(senders.connect("gmail", address="a@example.com", sealed=sealed(scope, connector="outlook"),
+                            by="user:x", at=AT, audit=audit(scope), client_id=SENDER_ID))  # fmt: skip
+    with pytest.raises(StoreError, match="another workspace"):  # its app's secret too
+        run(senders.connect("gmail", address="a@example.com", sealed=sealed(scope), client_id=SENDER_ID,
+                            more_keys=(sealed(scope, workspace=uuid4(), name="oauth_sender_secret"),),
                             by="user:x", at=AT, audit=audit(scope)))  # fmt: skip
     with pytest.raises(StoreError, match="another workspace"):
         run(senders.rotate_token("gmail", sealed(scope, workspace=uuid4())))
@@ -202,6 +222,9 @@ def test_a_sender_slot_of_another_workspace_or_connector_is_refused() -> None:
     with pytest.raises(StoreError, match="another workspace"):
         run(senders.stop("gmail", "disconnected", slot=other, by="user:x", at=AT, code="email.x",
                          audit=audit(scope)))  # fmt: skip
+    with pytest.raises(StoreError, match="another workspace"):
+        run(senders.stop("gmail", "disconnected", slot=None, more_slots=(other,), by="user:x", at=AT,
+                         code="email.x", audit=audit(scope)))  # fmt: skip
 
 
 def test_stopping_a_sender_deletes_its_token_and_audits_or_writes_nothing() -> None:

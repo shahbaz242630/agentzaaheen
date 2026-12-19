@@ -30,7 +30,10 @@ approves one ``email.draft`` proposal (an ``email_reply``) on the drafts page.
 4. **The passkey.** That person's own passkey signs
    ``step:email:{action-id}:{sha256(recipient, subject, body, thread ref)}``: one
    touch sends exactly that email once.
-5. **Again, with the network, before any send.** Both tokens refreshed and their
+5. **Again, with the network, before any send.** Both tokens refreshed, each with its
+   own OAuth app (the reader's client and secret for the reader; the sender's own client,
+   directory and secret for the sender, ADR-SEC-002 amendment c: a sender added before
+   it had its own app is ``email.sender_needs_own_app`` and must be added again), and their
    scopes still exactly the reader's and the sender's, with ``Mail.Send.Shared``
    exactly when the sender opted in (a wider sender is stopped at once and its token
    deleted); the thread not answered from our mailbox (or that shared mailbox) since
@@ -73,6 +76,7 @@ from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.email_connect import (
     REFRESH_SLOT,
     SECRET_SLOT,
+    SENDER_SECRET_SLOT,
     SENDER_SLOT,
     TOKEN_DAYS,
     OAuthProvider,
@@ -103,6 +107,8 @@ from agentzaaheen.core.store.email import Mailboxes
 from agentzaaheen.core.store.email_sends import EmailSenders, EmailSends, NewSend, ReplyTarget, SendRow
 
 SEVERE = "L4"
+READER_SLOTS = (REFRESH_SLOT, SECRET_SLOT)  # the reader's refresh token, then its app's client secret
+SENDER_SLOTS = (SENDER_SLOT, SENDER_SECRET_SLOT)  # the sender's, then its own app's (ADR-SEC-002 amendment c)
 SETTLE_AFTER = timedelta(
     minutes=2
 )  # a maybe is looked for in the thread from the reader's next poll after this
@@ -154,6 +160,8 @@ class SendCode(StrEnum):
     SENDER_SCOPES = "email.sender_scopes_changed"
     READER_REFUSED = "email.reconnect_needed"
     SENDER_REFUSED = "email.sender_refresh_refused"
+    # A sender added before it had an OAuth app of its own (ADR-SEC-002 amendment c): it must be added again.
+    SENDER_OWN_APP = "email.sender_needs_own_app"
     UNREACHABLE = "email.provider_unreachable"
     ALREADY_ANSWERED = "email.already_answered"
     THREAD_UNREADABLE = "email.thread_unreadable"
@@ -235,6 +243,9 @@ SAYS: dict[SendCode, str] = {
     "so nothing was sent. Reconnect it on the Connectors tab.",
     SendCode.SENDER_REFUSED: "The provider refused the sender's access (it was revoked or expired), so "
     "nothing was sent. Add the sender again on the Connectors tab.",
+    SendCode.SENDER_OWN_APP: "This mailbox's sender was added with the reader's own app, which breaks both, "
+    "so it cannot send. Disconnect the sender on the Connectors tab and add it again with a separate app for "
+    f"sending (see the set-up guide). {_COPY}",
     SendCode.UNREACHABLE: "The email provider could not be reached to check the thread, so nothing was sent. "
     "Try again in a few minutes.",
     SendCode.ALREADY_ANSWERED: "Someone already replied in this conversation from the mailbox since this "
@@ -359,6 +370,8 @@ class _Ready:
     reply: ReplyMail
     tenant: str | None  # the Microsoft directory of the connection (None for Google)
     client_id: str
+    sender_client_id: str = ""  # the sender's own OAuth app (ADR-SEC-002 amendment c)
+    sender_tenant: str | None = None  # its Microsoft directory (None for Google)
     shared: bool = False  # the reader asked for the shared-mailbox permission too (ADR-SEC-020)
     shared_send: bool = False  # the sender asked for Mail.Send.Shared too (ADR-SEC-002 amendment b)
 
@@ -583,6 +596,8 @@ class EmailSending:
         client_id = None if row is None else row.settings.get("client_id")
         if row is None or row.status != "live" or mailbox is None or not isinstance(client_id, str):
             return SendCode.READER_NOT_LIVE
+        if sender.client_id is None:  # added with the reader's own app, before amendment c
+            return SendCode.SENDER_OWN_APP
         if sender.address != mailbox.address:
             return SendCode.SENDER_MISMATCH
         shared = await self._shared_refusal(workspace_id, plan.kind, sender.shared_send, target)
@@ -602,7 +617,8 @@ class EmailSending:
         )
         tenant = row.settings.get("tenant")
         directory = tenant if isinstance(tenant, str) else None
-        return _Ready(action, target, reply, directory, client_id, shared=mailbox.shared_read,
+        return _Ready(action, target, reply, directory, client_id, sender_client_id=sender.client_id,
+                      sender_tenant=sender.tenant, shared=mailbox.shared_read,
                       shared_send=sender.shared_send)  # fmt: skip
 
     async def _shared_refusal(
@@ -645,26 +661,33 @@ class EmailSending:
         plan = self._plans(ready.target.connector)
         if plan is None:  # pragma: no cover  # checked before the passkey
             return SendCode.NO_SENDER
-        reader = await self._refreshed(workspace_id, plan, ready.client_id, ready.tenant, REFRESH_SLOT)
+        reader = await self._refreshed(workspace_id, plan, ready.client_id, ready.tenant, READER_SLOTS)
         if not isinstance(reader, TokenGrant):
             return reader
         wanted = asked_scopes(plan.reader_scopes, plan.shared_scopes, opted_in=ready.shared)
         if judge_grant(plan.kind, wanted, reader.scopes) is not ScopeVerdict.EXACT:
             return SendCode.READER_SCOPES
-        sender = await self._sender_token(
-            workspace_id, plan, ready.client_id, ready.tenant, now, shared=ready.shared_send
+        sender = await self._sender_token(  # the sender's own app, never the reader's (amendment c)
+            workspace_id, plan, ready.sender_client_id, ready.sender_tenant, now, shared=ready.shared_send
         )
         if isinstance(sender, SendCode):
             return sender
         return reader.access_token, sender
 
-    async def _refreshed(
-        self, workspace_id: UUID, plan: SendPlan, client_id: str, tenant: str | None, slot: str
+    async def _refreshed(  # where, which, its app (client and directory), its two slots
+        self,
+        workspace_id: UUID,
+        plan: SendPlan,
+        client_id: str,
+        tenant: str | None,
+        slots: tuple[str, str],
     ) -> TokenGrant | SendCode:
+        """A fresh grant from one app's refresh token and client secret (``slots``: token, then secret)."""
+        slot, secret_slot = slots
         refused = SendCode.READER_REFUSED if slot == REFRESH_SLOT else SendCode.SENDER_REFUSED
         connector = plan.connector
         refresh = await self._opener(self._slot(workspace_id, connector, slot))
-        secret = await self._opener(self._slot(workspace_id, connector, SECRET_SLOT))
+        secret = await self._opener(self._slot(workspace_id, connector, secret_slot))
         if refresh is None or secret is None:
             return refused
         try:
@@ -690,7 +713,7 @@ class EmailSending:
         ``shared``: the sender asked for ``Mail.Send.Shared`` too (ADR-SEC-002 amendment b): then exactly that
         set, both ways (one too many without the choice, missing with it).
         """
-        grant = await self._refreshed(workspace_id, plan, client_id, tenant, SENDER_SLOT)
+        grant = await self._refreshed(workspace_id, plan, client_id, tenant, SENDER_SLOTS)
         senders = EmailSenders(self._scope(workspace_id))
         connector = plan.connector
         if grant is SendCode.SENDER_REFUSED:
@@ -741,7 +764,9 @@ class EmailSending:
         verdict: ScopeVerdict | None = None,
     ) -> None:
         """Stop a sender (a wider grant: its token deleted at once), audited ``email.sender_stopped``."""
-        slot = self._slot(workspace_id, connector, SENDER_SLOT) if status == "refused_now_writes" else None
+        wider = status == "refused_now_writes"
+        slot = self._slot(workspace_id, connector, SENDER_SLOT) if wider else None
+        more = (self._slot(workspace_id, connector, SENDER_SECRET_SLOT),) if wider else ()
         draft = self._draft(workspace_id, "email.sender_stopped", code, SENDER, f"connector:{connector}", now,
                             status=status, scopes=None if verdict is None else verdict.value)  # fmt: skip
         await EmailSenders(self._scope(workspace_id)).stop(
@@ -752,6 +777,7 @@ class EmailSending:
             at=now,
             code=code.value,
             audit=self._ledger.chained(draft),
+            more_slots=more,
         )
         say(self._log, "email_sender_stopped", source=connector, verdict=status, code=code.value)
 
@@ -891,14 +917,17 @@ class EmailSending:
             return None
         if sender.last_check_at is not None and now - sender.last_check_at < CHECK_EVERY:
             return None
-        row = await Connections(scope).get(connector)
-        client_id = None if row is None else row.settings.get("client_id")
-        if row is None or not isinstance(client_id, str):
+        if await Connections(scope).get(connector) is None:  # no reader: its sender stops with it
             return None
-        tenant = row.settings.get("tenant")
-        directory = tenant if isinstance(tenant, str) else None
-        token = await self._sender_token(
-            workspace_id, plan, client_id, directory, now, shared=sender.shared_send
+        if sender.client_id is None:  # added with the reader's own app (before amendment c): add it again
+            await self._stop_sender(
+                workspace_id, connector, status="failing", code=SendCode.SENDER_OWN_APP, now=now
+            )
+            return SendCode.SENDER_OWN_APP
+        token = (
+            await self._sender_token(  # the sender's own app, never the reader's (ADR-SEC-002 amendment c)
+                workspace_id, plan, sender.client_id, sender.tenant, now, shared=sender.shared_send
+            )
         )
         if isinstance(token, SendCode):  # unreachable is not counted: it is tried again on the next poll
             return token

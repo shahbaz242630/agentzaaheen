@@ -891,6 +891,9 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
   // Made up at run time, split so no scanner reads them as a real client id or secret.
   const CLIENT_ID = "4".repeat(12) + "-" + "k".repeat(32) + ".apps.google" + "usercontent.com";
   const SECRET = "fake-client-" + "z".repeat(20);
+  // The sender's own OAuth app (ADR-SEC-002 amendment c): made up, never the reader's.
+  const SENDER_ID = "5".repeat(12) + "-" + "s".repeat(32) + ".apps.google" + "usercontent.com";
+  const SENDER_SECRET = "fake-sender-secret-" + "q".repeat(16);
   const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
   const SIGN_IN = "https://accounts.google.com/o/oauth2/v2/auth?state=" + "s".repeat(43);
   const MAIL_GUIDE: ConnectGuide = {
@@ -1150,8 +1153,16 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     });
     render(<ConnectorsPanel canSign navigate={navigate} />);
     expect(await screen.findByText(/add the scope gmail\.send/)).toBeInTheDocument();
+    expect(screen.getByText(/create a second OAuth client ID \(not the reader's\)/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Disconnect sender/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Add sender for Gmail on Eva" }));
+    // The sender's own OAuth app (ADR-SEC-002 amendment c): nothing is sent until both look right.
+    const confirm = screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" });
+    expect(confirm).toBeDisabled();
+    expect(screen.queryByLabelText("Sender app's directory")).toBeNull(); // Google has none
+    await userEvent.type(screen.getByLabelText("Sender app's client ID"), SENDER_ID);
+    await userEvent.type(screen.getByLabelText("Sender app's client secret"), SENDER_SECRET);
+    await userEvent.click(confirm);
     await waitFor(() => {
       expect(navigate).toHaveBeenCalledWith(SIGN_IN);
     });
@@ -1160,8 +1171,10 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       "/api/connections/eva/gmail/sender/options",
       "/api/connections/eva/gmail/sender/start",
     ]);
-    expect(sent(fetch)[1]?.body).toEqual({ shared: false });
-    expect(sent(fetch)[2]?.body).toEqual({ credential: SIGNED, shared: false });
+    const app = { client_id: SENDER_ID, client_secret: SENDER_SECRET, shared: false };
+    expect(sent(fetch)[1]?.body).toEqual(app);
+    expect(sent(fetch)[2]?.body).toEqual({ ...app, credential: SIGNED });
+    expect(document.body.innerHTML).not.toContain(SENDER_SECRET); // the box emptied once sent
     expect(screen.queryByRole("checkbox", { name: "Also reply from shared mailboxes" })).toBeNull(); // Gmail: none
     cleanup();
     const stopped = serve({
@@ -1189,13 +1202,50 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     render(<ConnectorsPanel canSign />);
     expect(await screen.findByText(/wider than sending/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Add sender for Gmail on Eva" }));
+    await userEvent.type(screen.getByLabelText("Sender app's client ID"), SENDER_ID);
+    await userEvent.type(screen.getByLabelText("Sender app's client secret"), SENDER_SECRET);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.sender_needs_reader"));
+  });
+
+  it("refuses the reader's own app for sending, and says an old sender must be added again (ADR-SEC-002 c)", async () => {
+    browser();
+    const fetch = serve({
+      "GET /api/connections": [[200, page(MAIL_LIVE)]],
+      "POST /api/connections/eva/gmail/sender/start": [[422, { detail: "connect.sender_same_app" }]],
+    });
+    render(<ConnectorsPanel canSign />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add sender for Gmail on Eva" }));
+    await userEvent.type(screen.getByLabelText("Sender app's client ID"), "not-a-client-id");
+    expect(screen.getByText(/should end \.apps\.googleusercontent\.com/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" })).toBeDisabled();
+    await userEvent.clear(screen.getByLabelText("Sender app's client ID"));
+    await userEvent.type(screen.getByLabelText("Sender app's client ID"), CLIENT_ID); // the reader's own
+    await userEvent.type(screen.getByLabelText("Sender app's client secret"), SENDER_SECRET);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Use a separate app for sending: one app for reading and sending breaks both. See the set-up guide.",
+    );
+    expect(sent(fetch).map((s) => s.path)).toEqual(["/api/connections/eva/gmail/sender/start"]);
+    cleanup();
+    serve({ "GET /api/connections": [[200, page(MAIL_LIVE)]] });
+    render(<ConnectorsPanel canSign />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add sender for Gmail on Eva" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Sender app's client ID")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add sender for Gmail on Eva" })).toBeInTheDocument();
+    cleanup();
+    const old = { ...MAIL_LIVE, mailbox: { ...MAILBOX, sender: "failing", sender_check_code: "email.sender_needs_own_app" } };
+    serve({ "GET /api/connections": [[200, page(old)]] });
+    render(<ConnectorsPanel canSign />);
+    expect(await screen.findByText(/added with the reader's own app, which breaks both/)).toBeInTheDocument();
   });
 });
 
 describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)", () => {
   // Made up at run time: GUID-shaped but all repeated digits, never a real app or directory.
   const CLIENT_ID = "0000aaaa-11bb-4cc2-8dd3-" + "e".repeat(6) + "4".repeat(6);
+  const SENDER_GUID = "0000bbbb-22cc-4dd3-8ee4-" + "f".repeat(6) + "5".repeat(6); // the sender's own app
   const DIRECTORY = "00000000-1111-4111-8111-" + "1".repeat(12);
   const SECRET = "fake~entra." + "s".repeat(30);
   const SCOPES = ["https://graph.microsoft.com/Mail.Read", "https://graph.microsoft.com/User.Read", "offline_access"];
@@ -1318,16 +1368,44 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
       "POST /api/connections/eva/outlook/sender/options": [OPTIONS],
     });
     render(<ConnectorsPanel canSign navigate={navigate} />);
-    const tick = await screen.findByRole("checkbox", { name: "Also reply from shared mailboxes" });
+    await userEvent.click(await screen.findByRole("button", { name: "Add sender for Outlook on Eva" }));
+    const tick = screen.getByRole("checkbox", { name: "Also reply from shared mailboxes" });
     expect(tick).not.toBeChecked();
     expect(screen.getByText(/Mail\.Send\.Shared permission and the signed-in person has Send As/)).toBeInTheDocument();
     await userEvent.click(tick);
-    await userEvent.click(screen.getByRole("button", { name: "Add sender for Outlook on Eva" }));
+    // The sender's own Entra app (ADR-SEC-002 amendment c); its directory left empty: the reader's.
+    expect(screen.getByLabelText("Sender app's directory")).toHaveAttribute("placeholder", "Same as the reader's");
+    await userEvent.type(screen.getByLabelText("Sender app's client ID"), SENDER_GUID);
+    await userEvent.type(screen.getByLabelText("Sender app's client secret"), SECRET);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" }));
     await waitFor(() => {
       expect(navigate).toHaveBeenCalledWith(SIGN_IN);
     });
-    expect(sent(fetch)[1]?.body).toEqual({ shared: true });
-    expect(sent(fetch)[2]?.body).toEqual({ credential: SIGNED, shared: true });
+    const app = { client_id: SENDER_GUID, client_secret: SECRET, shared: true };
+    expect(sent(fetch)[1]?.body).toEqual(app);
+    expect(sent(fetch)[2]?.body).toEqual({ ...app, credential: SIGNED });
+    cleanup();
+    const typed = serve({
+      "GET /api/connections": [[200, page(plain)]],
+      "POST /api/connections/eva/outlook/sender/start": [NEEDS, [200, { url: SIGN_IN }]],
+      "POST /api/connections/eva/outlook/sender/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign navigate={navigate} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add sender for Outlook on Eva" }));
+    expect(screen.getByText(/register a second app \(not the reader's\)/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Sender app's client ID"), SENDER_GUID);
+    await userEvent.type(screen.getByLabelText("Sender app's directory"), "not a directory");
+    expect(screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" })).toBeDisabled();
+    await userEvent.clear(screen.getByLabelText("Sender app's directory"));
+    await userEvent.type(screen.getByLabelText("Sender app's directory"), DIRECTORY);
+    await userEvent.type(screen.getByLabelText("Sender app's client secret"), SECRET);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" }));
+    await waitFor(() => {
+      expect(sent(typed)).toHaveLength(3);
+    });
+    expect(sent(typed)[2]?.body).toEqual({
+      client_id: SENDER_GUID, client_secret: SECRET, tenant: DIRECTORY, shared: false, credential: SIGNED,
+    });
     cleanup();
     const replying = { ...reads, mailbox: { ...reads.mailbox, sender: "live", sender_check_code: "email.sender_ok", sender_shared: true } };
     serve({ "GET /api/connections": [[200, page(replying)]] });
