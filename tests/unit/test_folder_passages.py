@@ -193,7 +193,7 @@ def test_folder_passages_get_only_the_room_our_documents_left() -> None:
 
 def test_our_documents_and_a_folders_together_stay_within_the_cap() -> None:
     chat, folders = FakeChat(), FakeFolders()
-    big = FakeKnowledge("orchid " * 100, count=8)  # 700 characters each: only three fit
+    big = FakeKnowledge("orchid " * 130, count=8)  # 910 characters each: only three fit
     app = create_app(SamplePortfolio(NOW), chat=chat, knowledge=big, folder_passages=folders)
     answer = TestClient(app, base_url="http://127.0.0.1").post(
         "/api/workspaces/eva/chat", json=QUESTION, headers=OURS

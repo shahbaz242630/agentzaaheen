@@ -842,12 +842,27 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Check that the database is running; the next chain run is reviewed again.",
         explains="code",
     ),
+    "chain_review_crashed": LogEvent(
+        "error",
+        what="The Board reviewer's note on an agent chain run of {workspace} stopped with an unexpected "
+        "{kind} error (chain run {run_id}).",
+        why="Something in our own code went wrong; the run's result itself is kept on its task and the "
+        "chain still finished.",
+        next="Read the lines just before this one; the next chain run is reviewed again.",
+    ),
     "board_review_refused": LogEvent(
         "info",
         what="A review for {model} was not sent: the model gate refused it.",
         why="Every cloud call is checked first for secrets, customer data and the monthly spend cap; "
         "nothing is trimmed and nothing goes to another model instead.",
         explains="code",
+    ),
+    "board_review_crashed": LogEvent(
+        "warning",
+        what="The Board reviewer's call stopped with an unexpected {kind} error.",
+        why="A timeout or dropped connection the model client did not name, or an answer that could not "
+        "be read; the result still lands, marked not reviewed (review.unreachable).",
+        next="If it repeats, read the lines just before this one; the next chain run is reviewed again.",
     ),
     "board_review_unreachable": LogEvent(
         "warning",

@@ -109,7 +109,7 @@ class LaptopScout:
         self._keys = keys
         self._model = model
         self._model_id = model_id
-        self._roles = tuple(RoleBrief(p.id, p.title, p.mission) for p in library.packs)
+        self._roles = tuple(RoleBrief(p.id, p.title, p.mission) for p in library.offered)
         self._profiles = profiles
         self._transport = transport
         self._turns = asyncio.Lock()  # one model answer at a time

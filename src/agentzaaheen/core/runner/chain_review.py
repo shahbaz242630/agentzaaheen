@@ -23,6 +23,10 @@ changes anything; an owner or admin accepts the result or sets it aside.
   "Review failed" (``review.bad_answer``). Output is capped (800 tokens).
 - With no key, or the month's budget used up, the result still lands, with the
   note "Not reviewed: ..." (``review.no_model``, ``review.no_budget``).
+- Any other failure of the call (a timeout or dropped line the model client did
+  not name, a bug) is logged
+  (``board_review_crashed``, its kind only) and kept as ``review.unreachable``:
+  the review never ends the chain run. A cancelled task is never caught.
 
 Every review is kept (``chain_reviews``, one per run), audited
 (``chain.reviewed`` or ``chain.review_skipped`` with its code) and said on the
@@ -51,6 +55,7 @@ from agentzaaheen.core.store import (
     ChainReview,
     ChainReviews,
     ReviewVerdict,
+    StoreError,
     WorkspaceRow,
 )
 from agentzaaheen.core.store.chain_reviews import MAX_POINT, MAX_POINTS, MAX_SUMMARY
@@ -102,7 +107,7 @@ def parse_review(text: str) -> Review | None:
         raw = fenced.group(1)
     try:
         found = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: an answer nested thousands deep
         return None
     if not isinstance(found, dict) or set(found) != _KEYS:
         return None
@@ -267,6 +272,11 @@ class BoardReviewer:
                 reply = await asker.ask(self._rules, asked)
             except ReviewRefused as refused:
                 return _Asked(None, refused.code, model, cost)
+            except StoreError:
+                raise  # the database: the chain says the review was not kept (``chain_review_failed``)
+            except Exception as exc:  # noqa: BLE001  # a timeout or dropped line no one named: never the run's end
+                say(self._log, "board_review_crashed", kind=type(exc).__name__)
+                return _Asked(None, ReviewSkip.UNREACHABLE, model, cost)
             model, cost = reply.model, cost + reply.cost_micro
             found = None if reply.declined else parse_review(reply.text)
             if found is not None:

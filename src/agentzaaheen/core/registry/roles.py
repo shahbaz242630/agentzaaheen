@@ -12,6 +12,9 @@ so an agent can use only the tools the Chairman saw when he gave the role.
 A "Model" row that names no known model gives level 0 (plain code, no model),
 so an unclear pack can never reach a stronger model than intended.
 
+A pack the system uses itself (:data:`SYSTEM_ROLES`: the Board reviewer's rules
+for chain results) is in the library but never offered or given as an agent.
+
 Every file is read with the registry's safe reader (size cap, no links, UTF-8).
 A pack's ``version`` is the SHA-256 of its files' names and text, so the copy
 stored when a role is given to a workspace can be checked against it later.
@@ -48,6 +51,9 @@ _MISSION = re.compile(r"^## Mission\s*\n+(.+?)\s*$", re.MULTILINE)
 _TOOLS = re.compile(r"^\|\s*\*\*Tools\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")  # the gate's own tool-name shape
 MAX_ROLE_TOOLS = 20
+# Packs the system uses itself, never offered or given to a workspace as an agent: the Board reviewer's
+# rules for chain results (ADR-049 slice d, ``runner.chain_review.BOARD_REVIEWER``).
+SYSTEM_ROLES = frozenset({"board-reviewer"})
 
 
 @dataclass(frozen=True)
@@ -85,8 +91,17 @@ class RoleLibrary:
     problems: tuple[RoleProblem, ...]
 
     def get(self, role_id: str) -> RolePack | None:
-        """One pack by id, or ``None``."""
+        """One pack by id, or ``None`` (a system pack too: an agent already given one still shows)."""
         return next((p for p in self.packs if p.id == role_id), None)
+
+    @property
+    def offered(self) -> tuple[RolePack, ...]:
+        """The packs a workspace may be given as agents: all but the system's own (:data:`SYSTEM_ROLES`)."""
+        return tuple(p for p in self.packs if p.id not in SYSTEM_ROLES)
+
+    def offer(self, role_id: str) -> RolePack | None:
+        """One pack a workspace may be given, by id; ``None`` if unknown or the system's own."""
+        return None if role_id in SYSTEM_ROLES else self.get(role_id)
 
 
 def version_of(files: dict[str, str]) -> str:

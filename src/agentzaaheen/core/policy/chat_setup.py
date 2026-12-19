@@ -218,7 +218,7 @@ class ChatSetup:
         return () if offered else None
 
     async def _offer_agents(self, principal: Principal, chat: str | None) -> tuple[str, ...] | None:
-        packs = self._doors.library().packs
+        packs = self._doors.library().offered
         control = await self._doors.agent_control()
         choices: list[str] = []
         for workspace in self.projects(principal, chat):
@@ -252,7 +252,7 @@ class ChatSetup:
     async def _card_agent(self, _chat: str | None, target: str) -> str:
         slug, role_id = split_target(target)
         workspace = next((w for w in self._doors.workspaces() if w.slug == slug), None)
-        pack = self._doors.library().get(role_id)
+        pack = self._doors.library().offer(role_id)
         if workspace is None or pack is None:
             return "Add an agent to a project and switch it on."
         view = await (await self._doors.agent_control()).view(workspace.workspace_id)
@@ -302,7 +302,7 @@ class ChatSetup:
     ) -> str:
         workspace = await self.project_of(principal, chat, target)
         _, role_id = split_target(target)
-        pack = self._doors.library().get(role_id)
+        pack = self._doors.library().offer(role_id)
         if workspace is None:  # outside this person's walls now, or not this chat's project
             raise ActFailed(_ADD_FAILED[AgentVerdict.NOT_ALLOWED])
         if pack is None:

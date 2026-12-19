@@ -60,6 +60,7 @@ def _workspaces(test_db: ScratchDb) -> None:
 def library(tmp_path: Path) -> RoleLibrary:
     pack(tmp_path, "monitoring")
     pack(tmp_path, "sales", permission="Draft")
+    pack(tmp_path, "board-reviewer")  # the system's own reviewer: in the library, never given
     return load_roles(tmp_path)
 
 
@@ -84,6 +85,8 @@ def test_a_given_agent_starts_off_with_no_cap_and_a_frozen_copy_of_its_pack(
             await rules.give(EVA, "monitoring", **ME)
             again = await rules.give(EVA, "monitoring", **ME)
             unknown = await rules.give(EVA, "ceo", **ME)
+            system = await rules.give(EVA, "board-reviewer", **ME)
+            assert system is AgentVerdict.UNKNOWN_ROLE
             seen = await rules.view(EVA)
             stored = await RoleVersionRows(db.scoped(TENANT)).get("monitoring", seen.agents[0].agent.version)
             return seen, again, unknown, None if stored is None else stored.files

@@ -146,6 +146,7 @@ def stand_ins(monkeypatch: pytest.MonkeyPatch) -> None:
 def doors(tmp_path: Path) -> _Doors:
     pack(tmp_path, "monitoring")
     pack(tmp_path, "sales", permission="Draft")
+    pack(tmp_path, "board-reviewer")  # the system's own reviewer: never offered or added from the chat
     return _Doors(load_roles(tmp_path))
 
 

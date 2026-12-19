@@ -21,6 +21,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from agentzaaheen.core.api.knowledge import MAX_DOCUMENT_CHARS
 from agentzaaheen.core.store import Database, DatabaseSettings, KnowledgeRows, StoreError, StoreErrorCode
 from tests import sample_install
 from tests.integration.conftest import connect_as, run
@@ -465,7 +466,7 @@ def test_the_test_set_scores_only_what_the_chat_would_send(
             await rows(db, "zaaheen").replace(
                 "README.md",
                 SHA_A,
-                [("Zaaheen", "One private memory for all your AI apps. " + "More words. " * 250)],
+                [("Zaaheen", "One private memory for all your AI apps. " + "More words. " * 300)],
                 at=NOW,
             )
         finally:
@@ -488,7 +489,7 @@ def test_the_test_set_scores_only_what_the_chat_would_send(
     assert knowledge_check.main(argv) == 1
     out = capsys.readouterr().out
     assert "MISS [zaaheen] which private memory?" in out
-    assert "cut (over 2,500 characters): README.md | Zaaheen" in out
+    assert f"cut (over {MAX_DOCUMENT_CHARS:,} characters): README.md | Zaaheen" in out
     assert "MISS [zaaheen] switch off the analytics agent" in out
     assert "no documents searched: it asks the chat to do something on the dashboard" in out
     assert "score 0/2 by words (pass mark 1)" in out

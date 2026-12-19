@@ -21,14 +21,19 @@ from agentzaaheen.core.api.knowledge import (
     COMPANY_DOCUMENTS,
     JOIN,
     MAX_DOCUMENT_CHARS,
+    MAX_HEADING_CHARS,
+    PRODUCT_DOCUMENTS,
     Documents,
     document_labels,
     documents_text,
     fitted,
+    heading_line,
     with_documents,
 )
 from agentzaaheen.core.llm_gateway import ChatReply, Exchange
+from agentzaaheen.core.sdk.docs import MAX_PIECE_CHARS, MAX_TITLE_CHARS
 from agentzaaheen.core.store import Passage, WorkspaceRow
+from agentzaaheen.core.store.knowledge import SHOWN
 from tests.unit.test_log_door_lines import lines
 from tools import dashboard
 from tools.dashboard_knowledge import (
@@ -74,7 +79,7 @@ def test_each_document_is_named_once() -> None:
 
 
 def test_only_the_best_passages_that_fit_are_sent_and_only_they_are_named() -> None:
-    long = [passage(f"doc{n}.md", "Part", "x" * 700) for n in range(5)]
+    long = [passage(f"doc{n}.md", "Part", "x" * 900) for n in range(5)]
     sent = Documents.of(long)
     assert len(sent.text) <= MAX_DOCUMENT_CHARS
     assert sent.labels == ("Document: doc0.md", "Document: doc1.md", "Document: doc2.md")
@@ -82,8 +87,33 @@ def test_only_the_best_passages_that_fit_are_sent_and_only_they_are_named() -> N
     assert sent.text == documents_text(long[:3])  # whole passages, best first, marked as before
 
 
+def test_the_search_s_best_passages_always_fit_even_with_the_longest_paths_titles_and_bodies() -> None:
+    # Was a flat 2,500 characters: two long-named passages of 700 filled it and the third, found by the
+    # search, was never sent (two of the Board's test questions missed so on the server, 19 Dec 2026).
+    worst = [
+        passage(f"{n}/{'d' * 190}.md", "T" * MAX_TITLE_CHARS, "x" * MAX_PIECE_CHARS) for n in range(SHOWN)
+    ]
+    for kind in (PRODUCT_DOCUMENTS, COMPANY_DOCUMENTS):
+        sent = Documents.of(worst, kind)
+        assert len(sent.labels) == SHOWN
+        assert len(sent.text) <= MAX_DOCUMENT_CHARS
+        assert all(p.body in sent.text for p in worst)  # every word of every passage, nothing cut
+
+
+def test_a_long_title_is_shortened_in_the_heading_line_but_the_path_never_is() -> None:
+    long = passage("docs/" + "p" * 190 + ".md", "Guide > " + "T" * 290)
+    line = heading_line(long)
+    assert len(line) == MAX_HEADING_CHARS
+    assert line.startswith(f"[{long.source}] Guide > T")
+    assert line.endswith("… (read 2026-10-29)")
+    assert heading_line(passage("README.md")) == "[README.md] Zaaheen > Features (read 2026-10-29)"
+    no_room = passage("x" * 400 + ".md", "Title")  # a path longer than any kept one: no title at all
+    assert heading_line(no_room) == f"[{no_room.source}]  (read 2026-10-29)"
+
+
 def test_a_passage_too_long_for_the_room_ends_what_is_sent_even_if_a_later_one_is_short() -> None:
-    found = [passage("a.md", "A", "short"), passage("b.md", "B", "x" * 3000), passage("c.md", "C", "short")]
+    big = "x" * MAX_DOCUMENT_CHARS
+    found = [passage("a.md", "A", "short"), passage("b.md", "B", big), passage("c.md", "C", "short")]
     assert Documents.of(found).labels == ("Document: a.md",)
     assert Documents.of(found, room=10) == Documents()
 
@@ -198,7 +228,7 @@ def test_a_projects_chat_never_gets_our_own_documents() -> None:
 
 class ManyFound(FakeCompany):
     async def search(self, question: str) -> list[Passage]:
-        return [passage(f"docs/{n}.md", "Part", "z" * 700) for n in range(6)]
+        return [passage(f"docs/{n}.md", "Part", "z" * 900) for n in range(6)]
 
 
 def test_the_boards_chat_sends_at_most_the_cap_of_our_own_documents() -> None:

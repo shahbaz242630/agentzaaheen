@@ -495,6 +495,10 @@ class ChainRuns:
             say(self._log, "chain_review_failed", workspace=workspace.slug, run_id=str(link.chain_run),
                 code=exc.code.value)  # fmt: skip
             return
+        except Exception as exc:  # noqa: BLE001  # never ends the run; a cancelled task is not caught
+            say(self._log, "chain_review_crashed", workspace=workspace.slug, run_id=str(link.chain_run),
+                kind=type(exc).__name__)  # fmt: skip
+            return
         if review is not None:
             await self._note(workspace, end, WorkStep.CHAIN_REVIEWED, review_note(chain, review))
 

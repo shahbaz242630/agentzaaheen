@@ -204,7 +204,7 @@ class AgentControl:
     ) -> AgentVerdict:
         """Give the workspace an agent for ``role_id``: a frozen copy of the pack, switched off, no cap."""
         now = self._clock()
-        pack = self._library.get(role_id)
+        pack = self._library.offer(role_id)
         if not authorize(principal.role, Operation.ASSIGN_AGENT, channel, step_up_at=None, now=now).allowed:
             verdict = AgentVerdict.NOT_ALLOWED
         elif pack is None:
@@ -237,7 +237,7 @@ class AgentControl:
         until one is set. The insert and the switch-on are one transaction.
         """
         now = self._clock()
-        pack = self._library.get(role_id)
+        pack = self._library.offer(role_id)
         may = all(
             authorize(principal.role, op, channel, step_up_at=step_up_at, now=now).allowed
             for op in (Operation.ASSIGN_AGENT, Operation.RESUME)

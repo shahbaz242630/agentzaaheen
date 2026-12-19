@@ -12,11 +12,13 @@ from pathlib import Path
 
 import pytest
 
+from agentzaaheen.core.api.agents import DashboardAgents
 from agentzaaheen.core.api.connector_reads import GITHUB_READ, PADDLE_READ, SUPABASE_READ
 from agentzaaheen.core.api.email_reads import EMAIL_READ
 from agentzaaheen.core.api.folder_passages import FOLDER_SEARCH
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
-from agentzaaheen.core.registry.roles import LINE_LIMITS, load_roles, version_of
+from agentzaaheen.core.registry.roles import LINE_LIMITS, SYSTEM_ROLES, load_roles, version_of
+from agentzaaheen.core.runner.chain_review import BOARD_REVIEWER
 from agentzaaheen.core.sdk import ModelLevel
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import dashboard, path_guard
@@ -72,6 +74,19 @@ def test_each_pack_is_a_complete_agent_within_the_limits(role_id: str) -> None:
     assert role.mission
     assert role.permission in {"read", "draft"}  # no starter role may act on its own
     assert role.tools <= KNOWN_TOOLS, role.tools - KNOWN_TOOLS
+
+
+def test_the_board_reviewer_is_shipped_but_never_offered_or_given_as_an_agent() -> None:
+    library = load_roles(STARTER_ROLES)
+    assert BOARD_REVIEWER in SYSTEM_ROLES
+    assert library.get(BOARD_REVIEWER) is not None  # its rules are still read by the reviewer
+    assert {p.id for p in library.offered} == STARTER_IDS - SYSTEM_ROLES
+    assert library.offer(BOARD_REVIEWER) is None
+    assert library.offer("monitoring") is library.get("monitoring")
+    assert library.offer("no-such-role") is None
+    assert BOARD_REVIEWER not in {
+        c.id for c in DashboardAgents.roles_of(library)
+    }  # the "+ Add an agent" list
 
 
 def test_models_are_what_each_card_says() -> None:
