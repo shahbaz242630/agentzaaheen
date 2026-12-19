@@ -20,6 +20,15 @@ from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.policy import AttemptLimiter
 from agentzaaheen.core.policy.access import Channel
 from agentzaaheen.core.policy.email_connect import (
+    GOOGLE_APPS,
+    MICROSOFT_PERSONAL_APPS,
+    MICROSOFT_WORK_APPS,
+    NO_REVOKE_CALL,
+    NO_TOKEN,
+    NOT_REVOKED,
+    READER_APP,
+    REVOKED,
+    SENDER_GONE_SAYS,
     OAuthControl,
     OAuthOutcome,
     OAuthPlan,
@@ -507,19 +516,84 @@ def test_an_outlook_sender_whose_address_cannot_be_read_is_refused() -> None:
 # ---- disconnecting the sender -------------------------------------------------------------------------
 
 
-def test_disconnecting_a_sender_deletes_its_token_at_once_without_a_passkey_or_a_revoke() -> None:
+def _disconnect(world: _World) -> OAuthOutcome:
+    return run(world.control.disconnect_sender("gmail", principal=ADMIN, channel=Channel.DASHBOARD, now=NOW))
+
+
+def _audit_details(world: _World, action: str) -> dict[str, object]:
+    [args] = [a for a in world.pool.audits() if a[4] == action]
+    details = args[10]
+    return dict(json.loads(details) if isinstance(details, str) else details)  # type: ignore[arg-type]
+
+
+def test_disconnecting_a_sender_with_its_own_app_revokes_it_at_google_then_deletes_its_token() -> None:
     world = _World(sender=sender_row("live"))
-    outcome = run(
-        world.control.disconnect_sender("gmail", principal=ADMIN, channel=Channel.DASHBOARD, now=NOW)
-    )
+    outcome = _disconnect(world)
     assert outcome.verdict is OAuthVerdict.DONE
-    assert world.hello.purposes == []
-    assert (
-        world.google.revoked == []
-    )  # a revoke at Google would end reading too: the token is deleted instead
+    assert outcome.says == SENDER_GONE_SAYS[REVOKED]
+    assert world.hello.purposes == []  # no passkey: it only takes access away
+    assert world.google.revoked == [REFRESH.get_secret_value()]  # the sender's own app's grant only
+    assert [slot.name for slot in world.opens] == ["oauth_sender"]
     deleted = world.ran("DELETE FROM agentzaaheen.sealed_secrets")
     assert [args[3] for _, _, args in deleted] == ["oauth_sender", "oauth_sender_secret"]
-    assert "email.sender_disconnected" in world.audited()
+    details = _audit_details(world, "email.sender_disconnected")
+    assert details["revoke"] == REVOKED
+    assert REFRESH.get_secret_value() not in json.dumps(details)
+
+
+@pytest.mark.parametrize("refusal", [False, NetError(NetErrorCode.UNAVAILABLE, "down"), RuntimeError("odd")])
+def test_a_revoke_google_refuses_or_that_fails_never_stops_the_disconnect(refusal: bool | Exception) -> None:
+    world = _World(sender=sender_row("live"))
+    world.google.revokes = refusal
+    outcome = _disconnect(world)
+    assert (outcome.verdict, outcome.says) == (OAuthVerdict.DONE, SENDER_GONE_SAYS[NOT_REVOKED])
+    assert GOOGLE_APPS in outcome.says
+    deleted = world.ran("DELETE FROM agentzaaheen.sealed_secrets")
+    assert [args[3] for _, _, args in deleted] == ["oauth_sender", "oauth_sender_secret"]
+    assert _audit_details(world, "email.sender_disconnected")["revoke"] == NOT_REVOKED
+
+
+def test_a_sender_on_the_readers_app_is_not_revoked_since_that_would_end_reading_too() -> None:
+    for client_id in (None, CLIENT_ID.upper()):  # added before amendment c, or the reader's own client id
+        world = _World(sender={**sender_row("live"), "client_id": client_id})
+        outcome = _disconnect(world)
+        assert (outcome.verdict, outcome.says) == (OAuthVerdict.DONE, SENDER_GONE_SAYS[READER_APP])
+        assert (world.google.revoked, world.opens) == ([], [])
+        assert _audit_details(world, "email.sender_disconnected")["revoke"] == READER_APP
+
+
+def test_a_sender_whose_token_is_gone_is_disconnected_with_where_to_remove_it() -> None:
+    world = _World(sender=sender_row("failing"), secret=None)
+    outcome = _disconnect(world)
+    assert (outcome.verdict, outcome.says) == (OAuthVerdict.DONE, SENDER_GONE_SAYS[NO_TOKEN])
+    assert world.google.revoked == []
+
+
+def test_an_outlook_sender_is_deleted_and_the_words_say_where_to_remove_the_apps_access() -> None:
+    world = _World(sender={**sender_row("live"), "client_id": SENDER_GUID, "tenant": "common"}, outlook=True)
+    outcome = _disconnect(world)
+    assert (outcome.verdict, outcome.says) == (OAuthVerdict.DONE, SENDER_GONE_SAYS[NO_REVOKE_CALL])
+    assert MICROSOFT_WORK_APPS in outcome.says
+    assert MICROSOFT_PERSONAL_APPS in outcome.says
+    assert (world.google.revoked, world.opens) == ([], [])  # its token is not even opened
+    assert _audit_details(world, "email.sender_disconnected")["revoke"] == NO_REVOKE_CALL
+
+
+def test_disconnecting_the_reader_revokes_its_own_app_sender_too() -> None:
+    world = _World(sender=sender_row("live"))
+    outcome = run(world.control.disconnect("gmail", principal=ADMIN, channel=Channel.DASHBOARD, now=NOW))
+    assert outcome.verdict is OAuthVerdict.DONE
+    assert world.google.revoked == [REFRESH.get_secret_value()] * 2  # the reader's grant, then the sender's
+    assert [slot.name for slot in world.opens] == ["oauth_reader", "oauth_sender"]
+    details = _audit_details(world, "connections.disconnect")
+    assert (details["revoked"], details["sender_revoke"]) == (True, REVOKED)
+
+
+def test_disconnecting_the_reader_with_no_sender_revokes_the_reader_only() -> None:
+    world = _World(sender=None)
+    run(world.control.remove("gmail", principal=ADMIN, channel=Channel.DASHBOARD, now=NOW))
+    assert world.google.revoked == [REFRESH.get_secret_value()]
+    assert _audit_details(world, "connections.remove")["sender_revoke"] is None
 
 
 def test_a_member_cannot_disconnect_a_sender_and_an_unknown_one_is_refused() -> None:

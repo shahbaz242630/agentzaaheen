@@ -16,6 +16,7 @@ import {
   keyProblem,
   providerWords,
   readOAuthReturn,
+  removeAtProvider,
   settingProblem,
 } from "./ConnectorsPanel";
 
@@ -1430,5 +1431,13 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
     expect(providerWords(null).name).toBe("Google");
     expect(providerWords("microsoft").name).toBe("Microsoft");
     expect(providerWords("other").name).toBe("Google");
+  });
+
+  it("tells where to remove a Microsoft app's access after a disconnect, and nothing for Google", () => {
+    const words = removeAtProvider({ provider: "microsoft" });
+    expect(words).toContain("https://myapplications.microsoft.com/");
+    expect(words).toContain("https://account.live.com/consent/Manage");
+    expect(removeAtProvider({ provider: "google" })).toBe("");
+    expect(removeAtProvider({})).toBe("");
   });
 });

@@ -52,6 +52,16 @@ mailbox's (``email.sender_mismatch``); then its refresh token is sealed as
 the reader is live. Disconnecting the sender needs no passkey and deletes both at once;
 disconnecting or removing the reader stops its sender too.
 
+**Taking the sender's grant away at the provider (19 Dec 2026).** Before its token is deleted, a
+sender with **its own** app is revoked at Google (``oauth2.googleapis.com/revoke``, the host the
+Gmail manifest already allows), best effort: a failure never stops the disconnect, the token is
+deleted all the same, and the outcome (:data:`REVOKE_CODES`, never the token) is logged and audited
+in the disconnect's own transaction. A sender still on the reader's app (added before amendment c)
+is not revoked: at Google that would end reading too. Microsoft has no call for an app to revoke
+its own delegated grant (only admin scopes we never ask for), so the words say where the person
+removes the app's access themselves (:data:`MICROSOFT_WORK_APPS`, :data:`MICROSOFT_PERSONAL_APPS`).
+Disconnecting or removing the reader revokes its own-app sender the same way.
+
 **Shared mailboxes (ADR-SEC-020).** For a provider whose manifest offers it (Outlook's
 ``shared_scopes``), the **owner** may tick "Also read shared mailboxes" when connecting
 (``Operation.ADD_SHARED_MAILBOX`` too, with the same passkey, which signs the choice:
@@ -110,7 +120,7 @@ from agentzaaheen.core.sdk.email_send import id_token_email, sender_scopes, shar
 from agentzaaheen.core.store import ConnectionRow, Connections, Database, SlotKey
 from agentzaaheen.core.store.db import Connection
 from agentzaaheen.core.store.email import EmailMessages, Mailboxes, MailboxRow, start_in
-from agentzaaheen.core.store.email_sends import EmailSenders, stop_sender_in
+from agentzaaheen.core.store.email_sends import EmailSenders, SenderRow, stop_sender_in
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 
 STATE_TTL = timedelta(minutes=10)
@@ -243,14 +253,39 @@ SAYS: dict[OAuthVerdict, str] = {
     OAuthVerdict.SENDER_SAME_APP: "Use a separate app for sending: one app for reading and sending breaks "
     "both. See the set-up guide.",
 }
+# Where a person removes an app's access themselves, checked 19 Dec 2026 against the providers' own help
+# pages: Microsoft Support "Edit or revoke application permissions in the My Apps portal" (work or school
+# accounts); microsoft.com/consent, which goes to account.live.com/consent/Manage (personal Microsoft
+# accounts); Google Account Help "Manage connections between your Google Account and third parties".
+MICROSOFT_WORK_APPS = "https://myapplications.microsoft.com/"
+MICROSOFT_PERSONAL_APPS = "https://account.live.com/consent/Manage"
+GOOGLE_APPS = "https://myaccount.google.com/connections"
+# How taking a sender's grant away at the provider went (logged and audited; never the token).
+REVOKED = "revoked"  # the provider confirmed it
+NOT_REVOKED = "not_revoked"  # the provider said no, or did not answer: the token is deleted all the same
+NO_REVOKE_CALL = "no_revoke_call"  # Microsoft: an app cannot revoke its own grant; the person removes it
+READER_APP = "reader_app"  # a sender on the reader's app (before amendment c): revoking would end reading too
+NO_TOKEN = "no_token"  # noqa: S105  # nosec B105  # an outcome code: nothing in the vault to revoke
+REVOKE_CODES = frozenset({REVOKED, NOT_REVOKED, NO_REVOKE_CALL, READER_APP, NO_TOKEN})
+_STOPPED = "Done. Nothing can be sent from this mailbox now."
+SENDER_GONE_SAYS: dict[str, str] = {
+    REVOKED: f"{_STOPPED} Google no longer lists the sender app's access to your account.",
+    NOT_REVOKED: f"{_STOPPED} Google did not confirm removing the sender app's access, so remove it yourself "
+    f"at {GOOGLE_APPS}.",
+    NO_TOKEN: f"{_STOPPED} If Google still lists the sender app's access, remove it at {GOOGLE_APPS}.",
+    NO_REVOKE_CALL: f"{_STOPPED} Microsoft still lists the sender app's access until you remove it yourself: "
+    f"a work or school account at {MICROSOFT_WORK_APPS}, a personal account at {MICROSOFT_PERSONAL_APPS}.",
+    READER_APP: f"{_STOPPED} The sender used the reader's app, so its access stays listed at the provider "
+    "(removing it there would stop reading too).",
+}
 _SCOPE_REFUSALS = {
     ScopeVerdict.EXTRA: OAuthVerdict.SCOPES_EXTRA,
     ScopeVerdict.MISSING: OAuthVerdict.SCOPES_MISSING,
 }
 # Where the words differ for Microsoft (Outlook, E2): every other verdict says the same for both.
 _REMOVE_ACCESS = (
-    "remove the app's access to your account (work account: My Apps at myapps.microsoft.com; personal "
-    "account: Privacy, then Apps and services, at account.microsoft.com)"
+    f"remove the app's access to your account (work or school account: {MICROSOFT_WORK_APPS}; personal "
+    f"account: {MICROSOFT_PERSONAL_APPS})"
 )
 MICROSOFT_SAYS: dict[OAuthVerdict, str] = {
     OAuthVerdict.STARTED: "Sign in at Microsoft and allow read-only access. You come back here afterwards.",
@@ -1191,18 +1226,22 @@ class OAuthControl:
     ) -> OAuthOutcome:
         """Stop sending at once: the sender's token and its app's secret deleted, audited. No passkey.
 
-        Not revoked at the provider: a sender added before its own app (ADR-SEC-002 amendment c) shares the
-        reader's OAuth client, where a revoke would also end reading. The token is gone from here, so nothing
-        can send; the customer removes the app's access at the provider if they want it gone there too.
+        A sender with its own app is first revoked at Google, best effort (:meth:`_revoke_sender`): its
+        outcome is audited with the disconnect and never stops it. A sender on the reader's app (added before
+        ADR-SEC-002 amendment c) is not: at Google that would end reading too. At Microsoft no app can revoke
+        its own grant, so the words say where the person removes the app's access.
         """
         action, actor = SENDER_DISCONNECTED, principal.actor
         if not authorize(
             principal.role, Operation.DISCONNECT_EMAIL_SENDER, channel, step_up_at=None, now=now
         ).allowed:
             return await self._refused(action, OAuthVerdict.NOT_ALLOWED, actor, connector, now)
-        if self._plans(connector) is None:
+        plan = self._plans(connector)
+        sender = None if plan is None else await EmailSenders(self._scope).get(connector)
+        if plan is None or sender is None or sender.status == "disconnected":
             return await self._refused(action, OAuthVerdict.SENDER_NOT_CONNECTED, actor, connector, now)
-        draft = self._draft(action, OAuthVerdict.DONE, actor, connector, now, role=SENDER)
+        revoke = await self._revoke_sender(plan, connector, sender)
+        draft = self._draft(action, OAuthVerdict.DONE, actor, connector, now, role=SENDER, revoke=revoke)
         stopped = await EmailSenders(self._scope).stop(
             connector, "disconnected", slot=self._slot(connector, SENDER_SLOT), by=actor, at=now,
             code=SENDER_DISCONNECTED, audit=self._ledger.chained(draft),
@@ -1211,7 +1250,32 @@ class OAuthControl:
         if not stopped:
             return await self._refused(action, OAuthVerdict.SENDER_NOT_CONNECTED, actor, connector, now)
         say(self._log, "email_sender_disconnected", source=connector, project=self._project, actor=actor)
-        return OAuthOutcome(OAuthVerdict.DONE, "Done. Nothing can be sent from this mailbox now.")
+        return OAuthOutcome(OAuthVerdict.DONE, SENDER_GONE_SAYS[revoke])
+
+    async def _revoke_sender(self, plan: OAuthPlan, connector: str, sender: SenderRow) -> str:
+        """Take a sender's grant away at the provider where that is safe; how it went (never raised).
+
+        Only a sender with its own app (amendment c) at Google: its refresh token revokes that app's grant
+        alone. The token is opened for this one call and never logged; the outcome code is.
+        """
+        row = await self._connections.get(connector)
+        reader_client = None if row is None else row.settings.get("client_id")
+        own_app = sender.client_id is not None and not (
+            isinstance(reader_client, str) and sender.client_id.casefold() == reader_client.casefold()
+        )
+        if plan.provider_name == MICROSOFT:
+            code = NO_REVOKE_CALL
+        elif not own_app:
+            code = READER_APP
+        elif (token := await self._opener(self._slot(connector, SENDER_SLOT))) is None:
+            code = NO_TOKEN
+        else:
+            try:
+                code = REVOKED if await plan.provider_for(sender.tenant).revoke(token) else NOT_REVOKED
+            except Exception:  # noqa: BLE001  # whatever failed, the disconnect goes on and the token is deleted
+                code = NOT_REVOKED
+        say(self._log, "email_sender_revoke", source=connector, project=self._project, code=code)
+        return code
 
     # ---- disconnect and remove
 
@@ -1250,9 +1314,17 @@ class OAuthControl:
         token = await self._opener(self._slot(connector, REFRESH_SLOT)) if revocable else None
         tenant = row.settings.get("tenant")
         revoked = await self._revoke(plan, token, connector, tenant) if token is not None else False
-        # Its sender (ADR-SEC-002) goes with it, in the same transaction: no reader, no sending.
+        # Its sender (ADR-SEC-002) goes with it, in the same transaction: no reader, no sending. A sender with
+        # its own app is revoked at Google first, as when it is disconnected alone.
+        sender = await EmailSenders(self._scope).get(connector)
+        sender_revoke = (
+            None
+            if sender is None or sender.status == "disconnected"
+            else await self._revoke_sender(plan, connector, sender)
+        )
         slots = tuple(self._slot(connector, name) for name in (REFRESH_SLOT, SECRET_SLOT, *SENDER_SLOTS))
-        draft = self._draft(action, OAuthVerdict.DONE, actor, connector, now, revoked=revoked)
+        draft = self._draft(action, OAuthVerdict.DONE, actor, connector, now, revoked=revoked,
+                            sender_revoke=sender_revoke)  # fmt: skip
         then = partial(self._stop_sender, connector, actor, now)
         changed = await self._connections.change(
             connector, status, slots=slots, by=actor, at=now, audit=self._ledger.chained(draft), then=then
@@ -1329,10 +1401,20 @@ class OAuthControl:
 
 __all__ = [
     "CALLBACK_PATH",
+    "GOOGLE_APPS",
+    "MICROSOFT_PERSONAL_APPS",
     "MICROSOFT_REASON",
     "MICROSOFT_REASONS",
     "MICROSOFT_SAYS",
+    "MICROSOFT_WORK_APPS",
+    "NOT_REVOKED",
+    "NO_REVOKE_CALL",
+    "NO_TOKEN",
+    "READER_APP",
+    "REVOKED",
+    "REVOKE_CODES",
     "SAYS",
+    "SENDER_GONE_SAYS",
     "SENDER_SECRET_SLOT",
     "SENDER_SLOTS",
     "MailStatus",
