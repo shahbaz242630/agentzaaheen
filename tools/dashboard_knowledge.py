@@ -73,6 +73,7 @@ from agentzaaheen.core.sdk import (
     get_logger,
     is_doc,
     is_plain_path,
+    kept_id,
     say,
 )
 from agentzaaheen.core.store import CompanyRows, KnowledgeRows, Passage, StoreError, WorkspaceRow
@@ -249,7 +250,8 @@ class KnowledgeSync:
             docs = GitHubDocs(http, repo)  # type: ignore[arg-type]  # a JsonClient
             found = await docs.listed(wanted)
             changed = pieces = 0
-            for path, blob in found.found.items():
+            for path, git_blob in found.found.items():
+                blob = kept_id(git_blob)  # a new way of cutting documents reads them all again
                 same = kept.get(path) == blob
                 if same and (path not in redo or meanings.down):
                     continue
@@ -461,7 +463,7 @@ class CompanySync:
             except OSError:
                 unused += 1
                 continue
-            blob = blob_id(data)
+            blob = kept_id(blob_id(data))  # a new way of cutting documents reads them all again
             same = kept.get(source) == blob
             if same and (source not in redo or meanings.down):
                 keep.add(source)

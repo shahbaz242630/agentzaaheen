@@ -26,7 +26,8 @@ from agentzaaheen.core.llm_gateway.meaning import (
 )
 from agentzaaheen.core.net.model import MAX_EMBED_TEXTS
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
-from agentzaaheen.core.store.knowledge import MEANING_WEIGHT, WORD_WEIGHT, blend, vector_text
+from agentzaaheen.core.store import knowledge
+from agentzaaheen.core.store.knowledge import MEANING_WEIGHT, WORD_WEIGHT, blend, varied, vector_text
 from tools.dashboard_knowledge import RoundMeanings, _question_meaning
 from tools.knowledge_check import utf8_out
 
@@ -169,6 +170,27 @@ def test_equal_scores_keep_meanings_order_and_a_passage_is_kept_once() -> None:
     assert names(blend([row("a", 1), row("a", 2)], [])) == ["a#1", "a#2"]
     assert names(blend([row("a")], [row("a")])) == ["a#0"]
     assert blend([], []) == []
+
+
+@pytest.mark.parametrize(
+    ("each", "expected"),
+    [
+        (1, ["a#1", "b#0", "c#0", "a#2", "a#3", "a#4"]),
+        (2, ["a#1", "a#2", "b#0", "c#0", "a#3", "a#4"]),
+    ],
+)
+def test_other_documents_get_a_turn_before_one_document_holds_more_passages(
+    monkeypatch: pytest.MonkeyPatch, each: int, expected: list[str]
+) -> None:
+    monkeypatch.setattr(knowledge, "PER_DOCUMENT", each)
+    ranked = [row("a", 1), row("a", 2), row("a", 3), row("b"), row("a", 4), row("c")]
+    assert names(varied(ranked)) == expected  # nothing lost, nothing added, order kept within each part
+
+
+def test_a_document_still_fills_the_rest_when_no_other_matched() -> None:
+    ranked = [row("a", 1), row("a", 2), row("a", 3)]
+    assert names(varied(ranked)) == ["a#1", "a#2", "a#3"]
+    assert varied([]) == []
 
 
 def test_a_meaning_is_written_in_pgvectors_text_form_and_never_holds_odd_numbers() -> None:

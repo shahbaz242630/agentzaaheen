@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from agentzaaheen.core.sdk import doc_pieces, is_doc
+import pytest
+
+from agentzaaheen.core.sdk import doc_pieces, is_doc, kept_id
+from agentzaaheen.core.sdk import docs as docs_module
 from agentzaaheen.core.sdk.docs import MAX_PIECE_CHARS, MAX_PIECES, MAX_TITLE_CHARS
 
 PAGE = """---
@@ -49,7 +52,7 @@ def test_markdown_headings_title_the_passages_and_code_fences_are_not_headings()
     assert [(p.title, p.body) for p in pieces] == [
         ("Sandoq Kin", "A family organiser."),
         ("Sandoq Kin > Features", "Vaults.\n\n# not a heading"),
-        ("Sandoq Kin > Sharing", "With family."),
+        ("Sandoq Kin > Features > Sharing", "With family."),
     ]
 
 
@@ -98,3 +101,63 @@ def test_a_long_section_gives_several_passages_and_loses_no_word_even_the_last()
     kept = " ".join(p.body for p in pieces).split()
     assert kept == [*words, "the-tail-phrase"]  # every word, in order, once
     assert pieces[-1].body.endswith("the-tail-phrase")
+
+
+def test_a_passage_is_titled_with_every_heading_it_sits_under() -> None:
+    text = "# Guide\n\nIntro.\n\n## Setup\n\nA.\n\n### Linux\n\nB.\n\n### Mac\n\nC.\n\n## Use\n\nD."
+    assert [p.title for p in doc_pieces("a.md", text)] == [
+        "Guide",
+        "Guide > Setup",
+        "Guide > Setup > Linux",
+        "Guide > Setup > Mac",  # a sibling replaces Linux, under the same section
+        "Guide > Use",  # a new section closes the sub-sections of the last
+    ]
+
+
+def test_a_long_heading_path_drops_its_middle_first_and_keeps_the_passages_own_heading() -> None:
+    text = f"# Guide\n\n## {'M' * 190}\n\n### Own heading\n\nWords."
+    (piece,) = doc_pieces("a.md", text)
+    assert piece.title == "Guide > Own heading"
+    assert len(piece.title) <= MAX_TITLE_CHARS
+
+
+def test_a_long_table_is_cut_between_rows_and_each_passage_repeats_the_header_row() -> None:
+    rows = [f"| item {n} | {'detail ' * 12}value {n} |" for n in range(40)]
+    table = "\n".join(["| Item | Status |", "|---|---|", *rows])
+    pieces = doc_pieces("a.md", f"# State\n\n{table}")
+    assert len(pieces) > 2
+    assert all(len(p.body) <= MAX_PIECE_CHARS for p in pieces)
+    assert all(p.body.startswith("| Item | Status |\n|---|---|\n| item ") for p in pieces)
+    kept = [line for p in pieces for line in p.body.split("\n") if line.startswith("| item")]
+    assert kept == rows  # every row whole, once, in order
+
+
+def test_a_long_list_is_cut_between_its_lines_not_inside_one() -> None:
+    lines = [f"- step {n}: {'do this ' * 10}".strip() for n in range(30)]
+    pieces = doc_pieces("a.md", "# Steps\n\n" + "\n".join(lines))
+    assert len(pieces) > 1
+    assert [line for p in pieces for line in p.body.split("\n")] == lines
+    assert all(not p.body.startswith("|") for p in pieces)  # no table header for a list
+
+
+def test_a_table_with_a_long_header_is_cut_between_rows_without_repeating_it() -> None:
+    header = "| " + " | ".join(f"column {n}" for n in range(20)) + " |"
+    rule = "|" + "---|" * 20
+    rows = [f"| {'cell ' * 20}{n} |" for n in range(20)]
+    pieces = doc_pieces("a.md", "# T\n\n" + "\n".join([header, rule, *rows]))
+    assert pieces[0].body.startswith(header)
+    assert all(not p.body.startswith(header) for p in pieces[1:])
+    assert all(len(p.body) <= MAX_PIECE_CHARS for p in pieces)
+
+
+def test_a_documents_kept_id_follows_its_blob_and_how_documents_are_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blob = "a" * 40
+    first = kept_id(blob)
+    assert len(first) == 40
+    assert all(c in "0123456789abcdef" for c in first)
+    assert first == kept_id(blob)
+    assert first not in (blob, kept_id("b" * 40))
+    monkeypatch.setattr(docs_module, "CUT_VERSION", docs_module.CUT_VERSION + 1)
+    assert kept_id(blob) != first  # a new way of cutting reads every document again
