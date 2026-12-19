@@ -2715,6 +2715,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="An edit is never a change in place: it is a new proposal marked edited by that person, checked "
         "again (the body rules and the customer-scoped leak check).",
     ),
+    "email_reply_written": LogEvent(
+        "info",
+        what="A person wrote a reply to an email themselves; it was kept as a draft ({outcome}).",
+        why="A person's own reply is the same draft an agent makes, checked by the same rules (the body "
+        "rules and the customer-scoped leak check); it is sent only when someone approves it with their "
+        "passkey.",
+    ),
     "email_draft_decided": LogEvent(
         "info",
         what="A step on an email draft ({action}) ended as {verdict}.",
