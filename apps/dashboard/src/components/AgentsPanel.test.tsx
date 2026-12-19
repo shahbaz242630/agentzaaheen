@@ -81,7 +81,7 @@ function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}, st
                 : path.endsWith("/answers")
                   ? { working: false, runs: [] }
                   : path.endsWith("/chains") // the chains section has its own tests (ChainsSection.test.tsx)
-                    ? { connected: false, chains: [], zone: null }
+                    ? { connected: false, chains: [], zone: null, may_run: false, may_pause: false, may_change: false }
                   : path.endsWith("/agent-status")
                     ? { agents: statuses }
                     : path.endsWith("/tasks") // each agent's tasks have their own tests (AgentTasks.test.tsx)
@@ -184,6 +184,39 @@ describe("the Agents tab", () => {
     expect(icon(cards[2])).toBeUndefined();
     expect(screen.getByRole("button", { name: "Add the Writer agent" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add the Monitoring agent" })).not.toBeInTheDocument();
+  });
+
+  it("reads the cards' status again on the chains' poll while a chain runs, then stops", async () => {
+    serve(one, {}, [{ agent_id: AGENT_ID, state: "failed", finished_at: "2026-12-12T09:00:00Z", seen: false }]);
+    const chain = {
+      id: "99999999-2222-4333-8444-555555555555", name: "Morning news", task: "Find it.",
+      steps: [{ agent_id: AGENT_ID, title: "Monitoring" }, { agent_id: AGENT_ID, title: "Monitoring" }],
+      state: "on", schedule: null, last_review: null,
+      last_run: { state: "running", step: 2, at: "2026-12-12T09:00:00Z" },
+    }; // prettier-ignore
+    let chains = { connected: true, chains: [chain], zone: null, may_run: true, may_pause: true, may_change: true };
+    let status = "failed";
+    const fetch = vi.mocked(globalThis.fetch);
+    const answer = fetch.getMockImplementation() as typeof fetch;
+    fetch.mockImplementation((path, init) => {
+      const at = path as string;
+      if (at.endsWith("/chains")) return Promise.resolve(new Response(JSON.stringify(chains)));
+      if (at.endsWith("/agent-status")) {
+        const agents = [{ agent_id: AGENT_ID, state: status, finished_at: "2026-12-12T09:05:00Z", seen: false }];
+        return Promise.resolve(new Response(JSON.stringify({ agents })));
+      }
+      return answer(path, init);
+    });
+    render(<AgentsPanel slug="eva" name="Eva" pollMs={20} />);
+    expect(await screen.findByText("Could not finish")).toBeInTheDocument();
+    status = "finished"; // the chain's last step finished while the page stayed open
+    chains = { ...chains, chains: [{ ...chain, last_run: { ...chain.last_run, state: "finished" } }] };
+    expect(await screen.findByText("Finished")).toBeInTheDocument();
+    const statusReads = () => fetch.mock.calls.filter(([path]) => (path as string).endsWith("/agent-status")).length;
+    await screen.findByText(/Last run: finished/);
+    const asked = statusReads();
+    await new Promise((wait) => setTimeout(wait, 100));
+    expect(statusReads()).toBe(asked); // nothing runs: no more looks
   });
 
   it("adds an agent with its + card, offering only roles the workspace does not have yet", async () => {

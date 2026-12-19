@@ -385,6 +385,11 @@ export const ChainsOut = z.strictObject({
   connected: z.boolean(),
   chains: z.array(ChainOut),
   zone: z.string().nullable(),
+  // What the person may do here, by their role: Run now, Pause, and every signed change (New chain, Edit,
+  // Resume, Remove, the schedule). The page shows only those buttons; the server checks each again.
+  may_run: z.boolean(),
+  may_pause: z.boolean(),
+  may_change: z.boolean(),
 });
 export type ChainsOut = z.infer<typeof ChainsOut>;
 // A chain as the person writes it: `steps` are agent ids in order (2-5, each once).

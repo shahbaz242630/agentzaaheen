@@ -21,6 +21,7 @@ from agentzaaheen.core.api.agent_chains import (
     DashboardChains,
     ScheduleIn,
     StepOut,
+    permitted,
 )
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.auth import PasskeyError
@@ -28,7 +29,7 @@ from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.chains import ChainChange, ChainSchedule, ChainVerdict, ChainWords
 from agentzaaheen.core.runner.chains import RunStarted
 from agentzaaheen.core.store import AgentChain, ChainState, StoreError, StoreErrorCode, WorkspaceRow
-from tests.fixtures.principals import MEMBER, OWNER, VIEWER, acting_as, as_owner
+from tests.fixtures.principals import ADMIN, MEMBER, OWNER, VIEWER, acting_as, as_owner
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
@@ -114,7 +115,41 @@ def test_the_list_shows_each_chain_and_says_when_there_is_no_database() -> None:
     shown = client(FakeChains()).get(BASE).json()
     (one,) = shown["chains"]
     assert [s["title"] for s in one["steps"]] == ["Researcher", "Writer"]
-    assert client(None).get(BASE).json() == {"connected": False, "chains": [], "zone": None}
+    assert client(None).get(BASE).json() == {
+        "connected": False,
+        "chains": [],
+        "zone": None,
+        "may_run": False,
+        "may_pause": False,
+        "may_change": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("who", "may"),
+    [
+        (OWNER, (True, True, True)),
+        (ADMIN, (True, True, True)),
+        (MEMBER, (True, True, False)),  # Run now and the brake; never a signed change
+        (VIEWER, (False, False, False)),  # only reads: no chain button at all
+    ],
+)
+def test_the_list_says_what_the_person_may_do_with_chains(who: Principal, may: tuple[bool, ...]) -> None:
+    async def acting() -> Principal:
+        return who
+
+    listed = permitted(ChainsOut(connected=True, chains=()), who)
+    assert (listed.may_run, listed.may_pause, listed.may_change) == may
+    # A change's answer says so too (the app with sign-in off acts for the given person on a change).
+    after = client(FakeChains(), acting).post(f"{BASE}/{CHAIN}/pause", json={}, headers=OURS).json()
+    assert (after["may_run"], after["may_pause"], after["may_change"]) == may
+
+
+def test_with_sign_in_off_a_read_shows_the_owners_buttons() -> None:
+    """A read there does not look the person up: it is this computer's owner (every change checks again)."""
+    shown = client(FakeChains()).get(BASE).json()
+    assert (shown["may_run"], shown["may_pause"], shown["may_change"]) == (True, True, True)
+    assert permitted(ChainsOut(connected=True, chains=()), None).may_change
 
 
 def test_each_change_goes_through_and_answers_the_list() -> None:

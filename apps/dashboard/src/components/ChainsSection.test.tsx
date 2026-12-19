@@ -37,7 +37,8 @@ const NEWS: ChainOut = {
   schedule: null,
   last_review: null,
 };
-const list = (...chains: ChainOut[]): ChainsOut => ({ connected: true, chains, zone: "Asia/Dubai" });
+const MAY_ALL = { may_run: true, may_pause: true, may_change: true };
+const list = (...chains: ChainOut[]): ChainsOut => ({ connected: true, chains, zone: "Asia/Dubai", ...MAY_ALL });
 
 type Route = [status: number, body: unknown];
 
@@ -178,12 +179,53 @@ describe("the Chains section", () => {
   });
 
   it("shows nothing when the server has no chains store", async () => {
-    const fetch = serve({ connected: false, chains: [], zone: null });
+    const fetch = serve({ connected: false, chains: [], zone: null, ...MAY_ALL });
     const { container } = render(<ChainsSection slug="eva" agents={AGENTS} />);
     await vi.waitFor(() => {
       expect(fetch).toHaveBeenCalled();
     });
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows a viewer the chains with no button at all", async () => {
+    serve({ ...list(NEWS, { ...NEWS, id: "77777777-2222-4333-8444-555555555555", name: "Weekly", state: "paused" }),
+      may_run: false, may_pause: false, may_change: false }); // prettier-ignore
+    render(<ChainsSection slug="eva" agents={AGENTS} />);
+    const chains = await screen.findByRole("list", { name: "Chains in this project" });
+    expect(within(chains).getByText("Morning news")).toBeInTheDocument();
+    expect(screen.getAllByText("No schedule")).toHaveLength(2); // the words stay
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
+  it("shows a member Run now and Pause only: no signed change", async () => {
+    serve({ ...list(NEWS, { ...NEWS, id: "77777777-2222-4333-8444-555555555555", name: "Weekly", state: "paused" }),
+      may_change: false }); // prettier-ignore
+    render(<ChainsSection slug="eva" agents={AGENTS} />);
+    expect(await screen.findByRole("button", { name: "Run now: Morning news" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pause: Morning news" })).toBeInTheDocument();
+    for (const name of ["New chain", "Edit: Morning news", "Remove: Morning news", "Resume: Weekly"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("button", { name: /Change the schedule/ })).not.toBeInTheDocument();
+  });
+
+  it("while a chain runs, looks again on the poll and tells the page each time; stops once it is idle", async () => {
+    const running = list({ ...NEWS, last_run: { state: "running", step: 1, at: minutesAgo(0) } });
+    const done = list({ ...NEWS, last_run: { state: "finished", step: 3, at: minutesAgo(0) } });
+    const fetch = serve(running);
+    const onRefresh = vi.fn();
+    render(<ChainsSection slug="eva" agents={AGENTS} pollMs={20} onRefresh={onRefresh} />);
+    await screen.findByText(/Last run: running at step 1/);
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalled();
+    });
+    fetch.mockImplementation(() => Promise.resolve(new Response(JSON.stringify(done), { status: 200 })));
+    expect(await screen.findByText(/Last run: finished/)).toBeInTheDocument();
+    const seen = onRefresh.mock.calls.length;
+    const asked = fetch.mock.calls.length;
+    await new Promise((wait) => setTimeout(wait, 100));
+    expect(fetch.mock.calls.length).toBe(asked); // idle: no more looks
+    expect(onRefresh.mock.calls.length).toBe(seen);
   });
 
   it("with fewer than 2 agents gives a hint instead of the form", async () => {
