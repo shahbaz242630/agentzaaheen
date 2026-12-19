@@ -73,7 +73,7 @@ from agentzaaheen.core.sdk.connect import (
     vendor_code,
     write_unverified,
 )
-from agentzaaheen.core.sdk.docs import DOC_SUFFIXES, DocPiece, doc_pieces, is_doc
+from agentzaaheen.core.sdk.docs import DOC_SUFFIXES, DocPiece, doc_pieces, is_doc, kept_id
 from agentzaaheen.core.sdk.events import LOG_EVENTS, LogEvent, elapsed_ms, say
 from agentzaaheen.core.sdk.expiry import (
     HOST_NAME,
@@ -332,6 +332,7 @@ __all__ = [
     "judge_read",
     "judge_write",
     "judge_writes",
+    "kept_id",
     "listening",
     "log_digest",
     "make_failed_step_log",

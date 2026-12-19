@@ -23,6 +23,7 @@ import asyncpg
 import pytest
 from pydantic import SecretStr
 
+from agentzaaheen.core.sdk import docs as sdk_docs
 from agentzaaheen.core.store import CompanyRows, Database, DatabaseSettings, StoreError, StoreErrorCode
 from agentzaaheen.core.store import knowledge as store_knowledge
 from tests import sample_install
@@ -329,6 +330,30 @@ def test_the_job_reads_changed_files_drops_unlisted_ones_and_never_keeps_a_secre
     assert synced == [(2, 2, 0), (2, 0, 0), (0, 0, 2)]
     assert [e["entries"] for e in said if e.get("event") == "company_docs_secret"] == [1, 1, 2]
     assert all(TOKEN not in json.dumps(e) for e in said)
+
+
+def test_a_new_way_of_cutting_documents_reads_every_document_again_by_itself(
+    laptop_url: SecretStr, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path, {"docs/01-BRD.md": "# BRD\nWhat the business needs."})
+
+    async def body() -> list[str]:
+        switches = _switches(laptop_url)
+        try:
+            listed = ["docs/01-BRD.md"]
+            job = CompanySync(listed, switches.company_knowledge, clock=lambda: NOW, root=tmp_path)
+            await job.sync()
+            await job.sync()  # the same file, cut the same way: not read again
+            monkeypatch.setattr(sdk_docs, "CUT_VERSION", sdk_docs.CUT_VERSION + 1)
+            await job.sync()  # the same file, cut a new way: read again, with no step by hand
+            return list((await (await switches.company_knowledge()).known()).values())
+        finally:
+            await switches.close()
+
+    (kept,) = run(body())
+    assert kept == sdk_docs.kept_id(blob_id((tmp_path / "docs/01-BRD.md").read_bytes()))  # the new way's id
+    said = events(capsys.readouterr().err)
+    assert [e["changes"] for e in said if e.get("event") == "company_docs_synced"] == [1, 0, 1]
 
 
 def test_unusable_files_are_said(

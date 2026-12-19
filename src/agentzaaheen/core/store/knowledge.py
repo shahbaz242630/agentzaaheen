@@ -26,6 +26,12 @@ sent when it is still far away. Measured on the
 Board's 25 test questions: 19 found against 12 by words alone, and every project question
 still found (11/11). Without a meaning (the model unreachable) search is by words, as before.
 
+Of everything found, one document gives at most :data:`PER_DOCUMENT` of the passages shown
+while another document still has a match waiting (:func:`varied`): one long document no longer
+fills every place. Re-checked 19 Dec 2026 with a sweep of the blend (meaning's weight 1 to 3,
+rank fusion's k 1 to 60): none was better on both the Board's questions and the held-back ones,
+so the blend is unchanged; only the pool each search offers grew, so the next documents are there.
+
 Each meaning is kept with its label, ``<model>@<size>`` (ADR-046 slice 5), and search compares only
 meanings with the label asked, so two models' numbers are never mixed. When the meaning model changes,
 :meth:`_Rows.remean` gives a document's passages new meanings without reading the document again: its
@@ -53,9 +59,16 @@ COMPANY = "company"
 MAX_RESULTS = 8
 SMALL = 8  # with fewer passages than this, every word of a question counts
 SHOWN = 3  # passages a chat question gets: ~525 tokens, about 20 s on the server's CPU model
-POOL = MAX_RESULTS  # passages each search offers to the blend
+# Passages each search offers to the blend: twice what may be shown, so that when one document holds
+# many of the best matches (PER_DOCUMENT) the next documents' matches are there to take their turn.
+POOL = 2 * MAX_RESULTS
 MEANING_WEIGHT = 2.0  # meaning leads the blend (measured 3 Dec 2026: see the module notes)
 WORD_WEIGHT = 1.0
+# Passages one document may hold among those shown before every other match has had a turn: three
+# passages of one long document crowded out another document holding the answer. Measured 19 Dec 2026
+# (the Board's 25 test questions and 15 held back, EmbeddingGemma): two a document found the most;
+# one a document cut a second passage of the right document as often as it let another in.
+PER_DOCUMENT = 2
 STEEP = 1  # how much more a list's first place counts than its next (rank fusion's k: small = steep)
 # How far (cosine distance, 0 = the same way, 1 = unrelated) a passage's meaning may be from the question's
 # and still be sent. Measured on our server (17 Dec 2026, EmbeddingGemma over our own documents, the Board's
@@ -444,15 +457,15 @@ class _Rows:
                 first = await conn.fetchrow(sql.overview, *self._key, overview)
             found = [] if first is None else [_passage(first)]
             if meaning is None or meant_by is None:
-                # One more than needed, in case the overview passage is among the hits.
-                hits = await conn.fetch(sql.search, *self._key, asked, limit + 1, SMALL)
+                # A pool, not just the number shown, so other documents' matches can take their turn.
+                hits = await conn.fetch(sql.search, *self._key, asked, POOL, SMALL)
             else:
                 worded = await conn.fetch(sql.search, *self._key, asked, POOL, SMALL)
                 near = await conn.fetch(
                     sql.meaning, *self._key, vector_text(meaning), meant_by, POOL, MAX_DISTANCE
                 )
                 hits = blend(near, worded)
-            for row in hits:
+            for row in varied(hits):
                 _add(found, row, limit)
         return found
 
@@ -504,6 +517,22 @@ def blend[R: Row](near: Sequence[R], worded: Sequence[R]) -> list[R]:
             rows.setdefault(key, row)
     # A stable sort: equal scores keep the order first seen (meaning's, then words').
     return [rows[key] for key in sorted(rows, key=lambda key: -score[key])]
+
+
+def varied[R: Row](ranked: Sequence[R]) -> list[R]:
+    """``ranked`` with each document's first :data:`PER_DOCUMENT` passages first, in order; then the rest.
+
+    So the passages shown come from as many documents as matched, best first, and a document holds
+    more of them only when no other document matched well enough to fill them.
+    """
+    first: list[R] = []
+    later: list[R] = []
+    seen: dict[str, int] = {}
+    for row in ranked:
+        count = seen.get(row["source"], 0)
+        (first if count < PER_DOCUMENT else later).append(row)
+        seen[row["source"]] = count + 1
+    return first + later
 
 
 def vector_text(meaning: Sequence[float]) -> str:

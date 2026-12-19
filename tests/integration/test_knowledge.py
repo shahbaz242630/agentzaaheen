@@ -231,6 +231,26 @@ def test_the_best_match_comes_first_wherever_it_sits_and_three_are_shown(laptop_
     assert led.count("Plans") == 1  # never shown twice
 
 
+def test_one_long_document_never_fills_every_place_while_another_document_matches(
+    laptop_url: SecretStr,
+) -> None:
+    async def body() -> list[str]:
+        db = await opened(laptop_url)
+        try:
+            z = rows(db, "zaaheen")
+            strong = [(f"Plans {n}", "The yearly plan: yearly plan, yearly plan prices.") for n in range(4)]
+            await z.replace("long.md", SHA_A, strong, at=NOW)
+            await z.replace("other.md", SHA_A, [("Other", "A yearly plan is mentioned here once.")], at=NOW)
+            return [p.source for p in await z.search("yearly plan")]
+        finally:
+            await db.close()
+
+    found = run(body())
+    assert len(found) == 3
+    assert found[:2] == ["long.md", "long.md"]  # the best matches still lead
+    assert found[2] == "other.md"  # the next document gets the third place, not a third copy
+
+
 # ---- the update job, reading a pretend GitHub
 
 

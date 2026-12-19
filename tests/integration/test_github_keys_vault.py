@@ -23,6 +23,7 @@ from pydantic import SecretStr
 from agentzaaheen.core.broker import KeySealer
 from agentzaaheen.core.policy import Ledger
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
+from agentzaaheen.core.sdk import kept_id
 from agentzaaheen.core.store import Connections, Database, KnowledgeRows, SlotKey, WorkspaceRow
 from agentzaaheen.core.vault import Keyring, MasterKey
 from tests.integration.conftest import ScratchDb, add_workspaces, open_db, run
@@ -174,7 +175,7 @@ def test_product_documents_and_the_repository_list_come_from_a_connection_made_o
 
     before, kept, listed = run(body())
     assert before == []
-    assert kept == {"README.md": SHA}
+    assert kept == {"README.md": kept_id(SHA)}  # the blob id with how documents are cut
     assert listed == [REPO]
     assert github.keys == {f"Bearer {KEY.get_secret_value()}"}  # only the connection's key
     err = capsys.readouterr().err

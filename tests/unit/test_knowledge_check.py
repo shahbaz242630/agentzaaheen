@@ -304,3 +304,12 @@ def test_a_question_passes_only_on_what_is_shown() -> None:
     cut = Passage(source="b.md", position=0, title="B", body=long, read_at=NOW)
     assert not knowledge_check.passes(question, knowledge_check.shown([kept, cut], PRODUCT_DOCUMENTS))
     assert knowledge_check.passes(question, [kept, cut])
+
+
+def test_a_long_title_is_shown_with_its_start_and_its_own_heading() -> None:
+    title = "OBSERVABILITY: see it break, find where, know what good looks like > 3. R1: detection in 60 s"
+    line = knowledge_check.shown_title(title)
+    assert len(line) == 70
+    assert line.startswith("OBSERVABILITY")
+    assert line.endswith("3. R1: detection in 60 s")  # the passage's own heading, never cut to "> 3"
+    assert knowledge_check.shown_title("Short > Part") == "Short > Part"

@@ -148,6 +148,17 @@ def shown(found: Sequence[Passage], kind: str) -> list[Passage]:
     return fitted(found, lambda some: documents_text(some, kind), MAX_DOCUMENT_CHARS)
 
 
+def shown_title(title: str, limit: int = 70) -> str:
+    """``title`` in at most ``limit`` characters for the operator: its start and its own heading (the end).
+
+    A long document title used to fill the line, so a passage showed as "... > 3" with its heading cut.
+    """
+    if len(title) <= limit:
+        return title
+    head = (limit - 1) // 3
+    return f"{title[:head].rstrip()}…{title[len(title) - (limit - 1 - head) :]}"
+
+
 def passes(question: Question, found: Sequence[Passage]) -> bool:
     """Whether any expected phrase is in the passages found (case does not matter)."""
     text = " ".join(f"{p.title} {p.body}" for p in found).lower()
@@ -194,7 +205,7 @@ async def score(
                 print(f"       no documents searched: {skipped}")
             for passage in found:
                 cut = "" if passage in sent else f"cut (over {MAX_DOCUMENT_CHARS:,} characters): "
-                print(f"       {cut}{passage.source} | {passage.title[:70]}")
+                print(f"       {cut}{passage.source} | {shown_title(passage.title)}")
     finally:
         await db.close()
     return passed
