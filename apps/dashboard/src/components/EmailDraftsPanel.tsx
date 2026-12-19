@@ -211,8 +211,9 @@ export function EmailDraftsPanel({ slug, name, onSetUpNames, onWaiting }: Props)
     <Panel title="Email reply drafts" meta={`${String(page.waiting)} waiting`} bodyClassName="">
       <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
         <p className="text-[13px] text-body">
-          Replies {name}'s agents drafted to customer emails.{" "}
-          {page.sending || "Sending comes in a later step; copy the text to send it yourself."}
+          Replies to {name}'s emails: drafted by its agents, or written by an owner or admin on the Email tab.{" "}
+          {page.sending ||
+            "An owner or admin sends one with approve and send and their passkey; without a sender, copy the text and send it yourself."}
         </p>
         {page.may_read && page.name_check === false && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2 text-[13px] text-ink">

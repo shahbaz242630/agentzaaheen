@@ -875,8 +875,8 @@ function SharedConnectionView({
       <p className="font-medium text-ink">{label}</p>
       <p className="mt-1 text-xs text-muted">
         {connection.replies
-          ? "Replies to their emails go from that same shared mailbox, after the same passkey approval."
-          : "Replies to their emails are sent from Outlook itself. To send them from here, the owner adds the sender on the Connectors tab with 'Also reply from shared mailboxes'."}
+          ? "Their emails come to Needs you like any other. A reply (an agent's draft, or one an owner or admin writes) goes from that same shared mailbox once you approve and send it with your passkey under Proposals, Email reply drafts."
+          : "Replies cannot go from these shared mailboxes yet, so reply from Outlook. To send them from here with approve and send, the owner adds the sender on the Connectors tab with 'Also reply from shared mailboxes'."}
       </p>
       {connection.mailboxes.length === 0 ? (
         <p className="mt-1 text-muted">No shared mailboxes are read yet.</p>

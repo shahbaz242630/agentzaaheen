@@ -478,9 +478,19 @@ describe("the Email tab", () => {
       [SHARED]: [[200, shared({ connections: [{ ...OUTLOOK, replies: true }] })]],
     });
     show();
-    expect(
-      await screen.findByText("Replies to their emails go from that same shared mailbox, after the same passkey approval."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/goes from that same shared mailbox once you approve and send it/)).toBeInTheDocument();
+    expect(screen.queryByText(/reply from Outlook/)).toBeNull();
+  });
+
+  it("says to reply from Outlook only while a shared mailbox cannot reply from here", async () => {
+    serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [SHARED]: [[200, shared({ connections: [{ ...OUTLOOK, replies: false }] })]],
+    });
+    show();
+    expect(await screen.findByText(/Replies cannot go from these shared mailboxes yet, so reply from Outlook/)).toBeInTheDocument();
+    expect(screen.queryByText(/goes from that same shared mailbox/)).toBeNull();
   });
 
   it("says how to let Outlook read shared mailboxes when the connection did not choose it", async () => {

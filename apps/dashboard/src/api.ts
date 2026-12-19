@@ -460,9 +460,10 @@ export const Decided = z.strictObject({
 });
 export type Decided = z.infer<typeof Decided>;
 
-// Email drafts (ADR-045 E4): replies agents drafted, for a person to check and send by hand. Everyone gets the
-// count; owners and admins also get each draft with the email it answers. The email is an outsider's words
-// and the draft a model's: both shown as plain text only (no markup, no links, no images). Nothing sends.
+// Email drafts (ADR-045 E4): replies agents drafted or a person wrote, for an owner or admin to approve and send
+// (ADR-SEC-002). Everyone gets the count; owners and admins also get each draft with the email it answers. The
+// email is an outsider's words and the draft a model's: both shown as plain text only (no markup, no links, no
+// images). Reading sends nothing.
 export const EmailShown = z.strictObject({
   id: z.uuid(),
   received_at: time,

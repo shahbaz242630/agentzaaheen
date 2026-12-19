@@ -9,7 +9,8 @@ const ID = "11111111-2222-4333-8444-555555555555";
 const EMAIL = "33333333-2222-4333-8444-555555555555";
 const AGENT = "44444444-2222-4333-8444-555555555555";
 const BASE = `/api/workspaces/eva/email-drafts/${ID}`;
-const SENDING = "Sending comes in a later step; copy the text to send it yourself from Gmail or Outlook.";
+const SENDING =
+  "Approve and send needs a sender added to this mailbox on the Connectors tab; without one, copy the text and send it yourself from Gmail or Outlook.";
 const draft: EmailDraft = {
   id: ID,
   created_at: "2026-12-07T09:00:00Z",
@@ -86,7 +87,9 @@ describe("EmailDraftsPanel", () => {
     expect(container.querySelector("a")).toBeNull(); // no auto-links
     expect(screen.getByText(/L4 severe \(money\)/)).toBeInTheDocument();
     expect(screen.getByText("Rules: severe.money")).toBeInTheDocument();
-    expect(screen.getByText(/Sending comes in a later step/)).toBeInTheDocument();
+    expect(screen.getByText(/drafted by its agents, or written by an owner or admin on the Email tab/)).toBeInTheDocument();
+    expect(screen.getByText(/Approve and send needs a sender added/)).toBeInTheDocument();
+    expect(screen.queryByText(/later step/)).toBeNull();
     expect(screen.queryByRole("button", { name: /approve|send/i })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy text" })).toBeInTheDocument();
   });
@@ -99,6 +102,7 @@ describe("EmailDraftsPanel", () => {
     const none = serve(0, page([]));
     render(<EmailDraftsPanel slug="eva" name="Eva" />);
     expect(await screen.findByText("No reply drafts waiting.")).toBeInTheDocument();
+    expect(screen.getByText(/sends one with approve and send and their passkey/)).toBeInTheDocument(); // the page's own words
     expect(posts(none)).toEqual([]); // nothing was asked for the drafts themselves
     expect(posts(fetch).map((p) => p.path)).toEqual(["/api/workspaces/eva/email-drafts/read"]);
   });
