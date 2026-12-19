@@ -1844,6 +1844,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="They marked it by mistake (Undo or Unmark); the emails wait for a person again, back on the "
         "Needs you list and Action required.",
     ),
+    "email_marked_all": LogEvent(
+        "info",
+        what="A person ({actor}) asked to mark every waiting email of project {project_id} Not important at "
+        "once: {count} marked, {waiting} still waiting up to that moment ({verdict}).",
+        why="Too many emails waited for a person to mark one by one (Mark all on the Email tab, signed with "
+        "their own passkey); marked emails leave the Needs you list and Action required, their class never "
+        "changes, and Undo brings the whole press back.",
+    ),
+    "email_unmarked_all": LogEvent(
+        "info",
+        what="A person ({actor}) took back one Mark all press in project {project_id}: {count} email(s) wait "
+        "for a person again ({verdict}).",
+        why="They pressed Undo after Mark all; the emails go back on the Needs you list and Action required.",
+    ),
     "email_needs_you_not_read": LogEvent(
         "warning",
         what="Could not read or mark the Email tab's waiting emails in the {workspace} workspace: {said}",

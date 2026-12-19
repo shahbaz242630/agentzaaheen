@@ -16,6 +16,18 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
+from agentzaaheen.core.api.email_mark_all import (
+    BAD_TIME,
+    MARKED_ALL,
+    NEEDS_PASSKEY,
+    NOTHING_WAITING,
+    ONLY_NOT_IMPORTANT,
+    PASSKEY_FAILED,
+    UNDONE_ALL,
+    AllWaitingOut,
+    MarkAllResult,
+    mark_all_purpose,
+)
 from agentzaaheen.core.api.email_needs_you import (
     MARKED,
     NOT_ALLOWED,
@@ -30,6 +42,7 @@ from agentzaaheen.core.api.email_needs_you import (
     personal_microsoft,
     why_flagged,
 )
+from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.sdk.email_triage import CATEGORY_WORDS, KEYWORDS
 from agentzaaheen.core.store import StoreError, StoreErrorCode
@@ -120,6 +133,12 @@ class FakeDesk:
         self.unmarks: list[tuple[UUID, datetime | None]] = []
         self.unverdict = UNMARKED
         self.fail: Exception | None = None
+        self.all_verdict = MARKED_ALL
+        self.refuse_options: str | None = None
+        self.options_fail: Exception | None = None
+        self.presses: list[tuple[EmailMark, datetime, dict[str, object] | None]] = []
+        self.undone: list[datetime] = []
+        self.undo_verdict = UNDONE_ALL
 
     async def page(self, workspace_id: UUID, principal: Principal) -> NeedsYouOut:
         if self.fail is not None:
@@ -140,6 +159,32 @@ class FakeDesk:
         self.unmarks.append((message_id, marked_at))
         return MarkResult(self.unverdict, 3 if self.unverdict == UNMARKED else 0)
 
+    async def mark_all_options(
+        self, workspace_id: UUID, principal: Principal, mark: EmailMark, before: datetime
+    ) -> tuple[str | None, dict[str, object]]:
+        if self.options_fail is not None:
+            raise self.options_fail
+        return self.refuse_options, {} if self.refuse_options else {"challenge": "c"}
+
+    async def mark_all(
+        self,
+        workspace_id: UUID,
+        principal: Principal,
+        mark: EmailMark,
+        before: datetime,
+        credential: dict[str, object] | None,
+    ) -> MarkAllResult:
+        self.presses.append((mark, before, credential))
+        if self.all_verdict == MARKED_ALL:
+            return MarkAllResult(MARKED_ALL, 813, 2, NOW)
+        return MarkAllResult(self.all_verdict)
+
+    async def undo_mark_all(
+        self, workspace_id: UUID, principal: Principal, marked_at: datetime
+    ) -> MarkAllResult:
+        self.undone.append(marked_at)
+        return MarkAllResult(self.undo_verdict, 813 if self.undo_verdict == UNDONE_ALL else 0)
+
     async def marked(self, workspace_id: UUID, principal: Principal) -> MarkedOut:
         row = MarkedRowOut(
             id=EMAIL, mail_class="L3", received_at=NOW, sender="alerts@example.com", subject="Alert",
@@ -157,7 +202,7 @@ def client(desk: FakeDesk | None) -> TestClient:
 
 
 def post(
-    c: TestClient, path: str, body: dict[str, str] | None = None, *, ours: bool = True
+    c: TestClient, path: str, body: dict[str, object] | None = None, *, ours: bool = True
 ) -> httpx.Response:
     response: httpx.Response = c.post(path, json=body or {}, headers=OURS if ours else {})
     return response
@@ -210,3 +255,98 @@ def test_the_marked_list_and_an_undo_with_how_many_came_back() -> None:
     refused = post(c, f"/api/workspaces/eva/emails/{EMAIL}/unmark")
     assert (refused.status_code, refused.json()["detail"]) == (403, NOT_ALLOWED)
     assert post(c, f"/api/workspaces/eva/emails/{EMAIL}/unmark", ours=False).status_code == 403
+
+
+MARK_ALL = "/api/workspaces/eva/emails/mark-all"
+PRESS: dict[str, object] = {"mark": "not_important", "before": "2026-12-12T08:59:00.123456Z"}
+
+
+def test_a_mark_all_press_is_signed_for_exactly_its_workspace_mark_and_moment() -> None:
+    before = datetime(2026, 12, 12, 12, 59, 0, 123456, tzinfo=UTC).astimezone()
+    purpose = mark_all_purpose(EMAIL, EmailMark.NOT_IMPORTANT, before)
+    assert purpose == f"step:email:mark_all:{EMAIL}:not_important:2026-12-12T12:59:00.123456+00:00"
+    assert purpose != mark_all_purpose(EMAIL, EmailMark.DEALT_WITH, before)
+    assert purpose != mark_all_purpose(uuid4(), EmailMark.NOT_IMPORTANT, before)
+
+
+def test_mark_all_signs_then_marks_and_says_how_many_with_the_list_after() -> None:
+    desk = FakeDesk()
+    c = client(desk)
+    options = post(c, f"{MARK_ALL}/options", PRESS)
+    assert (options.status_code, options.json()) == (200, {"options": {"challenge": "c"}})
+    done = post(c, MARK_ALL, {**PRESS, "credential": {"id": "signed"}})
+    assert done.status_code == 200
+    body = done.json()
+    assert (body["marked"], body["remaining"], body["marked_at"]) == (813, 2, "2026-12-12T09:00:00Z")
+    assert body["page"]["rows"][0]["why"] == ["mentions a payment or money"]
+    before = datetime(2026, 12, 12, 8, 59, 0, 123456, tzinfo=UTC)
+    assert desk.presses == [(EmailMark.NOT_IMPORTANT, before, {"id": "signed"})]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "status"),
+    [
+        (NEEDS_PASSKEY, 409),
+        (PASSKEY_FAILED, 409),
+        (NOT_ALLOWED, 403),
+        (ONLY_NOT_IMPORTANT, 400),
+        (BAD_TIME, 400),
+    ],
+)
+def test_a_refused_mark_all_press_says_why(verdict: str, status: int) -> None:
+    desk = FakeDesk()
+    desk.all_verdict = verdict
+    desk.refuse_options = verdict
+    c = client(desk)
+    refused = post(c, MARK_ALL, PRESS)
+    assert (refused.status_code, refused.json()["detail"]) == (status, verdict)
+    options = post(c, f"{MARK_ALL}/options", PRESS)
+    assert (options.status_code, options.json()["detail"]) == (status, verdict)
+
+
+def test_nothing_to_mark_is_an_answer_not_a_refusal() -> None:
+    desk = FakeDesk()
+    desk.all_verdict = NOTHING_WAITING
+    done = post(client(desk), MARK_ALL, {**PRESS, "credential": {"id": "signed"}})
+    assert (done.status_code, done.json()["marked"], done.json()["marked_at"]) == (200, 0, None)
+
+
+def test_a_mark_all_press_must_name_an_aware_moment_and_come_from_our_page() -> None:
+    desk = FakeDesk()
+    c = client(desk)
+    assert post(c, MARK_ALL, {"mark": "not_important", "before": "2026-12-12T08:59:00"}).status_code == 422
+    assert post(c, MARK_ALL, {"mark": "not_important"}).status_code == 422
+    assert post(c, MARK_ALL, {"mark": "forget", "before": PRESS["before"]}).status_code == 422
+    assert post(c, MARK_ALL, PRESS, ours=False).status_code == 403
+    assert post(c, f"{MARK_ALL}/options", PRESS, ours=False).status_code == 403
+    assert post(c, f"{MARK_ALL}/undo", {"marked_at": PRESS["before"]}, ours=False).status_code == 403
+    assert desk.presses == []
+
+
+def test_mark_all_options_without_a_passkey_set_up_says_so() -> None:
+    desk = FakeDesk()
+    desk.options_fail = PasskeyError("passkey.no_passkey")
+    got = post(client(desk), f"{MARK_ALL}/options", PRESS)
+    assert (got.status_code, got.json()["detail"]) == (409, "passkey.no_passkey")
+
+
+def test_undo_takes_the_whole_press_back() -> None:
+    desk = FakeDesk()
+    c = client(desk)
+    undone = post(c, f"{MARK_ALL}/undo", {"marked_at": "2026-12-12T09:00:00Z"})
+    assert (undone.status_code, undone.json()["unmarked"]) == (200, 813)
+    assert desk.undone == [NOW]
+    desk.undo_verdict = NOT_ALLOWED
+    refused = post(c, f"{MARK_ALL}/undo", {"marked_at": "2026-12-12T09:00:00Z"})
+    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_ALLOWED)
+    assert post(c, f"{MARK_ALL}/undo", {}).status_code == 422
+
+
+def test_the_confirm_numbers_ride_on_the_list() -> None:
+    waiting = AllWaitingOut(as_of=NOW, total=813, recent=241, older=572, severe=595, limit=5000)
+    page = _page().model_copy(update={"may_mark_all": True, "all_waiting": waiting})
+    shown = page.model_dump(mode="json")
+    assert shown["all_waiting"] == {
+        "as_of": "2026-12-12T09:00:00Z", "total": 813, "recent": 241, "older": 572, "severe": 595,
+        "limit": 5000,
+    }  # fmt: skip

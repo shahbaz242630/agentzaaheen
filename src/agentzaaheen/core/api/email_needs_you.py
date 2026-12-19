@@ -22,6 +22,11 @@ Both routes sit behind the workspace door and name the person acting, so both ar
   moment come back, never the group's marks of other days. Unmark (no ``marked_at``) takes back the group's
   marks on the emails the "Marked" list shows (its window). Those emails wait for a person again.
   Audited (``email.unmarked``) in the same transaction, with the count; a refused one too.
+- ``.../emails/mark-all`` (with ``.../mark-all/options`` and ``.../mark-all/undo``): **Mark all as Not
+  important** (``MARK_EMAIL_ALL``: an owner's or admin's passkey for exactly that press), every email waiting
+  up to the moment the page read the list, old ones too; one Undo takes the whole press back
+  (:mod:`~agentzaaheen.core.api.email_mark_all`). The list's read gives the confirm step its numbers
+  (``all_waiting``) when the person may (``may_mark_all``).
 - ``.../emails/marked/read``: the "Marked" list: the marked emails of the same window, one row per repeat
   group, the latest marked first, with which mark, who and when (owners and admins, as the list).
 
@@ -53,10 +58,25 @@ from uuid import UUID, uuid4
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from agentzaaheen.core.api.email_mark_all import (
+    BAD_TIME,
+    MARKED_ALL,
+    NOT_ALLOWED,
+    NOTHING_WAITING,
+    ONLY_NOT_IMPORTANT,
+    AllWaitingOut,
+    MarkAll,
+    MarkAllIn,
+    MarkAllOptionsIn,
+    MarkAllResult,
+    MarkAllSigner,
+    UndoAllIn,
+)
 from agentzaaheen.core.api.email_report import clean
 from agentzaaheen.core.api.emails_waiting import HOME_WAITING_WINDOW
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
+from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import (
     AuditDraft,
     AuditOutcome,
@@ -80,7 +100,6 @@ UNMARK_ACTION = "email.unmarked"
 TODAY = timedelta(hours=24)  # the mailbox strip's "today"
 SUBJECT_CHARS = 200
 SENDER_CHARS = 120
-NOT_ALLOWED = "email_marks.not_allowed"
 MARKED = "email_marks.marked"
 NOTHING = "email_marks.nothing"  # no email of this workspace waits under that id (or it was marked already)
 UNMARKED = "email_marks.unmarked"
@@ -207,6 +226,23 @@ class NeedsYouOut(_View):
     marked: int = 0  # how many emails this mark took off the list (0 on a read)
     unmarked: int = 0  # how many emails an unmark put back on the list (0 on a read)
     marked_at: datetime | None = None  # the moment of this mark: Undo names it to take back only this click
+    may_mark_all: bool = False  # owners and admins, with their passkey: Mark all as Not important
+    all_waiting: AllWaitingOut | None = None  # what Mark all would take now (for whoever may)
+
+
+class MarkAllOut(_View):
+    """What a Mark all press did, and the list after it."""
+
+    page: NeedsYouOut
+    marked: int = Field(ge=0)
+    marked_at: datetime | None  # the press's moment: Undo names it to take the whole press back
+    remaining: int = Field(ge=0)  # still waiting up to that moment (over the cap a press): press again
+
+
+class OptionsOut(_View):
+    """WebAuthn options for signing one exact press."""
+
+    options: dict[str, Any]
 
 
 class MarkedRowOut(_View):
@@ -277,17 +313,47 @@ class EmailNeedsYou(Protocol):
         """The marked groups for an owner or admin; nothing for anyone else."""
         ...
 
+    async def mark_all_options(
+        self, workspace_id: UUID, principal: Principal, mark: EmailMark, before: datetime
+    ) -> tuple[str | None, dict[str, object]]:
+        """Options to sign exactly this Mark all press; or why it may not be signed."""
+        ...
+
+    async def mark_all(
+        self,
+        workspace_id: UUID,
+        principal: Principal,
+        mark: EmailMark,
+        before: datetime,
+        credential: dict[str, object] | None,
+    ) -> MarkAllResult:
+        """Mark every email waiting up to ``before``, once signed."""
+        ...
+
+    async def undo_mark_all(
+        self, workspace_id: UUID, principal: Principal, marked_at: datetime
+    ) -> MarkAllResult:
+        """Take back every mark of this person's press at ``marked_at``."""
+        ...
+
 
 class EmailNeedsYouDesk:
     """One tenant's list and marks, read from its database (opened on first use)."""
 
     def __init__(
-        self, database: Callable[[], Awaitable[Database]], tenant_id: UUID, *, clock: Callable[[], datetime]
+        self,
+        database: Callable[[], Awaitable[Database]],
+        tenant_id: UUID,
+        *,
+        clock: Callable[[], datetime],
+        passkeys: Callable[[], Awaitable[MarkAllSigner]] | None = None,
     ) -> None:
         self._database = database
         self._tenant = tenant_id
         self._clock = clock
         self._log = get_logger("agentzaaheen.email")
+        # Mark all (19 Dec 2026): with no passkeys (the chat's own desk), nobody may mark all.
+        self._all = MarkAll(database, tenant_id, passkeys=passkeys, clock=clock, window=HOME_WAITING_WINDOW)
 
     def _may(self, principal: Principal, operation: Operation) -> bool:
         return authorize(
@@ -313,6 +379,10 @@ class EmailNeedsYouDesk:
         )
         if not may_read:
             return base
+        if self._all.may(principal, now) and self._all.signs:
+            base = base.model_copy(
+                update={"may_mark_all": True, "all_waiting": await self._all.counts(scope, now)}
+            )
         found = await rows.needs_you(since=now - HOME_WAITING_WINDOW)
         mailboxes, senders = Mailboxes(scope), EmailSenders(scope)
         addresses: dict[str, str | None] = {}
@@ -426,6 +496,29 @@ class EmailNeedsYouDesk:
         )
         return base.model_copy(update={"total": found.total, "rows": tuple(map(_marked_row, found.groups))})
 
+    async def mark_all_options(
+        self, workspace_id: UUID, principal: Principal, mark: EmailMark, before: datetime
+    ) -> tuple[str | None, dict[str, object]]:
+        """Options for this person's own passkey to sign exactly this Mark all press; or why not."""
+        return await self._all.options(workspace_id, principal, mark, before)
+
+    async def mark_all(
+        self,
+        workspace_id: UUID,
+        principal: Principal,
+        mark: EmailMark,
+        before: datetime,
+        credential: dict[str, object] | None,
+    ) -> MarkAllResult:
+        """Mark every email waiting up to ``before`` Not important, once signed (audited)."""
+        return await self._all.mark_all(workspace_id, principal, mark, before, credential)
+
+    async def undo_mark_all(
+        self, workspace_id: UUID, principal: Principal, marked_at: datetime
+    ) -> MarkAllResult:
+        """Take back every mark of this person's press at ``marked_at`` (audited)."""
+        return await self._all.undo(workspace_id, principal, marked_at)
+
     def _said(self, workspace_id: UUID, verdict: str, count: int, actor: str) -> None:
         say(
             self._log, "email_marked", actor=actor, count=count, project_id=str(workspace_id), verdict=verdict
@@ -504,6 +597,14 @@ def _marked_row(group: MarkedGroup) -> MarkedRowOut:
     )
 
 
+# How a refused Mark all press answers: not theirs (403), a wrong ask (400), sign it first or again (409).
+_STATUS: Mapping[str, int] = {
+    NOT_ALLOWED: 403,
+    ONLY_NOT_IMPORTANT: 400,
+    BAD_TIME: 400,
+}
+
+
 def email_needs_you_routes(
     app: FastAPI, needs_you: EmailNeedsYou | None, refuse_foreign: Callable[..., Any]
 ) -> None:
@@ -537,6 +638,40 @@ def email_needs_you_routes(
         page = await stored(desk.page(workspace.workspace_id, principal), workspace.slug)
         return page.model_copy(update={"marked": done.marked, "marked_at": done.at})
 
+    @app.post("/api/workspaces/{slug}/emails/mark-all/options", dependencies=[Depends(refuse_foreign)])
+    async def mark_all_options(workspace: InWorkspace, asked: MarkAllOptionsIn) -> OptionsOut:
+        call = ready().mark_all_options(workspace.workspace_id, acting(), asked.mark, asked.before)
+        try:
+            refused, options = await stored(call, workspace.slug)
+        except PasskeyError as exc:  # e.g. no passkey set up yet
+            raise HTTPException(status_code=409, detail=exc.code) from None
+        if refused is not None:
+            raise HTTPException(status_code=_STATUS.get(refused, 409), detail=refused)
+        return OptionsOut(options=options)
+
+    @app.post("/api/workspaces/{slug}/emails/mark-all", dependencies=[Depends(refuse_foreign)])
+    async def mark_all(workspace: InWorkspace, asked: MarkAllIn) -> MarkAllOut:
+        desk, principal = ready(), acting()
+        done = await stored(
+            desk.mark_all(workspace.workspace_id, principal, asked.mark, asked.before, asked.credential),
+            workspace.slug,
+        )
+        if done.verdict not in {MARKED_ALL, NOTHING_WAITING}:
+            raise HTTPException(status_code=_STATUS.get(done.verdict, 409), detail=done.verdict)
+        page = await stored(desk.page(workspace.workspace_id, principal), workspace.slug)
+        return MarkAllOut(page=page, marked=done.marked, marked_at=done.at, remaining=done.remaining)
+
+    @app.post("/api/workspaces/{slug}/emails/mark-all/undo", dependencies=[Depends(refuse_foreign)])
+    async def undo_mark_all(workspace: InWorkspace, asked: UndoAllIn) -> NeedsYouOut:
+        desk, principal = ready(), acting()
+        done = await stored(
+            desk.undo_mark_all(workspace.workspace_id, principal, asked.marked_at), workspace.slug
+        )
+        if done.verdict == NOT_ALLOWED:
+            raise HTTPException(status_code=403, detail=NOT_ALLOWED)
+        page = await stored(desk.page(workspace.workspace_id, principal), workspace.slug)
+        return page.model_copy(update={"unmarked": done.marked})
+
     @app.post("/api/workspaces/{slug}/emails/marked/read", dependencies=[Depends(refuse_foreign)])
     async def read_marked(workspace: InWorkspace) -> MarkedOut:
         return await stored(ready().marked(workspace.workspace_id, acting()), workspace.slug)
@@ -556,10 +691,12 @@ def email_needs_you_routes(
 __all__ = [
     "AUDIT_ACTION",
     "MODEL_WORDS",
+    "NOT_ALLOWED",
     "RULE_WORDS",
     "UNMARK_ACTION",
     "EmailNeedsYou",
     "EmailNeedsYouDesk",
+    "MarkAllOut",
     "MarkIn",
     "MarkResult",
     "MarkedOut",

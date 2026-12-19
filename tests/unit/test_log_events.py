@@ -263,3 +263,33 @@ def test_a_key_that_now_writes_is_an_error() -> None:
     line = logged("connector_now_writes", source="paddle", project="zaaheen", status=422)
     assert line["level"] == "error"
     assert "reading with it was stopped" in line["what"]
+
+
+# --- Mark all as Not important (19 Dec 2026) -----------------------------------------------------
+
+MARK_ALL_EVENTS = {"email_marked_all", "email_unmarked_all"}
+
+
+@pytest.mark.parametrize("name", sorted(MARK_ALL_EVENTS))
+def test_mark_all_events_say_what_and_why_with_codes_and_counts_only(name: str) -> None:
+    event = LOG_EVENTS[name]
+    assert event.what
+    assert event.why
+    named = placeholders(event.what) | placeholders(event.why) | placeholders(event.next)
+    assert named <= {"actor", "project_id", "count", "waiting", "verdict"}  # never a sender or a subject
+
+
+def test_a_mark_all_line_reads_as_a_sentence() -> None:
+    line = logged(
+        "email_marked_all",
+        actor="user:x",
+        project_id="p",
+        count=813,
+        waiting=0,
+        verdict="email_marks.marked_all",
+    )
+    assert line["what"] == (
+        "A person (user:x) asked to mark every waiting email of project p Not important at once: "
+        "813 marked, 0 still waiting up to that moment (email_marks.marked_all)."
+    )
+    assert "Undo" in line["why"]

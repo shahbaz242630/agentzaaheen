@@ -11,6 +11,10 @@ A mark is never rewritten (no UPDATE grant): a second mark on a marked email cha
 **taken back** (migration 0061, the Chairman's Undo of 12 Dec): :meth:`~EmailMarks.unmark_group` deletes the
 marks of one click (Undo) or of the group within a window (Unmark), so they wait for a person again;
 the audit log keeps the history.
+**Mark all** (19 Dec 2026): :meth:`~EmailMarks.mark_all` marks every email of the workspace still waiting that
+was received at or before a moment (old ones too, oldest first, at most a cap a call), all with one moment, so
+:meth:`~EmailMarks.unmark_click` (Undo) takes back exactly that press; :meth:`~EmailMarks.waiting_before`
+counts them first, for the confirm words.
 :meth:`~EmailMarks.marked` lists the marked groups for the Email tab's "Marked" view. A mark holds no words
 of the email: log lines name only the kind of record, never an address or a subject.
 """
@@ -92,6 +96,39 @@ ORDER BY marked_at DESC, id
 LIMIT $4
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 MAX_MARKED = 100  # groups on the "Marked" list; the rest are counted
+MAX_MARK_ALL = 5_000  # emails one "Mark all" press marks (the oldest first); it says how many are left
+# Mark all: every email of this workspace received at or before $3 that waits for a person, the oldest first,
+# at most $7, gets the mark ($4), by $5, at $6 (one moment for the whole press, so Undo names it).
+_MARK_ALL = f"""
+WITH chosen AS (
+    SELECT m.id
+    {CLASSIFIED}
+    WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at <= $3
+        AND {WAITING_FOR_A_PERSON}
+    ORDER BY m.received_at, m.id
+    LIMIT $7
+)
+INSERT INTO agentzaaheen.email_marks (tenant_id, project_id, message_id, mark, marked_by, marked_at)
+SELECT $1, $2, chosen.id, $4, $5, $6 FROM chosen
+ON CONFLICT (tenant_id, project_id, message_id) DO NOTHING
+RETURNING message_id
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+# How many emails of this workspace received at or before $3 wait for a person (every one, repeats too):
+# in all, received since $4 (the list's window), and severe (L4).
+_WAITING_BEFORE = f"""
+SELECT count(*) AS total,
+    count(*) FILTER (WHERE m.received_at >= $4) AS recent,
+    count(*) FILTER (WHERE c.class = 'L4') AS severe
+{CLASSIFIED}
+WHERE m.tenant_id = $1 AND m.project_id = $2 AND m.received_at <= $3
+    AND {WAITING_FOR_A_PERSON}
+"""  # nosec B608  # our own fixed SQL pieces joined, never a value
+# Undo of one press of one person ($3 its moment, $4 its person): every mark it made, in any group.
+_UNMARK_CLICK = """
+DELETE FROM agentzaaheen.email_marks
+WHERE tenant_id = $1 AND project_id = $2 AND marked_at = $3 AND marked_by = $4
+RETURNING message_id
+"""
 _MARK_OF = """
 SELECT mark FROM agentzaaheen.email_marks WHERE tenant_id = $1 AND project_id = $2 AND message_id = $3
 """
@@ -113,6 +150,28 @@ class MarkedGroup:
     marked_by: str
     marked_at: datetime
     repeats: int
+
+
+@dataclass(frozen=True)
+class AllWaiting:
+    """How many emails wait for a person up to a moment: in all, how many are recent, how many severe."""
+
+    total: int
+    recent: int  # received within the list's window
+    severe: int  # L4
+
+    @property
+    def older(self) -> int:
+        """Received before the list's window."""
+        return self.total - self.recent
+
+
+@dataclass(frozen=True)
+class MarkedAll:
+    """What one "Mark all" press did: how many it marked, and how many still wait up to its moment."""
+
+    marked: int
+    remaining: int
 
 
 @dataclass(frozen=True)
@@ -176,6 +235,50 @@ class EmailMarks:
             await append_in(conn, self._key[0], audit(len(taken)))
         return len(taken)
 
+    async def mark_all(  # noqa: PLR0913  # the mark, up to when, who, when, the cap and the audit entry
+        self,
+        mark: EmailMark,
+        *,
+        before: datetime,
+        by: str,
+        at: datetime,
+        limit: int = MAX_MARK_ALL,
+        audit: Callable[[MarkedAll], AuditBuild],
+    ) -> MarkedAll:
+        """Mark every email still waiting that was received at or before ``before`` (oldest first, ``limit``).
+
+        All the marks carry the one moment ``at``: :meth:`unmark_click` with it and ``by`` takes all back.
+        ``audit`` is handed what was done and gives the entry written in the same transaction.
+        """
+        require_aware(before)
+        require_aware(at)
+        if not 1 <= limit <= MAX_MARK_ALL:
+            raise ValueError(f"mark 1 to {MAX_MARK_ALL} emails")
+        async with self._scope.write("a person's mark on every waiting email") as conn:
+            marked = await conn.fetch(_MARK_ALL, *self._key, before, mark.value, by, at, limit)
+            left = await conn.fetchval(_WAITING_BEFORE, *self._key, before, before)  # its first column: all
+            done = MarkedAll(marked=len(marked), remaining=int(left or 0))
+            await append_in(conn, self._key[0], audit(done))
+        return done
+
+    async def waiting_before(self, *, before: datetime, recent_since: datetime) -> AllWaiting:
+        """How many emails received at or before ``before`` wait for a person (repeats each count)."""
+        require_aware(before)
+        require_aware(recent_since)
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_WAITING_BEFORE, *self._key, before, recent_since)
+        if row is None:  # pragma: no cover  # an aggregate with no GROUP BY: always one row
+            return AllWaiting(0, 0, 0)
+        return AllWaiting(total=int(row["total"]), recent=int(row["recent"]), severe=int(row["severe"]))
+
+    async def unmark_click(self, *, at: datetime, by: str, audit: Callable[[int], AuditBuild]) -> int:
+        """Take back every mark of one press (its moment ``at``, its person ``by``); how many came back."""
+        require_aware(at)
+        async with self._scope.write("taking back one press of marks") as conn:
+            taken = await conn.fetch(_UNMARK_CLICK, *self._key, at, by)
+            await append_in(conn, self._key[0], audit(len(taken)))
+        return len(taken)
+
     async def marked(self, *, since: datetime, limit: int = MAX_MARKED) -> Marked:
         """The marked emails received since ``since``, one row per repeat group, the latest marked first."""
         require_aware(since)
@@ -208,4 +311,13 @@ class EmailMarks:
         return None if found is None else EmailMark(found)
 
 
-__all__ = ["MAX_MARKED", "EmailMark", "EmailMarks", "Marked", "MarkedGroup"]
+__all__ = [
+    "MAX_MARKED",
+    "MAX_MARK_ALL",
+    "AllWaiting",
+    "EmailMark",
+    "EmailMarks",
+    "Marked",
+    "MarkedAll",
+    "MarkedGroup",
+]

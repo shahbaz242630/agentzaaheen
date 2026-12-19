@@ -1327,9 +1327,11 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         agent_states=LaptopAgentStates(switches) if switches is not None else None,
         # The Email tab's shared mailboxes of an Outlook connection (ADR-SEC-020, 0063)
         email_shared=email.shared() if email is not None else None,
-        # The Email tab's "Needs you" list, and Dealt with / Not important (0058)
+        # The Email tab's "Needs you" list, Dealt with / Not important (0058), and Mark all (a passkey)
         email_needs_you=(
-            EmailNeedsYouDesk(switches.database, laptop_db.LAPTOP_TENANT, clock=clock)
+            EmailNeedsYouDesk(
+                switches.database, laptop_db.LAPTOP_TENANT, clock=clock, passkeys=switches.passkey_signer
+            )
             if switches is not None
             else None
         ),

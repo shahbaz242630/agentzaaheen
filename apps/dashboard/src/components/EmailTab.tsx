@@ -1,7 +1,21 @@
-import { Check, ExternalLink, Inbox, Mail, PenLine, Plus, RotateCcw, Settings2, SquareX, Trash2, X } from "lucide-react";
+import {
+  Check,
+  CheckCheck,
+  ExternalLink,
+  Inbox,
+  Mail,
+  PenLine,
+  Plus,
+  RotateCcw,
+  Settings2,
+  SquareX,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 
 import {
+  type AllWaiting,
   ApiError,
   api,
   type BoardMessage,
@@ -15,7 +29,7 @@ import {
   type SharedMailbox,
   type SharedMailboxes,
 } from "../api";
-import { withPasskeyIfNeeded } from "../passkey";
+import { PASSKEY_PROBLEM, PasskeyProblem, markAllWithPasskey, withPasskeyIfNeeded } from "../passkey";
 import { DayPicker } from "./DayPicker";
 import { EmailRetriagePanel } from "./EmailRetriagePanel";
 import { EmailSettingsPanel } from "./EmailSettingsPanel";
@@ -44,6 +58,10 @@ import { BUTTON, BUTTON_PRIMARY, FIELD, LINK_BUTTON } from "./ui/controlStyles";
 // It is saved as a draft under Email reply drafts and sent only with Approve and send (Windows Hello, every rule
 // checked again).
 //
+// Mark all as Not important (19 Dec): when hundreds of old emails wait, an owner or admin clears them in one press. The
+// confirm step says how many (from the list's window, older, severe), Windows Hello signs exactly that press, and
+// Undo puts the whole press back. Only emails that waited when the list was read are marked, old ones too.
+//
 // Left out for now: "treat this sender as routine" (the triage lists have VIP senders and routine *kinds*, but no
 // routine-sender list to add a sender to).
 
@@ -53,6 +71,11 @@ const REASON: Record<string, string> = {
   "email_marks.read_only": "This needs the database. Start the dashboard with --switches.",
   "email_marks.store_unavailable": "The database did not answer. Is it running?",
   "email_marks.not_allowed": "Only the project's owners and admins can mark emails.",
+  "email_marks.passkey_failed": "Windows Hello did not confirm it, so nothing changed. Please try again.",
+  "email_marks.needs_passkey": "Windows Hello did not confirm it, so nothing changed. Please try again.",
+  "email_marks.bad_time": "The list changed while you looked. It was read again: please try again.",
+  "email_marks.bulk_not_important_only": "Only Not important can be given to all emails at once.",
+  "passkey.no_passkey": "There is no passkey here to confirm with. Set up your passkey first.",
   "email_shared.not_allowed": "Only the owner can change the shared mailboxes.",
   "email_shared.read_only": "This needs the database and a connected mailbox.",
   "email_shared.store_unavailable": "The database did not answer. Is it running?",
@@ -76,8 +99,13 @@ function said(failure: unknown, otherwise: string): string {
   return (code && REASON[code]) ?? otherwise;
 }
 
-function count(n: number, one: string, many = `${one}s`): string {
-  return `${String(n)} ${n === 1 ? one : many}`;
+// A number with its thousands marked: "5,000".
+function many(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+function count(n: number, one: string, more = `${one}s`): string {
+  return `${many(n)} ${n === 1 ? one : more}`;
 }
 
 // A moment in the viewer's own time: "12 Dec, 09:05".
@@ -274,9 +302,11 @@ function NeedsYouList({
   const [busy, setBusy] = useState<string | null>(null);
   const [writing, setWriting] = useState<string | null>(null); // the email whose reply box is open
   const [saved, setSaved] = useState(false); // the last reply written was saved as a draft
-  // What the last press did; ``undo`` is the click a press on Undo takes back: its email and its moment.
-  const [note, setNote] = useState<{ text: string; undo: { id: string; at: string } | null } | null>(null);
+  // What the last press did; ``undo`` is the click a press on Undo takes back: its email (none for Mark all) and its
+  // moment.
+  const [note, setNote] = useState<{ text: string; undo: Click | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false); // Mark all's confirm step is open
 
   async function mark(id: string, how: EmailMark) {
     if (busy !== null) return;
@@ -301,12 +331,43 @@ function NeedsYouList({
     }
   }
 
-  async function undo({ id, at }: { id: string; at: string }) {
+  async function markAll(waiting: AllWaiting) {
     if (busy !== null) return;
-    setBusy(id);
+    setBusy(ALL);
+    setNote(null);
+    setProblem(null);
+    setSaved(false);
+    try {
+      const done = await markAllWithPasskey(slug, waiting.as_of);
+      onPage(done.page);
+      setConfirming(false);
+      setNote(
+        done.marked === 0 || done.marked_at === null
+          ? { text: "Nothing was waiting any more.", undo: null }
+          : {
+              text: `${count(done.marked, "email")} marked not important: off this list and Home's Action required.${
+                done.remaining > 0 ? ` ${count(done.remaining, "more email")} still ${done.remaining === 1 ? "waits" : "wait"}: press Mark all again for the rest.` : ""
+              }`,
+              undo: { id: null, at: done.marked_at },
+            },
+      );
+    } catch (failure) {
+      setProblem(
+        failure instanceof PasskeyProblem
+          ? PASSKEY_PROBLEM[failure.reason]
+          : said(failure, "The emails could not be marked. Please try again."),
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function undo({ id, at }: Click) {
+    if (busy !== null) return;
+    setBusy(id ?? ALL);
     setProblem(null);
     try {
-      const page = await api.unmarkEmail(slug, id, at);
+      const page = id === null ? await api.undoMarkAll(slug, at) : await api.unmarkEmail(slug, id, at);
       onPage(page);
       setNote({ text: backOnTheList(page.unmarked), undo: null });
     } catch (failure) {
@@ -375,6 +436,23 @@ function NeedsYouList({
             Open Email reply drafts
           </button>
         </p>
+      )}
+      {page?.may_read === true && page.may_mark_all && page.all_waiting !== null && page.all_waiting.total > 0 && (
+        <MarkAll
+          waiting={page.all_waiting}
+          windowDays={page.window_days}
+          open={confirming}
+          busy={busy !== null}
+          onOpen={() => {
+            setConfirming(true);
+            setNote(null);
+            setProblem(null);
+          }}
+          onCancel={() => {
+            setConfirming(false);
+          }}
+          onConfirm={(waiting) => void markAll(waiting)}
+        />
       )}
       {page?.may_read === true && page.rows.length === 0 && (
         <p className="px-4 py-3 text-[13px] text-muted">
@@ -494,6 +572,75 @@ function NeedsYouList({
         </p>
       )}
     </Panel>
+  );
+}
+
+type Click = { id: string | null; at: string }; // an email's mark, or (no id) a Mark all press
+const ALL = "all"; // what is busy while Mark all runs
+
+// Mark all as Not important (19 Dec): the button, then the confirm step with the numbers, then Windows Hello.
+function MarkAll({
+  waiting,
+  windowDays,
+  open,
+  busy,
+  onOpen,
+  onCancel,
+  onConfirm,
+}: {
+  waiting: AllWaiting;
+  windowDays: number;
+  open: boolean;
+  busy: boolean;
+  onOpen: () => void;
+  onCancel: () => void;
+  onConfirm: (waiting: AllWaiting) => void;
+}) {
+  if (!open) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-3">
+        <button type="button" className={BUTTON} disabled={busy} onClick={onOpen}>
+          <CheckCheck className="size-4" aria-hidden="true" />
+          Mark all as Not important
+        </button>
+        <span className="text-[13px] text-muted">
+          {count(waiting.total, "email")} {waiting.total === 1 ? "waits" : "wait"} for you, older ones included.
+        </span>
+      </div>
+    );
+  }
+  const every = waiting.total === 1 ? "the 1 waiting email" : `all ${many(waiting.total)} waiting emails`;
+  return (
+    <div role="group" aria-label="Mark all as Not important" className="mx-4 mt-3 grid gap-2 rounded-md border border-warn-line bg-warn-soft px-3 py-2.5 text-[13px] text-ink">
+      <p>
+        Mark {every} as Not important? ({many(waiting.recent)} from the last {windowDays} days, {many(waiting.older)} older;{" "}
+        {many(waiting.severe)} rated severe). You can undo this.
+      </p>
+      {waiting.total > waiting.limit && (
+        <p className="text-xs text-body">
+          One press marks the oldest {many(waiting.limit)}; press again for the rest.
+        </p>
+      )}
+      <p className="text-xs text-body">
+        Emails that arrive from now on stay on the list. Windows Hello asks you to confirm.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className={BUTTON_PRIMARY}
+          disabled={busy}
+          onClick={() => {
+            onConfirm(waiting);
+          }}
+        >
+          <CheckCheck className="size-4" aria-hidden="true" />
+          {busy ? "Marking…" : "Yes, mark all"}
+        </button>
+        <button type="button" className={BUTTON} disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 

@@ -16,6 +16,7 @@ from agentzaaheen.core.policy import (
     PEOPLE,
     REDUCES_RISK,
     STEP_UP_MAX_AGE,
+    AccessDecision,
     Channel,
     Operation,
     Principal,
@@ -301,6 +302,22 @@ def test_marking_an_email_dealt_with_is_an_admins_without_a_passkey() -> None:
     assert ACCESS[Operation.MARK_EMAIL] == Rule(Role.ADMIN, step_up=False)
     assert may_on_dashboard(Role.ADMIN, Operation.MARK_EMAIL, NOW)
     assert not may_on_dashboard(Role.MEMBER, Operation.MARK_EMAIL, NOW)
+
+
+def test_marking_every_waiting_email_is_an_admins_with_a_fresh_passkey() -> None:
+    """19 Dec 2026: Mark all as Not important clears the list unseen: signed for exactly that."""
+    assert Operation.MARK_EMAIL_ALL in INCREASES_RISK
+    assert ACCESS[Operation.MARK_EMAIL_ALL] == Rule(Role.ADMIN, step_up=True)
+    for role in (Role.ADMIN, Role.OWNER):
+        assert may_on_dashboard(role, Operation.MARK_EMAIL_ALL, NOW)
+        unsigned = authorize(role, Operation.MARK_EMAIL_ALL, Channel.DASHBOARD, step_up_at=None, now=NOW)
+        assert unsigned == AccessDecision(allowed=False, reason="access.needs_fresh_passkey")
+        signed = authorize(role, Operation.MARK_EMAIL_ALL, Channel.DASHBOARD, step_up_at=FRESH, now=NOW)
+        assert signed.allowed
+    for role in (Role.MEMBER, Role.VIEWER):
+        assert not may_on_dashboard(role, Operation.MARK_EMAIL_ALL, NOW)
+    owner_phone = authorize(Role.OWNER, Operation.MARK_EMAIL_ALL, Channel.TELEGRAM, step_up_at=FRESH, now=NOW)
+    assert not owner_phone.allowed
 
 
 def test_writing_a_reply_is_an_admins_without_a_passkey_and_sending_it_still_needs_one() -> None:
