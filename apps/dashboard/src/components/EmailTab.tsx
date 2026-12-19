@@ -132,9 +132,15 @@ interface Props {
   name: string;
   drafts: number | null;
   onOpenProposals: () => void;
+  // How often the shared mailboxes are read again while some are listed, so each "last checked" moves on its
+  // own (tests make it short).
+  sharedPollMs?: number;
 }
 
-export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
+// The reader checks every few minutes: once a minute keeps each shared mailbox's "last checked" up to date.
+const SHARED_POLL_MS = 60_000;
+
+export function EmailTab({ slug, name, drafts, onOpenProposals, sharedPollMs = SHARED_POLL_MS }: Props) {
   const [needs, setNeeds] = useState<Load<NeedsYou>>({ state: "loading" });
   const [settings, setSettings] = useState(false);
   const [changes, setChanges] = useState(0); // each mark or unmark: the "Marked" list reads again
@@ -154,6 +160,18 @@ export function EmailTab({ slug, name, drafts, onOpenProposals }: Props) {
       live = false;
     };
   }, [slug]);
+
+  // While shared mailboxes are listed, read them again on a timer (a failed look keeps what is shown).
+  const listed = (shared?.connections ?? []).some((c) => c.mailboxes.length > 0);
+  useEffect(() => {
+    if (!listed) return;
+    const timer = window.setInterval(() => {
+      api.emailsShared(slug).then(setShared, () => undefined);
+    }, sharedPollMs);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [listed, slug, sharedPollMs]);
 
   useEffect(() => {
     let live = true;
@@ -886,6 +904,7 @@ function SharedConnectionView({
             <li key={box.address} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
               <Inbox className="size-4 shrink-0 text-muted" aria-hidden="true" />
               <span className="font-medium text-ink">{box.address}</span>
+              {box.display_name !== null && <span className="text-body">{box.display_name}</span>}
               <span className={box.problem === null ? "text-muted" : "text-alert"}>{sharedState(box)}</span>
               {mayChange && (
                 <button

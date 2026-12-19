@@ -2610,6 +2610,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="If it keeps failing, the Email tab says why: give the account Full Access again in Exchange, "
         "or remove the shared mailbox.",
     ),
+    "email_shared_named": LogEvent(
+        "info",
+        what="Kept the display name of one shared mailbox of the {source} connection of {project}.",
+        why="It had no name yet; Microsoft gave its own name for it, so the Email tab shows it beside the "
+        "address. The name itself is never logged.",
+        next="Nothing to do.",
+    ),
+    "email_shared_name_unread": LogEvent(
+        "info",
+        what="Could not read one shared mailbox's display name on the {source} connection ({code}).",
+        why="Microsoft did not answer or refused that one read; the mailbox is read as usual and the Email "
+        "tab shows its address alone.",
+        next="Nothing to do: it is asked again in a few hours.",
+    ),
     "email_shared_mailbox_changed": LogEvent(
         "info",
         what="A shared mailbox {stage} on the {source} connection by {actor} ended as {verdict}.",

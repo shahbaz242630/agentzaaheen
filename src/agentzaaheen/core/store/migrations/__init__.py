@@ -87,6 +87,7 @@ from agentzaaheen.core.store.migrations import (
     m0067_chain_reviews,
     m0068_sender_own_app,
     m0069_person_reply_drafts,
+    m0070_shared_mailbox_names,
 )
 
 
@@ -175,6 +176,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(67, m0067_chain_reviews.NAME, m0067_chain_reviews.SQL),
     Migration(68, m0068_sender_own_app.NAME, m0068_sender_own_app.SQL),
     Migration(69, m0069_person_reply_drafts.NAME, m0069_person_reply_drafts.SQL),
+    Migration(70, m0070_shared_mailbox_names.NAME, m0070_shared_mailbox_names.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

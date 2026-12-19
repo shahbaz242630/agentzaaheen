@@ -303,3 +303,55 @@ def test_a_shared_mailbox_needs_its_connections_mailbox_row(test_db: ScratchDb) 
 
     with pytest.raises(asyncpg.ForeignKeyViolationError):
         run(body())
+
+
+# ---- a shared mailbox's display name (migration 0070) ---------------------------------------------------
+
+
+def test_a_display_name_is_kept_when_added_or_filled_in_once_later(test_db: ScratchDb) -> None:
+    async def body() -> list[tuple[str, str | None]]:
+        async with open_db(test_db.app_url) as db:
+            await _start(db, shared_read=True)
+            boxes = Mailboxes(db.scoped(TENANT, PROJECT))
+            await boxes.add_shared("outlook", HELP, by=OWNER, at=NOW, audit=_audit(db), name="Help Desk Team")
+            await _add(db, SALES)  # Graph gave no name: none kept
+            assert await boxes.shared_named("outlook", SALES, "Sales Team") is True
+            assert await boxes.shared_named("outlook", SALES, "Another Name") is False  # never changed
+            assert await boxes.shared_named("outlook", "gone@example.com", "Gone") is False  # not listed
+            there = Mailboxes(db.scoped(TENANT, OTHER))
+            assert await there.shared_named("outlook", HELP, "Not Here") is False  # behind the wall
+            return [(s.address, s.display_name) for s in await boxes.shared("outlook")]
+
+    assert run(body()) == [(HELP, "Help Desk Team"), (SALES, "Sales Team")]
+
+
+@pytest.mark.parametrize("odd", ["", "Two\nlines", "x" * 201])
+def test_the_database_refuses_a_display_name_not_kept_clean(test_db: ScratchDb, odd: str) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            await _start(db, shared_read=True)
+            await _add(db, HELP)
+        conn = await connect_as(test_db.app_url, TENANT, PROJECT)
+        try:
+            await conn.execute(
+                "UPDATE agentzaaheen.email_shared_mailboxes SET display_name = $1 WHERE address = $2",
+                odd,
+                HELP,
+            )
+        finally:
+            await conn.close()
+
+    with pytest.raises(asyncpg.CheckViolationError):
+        run(body())
+
+
+def test_the_store_refuses_a_display_name_not_kept_clean_before_the_database(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            await _start(db, shared_read=True)
+            await Mailboxes(db.scoped(TENANT, PROJECT)).add_shared(
+                "outlook", HELP, by=OWNER, at=NOW, audit=_audit(db), name=" padded "
+            )
+
+    with pytest.raises(ValueError, match="display name"):
+        run(body())

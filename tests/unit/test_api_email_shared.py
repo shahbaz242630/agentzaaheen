@@ -97,7 +97,7 @@ def test_a_last_read_code_reads_as_plain_words() -> None:
 
 
 def _page() -> SharedPage:
-    box = SharedRowView(HELP, NOW, NOW, "net.client_error")
+    box = SharedRowView(HELP, NOW, NOW, "net.client_error", "Help Desk Team")
     connection = SharedConnection("outlook", "support@example.com", True, True, (box,))
     return SharedPage(may_read=True, may_change=True, connections=(connection,))
 
@@ -158,7 +158,7 @@ def test_the_section_lists_each_connection_with_each_mailboxs_last_check_in_plai
     [connection] = got["connections"]
     assert (connection["connector"], connection["opted_in"]) == ("outlook", True)
     [box] = connection["mailboxes"]
-    assert box["address"] == HELP
+    assert (box["address"], box["display_name"]) == (HELP, "Help Desk Team")
     assert box["problem"] == PROBLEMS["net.client_error"]
     assert box["last_checked_at"] == "2026-12-14T09:00:00Z"
 

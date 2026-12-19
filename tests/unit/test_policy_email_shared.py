@@ -348,12 +348,45 @@ def test_the_owner_adds_a_shared_mailbox_once_one_read_proved_access() -> None:
     assert kept.graph.probed == [HELP]
     [args] = kept.inserted()
     assert args[:4] == (TENANT, WORKSPACE, "outlook", HELP)
-    assert args[5:] == (OWNER.actor, NOW)
+    assert args[5:] == (OWNER.actor, NOW, None)  # this Graph gives no display name: the address alone
     [audit] = kept.pool.audits()
     assert ADDED_ACTION in audit
     assert _codes(kept.pool) == [SharedVerdict.ADDED.value]
     assert HELP not in str(audit)  # the audit log never holds an address: a short hash names it
     assert shared_purpose(WORKSPACE, "outlook", "add", HELP).rsplit(":", 1)[1] in str(audit)
+
+
+class _NamedGraph(_Graph):
+    """Graph that also gives a shared mailbox's display name (or refuses that one read)."""
+
+    def __init__(self, name: str | None, refuse_name: Exception | None = None) -> None:
+        super().__init__()
+        self.name = name
+        self.refuse_name = refuse_name
+        self.named: list[tuple[SecretStr, str]] = []
+
+    async def shared_name(self, token: SecretStr, *, mailbox: str) -> str | None:
+        self.named.append((token, mailbox))
+        if self.refuse_name is not None:
+            raise self.refuse_name
+        return self.name
+
+
+def test_an_added_shared_mailbox_keeps_its_display_name_read_with_the_proving_token() -> None:
+    graph = _NamedGraph("Help Desk Team")
+    kept = _List(graph=graph)
+    assert kept.add() is SharedVerdict.ADDED
+    assert graph.named == [(ACCESS, HELP)]
+    [args] = kept.inserted()
+    assert args[-1] == "Help Desk Team"
+
+
+def test_a_display_name_that_cannot_be_read_never_stops_the_add() -> None:
+    graph = _NamedGraph(None, refuse_name=NetError(NetErrorCode.SERVER_ERROR, "down", status=503))
+    kept = _List(graph=graph)
+    assert kept.add() is SharedVerdict.ADDED
+    [args] = kept.inserted()
+    assert args[-1] is None
 
 
 def test_a_rotated_refresh_token_from_the_proof_is_kept() -> None:
@@ -512,7 +545,10 @@ def test_the_page_lists_each_outlook_connection_for_owners_and_admins_only() -> 
         "outlook", MAILBOX, True, True,
     )  # fmt: skip
     [box] = connection.mailboxes
-    assert (box.address, box.last_poll_code) == (HELP, "net.auth")
+    assert (box.address, box.last_poll_code, box.display_name) == (HELP, "net.auth", None)
+    kept.pool.listed = [_listed(HELP) | {"display_name": "Help Desk Team"}]
+    [named] = run(kept.shared.page(WORKSPACE, OWNER)).connections[0].mailboxes
+    assert named.display_name == "Help Desk Team"
     admin = run(kept.shared.page(WORKSPACE, ADMIN))
     assert (admin.may_read, admin.may_change) == (True, False)
     member = run(kept.shared.page(WORKSPACE, MEMBER))

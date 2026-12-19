@@ -13,7 +13,7 @@ from uuid import UUID
 import pytest
 
 from agentzaaheen.core.net import NetError, NetErrorCode
-from agentzaaheen.core.runner.email_poll import BACKFILL, MailPoller, Reader, StoreMail
+from agentzaaheen.core.runner.email_poll import BACKFILL, NAME_RETRY, MailPoller, Reader, StoreMail
 from agentzaaheen.core.sdk.email import MICROSOFT_SIGN_IN, MailMessage, ScopeVerdict
 from agentzaaheen.core.store.email import MailboxRow, SharedMailboxRow
 from tests.unit.test_policy_email_connect import TENANT, _Pool
@@ -279,3 +279,80 @@ def test_a_shared_mailbox_removed_meanwhile_keeps_nothing() -> None:
 def test_the_store_refuses_an_address_not_kept_exactly(odd: str) -> None:
     with pytest.raises(ValueError, match="shared mailbox"):
         run(_store_mail(_SharedPool(), None).shared_polled(row("outlook"), odd, "net.auth", NOW))
+
+
+def test_the_store_keeps_a_display_name_only_where_there_is_none() -> None:
+    pool = _SharedPool()
+    assert run(_store_mail(pool, None).shared_named(row("outlook"), HELP, "Help Desk Team")) is True
+    [(sql, args)] = [
+        (sql, args) for _, sql, args in pool.touching("email_shared_mailboxes") if "UPDATE" in sql
+    ]
+    assert "display_name IS NULL" in sql  # filled in once, never changed
+    assert args == (TENANT, WORKSPACE, "outlook", HELP, "Help Desk Team")
+    with pytest.raises(ValueError, match="display name"):
+        run(_store_mail(pool, None).shared_named(row("outlook"), HELP, "Two\nlines"))
+
+
+# ---- a shared mailbox's display name (migration 0070) ---------------------------------------------------
+
+
+def naming(kept: _Store, graph: _Graph, names: list[str | Exception | None]) -> list[tuple[str, str]]:
+    """Give the stand-ins the name read and the name kept; what was kept is listed in the answer."""
+    asked: list[str] = []
+    stored: list[tuple[str, str]] = []
+
+    async def shared_name(token: object, *, mailbox: str) -> str | None:
+        asked.append(mailbox)
+        found = names.pop(0)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    async def shared_named(_row: object, address: str, name: str) -> bool:
+        stored.append((address, name))
+        return True
+
+    graph.shared_name = shared_name  # type: ignore[attr-defined]
+    graph.asked_names = asked  # type: ignore[attr-defined]
+    kept.shared_named = shared_named  # type: ignore[attr-defined]
+    return stored
+
+
+def read_help() -> _Graph:
+    return _Graph(shared_pages={HELP: [_Page(("h1",), "delta:help")]}, shared_messages={"h1": mail("h1")})
+
+
+def test_a_shared_mailbox_with_no_name_gets_its_name_after_a_good_read() -> None:
+    kept = opted_in()
+    kept.shared_boxes = [shared_box(HELP)]
+    graph = read_help()
+    stored = naming(kept, graph, ["Help Desk Team"])
+    run(poller(kept, graph, _Directories(grant(*WITH_SHARED))).round())
+    assert stored == [(HELP, "Help Desk Team")]
+
+
+def test_a_named_one_is_never_asked_and_an_unnamed_one_at_most_every_few_hours() -> None:
+    kept = opted_in()
+    named = SharedMailboxRow("outlook", HELP, SINCE, "delta:old", None, None, "user:owner", SINCE, "Help")
+    kept.shared_boxes = [named]
+    graph = read_help()
+    stored = naming(kept, graph, [])
+    run(poller(kept, graph, _Directories(grant(*WITH_SHARED))).round())
+    assert (stored, graph.asked_names) == ([], [])  # type: ignore[attr-defined]
+
+    clock = [NOW]
+    kept.shared_boxes = [shared_box(HELP)]
+    graph = _Graph(
+        pages=[_Page((), "delta:1"), _Page((), "delta:2"), _Page((), "delta:3")],
+        shared_pages={HELP: [_Page((), "delta:a"), _Page((), "delta:b"), _Page((), "delta:c")]},
+    )
+    stored = naming(kept, graph, [None, NetError(NetErrorCode.SERVER_ERROR, "down", status=503)])
+    reader = Reader("outlook", GRAPH_SCOPES, _Directories(grant(*WITH_SHARED)).plain, graph, kind="microsoft",
+                    tenants=_Directories(grant(*WITH_SHARED)), shared_scopes=SHARED)  # fmt: skip
+    polls = MailPoller(kept, {"outlook": reader}, clock=lambda: clock[0])
+    run(polls.round())  # Graph has no name yet (it has sent nothing)
+    run(polls.round())  # a moment later: not asked again
+    clock[0] = NOW + NAME_RETRY
+    run(polls.round())  # hours later: asked again; Graph refused that read, so nothing is kept
+    assert graph.asked_names == [HELP, HELP]  # type: ignore[attr-defined]
+    assert stored == []

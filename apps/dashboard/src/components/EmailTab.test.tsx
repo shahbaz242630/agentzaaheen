@@ -102,6 +102,7 @@ const SHARED = "/api/workspaces/eva/emails/shared/read";
 // An Outlook connection that chose "Also read shared mailboxes", with two shared mailboxes (all made up here).
 const HELP = {
   address: "help@example.com",
+  display_name: null as string | null,
   added_at: "2026-12-14T08:00:00Z",
   last_checked_at: "2026-12-14T09:00:00Z",
   problem: null,
@@ -514,6 +515,35 @@ describe("the Email tab", () => {
     expect(sales).toHaveTextContent("Microsoft refused to open it");
     expect(screen.getByRole("region", { name: "Mailbox" })).toHaveTextContent("sales@example.com");
     expect(screen.getByRole("region", { name: "Mailbox" })).toHaveTextContent("shared · Microsoft refused to open it");
+  });
+
+  it("shows a shared mailbox's own name beside its address, as plain text, and the address alone without one", async () => {
+    const named = { ...HELP, display_name: "Help <b>Desk</b> Team" };
+    serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [SHARED]: [[200, shared({ connections: [{ ...OUTLOOK, mailboxes: [named, { ...HELP, address: "sales@example.com" }] }] })]],
+    });
+    show();
+    const list = await screen.findByRole("list", { name: "Shared mailboxes of Outlook (team@example.com)" });
+    const [help, sales] = within(list).getAllByRole("listitem") as [HTMLElement, HTMLElement];
+    expect(within(help).getByText("Help <b>Desk</b> Team")).toBeInTheDocument(); // the words, never markup
+    expect(help.querySelector("b")).toBeNull();
+    expect(sales.textContent).toMatch(/^sales@example\.comlast checked/);
+  });
+
+  it("reads the shared mailboxes again on a timer, so each last check moves on without a reload", async () => {
+    const later = shared({ connections: [{ ...OUTLOOK, mailboxes: [{ ...HELP, last_checked_at: null, problem: "It moved on." }] }] });
+    const fetch = serve({
+      [NEEDS]: [[200, page()]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [SHARED]: [[200, shared()], [200, later]],
+    });
+    render(<EmailTab slug="eva" name="Eva" drafts={2} onOpenProposals={() => undefined} sharedPollMs={20} />);
+    await screen.findByRole("list", { name: /Shared mailboxes of/ });
+    expect(await screen.findAllByText("It moved on.")).not.toHaveLength(0);
+    const reads = (fetch.mock.calls as unknown as [string][]).filter(([p]) => p === SHARED).length;
+    expect(reads).toBeGreaterThanOrEqual(2);
   });
 
   it("adds a shared mailbox for the owner and shows the server's plain words", async () => {

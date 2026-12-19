@@ -539,6 +539,9 @@ export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
 // with Windows Hello. ``opted_in`` is false until Outlook was connected with "Also read shared mailboxes".
 export const SharedMailbox = z.strictObject({
   address: z.string(),
+  // Its own display name from Microsoft (e.g. "Help Desk"), or null when not known: someone else's words, shown
+  // as plain text only.
+  display_name: z.string().nullable(),
   added_at: time,
   last_checked_at: time.nullable(),
   problem: z.string().nullable(),
