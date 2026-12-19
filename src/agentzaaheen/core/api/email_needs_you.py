@@ -27,8 +27,10 @@ Both routes sit behind the workspace door and name the person acting, so both ar
 
 An email read from one of an Outlook connection's **shared mailboxes** (ADR-SEC-020) says so: its row's
 ``mailbox`` is that shared address, its link opens it in that mailbox
-(``outlook.office365.com/owa/{shared address}/``), and ``shared`` tells the page to say that replies from
-shared mailboxes come later (reply from Outlook itself).
+(``outlook.office365.com/owa/{shared address}/``), and ``shared`` says it came there. ``shared_reply`` is true
+when a reply can go from that shared mailbox now (ADR-SEC-002 amendment b: the connection's sender is live and
+was added with "Also reply from shared mailboxes", and the mailbox is still listed): the page then offers the
+normal reply flow; otherwise it says to reply from Outlook itself.
 
 Log lines name codes and counts only.
 """
@@ -66,6 +68,7 @@ from agentzaaheen.core.store.connections import AuditBuild
 from agentzaaheen.core.store.email import Mailboxes
 from agentzaaheen.core.store.email_marks import EmailMark, EmailMarks, MarkedGroup
 from agentzaaheen.core.store.email_report import EmailReportRows, NeedsYouGroup
+from agentzaaheen.core.store.email_sends import EmailSenders
 
 AUDIT_ACTION = "email.marked"
 UNMARK_ACTION = "email.unmarked"
@@ -180,7 +183,8 @@ class NeedsYouRowOut(_View):
     provider: str | None  # "Gmail" or "Outlook", where ``open_url`` opens it
     open_url: str | None
     mailbox: str | None = None  # the mailbox's address (a shared one's, if it came there) ``open_url`` opens
-    shared: bool = False  # it came to a shared mailbox (ADR-SEC-020): replies from those come later
+    shared: bool = False  # it came to a shared mailbox (ADR-SEC-020)
+    shared_reply: bool = False  # a reply can go from that shared mailbox now (ADR-SEC-002 amendment b)
 
 
 class NeedsYouOut(_View):
@@ -302,15 +306,26 @@ class EmailNeedsYouDesk:
         if not may_read:
             return base
         found = await rows.needs_you(since=now - HOME_WAITING_WINDOW)
-        mailboxes = Mailboxes(scope)
+        mailboxes, senders = Mailboxes(scope), EmailSenders(scope)
         addresses: dict[str, str | None] = {}
+        replies: dict[
+            str, frozenset[str]
+        ] = {}  # the shared mailboxes a reply can go from now, per connection
         for connector in {g.connector for g in found.groups}:
             box = await mailboxes.get(connector)
             addresses[connector] = None if box is None else box.address
+            replies[connector] = frozenset()
+            if any(g.connector == connector and g.mailbox is not None for g in found.groups):
+                sender = await senders.get(connector)
+                if sender is not None and sender.status == "live" and sender.shared_send:
+                    replies[connector] = frozenset(row.address for row in await mailboxes.shared(connector))
         return base.model_copy(
             update={
                 "total": found.total,
-                "rows": tuple(_row(g, addresses.get(g.connector)) for g in found.groups),
+                "rows": tuple(
+                    _row(g, addresses.get(g.connector), replies.get(g.connector, frozenset()))
+                    for g in found.groups
+                ),
             }
         )
 
@@ -431,7 +446,7 @@ class EmailNeedsYouDesk:
         )
 
 
-def _row(group: NeedsYouGroup, address: str | None) -> NeedsYouRowOut:
+def _row(group: NeedsYouGroup, address: str | None, replies: frozenset[str] = frozenset()) -> NeedsYouRowOut:
     url = open_link(group.connector, group.provider_message_id, address, group.mailbox)
     shown = address if group.mailbox is None else group.mailbox
     return NeedsYouRowOut(
@@ -446,6 +461,7 @@ def _row(group: NeedsYouGroup, address: str | None) -> NeedsYouRowOut:
         open_url=url,
         mailbox=shown if url else None,
         shared=group.mailbox is not None,
+        shared_reply=group.mailbox is not None and group.mailbox in replies,
     )
 
 

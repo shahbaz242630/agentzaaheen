@@ -352,7 +352,9 @@ function NeedsYouList({ slug, load, onPage }: { slug: string; load: Load<NeedsYo
                 <p className="mt-0.5 text-xs text-body">Why: {row.why.join("; ")}</p>
                 {row.shared && (
                   <p className="mt-0.5 text-xs text-muted">
-                    Reply from Outlook: replies from shared mailboxes come later.
+                    {row.shared_reply
+                      ? `A reply goes from ${row.mailbox ?? "the shared mailbox"}: approve its draft under Email reply drafts.`
+                      : "Reply from Outlook: sending from this shared mailbox is not set up here."}
                   </p>
                 )}
               </div>
@@ -511,6 +513,11 @@ function SharedConnectionView({
   return (
     <div>
       <p className="font-medium text-ink">{label}</p>
+      <p className="mt-1 text-xs text-muted">
+        {connection.replies
+          ? "Replies to their emails go from that same shared mailbox, after the same passkey approval."
+          : "Replies to their emails are sent from Outlook itself. To send them from here, the owner adds the sender on the Connectors tab with 'Also reply from shared mailboxes'."}
+      </p>
       {connection.mailboxes.length === 0 ? (
         <p className="mt-1 text-muted">No shared mailboxes are read yet.</p>
       ) : (

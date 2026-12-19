@@ -4,8 +4,12 @@ The same rules as the JSON client, checked before a byte leaves: https only,
 default port, a host on this probe's allowlist that is a name (never an IP
 literal), no credentials, no query, a plain path. Redirects are reported, not
 followed. The connection is closed as soon as the status line arrives: the
-page is never read, so nothing a server sends can reach Agent Zaaheen. No retries:
-one failed answer is what the card should show. Implements the SDK's
+page is never read, so nothing a server sends can reach Agent Zaaheen. Only a
+connect that takes too long is tried again, on a fresh connection, up to
+``CONNECT_ATTEMPTS`` times inside the one time limit: nothing was sent yet, and
+a fresh connection takes a new route (18 Dec 2026: about 1 in 10 connects from
+our server to one Cloudflare number lost every packet, while a second connect
+got through at once). Any other failure is what the card shows. Implements the SDK's
 ``StatusGetter``. :class:`PublicStatusProbe` is the same for addresses a
 customer typed in (uptime connected from the dashboard): every number the name
 points to must be public, and the connection is pinned to it.
@@ -29,6 +33,9 @@ from agentzaaheen.core.sdk import StatusAnswer, get_logger, say, span
 
 USER_AGENT = "AgentZaaheen-uptime/1"
 DEFAULT_TIMEOUT_S = 10.0
+# One connect attempt (the name lookup included) may take this long before a fresh one is started.
+CONNECT_ATTEMPT_S = 2.5
+CONNECT_ATTEMPTS = 4
 
 
 def check_probe_url(url: str, policy: NetPolicy) -> str:
@@ -64,10 +71,11 @@ class StatusProbe:
         self._clock = clock
         self._http = httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
-            # The connect step may use the whole time limit: inside a container a lost name lookup is retried
-            # after 5 s, the usual connect limit, so a 5 s limit counted a slow lookup as the site being down
-            # (V1-REVIEW item 1, 11 Dec 2026). The total limit still bounds every check.
-            timeout=httpx.Timeout(timeout_s, connect=timeout_s),
+            # A connect attempt (name lookup included) is short; a slow one is started again on a fresh
+            # connection (a new route, a new lookup) up to CONNECT_ATTEMPTS times. One long attempt waited
+            # on a lost packet until the whole limit was gone (V1-REVIEW item 1, 11 Dec; 18 Dec 2026).
+            # The total limit still bounds every check.
+            timeout=httpx.Timeout(timeout_s, connect=min(CONNECT_ATTEMPT_S, timeout_s)),
             follow_redirects=False,
             trust_env=False,
             transport=transport,
@@ -107,12 +115,20 @@ class StatusProbe:
     async def _status(self, checked: str) -> int:
         try:
             async with asyncio.timeout(self._policy.total_timeout_s):
-                async with self._http.stream("GET", checked) as response:
-                    return response.status_code
+                for _attempt in range(CONNECT_ATTEMPTS - 1):
+                    try:
+                        return await self._once(checked)
+                    except httpx.ConnectTimeout:
+                        continue  # nothing was sent: a fresh connection takes a new route
+                return await self._once(checked)
         except (TimeoutError, httpx.TimeoutException):
             raise NetError(NetErrorCode.TIMEOUT, "the address did not answer in time") from None
         except httpx.TransportError:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the address") from None
+
+    async def _once(self, checked: str) -> int:
+        async with self._http.stream("GET", checked) as response:
+            return response.status_code
 
 
 class _ConnectFailedError(Exception):
@@ -162,11 +178,16 @@ class PublicStatusProbe(StatusProbe):
             async with asyncio.timeout(self._policy.total_timeout_s):
                 numbers = sorted(await check_public(host, self._resolver), key=lambda number: ":" in number)
                 failure = NetError(NetErrorCode.UNAVAILABLE, "could not reach the address")
-                for number in numbers:  # IPv4 first; only a failed connect moves on (nothing was sent)
-                    try:
-                        return await self._pinned(pinned_base(number) + (parts.path or "/"), host)
-                    except _ConnectFailedError as exc:
-                        failure = exc.error
+                for _round in range(CONNECT_ATTEMPTS):
+                    timed_out = False
+                    for number in numbers:  # IPv4 first; only a failed connect moves on (nothing was sent)
+                        try:
+                            return await self._pinned(pinned_base(number) + (parts.path or "/"), host)
+                        except _ConnectFailedError as exc:
+                            failure = exc.error
+                            timed_out = timed_out or exc.error.net_code is NetErrorCode.TIMEOUT
+                    if not timed_out:
+                        break  # every number refused: trying again would not help
                 raise failure
         except (TimeoutError, httpx.TimeoutException):
             raise NetError(NetErrorCode.TIMEOUT, "the address did not answer in time") from None

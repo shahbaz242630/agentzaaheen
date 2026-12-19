@@ -202,7 +202,8 @@ def test_a_connected_mailbox_shows_its_address_and_counts_only() -> None:
                                 "last_poll_at": NOW.isoformat().replace("+00:00", "Z"),
                                 "last_poll_code": "email.read_ok", "needs_reconnecting": False,
                                 "classes": {"L0": 2, "L1": 0, "L2": 0, "L3": 0, "L4": 1},
-                                "sender": None, "sender_check_code": None}  # fmt: skip
+                                "sender": None, "sender_check_code": None, "shared_read": False,
+                                "sender_shared": False}  # fmt: skip
 
 
 def test_a_mailbox_stopped_for_reconnecting_says_so() -> None:

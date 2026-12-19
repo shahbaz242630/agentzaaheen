@@ -7,7 +7,9 @@ sign-in page for the browser (authorization code with PKCE; the state is kept
 here, bound to the project, the person and this browser's session, 10 minutes,
 single use). For Outlook (E2) the body also names the Microsoft app's
 directory (``tenant``), signed with the client, and the owner may tick "Also read
-shared mailboxes" (``shared``, ADR-SEC-020), signed with it too.
+shared mailboxes" (``shared``, ADR-SEC-020), signed with it too. Adding a mailbox's
+sender (``.../sender/options`` then ``.../sender/start``) takes the owner's "Also reply
+from shared mailboxes" the same way (``shared``, ADR-SEC-002 amendment b).
 
 The provider (Google, or Microsoft for Outlook) sends the browser back to
 ``GET /api/oauth/callback``, an open route
@@ -108,6 +110,8 @@ REFUSED_STATUS: Mapping[OAuthVerdict, int] = {
     OAuthVerdict.SENDER_ALREADY: 409,
     OAuthVerdict.SENDER_NOT_CONNECTED: 409,
     OAuthVerdict.SHARED_NOT_OFFERED: 422,
+    OAuthVerdict.SHARED_SEND_NOT_OFFERED: 422,
+    OAuthVerdict.SHARED_SEND_NEEDS_READ: 409,
 }
 
 
@@ -144,8 +148,14 @@ class OAuthStarted(_View):
     url: str
 
 
-class SignedIn(_View):
-    """Windows Hello's signed answer, once the change asked for one."""
+class SenderIn(_View):
+    """Adding a sender: the owner's "Also reply from shared mailboxes" (ADR-SEC-002 b), signed too."""
+
+    shared: bool = False
+
+
+class SignedSenderIn(SenderIn):
+    """The same, with Windows Hello's signed answer once the change asked for one."""
 
     credential: dict[str, Any] | None = None
 
@@ -239,7 +249,7 @@ class ProjectOAuth(Protocol):
         """Stop reading, revoke, delete the tokens."""
         ...
 
-    async def sender_options(self, connector: str) -> dict[str, object]:
+    async def sender_options(self, connector: str, *, shared: bool = False) -> dict[str, object]:
         """Windows Hello options to add a sender beside this mailbox's reader (ADR-SEC-002)."""
         ...
 
@@ -253,6 +263,7 @@ class ProjectOAuth(Protocol):
         now: datetime,
         redirect_uri: str,
         binding: str,
+        shared: bool = False,
     ) -> OAuthOutcome:
         """Start the sender's sign-in once signed."""
         ...
@@ -375,15 +386,19 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
     # ---- the sender beside a reader (ADR-SEC-002): add it (a passkey and a sign-in), or stop it at once
 
     @app.post("/api/connections/{slug}/{connector}/sender/options", dependencies=[Depends(refuse_foreign)])
-    async def sender_options(workspace: InWorkspace, connector: str = connector_path) -> StepUpOptions:
+    async def sender_options(
+        workspace: InWorkspace, body: SenderIn, connector: str = connector_path
+    ) -> StepUpOptions:
         here = ready()
         offered(here, workspace, connector)
         control = here.control(workspace, limiter())
-        return StepUpOptions(options=dict(await guarded(lambda: control.sender_options(connector))))
+        return StepUpOptions(
+            options=dict(await guarded(lambda: control.sender_options(connector, shared=body.shared)))
+        )
 
     @app.post("/api/connections/{slug}/{connector}/sender/start", dependencies=[Depends(refuse_foreign)])
     async def sender_start(
-        request: Request, workspace: InWorkspace, body: SignedIn, connector: str = connector_path
+        request: Request, workspace: InWorkspace, body: SignedSenderIn, connector: str = connector_path
     ) -> OAuthStarted:
         here = ready()
         offered(here, workspace, connector)
@@ -393,6 +408,7 @@ def oauth_routes(  # noqa: PLR0913, PLR0915  # the app, then each part the route
             lambda: control.start_sender(
                 connector, body.credential, principal=acting(), channel=Channel.DASHBOARD, now=now(),
                 redirect_uri=redirect_uri, binding=session_binding(session_token(request)),
+                shared=body.shared,
             )
         )  # fmt: skip
         if outcome.verdict is not OAuthVerdict.SENDER_STARTED or outcome.url is None:

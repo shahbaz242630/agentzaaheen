@@ -358,6 +358,23 @@ def test_odd_parts_are_dropped_rather_than_refusing_the_email() -> None:
         ),  # names a server
         (["spf=softfail smtp.mailfrom=x; dkim=none; dmarc=bestguesspass"], ("softfail", "none", "unknown")),
         (["spf=pass; spf=fail; dkim=pass"], ("pass", "pass", "unknown")),  # the first verdict of each counts
+        (  # Exchange Online's form since Dec 2026: its own name first
+            [
+                "mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=example.com; dkim=pass "
+                "(signature was verified) header.d=example.com;dmarc=pass action=none "
+                "header.from=example.com;"
+                "compauth=pass reason=100"
+            ],
+            ("pass", "pass", "pass"),
+        ),
+        (["mx.microsoft.com; spf=fail; dkim=none; dmarc=fail"], ("fail", "none", "fail")),
+        (["MX.Microsoft.com 2; dmarc=pass"], ("unknown", "unknown", "pass")),
+        (["mx.microsoft.com.evil.example; dmarc=pass"], ("unknown", "unknown", "unknown")),  # not Microsoft
+        (["mx.microsoft.com x; dmarc=pass"], ("unknown", "unknown", "unknown")),  # not a version number
+        (
+            ["mx.example.com; dmarc=fail", "mx.microsoft.com 1; dmarc=pass"],
+            ("unknown", "unknown", "unknown"),
+        ),  # only the topmost header counts
     ],
 )
 def test_only_microsofts_own_topmost_verdict_counts(

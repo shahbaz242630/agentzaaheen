@@ -41,7 +41,9 @@ class FakeSends:
         self.calls.append(("page", principal.role))
         if self.fail is not None:
             raise self.fail
-        return SendsPage(may_read=True, senders={"gmail": True}, sends=(VIEW,))
+        return SendsPage(
+            may_read=True, senders={"gmail": True}, sends=(VIEW,), shared_senders={"gmail": False}
+        )
 
     async def options(self, workspace_id: UUID, action_id: UUID, principal: Principal) -> dict[str, object]:
         self.calls.append(("options", action_id))
@@ -79,6 +81,7 @@ def test_an_approver_reads_which_mailboxes_can_send_and_the_newest_sends() -> No
     answered = post(client(FakeSends()), "/api/workspaces/eva/email-sends/read").json()
     assert answered["may_read"] is True
     assert answered["senders"] == {"gmail": True}
+    assert answered["shared_senders"] == {"gmail": False}  # may it reply from shared mailboxes (SEC-002 b)
     [one] = answered["sends"]
     assert (one["state"], one["reached"], one["says"]) == ("maybe", "maybe", SAYS[SendCode.NO_ANSWER])
 
@@ -89,6 +92,7 @@ def test_without_a_sender_part_the_page_shows_nothing_and_sending_is_not_availab
         "may_read": False,
         "senders": {},
         "sends": [],
+        "shared_senders": {},
     }
     answered = post(c, f"/api/workspaces/eva/email-drafts/{DRAFT}/send/options")
     assert (answered.status_code, answered.json()["detail"]) == (503, "email_send.not_available")

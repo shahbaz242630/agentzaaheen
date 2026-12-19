@@ -112,3 +112,20 @@ def test_disconnecting_a_sender_that_is_not_there_says_so() -> None:
 def test_a_sender_route_for_a_service_not_offered_is_not_found() -> None:
     answered = live().post("/api/connections/zaaheen/nothing/sender/options", {})
     assert (answered.status_code, answered.json()["detail"]) == (404, "connect.unknown_connector")
+
+
+# ---- "Also reply from shared mailboxes" (ADR-SEC-002 amendment b) ------------------------------------------
+
+
+def test_replying_from_shared_mailboxes_is_refused_where_the_service_has_none() -> None:
+    world = live()
+    options = world.post(f"{BASE}/options", {"shared": True})
+    assert (options.status_code, options.json()["detail"]) == (409, "connect.shared_send_not_offered")
+    started = world.post(f"{BASE}/start", {"credential": {"id": "c"}, "shared": True})
+    assert (started.status_code, started.json()["detail"]) == (422, "connect.shared_send_not_offered")
+    assert world.google.urls == []
+
+
+def test_an_unknown_field_in_a_sender_body_is_refused() -> None:
+    answered = live().post(f"{BASE}/start", {"credential": {"id": "c"}, "mailbox": "other@example.com"})
+    assert answered.status_code == 422

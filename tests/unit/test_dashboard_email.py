@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Coroutine
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -35,7 +37,7 @@ from tests.unit.test_policy_email_connect import CLIENT_ID, NOW, SECRET, TENANT,
 from tests.unit.test_policy_email_connect import WORKSPACE as POLICY_WORKSPACE
 from tests.unit.test_policy_email_connect import _row as connection_dict
 from tools.dashboard_connections import connect_plans
-from tools.dashboard_email import EmailWiring, oauth_specs, provider_plans, send_plans
+from tools.dashboard_email import EmailWiring, _Later, oauth_specs, provider_plans, send_plans
 
 ROOT = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
 REGISTRY = load_registry(ROOT)
@@ -453,3 +455,33 @@ def test_outlooks_shared_mailbox_permission_reaches_the_reader_the_sender_and_th
     started = run(control.start("outlook", client_id, SECRET, None, redirect_uri="http://localhost/cb",
                                 binding="b", tenant="common", shared=True, **common))  # fmt: skip
     assert started.verdict is OAuthVerdict.NEEDS_PASSKEY
+
+
+def test_the_lazy_control_passes_the_shared_reply_choice_on() -> None:
+    # The live app reaches the sender's sign-in through this wrapper: a dropped "shared" would silently
+    # add a sender without "Also reply from shared mailboxes" (ADR-SEC-002 amendment b).
+    seen: list[tuple[str, bool]] = []
+
+    class Control:
+        async def sender_options(self, connector: str, *, shared: bool = False) -> dict[str, object]:
+            seen.append(("options", shared))
+            return {}
+
+        async def start_sender(self, connector: str, credential: object, **kwargs: object) -> str:
+            seen.append(("start", bool(kwargs["shared"])))
+            return "started"
+
+    async def made() -> Any:
+        return Control()
+
+    later = _Later(SimpleNamespace(workspace_id=uuid4()), made)  # type: ignore[arg-type]
+
+    async def body() -> None:
+        await later.sender_options("outlook", shared=True)
+        await later.start_sender(
+            "outlook", None, principal=None, channel=Channel.DASHBOARD, now=datetime.now(UTC),  # type: ignore[arg-type]
+            redirect_uri="https://app.example/cb", binding="b", shared=True,
+        )  # fmt: skip
+
+    asyncio.run(body())
+    assert seen == [("options", True), ("start", True)]

@@ -34,6 +34,13 @@ url-quoted into one path segment). A delta link is kept only when its path is th
 one of the mailbox being read: a ``/users/{x}`` link never counts for mailbox
 ``y``, nor for ``me``, and a ``/me`` link never for a shared one.
 
+**Replies from a shared mailbox (ADR-SEC-002 amendment b).** A
+:class:`~agentzaaheen.core.sdk.email_send.ReplyMail` naming a ``mailbox`` is sent by
+:class:`OutlookSender` with ``POST /v1.0/users/{address}/messages/{id}/reply`` (the same strict
+address check), with a ``Mail.Send.Shared`` token; Graph's 403 there is
+:data:`~agentzaaheen.core.sdk.email_send.SHARED_SEND_AS_REFUSED` (no Send As in Exchange), never
+retried. :meth:`OutlookClient.sent_since` reads that mailbox's Sent Items the same way.
+
 An email's words are someone else's: they are never logged here, and only
 counts leave this module in log lines.
 """
@@ -69,7 +76,13 @@ from agentzaaheen.core.sdk.email import (
     reply_to_of,
     shared_mailbox_address,
 )
-from agentzaaheen.core.sdk.email_send import ReplyMail, SendAnswer, answer_for, unanswered
+from agentzaaheen.core.sdk.email_send import (
+    SHARED_SEND_AS_REFUSED,
+    ReplyMail,
+    SendAnswer,
+    answer_for,
+    unanswered,
+)
 
 ME = "/v1.0/me"
 INBOX_MESSAGES = "/v1.0/me/mailFolders/inbox/messages"
@@ -103,10 +116,13 @@ _OBJECT_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 _CURSOR = re.compile(SYNC_CURSOR)
 _ID = re.compile(MESSAGE_ID)
 _VERDICT = re.compile(r"\b(spf|dkim|dmarc)=([a-z]+)", re.IGNORECASE)
+# Exchange Online's own name at the head of its verdict, with an optional version number (RFC 8601).
+_MICROSOFT_AUTHSERV = re.compile(r"mx\.microsoft\.com(?:\s+\d+)?", re.IGNORECASE)
 _LOST_TOKEN = frozenset({"syncstatenotfound", "syncstateinvalid", "resyncrequired"})
 _GONE = 410
 _BAD_REQUEST = 400
 _NOT_FOUND = 404
+_FORBIDDEN = 403
 _OK = 200
 
 
@@ -300,17 +316,21 @@ class OutlookClient:
             attachments = attachment_facts(_checked(listed).get("value"))
         return await cut_down(body, attachments)
 
-    async def sent_since(self, token: SecretStr, thread_id: str, after: datetime) -> bool | None:
+    async def sent_since(
+        self, token: SecretStr, thread_id: str, after: datetime, *, mailbox: str | None = None
+    ) -> bool | None:
         """Whether our mailbox sent a message in this conversation after ``after`` (ADR-SEC-002).
 
         Reads only the Sent Items folder, filtered to the conversation: ids and sent times (never a word).
-        Graph keeps no "gone" answer for a conversation, so this is never ``None``.
+        Graph keeps no "gone" answer for a conversation, so this is never ``None``. ``mailbox``: a shared
+        mailbox's address (its own Sent Items, ADR-SEC-002 amendment b), or ``None`` for the signed-in one.
         """
         if not _ID.fullmatch(thread_id):
             raise NetError(NetErrorCode.BLOCKED, "not a Graph conversation id")
         params = {"$filter": f"conversationId eq '{thread_id}'", "$select": "id,sentDateTime,isDraft",
                   "$top": str(MAX_THREAD_ITEMS)}  # fmt: skip
-        body = _checked(await self._get(SENT_ITEMS, token, params, MAX_LIST_BYTES))
+        path = SENT_ITEMS if mailbox is None else f"{mailbox_path(mailbox)}/mailFolders/sentitems/messages"
+        body = _checked(await self._get(path, token, params, MAX_LIST_BYTES))
         items = body.get("value")
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict) or item.get("isDraft") is True:
@@ -330,6 +350,11 @@ class OutlookSender:
     recipient is set by code to the one frozen in the draft (``toRecipients``, so a Reply-To on the
     original is never followed) and no copies (empty CC and BCC). One attempt, never retried: a request
     that left without an answer is ``maybe``, settled later by the reader.
+
+    A reply naming a shared ``mailbox`` (ADR-SEC-002 amendment b) goes to
+    ``/v1.0/users/{address}/messages/{id}/reply`` instead (a ``Mail.Send.Shared`` token): it leaves from that
+    mailbox and its copy stays in that mailbox's Sent Items. Graph's 403 there means the signed-in person
+    holds no Send As on it: ``email.shared_send_as_refused``, never tried another way.
     """
 
     def __init__(self, http: MicrosoftHttp) -> None:
@@ -350,11 +375,14 @@ class OutlookSender:
                 "body": {"contentType": "Text", "content": reply.body},  # plain text only, never HTML
             },
         }
+        messages = MESSAGES if reply.mailbox is None else f"{mailbox_path(reply.mailbox)}/messages"
         try:
-            answer = await self._http.post_json(GRAPH_HOST, f"{MESSAGES}/{reply.message_ref}/reply", body,
+            answer = await self._http.post_json(GRAPH_HOST, f"{messages}/{reply.message_ref}/reply", body,
                                                 bearer=token)  # fmt: skip
         except NetError as exc:
             return unanswered(exc.went_out or exc.status is not None)
+        if reply.mailbox is not None and answer.status == _FORBIDDEN:
+            return SendAnswer("failed", "yes", SHARED_SEND_AS_REFUSED)
         return answer_for(answer.status)
 
 
@@ -483,12 +511,18 @@ def _line(headers: Mapping[str, Sequence[str]], name: str) -> str | None:
 def auth_verdicts(values: Sequence[str]) -> dict[str, AuthResult]:
     """SPF, DKIM and DMARC as Microsoft's own receiving servers judged them; ``unknown`` if they did not say.
 
-    Exchange Online writes its verdict as the **topmost** ``Authentication-Results`` header, in its own
-    form with no server name first (``spf=pass (...) smtp.mailfrom=...; dkim=pass ...; dmarc=pass ...``).
-    Only that header counts: one lower down, or one naming a server, is a sender's own and is ignored.
+    Exchange Online writes its verdict as the **topmost** ``Authentication-Results`` header. Since at
+    least Dec 2026 it names itself first (``mx.microsoft.com 1; spf=pass (...) ...; dmarc=pass ...``,
+    seen on both a work and an outlook.com mailbox, 18 Dec 2026); the older form had no name at all.
+    Only that header counts, and only with no name or Microsoft's own: one lower down, or one naming
+    another server, is a sender's own and is ignored (Exchange renames a sender's copy to
+    ``Authentication-Results-Original``).
     """
     verdicts: dict[str, AuthResult] = {"spf": "unknown", "dkim": "unknown", "dmarc": "unknown"}
-    if not values or "=" not in values[0].split(";", 1)[0]:
+    if not values:
+        return verdicts
+    first = values[0].split(";", 1)[0]
+    if "=" not in first and not _MICROSOFT_AUTHSERV.fullmatch(first.strip()):
         return verdicts
     seen: set[str] = set()
     for method, result in _VERDICT.findall(values[0]):
