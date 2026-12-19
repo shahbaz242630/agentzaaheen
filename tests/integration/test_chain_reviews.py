@@ -142,10 +142,18 @@ def test_chain_results_list_the_answers_and_only_an_admin_decides_audited(
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
             chain_id, task_id = await _finished_run(db, tmp_path)
+            earlier = ChainReview(
+                uuid4(), chain_id, uuid4(), task_id, NOW - timedelta(days=1), skipped="review.no_model"
+            )
             review = ChainReview(uuid4(), chain_id, uuid4(), task_id, NOW, skipped="review.customer_data")
+            assert await ChainReviews(db.scoped(TENANT, SHOP)).add(earlier)
             assert await ChainReviews(db.scoped(TENANT, SHOP)).add(review)
+            assert await ChainReviews(db.scoped(TENANT, SHOP)).decide(
+                earlier.review_id, ResultDecision.SET_ASIDE, by=OWNER.actor, at=NOW
+            )
             results = ChainResults(db, TENANT, clock=lambda: NOW)
-            (listed,) = await results.listed(SHOP)
+            listed, older = await results.listed(SHOP)  # the same chain twice: its name read once
+            assert (older.review.review_id, older.chain_name) == (earlier.review_id, "Morning news")
             # The task ended with no run: nothing to show, and unknown counts as customer side.
             assert (listed.chain_name, listed.answers, listed.tainted) == ("Morning news", (), True)
             assert await results.undecided(SHOP) == 1
