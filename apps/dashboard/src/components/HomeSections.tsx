@@ -1,4 +1,4 @@
-import { Fingerprint, ListChecks, Mail, SlidersHorizontal, Siren, TriangleAlert } from "lucide-react";
+import { CircleHelp, Fingerprint, ListChecks, Mail, SlidersHorizontal, Siren, TriangleAlert } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import {
@@ -16,7 +16,15 @@ import {
 import { ago } from "../format";
 import { dayName, useSettings } from "../settings";
 import { HEALTH, HEALTH_STATUS } from "./health";
-import { agentLine, chainResultsWaiting, keyFigure, type Seen, waitingProposals, weekMinutes } from "./homeData";
+import {
+  agentLine,
+  chainResultsWaiting,
+  keyFigure,
+  type Seen,
+  unownedWords,
+  waitingProposals,
+  weekMinutes,
+} from "./homeData";
 import { Panel } from "./ui/Panel";
 import { LiveBadge } from "./ui/LiveBadge";
 import { SAMPLE_HATCH, SampleBadge } from "./ui/SampleBadge";
@@ -273,7 +281,8 @@ function Item({
 
 // What needs the Chairman (V1 review, item 2): Urgent projects, things escalated in a project, emails waiting
 // for a person, agents' proposals waiting for Windows Hello, chain results waiting to be accepted or set aside
-// (ADR-049 slice d) and Customize requests. Each line says what it is and leads to where it is dealt with.
+// (ADR-049 slice d), Customize requests, and Healthchecks checks that belong to no project (one item, on Customize,
+// Connectors). Each line says what it is and leads to where it is dealt with.
 // Proposals are approved only on the project's Proposals tab, with Windows Hello; chain results are decided there too.
 export function NeedsYou({
   workspaces,
@@ -281,6 +290,7 @@ export function NeedsYou({
   emails = {},
   chains = {},
   registry,
+  unowned = 0,
   onOpen,
   onCustomize,
 }: {
@@ -289,8 +299,11 @@ export function NeedsYou({
   emails?: Seen<EmailsWaiting>;
   chains?: Seen<ChainResults>;
   registry: RegistryPage | null;
+  // Healthchecks checks no project shows yet (0: none, or not read).
+  unowned?: number;
   onOpen: (slug: string, tab?: ProjectTab) => void;
-  onCustomize: () => void;
+  // Opens Customize; "projects" opens its Project connections tab.
+  onCustomize: (tab?: "projects") => void;
 }) {
   const urgent = workspaces.filter((w) => w.health === "alert");
   const escalated = workspaces.filter((w) => w.escalations > 0);
@@ -318,7 +331,8 @@ export function NeedsYou({
     mail.reduce((sum, m) => sum + m.found.waiting, 0) +
     waiting.length +
     results.reduce((sum, r) => sum + r.n, 0) +
-    requests.length;
+    requests.length +
+    (unowned > 0 ? 1 : 0);
   const meta = total === 0 ? undefined : total === 1 ? "1 item" : `${String(total)} items`;
   return (
     <Panel title="Action required" meta={meta} bodyClassName="">
@@ -435,6 +449,25 @@ export function NeedsYou({
               </div>
             </Item>
           ))}
+          {unowned > 0 && (
+            <Item key="unowned" tone="warn" icon={<CircleHelp className="size-4" strokeWidth={1.6} />}>
+              <b className="block font-medium text-ink">{unownedWords(unowned)}.</b>
+              <small className="mt-px block text-[12.5px] text-muted">
+                Customize · Project connections: no tag or name matched a project, so choose where each belongs
+              </small>
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCustomize("projects");
+                  }}
+                  className={BUTTON}
+                >
+                  Choose
+                </button>
+              </div>
+            </Item>
+          )}
           {requests.map((r) => (
             <Item key={r.id} tone="brand" icon={<SlidersHorizontal className="size-4" strokeWidth={1.6} />}>
               <b className="block font-medium text-ink">
@@ -442,7 +475,13 @@ export function NeedsYou({
               </b>
               <small className="mt-px block text-[12.5px] text-muted">Customize · asked {ago(r.requested_at)}</small>
               <div className="mt-2">
-                <button type="button" onClick={onCustomize} className={BUTTON}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCustomize();
+                  }}
+                  className={BUTTON}
+                >
                   Review
                 </button>
               </div>

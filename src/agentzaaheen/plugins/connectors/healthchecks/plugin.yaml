@@ -14,17 +14,19 @@ data_class: internal
 interface:
   display_name: Healthchecks
   category: Monitoring
-  description: "Each check's short name, status and last ping: never its name, notes or ping address."
+  # The name and tags are read in memory only, to match each check to its project and to list the checks
+  # that belong to no project for the owner; they are never stored or logged.
+  description: "Each check's short name, status and last ping, matched to its project by tag or name: never its notes or ping address, and its name is never stored."
 connect:
   display_name: Healthchecks
   applies_to: any
   # Read-only project keys only: hcr_ then 28 letters or digits. Read-write keys (hcw_) are refused.
   key_format: "^hcr_[A-Za-z0-9]{28}$"
   key_label: Healthchecks read-only API key
-  # Optional: read only the checks that carry this one tag, when one project holds checks for several products.
+  # Optional: a tag of your own for this project's checks. With none, the project's own short name (slug) is its tag.
   settings:
     - name: tag
-      label: Only checks with this tag
+      label: Your own tag for this project
       required: false
       pattern: "^[A-Za-z0-9_.-]{1,50}$"
   guide:
@@ -32,9 +34,9 @@ connect:
       - "In Healthchecks, open the project, then its Settings page."
       - "Under API Access, choose Create API keys if the project has none yet."
       - "Copy the read-only key (it starts hcr_), never the read-write one (hcw_). Paste it here, or use the key already saved on this server if it is offered."
-      - "Optional: if this Healthchecks project also has other products' checks, give this project's checks a tag."
-      - "To tag a check, open it and choose Name and tags, add one word (such as myproduct), and save."
-      - "Type that same word in the tag box here. Only checks with that tag are read; leave it empty to read all."
+      - "Nothing to tag by hand: each check is matched to its project by a tag that is the project's short name, or by a name that starts with the project's name (such as myproduct-backup)."
+      - "A check that matches no project, or more than one, is listed on this page as belonging to no project yet: choose which project it belongs to there."
+      - "Checks you make yourself: start the name with the project's short name (such as myproduct-backup) and it is matched with no tag at all."
     deep_link: "https://healthchecks.io/"
   required_read_permissions:
     - API key (read-only)

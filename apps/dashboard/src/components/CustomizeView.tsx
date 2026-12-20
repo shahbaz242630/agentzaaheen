@@ -121,6 +121,8 @@ interface Props {
   onSettings?: (saved: TenantSettings) => void;
   // Opened from the drafts page's "set it up" link: the Settings tab's Privacy part, at Customer names (G24).
   focusNames?: boolean;
+  // Opened from Home's "checks belong to no project" item: the Project connections tab.
+  startTab?: "projects" | undefined;
   // Opened from a chat's "Open the Connect screen" card (ADR-SEC-021): the Connectors tab, its wizard open.
   // ``round`` changes with every click, so the same card opens the wizard again.
   connect?: (ConnectAt & { round: number }) | null;
@@ -131,8 +133,16 @@ function matches(query: string, ...texts: string[]): boolean {
   return wanted === "" || texts.some((text) => text.toLowerCase().includes(wanted));
 }
 
-export function CustomizeView({ page, projectName, onChange, onSettings, focusNames = false, connect = null }: Props) {
-  const [tab, setTab] = useState<Tab>(focusNames ? "settings" : "connector");
+export function CustomizeView({
+  page,
+  projectName,
+  onChange,
+  onSettings,
+  focusNames = false,
+  startTab,
+  connect = null,
+}: Props) {
+  const [tab, setTab] = useState<Tab>(focusNames ? "settings" : (startTab ?? "connector"));
   const [part, setPart] = useState<SettingsPart>(focusNames ? "privacy" : "general");
   const [shelf, setShelf] = useState<Shelf>("yours");
   // A Connect card clicked while Customize is open: back to the Connectors tab (adjusted while rendering). The

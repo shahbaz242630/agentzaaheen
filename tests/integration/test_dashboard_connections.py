@@ -37,7 +37,20 @@ from tools import dashboard, import_connector_keys, laptop_db, server_core, vaul
 HERE = {REQUEST_HEADER: "1", "Origin": "http://localhost:8765"}
 HC_KEY = "hcr_" + "Ab3" * 9 + "x"
 GH_KEY = "github_pat_" + "Zq9_" * 16
-CHECKS = {"checks": [{"slug": "nightly", "status": "up", "last_ping": "2026-12-05T08:00:00+00:00"}]}
+# One check tagged with the project's slug (its tag, with no setting), one that matches no project.
+MYSTERY = "b" * 40
+CHECKS = {
+    "checks": [
+        {
+            "slug": "nightly",
+            "tags": "zaaheen",
+            "status": "up",
+            "last_ping": "2026-12-05T08:00:00+00:00",
+            "unique_key": "a" * 40,
+        },
+        {"slug": "mystery", "name": "Mystery job", "tags": "", "status": "down", "unique_key": MYSTERY},
+    ]
+}
 
 
 async def _admin(server: Server, *statements: str) -> None:
@@ -166,6 +179,20 @@ def test_a_service_connected_on_the_page_is_read_from_the_vault_and_its_card_tur
 
         assert _until(live)  # read by the manager with the key from the vault, no restart
         assert client.get("/api/workspaces/zaaheen").json()["project"]["live"] is True
+        # The check that matches no project is listed for the owner, who says where it belongs.
+        unowned = client.get("/api/assignments").json()
+        assert unowned["checked"] is True
+        assert [i["key"] for g in unowned["groups"] for i in g["items"]] == [MYSTERY]
+        choice = {"connector": "healthchecks", "key": MYSTERY, "project": "zaaheen"}
+        asked = client.post("/api/assignments", json=choice, headers=HERE)
+        assert (asked.status_code, asked.json()) == (409, {"detail": "assign.needs_passkey"})
+        signed = client.post("/api/assignments/options", json=choice, headers=HERE).json()["options"]
+        saved = client.post(
+            "/api/assignments", json={**choice, "credential": device.sign(signed)}, headers=HERE
+        )
+        assert (saved.status_code, saved.json()["count"]) == (200, 0)
+        down = _card(client, "zaaheen", "heartbeats")["metrics"][1]["value"]  # read again at once
+        assert down == {"kind": "count", "value": 1}
         reads = [r for r in seen if r.url.host == "healthchecks.io" and r.method == "GET"]
         assert reads
         assert all(r.headers["X-Api-Key"] == HC_KEY for r in reads)

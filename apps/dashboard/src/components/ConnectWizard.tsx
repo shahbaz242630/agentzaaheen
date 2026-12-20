@@ -19,6 +19,7 @@ import {
 } from "../api";
 import { writeUnverified } from "../format";
 import { withPasskeyIfNeeded } from "../passkey";
+import { HealthchecksTagChoice } from "./HealthchecksMatch";
 import {
   MAX_KEY,
   MAX_SECRET,
@@ -689,7 +690,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
               const fieldId = `${ids}-setting-${setting.name}`;
               const text = texts[setting.name] ?? "";
               const wrong = text.trim() === "" ? null : (settingProblems[setting.name] ?? null);
-              return (
+              const field = (
                 <div key={setting.name}>
                   <label htmlFor={fieldId} className={LABEL}>
                     {setting.label}
@@ -714,6 +715,14 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
                     {wrong ?? (setting.kind === "list" ? "Separate several with commas." : "Not secret: shown on this page.")}
                   </p>
                 </div>
+              );
+              // Healthchecks: checks are matched to the project by themselves; a tag of its own is folded away.
+              return connector === "healthchecks" && setting.name === "tag" ? (
+                <HealthchecksTagChoice key={setting.name} slug={slug} open={text.trim() !== ""}>
+                  {field}
+                </HealthchecksTagChoice>
+              ) : (
+                field
               );
             })}
           {intent === "rotate" && service !== null && Object.keys(service.settings).length > 0 && (

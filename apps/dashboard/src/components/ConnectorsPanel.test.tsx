@@ -729,6 +729,19 @@ describe("a key already saved on this server (Healthchecks)", () => {
     noKeyOnThePage();
   });
 
+  it("for Healthchecks says checks match by themselves, with the tag of its own folded away", async () => {
+    const guide: ConnectGuide = { ...SAVED_GUIDE, connector: "healthchecks", display_name: "Healthchecks" };
+    serve({ "GET /api/connections": [[200, PAGE]], "GET /api/connections/eva/healthchecks/guide": [[200, guide]] });
+    render(<ConnectorsPanel canSign startWith={{ slug: "eva", connector: "healthchecks" }} />);
+    expect(await screen.findByRole("heading", { name: "Make a read-only key at Healthchecks" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "I have the key" }));
+    expect(screen.getByText(/Checks are matched to this project automatically/)).toBeInTheDocument();
+    expect(screen.getByText("eva")).toBeInTheDocument();
+    const fold = screen.getByText("Use a different tag").closest("details");
+    expect(fold).not.toHaveAttribute("open");
+    expect(fold).toContainElement(screen.getByLabelText("Only checks with this tag (optional)"));
+  });
+
   it("says plainly when no key is saved on this server after all", async () => {
     windowsHello();
     serve({

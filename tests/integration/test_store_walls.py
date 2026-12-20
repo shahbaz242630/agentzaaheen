@@ -30,6 +30,8 @@ from agentzaaheen.core.store import (
     AgentTask,
     AgentTasks,
     AllSealedSecrets,
+    Assigned,
+    Assignments,
     Briefings,
     ChainLink,
     ChainReview,
@@ -225,6 +227,8 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             )
         )
         await WorkspaceSources(here).connect_github("owner/walled", by=CHAIRMAN, at=NOW)
+        # Which project a shared account's item belongs to, as the owner said (0071).
+        await Assignments(here).add("healthchecks", "f" * 40, Assigned(by=CHAIRMAN, at=NOW, step_up_at=NOW))
         await ScoutRuns(here).start(
             uuid4(), repo="owner/walled", model="local-gemma", by=CHAIRMAN, at=NOW, stale_before=NOW
         )
@@ -596,6 +600,7 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "agent_tool_grants" in left
     assert "agent_chains" in left
     assert "chain_reviews" in left
+    assert "connector_assignments" in left
     assert "chat_allow_grants" in left
     assert "email_shared_mailboxes" in left
     assert "email_triage_settings" in left

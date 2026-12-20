@@ -35,7 +35,7 @@ type View =
   | { kind: "board" }
   | { kind: "workspace"; slug: string; tab: Tab; scout?: boolean; agent?: string | null }
   | { kind: "logs" }
-  | { kind: "customize"; names?: boolean; connect?: { slug: string; connector: string; round: number } };
+  | { kind: "customize"; names?: boolean; tab?: "projects"; connect?: { slug: string; connector: string; round: number } };
 
 // Signing in (ADR-SEC-010). "open": no sign-in asked here (our server's copy, sample mode), or the check
 // itself failed, in which case the dashboard shows its own "could not load" and any 401 brings sign-in back.
@@ -334,8 +334,8 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
           onOpen={(id, tab) => {
             open({ kind: "workspace", slug: id, tab: tab ?? "overview" });
           }}
-          onCustomize={() => {
-            open({ kind: "customize" });
+          onCustomize={(tab) => {
+            open(tab === undefined ? { kind: "customize" } : { kind: "customize", tab });
           }}
           notice={notice}
           onChanged={reloadWorkspaces}
@@ -372,6 +372,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
                 setSettings(valuesOf(saved));
               }}
               focusNames={view.names === true}
+              startTab={view.tab}
               connect={view.connect ?? null}
             />
           )}

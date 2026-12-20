@@ -136,6 +136,9 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # The Board reviewer's notes on chain results (0067, ADR-049 slice d): added and read; only the
         # decision is set, once (column grants and a trigger); never deleted by the app.
         "chain_reviews": read_add,
+        # Which project a shared account's item belongs to (0071): set and cleared by the owner
+        # (audited by the code), never changed in place.
+        "connector_assignments": {"SELECT", "INSERT", "DELETE"},
         "model_calls": read_add,  # a cost is added, never changed: a cap can only fill up
         "model_call_misses": read_add,  # a run that did not run stays written down
         # Fingerprints only; removed with the workspace, or one by one when never a customer's (0062).

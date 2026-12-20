@@ -20,6 +20,9 @@ SRC = ROOT / "src" / "agentzaaheen"
 DOORS = {
     # Tenant-wide reads go through every workspace of the tenant, one at a time.
     "src/agentzaaheen/core/store/sealed.py",
+    # A shared account's assignments (0071): the tenant-wide read and a move go through the tenant's own
+    # workspace list, one at a time; the policy finds the chosen workspace in that same list by its slug.
+    "src/agentzaaheen/core/store/assignments.py",
     # The daily key check is a tenant-wide job (the Board's), one workspace at a time.
     "src/agentzaaheen/core/scheduler/keys.py",
     # Agents: the workspace comes from the API door's address or the job's own saved record (may_run).

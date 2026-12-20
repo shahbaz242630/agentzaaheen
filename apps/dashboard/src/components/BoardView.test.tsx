@@ -219,6 +219,73 @@ describe("the Home screen", () => {
     expect(onOpen).toHaveBeenLastCalledWith("sage", "email");
   });
 
+  it("lists Healthchecks checks that belong to no project as one item that leads to Customize", async () => {
+    const onCustomize = vi.fn();
+    serve({
+      ...BASE,
+      "/api/workspaces/rook/proposals": { proposals: [] },
+      "/api/assignments": {
+        available: true,
+        checked: true,
+        count: 2,
+        groups: [
+          {
+            connector: "healthchecks",
+            display_name: "Healthchecks",
+            items: [
+              { key: "k1", name: "Mystery job", slug: "mystery", status: "down" },
+              { key: "k2", name: null, slug: "other", status: "up" },
+            ],
+          },
+        ],
+        projects: [],
+      },
+    });
+    render(
+      <BoardView
+        workspaces={[SAGE, ROOK]}
+        registry={null}
+        onOpen={vi.fn()}
+        onCustomize={onCustomize}
+        notice={null}
+        onChanged={vi.fn()}
+        onAdded={vi.fn()}
+        now={now}
+      />,
+    );
+    expect(await screen.findByText(/2 Healthchecks checks belong to no project\./)).toBeInTheDocument();
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
+    expect(within(needs).getByText("2 Healthchecks checks belong to no project.")).toBeInTheDocument();
+    expect(within(needs).queryByText("Mystery job")).toBeNull(); // names stay on Customize
+    await userEvent.click(within(needs).getByRole("button", { name: "Choose" }));
+    expect(onCustomize).toHaveBeenCalledExactlyOnceWith("projects");
+  });
+
+  it("shows no checks item, and no error, to someone not allowed to see check names", async () => {
+    serve({
+      ...BASE,
+      "/api/workspaces/rook/proposals": new Refusal(500, {}),
+      "/api/assignments": new Refusal(403, { detail: "assign.not_allowed" }),
+    });
+    render(
+      <BoardView
+        workspaces={[SAGE, ROOK]}
+        registry={null}
+        onOpen={vi.fn()}
+        onCustomize={vi.fn()}
+        notice={null}
+        onChanged={vi.fn()}
+        onAdded={vi.fn()}
+        now={now}
+      />,
+    );
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
+    expect(await within(needs).findByText("Proposals could not be checked for Rook.")).toBeInTheDocument();
+    expect(screen.queryByText(/Healthchecks|check names|assign/)).toBeNull();
+  });
+
   it("never counts emails it could not read, and says which projects it could not check", async () => {
     show({ ...BASE, "/api/workspaces/sage/emails-waiting": new Refusal(503, { detail: "emails_waiting.store_unavailable" }) });
     await openTab("Action required");
