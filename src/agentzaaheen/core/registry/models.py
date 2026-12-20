@@ -71,6 +71,7 @@ class Skill(_Shape):
 
     ``triggers`` are short lowercase phrases that, found whole in a question, let the chat open the
     skill itself before asking the model (a small local model rarely opens one on its own).
+    ``title`` is its name in plain words for people (None: the page makes one from the id).
     """
 
     id: str = Field(pattern=ITEM_ID, max_length=64)
@@ -79,6 +80,7 @@ class Skill(_Shape):
     requires: tuple[str, ...]
     fingerprint: str = Field(pattern=FINGERPRINT)
     triggers: tuple[str, ...] = ()
+    title: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class Plugin(_Shape):

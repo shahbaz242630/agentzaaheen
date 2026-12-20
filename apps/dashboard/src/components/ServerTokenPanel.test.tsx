@@ -83,12 +83,20 @@ function windowsHello(outcome: "signs" | "cancels" = "signs") {
   return credentials;
 }
 
-async function show() {
+// The Keys tab, then (unless told not to) the token's card: its own page opens in place of the cards.
+async function show(open = true) {
   render(<CustomizeView page={page} projectName={(id) => id} onChange={vi.fn()} />);
   await userEvent.click(screen.getByRole("tab", { name: /^Keys/ }));
+  if (open) await userEvent.click(await screen.findByRole("button", { name: "Server access token" }));
+}
+
+// It is optional, so its fields wait behind "Add a token".
+async function add() {
+  await userEvent.click(await screen.findByRole("button", { name: "Add a token" }));
 }
 
 async function paste(id: string, secret: string) {
+  await add();
   if (id) await userEvent.type(await screen.findByPlaceholderText("….access"), id);
   if (secret) await userEvent.type(screen.getByPlaceholderText("Client Secret"), secret);
 }
@@ -109,11 +117,12 @@ describe("the server access token on the Customize page", () => {
       "/api/server-token/options": [[200, { options: { challenge: "c" } }]],
     });
     await show();
-    expect(await screen.findByText(/No token saved yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/No token saved. Nothing needs one now/)).toBeInTheDocument();
+    expect(screen.getByText(/Optional. Only needed when a model host asks for a token/)).toBeInTheDocument();
     await paste(ID, SECRET);
     await userEvent.click(screen.getByRole("button", { name: "Save token" }));
-    expect(await screen.findByText(/sealed in the vault/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Replace token" })).toBeInTheDocument();
+    expect(await screen.findByText(/Sealed in the vault/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Replace" })).toBeInTheDocument(); // the fields wait behind Replace
     expect(credentials.get).toHaveBeenCalledTimes(1);
     const both = { client_id: ID, client_secret: SECRET };
     expect(posts(fetch)).toEqual([
@@ -121,15 +130,24 @@ describe("the server access token on the Customize page", () => {
       { path: "/api/server-token/options", body: both },
       { path: "/api/server-token", body: { ...both, credential: SIGNED } },
     ]);
-    expect(screen.getByPlaceholderText("….access")).toHaveValue(""); // neither part kept on the page
-    expect(screen.getByPlaceholderText("Client Secret")).toHaveValue("");
+    expect(screen.queryByPlaceholderText("….access")).not.toBeInTheDocument(); // neither part kept on the page
+    expect(document.body.textContent).not.toContain(ID);
     expect(document.body.textContent).not.toContain(SECRET);
+  });
+
+  it("says 'Not needed now' on its card while none is saved, in plain words", async () => {
+    windowsHello();
+    serve(NONE);
+    await show(false);
+    const cards = await screen.findByRole("list", { name: "Model keys" });
+    expect(cards).toHaveTextContent("Server access tokenNot needed now");
   });
 
   it("both fields hide what is typed", async () => {
     windowsHello();
     serve(NONE);
     await show();
+    await add();
     expect(await screen.findByPlaceholderText("….access")).toHaveAttribute("type", "password");
     expect(screen.getByPlaceholderText("Client Secret")).toHaveAttribute("type", "password");
   });
@@ -173,7 +191,7 @@ describe("the server access token on the Customize page", () => {
     await paste(ID, SECRET);
     await userEvent.click(screen.getByRole("button", { name: "Save token" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Windows Hello was closed before confirming/);
-    expect(screen.getByText(/No token saved yet/)).toBeInTheDocument();
+    expect(screen.getByText(/No token saved/)).toBeInTheDocument();
   });
 
   it("a refused token says what is wrong in plain words", async () => {
@@ -206,7 +224,7 @@ describe("the server access token on the Customize page", () => {
   it("without a database the panel is not shown", async () => {
     windowsHello();
     serve({ ...NONE, switches: false });
-    await show();
+    await show(false);
     expect(await screen.findByRole("heading", { name: "Customize" })).toBeInTheDocument();
     expect(screen.queryByText("Server access token")).not.toBeInTheDocument();
   });

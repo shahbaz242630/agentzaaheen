@@ -68,6 +68,33 @@ export function freshnessLabel(freshness: Freshness, lastSuccess: string | null,
   }
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// The one way a moment is written on the page: "9 Dec 2026, 21:22" (day, short month, year, 24-hour time),
+// in the time zone given (the tenant's setting; the browser's own when none). Built from parts so every
+// browser writes it the same; a zone the browser doesn't know falls back to the browser's own.
+export function formatWhen(iso: string, timeZone?: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  let parts: Intl.DateTimeFormatPart[];
+  const options: Intl.DateTimeFormatOptions = {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  };
+  try {
+    parts = new Intl.DateTimeFormat("en-GB", { ...options, timeZone }).formatToParts(at);
+  } catch {
+    parts = new Intl.DateTimeFormat("en-GB", options).formatToParts(at);
+  }
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+  const month = MONTHS[Number(part("month")) - 1] ?? part("month");
+  return `${String(Number(part("day")))} ${month} ${part("year")}, ${part("hour")}:${part("minute")}`;
+}
+
 // Money in US cents, for spend caps (ADR-039).
 export function money(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;

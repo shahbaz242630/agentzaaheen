@@ -60,9 +60,11 @@ function windowsHello(outcome: "signs" | "cancels" = "signs") {
   return credentials;
 }
 
+// The Keys tab, then the Claude key's card: its own page opens in place of the cards.
 async function show() {
   render(<CustomizeView page={page} projectName={(id) => id} onChange={vi.fn()} />);
   await userEvent.click(screen.getByRole("tab", { name: /^Keys/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "Claude API key" }));
 }
 
 afterEach(() => {
@@ -88,8 +90,28 @@ describe("the Claude key on the Customize page", () => {
     ]);
     expect(screen.queryByPlaceholderText("sk-ant-…")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /^Keys/ }));
-    expect(await screen.findByPlaceholderText("sk-ant-…")).toBeInTheDocument();
+    const cards = await screen.findByRole("list", { name: "Model keys" });
+    expect(cards).toHaveTextContent("Claude API key");
+    expect(cards).toHaveTextContent("Not saved"); // a card says its status in words, with no field on it
+    expect(screen.queryByPlaceholderText("sk-ant-…")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Discover" })).not.toBeInTheDocument(); // no shelves for keys
+    await userEvent.click(screen.getByRole("button", { name: "Claude API key" }));
+    expect(await screen.findByPlaceholderText("sk-ant-…")).toBeInTheDocument(); // nothing saved: the field is open
+    expect(screen.getByRole("heading", { name: "Claude API key" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "All keys" }));
+    expect(await screen.findByRole("list", { name: "Model keys" })).toBeInTheDocument();
+  });
+
+  it("with a key saved, Replace opens the field and Cancel closes it", async () => {
+    windowsHello();
+    serve(SAVED);
+    await show();
+    expect(await screen.findByText(/Sealed in the vault/)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("sk-ant-…")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Replace" }));
+    expect(screen.getByRole("button", { name: "Replace key" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByPlaceholderText("sk-ant-…")).not.toBeInTheDocument();
   });
 
   it("saving asks Windows Hello to sign that exact save, then says only that a key is saved", async () => {
@@ -105,15 +127,15 @@ describe("the Claude key on the Customize page", () => {
     expect(await screen.findByText(/No key saved yet/)).toBeInTheDocument();
     await userEvent.type(screen.getByPlaceholderText("sk-ant-…"), KEY);
     await userEvent.click(screen.getByRole("button", { name: "Save key" }));
-    expect(await screen.findByText(/sealed in the vault/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Replace key" })).toBeInTheDocument();
+    expect(await screen.findByText(/Sealed in the vault/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Replace" })).toBeInTheDocument(); // the field waits behind Replace
     expect(credentials.get).toHaveBeenCalledTimes(1);
     expect(posts(fetch)).toEqual([
       { path: "/api/claude-key", body: { key: KEY } },
       { path: "/api/claude-key/options", body: { key: KEY } },
       { path: "/api/claude-key", body: { key: KEY, credential: SIGNED } },
     ]);
-    expect(screen.getByPlaceholderText("sk-ant-…")).toHaveValue(""); // not kept on the page
+    expect(screen.queryByPlaceholderText("sk-ant-…")).not.toBeInTheDocument(); // not kept on the page
     expect(document.body.textContent).not.toContain(KEY);
   });
 

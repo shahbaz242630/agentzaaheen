@@ -1355,26 +1355,29 @@
     "skills": [
       {
         "id": "check-slo",
+        "title": "Check service targets (SLOs)",
         "description": "Say how each project is doing against its service level objectives (SLOs) - is it within target, how much error budget is left, and is the budget burning fast. Use when someone asks whether a product is healthy, how reliable it has been, how much downtime is left this month, or before deciding whether to ship a risky change.",
         "invocation": "auto",
         "requires": [
           "uptime"
         ],
         "missing": [],
-        "fingerprint": "128df62bad1dd011c618df01bca7ef360cde3fbaa252e58aa83e3ed092bc225f",
+        "fingerprint": "dea6e6f2ce1af17281b63c4af611190bf32df34422ecc1eb848f3d5d3df9419b",
         "state": "on"
       },
       {
         "id": "read-logs",
+        "title": "Read recent errors and warnings",
         "description": "Read Agent Zaaheen's own log lines for one project - its recent warnings and errors, each saying what happened, why and what to do next - and say what keeps going wrong. Use when someone asks what went wrong, why something failed or stopped, whether an error keeps repeating, or what Agent Zaaheen did recently for a project.",
         "invocation": "auto",
         "requires": [],
         "missing": [],
-        "fingerprint": "2ff029c7acac2899667742f02acdbd4f0f93499227b0d444660a5e7c3529be6f",
+        "fingerprint": "35b31fc0b49f3d9ed8f0c2885ebfc601195a7560b2416d41ad906338748a59c6",
         "state": "on"
       },
       {
         "id": "trace-request",
+        "title": "Trace a request",
         "description": "Follow one request through every service it touched, using its trace ID, and explain where it went wrong - which step failed or was slow, with the matching log lines and metrics. Use when you have a trace or request ID (from an error message, a customer report, an alert or a slow-request example) and need to know exactly what happened to it.",
         "invocation": "auto",
         "requires": [
@@ -1383,22 +1386,24 @@
         "missing": [
           "grafana"
         ],
-        "fingerprint": "200e066e828892d6bbfee1e0861f2c44c057c3c8e9db4cca2561d2e3e085e1a6",
+        "fingerprint": "797422a8d4b5ad2cf5bc1cf01722e46032bd046b2bb29c2cbbae8d5604730095",
         "state": "on"
       },
       {
         "id": "triage-failing-build",
+        "title": "Triage a failing build",
         "description": "Work out why a project's build or scheduled job on GitHub failed, explain it in plain English, and either propose a fix for a human to approve or escalate. Use whenever a project's Code card shows a failed or inconclusive build, or someone asks why CI is red.",
         "invocation": "auto",
         "requires": [
           "github"
         ],
         "missing": [],
-        "fingerprint": "b16f947ecd95fc1a422b04108a77902ca9644b669e0bda599393df87f4fe71b6",
+        "fingerprint": "6a9d340fdd7ca8752851ab717ec1ba75056b57e0fab0b6dc7ad5e3e4998a194d",
         "state": "on"
       },
       {
         "id": "triage-outage",
+        "title": "Triage an outage",
         "description": "When a project is down or an SLO is burning fast, find out what is wrong and why, from the alert to the cause - which objective broke, since when, an example failing request traced end to end, its logs, and recent changes - then propose a fix or escalate. Use when an uptime alert or SLO burn alert fires, or someone says a product is down, slow or erroring.",
         "invocation": "auto",
         "requires": [
@@ -1406,7 +1411,7 @@
           "github"
         ],
         "missing": [],
-        "fingerprint": "c2f2421ad577a8a89eabd95370efa49d812b699b47db66f050c101828c33b2f3",
+        "fingerprint": "28d9d87d1baa42e1b557d6c8287c35355c3ff0bba4a73297d2704c70978e441e",
         "state": "on"
       }
     ],

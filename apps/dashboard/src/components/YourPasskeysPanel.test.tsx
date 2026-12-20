@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, type PasskeysPage } from "../api";
 import { PasskeyProblem } from "../passkey";
-import { YourPasskeysPanel, passkeysProblem } from "./YourPasskeysPanel";
+import { YourPasskeysPanel, defaultPasskeyName, passkeysProblem } from "./YourPasskeysPanel";
 
 const laptop = {
   ref: "bGFwdG9w",
@@ -113,16 +113,59 @@ describe("your passkeys", () => {
     const hello = windowsHello("bmV3", laptop.ref);
     render(<YourPasskeysPanel />);
     await screen.findByRole("listitem", { name: "Work laptop" });
-    const add = screen.getByRole("button", { name: "Add a passkey" });
-    expect(add).toBeDisabled(); // no name yet
-    await userEvent.type(screen.getByLabelText(/Name for a new passkey on this device/), "  Phone ");
-    await userEvent.click(add);
+    expect(screen.queryByLabelText(/Name this passkey/)).toBeNull(); // no empty box until asked
+    await userEvent.click(screen.getByRole("button", { name: "Add a passkey" }));
+    const step = screen.getByRole("form", { name: "Add a passkey" });
+    const name = within(step).getByLabelText(/Name this passkey/);
+    expect(name).toHaveValue("Passkey on this device"); // filled in from what the browser says (nothing here)
+    expect(step).toHaveTextContent("works only at localhost");
+    await userEvent.clear(name);
+    expect(within(step).getByRole("button", { name: "Continue" })).toBeDisabled(); // a name is needed
+    await userEvent.type(name, "  Phone ");
+    await userEvent.click(within(step).getByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("listitem", { name: "Phone" })).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Add a passkey" })).toBeNull();
     expect(hello.get).toHaveBeenCalledOnce();
     expect(hello.create).toHaveBeenCalledOnce();
     expect(bodyOf(fetch, "/api/passkeys/add/options")).toEqual({ credential: { id: laptop.ref } });
     expect(bodyOf(fetch, "/api/passkeys/add")).toEqual({ name: "Phone", credential: { id: "bmV3" } });
     expect(window.localStorage.getItem("agentzaaheen.this-passkey")).toBe("bmV3");
+  });
+
+  it("adding can be cancelled, and sends nothing", async () => {
+    const fetch = serve({ "GET /api/passkeys": [200, one] });
+    render(<YourPasskeysPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a passkey" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: "Add a passkey" })).toBeNull();
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
+  it("says when each passkey was added in one date format, and how to get back in when locked out", async () => {
+    serve({ "GET /api/passkeys": [200, one] });
+    render(<YourPasskeysPanel />);
+    const row = await screen.findByRole("listitem", { name: "Work laptop" });
+    expect(row).toHaveTextContent("Added 1 Dec 2026, 13:00"); // 09:00 UTC in the default zone (Dubai)
+    const help = screen.getByText("Locked out?");
+    expect(screen.getByText(/--recover-owner --keep-other-passkeys/)).not.toBeVisible(); // folded away
+    await userEvent.click(help);
+    expect(screen.getByText(/--recover-owner --keep-other-passkeys/)).toBeVisible();
+    expect(screen.getByText(/prints a one-time code in its log/)).toBeVisible();
+  });
+
+  it("names a new passkey after the device the browser says it is on", () => {
+    const win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36";
+    const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Safari/605.1.15";
+    expect(defaultPasskeyName({ userAgent: win })).toBe("Windows Hello on this computer");
+    expect(defaultPasskeyName({ userAgent: mac })).toBe("Touch ID on this Mac");
+    expect(defaultPasskeyName({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" })).toBe("This iPhone");
+    expect(defaultPasskeyName({ userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)" })).toBe("This iPad");
+    expect(defaultPasskeyName({ userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9)" })).toBe("This Android phone");
+    expect(defaultPasskeyName({ userAgent: "Mozilla/5.0 (X11; CrOS x86_64 16002.0.0)" })).toBe("This Chromebook");
+    expect(defaultPasskeyName({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" })).toBe("This Linux computer");
+    const hinted = { userAgent: "", userAgentData: { platform: "Windows" } } as Partial<Navigator>;
+    expect(defaultPasskeyName(hinted)).toBe("Windows Hello on this computer");
+    expect(defaultPasskeyName({})).toBe("Passkey on this device");
   });
 
   it("renames without Windows Hello, and can be cancelled", async () => {

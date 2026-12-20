@@ -8,8 +8,9 @@ import { Check, Copy, Link2, ShieldCheck, TriangleAlert, UserMinus, UserPlus, Us
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type MemberPerson, type MembersPage, type RoleName } from "../api";
-import { ago } from "../format";
+import { ago, formatWhen } from "../format";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { useSettings } from "../settings";
 import { BUTTON, BUTTON_DANGER, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_PLAIN } from "./ui/controlStyles";
 import { KeyTitle } from "./ui/KeySaved";
 import { Panel } from "./ui/Panel";
@@ -376,11 +377,12 @@ function InviteForm({ page, places, busy, onInvite }: InviteProps) {
 
 function InviteLinkNote({ url, expires }: { url: string; expires: string }) {
   const [copied, setCopied] = useState(false);
+  const zone = useSettings().time_zone;
   return (
     <div role="status" className={`flex flex-col gap-2 ${NOTE_PLAIN}`}>
       <p>
         Send this link to the person yourself. It works once, until{" "}
-        {new Date(expires).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, and is shown only
+        <time dateTime={expires}>{formatWhen(expires, zone)}</time>, and is shown only
         now.
       </p>
       <div className="flex flex-wrap items-center gap-2">

@@ -4,16 +4,15 @@
 // read key with its ACCOUNT_ID/DATABASE_ID (the uptime targets). Each is sealed in the vault, so every
 // backup carries it; the page never gets a value back, only its last four characters. Saving and removing
 // are the owner's alone, confirmed with their own passkey; Test tries the saved value once. The dashboard
-// reads them when it starts, so a change is used after a restart (the panel says so).
-import { BellRing, Gauge, HeartPulse, type LucideIcon, ScanFace, ShieldCheck, TriangleAlert } from "lucide-react";
+// reads them when it starts, so a change is used after a restart (the panel says so). Each setting is a
+// card; its own page (VaultShelf) holds what it does, what is saved, Replace, Test and Remove.
+import { BellRing, Gauge, HeartPulse, type LucideIcon, ScanFace } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { ApiError, type AlertKey, type AlertKeys, type AlertSetting, api } from "../api";
-import { ago } from "../format";
+import { ApiError, type AlertKeys, type AlertSetting, api } from "../api";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
-import { BUTTON, BUTTON_PRIMARY, FIELD_MONO, LABEL, NOTE_PLAIN, NOTE_WARN } from "./ui/controlStyles";
-import { KeySaved, KeyTitle } from "./ui/KeySaved";
-import { Panel } from "./ui/Panel";
+import { BUTTON_PRIMARY, FIELD_MONO, LABEL } from "./ui/controlStyles";
+import { VaultShelf } from "./ui/VaultShelf";
 
 // What each refusal or test result means, in plain words.
 const PROBLEM: Record<string, string> = {
@@ -79,119 +78,79 @@ const KINDS: Kind[] = [
   },
 ];
 
-interface SettingProps {
+interface FormProps {
   kind: Kind;
-  status: AlertKey | undefined;
-  editable: boolean;
+  saved: boolean;
   busy: boolean;
   onSave: (value: string, checkerDb: string | null) => void;
-  onRemove: () => void;
-  onTest: () => void;
-  result: string | null;
+  done: () => void;
 }
 
-function AlertSettingForm({ kind, status, editable, busy, onSave, onRemove, onTest, result }: SettingProps) {
+// The input for a new value, opened from the setting's own page.
+function AlertSettingForm({ kind, saved, busy, onSave, done }: FormProps) {
   const [value, setValue] = useState("");
   const [checkerDb, setCheckerDb] = useState("");
-  const saved = status?.saved === true;
   const wanted = value.trim() !== "" && (kind.setting !== "checker" || checkerDb.trim() !== "");
   return (
-    <section aria-label={kind.title} className="flex flex-col gap-2 border-t border-line pt-3 first:border-t-0 first:pt-0">
-      <div className="flex items-center gap-2">
-        <KeyTitle icon={kind.icon}>{kind.title}</KeyTitle>
-        <span className="ml-auto">
-          <KeySaved saved={saved} no="Not set" />
-        </span>
-      </div>
-      <p className="text-[13px] text-body">{kind.about}</p>
-      {saved && (
-        <p className="inline-flex items-start gap-1.5 text-[13px] text-body">
-          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
-          Locked in the vault{status.ends_with !== null ? `, ending in ${status.ends_with}` : ""}
-          {status.saved_at !== null ? `, saved ${ago(status.saved_at)}` : ""}.
-        </p>
-      )}
-      {status?.from_credential === true && (
-        <p className={NOTE_PLAIN}>
-          A server credential was used for this when Agent Zaaheen started, and it wins over a value saved here.
-          Remove the credential to use this one.
-        </p>
-      )}
-      {status?.changed === true && (
-        <p className={NOTE_WARN}>Changed. Restart Agent Zaaheen to use it (self-host bundle: docker compose restart app).</p>
-      )}
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!editable || !wanted) return;
-          onSave(value.trim(), kind.setting === "checker" ? checkerDb.trim() : null);
-          setValue(""); // never kept on the page after it is sent
-        }}
-      >
-        <fieldset disabled={!editable || busy} className="contents">
-          {kind.setting === "checker" && (
-            <label>
-              <span className={LABEL}>Checker id (ACCOUNT_ID/DATABASE_ID)</span>
-              <input
-                value={checkerDb}
-                onChange={(event) => {
-                  setCheckerDb(event.target.value);
-                }}
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={200}
-                className={FIELD_MONO}
-              />
-            </label>
-          )}
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!wanted) return;
+        onSave(value.trim(), kind.setting === "checker" ? checkerDb.trim() : null);
+        setValue(""); // never kept on the page after it is sent
+        done();
+      }}
+    >
+      <fieldset disabled={busy} className="contents">
+        {kind.setting === "checker" && (
           <label>
-            <span className={LABEL}>{kind.field}</span>
+            <span className={LABEL}>Checker id (ACCOUNT_ID/DATABASE_ID)</span>
             <input
-              type="password"
-              value={value}
+              value={checkerDb}
               onChange={(event) => {
-                setValue(event.target.value);
+                setCheckerDb(event.target.value);
               }}
-              placeholder={kind.placeholder}
               autoComplete="off"
               spellCheck={false}
-              maxLength={400}
+              maxLength={200}
               className={FIELD_MONO}
             />
           </label>
-          <div className="flex flex-wrap items-center gap-3">
-            <button type="submit" disabled={!wanted} className={BUTTON_PRIMARY}>
-              <ScanFace className="size-4" aria-hidden="true" />
-              {saved ? "Replace" : "Save"}
-            </button>
-            {saved && (
-              <>
-                <button type="button" className={BUTTON} onClick={onTest}>
-                  Test
-                </button>
-                <button type="button" className={BUTTON} onClick={onRemove}>
-                  Remove
-                </button>
-              </>
-            )}
-          </div>
-        </fieldset>
-      </form>
-      {result !== null && (
-        <p role="status" className="text-[13px] text-body">
-          {result}
-        </p>
-      )}
-    </section>
+        )}
+        <label>
+          <span className={LABEL}>{kind.field}</span>
+          <input
+            type="password"
+            value={value}
+            onChange={(event) => {
+              setValue(event.target.value);
+            }}
+            placeholder={kind.placeholder}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={400}
+            className={FIELD_MONO}
+          />
+        </label>
+        <div>
+          <button type="submit" disabled={!wanted} className={BUTTON_PRIMARY}>
+            <ScanFace className="size-4" aria-hidden="true" />
+            {saved ? "Replace" : "Save"}
+          </button>
+        </div>
+      </fieldset>
+    </form>
   );
 }
 
 interface Props {
   canSign: boolean;
+  // Told when a setting's own page opens or closes (the tab around can hide its other cards meanwhile).
+  onOpenChange?: (open: boolean) => void;
 }
 
-export function AlertKeysPanel({ canSign }: Props) {
+export function AlertKeysPanel({ canSign, onOpenChange }: Props) {
   const [keys, setKeys] = useState<AlertKeys | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -255,29 +214,43 @@ export function AlertKeysPanel({ canSign }: Props) {
     );
   }
 
-  const editable = keys.switches && keys.vault && canSign;
+  const why = !keys.switches
+    ? "Read-only here: the alert settings need the database."
+    : !keys.vault
+      ? "The vault's key was not found at start, so nothing can be saved."
+      : !canSign
+        ? "Set up your passkey first: the owner confirms each change."
+        : null;
   return (
-    <Panel title={<KeyTitle icon={BellRing}>Alerts</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
-      <p className="text-[13px] text-body">
-        Where Agent Zaaheen sends its phone alerts and morning briefing, and how it reads your uptime targets. Each
-        value is locked in the vault and travels in every backup; this page never shows it again, only its last
-        four characters. Agent Zaaheen reads them when it starts.
-      </p>
-      {!keys.switches ? (
-        <p className="text-[13px] text-muted">Read-only here: the alert settings need the database.</p>
-      ) : !keys.vault ? (
-        <p className="text-[13px] text-muted">The vault&apos;s key was not found at start, so nothing can be saved.</p>
-      ) : (
-        !canSign && <p className="text-[13px] text-muted">Set up your passkey first: the owner confirms each change.</p>
-      )}
-      {KINDS.map((kind) => (
+    <VaultShelf
+      heading="Alerts"
+      intro="Where Agent Zaaheen sends its phone alerts and morning briefing, and how it reads your uptime targets. Each value is locked in the vault; this page never shows one again."
+      back="All alert settings"
+      noun="value"
+      kinds={KINDS}
+      statusOf={(kind) => keys.settings.find((s) => s.setting === kind.setting)}
+      why={why}
+      busy={busy}
+      error={error}
+      resultOf={(kind) => results[kind.setting]}
+      canTest={() => true}
+      onTest={test}
+      onRemove={(kind) => {
+        change(
+          kind.setting,
+          withPasskeyIfNeeded(
+            () => api.removeAlertKey(kind.setting),
+            () => api.removeAlertKeyOptions(kind.setting),
+            (credential) => api.removeAlertKey(kind.setting, credential),
+          ),
+        );
+      }}
+      form={(kind, saved, done) => (
         <AlertSettingForm
-          key={kind.setting}
           kind={kind}
-          status={keys.settings.find((s) => s.setting === kind.setting)}
-          editable={editable}
+          saved={saved}
           busy={busy}
-          result={results[kind.setting]}
+          done={done}
           onSave={(value, checkerDb) => {
             change(
               kind.setting,
@@ -288,27 +261,9 @@ export function AlertKeysPanel({ canSign }: Props) {
               ),
             );
           }}
-          onRemove={() => {
-            change(
-              kind.setting,
-              withPasskeyIfNeeded(
-                () => api.removeAlertKey(kind.setting),
-                () => api.removeAlertKeyOptions(kind.setting),
-                (credential) => api.removeAlertKey(kind.setting, credential),
-              ),
-            );
-          }}
-          onTest={() => {
-            test(kind);
-          }}
         />
-      ))}
-      {error !== null && (
-        <p role="alert" className={`flex items-start gap-2 ${NOTE_WARN}`}>
-          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
-          <span>{error}</span>
-        </p>
       )}
-    </Panel>
+      onOpenChange={onOpenChange}
+    />
   );
 }

@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PasskeyStatus, RegistryPage } from "../api";
 import sample from "../contract/sample.json";
+import { formatWhen } from "../format";
+import { DEFAULT_SETTINGS } from "../settings";
 import { CustomizeView } from "./CustomizeView";
 
 const base = sample.registry as RegistryPage;
@@ -86,7 +88,8 @@ describe("the registry switches", () => {
     serve({});
     view(page);
     await userEvent.click(await screen.findByRole("tab", { name: /Access/ }));
-    expect(await screen.findByText(/Your passkey is set up/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your passkeys could not be loaded/)).toBeInTheDocument();
+    expect(screen.queryByText(/Your passkey is set up/)).not.toBeInTheDocument(); // one passkey box, not two
     expect(screen.queryByText(/Heads up/)).not.toBeInTheDocument();
   });
 
@@ -107,7 +110,7 @@ describe("the registry switches", () => {
     const fetch = serve({ "/api/registry/switch-off": [200, skillOff] });
     const onChange = view(page);
     await userEvent.click(screen.getByRole("tab", { name: /Skills/ }));
-    const triage = screen.getByRole("article", { name: "Triage failing build" });
+    const triage = skillCard("Triage a failing build");
     await userEvent.click(within(triage).getByRole("button", { name: "Switch off" }));
     await userEvent.click(within(triage).getByRole("button", { name: "Switch off" }));
     const [sent] = posts(fetch);
@@ -125,7 +128,7 @@ describe("the registry switches", () => {
     await userEvent.click(screen.getByRole("tab", { name: /Skills/ }));
     expect(screen.getByText("No skills are on.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Discover" }));
-    const triage = screen.getByRole("article", { name: "Triage failing build" });
+    const triage = skillCard("Triage a failing build");
     await userEvent.click(within(triage).getByRole("button", { name: "Ask to switch on" }));
     expect(posts(fetch)[0]?.body).toEqual({ kind: "skill", id: "triage-failing-build" });
     await vi.waitFor(() => {
@@ -241,20 +244,20 @@ describe("the registry switches", () => {
     serve({}, { ...ENROLLED, set_up_at: justNow });
     view(page);
     const notice = await screen.findByRole("note");
-    expect(notice).toHaveTextContent("A passkey was set up at");
-    expect(notice).toHaveTextContent(new Date(justNow).toLocaleString());
+    expect(notice).toHaveTextContent(`A passkey was set up on ${formatWhen(justNow, DEFAULT_SETTINGS.time_zone)}`);
     expect(notice).toHaveTextContent("If that wasn't you");
     expect(screen.queryByRole("textbox", { name: "Code" })).not.toBeInTheDocument();
   });
 
-  it("an older passkey's set-up time waits on its own tab", async () => {
+  it("an older passkey's set-up time is no notice: Your passkeys lists when each was added", async () => {
     atLocalhost();
     serve({}, { ...ENROLLED, set_up_at: "2026-10-20T12:00:00Z" });
     view(page);
     await screen.findByRole("tab", { name: /Access/ });
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Access/ }));
-    expect(await screen.findByRole("note")).toHaveTextContent("A passkey was set up at");
+    expect(await screen.findByText(/Your passkeys could not be loaded/)).toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("offers to replace a lost passkey, with a warning, when started with the code", async () => {
@@ -309,7 +312,7 @@ describe("the registry switches", () => {
     const onChange = view(skillOff);
     await userEvent.click(screen.getByRole("tab", { name: /Skills/ }));
     await userEvent.click(screen.getByRole("button", { name: "Discover" }));
-    const triage = screen.getByRole("article", { name: "Triage failing build" });
+    const triage = skillCard("Triage a failing build");
     await userEvent.click(within(triage).getByRole("button", { name: "Ask to switch on" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("You have already asked");
     expect(onChange).not.toHaveBeenCalled();
@@ -326,6 +329,13 @@ describe("the registry switches", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 });
+
+// A skill's card on the Skills tab, found by its plain name.
+function skillCard(name: string): HTMLElement {
+  const item = screen.getByRole("button", { name }).closest("li");
+  if (item === null) throw new Error(`no card for ${name}`);
+  return item;
+}
 
 function cleanupAndRender(shown: RegistryPage) {
   cleanup();

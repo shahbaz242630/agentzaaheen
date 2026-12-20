@@ -3,6 +3,7 @@ name: triage-outage
 description: When a project is down or an SLO is burning fast, find out what is wrong and why, from the alert to the cause - which objective broke, since when, an example failing request traced end to end, its logs, and recent changes - then propose a fix or escalate. Use when an uptime alert or SLO burn alert fires, or someone says a product is down, slow or erroring.
 license: Proprietary. All rights reserved.
 metadata:
+  title: Triage an outage
   requires: uptime, github
   invocation: auto
   triggers: is down, looks down, is it down, outage, outages, offline, not loading, not responding, unreachable, unavailable, 500s, 500 errors, 502 errors, 503 errors, erroring, site down, app down, slo burning, burning fast, fast burn, uptime alert, burn alert

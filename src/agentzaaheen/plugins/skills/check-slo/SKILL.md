@@ -3,6 +3,7 @@ name: check-slo
 description: Say how each project is doing against its service level objectives (SLOs) - is it within target, how much error budget is left, and is the budget burning fast. Use when someone asks whether a product is healthy, how reliable it has been, how much downtime is left this month, or before deciding whether to ship a risky change.
 license: Proprietary. All rights reserved.
 metadata:
+  title: Check service targets (SLOs)
   requires: uptime
   invocation: auto
   triggers: slo, slos, service level, service levels, error budget, error budgets, budget left, burn rate, reliability, how reliable, downtime left, within target, meeting its target

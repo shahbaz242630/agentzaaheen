@@ -95,24 +95,52 @@ describe("the Customize page", () => {
     expect(list).toHaveTextContent("EvaProblem: read failed");
   });
 
-  it("shows skills with what they need and when they run", async () => {
+  it("shows skills as cards with plain names, and what they need and when they run on their own page", async () => {
     const manual = {
       description: "Count new sign-ups.",
       fingerprint: "c".repeat(64),
       id: "check-sign-ups",
+      title: null,
       invocation: "manual" as const,
       requires: ["clerk"],
       missing: ["clerk"],
       state: "on" as const,
     };
-    render(view({ ...page, skills: [...page.skills, manual] }));
+    const titled = { ...manual, id: "sum-orders", title: "Add up the orders", requires: [], missing: [] };
+    render(view({ ...page, skills: [...page.skills, manual, titled] }));
     await userEvent.click(screen.getByRole("tab", { name: /Skills/ }));
-    const triage = screen.getByRole("article", { name: "Triage failing build" });
+    const cards = screen.getByRole("list", { name: "Skills" });
+    expect(within(cards).getByRole("button", { name: "Triage a failing build" })).toBeInTheDocument(); // its own title
+    expect(within(cards).getByRole("button", { name: "Check sign ups" })).toBeInTheDocument(); // made from the id
+    expect(within(cards).getByRole("button", { name: "Add up the orders" })).toBeInTheDocument();
+    expect(cards).toHaveTextContent("Check sign upsOn · needs a connector");
+    expect(cards).toHaveTextContent("Add up the ordersOn");
+    expect(cards).not.toHaveTextContent("Count new sign-ups."); // long words wait on its page
+
+    await userEvent.click(within(cards).getByRole("button", { name: "Triage a failing build" }));
+    const triage = screen.getByRole("article", { name: "Triage a failing build" });
     expect(triage).toHaveTextContent("Used when a task needs it");
-    expect(triage).toHaveTextContent("Needs GitHub");
+    expect(triage).toHaveTextContent("Uses the GitHub connector.");
+    expect(within(triage).getByText(/^Fingerprint:/)).not.toBeVisible(); // developer detail stays folded
+    await userEvent.click(screen.getByRole("button", { name: "All skills" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Check sign ups" }));
     const signups = screen.getByRole("article", { name: "Check sign ups" });
     expect(signups).toHaveTextContent("Only when you ask for it");
-    expect(signups).toHaveTextContent("Needs clerk (not added yet)");
+    expect(signups).toHaveTextContent("Needs the Clerk connector. Add it on the Connectors tab.");
+    await userEvent.click(screen.getByRole("button", { name: "All skills" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Add up the orders" }));
+    expect(screen.getByRole("article", { name: "Add up the orders" })).toHaveTextContent("No connector: it works on its own.");
+  });
+
+  it("finds a skill by its plain title", async () => {
+    render(view(page));
+    await userEvent.click(screen.getByRole("tab", { name: /Skills/ }));
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search" }), "service targets");
+    const cards = screen.getByRole("list", { name: "Skills" });
+    expect(within(cards).getAllByRole("listitem")).toHaveLength(1);
+    expect(cards).toHaveTextContent("Check service targets (SLOs)");
   });
 
   it("searches within the open tab", async () => {
@@ -145,10 +173,13 @@ describe("the Customize page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Discover" }));
     expect(screen.getByText(/No plugins found/)).toBeInTheDocument();
     rerender(view({ ...page, plugins: [plugin] }));
+    const cards = screen.getByRole("list", { name: "Plugins" });
+    expect(cards).toHaveTextContent("kitView only");
+    expect(within(cards).getAllByRole("button")).toHaveLength(1); // only the card's own name: no switch
+    await userEvent.click(within(cards).getByRole("button", { name: "kit" }));
     const card = screen.getByRole("article", { name: "kit" });
-    expect(card).toHaveTextContent("View only (unsigned)");
-    expect(within(card).queryByRole("button")).not.toBeInTheDocument();
     expect(card).toHaveTextContent("Claude format");
+    expect(card).toHaveTextContent("No description.");
     expect(card).toHaveTextContent("1 skill · 2 connectors · 0 commands · 0 agents · hooks");
     expect(card).toHaveTextContent("Nothing in a plugin runs until you approve it.");
   });

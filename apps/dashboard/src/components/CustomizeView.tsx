@@ -26,21 +26,18 @@ import {
 } from "../passkey";
 import { AlertKeysPanel } from "./AlertKeysPanel";
 import { ChatAllowPanel } from "./ChatAllowPanel";
-import { ClaudeKeyPanel } from "./ClaudeKeyPanel";
 import { ConnectorCatalogue } from "./ConnectorCatalogue";
 import { type ConnectAt, type ConnectionsLoad, ConnectorsPanel } from "./ConnectorsPanel";
 import { connectSaid } from "./connectHelpers";
 import { CustomPluginsPanel } from "./CustomPluginsPanel";
 import { McpPanel, mcpProblem } from "./McpPanel";
-import { ServerTokenPanel } from "./ServerTokenPanel";
 import { ModelHostsPanel } from "./ModelHostsPanel";
-import { ModelKeyPanel } from "./ModelKeyPanel";
+import { KeysTab } from "./KeysTab";
 import { NameCheckPanel } from "./NameCheckPanel";
 import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
 import { allProjects } from "./ProjectConnections";
-import { PluginCard, SkillCard, skillTitle } from "./RegistryCards";
+import { PluginGrid, SkillGrid, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
-import { ServiceKeysPanel } from "./ServiceKeysPanel";
 import { SettingsPanel, settingsProblem } from "./SettingsPanel";
 import { MembersPanel } from "./MembersPanel";
 import { SiteAddressPanel } from "./SiteAddressPanel";
@@ -247,13 +244,14 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
   }, [page.switches, setConnections]);
 
   const connectorName = (id: string) => page.connectors.find((c) => c.id === id)?.name ?? id;
+  const skillName = (id: string) => skillTitle(id, page.skills.find((s) => s.id === id)?.title ?? null);
   const title = (kind: Kind, id: string) =>
-    kind === "connector" ? connectorName(id) : kind === "skill" ? skillTitle(id) : id;
+    kind === "connector" ? connectorName(id) : kind === "skill" ? skillName(id) : id;
   const keep = ON_SHELF[shelf];
   const connectors = page.connectors.filter(
     (c) => keep(c.state) && matches(query, c.name, c.category, c.description),
   );
-  const skills = page.skills.filter((s) => keep(s.state) && matches(query, s.id, skillTitle(s.id), s.description));
+  const skills = page.skills.filter((s) => keep(s.state) && matches(query, s.id, skillTitle(s.id, s.title), s.description));
   const plugins = page.plugins.filter((p) => keep(p.state) && matches(query, p.id, p.description));
   const connectionsPage =
     connectionsLoad.state === "ready" && connectionsLoad.data.available ? connectionsLoad.data : null;
@@ -569,9 +567,6 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
       ) : tab === "access" ? (
         <div className="flex max-w-[760px] flex-col gap-3">
           {passkey?.enrolled === true && <YourPasskeysPanel />}
-          {passkey !== null && !passkeyNeedsYou && (
-            <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
-          )}
           <MembersPanel />
           <ChatAllowPanel />
         </div>
@@ -616,21 +611,17 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
           <p className="text-[13px] text-muted">Custom MCP servers could not be loaded. Reload the page to try again.</p>
         )
       ) : tab === "keys" ? (
-        <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
-            {claudeKey?.switches === true && (
-              <ClaudeKeyPanel status={claudeKey} canSign={canSign} busy={busy} onSave={saveClaudeKey} />
-            )}
-            {serverToken?.switches === true && (
-              <ServerTokenPanel status={serverToken} canSign={canSign} busy={busy} onSave={saveServerToken} />
-            )}
-            {modelKey?.switches === true && (
-              <ModelKeyPanel status={modelKey} canSign={canSign} busy={busy} onSave={saveModelKey} />
-            )}
-          </div>
-          <div className="flex max-w-[760px] flex-col gap-3">
-            <ServiceKeysPanel canSign={canSign} />
-          </div>
+        <div className="flex flex-col gap-5">
+          <KeysTab
+            claudeKey={claudeKey}
+            serverToken={serverToken}
+            modelKey={modelKey}
+            canSign={canSign}
+            busy={busy}
+            onSaveClaudeKey={saveClaudeKey}
+            onSaveServerToken={saveServerToken}
+            onSaveModelKey={saveModelKey}
+          />
         </div>
       ) : (
         <>
@@ -684,19 +675,14 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
             <p className="rounded-lg border border-line bg-panel px-4 py-7 text-center text-[13px] text-muted shadow-panel">
               {empty}
             </p>
+          ) : tab === "skill" ? (
+            <SkillGrid
+              items={skills}
+              connectorName={connectorName}
+              control={(item) => control("skill", item.id, item.state)}
+            />
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] items-stretch gap-3">
-              {tab === "skill" &&
-                skills.map((item) => (
-                  <SkillCard
-                    key={item.id}
-                    item={item}
-                    connectorName={connectorName}
-                    control={control("skill", item.id, item.state)}
-                  />
-                ))}
-              {tab === "plugin" && plugins.map((item) => <PluginCard key={item.id} item={item} />)}
-            </div>
+            <PluginGrid items={plugins} />
           )}
         </>
       )}

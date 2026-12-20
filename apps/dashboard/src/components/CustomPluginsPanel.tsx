@@ -8,10 +8,8 @@
 // Windows Hello; only those skills are then used, by the chat. Switch off takes
 // them away at once. A web MCP server inside can be added to the MCP tab as a
 // request (tested and approved there like any other). Remove takes it off the
-// list at once.
+// list at once. Each plugin is a card; its own page holds what it brings, its buttons and its review.
 import {
-  CircleCheck,
-  Clock,
   FileArchive,
   FileWarning,
   ScanFace,
@@ -29,7 +27,8 @@ import { ago } from "../format";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { mcpProblem } from "./McpPanel";
 import { BUTTON, BUTTON_GHOST, NOTE_WARN } from "./ui/controlStyles";
-import { StateTag } from "./ui/StateTag";
+import { DetailBox } from "./ui/KeyDetail";
+import { type CardTone, CardGrid, DetailPage, SlickCard, TechDetails } from "./ui/SlickCard";
 
 const MCP_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
@@ -130,7 +129,7 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
   }
 
   return (
-    <div className="flex flex-col gap-4 border-t border-line p-4 text-[13px]">
+    <div className="flex flex-col gap-4 p-4 text-[13px]">
       <p className="flex items-start gap-1.5 text-xs text-untrusted">
         <TriangleAlert className="mt-px size-3.5 shrink-0 text-warn" aria-hidden="true" />
         {plugin.approved_skills.length > 0
@@ -272,15 +271,24 @@ function Review({ review, plugin, busy, onApprove }: ReviewProps) {
   );
 }
 
-type CardProps = {
+type PageProps = {
   plugin: PluginSummary;
   busy: boolean;
+  onBack: () => void;
   onRemove: (name: string) => void;
   onApprove: (plugin: PluginSummary, skills: string[]) => void;
   onSwitchOff: (name: string) => void;
 };
 
-function PluginCard({ plugin, busy, onRemove, onApprove, onSwitchOff }: CardProps) {
+// The plugin's status in words on its card and page, never colour alone.
+function statusOf(plugin: PluginSummary): { status: string; tone: CardTone } {
+  return plugin.status === "approved"
+    ? { status: `Approved · ${plural(plugin.approved_skills.length, "skill")} used by the chat`, tone: "ok" }
+    : { status: "Kept for review · nothing in it runs", tone: "warn" };
+}
+
+// One uploaded plugin's own page, in place of the cards: what it brings, its buttons, and its review.
+function PluginPage({ plugin, busy, onBack, onRemove, onApprove, onSwitchOff }: PageProps) {
   const [review, setReview] = useState<PluginReview | null>(null);
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -298,38 +306,24 @@ function PluginCard({ plugin, busy, onRemove, onApprove, onSwitchOff }: CardProp
   }
 
   return (
-    <article className="flex flex-col rounded-lg border border-line bg-panel shadow-panel" aria-label={plugin.name}>
-      <div className="flex flex-wrap items-start justify-between gap-2 px-4 pt-3.5">
-        <div className="min-w-0">
-          <h3 className="flex items-center gap-2 text-[14px] font-semibold text-ink">
-            <FileArchive className="size-4 text-muted" aria-hidden="true" />
-            <span className="font-mono">{plugin.name}</span>
-            {plugin.version !== null && <span className="font-mono text-xs font-normal text-muted">v{plugin.version}</span>}
-          </h3>
-          {plugin.description !== "" && <p className="mt-1 text-[13px] text-body">{plugin.description}</p>}
-        </div>
-        {plugin.status === "approved" ? (
-          <StateTag tone="ok" icon={CircleCheck}>
-            Approved · {plural(plugin.approved_skills.length, "skill")} used by the chat
-          </StateTag>
-        ) : (
-          <StateTag tone="warn" icon={Clock}>
-            Kept for review · nothing in it runs
-          </StateTag>
-        )}
-      </div>
-      <div className="flex flex-col gap-0.5 px-4 pt-2">
+    <DetailPage
+      back="All uploaded plugins"
+      onBack={onBack}
+      icon={<FileArchive className="size-5" strokeWidth={1.8} />}
+      title={plugin.name}
+      subtitle={statusOf(plugin).status}
+    >
+      <DetailBox title="What it brings">
+        {plugin.description !== "" && <p>{plugin.description}</p>}
         <Brings plugin={plugin} />
         {plugin.status === "approved" && (
-          <p className="text-[13px] text-body">
+          <p>
             The chat may use: <span className="font-mono text-xs text-ink">{plugin.approved_skills.join(", ")}</span>
           </p>
         )}
-        <p className="text-xs text-muted">
-          Uploaded {ago(plugin.added_at)} · {size(plugin.size)} · {plugin.layout} layout
-        </p>
-      </div>
-      <div className="flex flex-wrap gap-2 px-4 pt-3 pb-3.5">
+        <p className="text-xs text-muted">Uploaded {ago(plugin.added_at)}</p>
+      </DetailBox>
+      <div className="flex flex-wrap gap-2">
         <button type="button" className={button} onClick={toggle} aria-expanded={open}>
           <Search className="size-4" aria-hidden="true" />
           {open ? "Hide review" : "Review"}
@@ -359,8 +353,14 @@ function PluginCard({ plugin, busy, onRemove, onApprove, onSwitchOff }: CardProp
           Remove
         </button>
       </div>
-      {open && problem !== null && <p className="border-t border-line px-4 py-3 text-[13px] text-alert">{problem}</p>}
-      {open && review === null && problem === null && <p className="border-t border-line px-4 py-3 text-[13px] text-muted">Loading…</p>}
+      <TechDetails>
+        {plugin.version !== null && <p>Version: {plugin.version}</p>}
+        <p>Size: {size(plugin.size)}</p>
+        <p>Layout: {plugin.layout}</p>
+      </TechDetails>
+      <div className="rounded-lg border border-line bg-panel shadow-panel empty:hidden">
+      {open && problem !== null && <p className="px-4 py-3 text-[13px] text-alert">{problem}</p>}
+      {open && review === null && problem === null && <p className="px-4 py-3 text-[13px] text-muted">Loading…</p>}
       {open && review !== null && (
         <Review
           review={review}
@@ -371,7 +371,8 @@ function PluginCard({ plugin, busy, onRemove, onApprove, onSwitchOff }: CardProp
           }}
         />
       )}
-    </article>
+      </div>
+    </DetailPage>
   );
 }
 
@@ -380,6 +381,7 @@ export function CustomPluginsPanel() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [openName, setOpenName] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -435,6 +437,44 @@ export function CustomPluginsPanel() {
   if (page === null) return null;
   if (!page.available) return null;
 
+  const opened = page.plugins.find((plugin) => plugin.name === openName);
+  if (opened !== undefined) {
+    return (
+      <div className="flex flex-col gap-3">
+        <PluginPage
+          plugin={opened}
+          busy={busy}
+          onBack={() => {
+            setOpenName(null);
+          }}
+          onRemove={(name) => {
+            setOpenName(null);
+            change(api.removePlugin(name));
+          }}
+          onApprove={(chosen, skills) => {
+            change(
+              withPasskeyIfNeeded(
+                () => api.approvePlugin(chosen.name, chosen.fingerprint, skills),
+                () => api.approvePluginOptions(chosen.name, chosen.fingerprint, skills),
+                (credential) => api.approvePlugin(chosen.name, chosen.fingerprint, skills, credential),
+              ),
+            );
+          }}
+          onSwitchOff={(name) => {
+            change(api.switchOffPlugin(name));
+          }}
+        />
+        {error !== null && (
+          <p role="alert" className="flex items-start gap-2 text-[13px] text-alert">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            {error}
+          </p>
+        )}
+        {busy && <p className="text-[13px] text-muted">Working…</p>}
+      </div>
+    );
+  }
+
   return (
     <section aria-label="Custom plugins" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -474,30 +514,39 @@ export function CustomPluginsPanel() {
       {page.plugins.length === 0 ? (
         <p className="rounded-lg border border-line bg-panel px-4 py-7 text-center text-[13px] text-muted shadow-panel">None uploaded yet.</p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
-          {page.plugins.map((plugin) => (
-            <PluginCard
-              key={plugin.name}
-              plugin={plugin}
-              busy={busy}
-              onRemove={(name) => {
-                change(api.removePlugin(name));
-              }}
-              onApprove={(chosen, skills) => {
-                change(
-                  withPasskeyIfNeeded(
-                    () => api.approvePlugin(chosen.name, chosen.fingerprint, skills),
-                    () => api.approvePluginOptions(chosen.name, chosen.fingerprint, skills),
-                    (credential) => api.approvePlugin(chosen.name, chosen.fingerprint, skills, credential),
-                  ),
-                );
-              }}
-              onSwitchOff={(name) => {
-                change(api.switchOffPlugin(name));
-              }}
-            />
-          ))}
-        </div>
+        <CardGrid label="Your uploaded plugins">
+          {page.plugins.map((plugin) => {
+            const look = statusOf(plugin);
+            return (
+              <SlickCard
+                key={plugin.name}
+                icon={<FileArchive className="size-4" strokeWidth={1.8} />}
+                title={plugin.name}
+                status={look.status}
+                tone={look.tone}
+                control={
+                  plugin.status === "approved" ? (
+                    <button
+                      type="button"
+                      className={button}
+                      disabled={busy}
+                      aria-label={`Switch off ${plugin.name}`}
+                      onClick={() => {
+                        change(api.switchOffPlugin(plugin.name));
+                      }}
+                    >
+                      <Power className="size-4" aria-hidden="true" />
+                      Switch off
+                    </button>
+                  ) : undefined
+                }
+                onOpen={() => {
+                  setOpenName(plugin.name);
+                }}
+              />
+            );
+          })}
+        </CardGrid>
       )}
     </section>
   );

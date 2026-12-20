@@ -69,7 +69,12 @@ function bodiesOf(fetch: ReturnType<typeof serve>, path: string): unknown[] {
     .map(([, init]) => JSON.parse(init?.body as string) as unknown);
 }
 
-const section = async (name: RegExp) => within(await screen.findByRole("region", { name }));
+// Opens a setting's card: its own page (an article named by its heading) replaces the cards.
+const section = async (name: RegExp) => {
+  await userEvent.click(await screen.findByRole("button", { name }));
+  return within(await screen.findByRole("article", { name }));
+};
+const back = () => userEvent.click(screen.getByRole("button", { name: "All alert settings" }));
 
 afterEach(() => {
   cleanup();
@@ -93,14 +98,17 @@ describe("alert settings", () => {
     await userEvent.click(ntfy.getByRole("button", { name: "Save" }));
     expect(await ntfy.findByText(/ending in wxyz/)).toBeInTheDocument();
     expect(ntfy.getByText(/Restart Agent Zaaheen to use it/)).toBeInTheDocument();
-    expect(ntfy.getByLabelText("ntfy topic")).toHaveValue(""); // never kept on the page
+    expect(ntfy.queryByLabelText("ntfy topic")).toBeNull(); // never kept on the page: the field closed
     expect(get).toHaveBeenCalledOnce();
     expect(bodiesOf(fetch, "/api/alert-keys/ntfy")).toEqual([
       { value: TOPIC, checker_db: null },
       { value: TOPIC, checker_db: null, credential: { id: "b3duZXI" } },
     ]);
     expect(document.body.textContent).not.toContain(TOPIC);
+    await back();
+    expect(await screen.findByRole("list", { name: "Alerts" })).toHaveTextContent("Phone alerts (ntfy)Saved · restart to use");
     const ping = await section(/Briefing heartbeat/);
+    expect(ping.getByText("Saved value")).toBeInTheDocument();
     expect(ping.getByText(/A server credential was used for this/)).toBeInTheDocument();
   });
 
@@ -145,7 +153,7 @@ describe("alert settings", () => {
     await userEvent.click(ntfy.getByRole("button", { name: "Test" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("in standby");
     await userEvent.click(ntfy.getByRole("button", { name: "Remove" }));
-    expect(await ntfy.findByText("Not set")).toBeInTheDocument();
+    expect(await ntfy.findByText("Nothing saved yet.")).toBeInTheDocument();
     expect(bodiesOf(fetch, "/api/alert-keys/ntfy/remove")).toEqual([{}, { credential: { id: "b3duZXI" } }]);
   });
 
@@ -153,7 +161,9 @@ describe("alert settings", () => {
     serve({ "GET /api/alert-keys": [200, none] });
     render(<AlertKeysPanel canSign={false} />);
     expect(await screen.findByText(/Set up your passkey first/)).toBeInTheDocument();
-    expect(screen.getByLabelText("ntfy topic")).toBeDisabled();
+    const ntfy = await section(/Phone alerts/);
+    expect(ntfy.queryByLabelText("ntfy topic")).toBeNull();
+    expect(ntfy.getByText(/Set up your passkey first/)).toBeInTheDocument();
     cleanup();
     serve({ "GET /api/alert-keys": [200, { ...none, vault: false }] });
     render(<AlertKeysPanel canSign />);
@@ -162,7 +172,7 @@ describe("alert settings", () => {
     serve({ "GET /api/alert-keys": [200, { switches: false, vault: false, settings: [] }] });
     render(<AlertKeysPanel canSign />);
     expect(await screen.findByText(/Read-only here/)).toBeInTheDocument();
-    expect(screen.getByLabelText("ntfy topic")).toBeDisabled();
+    expect(screen.queryByLabelText("ntfy topic")).toBeNull();
   });
 
   it("says when the settings could not be loaded", async () => {

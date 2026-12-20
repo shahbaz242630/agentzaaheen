@@ -8,6 +8,8 @@ import { ScanFace, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
 import type { PasskeyStatus } from "../api";
+import { formatWhen } from "../format";
+import { useSettings } from "../settings";
 import { BUTTON_PRIMARY, FIELD_BOX, FIELD_BOX_INPUT, FIELD_BOX_LABEL, NOTE_WARN } from "./ui/controlStyles";
 import { KeySaved, KeyTitle } from "./ui/KeySaved";
 import { Panel } from "./ui/Panel";
@@ -64,7 +66,7 @@ export function PasskeyPanel({ status, onAddress, busy, onSetUp }: Props) {
           </div>
         ) : (
           <p className="text-[13px] text-body">
-            No passkey yet. Set one up with Set up Windows Hello on this computer&apos;s sign-in page.
+            No passkey yet. Set one up with Set up Windows Hello on the sign-in page.
           </p>
         )}
       </Panel>
@@ -78,8 +80,8 @@ export function PasskeyPanel({ status, onAddress, busy, onSetUp }: Props) {
       bodyClassName="flex flex-col gap-3 p-4"
     >
       <p className="text-[13px] text-body">
-        Type the code shown in the terminal where the dashboard started, then confirm with Windows Hello. This passkey
-        is the only way to approve requests.
+        Type the one-time code Agent Zaaheen printed when it started (in its terminal or server log), then confirm
+        with your device. This passkey is the only way to approve requests.
       </p>
       {replacing && (
         <p className="flex items-start gap-2 text-[13px] text-ink">
@@ -122,10 +124,11 @@ export function PasskeyPanel({ status, onAddress, busy, onSetUp }: Props) {
 
 // When the passkey was set up, with what to do if it wasn't you (also on the sign-in screen for a day).
 export function SetUpNotice({ at }: { at: string }) {
+  const zone = useSettings().time_zone;
   return (
     <p role="note" className="text-[13px] text-body">
-      A passkey was set up at <span className="font-mono tabular">{new Date(at).toLocaleString()}</span>. If that
-      wasn't you, someone else on this computer set it up: stop using Agent Zaaheen here and replace the passkey.
+      A passkey was set up on <time dateTime={at} className="tabular">{formatWhen(at, zone)}</time>. If that
+      wasn't you, someone else set it up: stop using Agent Zaaheen here and replace the passkey.
     </p>
   );
 }

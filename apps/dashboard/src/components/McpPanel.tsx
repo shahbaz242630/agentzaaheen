@@ -7,20 +7,8 @@
 // (all unticked: every tool counts as acting until you say it only reads), and
 // Windows Hello signs exactly that list with those ticks. If the server's tools
 // later change, it is switched off until approved again. An approved server is
-// given to no agent yet: that is the next step.
-import {
-  CircleCheck,
-  Clock,
-  ScanFace,
-  KeyRound,
-  Plug,
-  Power,
-  Search,
-  ShieldCheck,
-  SquareX,
-  Trash2,
-  TriangleAlert,
-} from "lucide-react";
+// given to no agent yet: that is the next step. Each server is a card; its own page holds the rest.
+import { KeyRound, Plug, Power, ScanFace, Search, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
 import { ApiError, type McpPage, type McpServer } from "../api";
@@ -32,10 +20,12 @@ import {
   FIELD_BOX,
   FIELD_BOX_INPUT,
   FIELD_BOX_LABEL,
+  NOTE_ALERT,
 } from "./ui/controlStyles";
+import { DetailBox, ReplaceOpens } from "./ui/KeyDetail";
 import { KeyTitle } from "./ui/KeySaved";
 import { Panel } from "./ui/Panel";
-import { StateTag } from "./ui/StateTag";
+import { type CardTone, CardGrid, DetailPage, SlickCard } from "./ui/SlickCard";
 
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const MIN_KEY = 8;
@@ -87,28 +77,6 @@ function plural(count: number, one: string): string {
 
 const button = BUTTON;
 const primary = BUTTON_PRIMARY;
-
-function Status({ server }: { server: McpServer }) {
-  if (server.status === "approved") {
-    return (
-      <StateTag tone="ok" icon={CircleCheck}>
-        Approved · given to no agent yet
-      </StateTag>
-    );
-  }
-  if (server.status === "changed") {
-    return (
-      <StateTag tone="alert" icon={SquareX}>
-        Changed since approved · off
-      </StateTag>
-    );
-  }
-  return (
-    <StateTag tone="warn" icon={Clock}>
-      Requested · not usable
-    </StateTag>
-  );
-}
 
 function TestResult({ server }: { server: McpServer }) {
   const { test, approval } = server;
@@ -165,11 +133,9 @@ interface KeyProps {
 }
 
 function KeyForm({ server, canSign, busy, onSave }: KeyProps) {
-  const [key, setKey] = useState("");
-  const cleaned = key.trim();
-  const looksRight = cleaned.length >= MIN_KEY && cleaned.length <= MAX_KEY && !/\s/.test(cleaned);
+  const saved = server.key_saved_at !== null;
   return (
-    <div className="flex flex-col gap-1.5 text-[13px]">
+    <div className="flex flex-col gap-2 text-[13px]">
       {server.key_saved_at !== null ? (
         <p className="inline-flex items-start gap-1.5 text-body">
           <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
@@ -179,40 +145,52 @@ function KeyForm({ server, canSign, busy, onSave }: KeyProps) {
         <p className="text-muted">No key saved. Add one if the server asks for it.</p>
       )}
       {canSign ? (
-        <form
-          className="flex flex-wrap items-center gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!looksRight) return;
-            onSave(cleaned);
-            setKey(""); // never kept on the page after it is sent
-          }}
-        >
-          <label className={`${FIELD_BOX} min-w-48 flex-1`}>
-            <KeyRound className="size-4 shrink-0 text-muted" aria-hidden="true" />
-            <span className="sr-only">Key for {server.name}</span>
-            <input
-              type="password"
-              value={key}
-              onChange={(event) => {
-                setKey(event.target.value);
-              }}
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={MAX_KEY}
-              placeholder={server.key_saved_at !== null ? "Replace the key" : "Paste its key"}
-              className={FIELD_BOX_INPUT}
-            />
-          </label>
-          <button type="submit" disabled={busy || !looksRight} className={button}>
-            <ScanFace className="size-4" aria-hidden="true" />
-            Save key
-          </button>
-        </form>
+        <ReplaceOpens saved={saved} openLabel={saved ? "Replace key" : "Add a key"} startOpen={false}>
+          {(done) => <KeyInput server={server} busy={busy} onSave={onSave} done={done} />}
+        </ReplaceOpens>
       ) : (
         <p className="text-muted">Set up your passkey first (Access tab): keys are saved with Windows Hello.</p>
       )}
     </div>
+  );
+}
+
+function KeyInput({ server, busy, onSave, done }: Omit<KeyProps, "canSign"> & { done: () => void }) {
+  const [key, setKey] = useState("");
+  const cleaned = key.trim();
+  const looksRight = cleaned.length >= MIN_KEY && cleaned.length <= MAX_KEY && !/\s/.test(cleaned);
+  return (
+    <form
+      className="flex flex-wrap items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!looksRight) return;
+        onSave(cleaned);
+        setKey(""); // never kept on the page after it is sent
+        done();
+      }}
+    >
+      <label className={`${FIELD_BOX} min-w-48 flex-1`}>
+        <KeyRound className="size-4 shrink-0 text-muted" aria-hidden="true" />
+        <span className="sr-only">Key for {server.name}</span>
+        <input
+          type="password"
+          value={key}
+          onChange={(event) => {
+            setKey(event.target.value);
+          }}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={MAX_KEY}
+          placeholder={server.key_saved_at !== null ? "Replace the key" : "Paste its key"}
+          className={FIELD_BOX_INPUT}
+        />
+      </label>
+      <button type="submit" disabled={busy || !looksRight} className={button}>
+        <ScanFace className="size-4" aria-hidden="true" />
+        Save key
+      </button>
+    </form>
   );
 }
 
@@ -318,6 +296,117 @@ function Approve({ server, canSign, busy, onApprove }: ApproveProps) {
   );
 }
 
+// Each status in words on the card, never colour alone.
+const STATUS: Record<McpServer["status"], { status: string; tone: CardTone }> = {
+  approved: { status: "Approved · given to no agent yet", tone: "ok" },
+  changed: { status: "Off: its tools changed", tone: "alert" },
+  requested: { status: "Requested · not usable", tone: "warn" },
+};
+
+interface PageProps extends Omit<Props, "page" | "onAdd"> {
+  server: McpServer;
+  onBack: () => void;
+}
+
+// One server's own page, in place of the cards: where it is, its tools, its key, approving, and its buttons.
+function ServerPage({ server, busy, canSign, onBack, onTest, onRemove, onSaveKey, onApprove, onSwitchOff }: PageProps) {
+  return (
+    <DetailPage
+      back="All MCP servers"
+      onBack={onBack}
+      icon={<Plug className="size-5" strokeWidth={1.8} />}
+      title={server.name}
+      subtitle={STATUS[server.status].status}
+    >
+      {server.status === "changed" && (
+        <p className={`flex items-start gap-1.5 ${NOTE_ALERT}`}>
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden="true" />
+          <span>
+            Its tools changed since you approved them, so it was switched off. Look at them again and approve only if
+            they are fine.
+          </span>
+        </p>
+      )}
+      <DetailBox title="Where it is">
+        <p className="font-mono text-xs break-all text-ink">{server.url}</p>
+        <p className="text-muted">Added {ago(server.added_at)}.</p>
+        {server.status === "approved" && server.approval !== null && (
+          <p>
+            Approved {ago(server.approval.at)}: {plural(server.approval.read_only.length, "tool")} only read, the rest
+            act.
+          </p>
+        )}
+      </DetailBox>
+      <DetailBox title="Its tools">
+        <TestResult server={server} />
+        <div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              onTest(server.name);
+            }}
+            className={button}
+          >
+            <Search className="size-4" aria-hidden="true" />
+            {server.test === null ? "Test" : "Test again"}
+          </button>
+        </div>
+      </DetailBox>
+      <DetailBox title="Its key">
+        <KeyForm
+          server={server}
+          canSign={canSign}
+          busy={busy}
+          onSave={(key) => {
+            onSaveKey(server.name, key);
+          }}
+        />
+      </DetailBox>
+      {server.status !== "approved" && server.test?.tools != null && server.test.fingerprint !== null && (
+        <DetailBox title="Approve">
+          <Approve
+            server={server}
+            canSign={canSign}
+            busy={busy}
+            onApprove={(fingerprint, readOnly) => {
+              onApprove(server.name, fingerprint, readOnly);
+            }}
+          />
+        </DetailBox>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {server.status !== "requested" && (
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={`Switch off ${server.name}`}
+            onClick={() => {
+              onSwitchOff(server.name);
+            }}
+            className={button}
+          >
+            <Power className="size-4" aria-hidden="true" />
+            Switch off
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          aria-label={`Remove ${server.name}`}
+          onClick={() => {
+            onRemove(server.name);
+          }}
+          className={BUTTON_GHOST}
+        >
+          <Trash2 className="size-3.5" aria-hidden="true" />
+          Remove
+        </button>
+      </div>
+    </DetailPage>
+  );
+}
+
 interface Props {
   page: McpPage;
   busy: boolean;
@@ -337,9 +426,31 @@ export function McpPanel({ page, busy, canSign, onAdd, onTest, onRemove, onSaveK
   const cleanUrl = url.trim();
   const nameOk = NAME.test(cleanName);
   const urlOk = cleanUrl.startsWith("https://") && cleanUrl.length <= 512;
+  const [openName, setOpenName] = useState<string | null>(null);
 
   if (!page.available) {
     return <p className="text-[13px] text-muted">{REFUSED["mcp.not_available"]}</p>;
+  }
+  const open = page.servers.find((server) => server.name === openName);
+  if (open !== undefined) {
+    return (
+      <ServerPage
+        server={open}
+        busy={busy}
+        canSign={canSign}
+        onBack={() => {
+          setOpenName(null);
+        }}
+        onTest={onTest}
+        onRemove={(name) => {
+          setOpenName(null);
+          onRemove(name);
+        }}
+        onSaveKey={onSaveKey}
+        onApprove={onApprove}
+        onSwitchOff={onSwitchOff}
+      />
+    );
   }
   return (
     <div className="flex flex-col gap-3">
@@ -405,103 +516,39 @@ export function McpPanel({ page, busy, canSign, onAdd, onTest, onRemove, onSaveK
           No custom MCP servers added.
         </p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
-          {page.servers.map((server) => (
-            <article
-              key={server.name}
-              aria-labelledby={`mcp-${server.name}`}
-              className="flex flex-col rounded-lg border border-line bg-panel shadow-panel"
-            >
-              <header className="flex flex-wrap items-start gap-3 border-b border-line px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <h3 id={`mcp-${server.name}`} className="font-mono text-[14px] font-semibold text-ink">
-                    {server.name}
-                  </h3>
-                  <p className="truncate font-mono text-xs text-muted" title={server.url}>
-                    {server.url}
-                  </p>
-                </div>
-                <Status server={server} />
-              </header>
-              <div className="flex flex-col gap-3 p-4">
-                {server.status === "changed" && (
-                  <p className="flex items-start gap-1.5 text-[13px] text-ink">
-                    <TriangleAlert className="mt-0.5 size-4 shrink-0 text-alert" aria-hidden="true" />
-                    <span>
-                      Its tools changed since you approved them, so it was switched off. Look at them again and
-                      approve only if they are fine.
-                    </span>
-                  </p>
-                )}
-                {server.status === "approved" && server.approval !== null && (
-                  <p className="text-[13px] text-body">
-                    Approved {ago(server.approval.at)}: {plural(server.approval.read_only.length, "tool")} only read,
-                    the rest act.
-                  </p>
-                )}
-                <TestResult server={server} />
-                <KeyForm
-                  server={server}
-                  canSign={canSign}
-                  busy={busy}
-                  onSave={(key) => {
-                    onSaveKey(server.name, key);
-                  }}
-                />
-                {server.status !== "approved" && (
-                  <Approve
-                    server={server}
-                    canSign={canSign}
-                    busy={busy}
-                    onApprove={(fingerprint, readOnly) => {
-                      onApprove(server.name, fingerprint, readOnly);
-                    }}
-                  />
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    onTest(server.name);
-                  }}
-                  className={button}
-                >
-                  <Search className="size-4" aria-hidden="true" />
-                  {server.test === null ? "Test" : "Test again"}
-                </button>
-                {server.status !== "requested" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-label={`Switch off ${server.name}`}
-                    onClick={() => {
-                      onSwitchOff(server.name);
-                    }}
-                    className={button}
-                  >
-                    <Power className="size-4" aria-hidden="true" />
-                    Switch off
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-label={`Remove ${server.name}`}
-                  onClick={() => {
-                    onRemove(server.name);
-                  }}
-                  className={BUTTON_GHOST}
-                >
-                  <Trash2 className="size-3.5" aria-hidden="true" />
-                  Remove
-                </button>
-                <span className="ml-auto text-xs text-muted">Added {ago(server.added_at)}</span>
-              </div>
-            </article>
-          ))}
-        </div>
+        <CardGrid label="Custom MCP servers">
+          {page.servers.map((server) => {
+            const look = STATUS[server.status];
+            return (
+              <SlickCard
+                key={server.name}
+                icon={<Plug className="size-4" strokeWidth={1.8} />}
+                title={server.name}
+                status={look.status}
+                tone={look.tone}
+                control={
+                  server.status === "approved" ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Switch off ${server.name}`}
+                      onClick={() => {
+                        onSwitchOff(server.name);
+                      }}
+                      className={button}
+                    >
+                      <Power className="size-4" aria-hidden="true" />
+                      Switch off
+                    </button>
+                  ) : undefined
+                }
+                onOpen={() => {
+                  setOpenName(server.name);
+                }}
+              />
+            );
+          })}
+        </CardGrid>
       )}
     </div>
   );

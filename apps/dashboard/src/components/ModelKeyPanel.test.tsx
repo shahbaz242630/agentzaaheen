@@ -60,9 +60,11 @@ function windowsHello(outcome: "signs" | "cancels" = "signs") {
   return credentials;
 }
 
-async function show() {
+// The Keys tab, then (unless told not to) the model key's card: its own page opens in place of the cards.
+async function show(open = true) {
   render(<CustomizeView page={page} projectName={(id) => id} onChange={vi.fn()} />);
   await userEvent.click(screen.getByRole("tab", { name: /^Keys/ }));
+  if (open) await userEvent.click(await screen.findByRole("button", { name: "Server model key" }));
 }
 
 afterEach(() => {
@@ -84,15 +86,18 @@ describe("our server model's key on the Customize page", () => {
     expect(await screen.findByRole("heading", { name: "Server model key" })).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Model key"), KEY);
     await userEvent.click(screen.getByRole("button", { name: "Save model key" }));
-    expect(await screen.findByText(/locked in the vault/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Replace model key" })).toBeInTheDocument();
+    expect(await screen.findByText(/Locked in the vault/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Replace" })).toBeInTheDocument(); // the field waits behind Replace
     expect(credentials.get).toHaveBeenCalledTimes(1);
     expect(posts(fetch)).toEqual([
       { path: "/api/model-key", body: { key: KEY } },
       { path: "/api/model-key/options", body: { key: KEY } },
       { path: "/api/model-key", body: { key: KEY, credential: SIGNED } },
     ]);
-    expect(screen.getByLabelText("Model key")).toHaveValue(""); // not kept on the page
+    expect(screen.queryByLabelText("Model key")).not.toBeInTheDocument(); // not kept on the page
+    await userEvent.click(screen.getByRole("button", { name: "Replace" }));
+    expect(screen.getByLabelText("Model key")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Replace model key" })).toBeDisabled();
     expect(document.body.textContent).not.toContain(KEY);
   });
 
@@ -165,7 +170,7 @@ describe("our server model's key on the Customize page", () => {
   it("without a database the panel is not shown", async () => {
     windowsHello();
     serve({ ...NONE, switches: false });
-    await show();
+    await show(false);
     expect(await screen.findByRole("heading", { name: "Customize" })).toBeInTheDocument();
     expect(screen.queryByText("Server model key")).not.toBeInTheDocument();
   });
