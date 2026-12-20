@@ -53,7 +53,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -404,8 +404,8 @@ class _Watch:
 
     async def _read_shared(self, shared: SharedSource, now: datetime) -> ConnectorBatch:
         """Every item of the account; the batch keeps only the ones that belong to this workspace."""
-        ledger = self.tools.ledger
-        assert isinstance(ledger, OwnerLedger)  # noqa: S101  # ``shared`` is only given with one
+        # ``shared`` is only given when the ledger is an OwnerLedger (see where the watch is made).
+        ledger = cast("OwnerLedger", self.tools.ledger)
         owners = owners_from(await ledger.owner_book(self.row.connector), shared)
         key = await self.tools.open_key(self.row)
         async with self.tools.client_for(self.row.connector, key) as http:
