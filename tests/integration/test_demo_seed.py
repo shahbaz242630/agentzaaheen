@@ -37,7 +37,7 @@ from agentzaaheen.core.store.lessons import Lessons
 from tests.fixtures.principals import ADMIN, OWNER, OWNER_ID
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.unit.test_log_door_lines import lines
-from tools import demo_seed, server_core
+from tools import bundle_start, demo_seed, server_core
 from tools.demo_seed import DemoSeed, Refused, person_of, planned
 
 TENANT = UUID("d3d3d3d3-0000-4000-8000-000000000001")
@@ -284,4 +284,22 @@ def test_from_credentials_uses_the_servers_database(
     argv = ["--workspace", "demo", "--company", COMPANY, "--from-credentials"]
     assert demo_seed.main(argv, environ={server_core.CREDENTIALS: str(tmp_path)}, set_up=set_up) == 1
     assert asked == [server_core.admin_url("pw")]
+    assert "the database could not be used (store.unavailable)" in capsys.readouterr().out
+
+
+def test_bundle_uses_the_bundles_database_secret(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    secret = tmp_path / "db_password"
+    argv = ["--workspace", "demo", "--company", COMPANY, "--bundle"]
+    assert demo_seed.main(argv, environ={}, secret_file=secret) == 1
+    assert "the database secret" in capsys.readouterr().out
+    secret.write_text("p@ss\n", encoding="utf-8")
+    asked: list[str] = []
+
+    async def set_up(admin: str) -> SecretStr:
+        asked.append(admin)
+        raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
+
+    env = {bundle_start.DB_HOST: "db"}
+    assert demo_seed.main(argv, environ=env, secret_file=secret, set_up=set_up) == 1
+    assert asked == [bundle_start.admin_url(env, "p@ss")]
     assert "the database could not be used (store.unavailable)" in capsys.readouterr().out
