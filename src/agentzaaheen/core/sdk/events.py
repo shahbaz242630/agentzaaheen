@@ -2839,6 +2839,22 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "rules and the customer-scoped leak check); it is sent only when someone approves it with their "
         "passkey.",
     ),
+    "chat_reply_written": LogEvent(
+        "info",
+        what="The chat wrote a reply to an email for the person who allowed it; it was kept as a draft "
+        "({outcome}).",
+        why="The chat may write a reply draft only after the person's own Allow once (ADR-SEC-002 amendment "
+        "e): it is checked by the same rules as a person's own reply, marked as written by the chat and as "
+        "made after reading outside text, and sent only when someone approves it with their passkey.",
+    ),
+    "chat_reply_refused": LogEvent(
+        "info",
+        what="The chat's reply draft was not made ({reason}).",
+        why="Before a draft is made the email, the person's role and the mailbox's sender are checked again "
+        "(ADR-SEC-002 amendment e): an email gone, a sender removed or a role lowered since the card was "
+        "shown stops it, and nothing is kept.",
+        next="Ask the chat again; if the mailbox has no sender, add one on the Connectors tab first.",
+    ),
     "email_draft_decided": LogEvent(
         "info",
         what="A step on an email draft ({action}) ended as {verdict}.",

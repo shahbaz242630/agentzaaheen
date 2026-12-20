@@ -187,3 +187,32 @@ describe("the setup helper's cards (ADR-SEC-021)", () => {
     expect(screen.getByText("Open Customize, Connectors to connect it.")).toBeInTheDocument();
   });
 });
+
+describe("the chat's email reply draft (ADR-SEC-002 amendment e)", () => {
+  const REPLY: ChatAsk = {
+    ...ASK,
+    kind: "email.reply_draft",
+    says: 'Write a reply draft to jane@example.com, from the mailbox support@example.com, answering their email of 20 Dec 2026, 09:00 UTC in Shop: "Order <b>help</b>". Nothing is sent.',
+    may_always: false,
+    quote: "Hello,\n<b>Thanks</b> for writing.\nKind regards",
+  };
+
+  it("shows the exact body, the recipient and the mailbox as plain text before Allow, with no Always allow", async () => {
+    const fetch = serve({ [PATH]: [[200, { verdict: "chat_allow.allowed_once", result: "The reply draft is in Email reply drafts." }]] });
+    render(<ChatAskCard ask={REPLY} />);
+    const exact = screen.getByRole("region", { name: "The exact text" });
+    expect(exact.querySelector("pre")?.textContent).toBe("Hello,\n<b>Thanks</b> for writing.\nKind regards");
+    expect(exact.querySelector("b")).toBeNull(); // never markup
+    expect(screen.getByText(/jane@example\.com, from the mailbox support@example\.com/)).toBeInTheDocument();
+    expect(screen.getByText(/"Order <b>help<\/b>"/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(await screen.findByText("The reply draft is in Email reply drafts.")).toBeInTheDocument();
+    expect(posts(fetch)).toEqual([{ path: PATH, body: { answer: "once" } }]); // no passkey: it only makes a draft
+  });
+
+  it("shows no exact-text box for a kind without one", () => {
+    render(<ChatAskCard ask={{ ...ASK, quote: null }} />);
+    expect(screen.queryByRole("region", { name: "The exact text" })).toBeNull();
+  });
+});

@@ -18,6 +18,7 @@ from agentzaaheen.core.metrics import Freshness
 
 _SLUG = r"^[a-z0-9][a-z0-9-]{0,39}$"
 _CODE = r"^[a-z0-9_]+(\.[a-z0-9_]+)*$"
+CHAT_QUOTE_CHARS = 8_000  # a chat card's word-for-word text at most: an email reply draft's own limit
 
 
 class _View(BaseModel):
@@ -205,6 +206,9 @@ class ChatAskOut(_View):
     may_always: bool
     once_needs_passkey: bool
     expires_at: datetime
+    # The exact text the action would keep, shown word for word before Allow (the chat's reply draft,
+    # ADR-SEC-002 amendment e: its body, at most the draft's own limit). Plain text, never markup; None: none.
+    quote: str | None = Field(default=None, max_length=CHAT_QUOTE_CHARS)
 
 
 class ChatDoneOut(_View):

@@ -1088,6 +1088,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
                 may_always=o.ask.kind.may_always_for(o.ask.target),
                 once_needs_passkey=o.ask.kind.once_needs_passkey_for(o.ask.target),
                 expires_at=o.ask.expires_at,
+                quote=o.ask.kind.quoted(o.ask.target),
             )
             for o in outcomes
             if o.ask is not None

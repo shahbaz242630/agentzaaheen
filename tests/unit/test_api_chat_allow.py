@@ -7,6 +7,7 @@ held by ``tests/unit/test_policy_chat_allow.py``.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -63,6 +64,7 @@ class FakeAllow:
         self.answered = Answered(AllowVerdict.ALLOWED_ONCE, "The test note was written.")
         self.fail: Exception | None = None
         self.revoked = AllowVerdict.REVOKED
+        self.kind = TEST_NOTE
 
     async def wanted(
         self, principal: Principal, workspace: WorkspaceRow | None, wants: Sequence[ToolCall]
@@ -70,7 +72,7 @@ class FakeAllow:
         self.calls.append(("wanted", (principal.actor, None if workspace is None else workspace.slug)))
         if self.fail is not None:
             raise self.fail
-        pending = Pending(ASK, OWNER.user_id or uuid4(), BOARD_PLACE, TEST_NOTE, "first", NOW, NOW)
+        pending = Pending(ASK, OWNER.user_id or uuid4(), BOARD_PLACE, self.kind, "first", NOW, NOW)
         return [
             Outcome("test.note", 'Write the test note "first".', ask=pending),
             Outcome("test.note", 'Write the test note "second".', ran="Written."),
@@ -131,6 +133,14 @@ def test_the_answer_carries_a_card_for_each_ask_and_what_ran_under_a_grant() -> 
         {"kind": "test.note", "says": 'Write the test note "second".', "result": "Written."}
     ]
     assert allow.calls == [("wanted", (OWNER.actor, None))]
+    assert card["quote"] is None  # no word-for-word text for this kind
+
+
+def test_a_card_shows_the_exact_text_the_action_would_keep() -> None:
+    allow = FakeAllow()
+    allow.kind = replace(TEST_NOTE, quote=lambda target: f"Hello,\n<b>{target}</b> word for word.")
+    [card] = post(client(allow), "/api/chat", QUESTION).json()["asks"]
+    assert card["quote"] == "Hello,\n<b>first</b> word for word."  # plain text: the page never renders it
 
 
 def test_a_projects_chat_asks_in_that_project() -> None:

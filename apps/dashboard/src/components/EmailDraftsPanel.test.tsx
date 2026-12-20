@@ -234,6 +234,20 @@ describe("EmailDraftsPanel approve and send", () => {
     expect(screen.queryByText("Edited by a person")).toBeNull();
   });
 
+  it("marks a reply the chat wrote with the person it wrote it for (ADR-SEC-002 amendment e)", async () => {
+    const byChat: EmailDraft = { ...routine, written_by: "user:x", via: "chat", writer_name: "Sam Example", tainted: true };
+    serve(1, page([byChat]), {}, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Written by the chat for Sam Example")).toBeInTheDocument();
+    expect(screen.getByText("Made after reading outside text")).toBeInTheDocument();
+    expect(screen.queryByText("Written by a person")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve and send" })).toBeInTheDocument();
+    cleanup();
+    serve(1, page([{ ...byChat, writer_name: null }]), {}, sends(true));
+    render(<EmailDraftsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Written by the chat for a person")).toBeInTheDocument();
+  });
+
   it("offers Approve and send for a shared mailbox's email only when the sender may reply from shared mailboxes", async () => {
     const fromShared: EmailDraft = { ...routine, email: routine.email && { ...routine.email, shared: true } };
     serve(1, page([fromShared]), {}, sends(true));

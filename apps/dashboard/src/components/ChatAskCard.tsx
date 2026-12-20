@@ -3,7 +3,8 @@
 // once does it this one time; Always allow (where offered) also lets the same action on the same target run
 // without asking in this chat, for 30 days, until revoked on Customize, Access, and needs Windows Hello. Every
 // text here is plain text, never markup. The setup helper (ADR-SEC-021) adds a second card in the same frame,
-// ChatOpenCard: it only opens one of our screens (Connect), so it asks nothing and changes nothing.
+// ChatOpenCard: it only opens one of our screens (Connect), so it asks nothing and changes nothing. The chat's email
+// reply draft (ADR-SEC-002 amendment e) also sends `quote`: the reply's exact words, shown before Allow.
 import { PlugZap, ShieldQuestion } from "lucide-react";
 import { useState } from "react";
 
@@ -89,6 +90,14 @@ export function ChatAskCard({ ask }: { ask: ChatAsk }) {
           <span className="font-semibold">Allow this?</span> {ask.says}
         </span>
       </p>
+      {ask.quote != null && (
+        <section aria-label="The exact text" className="flex flex-col gap-1">
+          <p className="text-xs text-muted">Exactly as it would be kept:</p>
+          <pre className="max-h-64 overflow-auto rounded border border-line bg-well px-2.5 py-2 font-sans text-[13px] whitespace-pre-wrap text-ink">
+            {ask.quote}
+          </pre>
+        </section>
+      )}
       {ended !== null ? (
         <p role="status" className="text-[13px] text-body">
           {ended}
