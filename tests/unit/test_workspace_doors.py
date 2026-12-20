@@ -161,6 +161,9 @@ DOORS = {
     # the slug it is given, looked up in the tenant's own list. Marks are kept only behind that wall.
     "src/agentzaaheen/core/policy/email_retriage.py",
     "tools/email_retriage.py",
+    # The demo seed (championship video): the workspace is the one this tool made itself (its own new id, or
+    # the one its demo_seed audit entry names, by the address the Chairman gives); a real one is refused.
+    "tools/demo_seed.py",
 }
 
 
