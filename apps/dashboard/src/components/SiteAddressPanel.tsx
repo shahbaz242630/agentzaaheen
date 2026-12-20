@@ -20,7 +20,7 @@ const PROBLEM: Record<string, string> = {
   "site.has_user": "The address can't hold a user name or password.",
   "site.bad_host": "That isn't a usable web address. Use a full name, like https://team.example.com.",
   "site.ip_address": "Passkeys need a name, not a number. Use a name like https://team.example.com.",
-  "site.local_name": "That name only works on this computer. Use your public name, like https://team.example.com.",
+  "site.local_name": "That name only works on the machine itself. Use your public name, like https://team.example.com.",
   "site.bad_port": "The port must be a number from 1 to 65535, or left out.",
   "site.too_long": "That address is too long.",
   "site.not_allowed": "Only the owner can change the site address, with their own passkey.",
@@ -42,6 +42,13 @@ export function hostOf(address: string): string {
   } catch {
     return address;
   }
+}
+
+// Whether this page is open on the machine the dashboard runs on (localhost), as the server saw it. Where it is
+// open elsewhere (a server reached through its site address) the words say "the machine it runs on".
+export function openedLocally(openedAt: string): boolean {
+  const name = hostOf(openedAt).replace(/^\[|\]$/g, "");
+  return name === "localhost" || name === "::1" || name.startsWith("127.");
 }
 
 interface Props {
@@ -105,30 +112,44 @@ export function SiteAddressPanel({ canSign }: Props) {
 
   return (
     <Panel title={<KeyTitle icon={Globe}>Site address</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
-      <p className="text-[13px] text-body">
-        Out of the box the dashboard opens only on this computer, at localhost. To use it from elsewhere (for a
-        server that runs all day, or a team), put your own tunnel or reverse proxy in front of it, then save its
-        https address here. Localhost keeps working too. We strongly advise a sign-in gate in front, such as
-        Cloudflare Access.
-      </p>
       {host !== null ? (
         <p className={NOTE_PLAIN}>
           <ShieldCheck className="mr-1 inline size-4 text-ok" aria-hidden="true" />
-          The dashboard also answers at <strong className="font-mono">{site.address}</strong>
-          {site.changed_at !== null ? `, saved ${ago(site.changed_at)}` : ""}. Sign in at {host} with a passkey made
-          there: a passkey made at localhost doesn&apos;t work at {host}, and one made at {host} doesn&apos;t work at
-          localhost.
+          The dashboard answers at <strong className="font-mono">{site.address}</strong>
+          {site.changed_at !== null ? `, saved ${ago(site.changed_at)}` : ""}. Sign in there with a passkey made
+          there.
         </p>
       ) : (
-        <p className="text-[13px] text-muted">No site address: the dashboard opens at localhost only.</p>
-      )}
-      {host !== null && (
-        <p className="text-[12.5px] text-muted">
-          Your first passkey for {host}: on the computer the dashboard runs on, restart it with --recover-owner
-          --keep-other-passkeys. Then open {site.address}, type the code it printed there, and confirm with your
-          device. Your other passkeys keep working. More passkeys for {host}: Your passkeys, once signed in there.
+        <p className="text-[13px] text-body">
+          {openedLocally(site.opened_at)
+            ? "No site address yet: the dashboard opens only on this computer."
+            : `No site address saved: you opened it at ${hostOf(site.opened_at)}.`}{" "}
+          To use it from anywhere, save its https address here.
         </p>
       )}
+      <details className="text-[12.5px] text-muted">
+        <summary className="cursor-pointer text-body">How the site address works</summary>
+        <div className="mt-2 flex flex-col gap-2">
+          <p>
+            Out of the box the dashboard opens only on the machine it runs on, at localhost. To use it from elsewhere
+            (a server that runs all day, or a team), put your own tunnel or reverse proxy in front of it, then save
+            its https address here. Localhost keeps working too. We strongly advise a sign-in gate in front, such as
+            Cloudflare Access.
+          </p>
+          <p>
+            Passkeys belong to one address: a passkey made at localhost doesn&apos;t work at the site address, and
+            one made there doesn&apos;t work at localhost.
+          </p>
+          {host !== null && (
+            <p>
+              Locked out of {host}? On the machine the dashboard runs on, restart it with{" "}
+              <code className="font-mono">--recover-owner --keep-other-passkeys</code>, open {site.address}, type
+              the code it printed, and confirm with your device. Your other passkeys keep working. More passkeys for{" "}
+              {host}: Your passkeys, once signed in there.
+            </p>
+          )}
+        </div>
+      </details>
       {!site.switches ? (
         <p className="text-[13px] text-muted">
           Read-only here: the site address needs the database, with sign-in on.
@@ -171,7 +192,7 @@ export function SiteAddressPanel({ canSign }: Props) {
                   save("");
                 }}
               >
-                Remove it (localhost only)
+                Remove the site address
               </button>
             )}
           </div>

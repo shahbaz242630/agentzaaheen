@@ -133,6 +133,12 @@ async function openTab() {
   await userEvent.click(await screen.findByRole("tab", { name: /MCP/ }));
 }
 
+// Opens a server's card: its own page (an article named by its heading) replaces the cards.
+async function openServer(name = "web") {
+  await userEvent.click(await screen.findByRole("button", { name }));
+  return screen.findByRole("article", { name });
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -157,9 +163,13 @@ describe("the MCP tab", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "web");
     await userEvent.type(screen.getByRole("textbox", { name: "Address" }), "https://mcp.example.com/mcp");
     await userEvent.click(add);
-    const card = await screen.findByRole("article", { name: "web" });
+    const cards = await screen.findByRole("list", { name: "Custom MCP servers" });
+    expect(cards).toHaveTextContent("webRequested · not usable");
+    const card = await openServer();
     expect(card).toHaveTextContent("Requested · not usable");
     expect(card).toHaveTextContent("Not tested yet");
+    await userEvent.click(within(card).getByRole("button", { name: "All MCP servers" }));
+    expect(await screen.findByRole("list", { name: "Custom MCP servers" })).toBeInTheDocument();
     const sent = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
     expect(JSON.parse(sent?.[1]?.body as string)).toEqual({ name: "web", url: "https://mcp.example.com/mcp" });
   });
@@ -195,6 +205,7 @@ describe("the MCP tab", () => {
     serve({ "GET /api/mcp": () => json(added), "POST /api/mcp/web/test": () => json(listed) });
     render(view());
     await openTab();
+    await openServer();
     await userEvent.click(await screen.findByRole("button", { name: "Test" }));
     const card = await screen.findByRole("article", { name: "web" });
     expect(card).toHaveTextContent('1 tool from "Example" (1 tool left out: unusable names)');
@@ -204,13 +215,13 @@ describe("the MCP tab", () => {
     expect(card.querySelector("img")).toBeNull(); // shown as text, never as markup
   });
 
-  it("says why a test found nothing", () => {
+  it("says why a test found nothing", async () => {
     const failed: McpPage = {
       available: true,
       servers: [{ ...server, test: { ...found, outcome: "mcp.needs_key", tools: null } }],
     };
     render(panel(failed));
-    expect(screen.getByRole("article", { name: "web" })).toHaveTextContent(/It wants a key/);
+    expect(await openServer()).toHaveTextContent(/It wants a key/);
   });
 
   it("removes a server", async () => {
@@ -220,6 +231,7 @@ describe("the MCP tab", () => {
     });
     render(view());
     await openTab();
+    await openServer();
     await userEvent.click(await screen.findByRole("button", { name: "Remove web" }));
     expect(await screen.findByText("No custom MCP servers added.")).toBeInTheDocument();
   });
@@ -239,13 +251,15 @@ describe("the MCP tab, slice 2: keys, approval, switching off", () => {
     });
     render(view());
     await openTab();
-    const card = await screen.findByRole("article", { name: "web" });
+    const card = await openServer();
     expect(card).toHaveTextContent("No key saved");
+    await userEvent.click(within(card).getByRole("button", { name: "Add a key" }));
     const input = within(card).getByLabelText("Key for web");
     await userEvent.type(input, KEY_TEXT);
     await userEvent.click(within(card).getByRole("button", { name: "Save key" }));
     expect(await within(card).findByText(/Key saved .*locked in the vault/)).toBeInTheDocument();
-    expect(input).toHaveValue("");
+    expect(input).not.toBeInTheDocument(); // the field closed: the key is never kept on the page
+    expect(within(card).getByRole("button", { name: "Replace key" })).toBeInTheDocument();
     expect(credentials.get).toHaveBeenCalledTimes(1);
     expect(posts(fetchMock)).toEqual([
       { path: "/api/mcp/web/key", body: { key: KEY_TEXT } },
@@ -255,9 +269,12 @@ describe("the MCP tab, slice 2: keys, approval, switching off", () => {
     expect(document.body.textContent).not.toContain(KEY_TEXT);
   });
 
-  it("won't send something that is not a key", () => {
+  it("won't send something that is not a key", async () => {
     render(panel(added));
-    const card = screen.getByRole("article", { name: "web" });
+    const card = await openServer();
+    await userEvent.click(within(card).getByRole("button", { name: "Add a key" }));
+    expect(within(card).getByRole("button", { name: "Save key" })).toBeDisabled();
+    await userEvent.type(within(card).getByLabelText("Key for web"), "short");
     expect(within(card).getByRole("button", { name: "Save key" })).toBeDisabled();
   });
 
@@ -270,7 +287,7 @@ describe("the MCP tab, slice 2: keys, approval, switching off", () => {
     });
     render(view());
     await openTab();
-    const card = await screen.findByRole("article", { name: "web" });
+    const card = await openServer();
     await userEvent.click(within(card).getByRole("button", { name: "Review and approve…" }));
     const boxes = within(card).getAllByRole("checkbox");
     expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([false, false]);
@@ -291,7 +308,7 @@ describe("the MCP tab, slice 2: keys, approval, switching off", () => {
     const fetchMock = serve({ "GET /api/mcp": () => json(twoListed) });
     render(view());
     await openTab();
-    const card = await screen.findByRole("article", { name: "web" });
+    const card = await openServer();
     await userEvent.click(within(card).getByRole("button", { name: "Review and approve…" }));
     await userEvent.click(within(card).getByRole("button", { name: "Cancel" }));
     expect(within(card).queryByRole("checkbox")).not.toBeInTheDocument();
@@ -306,7 +323,7 @@ describe("the MCP tab, slice 2: keys, approval, switching off", () => {
     });
     render(view());
     await openTab();
-    const card = await screen.findByRole("article", { name: "web" });
+    const card = await openServer();
     await userEvent.click(within(card).getByRole("button", { name: "Review and approve…" }));
     await userEvent.click(within(card).getByRole("button", { name: "Approve with Windows Hello" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Its tools changed since this page showed them/);
@@ -320,31 +337,52 @@ describe("the MCP tab, slice 2: keys, approval, switching off", () => {
     });
     render(view());
     await openTab();
-    const card = await screen.findByRole("article", { name: "web" });
+    const card = await openServer();
     expect(within(card).queryByRole("button", { name: "Review and approve…" })).not.toBeInTheDocument();
     await userEvent.click(within(card).getByRole("button", { name: "Switch off web" }));
     expect(await within(card).findByText("Requested · not usable")).toBeInTheDocument();
     expect(credentials.get).not.toHaveBeenCalled();
   });
 
-  it("a server whose tools changed says so and can be looked at again", () => {
+  it("a server whose tools changed says so and can be looked at again", async () => {
     const changed: McpPage = {
       available: true,
       servers: [{ ...(approved.servers[0] as McpServer), status: "changed", test: { ...TWO, fingerprint: "d".repeat(64) } }],
     };
     render(panel(changed));
-    const card = screen.getByRole("article", { name: "web" });
-    expect(card).toHaveTextContent("Changed since approved · off");
+    expect(screen.getByRole("list", { name: "Custom MCP servers" })).toHaveTextContent("Off: its tools changed");
+    const card = await openServer();
+    expect(card).toHaveTextContent("Off: its tools changed");
     expect(card).toHaveTextContent(/Its tools changed since you approved them, so it was switched off/);
     expect(within(card).getByRole("button", { name: "Review and approve…" })).toBeInTheDocument();
   });
 
-  it("without a passkey, keys and approval point to setting one up", () => {
+  it("without a passkey, keys and approval point to setting one up", async () => {
     render(panel(twoListed, false));
-    const card = screen.getByRole("article", { name: "web" });
+    const card = await openServer();
     expect(within(card).queryByRole("button", { name: "Save key" })).not.toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: "Review and approve…" })).not.toBeInTheDocument();
     expect(within(card).getAllByText(/Set up your passkey first/)).toHaveLength(2);
+  });
+
+  it("switches an approved server off from its card", async () => {
+    const onSwitchOff = vi.fn();
+    render(
+      <McpPanel
+        page={approved}
+        busy={false}
+        canSign
+        onAdd={vi.fn()}
+        onTest={vi.fn()}
+        onRemove={vi.fn()}
+        onSaveKey={vi.fn()}
+        onApprove={vi.fn()}
+        onSwitchOff={onSwitchOff}
+      />,
+    );
+    expect(screen.getByRole("list", { name: "Custom MCP servers" })).toHaveTextContent("Approved · given to no agent yet");
+    await userEvent.click(screen.getByRole("button", { name: "Switch off web" }));
+    expect(onSwitchOff).toHaveBeenCalledWith("web");
   });
 
   it("refuses an approval that does not match its status", async () => {

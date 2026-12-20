@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SiteAddress } from "../api";
 import { atSiteAddress, onPasskeyAddress } from "../passkey";
-import { SiteAddressPanel, hostOf } from "./SiteAddressPanel";
+import { SiteAddressPanel, hostOf, openedLocally } from "./SiteAddressPanel";
 
 const none: SiteAddress = { switches: true, address: null, opened_at: "http://localhost:8765", changed_at: null };
 const set: SiteAddress = { ...none, address: "https://team.example.com", changed_at: "2026-12-08T09:00:00Z" };
@@ -60,12 +60,12 @@ afterEach(() => {
 });
 
 describe("site address", () => {
-  it("says the dashboard opens at localhost only while none is set", async () => {
+  it("says there is no site address yet while none is set", async () => {
     serve({ "GET /api/settings/site": [200, none] });
     render(<SiteAddressPanel canSign />);
-    expect(await screen.findByText(/opens at localhost only/)).toBeInTheDocument();
+    expect(await screen.findByText(/No site address yet/)).toBeInTheDocument();
     expect(screen.getByText(/Cloudflare Access/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Remove it/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove the site address/ })).toBeNull();
   });
 
   it("saves an address once the owner's passkey signs exactly it", async () => {
@@ -81,7 +81,7 @@ describe("site address", () => {
     render(<SiteAddressPanel canSign />);
     await userEvent.type(await screen.findByRole("textbox", { name: "Site address" }), " https://team.example.com ");
     await userEvent.click(screen.getByRole("button", { name: "Save site address" }));
-    expect(await screen.findByText(/Sign in at team.example.com with a passkey made there/)).toBeInTheDocument();
+    expect(await screen.findByText(/Sign in there with a passkey made there/)).toBeInTheDocument();
     expect(screen.getByText(/--recover-owner/)).toBeInTheDocument();
     expect(get).toHaveBeenCalledOnce();
     expect(bodiesOf(fetch, "/api/settings/site")).toEqual([
@@ -102,8 +102,8 @@ describe("site address", () => {
     });
     passkeyAt("localhost");
     render(<SiteAddressPanel canSign />);
-    await userEvent.click(await screen.findByRole("button", { name: /Remove it/ }));
-    expect(await screen.findByText(/opens at localhost only/)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: /Remove the site address/ }));
+    expect(await screen.findByText(/No site address yet/)).toBeInTheDocument();
     expect(bodiesOf(fetch, "/api/settings/site/options")).toEqual([{ address: "" }]);
   });
 
@@ -144,5 +144,27 @@ describe("where passkeys work", () => {
   it("names the host of an address", () => {
     expect(hostOf("https://team.example.com:8443")).toBe("team.example.com");
     expect(hostOf("not an address")).toBe("not an address");
+  });
+});
+
+describe("where the page is open", () => {
+  it("says this computer at localhost, and the machine it runs on when opened elsewhere", async () => {
+    serve({ "GET /api/settings/site": [200, none] });
+    render(<SiteAddressPanel canSign />);
+    expect(await screen.findByText(/opens only on this computer/)).toBeInTheDocument();
+    cleanup();
+    serve({ "GET /api/settings/site": [200, { ...none, opened_at: "https://team.example.com" }] });
+    render(<SiteAddressPanel canSign />);
+    expect(
+      await screen.findByText(/you opened it at team\.example\.com/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/this computer/)).toBeNull();
+  });
+
+  it("knows localhost by name and by number", () => {
+    expect(openedLocally("http://localhost:8765")).toBe(true);
+    expect(openedLocally("http://127.0.0.1:8765")).toBe(true);
+    expect(openedLocally("http://[::1]:8765")).toBe(true);
+    expect(openedLocally("https://team.example.com")).toBe(false);
   });
 });

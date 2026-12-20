@@ -148,7 +148,7 @@ describe("the tenant's settings on the Customize page", () => {
     await userEvent.clear(screen.getByLabelText("Product name"));
     await userEvent.type(screen.getByLabelText("Product name"), "Acme Ops");
     await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/That time zone isn't one this computer knows/);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/That time zone isn't one this install knows/);
   });
 
   it("without the database the settings are shown read-only", async () => {

@@ -180,6 +180,8 @@ export type ConnectorItem = z.infer<typeof ConnectorItem>;
 
 export const SkillItem = z.strictObject({
   id: item,
+  // Its name in plain words from its SKILL.md; null: the page makes one from the id.
+  title: z.string().nullable(),
   description: z.string(),
   invocation: z.enum(["auto", "manual"]),
   requires: z.array(item),

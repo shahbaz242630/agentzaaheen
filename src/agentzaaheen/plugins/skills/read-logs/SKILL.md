@@ -3,6 +3,7 @@ name: read-logs
 description: Read Agent Zaaheen's own log lines for one project - its recent warnings and errors, each saying what happened, why and what to do next - and say what keeps going wrong. Use when someone asks what went wrong, why something failed or stopped, whether an error keeps repeating, or what Agent Zaaheen did recently for a project.
 license: Proprietary. All rights reserved.
 metadata:
+  title: Read recent errors and warnings
   invocation: auto
   triggers: logs, log lines, error log, error logs, logged, warnings, recent errors, what went wrong, went wrong, keeps failing, keeps repeating, error keeps, errors keep
 ---

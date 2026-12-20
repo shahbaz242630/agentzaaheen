@@ -97,11 +97,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Opens a plugin's card: its own page (an article named by its heading) replaces the cards.
+async function openPlugin(name = "note-tools") {
+  await userEvent.click(await screen.findByRole("button", { name }));
+  return screen.findByRole("article", { name });
+}
+
 describe("custom plugins", () => {
   it("says what each plugin brings and that nothing in it runs, as plain text", async () => {
     serve({ "GET /api/plugins/custom": [200, listed] });
     render(<CustomPluginsPanel />);
-    const card = await screen.findByRole("article", { name: "note-tools" });
+    expect(await screen.findByRole("list", { name: "Your uploaded plugins" })).toHaveTextContent(
+      "note-toolsKept for review · nothing in it runs",
+    );
+    const card = await openPlugin();
     expect(within(card).getByText("Kept for review · nothing in it runs")).toBeInTheDocument();
     expect(within(card).getByText("Tools for <i>notes</i>.")).toBeInTheDocument();
     expect(card.querySelector("i")).toBeNull();
@@ -110,11 +119,14 @@ describe("custom plugins", () => {
         "4 files · 1 skill · 1 web MCP server · 1 command MCP server (waits) · hooks (never run) · 1 script (never run)",
       ),
     ).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "All uploaded plugins" }));
+    expect(await screen.findByRole("list", { name: "Your uploaded plugins" })).toBeInTheDocument();
   });
 
   it("shows the whole review: files as plain text, skills with problems, servers by kind, hooks never run", async () => {
     serve({ "GET /api/plugins/custom": [200, listed], "GET /api/plugins/custom/note-tools": [200, review] });
     render(<CustomPluginsPanel />);
+    await openPlugin();
     await userEvent.click(await screen.findByRole("button", { name: "Review" }));
     expect(await screen.findByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
     expect(screen.getByText(/Nothing in it runs or can be used yet/)).toBeInTheDocument();
@@ -136,7 +148,7 @@ describe("custom plugins", () => {
     render(<CustomPluginsPanel />);
     expect(await screen.findByText("None uploaded yet.")).toBeInTheDocument();
     await userEvent.upload(screen.getByLabelText("Plugin zip"), zipFile(3));
-    expect(await screen.findByRole("article", { name: "note-tools" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "note-tools" })).toBeInTheDocument();
     const sent = fetch.mock.calls.find(([, init]) => init?.method === "POST");
     expect(JSON.parse(sent?.[1]?.body as string)).toEqual({ zip_base64: "QUFB" });
     expect(new Headers(sent?.[1]?.headers).get("X-AgentZaaheen-Request")).toBe("1");
@@ -174,9 +186,10 @@ describe("custom plugins", () => {
       "POST /api/plugins/custom/note-tools/remove": [200, empty],
     });
     render(<CustomPluginsPanel />);
-    await screen.findByRole("article", { name: "note-tools" });
+    await screen.findByRole("button", { name: "note-tools" });
     await userEvent.upload(screen.getByLabelText("Plugin zip"), zipFile());
     expect(await screen.findByRole("alert")).toHaveTextContent("Remove it first to upload a new version.");
+    await openPlugin();
     await userEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(await screen.findByText("None uploaded yet.")).toBeInTheDocument();
   });
@@ -211,6 +224,7 @@ describe("custom plugins", () => {
       "POST /api/plugins/custom/note-tools/approve": [200, approved],
     });
     render(<CustomPluginsPanel />);
+    await openPlugin();
     await userEvent.click(await screen.findByRole("button", { name: "Review" }));
     const approve = await screen.findByRole("button", { name: /Approve 0 skills with Windows Hello/ });
     expect(approve).toBeDisabled();
@@ -231,6 +245,7 @@ describe("custom plugins", () => {
       "POST /api/plugins/custom/note-tools/approve": [409, { detail: "plugin.needs_passkey" }],
     });
     render(<CustomPluginsPanel />);
+    await openPlugin();
     await userEvent.click(await screen.findByRole("button", { name: "Review" }));
     await userEvent.click(await screen.findByRole("checkbox", { name: "Approve tidy" }));
     await userEvent.click(screen.getByRole("button", { name: /Approve 1 skill/ }));
@@ -246,10 +261,23 @@ describe("custom plugins", () => {
     serve({ "GET /api/plugins/custom": [200, approved], "POST /api/plugins/custom/note-tools/off": [200, listed] });
     render(<CustomPluginsPanel />);
     expect(await screen.findByText("Approved · 1 skill used by the chat")).toBeInTheDocument();
+    await openPlugin();
     expect(screen.getByText("tidy")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Switch off" }));
     expect(await screen.findByText("Kept for review · nothing in it runs")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Switch off" })).toBeNull();
+  });
+
+  it("switches an approved plugin off from its card", async () => {
+    const approved: CustomPluginsPage = {
+      ...listed,
+      plugins: [{ ...summary, status: "approved", approved_skills: ["tidy"], approved_at: "2026-12-02T10:00:00Z" }],
+    };
+    const fetch = serve({ "GET /api/plugins/custom": [200, approved], "POST /api/plugins/custom/note-tools/off": [200, listed] });
+    render(<CustomPluginsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Switch off note-tools" }));
+    expect(await screen.findByText("Kept for review · nothing in it runs")).toBeInTheDocument();
+    expect(fetch.mock.calls.some(([path]) => path === "/api/plugins/custom/note-tools/off")).toBe(true);
   });
 
   it("adds a web MCP server to the MCP tab as a request", async () => {
@@ -259,6 +287,7 @@ describe("custom plugins", () => {
       "POST /api/mcp": [200, { available: true, servers: [] }],
     });
     render(<CustomPluginsPanel />);
+    await openPlugin();
     await userEvent.click(await screen.findByRole("button", { name: "Review" }));
     expect(await screen.findByText("Its name can't be used for a custom MCP server.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Add to the MCP tab" }));

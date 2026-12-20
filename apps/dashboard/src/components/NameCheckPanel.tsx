@@ -35,7 +35,7 @@ const PROBLEM: Record<string, string> = {
   "name_check.not_allowed": "Only admins and owners can change the customer-name check.",
   "name_check.off": "Turn the name check on first.",
   "name_check.key_unusable":
-    "A name key file is already on this computer but could not be read. Ask whoever set it up, or move it away and try again.",
+    "A name key file is already on the machine the dashboard runs on but could not be read. Ask whoever set it up, or move it away and try again.",
   "name_check.no_names": "Type at least one name, one per line.",
   "name_check.too_many": "That is too many names at once (5,000 lines at most). Add them in smaller batches.",
   "name_check.bad_names": "The names could not be sent. Please try again.",
@@ -421,7 +421,7 @@ export function NameCheckPanel({ focus = false }: { focus?: boolean }) {
               </button>
             </div>
             <p className="text-[12.5px] text-muted">
-              This makes a name key on this computer (it never leaves it) and reads your customers' names from each
+              This makes a name key on the machine the dashboard runs on (it never leaves it) and reads your customers' names from each
               project's connected Paddle and Stripe. Admins and owners only.
             </p>
           </div>

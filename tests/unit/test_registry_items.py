@@ -9,7 +9,7 @@ from agentzaaheen.core.registry import Invocation, Layout
 from agentzaaheen.core.registry.bundles import read_bundle
 from agentzaaheen.core.registry.connectors import read_connector
 from agentzaaheen.core.registry.files import ItemError
-from agentzaaheen.core.registry.skills import MAX_TRIGGER_CHARS, MAX_TRIGGERS, read_skill
+from agentzaaheen.core.registry.skills import MAX_TITLE, MAX_TRIGGER_CHARS, MAX_TRIGGERS, read_skill
 from agentzaaheen.core.sdk import ToolLevel
 
 PLUGINS = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
@@ -95,6 +95,33 @@ def test_a_trigger_list_in_yaml_form_is_refused_as_metadata_holds_only_text(tmp_
 )
 def test_our_skills_declare_their_triggers(name: str, phrase: str) -> None:
     assert phrase in read_skill(PLUGINS / "skills" / name).triggers
+
+
+def test_a_skill_may_give_its_name_in_plain_words_under_metadata(tmp_path: Path) -> None:
+    header = GOOD + "metadata:\n  title: '  Fix a   failing build '\n"
+    assert read_skill(skill(tmp_path, header)).title == "Fix a failing build"
+
+
+def test_a_skill_without_a_title_has_none(tmp_path: Path) -> None:
+    assert read_skill(skill(tmp_path, GOOD)).title is None
+    blank = "name: x\ndescription: X.\nmetadata:\n  title: ' '\n"
+    assert read_skill(skill(tmp_path, blank, name="x")).title is None
+
+
+@pytest.mark.parametrize("title", ["x" * (MAX_TITLE + 1), "Fix <b>it</b>"])
+def test_a_bad_title_refuses_the_skill(tmp_path: Path, title: str) -> None:
+    header = GOOD + f"metadata:\n  title: '{title}'\n"
+    error = refused(lambda: read_skill(skill(tmp_path, header)))
+    assert (error.code, "'title'" in error.message) == ("registry.bad_metadata", True)
+
+
+@pytest.mark.parametrize(
+    "name", ["check-slo", "read-logs", "trace-request", "triage-failing-build", "triage-outage"]
+)
+def test_our_skills_have_plain_titles(name: str) -> None:
+    title = read_skill(PLUGINS / "skills" / name).title
+    assert title is not None
+    assert "-" not in title
 
 
 def test_claude_codes_manual_flag_is_understood(tmp_path: Path) -> None:

@@ -1,19 +1,18 @@
-// Customize -> Settings -> Service keys (ADR-047 slice 5b-1): the keys Agent Zaaheen uses at outside services.
+// Customize -> Keys -> Service keys (ADR-047 slice 5b-1): the keys Agent Zaaheen uses at outside services.
 // Four, each a secret: the Exa and Tavily web search keys (an agent's web search tries Exa, then Tavily), the
 // Healthchecks read-only key (Monitoring reads every check with it) and the Grafana send-only token (traces).
 // Each is sealed in the vault, so every backup carries it; the page never gets a key back, only its last four
 // characters. Saving and removing are the owner's alone, confirmed with their own passkey. Only the
 // Healthchecks key has a Test (one free, read-only list of the checks): a search costs money and a test trace
 // would write into the trace store. The dashboard reads them when it starts, so a change needs a restart.
-import { Activity, Globe, KeyRound, type LucideIcon, ScanFace, Search, ShieldCheck, TriangleAlert, Waypoints } from "lucide-react";
+// Each key is a card; its own page (VaultShelf) holds what it does, what is saved, Replace, Test and Remove.
+import { Activity, Globe, type LucideIcon, ScanFace, Search, Waypoints } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { ApiError, type ServiceKey, type ServiceKeys, type ServiceSetting, api } from "../api";
-import { ago } from "../format";
+import { ApiError, type ServiceKeys, type ServiceSetting, api } from "../api";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
-import { BUTTON, BUTTON_PRIMARY, FIELD_MONO, LABEL, NOTE_PLAIN, NOTE_WARN } from "./ui/controlStyles";
-import { KeySaved, KeyTitle } from "./ui/KeySaved";
-import { Panel } from "./ui/Panel";
+import { BUTTON_PRIMARY, FIELD_MONO, LABEL } from "./ui/controlStyles";
+import { VaultShelf } from "./ui/VaultShelf";
 
 // What each refusal or test result means, in plain words.
 const PROBLEM: Record<string, string> = {
@@ -77,102 +76,62 @@ const KINDS: Kind[] = [
   },
 ];
 
-interface KeyProps {
+interface FormProps {
   kind: Kind;
-  status: ServiceKey | undefined;
-  editable: boolean;
+  saved: boolean;
   busy: boolean;
   onSave: (value: string) => void;
-  onRemove: () => void;
-  onTest: () => void;
-  result: string | null;
+  done: () => void;
 }
 
-function ServiceKeyForm({ kind, status, editable, busy, onSave, onRemove, onTest, result }: KeyProps) {
+// The input for a new key, opened from the key's own page.
+function ServiceKeyForm({ kind, saved, busy, onSave, done }: FormProps) {
   const [value, setValue] = useState("");
-  const saved = status?.saved === true;
   const wanted = value.trim() !== "";
   return (
-    <section aria-label={kind.title} className="flex flex-col gap-2 border-t border-line pt-3 first:border-t-0 first:pt-0">
-      <div className="flex items-center gap-2">
-        <KeyTitle icon={kind.icon}>{kind.title}</KeyTitle>
-        <span className="ml-auto">
-          <KeySaved saved={saved} no="Not set" />
-        </span>
-      </div>
-      <p className="text-[13px] text-body">{kind.about}</p>
-      {saved && (
-        <p className="inline-flex items-start gap-1.5 text-[13px] text-body">
-          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden="true" />
-          Locked in the vault{status.ends_with !== null ? `, ending in ${status.ends_with}` : ""}
-          {status.saved_at !== null ? `, saved ${ago(status.saved_at)}` : ""}.
-        </p>
-      )}
-      {status?.from_credential === true && (
-        <p className={NOTE_PLAIN}>
-          A server credential was used for this when Agent Zaaheen started, and it wins over a key saved here.
-          Remove the credential to use this one.
-        </p>
-      )}
-      {status?.changed === true && (
-        <p className={NOTE_WARN}>Changed. Restart Agent Zaaheen to use it (self-host bundle: docker compose restart app).</p>
-      )}
-      <form
-        className="flex flex-col gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!editable || !wanted) return;
-          onSave(value.trim());
-          setValue(""); // never kept on the page after it is sent
-        }}
-      >
-        <fieldset disabled={!editable || busy} className="contents">
-          <label>
-            <span className={LABEL}>{kind.field}</span>
-            <input
-              type="password"
-              value={value}
-              onChange={(event) => {
-                setValue(event.target.value);
-              }}
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={600}
-              className={FIELD_MONO}
-            />
-          </label>
-          <div className="flex flex-wrap items-center gap-3">
-            <button type="submit" disabled={!wanted} className={BUTTON_PRIMARY}>
-              <ScanFace className="size-4" aria-hidden="true" />
-              {saved ? "Replace" : "Save"}
-            </button>
-            {saved && status.testable && (
-              <button type="button" className={BUTTON} onClick={onTest}>
-                Test
-              </button>
-            )}
-            {saved && (
-              <button type="button" className={BUTTON} onClick={onRemove}>
-                Remove
-              </button>
-            )}
-          </div>
-        </fieldset>
-      </form>
-      {result !== null && (
-        <p role="status" className="text-[13px] text-body">
-          {result}
-        </p>
-      )}
-    </section>
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!wanted) return;
+        onSave(value.trim());
+        setValue(""); // never kept on the page after it is sent
+        done();
+      }}
+    >
+      <fieldset disabled={busy} className="contents">
+        <label>
+          <span className={LABEL}>{kind.field}</span>
+          <input
+            type="password"
+            value={value}
+            onChange={(event) => {
+              setValue(event.target.value);
+            }}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={600}
+            className={FIELD_MONO}
+          />
+        </label>
+        <div>
+          <button type="submit" disabled={!wanted} className={BUTTON_PRIMARY}>
+            <ScanFace className="size-4" aria-hidden="true" />
+            {saved ? "Replace" : "Save"}
+          </button>
+        </div>
+      </fieldset>
+    </form>
   );
 }
 
 interface Props {
   canSign: boolean;
+  // Told when a key's own page opens or closes (the Keys tab hides its other cards meanwhile).
+  onOpenChange?: (open: boolean) => void;
 }
 
-export function ServiceKeysPanel({ canSign }: Props) {
+export function ServiceKeysPanel({ canSign, onOpenChange }: Props) {
   const [keys, setKeys] = useState<ServiceKeys | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -232,29 +191,42 @@ export function ServiceKeysPanel({ canSign }: Props) {
     );
   }
 
-  const editable = keys.switches && keys.vault && canSign;
+  const why = !keys.switches
+    ? "Read-only here: the service keys need the database."
+    : !keys.vault
+      ? "The vault's key was not found at start, so nothing can be saved."
+      : !canSign
+        ? "Set up your passkey first: the owner confirms each change."
+        : null;
   return (
-    <Panel title={<KeyTitle icon={KeyRound}>Service keys</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
-      <p className="text-[13px] text-body">
-        The keys Agent Zaaheen uses at outside services: web search, Monitoring and traces. Each is locked in the
-        vault and travels in every backup; this page never shows it again, only its last four characters. Agent
-        Zaaheen reads them when it starts; one left unset only turns its part off.
-      </p>
-      {!keys.switches ? (
-        <p className="text-[13px] text-muted">Read-only here: the service keys need the database.</p>
-      ) : !keys.vault ? (
-        <p className="text-[13px] text-muted">The vault&apos;s key was not found at start, so nothing can be saved.</p>
-      ) : (
-        !canSign && <p className="text-[13px] text-muted">Set up your passkey first: the owner confirms each change.</p>
-      )}
-      {KINDS.map((kind) => (
+    <VaultShelf
+      heading="Service keys"
+      intro="The keys Agent Zaaheen uses at outside services. Each is locked in the vault; this page never shows one again. One left unset only turns its part off."
+      back="All keys"
+      kinds={KINDS}
+      statusOf={(kind) => keys.settings.find((s) => s.setting === kind.setting)}
+      why={why}
+      busy={busy}
+      error={error}
+      resultOf={(kind) => results[kind.setting] ?? null}
+      canTest={(kind) => keys.settings.find((s) => s.setting === kind.setting)?.testable === true}
+      onTest={test}
+      onRemove={(kind) => {
+        change(
+          kind.setting,
+          withPasskeyIfNeeded(
+            () => api.removeServiceKey(kind.setting),
+            () => api.removeServiceKeyOptions(kind.setting),
+            (credential) => api.removeServiceKey(kind.setting, credential),
+          ),
+        );
+      }}
+      form={(kind, saved, done) => (
         <ServiceKeyForm
-          key={kind.setting}
           kind={kind}
-          status={keys.settings.find((s) => s.setting === kind.setting)}
-          editable={editable}
+          saved={saved}
           busy={busy}
-          result={results[kind.setting] ?? null}
+          done={done}
           onSave={(value) => {
             change(
               kind.setting,
@@ -265,27 +237,9 @@ export function ServiceKeysPanel({ canSign }: Props) {
               ),
             );
           }}
-          onRemove={() => {
-            change(
-              kind.setting,
-              withPasskeyIfNeeded(
-                () => api.removeServiceKey(kind.setting),
-                () => api.removeServiceKeyOptions(kind.setting),
-                (credential) => api.removeServiceKey(kind.setting, credential),
-              ),
-            );
-          }}
-          onTest={() => {
-            test(kind);
-          }}
         />
-      ))}
-      {error !== null && (
-        <p role="alert" className={`flex items-start gap-2 ${NOTE_WARN}`}>
-          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
-          <span>{error}</span>
-        </p>
       )}
-    </Panel>
+      onOpenChange={onOpenChange}
+    />
   );
 }

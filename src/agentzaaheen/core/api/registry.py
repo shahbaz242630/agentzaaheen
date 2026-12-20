@@ -81,9 +81,13 @@ class ConnectorView(_View):
 
 
 class SkillView(_View):
-    """A skill card. ``missing`` are needed connectors the registry does not have."""
+    """A skill card. ``missing`` are needed connectors the registry does not have.
+
+    ``title`` is the skill's own name in plain words, if its SKILL.md gives one (else the page makes one).
+    """
 
     id: str = Field(pattern=_ITEM)
+    title: str | None
     description: str
     invocation: Invocation
     requires: tuple[str, ...]

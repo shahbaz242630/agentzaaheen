@@ -3,6 +3,7 @@ name: triage-failing-build
 description: Work out why a project's build or scheduled job on GitHub failed, explain it in plain English, and either propose a fix for a human to approve or escalate. Use whenever a project's Code card shows a failed or inconclusive build, or someone asks why CI is red.
 license: Proprietary. All rights reserved.
 metadata:
+  title: Triage a failing build
   requires: github
   invocation: auto
   triggers: build failed, build fail, build fails, build failing, build failure, build failures, build broke, build broken, build break, build red, builds failing, failed build, failing build, broken build, red build, ci, ci red, ci is red, ci failed, ci failing, ci broke, ci broken, pipeline failed, pipeline failing, pipeline broke, pipeline broken, workflow failed, workflow failing, github actions, actions failed, tests failing, tests failed, failing tests

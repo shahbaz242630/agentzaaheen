@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ago, explainUnknown, formatValue, freshnessLabel, minorDigits } from "./format";
+import { ago, explainUnknown, formatValue, formatWhen, freshnessLabel, minorDigits } from "./format";
 
 const NOW = new Date("2026-10-18T12:00:00Z");
 
@@ -49,5 +49,19 @@ describe("freshnessLabel", () => {
     expect(freshnessLabel("stale", "2026-10-17T11:48:00Z", NOW)).toMatch(/numbers hidden/);
     expect(freshnessLabel("alert", "2026-10-10T11:48:00Z", NOW)).toMatch(/numbers hidden/);
     expect(freshnessLabel("never", null, NOW)).toBe("Not connected yet");
+  });
+});
+
+describe("formatWhen", () => {
+  it("writes day, short month, year and 24-hour time in the zone given", () => {
+    expect(formatWhen("2026-12-09T17:22:57Z", "Asia/Dubai")).toBe("9 Dec 2026, 21:22");
+    expect(formatWhen("2026-09-01T00:05:00Z", "UTC")).toBe("1 Sep 2026, 00:05");
+    expect(formatWhen("2026-12-31T23:30:00Z", "Asia/Dubai")).toBe("1 Jan 2027, 03:30");
+  });
+
+  it("falls back to the browser's zone for a zone it doesn't know, and keeps text that is not a moment", () => {
+    expect(formatWhen("2026-12-09T17:22:57Z", "Not/AZone")).toMatch(/^\d{1,2} [A-Z][a-z]{2} 202\d, \d{2}:\d{2}$/);
+    expect(formatWhen("2026-12-09T17:22:57Z")).toMatch(/^\d{1,2} [A-Z][a-z]{2} 2026, \d{2}:\d{2}$/);
+    expect(formatWhen("soon")).toBe("soon");
   });
 });

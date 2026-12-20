@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   ApiError,
   api,
+  type AlertKeys,
   type ClaudeKeyStatus,
   type ServerTokenStatus,
   type ModelKeyStatus,
@@ -25,18 +26,18 @@ import {
 } from "../passkey";
 import { AlertKeysPanel } from "./AlertKeysPanel";
 import { ChatAllowPanel } from "./ChatAllowPanel";
-import { ClaudeKeyPanel } from "./ClaudeKeyPanel";
-import { type ConnectAt, ConnectorsPanel } from "./ConnectorsPanel";
+import { ConnectorCatalogue } from "./ConnectorCatalogue";
+import { type ConnectAt, type ConnectionsLoad, ConnectorsPanel } from "./ConnectorsPanel";
+import { connectSaid } from "./connectHelpers";
 import { CustomPluginsPanel } from "./CustomPluginsPanel";
 import { McpPanel, mcpProblem } from "./McpPanel";
-import { ServerTokenPanel } from "./ServerTokenPanel";
 import { ModelHostsPanel } from "./ModelHostsPanel";
-import { ModelKeyPanel } from "./ModelKeyPanel";
+import { KeysTab } from "./KeysTab";
 import { NameCheckPanel } from "./NameCheckPanel";
 import { PasskeyPanel, setUpWithinADay } from "./PasskeyPanel";
-import { ConnectorCard, PluginCard, SkillCard, skillTitle } from "./RegistryCards";
+import { allProjects } from "./ProjectConnections";
+import { PluginGrid, SkillGrid, skillTitle } from "./RegistryCards";
 import { RequestList, SwitchControl, reason } from "./RegistrySwitch";
-import { ServiceKeysPanel } from "./ServiceKeysPanel";
 import { SettingsPanel, settingsProblem } from "./SettingsPanel";
 import { MembersPanel } from "./MembersPanel";
 import { SiteAddressPanel } from "./SiteAddressPanel";
@@ -59,20 +60,39 @@ function explain(failure: unknown): string {
 }
 
 type Shelf = "yours" | "discover";
-// The MCP tab holds custom MCP servers (ADR-041); "keys" every key the passkey guards; "access" who can
-// sign in (passkeys, members). All three only with switches: they live in the database. Settings are the
-// tenant's own (white label A3): shown always, changed only with switches.
-type Tab = Kind | "mcp" | "keys" | "access" | "settings";
+// "projects": what each project uses (its connections, mailboxes included). The MCP tab holds custom MCP
+// servers (ADR-041); "keys" every key the passkey guards; "alerts" the phone alerts, briefing ping and uptime;
+// "access" who can sign in (passkeys, members). These only with switches: they live in the database. Settings
+// are the tenant's own (white label A3): shown always, changed only with switches.
+type Tab = Kind | "projects" | "mcp" | "keys" | "alerts" | "access" | "settings";
+// Only with switches (a database).
+const NEEDS_SWITCHES: ReadonlySet<Tab> = new Set(["projects", "mcp", "keys", "alerts", "access"]);
+// Tabs with the Yours / Discover shelf and the search box.
+const SHELVED: ReadonlySet<Tab> = new Set(["connector", "skill", "plugin"]);
 
 const TABS: { kind: Tab; label: string }[] = [
   { kind: "connector", label: "Connectors" },
+  { kind: "projects", label: "Project connections" },
   { kind: "skill", label: "Skills" },
   { kind: "plugin", label: "Plugins" },
   { kind: "mcp", label: "MCP" },
   { kind: "keys", label: "Keys" },
+  { kind: "alerts", label: "Alerts" },
   { kind: "access", label: "Access" },
   { kind: "settings", label: "Settings" },
 ];
+
+// The Settings tab's parts, one at a time.
+type SettingsPart = "general" | "site" | "models" | "privacy";
+const SETTINGS_PARTS: { part: SettingsPart; label: string }[] = [
+  { part: "general", label: "General" },
+  { part: "site", label: "Site and sign-in" },
+  { part: "models", label: "AI models" },
+  { part: "privacy", label: "Privacy" },
+];
+
+// The chat Connect card rounds already opened, so coming back to the page never opens the wizard again.
+let openedRound = 0;
 
 const EMPTY: Record<Shelf, Record<Kind, string>> = {
   yours: {
@@ -99,7 +119,7 @@ interface Props {
   onChange: (page: RegistryPage) => void;
   // The settings were saved: the frame, the clock and the greeting follow them at once.
   onSettings?: (saved: TenantSettings) => void;
-  // Opened from the drafts page's "set it up" link: the Settings tab, scrolled to Customer names (G24).
+  // Opened from the drafts page's "set it up" link: the Settings tab's Privacy part, at Customer names (G24).
   focusNames?: boolean;
   // Opened from a chat's "Open the Connect screen" card (ADR-SEC-021): the Connectors tab, its wizard open.
   // ``round`` changes with every click, so the same card opens the wizard again.
@@ -113,14 +133,23 @@ function matches(query: string, ...texts: string[]): boolean {
 
 export function CustomizeView({ page, projectName, onChange, onSettings, focusNames = false, connect = null }: Props) {
   const [tab, setTab] = useState<Tab>(focusNames ? "settings" : "connector");
+  const [part, setPart] = useState<SettingsPart>(focusNames ? "privacy" : "general");
   const [shelf, setShelf] = useState<Shelf>("yours");
-  // A Connect card clicked while Customize is open: back to the Connectors tab (adjusted while rendering).
+  // A Connect card clicked while Customize is open: back to the Connectors tab (adjusted while rendering). The
+  // wizard opens once for each click: never again on a tab switch or a return to the page.
   const [connectSeen, setConnectSeen] = useState(connect?.round ?? null);
   if (connect !== null && connect.round !== connectSeen) {
     setConnectSeen(connect.round);
     setTab("connector");
     setShelf("yours");
   }
+  const pending = connect !== null && connect.round > openedRound ? connect : null;
+  useEffect(() => {
+    if (pending !== null) openedRound = Math.max(openedRound, pending.round);
+  }, [pending]);
+  const connections = useState<ConnectionsLoad>({ state: "loading" });
+  const [connectionsLoad, setConnections] = connections;
+  const [alertKeys, setAlertKeys] = useState<AlertKeys | null>(null);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -193,22 +222,45 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
         if (live) setMcp(null);
       },
     );
+    api.connections().then(
+      (found) => {
+        if (live) setConnections({ state: "ready", data: found });
+      },
+      (failure: unknown) => {
+        if (live) setConnections({ state: "failed", why: connectSaid(failure) });
+      },
+    );
+    api.alertKeys().then(
+      (found) => {
+        if (live) setAlertKeys(found);
+      },
+      () => {
+        if (live) setAlertKeys(null);
+      },
+    );
     return () => {
       live = false;
     };
-  }, [page.switches]);
+  }, [page.switches, setConnections]);
 
   const connectorName = (id: string) => page.connectors.find((c) => c.id === id)?.name ?? id;
+  const skillName = (id: string) => skillTitle(id, page.skills.find((s) => s.id === id)?.title ?? null);
   const title = (kind: Kind, id: string) =>
-    kind === "connector" ? connectorName(id) : kind === "skill" ? skillTitle(id) : id;
+    kind === "connector" ? connectorName(id) : kind === "skill" ? skillName(id) : id;
   const keep = ON_SHELF[shelf];
   const connectors = page.connectors.filter(
     (c) => keep(c.state) && matches(query, c.name, c.category, c.description),
   );
-  const skills = page.skills.filter((s) => keep(s.state) && matches(query, s.id, skillTitle(s.id), s.description));
+  const skills = page.skills.filter((s) => keep(s.state) && matches(query, s.id, skillTitle(s.id, s.title), s.description));
   const plugins = page.plugins.filter((p) => keep(p.state) && matches(query, p.id, p.description));
+  const connectionsPage =
+    connectionsLoad.state === "ready" && connectionsLoad.data.available ? connectionsLoad.data : null;
   const counts: Record<Tab, number> = {
     connector: page.connectors.filter((c) => keep(c.state)).length,
+    // Each project: those with connections, and any a connector's use names.
+    projects: allProjects(connectionsPage, page.connectors, projectName).length,
+    // Each alert set up (saved here or given at start).
+    alerts: alertKeys?.settings.filter((one) => one.saved).length ?? 0,
     skill: page.skills.filter((s) => keep(s.state)).length,
     plugin: page.plugins.filter((p) => keep(p.state)).length,
     mcp: mcp?.servers.length ?? 0,
@@ -217,16 +269,9 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
     settings: 0, // not counted: there is always one set
     access: 0, // counted on the tab itself
   };
-  const tabs = TABS.filter(({ kind }) => (kind !== "keys" && kind !== "mcp" && kind !== "access") || page.switches);
-  const shown = {
-    connector: connectors.length,
-    skill: skills.length,
-    plugin: plugins.length,
-    mcp: 0,
-    keys: 0,
-    access: 0,
-    settings: 0,
-  }[tab];
+  const tabs = TABS.filter(({ kind }) => !NEEDS_SWITCHES.has(kind) || page.switches);
+  const shown = tab === "skill" ? skills.length : tab === "plugin" ? plugins.length : 0;
+  const empty = query.trim() ? `Nothing matches "${query.trim()}".` : tab === "connector" || tab === "skill" || tab === "plugin" ? EMPTY[shelf][tab] : "";
   const problems = page.problems.filter((p) => p.kind === tab);
   const canSign = passkey?.enrolled === true && onPasskeyAddress();
   // Above the tabs while it needs you (wrong address, none yet, set-up open, or just set up: here or in the
@@ -447,7 +492,7 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
           ))}
         </div>
       </div>
-      {tab !== "keys" && tab !== "mcp" && tab !== "access" && tab !== "settings" && (
+      {SHELVED.has(tab) && (
         <div className="flex flex-wrap items-center gap-3">
           <div role="group" aria-label="Show" className={SEG_GROUP}>
             {(["yours", "discover"] as const).map((value) => (
@@ -482,21 +527,46 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
 
       {tab === "settings" ? (
         <div className="flex max-w-[760px] flex-col gap-4">
-          {settings !== null ? (
-            <SettingsPanel settings={settings} canSign={canSign} busy={busy} onSave={saveSettings} />
-          ) : (
-            <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
-          )}
-          <SiteAddressPanel canSign={canSign} />
-          <ModelHostsPanel canSign={canSign} />
-          <NameCheckPanel focus={focusNames} />
+          <div role="group" aria-label="Settings part" className={`${SEG_GROUP} self-start`}>
+            {SETTINGS_PARTS.map((one) => (
+              <button
+                key={one.part}
+                type="button"
+                aria-pressed={part === one.part}
+                onClick={() => {
+                  setPart(one.part);
+                }}
+                className={SEG_BUTTON}
+              >
+                {one.label}
+              </button>
+            ))}
+          </div>
+          {part === "general" &&
+            (settings !== null ? (
+              <SettingsPanel settings={settings} canSign={canSign} busy={busy} onSave={saveSettings} />
+            ) : (
+              <p className="text-[13px] text-muted">The settings could not be loaded. Reload the page to try again.</p>
+            ))}
+          {part === "site" && <SiteAddressPanel canSign={canSign} />}
+          {part === "models" && <ModelHostsPanel canSign={canSign} />}
+          {part === "privacy" && <NameCheckPanel focus={focusNames} />}
+        </div>
+      ) : tab === "projects" ? (
+        <ConnectorsPanel
+          view="projects"
+          canSign={canSign}
+          shared={connections}
+          registry={page.connectors}
+          projectName={projectName}
+        />
+      ) : tab === "alerts" ? (
+        <div className="flex max-w-[760px] flex-col gap-3">
+          <AlertKeysPanel canSign={canSign} />
         </div>
       ) : tab === "access" ? (
         <div className="flex max-w-[760px] flex-col gap-3">
           {passkey?.enrolled === true && <YourPasskeysPanel />}
-          {passkey !== null && !passkeyNeedsYou && (
-            <PasskeyPanel status={passkey} onAddress busy={busy} onSetUp={setUp} />
-          )}
           <MembersPanel />
           <ChatAllowPanel />
         </div>
@@ -541,32 +611,44 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
           <p className="text-[13px] text-muted">Custom MCP servers could not be loaded. Reload the page to try again.</p>
         )
       ) : tab === "keys" ? (
-        <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] items-start gap-3">
-            {claudeKey?.switches === true && (
-              <ClaudeKeyPanel status={claudeKey} canSign={canSign} busy={busy} onSave={saveClaudeKey} />
-            )}
-            {serverToken?.switches === true && (
-              <ServerTokenPanel status={serverToken} canSign={canSign} busy={busy} onSave={saveServerToken} />
-            )}
-            {modelKey?.switches === true && (
-              <ModelKeyPanel status={modelKey} canSign={canSign} busy={busy} onSave={saveModelKey} />
-            )}
-          </div>
-          <div className="flex max-w-[760px] flex-col gap-3">
-            <AlertKeysPanel canSign={canSign} />
-            <ServiceKeysPanel canSign={canSign} />
-          </div>
+        <div className="flex flex-col gap-5">
+          <KeysTab
+            claudeKey={claudeKey}
+            serverToken={serverToken}
+            modelKey={modelKey}
+            canSign={canSign}
+            busy={busy}
+            onSaveClaudeKey={saveClaudeKey}
+            onSaveServerToken={saveServerToken}
+            onSaveModelKey={saveModelKey}
+          />
         </div>
       ) : (
         <>
-          {tab === "connector" && shelf === "yours" && page.switches && (
-            <ConnectorsPanel
-              key={connect === null ? "connectors" : `connect-${String(connect.round)}`}
-              canSign={canSign}
-              startWith={connect}
-            />
-          )}
+          {tab === "connector" &&
+            (shelf === "yours" && page.switches ? (
+              <ConnectorsPanel
+                key={`catalogue-${String(connectSeen ?? 0)}`}
+                view="catalogue"
+                canSign={canSign}
+                startWith={pending}
+                shared={connections}
+                catalogue={{
+                  items: connectors,
+                  empty,
+                  control: (item) => control("connector", item.id, item.state),
+                }}
+                projectName={projectName}
+              />
+            ) : (
+              <ConnectorCatalogue
+                items={connectors}
+                empty={empty}
+                connections={connectionsPage}
+                projectName={projectName}
+                control={(item) => control("connector", item.id, item.state)}
+              />
+            ))}
           {tab === "plugin" && shelf === "yours" && page.switches && <CustomPluginsPanel />}
           {shelf === "discover" && (
             <p className="flex items-center gap-2 text-[13px] text-muted">
@@ -589,32 +671,18 @@ export function CustomizeView({ page, projectName, onChange, onSettings, focusNa
               </ul>
             </div>
           )}
-          {shown === 0 ? (
+          {tab === "connector" ? null : shown === 0 ? (
             <p className="rounded-lg border border-line bg-panel px-4 py-7 text-center text-[13px] text-muted shadow-panel">
-              {query.trim() ? `Nothing matches "${query.trim()}".` : EMPTY[shelf][tab]}
+              {empty}
             </p>
+          ) : tab === "skill" ? (
+            <SkillGrid
+              items={skills}
+              connectorName={connectorName}
+              control={(item) => control("skill", item.id, item.state)}
+            />
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] items-stretch gap-3">
-              {tab === "connector" &&
-                connectors.map((item) => (
-                  <ConnectorCard
-                    key={item.id}
-                    item={item}
-                    projectName={projectName}
-                    control={control("connector", item.id, item.state)}
-                  />
-                ))}
-              {tab === "skill" &&
-                skills.map((item) => (
-                  <SkillCard
-                    key={item.id}
-                    item={item}
-                    connectorName={connectorName}
-                    control={control("skill", item.id, item.state)}
-                  />
-                ))}
-              {tab === "plugin" && plugins.map((item) => <PluginCard key={item.id} item={item} />)}
-            </div>
+            <PluginGrid items={plugins} />
           )}
         </>
       )}

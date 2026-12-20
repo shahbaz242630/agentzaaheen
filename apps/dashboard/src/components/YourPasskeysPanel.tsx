@@ -3,7 +3,8 @@
 // added and last used, and "This device" for the one this browser last used. Add makes a new one on this
 // device (Windows Hello first signs with one you already have); Rename needs nothing more; Remove is
 // confirmed with a *different* passkey, and your last one can't be removed. A sole owner with only one
-// passkey is asked to add a second.
+// passkey is asked to add a second. Adding asks for a name first, filled in from the device the browser
+// says it is on; "Locked out?" says how the owner gets back in when every passkey is lost.
 import {
   Fingerprint,
   Globe,
@@ -18,8 +19,9 @@ import {
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type OwnPasskey, type PasskeysPage } from "../api";
-import { ago } from "../format";
+import { ago, formatWhen } from "../format";
 import { PASSKEY_PROBLEM, PasskeyProblem, addPasskeyHere, removePasskey, thisDevicePasskey } from "../passkey";
+import { useSettings } from "../settings";
 import { BUTTON, BUTTON_DANGER, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_WARN } from "./ui/controlStyles";
 import { KeyTitle } from "./ui/KeySaved";
 import { Panel } from "./ui/Panel";
@@ -48,6 +50,22 @@ export function passkeysProblem(failure: unknown): string {
   return (code && PROBLEM[code]) ?? "That did not work. Please try again.";
 }
 
+// A sensible name for a new passkey on this device, from what the browser says about it. Only a starting
+// point the person can change: the device itself is never asked.
+export function defaultPasskeyName(nav: Partial<Navigator> = navigator): string {
+  const agent = nav.userAgent ?? "";
+  const hinted = (nav as { userAgentData?: { platform?: string } }).userAgentData?.platform ?? nav.platform ?? "";
+  const about = `${hinted} ${agent}`;
+  if (/iPhone/i.test(about)) return "This iPhone";
+  if (/iPad/i.test(about)) return "This iPad";
+  if (/Android/i.test(about)) return "This Android phone";
+  if (/Windows|Win32|Win64/i.test(about)) return "Windows Hello on this computer";
+  if (/Mac/i.test(about)) return "Touch ID on this Mac";
+  if (/CrOS|Chrome OS/i.test(about)) return "This Chromebook";
+  if (/Linux/i.test(about)) return "This Linux computer";
+  return "Passkey on this device";
+}
+
 function nameOk(name: string): boolean {
   const trimmed = name.trim();
   return trimmed.length >= 1 && trimmed.length <= MAX_NAME;
@@ -57,10 +75,12 @@ export function YourPasskeysPanel() {
   const [page, setPage] = useState<PasskeysPage | "failed" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [newName, setNewName] = useState("");
+  // The name step of adding a passkey: null while closed.
+  const [newName, setNewName] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [here, setHere] = useState<string | null>(() => thisDevicePasskey());
+  const zone = useSettings().time_zone;
 
   useEffect(() => {
     let live = true;
@@ -110,8 +130,8 @@ export function YourPasskeysPanel() {
       bodyClassName="flex flex-col gap-3 p-4"
     >
       <p className="text-[13px] text-body">
-        Each passkey is Windows Hello (or a phone) on one device. Keep one on each device you use, so losing one never
-        locks you out.
+        Each passkey lives on one device: Windows Hello, Touch ID or a phone. Keep one on each device you use, so
+        losing one never locks you out.
       </p>
       {page.add_a_second && (
         <p role="note" className={`flex items-start gap-2 ${NOTE_WARN}`}>
@@ -131,6 +151,7 @@ export function YourPasskeysPanel() {
         {page.passkeys.map((passkey) => (
           <PasskeyRow
             key={passkey.ref}
+            zone={zone}
             passkey={passkey}
             thisDevice={passkey.ref === here}
             only={only}
@@ -156,41 +177,88 @@ export function YourPasskeysPanel() {
           />
         ))}
       </ul>
-      <form
-        className="flex flex-wrap items-end gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!nameOk(newName) || full) return;
-          change(addPasskeyHere(newName.trim()), () => {
-            setNewName("");
-          });
-        }}
-      >
-        <label className="min-w-[14rem] flex-1">
-          <span className={LABEL}>
-            Name for a new passkey on this device, for {window.location.hostname} (it works only at this address)
-          </span>
-          <input
-            value={newName}
-            maxLength={MAX_NAME}
-            placeholder="Work laptop"
-            onChange={(event) => {
-              setNewName(event.target.value);
+      {newName === null ? (
+        <div>
+          <button
+            type="button"
+            disabled={busy || full}
+            onClick={() => {
+              setNewName(defaultPasskeyName());
             }}
-            className={FIELD}
-          />
-        </label>
-        <button type="submit" disabled={busy || full || !nameOk(newName)} className={BUTTON_PRIMARY}>
-          <Plus className="size-4" aria-hidden="true" />
-          Add a passkey
-        </button>
-      </form>
+            className={BUTTON_PRIMARY}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            Add a passkey
+          </button>
+        </div>
+      ) : (
+        <form
+          aria-label="Add a passkey"
+          className="flex flex-col gap-2 rounded-md border border-line-strong bg-well p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!nameOk(newName) || full) return;
+            change(addPasskeyHere(newName.trim()), () => {
+              setNewName(null);
+            });
+          }}
+        >
+          <label>
+            <span className={LABEL}>Name this passkey, so you know which device it is</span>
+            <input
+              value={newName}
+              maxLength={MAX_NAME}
+              autoFocus
+              onChange={(event) => {
+                setNewName(event.target.value);
+              }}
+              className={FIELD}
+            />
+          </label>
+          <p className="text-[12.5px] text-muted">
+            It is made on this device and works only at {window.location.hostname}. Your device asks you to confirm
+            twice: once with a passkey you already have, then to make the new one.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={busy || full || !nameOk(newName)} className={BUTTON_PRIMARY}>
+              <ScanFace className="size-4" aria-hidden="true" />
+              Continue
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNewName(null);
+              }}
+              className={BUTTON_GHOST}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
       {full && <p className="text-[13px] text-muted">You have the most passkeys a person can keep. Remove one first.</p>}
+      <details className="text-[13px] text-body">
+        <summary className="cursor-pointer rounded-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
+          Locked out?
+        </summary>
+        <div className="mt-2 flex flex-col gap-1.5">
+          <p>
+            If you lose every passkey, whoever runs the server can let you make a new one: they restart Agent Zaaheen
+            in recovery mode, which prints a one-time code in its log. Open this page, type the code where it asks, and
+            confirm with your device. Your other passkeys keep working.
+          </p>
+          <p className="text-muted">
+            The recovery option to start it with:{" "}
+            <code className="font-mono text-xs text-ink">--recover-owner --keep-other-passkeys</code>
+          </p>
+        </div>
+      </details>
     </Panel>
   );
 }
 
 interface RowProps {
+  zone: string;
   passkey: OwnPasskey;
   thisDevice: boolean;
   only: boolean;
@@ -205,6 +273,7 @@ interface RowProps {
 }
 
 function PasskeyRow({
+  zone,
   passkey,
   thisDevice,
   only,
@@ -260,7 +329,8 @@ function PasskeyRow({
             )}
           </p>
           <p className="text-[12.5px] text-muted">
-            Works at <span className="font-mono">{passkey.site}</span> only · Added {ago(passkey.added_at)} ·{" "}
+            Works at <span className="font-mono">{passkey.site}</span> only · Added{" "}
+            <time dateTime={passkey.added_at}>{formatWhen(passkey.added_at, zone)}</time> ·{" "}
             {passkey.last_used_at ? `last used ${ago(passkey.last_used_at)}` : "never used"}
           </p>
         </div>

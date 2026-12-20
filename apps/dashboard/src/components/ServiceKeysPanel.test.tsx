@@ -75,7 +75,12 @@ function bodiesOf(fetch: ReturnType<typeof serve>, path: string): unknown[] {
     .map(([, init]) => JSON.parse(init?.body as string) as unknown);
 }
 
-const section = async (name: RegExp) => within(await screen.findByRole("region", { name }));
+// Opens a key's card: its own page (an article named by its heading) replaces the cards.
+const section = async (name: RegExp) => {
+  await userEvent.click(await screen.findByRole("button", { name }));
+  return within(await screen.findByRole("article", { name }));
+};
+const back = () => userEvent.click(screen.getByRole("button", { name: "All keys" }));
 
 afterEach(() => {
   cleanup();
@@ -99,11 +104,16 @@ describe("service keys", () => {
     await userEvent.click(exa.getByRole("button", { name: "Save" }));
     expect(await exa.findByText(/ending in wxyz/)).toBeInTheDocument();
     expect(exa.getByText(/Restart Agent Zaaheen to use it/)).toBeInTheDocument();
-    expect(exa.getByLabelText("Exa API key")).toHaveValue(""); // never kept on the page
+    expect(exa.queryByLabelText("Exa API key")).toBeNull(); // never kept on the page: the field closed
     expect(exa.queryByRole("button", { name: "Test" })).toBeNull(); // a search costs money: no test
+    expect(exa.getByRole("button", { name: "Replace" })).toBeInTheDocument();
     expect(get).toHaveBeenCalledOnce();
     expect(bodiesOf(fetch, "/api/service-keys/exa")).toEqual([{ value: KEY }, { value: KEY, credential: { id: "b3duZXI" } }]);
     expect(document.body.textContent).not.toContain(KEY);
+    await back();
+    const cards = await screen.findByRole("list", { name: "Service keys" });
+    expect(cards).toHaveTextContent("Web search (Exa)Saved · restart to use");
+    expect(cards).toHaveTextContent("Web search (Tavily)Not saved");
     const tavily = await section(/Web search \(Tavily\)/);
     expect(tavily.getByText(/A server credential was used for this/)).toBeInTheDocument();
   });
@@ -145,7 +155,7 @@ describe("service keys", () => {
     await userEvent.click(hc.getByRole("button", { name: "Test" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Only the owner");
     await userEvent.click(hc.getByRole("button", { name: "Remove" }));
-    expect(await hc.findByText("Not set")).toBeInTheDocument();
+    expect(await hc.findByText("Nothing saved yet.")).toBeInTheDocument();
     expect(bodiesOf(fetch, "/api/service-keys/healthchecks/remove")).toEqual([{}, { credential: { id: "b3duZXI" } }]);
   });
 
@@ -153,7 +163,10 @@ describe("service keys", () => {
     serve({ "GET /api/service-keys": [200, none] });
     render(<ServiceKeysPanel canSign={false} />);
     expect(await screen.findByText(/Set up your passkey first/)).toBeInTheDocument();
-    expect(screen.getByLabelText("Exa API key")).toBeDisabled();
+    const exa = await section(/Web search \(Exa\)/);
+    expect(exa.getByText(/Set up your passkey first/)).toBeInTheDocument();
+    expect(exa.queryByLabelText("Exa API key")).toBeNull();
+    expect(exa.queryByRole("button", { name: "Replace" })).toBeNull();
     cleanup();
     serve({ "GET /api/service-keys": [200, { ...none, vault: false }] });
     render(<ServiceKeysPanel canSign />);
@@ -162,7 +175,17 @@ describe("service keys", () => {
     serve({ "GET /api/service-keys": [200, { switches: false, vault: false, settings: [] }] });
     render(<ServiceKeysPanel canSign />);
     expect(await screen.findByText(/Read-only here/)).toBeInTheDocument();
-    expect(screen.getByLabelText("Exa API key")).toBeDisabled();
+    expect(screen.queryByLabelText("Exa API key")).toBeNull();
+  });
+
+  it("tells the tab around when a key's page opens and closes", async () => {
+    serve({ "GET /api/service-keys": [200, savedExa] });
+    const onOpenChange = vi.fn();
+    render(<ServiceKeysPanel canSign onOpenChange={onOpenChange} />);
+    const hc = await section(/Monitoring/);
+    expect(hc.getByText(/ending in abcd/)).toBeInTheDocument();
+    await back();
+    expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
   });
 
   it("says when the keys could not be loaded", async () => {

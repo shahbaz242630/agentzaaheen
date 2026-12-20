@@ -3,6 +3,7 @@ name: trace-request
 description: Follow one request through every service it touched, using its trace ID, and explain where it went wrong - which step failed or was slow, with the matching log lines and metrics. Use when you have a trace or request ID (from an error message, a customer report, an alert or a slow-request example) and need to know exactly what happened to it.
 license: Proprietary. All rights reserved.
 metadata:
+  title: Trace a request
   requires: grafana
   invocation: auto
   triggers: trace, traces, trace id, traceparent, request id, tracing, trace this request, slow request, slow requests

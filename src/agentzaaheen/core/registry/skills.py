@@ -9,8 +9,13 @@ what the format allows there:
       requires: github          # connector ids, comma-separated
       invocation: manual        # auto (default) or manual
       triggers: build failed, ci red   # phrases that let the chat open it itself
+      title: Triage a failing build    # the name people see on the page (else made from the id)
 
 Claude Code's ``disable-model-invocation: true`` also means manual.
+
+``title`` is the skill's name in plain words for the Customize page (at most
+:data:`MAX_TITLE` characters, one line, no ``<`` or ``>``). It sits under
+``metadata`` because the format's ``name`` must be the folder's hyphenated id.
 
 ``triggers`` are comma-separated, because the format's ``metadata`` holds only
 plain text. Each is a short phrase of lowercase letters and digits, words split
@@ -49,6 +54,7 @@ ALLOWED_FIELDS = frozenset(
 )
 MAX_NAME = 64
 MAX_DESCRIPTION = 1024
+MAX_TITLE = 80
 MAX_BODY_LINES = 500
 MAX_TRIGGERS = 40
 MAX_TRIGGER_CHARS = 40
@@ -97,6 +103,7 @@ def parse_skill(text: str, folder: str, files_print: str) -> Skill:
         requires=_requires(metadata.get("requires")),
         fingerprint=files_print,
         triggers=_triggers(metadata.get("triggers")),
+        title=_title(metadata.get("title")),
     )
 
 
@@ -121,6 +128,18 @@ def _description(value: object) -> str:
         raise ItemError("registry.bad_description", f"the description is over {MAX_DESCRIPTION} characters")
     if "<" in text or ">" in text:
         raise ItemError("registry.bad_description", "the description may not contain '<' or '>'")
+    return text
+
+
+def _title(value: str | None) -> str | None:
+    if value is None or not value.strip():
+        return None
+    text = " ".join(value.split())
+    if len(text) > MAX_TITLE or "<" in text or ">" in text:
+        raise ItemError(
+            "registry.bad_metadata",
+            f"'title' must be one line of at most {MAX_TITLE} characters, without '<' or '>'",
+        )
     return text
 
 

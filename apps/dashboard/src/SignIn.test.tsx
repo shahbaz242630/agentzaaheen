@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import sample from "./contract/sample.json";
+import { formatWhen } from "./format";
+import { DEFAULT_SETTINGS } from "./settings";
 
 const SIGNED = { id: "signed-answer" };
 
@@ -254,7 +256,7 @@ describe("signing in", () => {
     windowsHello();
     render(<App />);
     const notice = await screen.findByRole("note");
-    expect(notice).toHaveTextContent(`A passkey was set up at ${new Date(justNow).toLocaleString()}`);
+    expect(notice).toHaveTextContent(`A passkey was set up on ${formatWhen(justNow, DEFAULT_SETTINGS.time_zone)}`);
     expect(notice).toHaveTextContent("If that wasn't you");
     expect(screen.getByRole("button", { name: "Sign in with Windows Hello" })).toBeEnabled();
   });
