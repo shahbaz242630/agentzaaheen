@@ -1861,14 +1861,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     # ---- lessons agents learn from people's marks (ADR-050 slice 1): proposed by code, decided by a person
     "lesson_round_done": LogEvent(
         "info",
-        what="The daily look at Not important marks in project {project_id} proposed {count} new lesson(s), "
+        what="The daily look at Not important marks in project {project} proposed {count} new lesson(s), "
         "sent {removed} back to wait for a person and asked to retire {checked}.",
         why="People marked emails of one kind Not important often enough (3 separate clicks on 2 days); "
         "nothing changes until an owner or admin accepts a lesson, and a lesson only ever suggests.",
     ),
     "lesson_round_failed": LogEvent(
         "warning",
-        what="The daily look at Not important marks could not run in project {project_id}.",
+        what="The daily look at Not important marks could not run in project {project}.",
         why="It stopped with an unexpected {kind} error; the other projects still ran.",
         next="Nothing to do unless it keeps happening; it runs again tomorrow (check the database is up).",
     ),

@@ -18,11 +18,13 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from uuid import UUID
 
+import pytest
+
 from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
 from agentzaaheen.core.llm_gateway import FixedNames, KnownNames, NameSource
 from agentzaaheen.core.policy import Ledger
 from agentzaaheen.core.policy.lessons import LessonDesk, LessonVerdict
-from agentzaaheen.core.store import AuditRows, Database
+from agentzaaheen.core.store import AuditRows, Database, WorkspaceRow
 from agentzaaheen.core.store.email import EmailMessages
 from agentzaaheen.core.store.email_marks import EmailMark, EmailMarks
 from agentzaaheen.core.store.email_triage import EmailTriageRows
@@ -40,11 +42,13 @@ from tests.integration.test_email_sends import (
 )
 from tests.integration.test_email_store import draft, message
 from tests.integration.test_email_triage_store import classified
+from tests.unit.test_log_door_lines import lines
 
 DAY2 = NOW + timedelta(days=1)
 DAY3 = NOW + timedelta(days=2)
 NEWS = "letters@news.example.com"
 LIST = "<weekly.example.com>"
+ROWS = (WorkspaceRow(SHOP, "shop", "Shop"), WorkspaceRow(NEXT_DOOR, "next-door", "Next door"))
 WORDS = ("alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo")
 
 
@@ -148,10 +152,10 @@ def test_three_clicks_on_two_days_propose_one_candidate_and_never_from_severe_ma
             await _mark(needs, clock, NOW, emails[0], EmailMark.NOT_IMPORTANT)
             await _mark(needs, clock, DAY2, emails[1], EmailMark.NOT_IMPORTANT)
             clock.at = DAY3
-            assert (await lessons.round(SHOP)).proposed == 0  # two clicks: not yet
+            assert (await lessons.round(SHOP, "shop")).proposed == 0  # two clicks: not yet
             third = await _mail(db, WORDS[2])
             await _mark(needs, clock, DAY3, third, EmailMark.NOT_IMPORTANT)
-            done = await lessons.round(SHOP)
+            done = await lessons.round(SHOP, "shop")
             assert done.proposed == 1
             one = await _only(lessons)
             assert (one.status, one.trust, one.clicks, one.days, one.emails) == (
@@ -167,7 +171,7 @@ def test_three_clicks_on_two_days_propose_one_candidate_and_never_from_severe_ma
                 "Not important 3 times on 3 days."
             )
             assert "example" not in one.text
-            assert (await lessons.round(SHOP)).proposed == 0  # one lesson per group
+            assert (await lessons.round(SHOP, "shop")).proposed == 0  # one lesson per group
             verdict, rows = await lessons.evidence(SHOP, ADMIN, one.id)
             assert (verdict, {r.message_id for r in rows}) == (LessonVerdict.DONE, {*emails, third})
             assert await _actions(db) == ["lesson.proposed"]
@@ -192,9 +196,9 @@ def test_a_mark_all_is_one_click_however_many_emails_it_takes(test_db: ScratchDb
             assert pressed.marked == 5
             await _mark(needs, clock, DAY2, await _mail(db, WORDS[5]), EmailMark.NOT_IMPORTANT)
             clock.at = DAY3
-            assert (await lessons.round(SHOP)).proposed == 0  # 6 emails, but only 2 clicks
+            assert (await lessons.round(SHOP, "shop")).proposed == 0  # 6 emails, but only 2 clicks
             await _mark(needs, clock, DAY3, await _mail(db, WORDS[6]), EmailMark.NOT_IMPORTANT)
-            assert (await lessons.round(SHOP)).proposed == 1
+            assert (await lessons.round(SHOP, "shop")).proposed == 1
             one = await _only(lessons)
             assert (one.clicks, one.emails) == (3, 7)
 
@@ -210,7 +214,7 @@ def test_accept_rechecks_and_an_undo_sends_the_lesson_back_to_candidate(test_db:
             lessons, needs = _desks(db, clock, names)
             emails = await _three_clicks(db, needs, clock)
             clock.at = DAY3
-            await lessons.round(SHOP)
+            await lessons.round(SHOP, "shop")
             lesson = await _only(lessons)
             refused = await lessons.accept(SHOP, MEMBER, lesson.id, None)
             assert refused.verdict is LessonVerdict.NOT_ALLOWED
@@ -237,7 +241,7 @@ def test_accept_rechecks_and_an_undo_sends_the_lesson_back_to_candidate(test_db:
             undone = await needs.unmark(SHOP, ADMIN, emails[2], DAY2)
             assert undone.marked == 1
             assert (await _only(lessons)).emails == 2
-            done = await lessons.round(SHOP)
+            done = await lessons.round(SHOP, "shop")
             assert done.back_to_candidate == 1
             assert (await _only(lessons)).status == "candidate"
             gone = await lessons.accept(SHOP, ADMIN, lesson.id, None)
@@ -262,7 +266,7 @@ def test_a_newer_dealt_with_contradicts_and_switch_on_rechecks(test_db: ScratchD
             lessons, needs = _desks(db, clock)
             await _three_clicks(db, needs, clock)
             clock.at = DAY3
-            await lessons.round(SHOP)
+            await lessons.round(SHOP, "shop")
             lesson = await _only(lessons)
             assert (await lessons.accept(SHOP, OWNER, lesson.id, None)).verdict is LessonVerdict.DONE
             assert (await lessons.switch_off(SHOP, OWNER, lesson.id)).verdict is LessonVerdict.DONE
@@ -277,7 +281,7 @@ def test_a_newer_dealt_with_contradicts_and_switch_on_rechecks(test_db: ScratchD
                 needs, clock, DAY3 + timedelta(days=2), await _mail(db, WORDS[5]), EmailMark.NOT_IMPORTANT
             )
             clock.at = DAY3 + timedelta(days=9)
-            assert (await lessons.round(SHOP)).proposed == 0
+            assert (await lessons.round(SHOP, "shop")).proposed == 0
             assert (await _only(lessons)).status == "set_aside"
             assert (await lessons.set_aside(SHOP, OWNER, lesson.id)).verdict is LessonVerdict.WRONG_STATUS
 
@@ -297,13 +301,13 @@ def test_at_most_three_new_candidates_a_week(test_db: ScratchDb) -> None:
                         needs, clock, NOW + timedelta(days=n % 2, hours=n), email, EmailMark.NOT_IMPORTANT
                     )
             clock.at = DAY3
-            assert await lessons.round_all([SHOP, NEXT_DOOR]) == 3
+            assert await lessons.round_all(ROWS) == 3
             found = await lessons.listed(SHOP, OWNER)
             assert found is not None
             assert sorted(x.clicks for x in found) == [5, 6, 7]  # the most clicked first
-            assert (await lessons.round(SHOP)).proposed == 0  # the week is full
+            assert (await lessons.round(SHOP, "shop")).proposed == 0  # the week is full
             clock.at = DAY3 + timedelta(days=8)
-            assert (await lessons.round(SHOP)).proposed == 2
+            assert (await lessons.round(SHOP, "shop")).proposed == 2
 
     run(body())
 
@@ -316,7 +320,7 @@ def test_suggestions_on_needs_you_mark_it_and_not_this_one(test_db: ScratchDb) -
             lessons, needs = _desks(db, clock)
             await _three_clicks(db, needs, clock)
             clock.at = DAY3
-            await lessons.round(SHOP)
+            await lessons.round(SHOP, "shop")
             lesson = await _only(lessons)
             fresh = [await _mail(db, w) for w in WORDS[3:10]]
             severe = await _mail(db, "severeone", rule_ids=("severe.money",))
@@ -350,10 +354,10 @@ def test_suggestions_on_needs_you_mark_it_and_not_this_one(test_db: ScratchDb) -
             assert (await _only(lessons)).contradicted == 1
             assert await lessons.dismiss(SHOP, ADMIN, lesson.id, other) is LessonVerdict.DONE
             assert await lessons.dismiss(SHOP, ADMIN, UUID(int=5), other) is LessonVerdict.UNKNOWN
-            done = await lessons.round(SHOP)
+            done = await lessons.round(SHOP, "shop")
             assert done.retire_suggested == 1
             assert (await _only(lessons)).retire_suggested
-            assert (await lessons.round(SHOP)).retire_suggested == 0  # asked once
+            assert (await lessons.round(SHOP, "shop")).retire_suggested == 0  # asked once
             assert await lessons.switch_off(SHOP, ADMIN, lesson.id)
             assert await lessons.dismiss(SHOP, ADMIN, lesson.id, shown[3]) is LessonVerdict.WRONG_STATUS
             assert all(r.suggestion is None for r in (await needs.page(SHOP, OWNER)).rows)
@@ -374,12 +378,12 @@ def test_unused_for_90_days_asks_to_retire(test_db: ScratchDb) -> None:
             lessons, needs = _desks(db, clock)
             await _three_clicks(db, needs, clock)
             clock.at = DAY3
-            await lessons.round(SHOP)
+            await lessons.round(SHOP, "shop")
             lesson = await _only(lessons)
             await lessons.accept(SHOP, OWNER, lesson.id, None)
-            assert (await lessons.round(SHOP)).retire_suggested == 0
+            assert (await lessons.round(SHOP, "shop")).retire_suggested == 0
             clock.at = DAY3 + timedelta(days=91)
-            assert (await lessons.round(SHOP)).retire_suggested == 1
+            assert (await lessons.round(SHOP, "shop")).retire_suggested == 1
             # Accepting it again (after a switch off and on) starts fresh.
             await lessons.switch_off(SHOP, OWNER, lesson.id)
             on = await lessons.switch_on(SHOP, OWNER, lesson.id)
@@ -397,7 +401,7 @@ def test_members_read_nothing_delete_and_export_are_audited(test_db: ScratchDb) 
             lessons, needs = _desks(db, clock)
             await _three_clicks(db, needs, clock)
             clock.at = DAY3
-            await lessons.round(SHOP)
+            await lessons.round(SHOP, "shop")
             lesson = await _only(lessons)
             assert await lessons.listed(SHOP, MEMBER) is None
             assert (await lessons.evidence(SHOP, MEMBER, lesson.id))[0] is LessonVerdict.NOT_ALLOWED
@@ -432,7 +436,7 @@ def test_an_unreadable_name_list_refuses_an_edit(test_db: ScratchDb) -> None:
             _, needs = _desks(db, clock)
             await _three_clicks(db, needs, clock)
             clock.at = DAY3
-            await lessons.round(SHOP)
+            await lessons.round(SHOP, "shop")
             lesson = await _only(lessons)
             assert (
                 await lessons.accept(SHOP, OWNER, lesson.id, "Fine words.")
@@ -442,12 +446,15 @@ def test_an_unreadable_name_list_refuses_an_edit(test_db: ScratchDb) -> None:
     run(body())
 
 
-def test_one_workspace_failing_never_stops_the_round() -> None:
+def test_one_workspace_failing_never_stops_the_round(capsys: pytest.CaptureFixture[str]) -> None:
     async def down() -> Database:
         raise RuntimeError("down")
 
     lessons = LessonDesk(down, TENANT, clock=Clock(NOW))
-    assert run(lessons.round_all([SHOP, NEXT_DOOR])) == 0  # each said, none raised
+    assert run(lessons.round_all(ROWS)) == 0  # each said, none raised
+    said = lines(capsys, "lesson_round_failed")
+    assert [line["project"] for line in said] == ["shop", "next-door"]
+    assert "in project shop." in said[0]["what"]  # the address, never the id, in the sentence
 
 
 def test_the_store_changes_nothing_when_nothing_fits(test_db: ScratchDb) -> None:
@@ -458,7 +465,7 @@ def test_the_store_changes_nothing_when_nothing_fits(test_db: ScratchDb) -> None
             lessons, needs = _desks(db, clock)
             await _three_clicks(db, needs, clock)
             clock.at = DAY3
-            await lessons.round(SHOP)
+            await lessons.round(SHOP, "shop")
             lesson = await _only(lessons)
             rows = Lessons(db.scoped(TENANT, SHOP))
             ledger = Ledger(db, TENANT)
