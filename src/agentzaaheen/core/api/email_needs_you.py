@@ -16,7 +16,9 @@ Both routes sit behind the workspace door and name the person acting, so both ar
   and every other email of its repeat group still waiting leave the list and Home's "Action required"
   (:class:`~agentzaaheen.core.store.email_marks.EmailMarks`). The class never changes. Audited
   (``email.marked``) in the same transaction, with the count and the mark, never an address or a subject;
-  a refused mark is audited too.
+  a refused mark is audited too. A row an active lesson matches carries ``suggestion`` (ADR-050 slice 1:
+  L3 only, no ``severe.*`` rule, never the ~10% holdout; the class never changes); "Mark it" is this mark
+  with ``lesson_id``, which records the lesson's use (``lesson.used``).
 - ``.../emails/{id}/unmark``: **Undo** / **Unmark** (``MARK_EMAIL``; migration 0061, the Chairman's ask of
   12 Dec). Undo names the click (``marked_at``, as the mark answered it): only that person's marks of that
   moment come back, never the group's marks of other days. Unmark (no ``marked_at``) takes back the group's
@@ -98,9 +100,11 @@ from agentzaaheen.core.store.email import Mailboxes
 from agentzaaheen.core.store.email_marks import EmailMark, EmailMarks, MarkedGroup
 from agentzaaheen.core.store.email_report import EmailReportRows, NeedsYouGroup, RecentEmail
 from agentzaaheen.core.store.email_sends import EmailSenders
+from agentzaaheen.core.store.lessons import Lessons, Suggestion
 
 AUDIT_ACTION = "email.marked"
 UNMARK_ACTION = "email.unmarked"
+LESSON_USED = "lesson.used"  # "Mark it" on a lesson's suggestion (ADR-050 slice 1)
 TODAY = timedelta(hours=24)  # the mailbox strip's "today"
 RECENT_WINDOW = timedelta(days=7)  # the "Recent emails" list
 SUBJECT_CHARS = 200
@@ -199,6 +203,13 @@ class _View(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class SuggestionOut(_View):
+    """An active lesson matches the email (ADR-050 slice 1): which one, and how many like it were marked."""
+
+    lesson_id: UUID
+    count: int = Field(ge=0)
+
+
 class NeedsYouRowOut(_View):
     """One row of the list: a waiting email, or a group of its repeats (``repeats`` > 1)."""
 
@@ -215,6 +226,7 @@ class NeedsYouRowOut(_View):
     shared: bool = False  # it came to a shared mailbox (ADR-SEC-020)
     shared_reply: bool = False  # a reply can go from that shared mailbox now (ADR-SEC-002 amendment b)
     reply_ready: bool = False  # a reply to it could be sent now: its mailbox has a live sender (amendment d)
+    suggestion: SuggestionOut | None = None  # an active lesson matches it (ADR-050): "Likely not important"
 
 
 class NeedsYouOut(_View):
@@ -352,9 +364,10 @@ class MarkResult:
 
 
 class MarkIn(_View):
-    """The person's mark."""
+    """The person's mark; ``lesson_id`` when they took a lesson's suggestion ("Mark it", ADR-050)."""
 
     mark: EmailMark
+    lesson_id: UUID | None = None
 
 
 class UnmarkIn(_View):
@@ -371,9 +384,15 @@ class EmailNeedsYou(Protocol):
         ...
 
     async def mark(
-        self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
+        self,
+        workspace_id: UUID,
+        principal: Principal,
+        message_id: UUID,
+        mark: EmailMark,
+        *,
+        lesson_id: UUID | None = None,
     ) -> MarkResult:
-        """Mark the email and its repeat group still waiting, if this person may."""
+        """Mark the email and its repeat group still waiting, if this person may (and record "Mark it")."""
         ...
 
     async def unmark(
@@ -462,14 +481,24 @@ class EmailNeedsYouDesk:
             )
         found = await rows.needs_you(since=now - HOME_WAITING_WINDOW)
         state = await _reply_state(scope, ((g.connector, g.mailbox) for g in found.groups))
-        return base.model_copy(
-            update={"total": found.total, "rows": tuple(_row(g, state) for g in found.groups)}
-        )
+        hints = await Lessons(scope).suggestions([g.message_id for g in found.groups])
+        listed = tuple(_row(g, state, hints.get(g.message_id)) for g in found.groups)
+        return base.model_copy(update={"total": found.total, "rows": listed})
 
     async def mark(
-        self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
+        self,
+        workspace_id: UUID,
+        principal: Principal,
+        message_id: UUID,
+        mark: EmailMark,
+        *,
+        lesson_id: UUID | None = None,
     ) -> MarkResult:
-        """Mark the email and the rest of its repeat group still waiting, if this person may (audited)."""
+        """Mark the email and the rest of its repeat group still waiting, if this person may (audited).
+
+        With ``lesson_id`` (the person pressed "Mark it" on a lesson's suggestion, ADR-050) a Not important
+        mark that took also records the lesson's use, once per email (``lesson.used``, audited).
+        """
         now = self._clock()
         db = await self._database()
         ledger = Ledger(db, self._tenant)
@@ -486,12 +515,39 @@ class EmailNeedsYouDesk:
                 self._draft(workspace_id, message_id, mark, verdict, count, principal.actor, now)
             )
 
-        marked = await EmailMarks(db.scoped(self._tenant, workspace_id)).mark_group(
-            message_id, mark, by=principal.actor, at=now, audit=audit
-        )
+        scope = db.scoped(self._tenant, workspace_id)
+        marked = await EmailMarks(scope).mark_group(message_id, mark, by=principal.actor, at=now, audit=audit)
         verdict = MARKED if marked else NOTHING
         self._said(workspace_id, verdict, marked, principal.actor)
+        if lesson_id is not None and marked and mark is EmailMark.NOT_IMPORTANT:
+            await self._used(scope, ledger, workspace_id, lesson_id, message_id, principal.actor, now)
         return MarkResult(verdict, marked, now if marked else None)
+
+    async def _used(  # noqa: PLR0913, PLR0917  # where, the ledger, which lesson and email, who, when
+        self,
+        scope: Scoped,
+        ledger: Ledger,
+        workspace_id: UUID,
+        lesson_id: UUID,
+        message_id: UUID,
+        actor: str,
+        now: datetime,
+    ) -> None:
+        entry = AuditDraft(
+            at=now,
+            actor=actor,
+            action=LESSON_USED,
+            outcome=AuditOutcome.ALLOW,
+            reason_code="lesson.done",
+            correlation_id=uuid4(),
+            project_id=workspace_id,
+            target_ref=f"lesson:{lesson_id}",
+            details={"message": str(message_id)},
+        )
+        used = await Lessons(scope).record_use(
+            lesson_id, message_id, "accepted", by=actor, at=now, audit=ledger.chained(entry)
+        )
+        say(self._log, "lesson_used", actor=actor, project_id=str(workspace_id), count=int(used))
 
     async def unmark(
         self, workspace_id: UUID, principal: Principal, message_id: UUID, marked_at: datetime | None
@@ -626,7 +682,7 @@ class EmailNeedsYouDesk:
         )
 
 
-def _row(group: NeedsYouGroup, state: _ReplyState) -> NeedsYouRowOut:
+def _row(group: NeedsYouGroup, state: _ReplyState, hint: Suggestion | None = None) -> NeedsYouRowOut:
     address = state.addresses.get(group.connector)
     url = open_link(group.connector, group.provider_message_id, address, group.mailbox)
     shown = address if group.mailbox is None else group.mailbox
@@ -644,6 +700,7 @@ def _row(group: NeedsYouGroup, state: _ReplyState) -> NeedsYouRowOut:
         shared=group.mailbox is not None,
         shared_reply=state.shared_reply(group.connector, group.mailbox),
         reply_ready=state.ready(group.connector, group.mailbox),
+        suggestion=None if hint is None else SuggestionOut(lesson_id=hint.lesson_id, count=hint.count),
     )
 
 
@@ -723,7 +780,10 @@ def email_needs_you_routes(
     async def mark_email(workspace: InWorkspace, message_id: UUID, marking: MarkIn) -> NeedsYouOut:
         desk, principal = ready(), acting()
         done = await stored(
-            desk.mark(workspace.workspace_id, principal, message_id, marking.mark), workspace.slug
+            desk.mark(
+                workspace.workspace_id, principal, message_id, marking.mark, lesson_id=marking.lesson_id
+            ),
+            workspace.slug,
         )
         if done.verdict == NOT_ALLOWED:
             raise HTTPException(status_code=403, detail=NOT_ALLOWED)
@@ -802,6 +862,7 @@ __all__ = [
     "NeedsYouRowOut",
     "RecentOut",
     "RecentRowOut",
+    "SuggestionOut",
     "UnmarkIn",
     "email_needs_you_routes",
     "open_link",

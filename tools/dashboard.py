@@ -177,6 +177,7 @@ from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, TimelineControl, data_allowed
 from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
 from agentzaaheen.core.policy.chat_allow import TEST_NOTE, ActionKind
+from agentzaaheen.core.policy.lessons import LessonDesk
 from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
 from agentzaaheen.core.policy.name_check import NameCheck
 from agentzaaheen.core.registry import Registry, load_registry
@@ -224,6 +225,7 @@ from tools.dashboard_knowledge import (
     company_settings,
     knowledge_settings,
 )
+from tools.dashboard_lessons import LessonRounds
 from tools.dashboard_mcp import McpDriftCheck
 from tools.dashboard_members import LaptopMembers
 from tools.dashboard_models import (
@@ -1152,6 +1154,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )
     # Agent chains started on their own schedule, in the settings' time zone (ADR-049 slice c).
     schedules = _chain_schedules(switches, asking, summaries, directory=directory, clock=clock)
+    # What agents learn from Not important marks: proposed daily, decided by a person (ADR-050 slice 1).
+    lessons = (
+        LessonDesk(switches.database, laptop_db.LAPTOP_TENANT, clock=clock, names=switches.name_source)
+        if switches is not None
+        else None
+    )
+    lesson_rounds = LessonRounds(lessons.round_all, directory, clock=clock) if lessons is not None else None
     monitoring = _monitoring(
         switches,
         directory=directory,
@@ -1267,6 +1276,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         chains=_chains(switches, asking, summaries),
         # The Proposals tab's chain results: the Board reviewer's note, then Accept or Set aside (slice d)
         chain_results=DashboardChainResults(switches.chain_results) if switches is not None else None,
+        lessons=lessons,
         summaries=summaries,
         timeline=timeline,
         logs=LogFolder(ns.log_dir.expanduser()) if ns.log_dir is not None else None,
@@ -1367,6 +1377,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                             timeline=timeline,
                             asking=asking,
                             schedules=schedules,
+                            lessons=lesson_rounds,
                         ),
                         wiring,
                     ),
@@ -1391,6 +1402,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 timeline=timeline,
                 asking=asking,
                 schedules=schedules,
+                lessons=lesson_rounds,
             ),
         ),
     )
@@ -1698,6 +1710,7 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     timeline: LaptopTimeline | None = None,
     asking: LaptopAsk | None = None,
     schedules: ChainSchedules | None = None,
+    lessons: LessonRounds | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks.
 
@@ -1706,7 +1719,7 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     """
     every = (
         summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline, asking,
-        schedules,
+        schedules, lessons,
     )  # fmt: skip
     jobs = [job for job in every if job is not None]
     if not jobs:
@@ -1736,6 +1749,7 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     timeline: LaptopTimeline | None = None,
     asking: LaptopAsk | None = None,
     schedules: ChainSchedules | None = None,
+    lessons: LessonRounds | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the agents' tasks, the jobs, the scout, then the database."""
     if switches is None:
@@ -1744,8 +1758,8 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     async def close() -> None:
         # The chain schedules (they queue tasks), the agents' tasks, ... the scout last; then the database.
         jobs = (
-            schedules, asking, timeline, reembed, names, retest, folders, company, drift, docs, sweep,
-            monitoring, summaries, scout,
+            lessons, schedules, asking, timeline, reembed, names, retest, folders, company, drift, docs,
+            sweep, monitoring, summaries, scout,
         )  # fmt: skip
         for job in jobs:
             if job is not None:

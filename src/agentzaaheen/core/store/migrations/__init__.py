@@ -89,6 +89,7 @@ from agentzaaheen.core.store.migrations import (
     m0069_person_reply_drafts,
     m0070_shared_mailbox_names,
     m0071_connector_assignments,
+    m0072_lessons,
 )
 
 
@@ -179,6 +180,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(69, m0069_person_reply_drafts.NAME, m0069_person_reply_drafts.SQL),
     Migration(70, m0070_shared_mailbox_names.NAME, m0070_shared_mailbox_names.SQL),
     Migration(71, m0071_connector_assignments.NAME, m0071_connector_assignments.SQL),
+    Migration(72, m0072_lessons.NAME, m0072_lessons.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
