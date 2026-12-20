@@ -101,6 +101,9 @@ export const ChatAsk = z.strictObject({
   may_always: z.boolean(),
   once_needs_passkey: z.boolean(),
   expires_at: time,
+  // The exact text the action would keep, shown word for word before Allow (the chat's email reply draft, ADR-SEC-002
+  // amendment e). Plain text only, never markup; null: none.
+  quote: z.string().max(8000).nullish(),
 });
 export type ChatAsk = z.infer<typeof ChatAsk>;
 
@@ -494,6 +497,10 @@ export const EmailDraft = z.strictObject({
   edited_by: z.string().nullable(),
   // A person wrote it themselves on the Email tab (ADR-SEC-002 amendment d): their actor ref; null: an agent drafted it.
   written_by: z.string().nullable(),
+  // "chat": the chat wrote it for that person, after their own Allow once (ADR-SEC-002 amendment e); writer_name is
+  // that person's display name, for the "Written by the chat for <person>" badge.
+  via: z.literal("chat").nullish(),
+  writer_name: z.string().nullish(),
   tainted: z.boolean(),
   held: z.boolean(),
   leak_hits: z.array(z.string()),

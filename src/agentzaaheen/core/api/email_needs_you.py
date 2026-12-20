@@ -46,7 +46,7 @@ reply" only when both are true; the draft route (``core.api.email_drafts``) chec
 is offered on every stored email, not only the waiting ones (19 Dec 2026): the "Marked" list's rows carry
 ``reply_ready`` too, and ``.../emails/recent/read`` lists every email received in the last
 :data:`RECENT_WINDOW`, one row each, the newest first (owners and admins, cleaned as the list, with the same
-link), each with ``reply_ready``. One rule decides it for all three lists (:func:`_reply_state`).
+link), each with ``reply_ready``. One rule decides it for all three lists (:func:`reply_state`).
 
 Log lines name codes and counts only.
 """
@@ -318,7 +318,7 @@ class RecentOut(_View):
 
 
 @dataclass(frozen=True)
-class _ReplyState:
+class ReplyState:
     """Where a reply could go now, per connection: the one rule behind every list's ``reply_ready``."""
 
     addresses: Mapping[str, str | None]  # each connection's own mailbox address
@@ -334,7 +334,7 @@ class _ReplyState:
         return connector in self.live and (mailbox is None or self.shared_reply(connector, mailbox))
 
 
-async def _reply_state(scope: Scoped, emails: Iterable[tuple[str, str | None]]) -> _ReplyState:
+async def reply_state(scope: Scoped, emails: Iterable[tuple[str, str | None]]) -> ReplyState:
     """Read, once per connection of ``emails`` (connector, shared mailbox), its address and its sender."""
     found = list(emails)
     mailboxes, senders = Mailboxes(scope), EmailSenders(scope)
@@ -351,7 +351,7 @@ async def _reply_state(scope: Scoped, emails: Iterable[tuple[str, str | None]]) 
         live.add(connector)
         if sender.shared_send and any(c == connector and m is not None for c, m in found):
             shared[connector] = frozenset(row.address for row in await mailboxes.shared(connector))
-    return _ReplyState(addresses, shared, frozenset(live))
+    return ReplyState(addresses, shared, frozenset(live))
 
 
 @dataclass(frozen=True)
@@ -480,7 +480,7 @@ class EmailNeedsYouDesk:
                 update={"may_mark_all": True, "all_waiting": await self._all.counts(scope, now)}
             )
         found = await rows.needs_you(since=now - HOME_WAITING_WINDOW)
-        state = await _reply_state(scope, ((g.connector, g.mailbox) for g in found.groups))
+        state = await reply_state(scope, ((g.connector, g.mailbox) for g in found.groups))
         hints = await Lessons(scope).suggestions([g.message_id for g in found.groups])
         listed = tuple(_row(g, state, hints.get(g.message_id)) for g in found.groups)
         return base.model_copy(update={"total": found.total, "rows": listed})
@@ -599,7 +599,7 @@ class EmailNeedsYouDesk:
         db = await self._database()
         scope = db.scoped(self._tenant, workspace_id)
         found = await EmailMarks(scope).marked(since=self._clock() - HOME_WAITING_WINDOW)
-        state = await _reply_state(scope, ((g.connector, g.mailbox) for g in found.groups))
+        state = await reply_state(scope, ((g.connector, g.mailbox) for g in found.groups))
         rows = tuple(_marked_row(g, state) for g in found.groups)
         return base.model_copy(update={"total": found.total, "rows": rows})
 
@@ -617,7 +617,7 @@ class EmailNeedsYouDesk:
         db = await self._database()
         scope = db.scoped(self._tenant, workspace_id)
         found = await EmailReportRows(scope).recent(since=self._clock() - RECENT_WINDOW)
-        state = await _reply_state(scope, ((e.connector, e.mailbox) for e in found.emails))
+        state = await reply_state(scope, ((e.connector, e.mailbox) for e in found.emails))
         rows = tuple(_recent_row(e, state) for e in found.emails)
         return base.model_copy(update={"total": found.total, "rows": rows})
 
@@ -682,7 +682,7 @@ class EmailNeedsYouDesk:
         )
 
 
-def _row(group: NeedsYouGroup, state: _ReplyState, hint: Suggestion | None = None) -> NeedsYouRowOut:
+def _row(group: NeedsYouGroup, state: ReplyState, hint: Suggestion | None = None) -> NeedsYouRowOut:
     address = state.addresses.get(group.connector)
     url = open_link(group.connector, group.provider_message_id, address, group.mailbox)
     shown = address if group.mailbox is None else group.mailbox
@@ -709,7 +709,7 @@ _CLASSES: Mapping[str, MailClass] = {"L0": "L0", "L1": "L1", "L2": "L2", "L3": "
 _MARKS = frozenset(m.value for m in EmailMark)
 
 
-def _recent_row(email: RecentEmail, state: _ReplyState) -> RecentRowOut:
+def _recent_row(email: RecentEmail, state: ReplyState) -> RecentRowOut:
     address = state.addresses.get(email.connector)
     url = open_link(email.connector, email.provider_message_id, address, email.mailbox)
     shown = address if email.mailbox is None else email.mailbox
@@ -729,7 +729,7 @@ def _recent_row(email: RecentEmail, state: _ReplyState) -> RecentRowOut:
     )
 
 
-def _marked_row(group: MarkedGroup, state: _ReplyState) -> MarkedRowOut:
+def _marked_row(group: MarkedGroup, state: ReplyState) -> MarkedRowOut:
     return MarkedRowOut(
         id=group.message_id,
         mail_class="L4" if group.mail_class == "L4" else "L3",
@@ -862,10 +862,12 @@ __all__ = [
     "NeedsYouRowOut",
     "RecentOut",
     "RecentRowOut",
+    "ReplyState",
     "SuggestionOut",
     "UnmarkIn",
     "email_needs_you_routes",
     "open_link",
     "personal_microsoft",
+    "reply_state",
     "why_flagged",
 ]

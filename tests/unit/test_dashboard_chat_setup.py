@@ -17,6 +17,7 @@ from agentzaaheen.core.api.email_needs_you import NOT_ALLOWED
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.chat_manage import AGENT_CAPS, AGENT_SWITCH, EMAIL_MARK, WaitingEmail
+from agentzaaheen.core.policy.chat_reply import EMAIL_REPLY_DRAFT, ReplyEmail
 from agentzaaheen.core.policy.chat_setup import AGENT_ADD, CONNECT_OPEN, PROJECT_CREATE
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.registry.roles import load_roles
@@ -46,6 +47,10 @@ class _Projects:
 @dataclass
 class _Switches:
     projects: _Projects = field(default_factory=_Projects)
+    drafts: object = None
+
+    async def email_drafts(self) -> object:
+        return self.drafts
 
     async def database(self) -> object:
         return _Database()
@@ -107,6 +112,7 @@ def test_the_kinds_are_the_setup_helpers(tmp_path: Path) -> None:
         AGENT_SWITCH,
         AGENT_CAPS,
         EMAIL_MARK,
+        EMAIL_REPLY_DRAFT,
     ]
     assert [p.id for p in doors.library().packs] == ["monitoring"]
 
@@ -157,3 +163,89 @@ def test_bound_doors_read_and_mark_emails_as_the_email_tab_does(
     assert marked.marks == [(SHOP.workspace_id, ADMIN.actor, MAIL, EmailMark.DEALT_WITH)]
     doors._emails = cast(Any, _Desk(NOT_ALLOWED))
     assert asyncio.run(doors.mark_email(SHOP.workspace_id, ADMIN, MAIL, EmailMark.DEALT_WITH)) is None
+
+
+# ---- the chat's reply draft (ADR-SEC-002 amendment e) ------------------------------------------------------
+
+LIVE = UUID("00000000-0000-4000-8000-0000000064c4")
+SHARED = UUID("00000000-0000-4000-8000-0000000064c5")
+NO_SENDER = UUID("00000000-0000-4000-8000-0000000064c6")
+
+
+def _recent(
+    message_id: UUID, connector: str, mailbox: str | None, *, subject: str = "Order <b>help</b>"
+) -> Any:
+    return SimpleNamespace(
+        message_id=message_id,
+        connector=connector,
+        mailbox=mailbox,
+        received_at=NOW,
+        sender="jane@example.com",
+        subject=subject,
+    )
+
+
+@dataclass
+class _Recent:
+    scope: object
+    asked: list[datetime] = field(default_factory=list)
+
+    async def recent(self, *, since: datetime) -> Any:
+        self.asked.append(since)
+        emails = (
+            _recent(LIVE, "gmail", None, subject="\u202eOrder <b>help</b>"),
+            _recent(SHARED, "outlook", "team@example.com", subject=""),
+            _recent(NO_SENDER, "imap", None),
+        )
+        return SimpleNamespace(emails=emails, total=3)
+
+
+@dataclass
+class _State:
+    """The Email tab's reply rule, as a stand-in: gmail and outlook's shared mailbox can send; imap can't."""
+
+    addresses: dict[str, str | None] = field(
+        default_factory=lambda: {"gmail": "support@example.com", "outlook": None, "imap": None}
+    )
+
+    def ready(self, connector: str, mailbox: str | None) -> bool:
+        return connector in {"gmail", "outlook"}
+
+
+@dataclass
+class _Drafts:
+    calls: list[tuple[UUID, UUID, str, str, str | None]] = field(default_factory=list)
+
+    async def write(
+        self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal, *, via: str | None = None
+    ) -> Any:
+        self.calls.append((workspace_id, email_id, body, principal.actor, via))
+        return SimpleNamespace(
+            verdict=SimpleNamespace(value="email_draft.bad_body"), detail="email.not_plain_text"
+        )
+
+
+def test_bound_doors_list_only_emails_a_reply_can_go_to_and_write_through_the_email_tab(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def state(scope: object, emails: Any) -> _State:
+        assert {c for c, _ in emails} == {"gmail", "outlook", "imap"}
+        return _State()
+
+    monkeypatch.setattr(dashboard_chat_setup, "EmailReportRows", _Recent)
+    monkeypatch.setattr(dashboard_chat_setup, "reply_state", state)
+    doors = LaptopSetupDoors(load_roles(tmp_path), lambda: NOW)
+    drafts = _Drafts()
+    switches = _Switches()
+    switches.drafts = drafts
+    doors.bind_switches(cast(LaptopSwitches, switches))
+    emails = asyncio.run(doors.reply_emails(SHOP.workspace_id))
+    assert emails == [
+        # The subject cleaned to one plain line (no markup, no control or format characters).
+        ReplyEmail(LIVE, NOW, "jane@example.com", "Order help", "support@example.com"),
+        # A shared mailbox's email is answered from that mailbox.
+        ReplyEmail(SHARED, NOW, "jane@example.com", "(no subject)", "team@example.com"),
+    ]
+    said = asyncio.run(doors.write_reply(SHOP.workspace_id, ADMIN, LIVE, "Hello."))
+    assert said == ("email_draft.bad_body", "email.not_plain_text")
+    assert drafts.calls == [(SHOP.workspace_id, LIVE, "Hello.", ADMIN.actor, "chat")]

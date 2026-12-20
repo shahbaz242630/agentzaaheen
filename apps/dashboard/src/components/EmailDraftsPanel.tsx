@@ -343,7 +343,9 @@ function DraftItem({ draft, checkOn, names, busy, canSend, onSend, onCopy, onEdi
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[13px] font-medium text-ink">Reply to {draft.to}</span>
           {draft.written_by !== null && (
-            <span className="rounded border border-line-strong bg-well px-2 py-px text-xs text-body">Written by a person</span>
+            <span className="rounded border border-line-strong bg-well px-2 py-px text-xs text-body">
+              {draft.via === "chat" ? `Written by the chat for ${draft.writer_name ?? "a person"}` : "Written by a person"}
+            </span>
           )}
           {draft.edited_by !== null && (
             <span className="rounded border border-line-strong bg-well px-2 py-px text-xs text-body">Edited by a person</span>

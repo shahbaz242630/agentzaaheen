@@ -48,6 +48,12 @@ model adds one typed value after a ``/``, checked by ``accepts``: an agent's
 new cap) and ``resolve_by`` (a kind's own way to read the model's words, e.g.
 an email's place on the Needs you list).
 
+The chat's reply draft (ADR-SEC-002 amendment e, ``policy.chat_reply``) adds
+two: ``texts`` (the target is ``<choice>/<free text>``: the choice must be on
+the closed list, and the text, kept exactly as the model wrote it, is checked
+by ``accepts``: the reply's body) and ``quote`` (the exact text the card shows
+word for word before Allow, outside the card's own words).
+
 **The prompt never lists the choices.** An offered tool is described once (its
 ``hint``); the model writes free text (``shop/sales``, ``Shop / Sales``, or just
 ``sales`` in Shop's chat) and :meth:`ActionKind.resolve` matches it against the
@@ -191,6 +197,8 @@ class ActionKind:
     stems: bool = False
     resolve_by: ResolveBy | None = None
     example: tuple[str, str] | None = None  # (what a person asks, the arg): shown to the model as a block
+    texts: bool = False  # the target is ``<choice>/<free text>`` (the choice listed, the text ``accepts``'s)
+    quote: Callable[[str], str | None] | None = None  # the exact text the card shows word for word
 
     @property
     def operations(self) -> tuple[Operation, ...]:
@@ -222,7 +230,7 @@ class ActionKind:
         if found:
             some = " | ".join(found[:MAX_SUGGESTIONS])
             return None, f"'{echo}' fits more than one choice: {some}. Say which. Nothing was asked."
-        if self.accepts is not None and not self.stems and self.accepts(words):
+        if self.accepts is not None and not self.stems and not self.texts and self.accepts(words):
             return words, ""  # a typed value (a new project's name): checked as the form checks it
         near = difflib.get_close_matches(plain(words), choices, n=MAX_SUGGESTIONS, cutoff=0.5)
         if self.resolve_by is not None or not near:
@@ -255,7 +263,14 @@ class ActionKind:
         if self.stems:
             stem, sep, _ = target.rpartition(STEM)
             return bool(sep) and stem in choices and self.accepts is not None and self.accepts(target)
+        if self.texts:  # ``<choice>/<text>``: the choice on the list, the text checked as a whole
+            listed = any(target.startswith(choice + STEM) for choice in choices)
+            return listed and self.accepts is not None and self.accepts(target)
         return target in choices or (self.accepts is not None and self.accepts(target))
+
+    def quoted(self, target: str) -> str | None:
+        """The exact text the card shows word for word for ``target`` (``None``: none)."""
+        return None if self.quote is None else self.quote(target)
 
     @property
     def may_always(self) -> bool:
@@ -299,7 +314,7 @@ class ActionKind:
             if principal is None or principal.user_id is None:
                 return None
             choices = await offer(principal, chat)
-            if choices is None or (not choices and (self.accepts is None or self.stems)):
+            if choices is None or (not choices and (self.accepts is None or self.stems or self.texts)):
                 return None
             # Described once, never with every choice listed: the model's words are matched to the list.
             return replace(

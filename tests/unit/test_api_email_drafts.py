@@ -269,6 +269,29 @@ def test_a_persons_reply_names_its_writer_on_the_page() -> None:
     assert (out.written_by, out.edited_by) == (OWNER.actor, None)
 
 
+def test_a_reply_the_chat_wrote_names_the_person_it_wrote_for() -> None:
+    def action(payload: dict[str, object]) -> Action:
+        return Action(
+            tenant_id=OTHER, project_id=OTHER, run_id=None, tool="email.draft", level=ActionLevel.DRAFT,
+            payload={"body": "Hello, thanks.", "to": "c@example.com", "written_by": OWNER.actor, **payload},
+            target_kind="email_thread", target_ref=str(DRAFT), data_classes=(DataClass.CUSTOMER_PII,),
+            leak_check_passed=True, idempotency_key="chat", tainted=True,
+        )  # fmt: skip
+
+    names = KnownNames.of([], lambda text: text.encode())
+    out = _draft_out(action({"via": "chat"}), None, names, {OWNER.actor: "Sam Example"})
+    assert (out.written_by, out.via, out.writer_name, out.tainted) == (
+        OWNER.actor,
+        "chat",
+        "Sam Example",
+        True,
+    )
+    unnamed = _draft_out(action({"via": "chat"}), None, names, {})
+    assert (unnamed.via, unnamed.writer_name) == ("chat", None)  # the page then says "a person"
+    other = _draft_out(action({"via": "somewhere"}), None, names, {OWNER.actor: "Sam Example"})
+    assert (other.via, other.writer_name) == (None, None)  # only our own word counts
+
+
 # ---- the page's leak check knows the name the recipient gave (Chairman, 9 Dec 2026) ---------------------
 
 

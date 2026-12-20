@@ -27,6 +27,12 @@ mailbox (a shared mailbox's email: one added with "Also reply from shared mailbo
 listed), else nothing is kept and the page says to add a sender first. It leaves only through approve and
 send (one passkey, one email, every rule again); the writer may approve it themselves.
 
+**The chat writes it** (ADR-SEC-002 amendment e, 20 Dec 2026): the chat's ``email.reply_draft`` kind
+(``core.policy.chat_reply``), after the person's own Allow once, calls the same :meth:`EmailDraftDesk.write`
+with ``via="chat"``: the same rules, the same lock (re-checked here), ``written_by`` that person, plus
+``via: chat`` in the payload, and **tainted** (a model wrote it, after an outsider's words). The page says
+"Written by the chat for <person>" (``via`` and ``writer_name``, the person's display name read here).
+
 The Agents tab's grant (``.../agents/{id}/email-draft``) is signed with the
 person's passkey for that agent and ``email.draft`` (:mod:`~agentzaaheen.core.policy.tool_grants`);
 taking it away (``.../email-draft/remove``) is done at once.
@@ -45,7 +51,7 @@ Audit entries name references and codes only: ``email.draft_edited``,
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -67,6 +73,7 @@ from agentzaaheen.core.policy import (
     Operation,
     Principal,
     authorize,
+    display_names,
 )
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT, EMAIL_THREAD, MAX_DRAFT_CHARS, body_problem
 from agentzaaheen.core.policy.reply_names import NoNamesConfirmed, ReplyNames, ReplyNamesState, reply_names
@@ -80,6 +87,7 @@ from agentzaaheen.core.store.email_triage import EmailForReview, EmailTriageRows
 from agentzaaheen.core.store.tool_grants import ToolGrant
 
 MAX_DRAFTS_SHOWN = 50
+VIA_CHAT = "chat"  # a reply the chat wrote for a person (ADR-SEC-002 amendment e)
 SENDING_LATER = (
     "Approve and send needs a sender added to this mailbox on the Connectors tab; without one, copy the "
     "text and send it yourself from Gmail or Outlook."
@@ -142,6 +150,8 @@ class DraftOut(_View):
     body: str
     edited_by: str | None
     written_by: str | None = None  # a person wrote it themselves (``user:<uuid>``); None: an agent drafted it
+    via: str | None = None  # "chat": the chat wrote it for ``written_by`` (ADR-SEC-002 amendment e)
+    writer_name: str | None = None  # ``written_by``'s display name, for the page's badge
     tainted: bool
     held: bool  # it failed the leak check when it was made: never copied or sent
     leak_hits: tuple[str, ...]  # the kinds found now (never the text)
@@ -259,10 +269,11 @@ class EmailDraftDesk:
         actions = await records.actions([ActionStatus.PROPOSED], limit=MAX_DRAFTS_SHOWN, kind=EMAIL_THREAD)
         emails = await self._emails(workspace_id)
         names = await self._reply_names()
+        writers = await self._writers(actions)
         drafts = []
         for action in actions:
             email = await emails.one(UUID(action.target_ref)) if _is_uuid(action.target_ref) else None
-            drafts.append(_draft_out(action, email, names.names))
+            drafts.append(_draft_out(action, email, names.names, writers))
         check_on = self._name_check() if self._name_check is not None else self._names is not None
         return EmailDraftsOut(
             waiting=waiting,
@@ -272,6 +283,12 @@ class EmailDraftDesk:
             names=names.state.value,
             no_names_at=names.confirmed_at if names.state is ReplyNamesState.CONFIRMED_NONE else None,
         )
+
+    async def _writers(self, actions: Sequence[Action]) -> Mapping[str, str]:
+        """The display names of the people the chat wrote drafts for (read only when there is one)."""
+        if not any(a.payload.get("via") == VIA_CHAT for a in actions):
+            return {}
+        return await display_names(await self._database(), self._tenant)
 
     async def _draft(self, workspace_id: UUID, action_id: UUID) -> tuple[Records, Action | None]:
         records = await self._records(workspace_id)
@@ -314,6 +331,8 @@ class EmailDraftDesk:
         writer = action.payload.get("written_by")
         if isinstance(writer, str):  # a person's own reply stays theirs: it names no run (migration 0069)
             payload["written_by"] = writer
+        if action.payload.get("via") == VIA_CHAT:  # and one the chat wrote still says so
+            payload["via"] = VIA_CHAT
         said = hashlib.sha256(f"{principal.actor}\n{body}".encode()).hexdigest()[:32]
         edited, _check = checked_action(
             tenant_id=self._tenant,
@@ -336,16 +355,29 @@ class EmailDraftDesk:
         say(self._log, "email_draft_edited", outcome="ready" if edited.leak_check_passed else "held")
         return DraftStep(DraftVerdict.EDITED, new_id=edited.id)
 
-    async def write(self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal) -> DraftStep:
-        """A person's own reply to one stored email, kept as a draft for approve and send (amendment d)."""
+    async def write(  # where, which email, the words, who, and through what
+        self,
+        workspace_id: UUID,
+        email_id: UUID,
+        body: str,
+        principal: Principal,
+        *,
+        via: str | None = None,
+    ) -> DraftStep:
+        """A person's own reply to one stored email, kept as a draft for approve and send (amendment d).
+
+        ``via="chat"``: the chat wrote the words for that person, after their own Allow once (amendment e):
+        the same rules, marked ``via: chat`` and tainted.
+        """
         now = self._clock()
-        step = await self._written(workspace_id, email_id, body, principal)
+        chat = via == VIA_CHAT
+        step = await self._written(workspace_id, email_id, body, principal, chat=chat)
         what = "email.reply_written"
-        await self._audit(what, step, workspace_id, email_id, principal, now, "email_message")
+        await self._audit(what, step, workspace_id, email_id, principal, now, "email_message", via=via)
         return step
 
-    async def _written(
-        self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal
+    async def _written(  # where, which email, the words, who, and whether the chat wrote it
+        self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal, *, chat: bool
     ) -> DraftStep:
         if not self._may(principal, Operation.WRITE_EMAIL_REPLY):
             return DraftStep(DraftVerdict.NOT_ALLOWED)
@@ -361,6 +393,8 @@ class EmailDraftDesk:
         # The recipient is the stored email's sender (code); the thread and the mailbox the reply goes from
         # are read from the stored email again at send. The request gives the words only.
         payload: dict[str, object] = {"body": body, "to": email.sender, "written_by": principal.actor}
+        if chat:
+            payload["via"] = VIA_CHAT
         said = hashlib.sha256(f"{principal.actor}\n{body}".encode()).hexdigest()[:32]
         written, _check = checked_action(
             tenant_id=self._tenant,
@@ -372,13 +406,18 @@ class EmailDraftDesk:
             target_kind=EMAIL_THREAD,
             target_ref=str(email.id),
             data_classes=[DataClass.CUSTOMER_PII],
-            idempotency_key=f"write:{email.id}:{said}",
+            idempotency_key=f"{'chat' if chat else 'write'}:{email.id}:{said}",
             names=(await self._reply_names()).names,
+            tainted=chat,  # a model wrote these words, after reading an outsider's (amendment e)
             customer=CustomerScope(email.sender, email.sender_name),  # both read from the stored email
         )
         if not await (await self._records(workspace_id)).add_action(written):
             return DraftStep(DraftVerdict.ALREADY_DECIDED)  # the same words for that email are already kept
-        say(self._log, "email_reply_written", outcome="ready" if written.leak_check_passed else "held")
+        outcome = "ready" if written.leak_check_passed else "held"
+        if chat:
+            say(self._log, "chat_reply_written", outcome=outcome)
+        else:
+            say(self._log, "email_reply_written", outcome=outcome)
         return DraftStep(DraftVerdict.WRITTEN, new_id=written.id)
 
     async def _no_sender(self, workspace_id: UUID, email: EmailForReview) -> DraftVerdict | None:
@@ -435,10 +474,14 @@ class EmailDraftDesk:
         principal: Principal,
         now: datetime,
         kind: str = "action",
+        *,
+        via: str | None = None,
     ) -> None:
         say(self._log, "email_draft_decided", action=what, verdict=step.verdict.value, reason=step.detail)
         good = step.verdict in _DONE
         details: dict[str, str | int | bool | None] = {"verdict": step.verdict.value, "rule": step.detail}
+        if via is not None:
+            details["via"] = via
         if step.new_id is not None:
             details["new_action_id"] = str(step.new_id)
         if step.verdict is DraftVerdict.COPIED:
@@ -466,11 +509,17 @@ def _is_uuid(text: str) -> bool:
     return True
 
 
-def _draft_out(action: Action, email: EmailForReview | None, names: KnownNames | None) -> DraftOut:
+def _draft_out(
+    action: Action,
+    email: EmailForReview | None,
+    names: KnownNames | None,
+    writers: Mapping[str, str] | None = None,
+) -> DraftOut:
     body = action.payload.get("body")
     to = action.payload.get("to")
     edited_by = action.payload.get("edited_by")
     written_by = action.payload.get("written_by")
+    via = VIA_CHAT if action.payload.get("via") == VIA_CHAT else None
     text, recipient = (body if isinstance(body, str) else ""), (to if isinstance(to, str) else "")
     own_name = None if email is None else email.sender_name  # from the stored email, never the page
     found = reply_leak_check([text, recipient], recipient, names, own_name) if recipient else None
@@ -482,6 +531,8 @@ def _draft_out(action: Action, email: EmailForReview | None, names: KnownNames |
         body=text,
         edited_by=edited_by if isinstance(edited_by, str) else None,
         written_by=written_by if isinstance(written_by, str) else None,
+        via=via,
+        writer_name=(writers or {}).get(written_by) if via and isinstance(written_by, str) else None,
         tainted=action.tainted,
         # Held when it was made, or held now: no usable name list (none, an unconfirmed empty one, unread).
         held=not action.leak_check_passed or names is None,
@@ -506,7 +557,7 @@ class EmailDraftPages(Protocol):
         ...
 
     async def write(self, workspace_id: UUID, email_id: UUID, body: str, principal: Principal) -> DraftStep:
-        """A person's own reply to one stored email, kept as a draft."""
+        """A person's own reply to one stored email, kept as a draft (the route never says ``via``)."""
         ...
 
     async def copied(self, workspace_id: UUID, action_id: UUID, principal: Principal) -> DraftStep:
@@ -657,6 +708,7 @@ def email_draft_routes(
 
 __all__ = [
     "SENDING_LATER",
+    "VIA_CHAT",
     "DraftGrants",
     "DraftStep",
     "DraftVerdict",
