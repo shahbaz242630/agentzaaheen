@@ -18,18 +18,17 @@ Every sender is on example.com, example.org or example.net; there are no names, 
 says ``demo_seed: true`` (the audit log is append-only and chained, so that mark cannot be added later). Any
 other project, and an address used before (addresses are never reused), is refused.
 
-``--remove`` archives and erases the demo project through the normal rules (``core.policy.workspaces``),
-as the person running it. The database asks for a passkey step-up on both; the terminal has none, so the
-time of the run stands in for it and a ``demo_seed.removed`` entry says so (``via: terminal``,
-``passkey: false``). Whoever can run this with the database's credentials already holds the database.
+It never removes anything: removing needs the owner's passkey, which a terminal does not have.
 
 The person is the tenant's first owner, or ``--person USER_ID`` (an owner). Every step is audited like the
 real one and logged in plain words. If the dashboard is running, restart it to see a new project.
 
 Usage:
     python -m tools.demo_seed --workspace SLUG --company "Made-up Co" [--days 5] [--person USER_ID]
-    python -m tools.demo_seed --workspace SLUG --remove [--person USER_ID]
-    add --from-credentials to either on the server (systemd-run with the service's credentials)
+    add --from-credentials on the server (systemd-run with the service's credentials)
+
+To remove the demo project, archive and delete it from its page in the dashboard (needs the owner's
+passkey).
 """
 
 from __future__ import annotations
@@ -48,10 +47,10 @@ from uuid import UUID, uuid4
 from pydantic import SecretStr
 
 from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
-from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Channel, Ledger, Principal, Role
+from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger, Principal, Role
 from agentzaaheen.core.policy.lessons import LessonDesk
 from agentzaaheen.core.policy.principal import owner_of, principal_of
-from agentzaaheen.core.policy.workspaces import MAX_NAME, LifecycleVerdict, WorkspaceControl, slug_of
+from agentzaaheen.core.policy.workspaces import MAX_NAME, LifecycleVerdict, slug_of
 from agentzaaheen.core.runner.email_triage import StoreTriage, TriageJob
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.sdk.email import MailMessage
@@ -79,6 +78,10 @@ CONNECTOR = "gmail"
 ADDED = "workspaces.add"  # the normal path's action: its details say demo_seed
 MIN_DAYS, MAX_DAYS = 2, 7  # marks on two days at least; the Needs you list shows the last 7 days
 LIST = "<weekly.trade-news.example.net>"  # the trade newsletter's List-Id
+REMOVE_HINT = (
+    "To remove the demo project, archive and delete it from its page in the dashboard (needs the owner's "
+    "passkey)."
+)
 OFFERS = 4  # the supplier's weekly offers, each marked Not important in its own click
 
 
@@ -180,7 +183,7 @@ def planned(company: str, now: datetime, days: int) -> list[Planned]:
 
 
 class DemoSeed:
-    """Seeds and removes the demo project of one tenant, as one person (an owner)."""
+    """Seeds the demo project of one tenant, as one person (an owner)."""
 
     def __init__(self, db: Database, tenant_id: UUID, person: Principal, *, clock: Clock) -> None:
         self._db = db
@@ -234,7 +237,7 @@ class DemoSeed:
             )
         elif state != "active":
             raise self._refuse(
-                slug, "demo_seed.archived", "that demo project is archived; remove it with --remove"
+                slug, "demo_seed.archived", "that demo project is archived; delete it from the dashboard"
             )
         emails, clicks = await self._play(found, planned(name, self._clock(), days))
         now = self._clock()
@@ -305,33 +308,6 @@ class DemoSeed:
                                EmailMark.NOT_IMPORTANT)  # fmt: skip
         return 1 if done.marked else 0
 
-    # ---- removing ----------------------------------------------------------------------------------------
-
-    async def remove(self, slug: str) -> LifecycleVerdict:
-        """Archive (if active) and erase this tool's demo project, through the normal rules."""
-        found, state = await self._found(slug)
-        if found is None or not await self._ours(found.workspace_id):
-            raise self._refuse(
-                slug, "demo_seed.not_ours", "there is no demo project of this tool at that address"
-            )
-        control = WorkspaceControl(self._db, self._tenant, self._clock)
-        archived = LifecycleVerdict.NOT_ACTIVE
-        if state == "active":
-            removal = await control.archive(
-                found.workspace_id,
-                principal=self._person,
-                channel=Channel.DASHBOARD,
-                step_up_at=self._clock(),
-            )
-            archived = removal.verdict
-        erased = await control.erase(
-            found.workspace_id, principal=self._person, channel=Channel.DASHBOARD, step_up_at=self._clock()
-        )
-        await self._audit("demo_seed.removed", found.workspace_id, via="terminal", passkey=False,
-                          archive=archived.value, erase=erased.value)  # fmt: skip
-        say(self._log, "demo_seed_removed", project=slug, verdict=erased.value)
-        return erased
-
     # ---- audit -------------------------------------------------------------------------------------------
 
     async def _audit(self, action: str, workspace_id: UUID, **details: str | int | bool | None) -> None:
@@ -373,30 +349,26 @@ async def person_of(db: Database, tenant_id: UUID, user_id: UUID | None) -> Prin
 
 
 async def run_seed(url: SecretStr, ns: argparse.Namespace, *, tenant: UUID, clock: Clock) -> list[str]:
-    """The lines to print after seeding or removing (refusals raise :class:`Refused`)."""
+    """The lines to print after seeding (refusals raise :class:`Refused`)."""
     db = await Database.open(DatabaseSettings(dsn=url, min_size=1, max_size=4))
     try:
         seed = DemoSeed(db, tenant, await person_of(db, tenant, ns.person), clock=clock)
-        if ns.remove:
-            verdict = await seed.remove(ns.workspace)
-            if verdict is not LifecycleVerdict.DONE:
-                return [f"demo-seed: {ns.workspace} could not be erased ({verdict.value})."]
-            return [
-                f"demo-seed: the demo project {ns.workspace} was archived and erased; its address stays used."
-            ]
         done = await seed.seed(ns.workspace, ns.company, ns.days)
         return [
             f"demo-seed: {'made' if done.created else 'reused'} the demo project {ns.workspace}.",
             f"demo-seed: {done.emails} new made-up email(s), {done.clicks} Not important click(s); "
             f"the lessons round proposed {done.proposed} lesson(s) (see Proposals, Lessons).",
             "demo-seed: restart the dashboard if it is running, so it lists the project.",
+            f"demo-seed: {REMOVE_HINT}",
         ]
     finally:
         await db.close()
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0] if __doc__ else None, epilog=REMOVE_HINT
+    )
     parser.add_argument(
         "--workspace", required=True, help="the demo project's address (lower-case words and -)"
     )
@@ -407,7 +379,6 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--person", type=UUID, default=None, help="the owner's user id (default: the first owner)"
     )
-    parser.add_argument("--remove", action="store_true", help="archive and erase the demo project")
     parser.add_argument(
         "--from-credentials",
         action="store_true",
@@ -437,9 +408,9 @@ def main(  # noqa: PLR0913  # the real world (env, database, clock) is injectabl
     clock: Clock = utc_now,
     tenant: UUID = laptop_db.LAPTOP_TENANT,
 ) -> int:
-    """Seed (or remove) the demo project and say what happened; 1 (after saying why) if it did not."""
+    """Seed the demo project and say what happened; 1 (after saying why) if it did not."""
     ns = _parser().parse_args(argv)
-    if not ns.remove and not ns.company.strip():
+    if not ns.company.strip():
         print("demo-seed: give the made-up company's name with --company.")
         return 1
     outer = os.environ if environ is None else environ
@@ -464,7 +435,7 @@ def main(  # noqa: PLR0913  # the real world (env, database, clock) is injectabl
         return 1
     for line in lines:
         print(line)
-    return 1 if "could not be erased" in lines[0] else 0
+    return 0
 
 
 if __name__ == "__main__":

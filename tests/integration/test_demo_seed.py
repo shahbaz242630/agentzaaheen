@@ -4,7 +4,8 @@
   supplier's offers Not important on separate days and runs the lessons round: one candidate lesson waits.
 - The invoice email asking to pay new bank details is L4, is never marked and is never a lesson's evidence.
 - A project the tool did not make is refused, and nothing in it changes; a run again reuses its own project.
-- ``--remove`` archives and erases it through the normal rules; its address stays used (and refused).
+- It never removes anything (that needs the owner's passkey on the dashboard); an archived demo is refused,
+  and once deleted its address stays used (and refused).
 
 Every address here is on example.com, example.org or example.net; the company is made up.
 """
@@ -163,10 +164,9 @@ def test_a_project_it_did_not_make_is_refused_and_untouched(
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
             seed = DemoSeed(db, TENANT, await person_of(db, TENANT, OWNER_ID), clock=Ticking())
-            for call in (seed.seed("real-shop", COMPANY, 5), seed.remove("real-shop")):
-                with pytest.raises(Refused) as refused:
-                    await call
-                assert refused.value.code == "demo_seed.not_ours"
+            with pytest.raises(Refused) as refused:
+                await seed.seed("real-shop", COMPANY, 5)
+            assert refused.value.code == "demo_seed.not_ours"
             assert await _rows(test_db, _EMAILS, REAL) == []
             assert [w.slug for w in await WorkspaceRows(db.scoped(TENANT)).workspaces()] == ["real-shop"]
             for slug, company, days, code in (
@@ -178,9 +178,6 @@ def test_a_project_it_did_not_make_is_refused_and_untouched(
                 with pytest.raises(Refused) as refused:
                     await seed.seed(slug, company, days)
                 assert refused.value.code == code
-            with pytest.raises(Refused) as refused:
-                await seed.remove("never-made")
-            assert refused.value.code == "demo_seed.not_ours"
 
     run(body())
     said = lines(capsys, "demo_seed_refused")
@@ -190,33 +187,7 @@ def test_a_project_it_did_not_make_is_refused_and_untouched(
     )
 
 
-def test_remove_archives_and_erases_it_and_its_address_stays_used(test_db: ScratchDb) -> None:
-    async def body() -> None:
-        async with open_db(test_db.app_url) as db:
-            seed = DemoSeed(db, TENANT, await person_of(db, TENANT, None), clock=Ticking())
-            ws = (await seed.seed("made-up-shop", COMPANY, 2)).workspace.workspace_id
-            assert await seed.remove("made-up-shop") is LifecycleVerdict.DONE
-            rows = WorkspaceRows(db.scoped(TENANT))
-            assert [w.slug for w in await rows.workspaces()] == ["real-shop"]
-            assert await rows.archived() == []
-            assert await _rows(test_db, _EMAILS, ws) == []  # erased for good
-            audit = [r for r in await AuditRows(db.scoped(TENANT)).all_rows() if r.project_id == ws]
-            assert [r.action for r in audit[-3:]] == [
-                "workspaces.archive",
-                "workspaces.erase",
-                "demo_seed.removed",
-            ]
-            assert audit[-1].details == {
-                "via": "terminal", "passkey": False, "archive": "workspaces.done", "erase": "workspaces.done",
-            }  # fmt: skip
-            with pytest.raises(Refused) as refused:  # an address is never used again
-                await seed.seed("made-up-shop", COMPANY, 2)
-            assert refused.value.code == "demo_seed.not_ours"
-
-    run(body())
-
-
-def test_an_archived_demo_is_erased_and_never_seeded(test_db: ScratchDb) -> None:
+def test_an_archived_or_deleted_demo_is_never_seeded_again(test_db: ScratchDb) -> None:
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
             clock = Ticking()
@@ -231,7 +202,14 @@ def test_an_archived_demo_is_erased_and_never_seeded(test_db: ScratchDb) -> None
             with pytest.raises(Refused) as refused:
                 await seed.seed("made-up-shop", COMPANY, 2)
             assert refused.value.code == "demo_seed.archived"
-            assert await seed.remove("made-up-shop") is LifecycleVerdict.DONE
+            # Deleted from the dashboard (the owner's passkey there): the address is never used again.
+            erased = await control.erase(ws, principal=person, channel=Channel.DASHBOARD, step_up_at=clock())
+            assert erased is LifecycleVerdict.DONE
+            with pytest.raises(Refused) as refused:
+                await seed.seed("made-up-shop", COMPANY, 2)
+            assert refused.value.code == "demo_seed.not_ours"
+            audit = [r.action for r in await AuditRows(db.scoped(TENANT)).all_rows() if r.project_id == ws]
+            assert "demo_seed.removed" not in audit  # the tool itself removed nothing
 
     run(body())
 
@@ -259,17 +237,22 @@ def _main(test_db: ScratchDb, *argv: str) -> int:
     return demo_seed.main(list(argv), prepare=the_test_db, clock=Ticking(), tenant=TENANT, environ={})
 
 
-def test_the_command_seeds_removes_and_says_so(
+def test_the_command_seeds_and_says_how_to_remove_it(
     test_db: ScratchDb, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert _main(test_db, "--workspace", "made-up-shop", "--company", COMPANY, "--days", "3") == 0
     out = capsys.readouterr().out
     assert "made the demo project made-up-shop" in out
     assert "11 new made-up email(s), 4 Not important click(s); the lessons round proposed 1 lesson(s)" in out
+    assert demo_seed.REMOVE_HINT in out
+    assert demo_seed.REMOVE_HINT == (
+        "To remove the demo project, archive and delete it from its page in the dashboard (needs the owner's "
+        "passkey)."
+    )
     assert _main(test_db, "--workspace", "real-shop", "--company", COMPANY) == 1
     assert "refused (demo_seed.not_ours)" in capsys.readouterr().out
-    assert _main(test_db, "--workspace", "made-up-shop", "--remove") == 0
-    assert "was archived and erased" in capsys.readouterr().out
+    with pytest.raises(SystemExit):  # there is no --remove: removing needs the owner's passkey
+        _main(test_db, "--workspace", "made-up-shop", "--remove")
 
 
 def test_the_command_says_why_it_did_not_start(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -280,7 +263,7 @@ def test_the_command_says_why_it_did_not_start(capsys: pytest.CaptureFixture[str
     assert "give the made-up company's name" in capsys.readouterr().out
     assert demo_seed.main(["--workspace", "demo", "--company", COMPANY], prepare=no_db) == 1
     assert "laptop database is not running" in capsys.readouterr().out
-    argv = ["--workspace", "demo", "--remove", "--from-credentials"]
+    argv = ["--workspace", "demo", "--company", COMPANY, "--from-credentials"]
     assert demo_seed.main(argv, environ={}) == 1
     assert "no credentials from systemd" in capsys.readouterr().out
     (tmp_path / server_core.DB_PASSWORD).write_text("", encoding="utf-8")
@@ -298,18 +281,7 @@ def test_from_credentials_uses_the_servers_database(
         asked.append(admin)
         raise StoreError(StoreErrorCode.UNAVAILABLE, "down")
 
-    argv = ["--workspace", "demo", "--remove", "--from-credentials"]
+    argv = ["--workspace", "demo", "--company", COMPANY, "--from-credentials"]
     assert demo_seed.main(argv, environ={server_core.CREDENTIALS: str(tmp_path)}, set_up=set_up) == 1
     assert asked == [server_core.admin_url("pw")]
     assert "the database could not be used (store.unavailable)" in capsys.readouterr().out
-
-
-def test_the_command_says_when_erasing_did_not_happen(
-    monkeypatch: pytest.MonkeyPatch, test_db: ScratchDb, capsys: pytest.CaptureFixture[str]
-) -> None:
-    async def refused_erase(self: DemoSeed, slug: str) -> LifecycleVerdict:
-        return LifecycleVerdict.NOT_ARCHIVED
-
-    monkeypatch.setattr(DemoSeed, "remove", refused_erase)
-    assert _main(test_db, "--workspace", "made-up-shop", "--remove") == 1
-    assert "made-up-shop could not be erased (workspaces.not_archived)" in capsys.readouterr().out

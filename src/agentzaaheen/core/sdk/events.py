@@ -1884,12 +1884,8 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "warning",
         what="The demo seed tool refused project {project} ({code}); nothing was changed.",
         why="It only changes a project it made itself, so a real project is never touched.",
-        next="Choose a new address for the demo project, or remove the old demo first with --remove.",
-    ),
-    "demo_seed_removed": LogEvent(
-        "info",
-        what="The demo seed tool archived and erased the made-up project {project} ({verdict}).",
-        why="Its owner ran it with --remove from the terminal; the audit log keeps the record.",
+        next="Choose a new address for the demo project; to remove an old demo, archive and delete it from "
+        "its page in the dashboard (needs the owner's passkey).",
     ),
     "lesson_round_failed": LogEvent(
         "warning",
