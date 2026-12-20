@@ -44,7 +44,7 @@ export function lessonProblem(failure: unknown, otherwise = "That did not work. 
 
 // A member (403), a server without lessons yet (404) or one started without the database: nothing to show at all,
 // not a failure.
-function hidden(failure: unknown): boolean {
+export function lessonsHidden(failure: unknown): boolean {
   if (!(failure instanceof ApiError)) return false;
   if (failure.status === 403 || failure.status === 404) return true;
   return failure.code !== null && /\.(read_only|not_connected)$/.test(failure.code);
@@ -84,7 +84,7 @@ function useLessons(slug: string): [Load, (data: Lessons) => void, () => Promise
       (failure: unknown) => {
         if (live) {
           setLoad(
-            hidden(failure)
+            lessonsHidden(failure)
               ? { state: "hidden" }
               : { state: "failed", why: lessonProblem(failure, "The lessons could not be read. Please try again.") },
           );
@@ -148,11 +148,25 @@ function Message({ problem, note }: { problem: string | null; note: string | nul
 
 // ---- Proposals tab: the "Lessons" section ----
 
-export function LessonsSection({ slug, name }: { slug: string; name: string }) {
+export function LessonsSection({
+  slug,
+  name,
+  onWaiting,
+}: {
+  slug: string;
+  name: string;
+  // How many candidates wait, told after every read and decision (the Proposals tab's count).
+  onWaiting?: ((n: number) => void) | undefined;
+}) {
   const [load, set, reload] = useLessons(slug);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const waitingNow =
+    load.state === "ready" ? (load.data.may_decide ? load.data.lessons.filter((l) => l.status === "candidate").length : 0) : null;
+  useEffect(() => {
+    if (waitingNow !== null) onWaiting?.(waitingNow);
+  }, [waitingNow, onWaiting]);
 
   if (load.state === "hidden") return null;
   if (load.state === "ready" && !load.data.may_decide) return null;

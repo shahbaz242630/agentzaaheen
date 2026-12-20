@@ -18,10 +18,10 @@ NOW = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
 
 class Rounds:
     def __init__(self) -> None:
-        self.asked: list[list[UUID]] = []
+        self.asked: list[list[WorkspaceRow]] = []
         self.fail = False
 
-    async def __call__(self, workspaces: Sequence[UUID]) -> int:
+    async def __call__(self, workspaces: Sequence[WorkspaceRow]) -> int:
         if self.fail:
             raise RuntimeError("down")
         self.asked.append(list(workspaces))
@@ -38,7 +38,7 @@ def test_each_workspace_once_a_day_and_a_new_day_runs_again() -> None:
     asyncio.run(job.round())  # a workspace added today is still due
     now[0] = NOW + timedelta(days=1)
     asyncio.run(job.round())
-    assert rounds.asked == [[EVA.workspace_id], [SHOP.workspace_id], [EVA.workspace_id, SHOP.workspace_id]]
+    assert rounds.asked == [[EVA], [SHOP], [EVA, SHOP]]
 
 
 def test_a_failed_round_is_said_and_tried_again() -> None:
@@ -63,4 +63,4 @@ def test_start_runs_a_round_and_close_stops_it() -> None:
         await LessonRounds(rounds, WorkspaceDirectory([]), clock=lambda: NOW).close()  # never started
 
     asyncio.run(body())
-    assert rounds.asked == [[EVA.workspace_id]]
+    assert rounds.asked == [[EVA]]

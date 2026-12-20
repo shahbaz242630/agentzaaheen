@@ -32,7 +32,7 @@ from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.lesson_round import NEW_PER_WEEK, SYSTEM, RoundDone, daily_round
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import get_logger, say
-from agentzaaheen.core.store import Database
+from agentzaaheen.core.store import Database, WorkspaceRow
 from agentzaaheen.core.store.lesson_groups import groups_of
 from agentzaaheen.core.store.lessons import EvidenceRow, Lesson, Lessons, LessonStatus
 
@@ -295,8 +295,11 @@ class LessonDesk:
 
     # ---- the daily round -------------------------------------------------------------------------------
 
-    async def round(self, workspace_id: UUID) -> RoundDone:
-        """One workspace's daily round (:func:`~agentzaaheen.core.policy.lesson_round.daily_round`)."""
+    async def round(self, workspace_id: UUID, slug: str) -> RoundDone:
+        """One workspace's daily round (:func:`~agentzaaheen.core.policy.lesson_round.daily_round`).
+
+        ``slug`` is the workspace's address, so the log line names the project in plain words.
+        """
         rows, ledger = await self._rows(workspace_id)
 
         def entry(action: str, lesson_id: UUID, /, **details: int) -> AuditDraft:
@@ -304,19 +307,22 @@ class LessonDesk:
 
         done = await daily_round(rows, ledger, self._clock(), entry)
         say(
-            self._log, "lesson_round_done", project_id=str(workspace_id), count=done.proposed,
+            self._log, "lesson_round_done", project=slug, project_id=str(workspace_id), count=done.proposed,
             removed=done.back_to_candidate, checked=done.retire_suggested,
         )  # fmt: skip
         return done
 
-    async def round_all(self, workspaces: Sequence[UUID]) -> int:
+    async def round_all(self, workspaces: Sequence[WorkspaceRow]) -> int:
         """The daily round in each workspace in turn; one that fails is said and the others still run."""
         proposed = 0
-        for workspace_id in workspaces:
+        for workspace in workspaces:
             try:
-                proposed += (await self.round(workspace_id)).proposed
+                proposed += (await self.round(workspace.workspace_id, workspace.slug)).proposed
             except Exception as exc:  # noqa: BLE001  # one workspace failing must never stop the others
-                say(self._log, "lesson_round_failed", project_id=str(workspace_id), kind=type(exc).__name__)
+                say(
+                    self._log, "lesson_round_failed", project=workspace.slug,
+                    project_id=str(workspace.workspace_id), kind=type(exc).__name__,
+                )  # fmt: skip
         return proposed
 
     # ---- audit and logs --------------------------------------------------------------------------------

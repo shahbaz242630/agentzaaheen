@@ -17,11 +17,12 @@ from uuid import UUID
 
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.sdk import get_logger, say
+from agentzaaheen.core.store import WorkspaceRow
 
 ROUND_FIRST_AFTER_S = 10 * 60.0
 ROUND_EVERY_S = 24 * 60 * 60.0
 
-RoundAll = Callable[[Sequence[UUID]], Awaitable[int]]
+RoundAll = Callable[[Sequence[WorkspaceRow]], Awaitable[int]]
 
 
 class LessonRounds:
@@ -48,7 +49,7 @@ class LessonRounds:
     async def round(self) -> int:
         """One round in each workspace not yet done today; how many lessons it proposed. Never raises."""
         today = self._clock().date()
-        due = [w.workspace_id for w in self._directory.all() if self._done.get(w.workspace_id) != today]
+        due = [w for w in self._directory.all() if self._done.get(w.workspace_id) != today]
         if not due:
             return 0
         try:
@@ -56,8 +57,8 @@ class LessonRounds:
         except Exception as exc:  # noqa: BLE001  # a failed round must never end the daily rounds
             say(self._log, "lessons_daily_failed", kind=type(exc).__name__)
             return 0
-        for workspace_id in due:
-            self._done[workspace_id] = today
+        for workspace in due:
+            self._done[workspace.workspace_id] = today
         return proposed
 
     async def start(self) -> None:

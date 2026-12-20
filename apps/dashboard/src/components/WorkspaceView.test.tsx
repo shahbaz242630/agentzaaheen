@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ProjectDetail, Proposal } from "../api";
+import type { Lesson, ProjectDetail, Proposal } from "../api";
 import { type Tab, WorkspaceView } from "./WorkspaceView";
 
 const DETAIL: ProjectDetail = {
@@ -89,12 +89,38 @@ const WAITING: Proposal = {
   agent: null,
 };
 
+// A made-up lesson waiting for a yes or no (example.com only).
+const CANDIDATE: Lesson = {
+  id: "33333333-2222-4333-8444-555555555555",
+  kind: "email.not_important",
+  text: "Emails sorted as Newsletter, from the same sender domain and mailing list, were marked Not important 3 times on 2 days.",
+  status: "candidate",
+  trust: "trusted",
+  evidence: 3,
+  days: 2,
+  emails: 3,
+  used: 0,
+  helped: 0,
+  contradicted: 0,
+  retire_suggested: false,
+  category: "Newsletter",
+  rule_ids: [],
+  sender_domain: "news.example.com",
+  list_id: null,
+  proposed_at: "2026-12-19T08:00:00Z",
+  decided_by: null,
+  decided_at: null,
+};
+
 // One waiting proposal, two reply drafts (a member's view: the count only) and one chain result waiting for a
-// decision; everything else fails.
-function waitingServer() {
+// decision; the lessons answer ``lessons`` (a 500 when not given); everything else fails.
+function waitingServer(lessons?: [status: number, body: unknown]) {
   vi.stubGlobal(
     "fetch",
     vi.fn((path: string) => {
+      if (path === "/api/workspaces/shop/lessons/read" && lessons !== undefined) {
+        return Promise.resolve(new Response(JSON.stringify(lessons[1]), { status: lessons[0] }));
+      }
       if (path === "/api/workspaces/shop/proposals") {
         return Promise.resolve(new Response(JSON.stringify({ proposals: [WAITING] }), { status: 200 }));
       }
@@ -116,6 +142,39 @@ describe("the Proposals tab", () => {
     render(<Harness />);
     const tab = await screen.findByRole("tab", { name: "Proposals, 4 waiting" });
     expect(tab).toHaveTextContent("4");
+  });
+
+  it("adds the candidate lessons for an owner or admin, never the accepted ones", async () => {
+    const active: Lesson = { ...CANDIDATE, id: "44444444-2222-4333-8444-555555555555", status: "active" };
+    waitingServer([200, { may_decide: true, lessons: [CANDIDATE, active] }]);
+    render(<Harness />);
+    expect(await screen.findByRole("tab", { name: "Proposals, 5 waiting" })).toHaveTextContent("5");
+  });
+
+  it("adds no lessons for a member, who may not read them", async () => {
+    waitingServer([403, { detail: "lesson.not_allowed" }]);
+    render(<Harness />);
+    expect(await screen.findByRole("tab", { name: "Proposals, 4 waiting" })).toBeInTheDocument();
+  });
+
+  it("follows the Lessons section: accepting the last candidate takes it off the count", async () => {
+    const accepted: Lesson = { ...CANDIDATE, status: "active" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        if (path === "/api/workspaces/shop/lessons/read") {
+          return Promise.resolve(new Response(JSON.stringify({ may_decide: true, lessons: [CANDIDATE] }), { status: 200 }));
+        }
+        if (path === `/api/workspaces/shop/lessons/${CANDIDATE.id}/accept`) {
+          return Promise.resolve(new Response(JSON.stringify(accepted), { status: 200 }));
+        }
+        return Promise.resolve(new Response("{}", { status: 500 }));
+      }),
+    );
+    render(<Harness start="proposals" />);
+    expect(await screen.findByRole("tab", { name: "Proposals, 1 waiting" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: /^Accept/ }));
+    expect(await screen.findByRole("tab", { name: "Proposals" })).toHaveTextContent(/^Proposals$/);
   });
 
   it("shows no count when nothing waits, or while it cannot be read", () => {

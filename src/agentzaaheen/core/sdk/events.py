@@ -1861,14 +1861,35 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     # ---- lessons agents learn from people's marks (ADR-050 slice 1): proposed by code, decided by a person
     "lesson_round_done": LogEvent(
         "info",
-        what="The daily look at Not important marks in project {project_id} proposed {count} new lesson(s), "
+        what="The daily look at Not important marks in project {project} proposed {count} new lesson(s), "
         "sent {removed} back to wait for a person and asked to retire {checked}.",
         why="People marked emails of one kind Not important often enough (3 separate clicks on 2 days); "
         "nothing changes until an owner or admin accepts a lesson, and a lesson only ever suggests.",
     ),
+    # ---- the demo seed tool (tools.demo_seed): a made-up project for the championship video, never a real
+    "demo_seed_created": LogEvent(
+        "info",
+        what="The demo seed tool made the made-up project {project} ({actor} ran it).",
+        why="A demo project for the video: a made-up company whose emails are all on example domains; it is "
+        "switched off, has no agents and cannot spend.",
+    ),
+    "demo_seed_filled": LogEvent(
+        "info",
+        what="The demo seed tool put {count} made-up email(s) in project {project} and marked {entries} Not "
+        "important; its lessons round proposed {waiting} lesson(s).",
+        why="The emails went through the real triage rules and the Email tab's own marks, so the lesson "
+        "waits in Proposals like any other.",
+    ),
+    "demo_seed_refused": LogEvent(
+        "warning",
+        what="The demo seed tool refused project {project} ({code}); nothing was changed.",
+        why="It only changes a project it made itself, so a real project is never touched.",
+        next="Choose a new address for the demo project; to remove an old demo, archive and delete it from "
+        "its page in the dashboard (needs the owner's passkey).",
+    ),
     "lesson_round_failed": LogEvent(
         "warning",
-        what="The daily look at Not important marks could not run in project {project_id}.",
+        what="The daily look at Not important marks could not run in project {project}.",
         why="It stopped with an unexpected {kind} error; the other projects still ran.",
         next="Nothing to do unless it keeps happening; it runs again tomorrow (check the database is up).",
     ),
