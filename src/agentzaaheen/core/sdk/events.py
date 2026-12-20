@@ -2617,6 +2617,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "address. The name itself is never logged.",
         next="Nothing to do.",
     ),
+    "email_shared_name_none": LogEvent(
+        "info",
+        what="No display name found yet for one shared mailbox of the {source} connection of {project}.",
+        why="Microsoft gives a shared mailbox's name only on mail sent from it, and none was found in its "
+        "own Sent Items or the signed-in account's; the Email tab shows its address alone.",
+        next="Nothing to do: the name appears after the first reply from that mailbox (asked again in a few "
+        "hours).",
+    ),
     "email_shared_name_unread": LogEvent(
         "info",
         what="Could not read one shared mailbox's display name on the {source} connection ({code}).",

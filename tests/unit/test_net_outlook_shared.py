@@ -206,6 +206,7 @@ def test_a_delta_link_counts_only_for_the_mailbox_being_read(
 # ---- a shared mailbox's display name (migration 0070) ---------------------------------------------------
 
 SENT = "/v1.0/users/help@example.com/mailFolders/sentitems/messages"
+MY_SENT = "/v1.0/me/mailFolders/sentitems/messages"
 
 
 def _sent(*items: object) -> httpx.Response:
@@ -236,15 +237,34 @@ def test_a_shared_mailboxs_name_is_the_from_of_its_own_sent_mail(
     answer: httpx.Response, name: str | None
 ) -> None:
     sent: list[httpx.Request] = []
-    client = graph({SENT: answer}, sent)
+    client = graph({SENT: answer, MY_SENT: _sent()}, sent)
     assert run(client.shared_name(TOKEN, mailbox=HELP)) == name
-    [request] = sent
+    request = sent[0]
+    assert len(sent) == (1 if name else 2)  # no name in its own: the signed-in account's are asked next
     assert request.method == "GET"
     assert (
         request.url.raw_path.split(b"?")[0].decode()
         == "/v1.0/users/help%40example.com/mailFolders/sentitems/messages"
     )
     assert dict(request.url.params) == {"$top": "1", "$select": "from"}  # nothing but who sent it
+
+
+def test_mail_sent_as_it_from_outlook_names_it_from_the_signed_in_accounts_sent_items() -> None:
+    sent: list[httpx.Request] = []
+    client = graph({SENT: _sent(), MY_SENT: _sent(_from("Help Desk Team"))}, sent)
+    assert run(client.shared_name(TOKEN, mailbox=HELP)) == "Help Desk Team"
+    mine = sent[1]
+    assert mine.url.path == MY_SENT
+    assert dict(mine.url.params) == {
+        "$top": "1",
+        "$select": "from",
+        "$filter": "from/emailAddress/address eq 'help@example.com'",
+    }
+
+
+def test_a_message_there_from_someone_else_gives_no_name() -> None:
+    client = graph({SENT: _sent(), MY_SENT: _sent(_from("Me Myself", "me@example.com"))}, [])
+    assert run(client.shared_name(TOKEN, mailbox=HELP)) is None
 
 
 def test_a_refused_name_read_comes_back_as_graphs_status() -> None:
