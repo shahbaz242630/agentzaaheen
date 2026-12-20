@@ -1858,6 +1858,48 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "for a person again ({verdict}).",
         why="They pressed Undo after Mark all; the emails go back on the Needs you list and Action required.",
     ),
+    # ---- lessons agents learn from people's marks (ADR-050 slice 1): proposed by code, decided by a person
+    "lesson_round_done": LogEvent(
+        "info",
+        what="The daily look at Not important marks in project {project_id} proposed {count} new lesson(s), "
+        "sent {removed} back to wait for a person and asked to retire {checked}.",
+        why="People marked emails of one kind Not important often enough (3 separate clicks on 2 days); "
+        "nothing changes until an owner or admin accepts a lesson, and a lesson only ever suggests.",
+    ),
+    "lesson_round_failed": LogEvent(
+        "warning",
+        what="The daily look at Not important marks could not run in project {project_id}.",
+        why="It stopped with an unexpected {kind} error; the other projects still ran.",
+        next="Nothing to do unless it keeps happening; it runs again tomorrow (check the database is up).",
+    ),
+    "lessons_daily_failed": LogEvent(
+        "warning",
+        what="The daily look at Not important marks could not run this time ({kind}).",
+        why="The database or the list of projects did not answer.",
+        next="Nothing to do unless it keeps happening; it is tried again tomorrow.",
+    ),
+    "lesson_decided": LogEvent(
+        "info",
+        what="A person ({actor}) asked for '{action}' on a lesson in project {project_id} ({verdict}).",
+        why="Owners and admins decide what agents learn: accept, edit, set aside, switch off or on, delete, "
+        "export or turn down a suggestion; every decision is audited.",
+    ),
+    "lesson_used": LogEvent(
+        "info",
+        what="A person ({actor}) took a lesson's suggestion in project {project_id}: {count} use recorded.",
+        why="They pressed Mark it on a Likely not important suggestion; a use counts once per email.",
+    ),
+    "lesson_names_unreadable": LogEvent(
+        "warning",
+        what="An edited lesson was refused because the customer-name list could not be read.",
+        why="Every edited lesson is checked for customer names first; without the list it cannot be checked.",
+        next="Try again in a moment; if it keeps happening, check the laptop database is running.",
+    ),
+    "lessons_not_read": LogEvent(
+        "warning",
+        what="Could not read or change the lessons of the {workspace} workspace: {said}",
+        explains="code",
+    ),
     "email_needs_you_not_read": LogEvent(
         "warning",
         what="Could not read or mark the Email tab's waiting emails in the {workspace} workspace: {said}",

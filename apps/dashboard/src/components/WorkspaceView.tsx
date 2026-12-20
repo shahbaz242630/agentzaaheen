@@ -11,6 +11,7 @@ import { HEALTH, HEALTH_STATUS } from "./health";
 import { StatusChip } from "./ui/StatusChip";
 import { RemoveButton } from "./RemoveProject";
 import { FoldersPanel } from "./FoldersPanel";
+import { LearnedPanel } from "./Lessons";
 import { ProposalsTab, useWaiting, waitingTotal } from "./ProposalsTab";
 import { Panel } from "./ui/Panel";
 import { DailySummaryPanel, TodayChanges } from "./Summaries";
@@ -248,6 +249,8 @@ function Overview({ detail }: { detail: ProjectDetail }) {
           <CardView key={card.id} card={card} />
         ))}
       </div>
+      {/* What the agents learned from the Not important marks (ADR-050): owners and admins only. */}
+      <LearnedPanel key={`learned-${project.id}`} slug={project.id} />
       {/* What went down, came back and changed colour today (V1 review 5); keyed so another project's never shows. */}
       <TodayChanges key={`today-${project.id}`} slug={project.id} />
     </div>

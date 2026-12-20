@@ -105,6 +105,7 @@ from agentzaaheen.core.api.knowledge import (
     KnowledgeSearch,
     no_documents_needed,
 )
+from agentzaaheen.core.api.lessons import LessonsApi, lesson_routes
 from agentzaaheen.core.api.logs import LogReader, log_routes
 from agentzaaheen.core.api.members import MembersApi, member_routes
 from agentzaaheen.core.api.model_hosts import ModelHostsApi, Rereading, model_host_routes
@@ -674,6 +675,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     asking: AgentAsk | None = None,
     chains: AgentChainsApi | None = None,
     chain_results: ChainResultsApi | None = None,
+    lessons: LessonsApi | None = None,
     session: SessionGate | None = None,
     owner: Owner | None = None,
     knowledge: KnowledgeSearch | None = None,
@@ -707,6 +709,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ``agent_states`` tells the chat each project's agents and whether they are on (with a database).
     ``summaries`` keeps each workspace's daily summary and the Board's briefings (with a database).
     ``timeline`` reads each workspace's record of what changed and when (with a database).
+    ``lessons`` lists and decides what agents learned from people's marks (with a database, ADR-050).
     ``logs`` reads the kept log files for the Logs page (with ``--log-dir``); without it the page says
     no logs are kept.
     ``claude_key`` saves the Claude API key into the vault after Windows Hello (with a database);
@@ -874,6 +877,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ask_routes(app, asking, _refuse_foreign)
     chain_routes(app, chains, _refuse_foreign)  # agent chains on the Agents tab (ADR-049 slice b)
     chain_result_routes(app, chain_results, _refuse_foreign)  # chain results on the Proposals tab (slice d)
+    lesson_routes(app, lessons, _refuse_foreign)  # what agents learned from marks (ADR-050 slice 1)
     chat_thread_routes(app, chats, _refuse_foreign)
     settings_routes(app, settings, _refuse_foreign, site_address)
     model_host_routes(app, model_hosts, _refuse_foreign, rereading)

@@ -344,6 +344,24 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
                 " marked_at) VALUES ($1, $2, $3, 'dealt_with', $4, $5)",
                 TENANT, PROJECT, waiting.id, CHAIRMAN, NOW,
             )  # fmt: skip
+            lesson = uuid4()  # and a lesson learned from it, its evidence and one use (0072, ADR-050)
+            await inside.execute(
+                "INSERT INTO agentzaaheen.lessons (tenant_id, project_id, id, kind, group_hash, category,"
+                " rule_ids, text, trust, status, proposed_at, updated_at) VALUES ($1, $2, $3,"
+                " 'email.not_important', $4, 'other', '{}', 'Emails like this were marked Not important.',"
+                " 'trusted', 'candidate', $5, $5)",
+                TENANT, PROJECT, lesson, "b" * 64, NOW,
+            )  # fmt: skip
+            await inside.execute(
+                "INSERT INTO agentzaaheen.lesson_evidence (tenant_id, project_id, lesson_id, message_id,"
+                " marked_by, marked_at) VALUES ($1, $2, $3, $4, $5, $6)",
+                TENANT, PROJECT, lesson, waiting.id, CHAIRMAN, NOW,
+            )  # fmt: skip
+            await inside.execute(
+                "INSERT INTO agentzaaheen.lesson_uses (tenant_id, project_id, lesson_id, message_id, outcome,"
+                " by, at) VALUES ($1, $2, $3, $4, 'dismissed', $5, $6)",
+                TENANT, PROJECT, lesson, waiting.id, CHAIRMAN, NOW,
+            )  # fmt: skip
         host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
             "http://127.0.0.1:8766", private=True, search=False, now=NOW
         )
@@ -601,6 +619,9 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "agent_chains" in left
     assert "chain_reviews" in left
     assert "connector_assignments" in left
+    assert "lessons" in left
+    assert "lesson_evidence" in left
+    assert "lesson_uses" in left
     assert "chat_allow_grants" in left
     assert "email_shared_mailboxes" in left
     assert "email_triage_settings" in left

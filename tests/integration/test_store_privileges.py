@@ -139,6 +139,11 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # Which project a shared account's item belongs to (0071): set and cleared by the owner
         # (audited by the code), never changed in place.
         "connector_assignments": {"SELECT", "INSERT", "DELETE"},
+        # What agents learned (0072, ADR-050): a lesson moves and can be deleted by a person; its evidence
+        # and uses are added and removed (with the lesson, or the mark an Undo takes back), never changed.
+        "lessons": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        "lesson_evidence": {"SELECT", "INSERT", "DELETE"},
+        "lesson_uses": {"SELECT", "INSERT", "DELETE"},
         "model_calls": read_add,  # a cost is added, never changed: a cap can only fill up
         "model_call_misses": read_add,  # a run that did not run stays written down
         # Fingerprints only; removed with the workspace, or one by one when never a customer's (0062).

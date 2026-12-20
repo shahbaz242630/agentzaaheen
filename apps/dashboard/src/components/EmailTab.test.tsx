@@ -27,6 +27,7 @@ const SEVERE: NeedsYouRow = {
   shared: false,
   shared_reply: false,
   reply_ready: false,
+  suggestion: null,
 };
 const ALERT: NeedsYouRow = {
   id: "00000000-0000-4000-8000-00000000e002",
@@ -42,6 +43,7 @@ const ALERT: NeedsYouRow = {
   shared: false,
   shared_reply: false,
   reply_ready: false,
+  suggestion: null,
 };
 const page = (changes: Partial<NeedsYou> = {}): NeedsYou => ({
   may_read: true,
@@ -729,5 +731,82 @@ describe("Mark all as Not important", () => {
     expect(await screen.findByText(/Windows Hello was closed before confirming/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Yes, mark all" })); // the question stays open
     expect(await screen.findByText("Only the project's owners and admins can mark emails.")).toBeInTheDocument();
+  });
+});
+
+describe("a lesson's suggestion on a Needs you row (ADR-050)", () => {
+  const LESSON_ID = "11111111-2222-4333-8444-555555555555";
+  const HINTED: NeedsYouRow = { ...ALERT, suggestion: { lesson_id: LESSON_ID, count: 5 } };
+  const MARK = `/api/workspaces/eva/emails/${ALERT.id}/mark`;
+  const DISMISS = `/api/workspaces/eva/lessons/${LESSON_ID}/dismiss`;
+  const bodyOf = (fetch: ReturnType<typeof serve>, path: string): unknown => {
+    const call = (fetch.mock.calls as unknown as [string, RequestInit | undefined][]).find(([p]) => p === path);
+    return JSON.parse((call?.[1]?.body as string | undefined) ?? "{}");
+  };
+
+  it("shows a quiet hint only on the row a lesson matches; the class stays as it was", async () => {
+    serve({ [NEEDS]: [[200, page({ rows: [SEVERE, HINTED] })]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    expect(await screen.findByText("Likely not important: 5 like it were marked.")).toBeInTheDocument();
+    expect(screen.getAllByText(/Likely not important/)).toHaveLength(1);
+    expect(screen.getByText("High")).toBeInTheDocument();
+  });
+
+  it("shows no hint to someone who may not mark", async () => {
+    serve({ [NEEDS]: [[200, page({ rows: [HINTED], may_mark: false })]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    await screen.findByText("Cloud alert at 7:50 AM");
+    expect(screen.queryByText(/Likely not important/)).toBeNull();
+  });
+
+  it("Mark it marks it Not important with the lesson's id, and Undo still works", async () => {
+    const fetch = serve({
+      [NEEDS]: [[200, page({ rows: [SEVERE, HINTED] })]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [MARK]: [[200, page({ rows: [SEVERE], total: 1, marked: 94, marked_at: "2026-12-13T09:00:00Z" })]],
+      [`/api/workspaces/eva/emails/${ALERT.id}/unmark`]: [[200, page({ rows: [SEVERE, HINTED], unmarked: 94 })]],
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Mark it not important: Cloud alert at 7:50 AM" }));
+    expect(await screen.findByText(/94 emails marked not important/)).toBeInTheDocument();
+    expect(bodyOf(fetch, MARK)).toEqual({ mark: "not_important", lesson_id: LESSON_ID });
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("94 emails back on the list and in Home's Action required.")).toBeInTheDocument();
+  });
+
+  it("Not this one tells the lesson and hides the hint for that row only", async () => {
+    const fetch = serve({
+      [NEEDS]: [[200, page({ rows: [SEVERE, HINTED] })]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [DISMISS]: [[200, { dismissed: true }]],
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Not this one: Cloud alert at 7:50 AM" }));
+    expect(await screen.findByText(/The hint is gone for that email/)).toBeInTheDocument();
+    expect(screen.queryByText(/Likely not important/)).toBeNull();
+    expect(screen.getByText("Cloud alert at 7:50 AM")).toBeInTheDocument(); // still waits for a person
+    expect(bodyOf(fetch, DISMISS)).toEqual({ message_id: ALERT.id });
+    expect(fetch.mock.calls.some(([p]) => p === MARK)).toBe(false);
+  });
+
+  it("keeps the hint and says so when Not this one fails", async () => {
+    serve({
+      [NEEDS]: [[200, page({ rows: [HINTED] })]],
+      [REPORTS]: [[200, { messages: [] }]],
+      [DISMISS]: [[404, { detail: "lesson.unknown" }]],
+    });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Not this one: Cloud alert at 7:50 AM" }));
+    expect(await screen.findByText("That lesson is not there any more.")).toBeInTheDocument();
+    expect(screen.getByText("Likely not important: 5 like it were marked.")).toBeInTheDocument();
+  });
+
+  it("reads a row without a suggestion field as no suggestion (an older server)", async () => {
+    const older: Partial<NeedsYouRow> = { ...ALERT };
+    delete older.suggestion;
+    serve({ [NEEDS]: [[200, page({ rows: [older as NeedsYouRow] })]], [REPORTS]: [[200, { messages: [] }]] });
+    show();
+    expect(await screen.findByText("Cloud alert at 7:50 AM")).toBeInTheDocument();
+    expect(screen.queryByText(/Likely not important/)).toBeNull();
   });
 });

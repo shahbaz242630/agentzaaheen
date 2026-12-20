@@ -534,8 +534,63 @@ export const NeedsYouRow = z.strictObject({
   shared: z.boolean(),
   shared_reply: z.boolean(),
   reply_ready: z.boolean(),
+  // ADR-050 slice 1: an active lesson of this project matches this email, so it is *likely* not important; ``count``
+  // is how many emails like it were marked. Only a hint: the class never changes and nothing is marked by itself.
+  suggestion: z
+    .strictObject({ lesson_id: z.uuid(), count: z.int().nonnegative() })
+    .nullable()
+    .default(null),
 });
 export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
+
+// What the agents learned (ADR-050 slice 1): a lesson is a pattern in the "Not important" marks, worded by a fixed
+// template (never a model). A candidate waits in Proposals for an owner or admin; an active one only *suggests* on
+// Needs you. Sender domain and list id are someone else's words: shown as plain text, apart from the sentence.
+// Read with z.object (not strict) so a field the server adds later does not blank the list.
+export const LessonStatus = z.enum(["candidate", "active", "set_aside", "off"]);
+export type LessonStatus = z.infer<typeof LessonStatus>;
+export const Lesson = z.object({
+  id: z.uuid(),
+  kind: z.string(),
+  text: z.string(),
+  status: LessonStatus,
+  trust: z.enum(["trusted", "untrusted"]),
+  evidence: z.int().nonnegative(), // clicks (a group mark or a Mark all is one click)
+  days: z.int().nonnegative(),
+  emails: z.int().nonnegative(),
+  used: z.int().nonnegative(),
+  helped: z.int().nonnegative(),
+  contradicted: z.int().nonnegative(),
+  retire_suggested: z.boolean(),
+  category: z.string(),
+  rule_ids: z.array(z.string()),
+  sender_domain: z.string().nullable(),
+  list_id: z.string().nullable(),
+  proposed_at: time,
+  decided_by: z.string().nullable(),
+  decided_at: time.nullable(),
+});
+export type Lesson = z.infer<typeof Lesson>;
+export const Lessons = z.object({ may_decide: z.boolean(), lessons: z.array(Lesson) });
+export type Lessons = z.infer<typeof Lessons>;
+// One marked email behind a lesson. ``body_gone``: its text was blanked after 30 days (sender and subject stay).
+export const LessonEvidenceItem = z.object({
+  message_id: z.string(),
+  received_at: time,
+  sender: z.string(),
+  subject: z.string(),
+  marked_at: time,
+  body_gone: z.boolean(),
+});
+export type LessonEvidenceItem = z.infer<typeof LessonEvidenceItem>;
+const LessonEvidence = z.object({ items: z.array(LessonEvidenceItem) });
+const LessonDeleted = z.object({ deleted: z.literal(true) });
+const LessonDismissed = z.object({ dismissed: z.literal(true) });
+// A downloaded file: its bytes and the name the server gave it.
+export interface Download {
+  blob: Blob;
+  filename: string;
+}
 // An Outlook connection's shared mailboxes (ADR-SEC-020): the team's own addresses, each with when it was last
 // checked or, in plain words, what went wrong. Owners and admins read them; only the owner adds or removes one,
 // with Windows Hello. ``opted_in`` is false until Outlook was connected with "Also read shared mailboxes".
@@ -1892,6 +1947,19 @@ async function deleteJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   return parsed.data;
 }
 
+// A POST that answers a file (an export): its bytes and the name from Content-Disposition, else ``fallback``.
+async function postDownload(path: string, fallback: string): Promise<Download> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-AgentZaaheen-Request": "1", ...ACTIVE },
+    body: "{}",
+  });
+  checkSignedIn(response);
+  if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
+  const named = /filename="?([A-Za-z0-9._-]+)"?/.exec(response.headers.get("Content-Disposition") ?? "");
+  return { blob: await response.blob(), filename: named?.[1] ?? fallback };
+}
+
 // The chat's own address: the workspace's, or the Board's when none is open.
 const chatPath = (workspace: string | null) =>
   workspace === null ? "/api/chat" : `/api/workspaces/${encodeURIComponent(workspace)}/chat`;
@@ -2002,6 +2070,7 @@ const workspacePath = (slug: string) => `/api/workspaces/${encodeURIComponent(sl
 const alertKeyPath = (setting: AlertSetting) => `/api/alert-keys/${encodeURIComponent(setting)}`;
 const serviceKeyPath = (setting: ServiceSetting) => `/api/service-keys/${encodeURIComponent(setting)}`;
 const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/proposals/${encodeURIComponent(id)}`;
+const lessonPath = (slug: string, id: string) => `${workspacePath(slug)}/lessons/${encodeURIComponent(id)}`;
 const draftPath = (slug: string, id: string) => `${workspacePath(slug)}/email-drafts/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
 const chainPath = (slug: string, id?: string) =>
@@ -2124,8 +2193,36 @@ export const api = {
     postJson(`${workspacePath(slug)}/emails/shared/add`, { ...change, credential }, SharedResult),
   removeShared: (slug: string, change: SharedChange, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/emails/shared/remove`, { ...change, credential }, SharedResult),
-  markEmail: (slug: string, id: string, mark: EmailMark) =>
-    postJson(`${workspacePath(slug)}/emails/${encodeURIComponent(id)}/mark`, { mark }, NeedsYou),
+  // ``lessonId``: the mark follows a lesson's suggestion ("Mark it"), so the lesson counts it as used and helpful.
+  markEmail: (slug: string, id: string, mark: EmailMark, lessonId?: string) =>
+    postJson(
+      `${workspacePath(slug)}/emails/${encodeURIComponent(id)}/mark`,
+      lessonId === undefined ? { mark } : { mark, lesson_id: lessonId },
+      NeedsYou,
+    ),
+  // What the agents learned (ADR-050 slice 1): owners and admins only (members get 403). No passkey: slice 1 makes
+  // only trusted lessons, and a lesson only suggests. Accept and switch on answer 409 `lesson.evidence_gone` when the
+  // marks behind it were taken back; accept with edited words answers 422 `lesson.text_refused` when refused.
+  lessons: (slug: string) => postJson(`${workspacePath(slug)}/lessons/read`, {}, Lessons),
+  lessonEvidence: async (slug: string, id: string) =>
+    (await postJson(`${lessonPath(slug, id)}/evidence/read`, {}, LessonEvidence)).items,
+  acceptLesson: (slug: string, id: string, text: string | null = null) =>
+    postJson(`${lessonPath(slug, id)}/accept`, { text }, Lesson),
+  setLessonAside: (slug: string, id: string) => postJson(`${lessonPath(slug, id)}/set-aside`, {}, Lesson),
+  switchLessonOff: (slug: string, id: string) => postJson(`${lessonPath(slug, id)}/switch-off`, {}, Lesson),
+  switchLessonOn: (slug: string, id: string) => postJson(`${lessonPath(slug, id)}/switch-on`, {}, Lesson),
+  deleteLesson: async (slug: string, id: string) => {
+    await postJson(`${lessonPath(slug, id)}/delete`, {}, LessonDeleted);
+  },
+  exportLessons: (slug: string) =>
+    postDownload(
+      `${workspacePath(slug)}/lessons/export`,
+      `lessons-${slug}-${new Date().toISOString().slice(0, 10)}.json`,
+    ),
+  // "Not this one": this email is not like the lesson says; the lesson counts it against itself.
+  dismissLesson: async (slug: string, id: string, messageId: string) => {
+    await postJson(`${lessonPath(slug, id)}/dismiss`, { message_id: messageId }, LessonDismissed);
+  },
   // Undo (``markedAt``: the click's moment) takes back only that click's marks; Unmark on the "Marked" list (no
   // moment) takes back the group's marks on the emails that list shows. They wait for a person again.
   unmarkEmail: (slug: string, id: string, markedAt: string | null = null) =>

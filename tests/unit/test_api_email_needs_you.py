@@ -132,6 +132,7 @@ def _page(*, marked: int = 0) -> NeedsYouOut:
 class FakeDesk:
     def __init__(self) -> None:
         self.marks: list[tuple[UUID, EmailMark]] = []
+        self.lessons_used: list[UUID | None] = []
         self.verdict = MARKED
         self.unmarks: list[tuple[UUID, datetime | None]] = []
         self.unverdict = UNMARKED
@@ -149,9 +150,16 @@ class FakeDesk:
         return _page()
 
     async def mark(
-        self, workspace_id: UUID, principal: Principal, message_id: UUID, mark: EmailMark
+        self,
+        workspace_id: UUID,
+        principal: Principal,
+        message_id: UUID,
+        mark: EmailMark,
+        *,
+        lesson_id: UUID | None = None,
     ) -> MarkResult:
         self.marks.append((message_id, mark))
+        self.lessons_used.append(lesson_id)
         return MarkResult(
             self.verdict, 3 if self.verdict == MARKED else 0, NOW if self.verdict == MARKED else None
         )
@@ -229,6 +237,14 @@ def test_the_list_and_a_mark_with_how_many_it_took() -> None:
     assert (marked.status_code, marked.json()["marked"]) == (200, 3)
     assert marked.json()["marked_at"] == "2026-12-12T09:00:00Z"
     assert desk.marks == [(EMAIL, EmailMark.DEALT_WITH)]
+    # "Mark it" on a lesson's suggestion (ADR-050): the same mark, naming the lesson.
+    lesson = uuid4()
+    took = post(
+        c, f"/api/workspaces/eva/emails/{EMAIL}/mark", {"mark": "not_important", "lesson_id": str(lesson)}
+    )
+    assert took.status_code == 200
+    assert desk.lessons_used == [None, lesson]
+    assert listed["rows"][0]["suggestion"] is None
 
 
 def test_a_refused_or_unknown_mark_and_a_store_that_does_not_answer() -> None:

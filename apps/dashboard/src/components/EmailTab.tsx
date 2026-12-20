@@ -3,6 +3,7 @@ import {
   CheckCheck,
   ExternalLink,
   Inbox,
+  Lightbulb,
   Mail,
   PenLine,
   Plus,
@@ -34,6 +35,7 @@ import { PASSKEY_PROBLEM, PasskeyProblem, markAllWithPasskey, withPasskeyIfNeede
 import { DayPicker } from "./DayPicker";
 import { EmailRetriagePanel } from "./EmailRetriagePanel";
 import { EmailSettingsPanel } from "./EmailSettingsPanel";
+import { lessonProblem } from "./Lessons";
 import { DraftsInProposals } from "./ProposalsTab";
 import { Panel } from "./ui/Panel";
 import { BUTTON, BUTTON_PRIMARY, FIELD, LINK_BUTTON } from "./ui/controlStyles";
@@ -338,14 +340,34 @@ function NeedsYouList({
   const [note, setNote] = useState<{ text: string; undo: Click | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false); // Mark all's confirm step is open
+  const [notThis, setNotThis] = useState<ReadonlySet<string>>(new Set()); // rows whose suggestion was waved off
 
-  async function mark(id: string, how: EmailMark) {
+  // "Not this one" (ADR-050): the lesson's suggestion is wrong for this email. The lesson counts it against itself;
+  // the email stays on the list and the hint goes away for it.
+  async function dismiss(id: string, lessonId: string) {
     if (busy !== null) return;
     setBusy(id);
     setNote(null);
     setProblem(null);
     try {
-      const page = await api.markEmail(slug, id, how);
+      await api.dismissLesson(slug, lessonId, id);
+      setNotThis((was) => new Set(was).add(id));
+      setNote({ text: "Thanks. The hint is gone for that email, and your agents learn from it.", undo: null });
+    } catch (failure) {
+      setProblem(lessonProblem(failure, "That could not be saved. Please try again."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // ``lessonId``: the mark follows a lesson's suggestion ("Mark it"), so the lesson learns it helped.
+  async function mark(id: string, how: EmailMark, lessonId?: string) {
+    if (busy !== null) return;
+    setBusy(id);
+    setNote(null);
+    setProblem(null);
+    try {
+      const page = await api.markEmail(slug, id, how, lessonId);
       onPage(page);
       setNote(
         page.marked === 0 || page.marked_at === null
@@ -518,6 +540,21 @@ function NeedsYouList({
                   {row.repeats > 1 ? " (the newest)" : ""}
                 </p>
                 <p className="mt-0.5 text-xs text-body">Why: {row.why.join("; ")}</p>
+                {page.may_mark && row.suggestion !== null && !notThis.has(row.id) && (
+                  <Suggestion
+                    count={row.suggestion.count}
+                    subject={row.subject}
+                    busy={busy !== null}
+                    onMark={() => {
+                      const lessonId = row.suggestion?.lesson_id;
+                      if (lessonId !== undefined) void mark(row.id, "not_important", lessonId);
+                    }}
+                    onDismiss={() => {
+                      const lessonId = row.suggestion?.lesson_id;
+                      if (lessonId !== undefined) void dismiss(row.id, lessonId);
+                    }}
+                  />
+                )}
                 {row.shared && (
                   <p className="mt-0.5 text-xs text-muted">
                     {row.shared_reply
@@ -603,6 +640,36 @@ function NeedsYouList({
         </p>
       )}
     </Panel>
+  );
+}
+
+// A lesson's quiet hint on a Needs you row (ADR-050 slice 1): only a suggestion, never a mark by itself.
+function Suggestion({
+  count: n,
+  subject,
+  busy,
+  onMark,
+  onDismiss,
+}: {
+  count: number;
+  subject: string;
+  busy: boolean;
+  onMark: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <p className="mt-1.5 inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-full border border-line bg-raised px-2.5 py-0.5 text-xs text-body">
+      <Lightbulb className="size-3.5 shrink-0 text-muted" strokeWidth={1.8} aria-hidden="true" />
+      <span>
+        Likely not important: {many(n)} like it {n === 1 ? "was" : "were"} marked.
+      </span>
+      <button type="button" className={LINK_BUTTON} disabled={busy} aria-label={`Mark it not important: ${subject}`} onClick={onMark}>
+        Mark it
+      </button>
+      <button type="button" className={LINK_BUTTON} disabled={busy} aria-label={`Not this one: ${subject}`} onClick={onDismiss}>
+        Not this one
+      </button>
+    </p>
   );
 }
 
