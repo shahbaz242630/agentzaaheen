@@ -1,6 +1,8 @@
 """The real Healthchecks source: one read-only GET of every check, mapped to ``HeartbeatReport``.
 
-Only each check's slug, status and last ping are kept. A check with no slug,
+Only each check's slug, status and last ping are kept. With a tag, Healthchecks
+itself sends only the checks that carry it (``?tag=``), so one project can hold
+checks for several products and each workspace reads only its own. A check with no slug,
 or a status this code does not know, is left out: the Monitoring agent then
 says the check it expected is missing, so nothing is ever counted as fine
 that was not read as fine.
@@ -27,15 +29,22 @@ ALLOWED_HOSTS = frozenset({"healthchecks.io"})
 API_HEADERS = {"Accept": "application/json"}
 CHECKS_PATH = "/api/v3/checks/"
 KEY_HEADER = "X-Api-Key"
+TAG_PARAM = "tag"  # Healthchecks' own filter: only the checks that carry this tag
 MAX_CHECKS = 200  # the SDK's limit for one report
 _STATUSES = {status.value: status for status in CheckStatus}
 
 
-class HealthchecksSource:
-    """Every check of one Healthchecks project, read with its read-only key."""
+def tag_params(tag: str | None) -> dict[str, str]:
+    """The query that keeps only the checks carrying ``tag`` (none: every check of the project)."""
+    return {TAG_PARAM: tag} if tag else {}
 
-    def __init__(self, http: JsonGetter) -> None:
+
+class HealthchecksSource:
+    """Every check of one Healthchecks project (or only those with ``tag``), read with its read-only key."""
+
+    def __init__(self, http: JsonGetter, *, tag: str | None = None) -> None:
         self._http = http
+        self._tag = tag
 
     @property
     def source(self) -> str:
@@ -43,8 +52,8 @@ class HealthchecksSource:
         return SOURCE
 
     async def fetch(self, *, now: datetime) -> HeartbeatReport:
-        """Every check, as of ``now``."""
-        body = await self._http.get_json(CHECKS_PATH, {})
+        """Every check (with the tag, if one was given), as of ``now``."""
+        body = await self._http.get_json(CHECKS_PATH, tag_params(self._tag))
         raw = body.get("checks")
         if not isinstance(raw, list):
             raise SourceError(SourceErrorCode.BAD_RESPONSE, "the answer has no list of checks")

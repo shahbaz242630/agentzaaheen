@@ -36,6 +36,15 @@ connection and its audit entry are written in one transaction with nothing
 sealed (``Connections.connect_plain``). It has no "new key"; disconnect needs
 no passkey, as for every service.
 
+A key **already saved on this server** (``saved``: the Healthchecks read key the
+Monitoring agent uses, sealed as a service key) can connect a project too, so
+the owner never has to see or paste it again. Only the **key's source** differs:
+the server process hands in the key it holds (never through the browser); the
+purpose ends ``:saved``; the person must be the **owner** (the one who may
+change the service keys, ``EDIT_TENANT_SETTINGS``), not just an admin; and the
+audit action is ``connections.connect_saved``. The shape, the settings, Windows
+Hello, both probes, the sealing and the audit are a connect's, unchanged.
+
 A **new key** (rotate) works the same on a connection there is: the old key
 keeps serving until the new one has passed, then the new ciphertext replaces
 it in the same transaction as the connection's update.
@@ -122,6 +131,8 @@ _WORKING = frozenset({"live", "failing", "refused_now_writes"})  # a connection 
 # (the CEO's accepted exception, 5 Dec 2026). Nobody else.
 SERVER_IMPORT = "system:server-import"
 IMPORT_ACTION = "connections.import"
+# Connecting with a key already saved on this server (the owner's alone; the server hands the key in).
+SAVED_ACTION = "connections.connect_saved"
 
 type SettingValue = str | Sequence[str]
 type Intent = Literal["connect", "rotate"]
@@ -268,23 +279,26 @@ def settings_print(settings: Mapping[str, SettingValue]) -> str:
     return _short(json.dumps(plain, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
 
 
-def connect_purpose(
+def connect_purpose(  # noqa: PLR0913  # what is connected, then two words the passkey signs too
     workspace_id: UUID,
     connector: str,
     settings: Mapping[str, SettingValue],
     key: SecretStr,
     *,
     attested: bool = False,
+    saved: bool = False,
 ) -> str:
     """The challenge's purpose for connecting ``key`` with ``settings``: its signature fits nothing else.
 
     With ``attested`` (the owner confirmed the key has only the read permissions listed, for a
     service that allows no write probe) the purpose ends ``:attested``, so the passkey signs that too.
+    With ``saved`` (the key is one already saved on this server, never pasted) it ends ``:saved``.
     """
     purpose = (
         f"step:conn:{workspace_id}:{connector}:{settings_print(settings)}:{_short(key.get_secret_value())}"
     )
-    return f"{purpose}:attested" if attested else purpose
+    purpose = f"{purpose}:attested" if attested else purpose
+    return f"{purpose}:saved" if saved else purpose
 
 
 def keyless_purpose(workspace_id: UUID, connector: str, settings: Mapping[str, SettingValue]) -> str:
@@ -520,9 +534,13 @@ class ConnectorControl:
         key: SecretStr,
         *,
         attested: bool = False,
+        saved: bool = False,
     ) -> dict[str, object]:
-        """Options for Windows Hello to sign connecting exactly ``key`` with ``settings``, if allowed."""
-        return await self._options("connect", connector, settings, key, attested=attested)
+        """Options for Windows Hello to sign connecting exactly ``key`` with ``settings``, if allowed.
+
+        ``saved``: ``key`` is one already saved on this server (handed in by the server, never pasted).
+        """
+        return await self._options("connect", connector, settings, key, attested=attested, saved=saved)
 
     async def rotate_options(
         self,
@@ -547,15 +565,18 @@ class ConnectorControl:
         now: datetime,
         expires_at: datetime | None = None,
         attested: bool = False,
+        saved: bool = False,
     ) -> ConnectOutcome:
         """Connect ``connector`` with ``key`` once Windows Hello signed and the probes proved it read-only.
 
         ``attested``: the owner confirmed the key has only the read permissions listed. Needed (and
         only counted) for a service that allows no write probe (``write_probe: unavailable``).
+        ``saved``: ``key`` is one already saved on this server, handed in by the server itself; only
+        the owner may use it (an admin may paste a key of their own, never use the owner's).
         """
         return await self._attempt(
             "connect", connector, settings, key, credential, principal=principal, channel=channel, now=now,
-            expires_at=expires_at, attested=attested,
+            expires_at=expires_at, attested=attested, saved=saved,
         )  # fmt: skip
 
     async def rotate(  # noqa: PLR0913  # the connection, the signature, who, where, when, settings, end date
@@ -634,7 +655,7 @@ class ConnectorControl:
 
     # ---- the steps ------------------------------------------------------------------------------
 
-    async def _options(  # what, and whether the owner attested it
+    async def _options(  # noqa: PLR0913  # what, whether the owner attested it, and where the key is
         self,
         intent: Intent,
         connector: str,
@@ -642,6 +663,7 @@ class ConnectorControl:
         key: SecretStr,
         *,
         attested: bool,
+        saved: bool = False,
     ) -> dict[str, object]:
         checked = await self._checked(intent, connector, settings, key, attested=attested)
         if isinstance(checked, _Why):
@@ -649,16 +671,22 @@ class ConnectorControl:
         plan, chosen = checked
         if self._passkeys is None or (self._sealer is None and not plan.spec.keyless):
             raise PasskeyError(ConnectVerdict.NO_VAULT.value)
-        purpose = self._purpose(plan, chosen, key, attested=attested)
+        purpose = self._purpose(plan, chosen, key, attested=attested, saved=saved)
         return await self._passkeys.step_up_options(purpose)
 
     def _purpose(
-        self, plan: ConnectPlan, settings: Mapping[str, SettingValue], key: SecretStr, *, attested: bool
+        self,
+        plan: ConnectPlan,
+        settings: Mapping[str, SettingValue],
+        key: SecretStr,
+        *,
+        attested: bool,
+        saved: bool = False,
     ) -> str:
         """What Windows Hello signs: this key and settings, or (with no key) these settings alone."""
         if plan.spec.keyless:
             return keyless_purpose(self._workspace, plan.connector, settings)
-        return connect_purpose(self._workspace, plan.connector, settings, key, attested=attested)
+        return connect_purpose(self._workspace, plan.connector, settings, key, attested=attested, saved=saved)
 
     async def _attempt(  # noqa: PLR0911, PLR0913  # one return per reason; what, signature, who, where, when
         self,
@@ -673,12 +701,13 @@ class ConnectorControl:
         now: datetime,
         expires_at: datetime | None,
         attested: bool,
+        saved: bool = False,
     ) -> ConnectOutcome:
         operation = Operation.CONNECT_CONNECTOR if intent == "connect" else Operation.ROTATE_CONNECTOR_KEY
         actor = principal.actor
-        action = f"connections.{intent}"
+        action = SAVED_ACTION if saved else f"connections.{intent}"
         # Would a fresh passkey let this role do it from here? If not, nothing else is looked at.
-        if not authorize(principal.role, operation, channel, step_up_at=now, now=now).allowed:
+        if not _may(principal, operation, channel, now, saved=saved):
             return await self._refused(action, ConnectVerdict.NOT_ALLOWED, actor, connector, now)
         if credential is None:
             return ConnectOutcome(ConnectVerdict.NEEDS_PASSKEY, _SAYS[ConnectVerdict.NEEDS_PASSKEY])
@@ -692,14 +721,16 @@ class ConnectorControl:
         plan, chosen = checked
         if self._passkeys is None or (self._sealer is None and not plan.spec.keyless):
             return await self._refused(action, ConnectVerdict.NO_VAULT, actor, connector, now)
-        purpose = self._purpose(plan, chosen, key, attested=attested)
+        purpose = self._purpose(plan, chosen, key, attested=attested, saved=saved)
         signed = await self._passkeys.step_up(purpose, credential, by=principal)
         if signed is None:
             return await self._refused(action, ConnectVerdict.PASSKEY_FAILED, actor, connector, now)
-        if not authorize(principal.role, operation, channel, step_up_at=signed, now=signed).allowed:
+        if not _may(principal, operation, channel, signed, saved=saved):
             return await self._refused(action, ConnectVerdict.NOT_ALLOWED, actor, connector, now)
         if plan.spec.keyless:  # nothing to prove and nothing to seal: the signed settings are the change
             return await self._store_keyless(plan, chosen, actor=actor, now=now)
+        if saved:
+            say(self._log, "connector_saved_key_used", source=connector, project=self._project, actor=actor)
         say(self._log, "connector_connect_started", source=connector, project=self._project, actor=actor)
         read, write = await self._probes(plan, chosen, key)
         verdict = judge_key(read, write, attested=attested, attest_rest=plan.spec.attest == "required")
@@ -709,7 +740,7 @@ class ConnectorControl:
             await self._audit(action, outcome, actor, connector, now, key=verdict)
             return ConnectOutcome(outcome, verdict.says, verdict)
         return await self._store(
-            intent, plan, chosen, key, verdict, actor=actor, now=now, expires_at=expires_at
+            intent, plan, chosen, key, verdict, actor=actor, now=now, expires_at=expires_at, action=action
         )
 
     async def _checked(  # noqa: PLR0911  # one return per reason, read top to bottom
@@ -959,6 +990,19 @@ class ConnectorControl:
             target_ref=f"connector:{_shown(connector)}",
             details=details,
         )
+
+
+def _may(principal: Principal, operation: Operation, channel: Channel, at: datetime, *, saved: bool) -> bool:
+    """Whether ``principal`` may do ``operation`` from ``channel`` with a passkey signed at ``at``.
+
+    With ``saved`` (a key already saved on this server) they must also be allowed to change the
+    service keys themselves: the owner alone. An admin may paste a key of their own, never use the owner's.
+    """
+    if not authorize(principal.role, operation, channel, step_up_at=at, now=at).allowed:
+        return False
+    if not saved:
+        return True
+    return authorize(principal.role, Operation.EDIT_TENANT_SETTINGS, channel, step_up_at=at, now=at).allowed
 
 
 @dataclass(frozen=True)

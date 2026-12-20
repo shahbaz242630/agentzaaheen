@@ -21,11 +21,20 @@ connect:
   # Read-only project keys only: hcr_ then 28 letters or digits. Read-write keys (hcw_) are refused.
   key_format: "^hcr_[A-Za-z0-9]{28}$"
   key_label: Healthchecks read-only API key
+  # Optional: read only the checks that carry this one tag, when one project holds checks for several products.
+  settings:
+    - name: tag
+      label: Only checks with this tag
+      required: false
+      pattern: "^[A-Za-z0-9_.-]{1,50}$"
   guide:
     steps:
       - "In Healthchecks, open the project, then its Settings page."
       - "Under API Access, choose Create API keys if the project has none yet."
-      - "Copy the read-only key (it starts hcr_), never the read-write one (hcw_). Paste it here."
+      - "Copy the read-only key (it starts hcr_), never the read-write one (hcw_). Paste it here, or use the key already saved on this server if it is offered."
+      - "Optional: if this Healthchecks project also has other products' checks, give this project's checks a tag."
+      - "To tag a check, open it and choose Name and tags, add one word (such as myproduct), and save."
+      - "Type that same word in the tag box here. Only checks with that tag are read; leave it empty to read all."
     deep_link: "https://healthchecks.io/"
   required_read_permissions:
     - API key (read-only)

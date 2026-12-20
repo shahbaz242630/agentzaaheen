@@ -2,7 +2,11 @@
 
 - **Key:** a read-only project key only (``hcr_`` and 28 letters or digits);
   a read-write key (``hcw_``) is refused by its format.
-- **Read probe:** ``GET /api/v3/checks/``, the one read the card uses.
+- **Setting:** ``tag``, optional. One Healthchecks project often holds checks
+  for several products; with a tag, the read probe and every read ask only for
+  the checks that carry it (``?tag=``), so this project's card shows only its
+  own checks. It is part of the connection's settings, so Windows Hello signs it.
+- **Read probe:** ``GET /api/v3/checks/`` (with the tag, if one is set), the one read the card uses.
 - **Write probe:** ``POST /api/v3/checks/`` with ``{"timeout": "never"}``.
   Every field of a new check is optional, so an empty body would create one
   with a key that can write. Instead the body gives a timeout that is not a
@@ -41,6 +45,7 @@ from agentzaaheen.plugins.connectors.healthchecks.adapter import (
     KEY_HEADER,
     SOURCE,
     HealthchecksSource,
+    tag_params,
 )
 
 READ_PATH = CHECKS_PATH
@@ -57,6 +62,12 @@ def key_headers(key: SecretStr) -> dict[str, SecretStr]:
     return {KEY_HEADER: key}
 
 
+def chosen_tag(settings: ConnectSettings) -> str | None:
+    """The connection's tag, if it has one (the core checked its shape against the manifest's pattern)."""
+    tag = settings.get("tag")
+    return tag if isinstance(tag, str) and tag else None
+
+
 class HealthchecksConnect:
     """Healthchecks' ``connect.py``. Implements the SDK's ``Connectable``."""
 
@@ -65,9 +76,9 @@ class HealthchecksConnect:
         """The connector id."""
         return SOURCE
 
-    async def read_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:  # noqa: ARG002
-        """Every check of the key's project."""
-        answer = await http.probe("GET", READ_PATH, params={}, body=None)
+    async def read_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:
+        """Every check of the key's project (only those with the tag, if one is set)."""
+        answer = await http.probe("GET", READ_PATH, params=tag_params(chosen_tag(settings)), body=None)
         return judge_read(answer.status)
 
     async def write_probe(self, http: ProbeHttp, settings: ConnectSettings) -> ProbeResult:  # noqa: ARG002
@@ -75,9 +86,9 @@ class HealthchecksConnect:
         answer = await http.probe("POST", WRITE_PATH, params={}, body=WRITE_BODY)
         return judge_write(answer.status, None, REFUSAL)
 
-    async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:  # noqa: ARG002
-        """Every check's slug, status and last ping."""
-        return await HealthchecksSource(http).fetch(now=now)
+    async def reader(self, http: JsonReader, settings: ConnectSettings, now: datetime) -> ConnectorBatch:
+        """Every check's slug, status and last ping (only the checks with the tag, if one is set)."""
+        return await HealthchecksSource(http, tag=chosen_tag(settings)).fetch(now=now)
 
     def card(self, batch: ConnectorBatch) -> CardRecipe:
         """The Heartbeats card."""

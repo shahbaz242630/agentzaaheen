@@ -92,6 +92,16 @@ class _ListPool(_Pool):
         return super().answer(sql, args)
 
 
+class _Saved:
+    """The keys this server already holds, by connector (``SavedKeys``)."""
+
+    def __init__(self, keys: Mapping[str, SecretStr]) -> None:
+        self._keys = keys
+
+    def saved(self, connector: str) -> SecretStr | None:
+        return self._keys.get(connector)
+
+
 class _World:
     """The app with a real connections desk over stand-ins."""
 
@@ -106,6 +116,7 @@ class _World:
         vault: bool = True,
         spec: ConnectSpec = SPEC,
         address_check: AddressCheck | None = None,
+        saved: SecretStr | None = None,
     ) -> None:
         self.pool = _ListPool(row, ends=ends)
         self.http = _Http({"GET": read or ProbeAnswer(200), "POST": write or ProbeAnswer(403)})
@@ -140,7 +151,12 @@ class _World:
             self.made.append((workspace.slug, limiter))
             return make(workspace, limiter)
 
-        self.desk = ConnectionsDesk({"acme": spec, "zonly": ONLY_ZAAHEEN}, recorded, lambda: NOW)
+        self.desk = ConnectionsDesk(
+            {"acme": spec, "zonly": ONLY_ZAAHEEN},
+            recorded,
+            lambda: NOW,
+            saved_keys=None if saved is None else _Saved({"acme": saved}),
+        )
         self.app = create_app(SamplePortfolio(NOW), connections=self.desk, owner=as_owner)
         self.client = TestClient(self.app, base_url="http://127.0.0.1")
 
@@ -695,3 +711,53 @@ def test_a_service_with_probes_and_the_owners_word_asks_for_both() -> None:
     assert [line["kind"] for line in done.json()["probes"]] == ["read", "write"]
     plain = _World().client.get("/api/connections/zaaheen/acme/guide").json()
     assert plain["attest_required"] is False
+
+
+# ---- the key already saved on this server ---------------------------------------------------------------
+
+
+def test_the_guide_says_whether_a_key_is_saved_on_this_server_never_which() -> None:
+    assert _World().client.get("/api/connections/zaaheen/acme/guide").json()["saved_key"] is False
+    shown = _World(saved=KEY).client.get("/api/connections/zaaheen/acme/guide")
+    assert shown.json()["saved_key"] is True
+    no_secret(shown.text)
+    # A service with no key never offers one, whatever is saved.
+    keyless = _keyless_world(saved=KEY).client.get("/api/connections/zaaheen/acme/guide").json()
+    assert keyless["saved_key"] is False
+
+
+def test_connecting_with_the_saved_key_signs_it_proves_it_and_seals_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    world = _World(saved=KEY)
+    sent = body(key=SecretStr(""), use_saved_key=True)
+    options = world.post("/api/connections/zaaheen/acme/options", sent)
+    assert options.json() == {"options": {"challenge": "x"}}
+    done = world.post("/api/connections/zaaheen/acme/connect", {**sent, "credential": SIGNED})
+    assert done.status_code == 200
+    assert done.json()["code"] == "connect.accepted"
+    zaaheen = world.workspace("zaaheen").workspace_id
+    saved = connect_purpose(zaaheen, "acme", SETTINGS, KEY, saved=True)
+    assert world.hello.purposes == [saved, saved]
+    assert world.http.sent == [("GET", "/v1/items"), ("POST", "/v1/items")]
+    assert len(world.sealer.sealed) == 1
+    no_secret(options.text, done.text, capsys.readouterr().err)
+
+
+@pytest.mark.parametrize("action", ["options", "connect"])
+def test_asking_for_the_saved_key_when_none_is_saved_says_so(action: str) -> None:
+    world = _World()
+    refused = world.post(
+        f"/api/connections/zaaheen/acme/{action}", body(key=SecretStr(""), use_saved_key=True)
+    )
+    assert (refused.status_code, refused.json()) == (409, {"detail": "connect.no_saved_key"})
+    assert world.hello.purposes == []
+    assert world.pool.statements() == []
+
+
+def test_a_pasted_key_and_the_saved_key_together_are_refused() -> None:
+    world = _World(saved=KEY)
+    refused = world.post("/api/connections/zaaheen/acme/connect", body(use_saved_key=True))
+    assert (refused.status_code, refused.json()) == (422, {"detail": "connect.key_and_saved_key"})
+    no_secret(refused.text)
+    assert world.sealer.sealed == []

@@ -20,6 +20,14 @@ probes' results in plain words and the verdict: a key that is not proven
 read-only is not saved. ``POST .../disconnect`` and ``POST .../remove`` need no
 passkey (they only take power away).
 
+A connect may instead ask for the key **already saved on this server**
+(``use_saved_key``, with the key left empty): the Healthchecks read key the
+Monitoring agent uses. The guide says whether one is saved (``saved_key``,
+never the key). The server picks the key up itself (:class:`SavedKeys`), so it
+never passes through the browser; everything after is a connect's (Windows
+Hello, both probes, the sealing, the audit), and only the owner may do it.
+``connect.no_saved_key`` says none is saved.
+
 Every refusal is a plain code ``connect.*`` the page explains (the policy's
 ``connections.*`` verdicts, renamed for the page). One
 :class:`~agentzaaheen.core.policy.AttemptLimiter` serves every project of the
@@ -96,6 +104,8 @@ _REFUSED_STATUS: Mapping[ConnectVerdict, int] = {
     ConnectVerdict.PASSKEY_FAILED: 409,
     ConnectVerdict.NO_KEY_TO_REPLACE: 409,
 }
+NO_SAVED_KEY = "connect.no_saved_key"  # the page asked for the saved key, and none is saved for that service
+KEY_AND_SAVED = "connect.key_and_saved_key"  # both a pasted key and the saved one: which was meant is unclear
 KEYLESS_CODE = "connect.keyless"  # connected with no key: nothing to test, nothing sealed
 # The probes ran and the key was not proven read-only: an answer to show, not an error.
 _PROBED = frozenset({ConnectVerdict.DONE, ConnectVerdict.KEY_REFUSED, ConnectVerdict.WRITE_WENT_THROUGH})
@@ -232,6 +242,8 @@ class GuideView(_View):
     attest_required: bool = False
     # A service connected by signing in with the customer's own OAuth app (ADR-045): no key box at all.
     oauth: OAuthGuideView | None = None
+    # A key for this service is already saved on this server (never the key): the owner may use it.
+    saved_key: bool = False
 
 
 class ConnectIn(_View):
@@ -247,6 +259,7 @@ class ConnectIn(_View):
     key: SecretStr  # sent empty ("") for a service with no key
     expires_at: AwareDatetime | None = None
     attest_read_only: bool = False  # the owner made the key with only the read permissions listed
+    use_saved_key: bool = False  # use the key already saved on this server (``key`` left empty)
 
 
 class SignedConnectIn(ConnectIn):
@@ -341,8 +354,8 @@ def write_proof(spec: ConnectSpec) -> tuple[WriteProof, str | None]:
     return "probe", None
 
 
-def guide_view(connector: str, spec: ConnectSpec) -> GuideView:
-    """The guide for one service, from its manifest's ``connect:`` block."""
+def guide_view(connector: str, spec: ConnectSpec, *, saved_key: bool = False) -> GuideView:
+    """The guide for one service, from its manifest's ``connect:`` block (``saved_key``: one is here)."""
     return GuideView(
         connector=connector,
         display_name=spec.display_name,
@@ -371,6 +384,7 @@ def guide_view(connector: str, spec: ConnectSpec) -> GuideView:
         key_refusals=tuple(KeyRefusalView(pattern=r.pattern, says=r.says) for r in spec.key_refusals),
         attest_required=spec.write_provable and spec.needs_attestation,
         oauth=oauth_guide(spec),
+        saved_key=saved_key and not spec.keyless and not spec.uses_oauth,
     )
 
 
@@ -492,6 +506,7 @@ class ProjectConnections(Protocol):
         key: SecretStr,
         *,
         attested: bool = False,
+        saved: bool = False,
     ) -> dict[str, object]:
         """Windows Hello options for connecting exactly this."""
         ...
@@ -519,6 +534,7 @@ class ProjectConnections(Protocol):
         now: datetime,
         expires_at: datetime | None = None,
         attested: bool = False,
+        saved: bool = False,
     ) -> ConnectOutcome:
         """Connect once signed and proven read-only."""
         ...
@@ -549,6 +565,14 @@ class ProjectConnections(Protocol):
         self, connector: str, *, principal: Principal, channel: Channel, now: datetime
     ) -> ConnectOutcome:
         """End the connection for good."""
+        ...
+
+
+class SavedKeys(Protocol):
+    """The keys already saved on this server that a project may be connected with (the server reads them)."""
+
+    def saved(self, connector: str) -> SecretStr | None:
+        """The key saved for ``connector``, if one is (never sent to the page, logged or audited)."""
         ...
 
 
@@ -591,6 +615,7 @@ class ConnectionsDesk:
     variables into the vault; without it the banner is not shown. ``oauth`` (ADR-045) is
     the services connected by signing in (Gmail): their manifests join the catalogue.
     ``about`` is each connector's category and one-line description (the registry's words).
+    ``saved_keys`` are the keys already saved on this server a project may be connected with.
     """
 
     def __init__(  # noqa: PLR0913  # what can be connected, then each optional part
@@ -603,12 +628,14 @@ class ConnectionsDesk:
         *,
         oauth: OAuthDesk | None = None,
         about: Mapping[str, ServiceAbout] | None = None,
+        saved_keys: SavedKeys | None = None,
     ) -> None:
         self.catalogue = dict(catalogue) | ({} if oauth is None else oauth.catalogue)
         self.about: dict[str, ServiceAbout] = dict(about or {})
         self.limiter = limiter or AttemptLimiter()
         self.importer = importer
         self.oauth = oauth
+        self.saved_keys = saved_keys
         self._control_for = control_for
         self._clock = clock
 
@@ -619,6 +646,10 @@ class ConnectionsDesk:
     def now(self) -> datetime:
         """The time now."""
         return self._clock()
+
+    def saved_key(self, connector: str) -> SecretStr | None:
+        """The key already saved on this server for ``connector``, if any."""
+        return None if self.saved_keys is None else self.saved_keys.saved(connector)
 
 
 def _detail(outcome: ConnectOutcome) -> str | dict[str, str]:
@@ -728,6 +759,17 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         if spec is not None and spec.needs_attestation and not attest:
             raise HTTPException(status_code=422, detail="connect.needs_attestation")
 
+    def key_of(here: ConnectionsDesk, connector: str, body: ConnectIn) -> tuple[SecretStr, bool]:
+        """The key to connect with, and whether it is the one saved on this server (never from the page)."""
+        if not body.use_saved_key:
+            return body.key, False
+        if body.key.get_secret_value():
+            raise HTTPException(status_code=422, detail=KEY_AND_SAVED)
+        saved = here.saved_key(connector)
+        if saved is None:
+            raise HTTPException(status_code=409, detail=NO_SAVED_KEY)
+        return saved, True
+
     def chosen(settings: Mapping[str, str | list[str]] | None) -> dict[str, str | tuple[str, ...]] | None:
         if settings is None:
             return None
@@ -764,7 +806,9 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
 
     @app.get("/api/connections/{slug}/{connector}/guide")
     async def get_guide(workspace: InWorkspace, connector: str = connector_path) -> GuideView:
-        return guide_view(connector, offered_spec(ready(), workspace, connector))
+        here = ready()
+        spec = offered_spec(here, workspace, connector)
+        return guide_view(connector, spec, saved_key=here.saved_key(connector) is not None)
 
     @app.post("/api/connections/{slug}/{connector}/options", dependencies=[Depends(refuse_foreign)])
     async def options(
@@ -772,10 +816,13 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
     ) -> StepUpOptions:
         here = ready()
         attested(here, connector, body.attest_read_only)
+        key, saved = key_of(here, connector, body)
         control = here.control(workspace)
         settings = chosen(body.settings) or {}
         found = await guarded(
-            lambda: control.connect_options(connector, settings, body.key, attested=body.attest_read_only)
+            lambda: control.connect_options(
+                connector, settings, key, attested=body.attest_read_only, saved=saved
+            )
         )
         return StepUpOptions(options=dict(found))
 
@@ -799,18 +846,20 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
     ) -> ConnectResult:
         here = ready()
         attested(here, connector, body.attest_read_only)
+        key, saved = key_of(here, connector, body)
         control = here.control(workspace)
         outcome = await guarded(
             lambda: control.connect(
                 connector,
                 chosen(body.settings) or {},
-                body.key,
+                key,
                 body.credential,
                 principal=acting(),
                 channel=Channel.DASHBOARD,
                 now=here.now(),
                 expires_at=body.expires_at,
                 attested=body.attest_read_only,
+                saved=saved,
             )
         )
         return await answered(outcome)

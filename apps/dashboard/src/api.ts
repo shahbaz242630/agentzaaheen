@@ -1533,6 +1533,8 @@ export const ConnectGuide = z.strictObject({
   attest_required: z.boolean().optional(),
   // Set for a service connected by signing in with the customer's own OAuth app: no key box at all.
   oauth: OAuthGuide.nullable().optional(),
+  // true: a key for this service is already saved on this server (never the key); the owner may use it.
+  saved_key: z.boolean().optional(),
 });
 export type ConnectGuide = z.infer<typeof ConnectGuide>;
 export const ProbeLine = z.strictObject({
@@ -1593,6 +1595,8 @@ export interface ConnectInput {
   key: string;
   expires_at: string | null;
   attest_read_only: boolean;
+  // Use the key already saved on this server (key sent empty): the server reads it itself, never the page.
+  use_saved_key?: boolean;
 }
 // A new key: settings left out keep the ones saved.
 export interface RotateInput {

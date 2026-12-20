@@ -182,6 +182,22 @@ def test_a_proven_key_is_sealed_connected_and_audited(test_db: ScratchDb) -> Non
     run(body())
 
 
+def test_the_owner_connects_with_the_key_saved_on_this_server_sealed_and_audited_as_such(
+    test_db: ScratchDb,
+) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            outcome = await _control(db).connect("acme", SETTINGS, KEY, {"id": "c"}, saved=True, **ME)
+            assert outcome.verdict is ConnectVerdict.DONE
+            scope = db.scoped(TENANT, PROJECT)
+            assert (await open_credential(scope, RING, SLOT)).get_secret_value() == KEY.get_secret_value()
+            assert (await Ledger(db, TENANT).verify()).ok
+            entries = [e for e in await _entries(db) if e.action == "connections.connect_saved"]
+            assert [(e.outcome.value, e.reason_code) for e in entries] == [("allow", "connections.done")]
+
+    run(body())
+
+
 @pytest.mark.parametrize("write_status", [201, 400, 404])
 def test_a_refused_key_leaves_only_its_audit_entry(test_db: ScratchDb, write_status: int) -> None:
     async def body() -> None:
