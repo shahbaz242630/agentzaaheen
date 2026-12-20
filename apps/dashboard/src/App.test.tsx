@@ -634,7 +634,7 @@ describe("the chat asks at the open workspace's own address", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((path: string, init?: RequestInit) => {
-        if (init?.method === "POST") {
+        if (init?.method === "POST" && path.endsWith("/chat")) {
           asked.push(path);
           const body = { model_id: "local-gemma", answer: "Done.", from_sample: false, used: [] };
           return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));

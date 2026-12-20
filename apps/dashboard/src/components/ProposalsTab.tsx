@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import { ChainResultsPanel } from "./ChainResultsPanel";
 import { EmailDraftsPanel } from "./EmailDraftsPanel";
+import { LessonsSection } from "./Lessons";
 import { ProposalsPanel } from "./ProposalsPanel";
 import { LINK_BUTTON } from "./ui/controlStyles";
 
@@ -148,6 +149,8 @@ export function ProposalsTab({
         />
       )}
       <ChainResultsPanel key={`chain-results-${slug}`} slug={slug} name={name} onWaiting={onChainResults} />
+      {/* What the agents learned from the Not important marks (ADR-050): owners and admins only. */}
+      <LessonsSection key={`lessons-${slug}`} slug={slug} name={name} />
     </div>
   );
 }
