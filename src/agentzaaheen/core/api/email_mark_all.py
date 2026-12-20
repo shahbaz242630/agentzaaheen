@@ -66,8 +66,13 @@ NONE_TO_UNDO = "email_marks.none_to_undo"  # that press of this person's marked 
 
 
 def mark_all_purpose(workspace_id: UUID, mark: EmailMark, before: datetime) -> str:
-    """The challenge's purpose: this workspace, this mark, up to exactly this moment (in UTC)."""
-    return f"step:email:mark_all:{workspace_id}:{mark.value}:{before.astimezone(UTC).isoformat()}"
+    """The challenge's purpose: this workspace, this mark, up to exactly this moment (in UTC).
+
+    The moment is written in lowercase with a ``z`` (never ``+00:00``): a passkey purpose may hold only the
+    characters :data:`agentzaaheen.core.auth.passkeys._PURPOSE` allows: no ``+``, no capitals.
+    """
+    moment = before.astimezone(UTC).strftime("%Y-%m-%dt%H:%M:%S.%fz")
+    return f"step:email:mark_all:{workspace_id}:{mark.value}:{moment}"
 
 
 class MarkAllSigner(Protocol):

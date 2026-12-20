@@ -45,6 +45,7 @@ from agentzaaheen.core.api.email_needs_you import (
     why_flagged,
 )
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.auth.passkeys import Challenges
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.sdk.email_triage import CATEGORY_WORDS, KEYWORDS
 from agentzaaheen.core.store import StoreError, StoreErrorCode
@@ -275,9 +276,17 @@ PRESS: dict[str, object] = {"mark": "not_important", "before": "2026-12-12T08:59
 def test_a_mark_all_press_is_signed_for_exactly_its_workspace_mark_and_moment() -> None:
     before = datetime(2026, 12, 12, 12, 59, 0, 123456, tzinfo=UTC).astimezone()
     purpose = mark_all_purpose(EMAIL, EmailMark.NOT_IMPORTANT, before)
-    assert purpose == f"step:email:mark_all:{EMAIL}:not_important:2026-12-12T12:59:00.123456+00:00"
+    assert purpose == f"step:email:mark_all:{EMAIL}:not_important:2026-12-12t12:59:00.123456z"
     assert purpose != mark_all_purpose(EMAIL, EmailMark.DEALT_WITH, before)
     assert purpose != mark_all_purpose(uuid4(), EmailMark.NOT_IMPORTANT, before)
+
+
+def test_a_mark_all_purpose_is_one_the_real_passkey_challenges_accept() -> None:
+    # The fake signer took any text; the real one refused "+00:00" and capitals: the press failed live.
+    challenges = Challenges(lambda: datetime(2026, 12, 20, 2, 0, tzinfo=UTC))
+    before = datetime(2026, 12, 20, 1, 59, 59, 999999, tzinfo=UTC)
+    purpose = mark_all_purpose(uuid4(), EmailMark.NOT_IMPORTANT, before)
+    assert len(challenges.issue(purpose)) == 32
 
 
 def test_mark_all_signs_then_marks_and_says_how_many_with_the_list_after() -> None:
