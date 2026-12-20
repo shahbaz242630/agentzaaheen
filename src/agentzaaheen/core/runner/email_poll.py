@@ -543,7 +543,10 @@ class MailPoller:
         except SourceError as exc:
             say(self._log, "email_shared_name_unread", source=row.connector, code=exc.reason_code)
             return
-        if name is not None and await cast("SharedNames", self._store).shared_named(row, box.address, name):
+        if name is None:
+            say(self._log, "email_shared_name_none", source=row.connector, project=project)
+            return
+        if await cast("SharedNames", self._store).shared_named(row, box.address, name):
             self._name_asked.pop(key, None)
             say(self._log, "email_shared_named", source=row.connector, project=project)
 
