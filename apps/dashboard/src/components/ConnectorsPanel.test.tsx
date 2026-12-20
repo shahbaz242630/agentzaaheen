@@ -163,7 +163,27 @@ async function toKeyStep() {
   expect(screen.getByRole("heading", { name: "Settings and key" })).toHaveFocus();
 }
 
-// Opens a column's "Add a service" picker, where a service the project does not have yet is connected from.
+// Opens one connection's own page from its project's section (the nth card of that name, for repeated names).
+async function openCard(project: string, service: string, nth = 0) {
+  const section = await screen.findByRole("region", { name: project });
+  const card = within(section).getAllByRole("button", { name: service })[nth];
+  if (card === undefined) throw new Error(`no card ${service} on ${project}`);
+  await userEvent.click(card);
+}
+
+// Back from a connection's page to every project's cards.
+async function backToGrid() {
+  await userEvent.click(screen.getByRole("button", { name: "All project connections" }));
+}
+
+// Opens a connection's page and its Manage menu ("Acme Billing on Zaaheen").
+async function manage(where: string) {
+  const [service = "", project = ""] = where.split(" on ");
+  await openCard(project, service);
+  await userEvent.click(screen.getByRole("button", { name: `Manage ${where}` }));
+}
+
+// Opens a project's "Add a service" picker, where a service the project does not have yet is connected from.
 async function addService(project: string) {
   await userEvent.click(await screen.findByRole("button", { name: `Add a service to ${project}` }));
 }
@@ -178,19 +198,37 @@ afterEach(() => {
 });
 
 describe("the Connectors grid", () => {
-  it("shows each project's services and how each stands, in words and icons, never a key", async () => {
+  it("shows each project's services as cards, how each stands in words, never a key", async () => {
     serve({ "GET /api/connections": [[200, PAGE]] });
     render(<ConnectorsPanel canSign />);
     const zaaheen = await screen.findByRole("region", { name: "Zaaheen" });
-    expect(within(zaaheen).getByText("Live")).toBeInTheDocument();
-    expect(within(zaaheen).getByText(/Key ends/)).toBeInTheDocument();
-    expect(within(zaaheen).getByText("Stopped: key can now write")).toBeInTheDocument();
-    expect(within(zaaheen).getByText(/reading stopped\. Make a read-only key and use New key/)).toBeInTheDocument();
+    const cards = within(zaaheen).getByRole("list", { name: "What Zaaheen uses" });
+    expect(within(cards).getByRole("button", { name: "Acme Billing" }).closest("li")).toHaveTextContent("Live");
+    expect(within(cards).getByRole("button", { name: "Zaaheen Only" }).closest("li")).toHaveTextContent(
+      "Stopped: key can now write",
+    );
     const eva = screen.getByRole("region", { name: "Eva" });
     expect(within(eva).getByText("No services connected yet.")).toBeInTheDocument();
     expect(within(eva).queryByText("Not connected")).toBeNull();
-    expect(screen.getByRole("button", { name: "New key for Acme Billing on Zaaheen" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Remove Acme Billing on Eva" })).toBeNull();
+    // A card opens its own page: how it stands, its key's end, and one Manage menu.
+    await openCard("Zaaheen", "Acme Billing");
+    expect(screen.getByRole("button", { name: "All project connections" })).toHaveFocus();
+    expect(screen.getByRole("heading", { level: 2, name: "Acme Billing" })).toBeInTheDocument();
+    expect(screen.getByText(/Key ends/)).toBeInTheDocument();
+    const menu = screen.getByRole("button", { name: "Manage Acme Billing on Zaaheen" });
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(menu);
+    expect(menu).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("menuitem", { name: "New key for Acme Billing on Zaaheen" })).toBeEnabled();
+    expect(screen.getByRole("menuitem", { name: "Disconnect Acme Billing on Zaaheen" })).toBeEnabled();
+    expect(screen.getByRole("menuitem", { name: "Remove Acme Billing on Zaaheen" })).toHaveClass("text-alert");
+    expect(screen.queryByRole("menuitem", { name: /^Connect/ })).toBeNull();
+    // The developer detail is folded away.
+    expect(screen.getByText("Connector: acme")).toBeInTheDocument();
+    await backToGrid();
+    await openCard("Zaaheen", "Zaaheen Only");
+    expect(screen.getByText(/reading stopped\. Make a read-only key and use New key/)).toBeInTheDocument();
+    await backToGrid();
     await addService("Eva");
     expect(screen.getByRole("button", { name: "Connect Acme Billing on Eva" })).toBeEnabled();
   });
@@ -204,10 +242,14 @@ describe("the Connectors grid", () => {
   it("without a passkey it says to set one up and offers no Connect", async () => {
     serve({ "GET /api/connections": [[200, PAGE]] });
     render(<ConnectorsPanel canSign={false} />);
-    expect((await screen.findAllByText(/Set up your passkey first/)).length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: "Connect a service" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Add a service to Eva" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Add a service to Eva" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Connect Acme Billing on Eva" })).toBeNull();
+    await manage("Acme Billing on Zaaheen");
+    expect(screen.getByRole("menuitem", { name: "New key for Acme Billing on Zaaheen" })).toBeDisabled();
+    cleanup();
+    render(<ConnectorsPanel canSign={false} view="catalogue" />);
+    expect(await screen.findByText(/Set up your passkey first/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect a service" })).toBeNull();
   });
 
   it("disconnects without Windows Hello and shows the new grid", async () => {
@@ -217,7 +259,8 @@ describe("the Connectors grid", () => {
       "POST /api/connections/zaaheen/acme/disconnect": [[200, CONNECTED]],
     });
     render(<ConnectorsPanel canSign />);
-    await userEvent.click(await screen.findByRole("button", { name: "Disconnect Acme Billing on Zaaheen" }));
+    await manage("Acme Billing on Zaaheen");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Disconnect Acme Billing on Zaaheen" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Acme Billing is disconnected from Zaaheen. Its key was deleted.");
     expect(credentials.get).not.toHaveBeenCalled();
     expect(sent(fetch)).toEqual([{ path: "/api/connections/zaaheen/acme/disconnect", body: {} }]);
@@ -229,7 +272,8 @@ describe("the Connectors grid", () => {
       "POST /api/connections/zaaheen/zonly/remove": [[409, { detail: "connect.not_connected" }]],
     });
     render(<ConnectorsPanel canSign />);
-    await userEvent.click(await screen.findByRole("button", { name: "Remove Zaaheen Only on Zaaheen" }));
+    await manage("Zaaheen Only on Zaaheen");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Remove Zaaheen Only on Zaaheen" }));
     const ask = screen.getByRole("group", { name: /Remove the key for Zaaheen Only on Zaaheen\?/ });
     await userEvent.click(within(ask).getByRole("button", { name: "Remove" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(said("connect.not_connected"));
@@ -241,27 +285,40 @@ describe("the Connectors grid", () => {
       "POST /api/connections/zaaheen/acme/remove": [[200, CONNECTED]],
     });
     render(<ConnectorsPanel canSign />);
-    const remove = await screen.findByRole("button", { name: "Remove Acme Billing on Zaaheen" });
-    await userEvent.click(remove);
+    await manage("Acme Billing on Zaaheen");
+    const menu = screen.getByRole("button", { name: "Manage Acme Billing on Zaaheen" });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Remove Acme Billing on Zaaheen" }));
+    expect(screen.queryByRole("menu")).toBeNull();
     const ask = screen.getByRole("group", { name: /Remove the key for Acme Billing on Zaaheen\?/ });
     expect(ask).toHaveTextContent(
       "Remove the key for Acme Billing on Zaaheen? The key is deleted and can't be recovered; history is kept.",
     );
-    expect(remove).toHaveAttribute("aria-expanded", "true");
-    // Focus starts on the safe choice, and goes back to Remove after Cancel.
+    // Focus starts on the safe choice, and goes back to Manage after Cancel.
     expect(within(ask).getByRole("button", { name: "Cancel" })).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     expect(screen.queryByRole("group", { name: /Remove the key/ })).toBeNull();
-    expect(remove).toHaveFocus();
-    // From the keyboard: Enter opens it, Escape closes it.
+    expect(menu).toHaveFocus();
+    // From the keyboard: Enter opens the menu on its first item, the arrows wrap to Remove, Escape cancels.
     await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("menuitem", { name: "New key for Acme Billing on Zaaheen" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(screen.getByRole("menuitem", { name: "Remove Acme Billing on Zaaheen" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "New key for Acme Billing on Zaaheen" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}{Enter}");
     expect(screen.getByRole("group", { name: /Remove the key/ })).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("group", { name: /Remove the key/ })).toBeNull();
-    expect(remove).toHaveFocus();
+    expect(menu).toHaveFocus();
+    // Escape in the menu closes it, back on Manage.
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(menu).toHaveFocus();
     expect(sent(fetch)).toEqual([]);
     // Confirmed: only then is it sent.
-    await userEvent.click(remove);
+    await userEvent.click(menu);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Remove Acme Billing on Zaaheen" }));
     const again = screen.getByRole("group", { name: /Remove the key/ });
     await userEvent.click(within(again).getByRole("button", { name: "Remove" }));
     expect(await screen.findByRole("status")).toHaveTextContent("its history is kept");
@@ -274,7 +331,8 @@ describe("the Connectors grid", () => {
       "POST /api/connections/zaaheen/acme/disconnect": [[200, CONNECTED]],
     });
     render(<ConnectorsPanel canSign />);
-    await userEvent.click(await screen.findByRole("button", { name: "Disconnect Acme Billing on Zaaheen" }));
+    await manage("Acme Billing on Zaaheen");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Disconnect Acme Billing on Zaaheen" }));
     expect(screen.queryByRole("group", { name: /Remove the key/ })).toBeNull();
     await screen.findByRole("status");
     expect(sent(fetch)).toHaveLength(1);
@@ -318,20 +376,25 @@ describe("each project's column and its Add a service", () => {
     serve({ "GET /api/connections": [[200, MIXED]] });
     render(<ConnectorsPanel canSign />);
     const alpha = await screen.findByRole("region", { name: "Alpha" });
-    expect(within(alpha).getByText("Acme Billing")).toBeInTheDocument();
-    expect(within(alpha).getByText("Code Host")).toBeInTheDocument();
-    expect(within(alpha).getByText("Disconnected")).toBeInTheDocument();
+    expect(within(alpha).getByRole("button", { name: "Acme Billing" }).closest("li")).toHaveTextContent("Revenue");
+    expect(within(alpha).getByRole("button", { name: "Code Host" }).closest("li")).toHaveTextContent("Disconnected");
     expect(within(alpha).queryByText("Issue Tracker")).toBeNull();
     expect(within(alpha).queryByText("Uptime")).toBeNull();
     expect(within(alpha).queryByText("Not connected")).toBeNull();
-    // A disconnected service stays in its column, with Connect and Remove on its card.
-    expect(within(alpha).getByRole("button", { name: "Connect Code Host on Alpha" })).toBeEnabled();
-    expect(within(alpha).getByRole("button", { name: "Remove Code Host on Alpha" })).toBeEnabled();
-    expect(within(alpha).getByRole("button", { name: "New key for Acme Billing on Alpha" })).toBeEnabled();
-    expect(within(alpha).queryByRole("button", { name: "Connect Issue Tracker on Alpha" })).toBeNull();
+    // How many it uses, beside its name.
+    expect(within(alpha).getByLabelText("2 in use")).toBeInTheDocument();
     // A project with every offered service added has nothing to add.
     const gamma = screen.getByRole("region", { name: "Gamma" });
     expect(within(gamma).queryByRole("button", { name: "Add a service to Gamma" })).toBeNull();
+    // A disconnected service keeps its card, with Connect and Remove in its Manage menu.
+    await manage("Code Host on Alpha");
+    expect(screen.getByRole("menuitem", { name: "Connect Code Host on Alpha" })).toBeEnabled();
+    expect(screen.getByRole("menuitem", { name: "Remove Code Host on Alpha" })).toBeEnabled();
+    expect(screen.queryByRole("menuitem", { name: /New key/ })).toBeNull();
+    await backToGrid();
+    await manage("Acme Billing on Alpha");
+    expect(screen.getByRole("menuitem", { name: "New key for Acme Billing on Alpha" })).toBeEnabled();
+    expect(screen.getByText("Payments and subscriptions, read-only.")).toBeInTheDocument();
   });
 
   it("an empty project says so plainly and offers Add a service", async () => {
@@ -432,8 +495,10 @@ describe("the Connect wizard", () => {
       "POST /api/connections/eva/acme/connect": [NEEDS, [200, ACCEPTED]],
       "POST /api/connections/eva/acme/options": [OPTIONS],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await userEvent.click(await screen.findByRole("button", { name: "Connect a service" }));
+    // One heading at a time: the wizard takes the place of the "Connect a service" panel.
+    expect(screen.getAllByRole("heading", { name: "Connect a service" })).toHaveLength(1);
     const steps = screen.getByRole("list", { name: "Steps" });
     expect(within(steps).getByText("1. Project")).toHaveAttribute("aria-current", "step");
     await userEvent.click(screen.getByRole("radio", { name: "Eva" }));
@@ -483,10 +548,9 @@ describe("the Connect wizard", () => {
       { path: "/api/connections/eva/acme/options", body: input },
       { path: "/api/connections/eva/acme/connect", body: { ...input, credential: SIGNED } },
     ]);
-    // The grid behind it shows the new state.
-    expect(within(screen.getByRole("region", { name: "Eva" })).getByText("Live")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("list", { name: "Steps" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect a service" })).toBeEnabled();
   });
 
   it("a key that is not proven read-only is not saved, and the page says what to fix", async () => {
@@ -497,7 +561,7 @@ describe("the Connect wizard", () => {
       "POST /api/connections/eva/acme/connect": [NEEDS, [200, REFUSED]],
       "POST /api/connections/eva/acme/options": [OPTIONS],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
     await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
@@ -522,7 +586,7 @@ describe("the Connect wizard", () => {
       ],
       "POST /api/connections/eva/acme/options": [OPTIONS],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
     await userEvent.type(screen.getByLabelText("Repositories (optional)"), "one, two");
@@ -542,7 +606,7 @@ describe("the Connect wizard", () => {
       "POST /api/connections/eva/acme/connect": [NEEDS, [429, { detail: "connect.rate_limited" }]],
       "POST /api/connections/eva/acme/options": [OPTIONS],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
     await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
@@ -559,7 +623,8 @@ describe("the Connect wizard", () => {
       "POST /api/connections/zaaheen/acme/rotate/options": [OPTIONS],
     });
     render(<ConnectorsPanel canSign />);
-    await userEvent.click(await screen.findByRole("button", { name: "New key for Acme Billing on Zaaheen" }));
+    await manage("Acme Billing on Zaaheen");
+    await userEvent.click(screen.getByRole("menuitem", { name: "New key for Acme Billing on Zaaheen" }));
     expect(await screen.findByRole("heading", { name: "Make a read-only key at Acme Billing" })).toHaveFocus();
     expect(screen.queryByText("1. Project")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "I have the key" }));
@@ -578,7 +643,7 @@ describe("the Connect wizard", () => {
 
   it("works from the keyboard alone, and Escape closes it", async () => {
     serve({ "GET /api/connections": [[200, PAGE]] });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     const open = await screen.findByRole("button", { name: "Connect a service" });
     open.focus();
     await userEvent.keyboard("{Enter}");
@@ -600,7 +665,7 @@ describe("the Connect wizard", () => {
   it("an optional end date must be after today", async () => {
     windowsHello();
     serve({ "GET /api/connections": [[200, PAGE]], "GET /api/connections/eva/acme/guide": [[200, GUIDE]] });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     expect(screen.getByText("Leave it empty and you will be reminded to make a new key after 90 days.")).toBeInTheDocument();
     const ends = screen.getByLabelText("The key's end date (optional)");
@@ -622,7 +687,7 @@ describe("a key already saved on this server (Healthchecks)", () => {
       "POST /api/connections/eva/acme/connect": [NEEDS, [200, ACCEPTED]],
       "POST /api/connections/eva/acme/options": [OPTIONS],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     expect(screen.getByRole("radio", { name: "Use the Acme Billing key already saved on this server" })).toBeChecked();
     expect(screen.queryByLabelText("Acme read key")).toBeNull();
@@ -652,7 +717,7 @@ describe("a key already saved on this server (Healthchecks)", () => {
       "POST /api/connections/eva/acme/connect": [NEEDS, [200, ACCEPTED]],
       "POST /api/connections/eva/acme/options": [OPTIONS],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     await userEvent.click(screen.getByRole("radio", { name: "Paste a key" }));
     expect(screen.queryByText(/it is never shown here/)).toBeNull();
@@ -671,7 +736,7 @@ describe("a key already saved on this server (Healthchecks)", () => {
       "GET /api/connections/eva/acme/guide": [[200, SAVED_GUIDE]],
       "POST /api/connections/eva/acme/connect": [[409, { detail: "connect.no_saved_key" }]],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     await userEvent.click(screen.getByRole("button", { name: "Test the key with Windows Hello" }));
     expect(await screen.findByText(said("connect.no_saved_key"))).toBeInTheDocument();
@@ -699,7 +764,7 @@ describe("a service that cannot prove a key read-only", () => {
       "POST /api/connections/eva/acme/connect": [NEEDS, [200, UNVERIFIED]],
       "POST /api/connections/eva/acme/options": [OPTIONS],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     expect(screen.getByText("Acme Billing gives no way to prove a key cannot change things.")).toBeInTheDocument();
     expect(screen.getByText("It checks a request's fields before its permissions.")).toBeInTheDocument();
@@ -726,7 +791,8 @@ describe("a service that cannot prove a key read-only", () => {
     };
     serve({ "GET /api/connections": [[200, page]] });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByText("Write-safety not verifiable")).toBeInTheDocument();
+    await openCard("Eva", "Acme Billing");
+    expect(screen.getByText("Read-only confirmed by you (this service can't be tested)")).toBeInTheDocument();
   });
 });
 
@@ -745,7 +811,7 @@ describe("probes plus the owner's word (Stripe)", () => {
       "POST /api/connections/eva/acme/connect": [NEEDS, [200, done]],
       "POST /api/connections/eva/acme/options": [OPTIONS],
     });
-    render(<ConnectorsPanel canSign />);
+    render(<ConnectorsPanel canSign view="catalogue" />);
     await toKeyStep();
     await userEvent.type(screen.getByLabelText("Account name"), "acme-shop");
     await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
@@ -895,9 +961,10 @@ describe("a service with no key (uptime)", () => {
   it("a connected one offers no New key, and its removal says nothing about a key", async () => {
     serve({ "GET /api/connections": [[200, WATCHED]] });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByRole("button", { name: "Disconnect Uptime on Eva" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "New key for Uptime on Eva" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Remove Uptime on Eva" }));
+    await manage("Uptime on Eva");
+    expect(screen.getByRole("menuitem", { name: "Disconnect Uptime on Eva" })).toBeEnabled();
+    expect(screen.queryByRole("menuitem", { name: "New key for Uptime on Eva" })).toBeNull();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Remove Uptime on Eva" }));
     expect(screen.getByRole("group", { name: /Remove Uptime on Eva\?/ })).toHaveTextContent(
       "Remove Uptime on Eva? It stops watching for good; history is kept.",
     );
@@ -1023,19 +1090,31 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     });
     render(<ConnectorsPanel canSign />);
     const eva = await screen.findByRole("region", { name: "Eva" });
-    expect(within(eva).getByText("support@example.com")).toBeInTheDocument();
-    expect(within(eva).getByText("3 emails read today")).toBeInTheDocument();
-    expect(within(eva).getByText(/Checked/)).toBeInTheDocument();
-    expect(within(eva).queryByRole("button", { name: /New key/ })).toBeNull();
+    // The card: the mailbox's address and how it stands.
+    expect(within(eva).getByRole("button", { name: "Gmail" }).closest("li")).toHaveTextContent("support@example.com");
     const zed = screen.getByRole("region", { name: "Zed" });
-    expect(within(zed).getByText(/Needs reconnecting: Google no longer accepts its access/)).toBeInTheDocument();
-    expect(within(zed).getByText(/became wider than read-only/)).toBeInTheDocument();
-    // The stopped ones reconnect from their cards; the one not added yet is offered under "Add a service".
-    expect(within(zed).getAllByRole("button", { name: "Connect Gmail on Zed" })).toHaveLength(2);
-    expect(within(zed).getAllByRole("button", { name: "Connect Gmail on Zed" })[0]).toBeEnabled();
+    const [first, second] = within(zed).getAllByRole("button", { name: "Gmail" });
+    expect(first?.closest("li")).toHaveTextContent("Problem: needs reconnecting");
+    expect(second?.closest("li")).toHaveTextContent("Stopped: key can now write");
+    await openCard("Eva", "Gmail");
+    expect(screen.getByText("support@example.com")).toBeInTheDocument();
+    expect(screen.getByText("3 emails read today")).toBeInTheDocument();
+    expect(screen.getByText(/Checked/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Manage Gmail on Eva" }));
+    expect(screen.queryByRole("menuitem", { name: /New key/ })).toBeNull();
+    await backToGrid();
+    // The stopped ones reconnect from their Manage menus; the one not added yet is offered under "Add a service".
+    await openCard("Zed", "Gmail", 0);
+    expect(screen.getByText(/Needs reconnecting: Google no longer accepts its access/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Manage Gmail on Zed" }));
+    expect(screen.getByRole("menuitem", { name: "Connect Gmail on Zed" })).toBeEnabled();
+    await backToGrid();
+    await openCard("Zed", "Gmail", 1);
+    expect(screen.getByText(/became wider than read-only/)).toBeInTheDocument();
+    await backToGrid();
     await addService("Zed");
-    expect(within(zed).getByText(/Sign in with your own Google OAuth app/)).toBeInTheDocument();
-    expect(within(zed).getAllByRole("button", { name: "Connect Gmail on Zed" })).toHaveLength(3);
+    expect(screen.getByText(/Sign in with your own Google OAuth app/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect Gmail on Zed" })).toBeEnabled();
   });
 
   it("counts today's emails by class only: severe and high priority first, never an email's words", async () => {
@@ -1052,7 +1131,15 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     };
     serve({ "GET /api/connections": [[200, page(flagged, calm, high)]] });
     render(<ConnectorsPanel canSign />);
-    const [first, second, third] = await screen.findAllByLabelText("Inbox today by class");
+    const inbox = async (nth: number) => {
+      await openCard("Eva", "Gmail", nth);
+      const counts = screen.getByLabelText("Inbox today by class");
+      await backToGrid();
+      return counts;
+    };
+    const first = await inbox(0);
+    const second = await inbox(1);
+    const third = await inbox(2);
     expect(first).toHaveTextContent("1 severe");
     expect(first).toHaveTextContent("2 high priority");
     expect(first).toHaveTextContent("3 other");
@@ -1069,9 +1156,14 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     const gone = { ...MAIL_LIVE, connector: "gmail3", status: "disconnected" as const };
     serve({ "GET /api/connections": [[200, page(first, failing, gone)]] });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByText("1 email read today")).toBeInTheDocument();
+    await openCard("Eva", "Gmail", 0);
+    expect(screen.getByText("1 email read today")).toBeInTheDocument();
     expect(screen.getByText("Waiting for its first check")).toBeInTheDocument();
+    await backToGrid();
+    await openCard("Eva", "Gmail", 1);
     expect(screen.getByText(/Its last reads failed\. Connect it again/)).toBeInTheDocument();
+    await backToGrid();
+    await openCard("Eva", "Gmail", 2);
     expect(screen.getByText(/cancelled at Google where it answered/)).toBeInTheDocument();
   });
 
@@ -1221,8 +1313,15 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       "POST /api/connections/eva/gmail/sender/options": [OPTIONS],
     });
     render(<ConnectorsPanel canSign navigate={navigate} />);
-    expect(await screen.findByText(/add the scope gmail\.send/)).toBeInTheDocument();
-    expect(screen.getByText(/create a second OAuth client ID \(not the reader's\)/)).toBeInTheDocument();
+    await openCard("Eva", "Gmail");
+    // The recipe is one short line; its steps open on request.
+    expect(screen.getByText(/To send replies, add a second OAuth client of your own/)).toBeInTheDocument();
+    const how = screen.getByText("How to add a sender");
+    expect(how.closest("details")).not.toHaveAttribute("open");
+    await userEvent.click(how);
+    expect(how.closest("details")).toHaveAttribute("open");
+    expect(screen.getByText(/add the scope gmail\.send/)).toBeInTheDocument();
+    expect(screen.getByText(/Create a second OAuth client ID \(not the reader's\)/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Disconnect sender/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Add sender for Gmail on Eva" }));
     // The sender's own OAuth app (ADR-SEC-002 amendment c): nothing is sent until both look right.
@@ -1253,7 +1352,8 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       ],
     });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByText(/Sending is on/)).toBeInTheDocument();
+    await openCard("Eva", "Gmail");
+    expect(screen.getByText(/Sending is on/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Add sender/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Disconnect sender for Gmail on Eva" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Nothing can be sent from this mailbox now.");
@@ -1269,7 +1369,8 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       "POST /api/connections/eva/gmail/sender/start": [[409, { detail: "connect.sender_needs_reader" }]],
     });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByText(/wider than sending/)).toBeInTheDocument();
+    await openCard("Eva", "Gmail");
+    expect(screen.getByText(/wider than sending/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Add sender for Gmail on Eva" }));
     await userEvent.type(screen.getByLabelText("Sender app's client ID"), SENDER_ID);
     await userEvent.type(screen.getByLabelText("Sender app's client secret"), SENDER_SECRET);
@@ -1284,7 +1385,8 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
       "POST /api/connections/eva/gmail/sender/start": [[422, { detail: "connect.sender_same_app" }]],
     });
     render(<ConnectorsPanel canSign />);
-    await userEvent.click(await screen.findByRole("button", { name: "Add sender for Gmail on Eva" }));
+    await openCard("Eva", "Gmail");
+    await userEvent.click(screen.getByRole("button", { name: "Add sender for Gmail on Eva" }));
     await userEvent.type(screen.getByLabelText("Sender app's client ID"), "not-a-client-id");
     expect(screen.getByText(/should end \.apps\.googleusercontent\.com/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Confirm with Windows Hello and sign in" })).toBeDisabled();
@@ -1299,7 +1401,8 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     cleanup();
     serve({ "GET /api/connections": [[200, page(MAIL_LIVE)]] });
     render(<ConnectorsPanel canSign />);
-    await userEvent.click(await screen.findByRole("button", { name: "Add sender for Gmail on Eva" }));
+    await openCard("Eva", "Gmail");
+    await userEvent.click(screen.getByRole("button", { name: "Add sender for Gmail on Eva" }));
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByLabelText("Sender app's client ID")).toBeNull();
     expect(screen.getByRole("button", { name: "Add sender for Gmail on Eva" })).toBeInTheDocument();
@@ -1307,7 +1410,8 @@ describe("a mailbox you sign in to with your own OAuth app (Gmail, ADR-045)", ()
     const old = { ...MAIL_LIVE, mailbox: { ...MAILBOX, sender: "failing", sender_check_code: "email.sender_needs_own_app" } };
     serve({ "GET /api/connections": [[200, page(old)]] });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByText(/added with the reader's own app, which breaks both/)).toBeInTheDocument();
+    await openCard("Eva", "Gmail");
+    expect(screen.getByText(/added with the reader's own app, which breaks both/)).toBeInTheDocument();
   });
 });
 
@@ -1361,8 +1465,12 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
     const gone = { ...OUTLOOK_OFF, connector: "outlook2", status: "disconnected" as const };
     serve({ "GET /api/connections": [[200, page(reconnect, gone, { ...OUTLOOK_OFF, connector: "outlook3" })]] });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByText(/Needs reconnecting: Microsoft no longer accepts its access/)).toBeInTheDocument();
+    await openCard("Eva", "Outlook", 0);
+    expect(screen.getByText(/Needs reconnecting: Microsoft no longer accepts its access/)).toBeInTheDocument();
+    await backToGrid();
+    await openCard("Eva", "Outlook", 1);
     expect(screen.getByText(/Microsoft lets no app cancel its own access/)).toBeInTheDocument();
+    await backToGrid();
     await addService("Eva");
     expect(screen.getByText(/Sign in with your own Microsoft OAuth app/)).toBeInTheDocument();
   });
@@ -1427,7 +1535,8 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
     const plain = { ...OUTLOOK_OFF, status: "live" as const, mailbox: box };
     serve({ "GET /api/connections": [[200, page(plain)]] });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByRole("button", { name: "Add sender for Outlook on Eva" })).toBeInTheDocument();
+    await openCard("Eva", "Outlook");
+    expect(screen.getByRole("button", { name: "Add sender for Outlook on Eva" })).toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: "Also reply from shared mailboxes" })).toBeNull();
     cleanup();
     const reads = { ...plain, mailbox: { ...box, shared_read: true } };
@@ -1437,7 +1546,8 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
       "POST /api/connections/eva/outlook/sender/options": [OPTIONS],
     });
     render(<ConnectorsPanel canSign navigate={navigate} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Add sender for Outlook on Eva" }));
+    await openCard("Eva", "Outlook");
+    await userEvent.click(screen.getByRole("button", { name: "Add sender for Outlook on Eva" }));
     const tick = screen.getByRole("checkbox", { name: "Also reply from shared mailboxes" });
     expect(tick).not.toBeChecked();
     expect(screen.getByText(/Mail\.Send\.Shared permission and the signed-in person has Send As/)).toBeInTheDocument();
@@ -1460,7 +1570,9 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
       "POST /api/connections/eva/outlook/sender/options": [OPTIONS],
     });
     render(<ConnectorsPanel canSign navigate={navigate} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Add sender for Outlook on Eva" }));
+    await openCard("Eva", "Outlook");
+    await userEvent.click(screen.getByRole("button", { name: "Add sender for Outlook on Eva" }));
+    await userEvent.click(screen.getByText("How to add a sender"));
     expect(screen.getByText(/register a second app \(not the reader's\)/)).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Sender app's client ID"), SENDER_GUID);
     await userEvent.type(screen.getByLabelText("Sender app's directory"), "not a directory");
@@ -1479,11 +1591,13 @@ describe("an Outlook mailbox you sign in to with your own Entra app (ADR-045 E2)
     const replying = { ...reads, mailbox: { ...reads.mailbox, sender: "live", sender_check_code: "email.sender_ok", sender_shared: true } };
     serve({ "GET /api/connections": [[200, page(replying)]] });
     render(<ConnectorsPanel canSign />);
+    await openCard("Eva", "Outlook");
     expect(await screen.findByText(/Replies to emails of the shared mailboxes go from that same shared mailbox/)).toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: "Also reply from shared mailboxes" })).toBeNull();
     cleanup();
     serve({ "GET /api/connections": [[200, page({ ...replying, mailbox: { ...replying.mailbox, sender_shared: false } })]] });
     render(<ConnectorsPanel canSign />);
+    await openCard("Eva", "Outlook");
     expect(await screen.findByText(/are not sent from here/)).toBeInTheDocument();
   });
 

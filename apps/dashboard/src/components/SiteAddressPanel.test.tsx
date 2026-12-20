@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SiteAddress } from "../api";
 import { atSiteAddress, onPasskeyAddress } from "../passkey";
-import { SiteAddressPanel, hostOf } from "./SiteAddressPanel";
+import { SiteAddressPanel, hostOf, openedLocally } from "./SiteAddressPanel";
 
 const none: SiteAddress = { switches: true, address: null, opened_at: "http://localhost:8765", changed_at: null };
 const set: SiteAddress = { ...none, address: "https://team.example.com", changed_at: "2026-12-08T09:00:00Z" };
@@ -144,5 +144,27 @@ describe("where passkeys work", () => {
   it("names the host of an address", () => {
     expect(hostOf("https://team.example.com:8443")).toBe("team.example.com");
     expect(hostOf("not an address")).toBe("not an address");
+  });
+});
+
+describe("where the page is open", () => {
+  it("says this computer at localhost, and the machine it runs on when opened elsewhere", async () => {
+    serve({ "GET /api/settings/site": [200, none] });
+    render(<SiteAddressPanel canSign />);
+    expect(await screen.findByText(/opens only on this computer, at localhost/)).toBeInTheDocument();
+    cleanup();
+    serve({ "GET /api/settings/site": [200, { ...set, opened_at: "https://team.example.com" }] });
+    render(<SiteAddressPanel canSign />);
+    expect(
+      await screen.findByText(/opens only on the machine it runs on, at localhost; you opened it at team\.example\.com/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/this computer/)).toBeNull();
+  });
+
+  it("knows localhost by name and by number", () => {
+    expect(openedLocally("http://localhost:8765")).toBe(true);
+    expect(openedLocally("http://127.0.0.1:8765")).toBe(true);
+    expect(openedLocally("http://[::1]:8765")).toBe(true);
+    expect(openedLocally("https://team.example.com")).toBe(false);
   });
 });

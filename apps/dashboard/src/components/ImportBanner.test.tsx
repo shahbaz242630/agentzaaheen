@@ -90,7 +90,8 @@ describe("the import banner", () => {
   it("is not shown when there is nothing to import", async () => {
     serve({ "GET /api/connections": [[200, PAGE]], "GET /api/connections/import": [[200, { ...OFFERS, ready: 0, offers: [] }]] });
     render(<ConnectorsPanel canSign />);
-    expect(await screen.findByRole("button", { name: "Connect a service" })).toBeInTheDocument();
+    // The Project connections tab is there (no projects yet), with no banner above it.
+    expect(await screen.findByText(/No projects yet/)).toBeInTheDocument();
     expect(screen.queryByText(/into the vault/)).toBeNull();
   });
 

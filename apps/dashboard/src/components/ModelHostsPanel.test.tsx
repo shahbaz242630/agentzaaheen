@@ -81,10 +81,13 @@ describe("the Models panel (ADR-046 slices 1 and 4)", () => {
     serve({ "GET /api/model-hosts": [list([IMPORTED, TESTED])] });
     render(<ModelHostsPanel canSign />);
     expect(await screen.findByText("local-gemma", { selector: "span" })).toBeInTheDocument();
-    expect(screen.getByText("models.example.com")).toBeInTheDocument();
+    // The host's name and kind are developer detail, folded under Details.
+    expect(screen.getByText("Host: models.example.com")).toBeInTheDocument();
+    expect(screen.getAllByText("Kind: OpenAI-compatible").length).toBeGreaterThan(0);
+    expect(screen.getByText("Jobs: Level 2, Level 2b, embed, search")).toBeInTheDocument();
     expect(screen.getByText("Your model host (private)")).toBeInTheDocument();
     expect(screen.getByText("Cloud: no customer data")).toBeInTheDocument();
-    expect(screen.getByText("Does: Level 2, Level 2b, Meaning, Web search.")).toBeInTheDocument();
+    expect(screen.getByText("Does: Chat model, Drafting model, Meaning model (search in your documents), Web search.")).toBeInTheDocument();
     expect(screen.getByText("Not tested yet.")).toBeInTheDocument();
     expect(screen.getByText("Does no job yet.", { exact: false })).toBeInTheDocument();
     expect(
@@ -265,12 +268,12 @@ describe("the Models panel (ADR-046 slices 1 and 4)", () => {
       "POST /api/model-jobs/level2": [list([{ ...IMPORTED, jobs: ["level2b", "embed", "search"] }, { ...TESTED, jobs: ["level2"] }])],
     });
     render(<ModelHostsPanel canSign />);
-    const level2 = await screen.findByLabelText("Level 2");
+    const level2 = await screen.findByLabelText("Chat model");
     expect(within(level2).getAllByRole("option").map((o) => o.textContent)).toEqual(["local-gemma", "office-gpu"]);
-    expect(within(screen.getByLabelText("Meaning")).queryByText("office-gpu")).toBeNull(); // not used for meaning
+    expect(within(screen.getByLabelText("Meaning model (search in your documents)")).queryByText("office-gpu")).toBeNull(); // not used for meaning
     fireEvent.change(level2, { target: { value: "office-gpu" } });
     await waitFor(() => {
-      expect(screen.getByText("Does: Level 2.")).toBeInTheDocument();
+      expect(screen.getByText("Does: Chat model.")).toBeInTheDocument();
     });
     const moved = calls.find((c) => c.path === "/api/model-jobs/level2");
     expect(JSON.parse(moved?.init?.body as string)).toMatchObject({ label: "office-gpu" });
@@ -372,10 +375,10 @@ describe("levels 3 and 4, prices and the OpenAI door (ADR-046 slice 6)", () => {
       within(screen.getByLabelText(label))
         .getAllByRole("option")
         .map((o) => o.textContent);
-    expect(await screen.findByLabelText("Level 3")).toBeInTheDocument();
-    expect(options("Level 3")).toEqual(["No host", "priced-cloud", "gpt", "lan-private"]);
-    expect(options("Level 4")).toEqual(["No host", "priced-cloud", "gpt", "lan-private"]);
-    expect(options("Level 2")).toEqual(["No host", "office-gpu", "lan-private"]);
+    expect(await screen.findByLabelText("Deep thinking model")).toBeInTheDocument();
+    expect(options("Deep thinking model")).toEqual(["No host", "priced-cloud", "gpt", "lan-private"]);
+    expect(options("Hardest jobs model")).toEqual(["No host", "priced-cloud", "gpt", "lan-private"]);
+    expect(options("Chat model")).toEqual(["No host", "office-gpu", "lan-private"]);
     expect(screen.getByText("Costs USD 2.5 in and 10 out per million tokens.")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Test again" })).toHaveLength(4); // the OpenAI door too
   });

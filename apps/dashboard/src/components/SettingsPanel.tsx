@@ -25,7 +25,7 @@ const HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 // What each refusal means, in plain words.
 const PROBLEM: Record<string, string> = {
-  "settings.bad_zone": "That time zone isn't one this computer knows. Pick one from the list, like Asia/Dubai.",
+  "settings.bad_zone": "That time zone isn't one this install knows. Pick one from the list, like Asia/Dubai.",
   "settings.bad_time": "Times are 24-hour, like 07:00.",
   "settings.bad_order": "The summaries must be gathered before the briefing is sent.",
   "settings.bad_day": "Pick a day of the week for the meeting.",

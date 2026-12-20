@@ -51,14 +51,21 @@ describe("the Customize page", () => {
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Customize" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Customize" })).toBeInTheDocument();
-    const paddle = screen.getByRole("article", { name: "Paddle" });
-    expect(paddle).toHaveTextContent("Read-only");
-    expect(paddle).toHaveTextContent("Key: api_key");
-    expect(within(paddle).getByRole("list", { name: "Where Paddle is used" })).toHaveTextContent(
-      "ZaaheenNeeds key",
-    );
+    // A card per connector: its name and how many projects use it.
+    const cards = screen.getByRole("list", { name: "Connectors" });
+    const paddle = within(cards).getByRole("button", { name: "Paddle" });
+    expect(paddle.closest("li")).toHaveTextContent("Used by 1 project");
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    // Its page: what it reads, who uses it, the developer detail folded away.
+    await userEvent.click(paddle);
+    expect(screen.getByRole("heading", { level: 2, name: "Paddle" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "All connectors" })).toHaveFocus();
+    expect(screen.getByRole("region", { name: "What it reads" })).toHaveTextContent("Read-only");
+    expect(screen.getByRole("region", { name: "Projects that use it" })).toHaveTextContent("ZaaheenNeeds a key");
+    expect(screen.getByText("Key fields: api_key")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "All connectors" }));
+    expect(screen.getByRole("list", { name: "Connectors" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Eva/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "Eva" })).toBeInTheDocument();
   });
@@ -71,18 +78,21 @@ describe("the Customize page", () => {
     serve(null);
     await userEvent.click(screen.getByRole("button", { name: /Zaaheen/ }));
     await userEvent.click(screen.getByRole("button", { name: "Customize" }));
-    expect(await screen.findByRole("article", { name: "Paddle" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Paddle" })).toBeInTheDocument();
   });
 
-  it("says which projects are live, failed or need a key", () => {
+  it("says which projects are live, failed or need a key", async () => {
     const uses = [
       { project_id: "zaaheen", status: "live" as const },
       { project_id: "eva", status: "failed" as const },
     ];
     render(view(withUses(uses)));
-    const list = screen.getByRole("list", { name: "Where GitHub is used" });
+    const github = screen.getByRole("button", { name: "GitHub" });
+    expect(github.closest("li")).toHaveTextContent("Used by 2 projects");
+    await userEvent.click(github);
+    const list = screen.getByRole("region", { name: "Projects that use it" });
     expect(list).toHaveTextContent("ZaaheenLive");
-    expect(list).toHaveTextContent("EvaRead failed");
+    expect(list).toHaveTextContent("EvaProblem: read failed");
   });
 
   it("shows skills with what they need and when they run", async () => {
@@ -109,8 +119,8 @@ describe("the Customize page", () => {
     render(view(page));
     const search = screen.getByRole("searchbox", { name: "Search" });
     await userEvent.type(search, "revenue");
-    expect(screen.getByRole("article", { name: "Paddle" })).toBeInTheDocument();
-    expect(screen.queryByRole("article", { name: "GitHub" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Paddle" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "GitHub" })).not.toBeInTheDocument();
     await userEvent.clear(search);
     await userEvent.type(search, "nothing like this");
     expect(screen.getByText('Nothing matches "nothing like this".')).toBeInTheDocument();
@@ -156,7 +166,7 @@ describe("the Customize page", () => {
     render(view(page));
     await userEvent.click(screen.getByRole("button", { name: "Discover" }));
     expect(screen.getByText("Every connector Agent Zaaheen has is on.")).toBeInTheDocument();
-    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Connectors" })).not.toBeInTheDocument();
   });
 
   it("without a database shows no switches and says how to get them", () => {
@@ -171,6 +181,7 @@ describe("the Customize page", () => {
     serve(null);
     render(<CustomizeView page={page} projectName={projectName} onChange={vi.fn()} focusNames />);
     expect(screen.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Privacy" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByRole("heading", { name: "Customer names" })).toBeInTheDocument();
   });
 });

@@ -93,6 +93,8 @@ describe("the registry switches", () => {
   it("asks before switching off, and 'Keep it on' sends nothing", async () => {
     const fetch = serve({});
     view(page);
+    // The switch is on the connector's own page.
+    await userEvent.click(screen.getByRole("button", { name: "Paddle" }));
     const paddle = screen.getByRole("article", { name: "Paddle" });
     expect(paddle).toHaveTextContent("On");
     await userEvent.click(within(paddle).getByRole("button", { name: "Switch off" }));
@@ -316,6 +318,7 @@ describe("the registry switches", () => {
   it("refuses an answer that does not match the contract", async () => {
     serve({ "/api/registry/switch-off": [200, { ...skillOff, switches: "yes" }] });
     const onChange = view(page);
+    await userEvent.click(screen.getByRole("button", { name: "Paddle" }));
     const paddle = screen.getByRole("article", { name: "Paddle" });
     await userEvent.click(within(paddle).getByRole("button", { name: "Switch off" }));
     await userEvent.click(within(paddle).getByRole("button", { name: "Switch off" }));

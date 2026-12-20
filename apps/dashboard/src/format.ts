@@ -174,7 +174,7 @@ export function connectProblem(code: string | null, why: string | null = null): 
 }
 
 // A connection whose key could not be proven read-only (the vendor gives no way): said on the grid and the result.
-export const WRITE_UNVERIFIED_NOTE = "Write-safety not verifiable";
+export const WRITE_UNVERIFIED_NOTE = "Read-only confirmed by you (this service can't be tested)";
 export function writeUnverified(vendor: string, reason: string | null): string {
   return `Write could not be verified by ${vendor}${reason !== null ? ` (${reason.replace(/\.$/, "")})` : ""}.`;
 }

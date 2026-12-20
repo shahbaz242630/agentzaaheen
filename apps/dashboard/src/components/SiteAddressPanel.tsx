@@ -20,7 +20,7 @@ const PROBLEM: Record<string, string> = {
   "site.has_user": "The address can't hold a user name or password.",
   "site.bad_host": "That isn't a usable web address. Use a full name, like https://team.example.com.",
   "site.ip_address": "Passkeys need a name, not a number. Use a name like https://team.example.com.",
-  "site.local_name": "That name only works on this computer. Use your public name, like https://team.example.com.",
+  "site.local_name": "That name only works on the machine itself. Use your public name, like https://team.example.com.",
   "site.bad_port": "The port must be a number from 1 to 65535, or left out.",
   "site.too_long": "That address is too long.",
   "site.not_allowed": "Only the owner can change the site address, with their own passkey.",
@@ -42,6 +42,13 @@ export function hostOf(address: string): string {
   } catch {
     return address;
   }
+}
+
+// Whether this page is open on the machine the dashboard runs on (localhost), as the server saw it. Where it is
+// open elsewhere (a server reached through its site address) the words say "the machine it runs on".
+export function openedLocally(openedAt: string): boolean {
+  const name = hostOf(openedAt).replace(/^\[|\]$/g, "");
+  return name === "localhost" || name === "::1" || name.startsWith("127.");
 }
 
 interface Props {
@@ -106,7 +113,10 @@ export function SiteAddressPanel({ canSign }: Props) {
   return (
     <Panel title={<KeyTitle icon={Globe}>Site address</KeyTitle>} bodyClassName="flex flex-col gap-3 p-4">
       <p className="text-[13px] text-body">
-        Out of the box the dashboard opens only on this computer, at localhost. To use it from elsewhere (for a
+        {openedLocally(site.opened_at)
+          ? "Out of the box the dashboard opens only on this computer, at localhost."
+          : `Out of the box the dashboard opens only on the machine it runs on, at localhost; you opened it at ${hostOf(site.opened_at)}.`}{" "}
+        To use it from elsewhere (for a
         server that runs all day, or a team), put your own tunnel or reverse proxy in front of it, then save its
         https address here. Localhost keeps working too. We strongly advise a sign-in gate in front, such as
         Cloudflare Access.

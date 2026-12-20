@@ -41,14 +41,24 @@ import {
   NOTE_PLAIN,
 } from "./ui/controlStyles";
 import { Panel } from "./ui/Panel";
+import { TechDetails } from "./ui/SlickCard";
 import { StateTag } from "./ui/StateTag";
 
 const USE: Record<HostUse, string> = { chat: "Chat", embed: "Meaning", search: "Web search" };
+// Each job by its plain name; the model map's own names ("Level 2"...) only in a host's Details.
 const JOB: Record<ModelJob, string> = {
+  level2: "Chat model",
+  level2b: "Drafting model",
+  embed: "Meaning model (search in your documents)",
+  search: "Web search",
+  level3: "Deep thinking model",
+  level4: "Hardest jobs model",
+};
+const JOB_TECH: Record<ModelJob, string> = {
   level2: "Level 2",
   level2b: "Level 2b",
-  embed: "Meaning",
-  search: "Web search",
+  embed: "embed",
+  search: "search",
   level3: "Level 3",
   level4: "Level 4",
 };
@@ -138,7 +148,7 @@ const PROBLEM: Record<string, string> = {
   "model_hosts.already_assigned": "That host already does this job.",
   "model_hosts.bad_price": "Give both prices in USD per million tokens, each above 0 and at most 1,000.",
   "model_hosts.needs_price": "A cloud model needs its price per million tokens, so the spend caps can count it.",
-  "model_hosts.paid_chat": "Levels 2 and 2b are not counted by the spend caps, so a paid host can't do them.",
+  "model_hosts.paid_chat": "The chat and drafting models are not counted by the spend caps, so a paid host can't do them.",
   "model_hosts.store_unavailable": "The database did not answer. Try again in a moment.",
 };
 
@@ -189,7 +199,6 @@ function HostCard({ host, canSign, busy, onRetest, onTrust, onDistrust, onRemove
     <li className="flex flex-col gap-1.5 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-[13px] font-medium text-ink">{host.label}</span>
-        <span className="text-[13px] text-muted">{host.host}</span>
         <span className="ml-auto">
           {host.trust === "private" ? (
             <StateTag tone="ok" icon={Lock}>
@@ -203,7 +212,6 @@ function HostCard({ host, canSign, busy, onRetest, onTrust, onDistrust, onRemove
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className={BADGE}>{KIND[host.kind]}</span>
         {host.uses.map((use) => (
           <span key={use} className={BADGE}>
             {USE[use]}
@@ -263,6 +271,12 @@ function HostCard({ host, canSign, busy, onRetest, onTrust, onDistrust, onRemove
           Remove
         </button>
       </div>
+      <TechDetails>
+        <p>Kind: {KIND[host.kind]}</p>
+        <p>Host: {host.host}</p>
+        {host.jobs.length > 0 && <p>Jobs: {host.jobs.map((job) => JOB_TECH[job]).join(", ")}</p>}
+        {host.verdict !== null && <p>Last test: {host.verdict}</p>}
+      </TechDetails>
       {trusting && (
         <div className={`${NOTE_PLAIN} mt-1 flex flex-col gap-2`}>
           <p>
@@ -355,9 +369,9 @@ function AssignJobs({ hosts, busy, onMove }: JobsProps) {
       </div>
       <p className="text-[12.5px] text-muted">
         Only a host used for the job whose last test passed is offered. Moving a job is confirmed with Windows
-        Hello; the chat uses the new host after the dashboard restarts. Levels 3 and 4 use the new host at once; with
-        no host, a run that asks for them does not run (nothing answers in its place). A cloud host there needs a
-        price, and levels 2 and 2b take no paid host.
+        Hello; the chat uses the new host after the dashboard restarts. The deep thinking and hardest jobs models
+        use the new host at once; with no host, a run that asks for them does not run (nothing answers in its
+        place). A cloud host there needs a price, and the chat and drafting models take no paid host.
       </p>
     </div>
   );
