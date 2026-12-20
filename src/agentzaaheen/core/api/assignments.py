@@ -13,22 +13,28 @@ project by itself (``core.sdk.shared``); the ones it cannot match are never sile
   answers with the new list. Without a signature it answers ``assign.needs_passkey`` (409).
 
 Home's Action required counts the same list; Customize, Connectors shows it beside the connections.
-All of it as the signed-in person, from our own page only (``refuse_foreign``).
+All of it as the signed-in person, from our own page only (``refuse_foreign``), and only for someone
+who may edit the tenant's settings (``EDIT_TENANT_SETTINGS``): check names can reveal other
+workspaces' products to a person invited to one workspace only. Anyone else gets 403
+``assign.not_allowed`` (Home then simply shows no item).
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.api.agents import StepUpOptions
-from agentzaaheen.core.api.principal import acting
+from agentzaaheen.core.api.principal import acting, current
 from agentzaaheen.core.api.workspaces import SLUG, WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.policy.access import Operation
 from agentzaaheen.core.policy.assignments import AssignmentControl, AssignVerdict
+from agentzaaheen.core.policy.principal import may_on_dashboard
 from agentzaaheen.core.runner.connections import UnownedItems
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.sdk.shared import ITEM_KEY
@@ -149,6 +155,15 @@ def assignment_routes(
             raise HTTPException(status_code=503, detail="assign.not_available")
         return desk
 
+    def settings_editor() -> None:
+        """Only someone who may edit the tenant's settings sees or chooses: check names cross workspaces."""
+        asking = current()
+        if asking is None:  # sign-in off: this computer's owner
+            return
+        role = asking.tenant_role  # None: a person of some workspaces only
+        if role is None or not may_on_dashboard(role, Operation.EDIT_TENANT_SETTINGS, datetime.now(UTC)):
+            raise HTTPException(status_code=403, detail=AssignVerdict.NOT_ALLOWED.value)
+
     async def page(here: AssignmentsDesk) -> AssignmentsPage:
         return page_of(await here.unowned(), here.names, directory)
 
@@ -166,11 +181,13 @@ def assignment_routes(
     async def get_assignments() -> AssignmentsPage:
         if desk is None:
             return AssignmentsPage(available=False)
+        settings_editor()
         return await guarded(lambda: page(desk))
 
     @app.post("/api/assignments/options", dependencies=[Depends(refuse_foreign)])
     async def options(body: AssignIn) -> StepUpOptions:
         here = ready()
+        settings_editor()
         control = await guarded(here.control)
         found = await guarded(
             lambda: control.options(body.connector, body.key, body.project, principal=acting())

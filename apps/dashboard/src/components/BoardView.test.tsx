@@ -262,6 +262,30 @@ describe("the Home screen", () => {
     expect(onCustomize).toHaveBeenCalledTimes(1);
   });
 
+  it("shows no checks item, and no error, to someone not allowed to see check names", async () => {
+    serve({
+      ...BASE,
+      "/api/workspaces/rook/proposals": new Refusal(500, {}),
+      "/api/assignments": new Refusal(403, { detail: "assign.not_allowed" }),
+    });
+    render(
+      <BoardView
+        workspaces={[SAGE, ROOK]}
+        registry={null}
+        onOpen={vi.fn()}
+        onCustomize={vi.fn()}
+        notice={null}
+        onChanged={vi.fn()}
+        onAdded={vi.fn()}
+        now={now}
+      />,
+    );
+    await openTab("Action required");
+    const needs = screen.getByRole("region", { name: "Action required" });
+    expect(await within(needs).findByText("Proposals could not be checked for Rook.")).toBeInTheDocument();
+    expect(screen.queryByText(/Healthchecks|check names|assign/)).toBeNull();
+  });
+
   it("never counts emails it could not read, and says which projects it could not check", async () => {
     show({ ...BASE, "/api/workspaces/sage/emails-waiting": new Refusal(503, { detail: "emails_waiting.store_unavailable" }) });
     await openTab("Action required");

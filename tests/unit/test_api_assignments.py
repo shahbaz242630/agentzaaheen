@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from agentzaaheen.core.api import SamplePortfolio, create_app
+from agentzaaheen.core.api import SamplePortfolio, assignments, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.assignments import AssignmentsDesk
 from agentzaaheen.core.api.connections import ConnectionsDesk
@@ -18,10 +18,12 @@ from agentzaaheen.core.policy.assignments import AssignVerdict
 from agentzaaheen.core.runner.connections import UnownedGroup, UnownedItems
 from agentzaaheen.core.sdk import SharedItem
 from agentzaaheen.core.store import StoreError, StoreErrorCode
-from tests.fixtures.principals import OWNER, as_owner
+from tests.fixtures.principals import ADMIN, MEMBER, OWNER, as_owner
 
 NOW = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
 OURS = {REQUEST_HEADER: "1", "Origin": "http://127.0.0.1"}
+# A member of one workspace only (no tenant-wide role).
+WORKSPACE_ONLY = MEMBER.model_copy(update={"tenant_role": None})
 LOST = SharedItem(key="k-lost", slug="mystery", name="Mystery job", status="down")
 
 
@@ -55,7 +57,7 @@ def _no_control(workspace: object, limiter: object) -> Any:  # pragma: no cover 
 
 
 class World:
-    def __init__(self, found: UnownedItems | None = None) -> None:
+    def __init__(self, found: UnownedItems | None = None, *, who: Principal = OWNER) -> None:
         self.found = found or UnownedItems(checked=True, groups=(UnownedGroup("hcfake", (LOST,)),))
         self.control = Control()
         self.broken = False
@@ -74,8 +76,13 @@ class World:
             lambda: NOW,
             assignments=AssignmentsDesk(unowned, control, {"hcfake": "Fake"}),
         )
+
+        async def acting() -> Principal:
+            return who
+
         self.client = TestClient(
-            create_app(SamplePortfolio(NOW), connections=desk, owner=as_owner), base_url="http://127.0.0.1"
+            create_app(SamplePortfolio(NOW), connections=desk, owner=as_owner if who == OWNER else acting),
+            base_url="http://127.0.0.1",
         )
 
 
@@ -192,3 +199,24 @@ def test_a_choice_from_another_site_is_refused() -> None:
     refused = world.client.post("/api/assignments", json={"connector": "hcfake", "key": "k"})
     assert refused.status_code == 403
     assert world.control.calls == []
+
+
+@pytest.mark.parametrize("who", [ADMIN, MEMBER, WORKSPACE_ONLY])
+def test_only_someone_who_may_edit_the_tenants_settings_sees_or_chooses(
+    who: Principal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Check names can reveal other workspaces' products to a person invited to one workspace only.
+    monkeypatch.setattr(assignments, "current", lambda: who)  # a signed-in person, on a page read too
+    world = World(who=who)
+    listed = world.client.get("/api/assignments")
+    assert (listed.status_code, listed.json()) == (403, {"detail": "assign.not_allowed"})
+    choice = {"connector": "hcfake", "key": "k-lost", "project": "acme"}
+    options = world.client.post("/api/assignments/options", json=choice, headers=OURS)
+    assert (options.status_code, options.json()) == (403, {"detail": "assign.not_allowed"})
+    assert "Mystery" not in listed.text
+    assert world.control.calls == []
+
+
+def test_the_owner_signed_in_sees_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(assignments, "current", lambda: OWNER)
+    assert World().client.get("/api/assignments").json()["count"] == 1

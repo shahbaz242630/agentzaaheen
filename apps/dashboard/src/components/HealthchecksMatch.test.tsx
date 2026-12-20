@@ -140,8 +140,11 @@ describe("checks that belong to no project", () => {
     });
   });
 
-  it("shows nothing when the list cannot be read", async () => {
-    const fetch = serve({ "GET /api/assignments": [[503, { detail: "assign.store_unavailable" }]] });
+  it.each([
+    [503, "assign.store_unavailable"],
+    [403, "assign.not_allowed"], // only the owner sees check names: they cross workspaces
+  ])("shows nothing when the list cannot be read (%i)", async (status, detail) => {
+    const fetch = serve({ "GET /api/assignments": [[status, { detail }]] });
     const { container } = render(<UnownedChecks canSign />);
     await vi.waitFor(() => {
       expect(fetch).toHaveBeenCalled();
