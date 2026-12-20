@@ -54,7 +54,7 @@ interface Props {
   registry: RegistryPage | null;
   // Open a project, on its Overview unless a tab is named (Action required sends emails to the Email tab).
   onOpen: (slug: string, tab?: ProjectTab) => void;
-  onCustomize: () => void;
+  onCustomize: (tab?: "projects") => void;
   // What just happened to a project that was removed, shown once at the top.
   notice: string | null;
   // A project was brought back: the workspace list must be read again.

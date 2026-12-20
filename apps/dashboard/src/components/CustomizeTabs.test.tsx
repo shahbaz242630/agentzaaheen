@@ -98,6 +98,12 @@ describe("the Customize page's tabs", () => {
     expect(await screen.findByRole("region", { name: "North Shop" })).toBeInTheDocument();
   });
 
+  it("opens on Project connections when Home asks for it", async () => {
+    serve();
+    render(<CustomizeView page={page} projectName={projectName} onChange={vi.fn()} startTab="projects" />);
+    expect(await screen.findByRole("tab", { name: /Project connections/, selected: true })).toBeInTheDocument();
+  });
+
   it("splits Settings into General, Site and sign-in, AI models and Privacy", async () => {
     serve();
     render(<CustomizeView page={page} projectName={projectName} onChange={vi.fn()} />);

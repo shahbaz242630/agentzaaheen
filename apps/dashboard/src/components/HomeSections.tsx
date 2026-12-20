@@ -302,7 +302,8 @@ export function NeedsYou({
   // Healthchecks checks no project shows yet (0: none, or not read).
   unowned?: number;
   onOpen: (slug: string, tab?: ProjectTab) => void;
-  onCustomize: () => void;
+  // Opens Customize; "projects" opens its Project connections tab.
+  onCustomize: (tab?: "projects") => void;
 }) {
   const urgent = workspaces.filter((w) => w.health === "alert");
   const escalated = workspaces.filter((w) => w.escalations > 0);
@@ -452,10 +453,16 @@ export function NeedsYou({
             <Item key="unowned" tone="warn" icon={<CircleHelp className="size-4" strokeWidth={1.6} />}>
               <b className="block font-medium text-ink">{unownedWords(unowned)}.</b>
               <small className="mt-px block text-[12.5px] text-muted">
-                Customize · Connectors: no tag or name matched a project, so choose where each belongs
+                Customize · Project connections: no tag or name matched a project, so choose where each belongs
               </small>
               <div className="mt-2">
-                <button type="button" onClick={onCustomize} className={BUTTON}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCustomize("projects");
+                  }}
+                  className={BUTTON}
+                >
                   Choose
                 </button>
               </div>
@@ -468,7 +475,13 @@ export function NeedsYou({
               </b>
               <small className="mt-px block text-[12.5px] text-muted">Customize · asked {ago(r.requested_at)}</small>
               <div className="mt-2">
-                <button type="button" onClick={onCustomize} className={BUTTON}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCustomize();
+                  }}
+                  className={BUTTON}
+                >
                   Review
                 </button>
               </div>

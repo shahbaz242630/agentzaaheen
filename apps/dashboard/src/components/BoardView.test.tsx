@@ -259,7 +259,7 @@ describe("the Home screen", () => {
     expect(within(needs).getByText("2 Healthchecks checks belong to no project.")).toBeInTheDocument();
     expect(within(needs).queryByText("Mystery job")).toBeNull(); // names stay on Customize
     await userEvent.click(within(needs).getByRole("button", { name: "Choose" }));
-    expect(onCustomize).toHaveBeenCalledTimes(1);
+    expect(onCustomize).toHaveBeenCalledExactlyOnceWith("projects");
   });
 
   it("shows no checks item, and no error, to someone not allowed to see check names", async () => {
