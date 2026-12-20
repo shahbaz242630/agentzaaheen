@@ -49,6 +49,7 @@ from tools.dashboard_connections import (
     FlagKey,
     KeyedLedger,
     LaptopImport,
+    ServerSavedKeys,
     Vaulted,
     _Later,
     connect_plans,
@@ -751,3 +752,57 @@ def test_the_key_reader_never_lists_a_sign_in_connection(monkeypatch: pytest.Mon
     monkeypatch.setattr(StoreLedger, "live", live)
     ledger = KeyedLedger(Database(_Pool()).scoped(TENANT), frozenset({"stripe"}))  # type: ignore[arg-type]
     assert [row.connector for row in run(ledger.live())] == ["stripe"]
+
+
+# ---- the key already saved on this server ------------------------------------------------------------
+
+
+def test_the_saved_healthchecks_key_is_the_one_monitoring_reads_from_the_environment() -> None:
+    saved = ServerSavedKeys({"HC_TEST": f" {HC_KEY} ", "BAD": "two words"}, {"healthchecks": "HC_TEST"})
+    found = saved.saved("healthchecks")
+    assert found is not None
+    assert found.get_secret_value() == HC_KEY
+    assert saved.saved("github") is None  # only the connectors named
+    assert ServerSavedKeys({}, {"healthchecks": "HC_TEST"}).saved("healthchecks") is None  # not set
+    assert ServerSavedKeys({"BAD": "two words"}, {"healthchecks": "BAD"}).saved("healthchecks") is None
+    assert ServerSavedKeys({"HC_TEST": HC_KEY}, {"healthchecks": None}).saved("healthchecks") is None
+
+
+def test_connections_for_offers_the_healthchecks_key_monitoring_reads(found: Connectables) -> None:
+    ns = dashboard._parser().parse_args(["--healthchecks-key-env", "HC_TEST"])
+    wired = connections_for(
+        ns, {"HC_TEST": HC_KEY}, REGISTRY, plugins_root=ROOT, laptop=_Laptop(),
+        directory=WorkspaceDirectory([ZAAHEEN]), tenant=TENANT, off=frozenset(), keyring=RING,
+        clock=lambda: NOW, transport=None, repos={}, backends={},
+    )  # fmt: skip
+    assert wired is not None
+    saved = wired.desk().saved_key("healthchecks")
+    assert saved is not None
+    assert saved.get_secret_value() == HC_KEY
+    assert _wiring(found).desk().saved_key("healthchecks") is None  # none handed in
+
+
+def test_a_connect_with_the_saved_key_reaches_the_control_as_saved() -> None:
+    seen: list[dict[str, Any]] = []
+
+    class _Control:
+        async def connect_options(self, *args: Any, **kw: Any) -> dict[str, object]:
+            seen.append(kw)
+            return {"challenge": "x"}
+
+        async def connect(self, *args: Any, **kw: Any) -> ConnectOutcome:
+            seen.append(kw)
+            return ConnectOutcome(ConnectVerdict.NOT_ALLOWED, "x")
+
+    async def made() -> Any:
+        return _Control()
+
+    async def changed() -> None:
+        return None
+
+    later = _Later(made, changed)
+    key = SecretStr(HC_KEY)
+    run(later.connect_options("healthchecks", {}, key, saved=True))
+    run(later.connect("healthchecks", {}, key, None, principal=OWNER, channel=Channel.DASHBOARD, now=NOW,
+                      saved=True))  # fmt: skip
+    assert [kw["saved"] for kw in seen] == [True, True]

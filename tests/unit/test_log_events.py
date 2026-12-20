@@ -215,6 +215,7 @@ def test_every_catalogue_summary_is_a_whole_sentence() -> None:
 
 F21_EVENTS = {
     "connector_connect_started",
+    "connector_saved_key_used",
     "connector_probe_passed",
     "connector_probe_refused",
     "connector_live",

@@ -9,7 +9,8 @@ What it does:
 Public interface:
     ``HealthchecksSource``, ``FakeHealthchecksApi``, ``BASE_URL``,
     ``ALLOWED_HOSTS``, ``API_HEADERS``, ``CHECKS_PATH``, ``KEY_HEADER``,
-    ``SOURCE``. Manifest: ``plugin.yaml``.
+    ``SOURCE``, ``TAG_PARAM``, ``tag_params``. With a tag, only the checks
+    that carry it are read. Manifest: ``plugin.yaml``.
 
 How to test:
     ``uv run pytest tests/unit/test_healthchecks.py`` (a pretend Healthchecks; no real network).
@@ -26,7 +27,9 @@ from agentzaaheen.plugins.connectors.healthchecks.adapter import (
     CHECKS_PATH,
     KEY_HEADER,
     SOURCE,
+    TAG_PARAM,
     HealthchecksSource,
+    tag_params,
 )
 from agentzaaheen.plugins.connectors.healthchecks.fake import FakeHealthchecksApi
 
@@ -37,6 +40,8 @@ __all__ = [
     "CHECKS_PATH",
     "KEY_HEADER",
     "SOURCE",
+    "TAG_PARAM",
     "FakeHealthchecksApi",
     "HealthchecksSource",
+    "tag_params",
 ]

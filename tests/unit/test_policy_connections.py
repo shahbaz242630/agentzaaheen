@@ -28,6 +28,7 @@ from agentzaaheen.core.policy.access import Channel
 from agentzaaheen.core.policy.connections import (
     KEYLESS_SAYS,
     MAX_ATTEMPTS,
+    SAVED_ACTION,
     AddressCheck,
     AttemptLimiter,
     ConnectorControl,
@@ -59,7 +60,7 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.sdk.connect import ConnectSettings, ProbeMethod
 from agentzaaheen.core.store import Access, Database, SealedRow, SlotKey
-from tests.fixtures.principals import OWNER, VIEWER
+from tests.fixtures.principals import ADMIN, OWNER, VIEWER
 
 TENANT = UUID("00000000-0000-4000-8000-0000000021c1")
 WORKSPACE = UUID("00000000-0000-4000-8000-0000000021d1")
@@ -1253,3 +1254,56 @@ def test_the_owners_word_never_rescues_a_probe_that_was_not_refused() -> None:
     assert outcome.key is not None
     assert outcome.key.reason.value == "connect.key_can_write"
     assert setup.sealer.sealed == []
+
+
+# ---- the key already saved on this server ------------------------------------------------------------
+
+
+def test_the_saved_key_purpose_ends_saved_and_fits_no_pasted_connect() -> None:
+    pasted = connect_purpose(WORKSPACE, "acme", SETTINGS, KEY)
+    saved = connect_purpose(WORKSPACE, "acme", SETTINGS, KEY, saved=True)
+    assert saved == f"{pasted}:saved"
+    assert (
+        connect_purpose(WORKSPACE, "acme", SETTINGS, KEY, attested=True, saved=True)
+        == f"{pasted}:attested:saved"
+    )
+    assert KEY.get_secret_value() not in saved
+
+
+def test_the_owner_connects_with_the_saved_key_through_the_same_proof(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    setup = _Setup()
+    assert run(setup.control.connect_options("acme", SETTINGS, KEY, saved=True)) == {"challenge": "x"}
+    outcome = setup.connect(saved=True)
+    assert outcome.verdict is ConnectVerdict.DONE
+    assert setup.http.sent == [("GET", "/v1/items"), ("POST", "/v1/items")]  # both probes, as a paste
+    saved = connect_purpose(WORKSPACE, "acme", SETTINGS, KEY, saved=True)
+    assert setup.hello.purposes == [saved, saved]
+    assert len(setup.sealer.sealed) == 1
+    (audit,) = setup.pool.audits()
+    assert (audit[4], audit[5], audit[6]) == (SAVED_ACTION, "allow", "connections.done")
+    events = [line["event"] for line in _lines(capsys)]
+    assert "connector_saved_key_used" in events
+    assert "connector_connected" in events
+
+
+def test_an_admin_may_paste_a_key_but_never_use_the_saved_one() -> None:
+    setup = _Setup()
+    outcome = setup.connect(saved=True, principal=ADMIN)
+    assert outcome.verdict is ConnectVerdict.NOT_ALLOWED
+    assert setup.hello.purposes == []
+    assert setup.http.sent == []
+    _nothing_stored(setup)
+    (audit,) = setup.pool.audits()
+    assert (audit[4], audit[6]) == (SAVED_ACTION, "connections.not_allowed")
+    assert _Setup().connect(principal=ADMIN).verdict is ConnectVerdict.DONE
+
+
+def test_a_saved_key_that_is_not_read_only_is_refused_like_a_pasted_one() -> None:
+    setup = _Setup(write=ProbeAnswer(400))
+    outcome = setup.connect(saved=True)
+    assert outcome.verdict is ConnectVerdict.KEY_REFUSED
+    assert setup.sealer.sealed == []
+    (audit,) = setup.pool.audits()
+    assert (audit[4], audit[6]) == (SAVED_ACTION, "connections.key_refused")

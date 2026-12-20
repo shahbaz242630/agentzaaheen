@@ -32,6 +32,12 @@ restart:
   the vault with one Windows Hello touch (``core.policy.connection_import``); the
   server process reads each variable itself. Once a key is in the vault its flag
   is ignored for that card (said at start), and the connection serves it.
+- **The saved key.** The Healthchecks read key the Monitoring agent uses (a
+  server credential, or the service key saved on Customize and filled in at
+  start by ``tools.dashboard_service_keys``) may connect a project's
+  Healthchecks card too, with a tag, by the owner with Windows Hello
+  (:class:`ServerSavedKeys`); the server reads it from its own environment, so
+  it never passes through the browser.
 - **Mailboxes.** A connector with ``key_format: oauth`` (Gmail, ADR-045) is not a
   plan here: the customer signs in with their own OAuth app and the mailbox reader
   polls it (``tools.dashboard_email``); its manifest joins the Connectors grid.
@@ -414,6 +420,25 @@ def usable_key(raw: str) -> bool:
     return bool(raw) and raw.isascii() and raw.isprintable() and " " not in raw
 
 
+class ServerSavedKeys:
+    """The keys this server already holds that a project may be connected with (``SavedKeys``).
+
+    ``names`` maps a connector to the environment variable its key was filled in under at start
+    (``--healthchecks-key-env``: the Healthchecks read key the Monitoring agent reads, from a server
+    credential or the vault). Read here, by the server process, each time; never sent anywhere else.
+    """
+
+    def __init__(self, env: Mapping[str, str], names: Mapping[str, str | None]) -> None:
+        self._env = env
+        self._names = {connector: name for connector, name in names.items() if name}
+
+    def saved(self, connector: str) -> SecretStr | None:
+        """The key saved for ``connector``, if one is there and could be a key."""
+        name = self._names.get(connector)
+        raw = self._env.get(name, "").strip() if name is not None else ""
+        return SecretStr(raw) if usable_key(raw) else None
+
+
 class LaptopImport:
     """The banner's keys and the import: the server process reads each variable itself (``KeyImports``)."""
 
@@ -550,8 +575,11 @@ class _Later:
         key: SecretStr,
         *,
         attested: bool = False,
+        saved: bool = False,
     ) -> dict[str, object]:
-        return await (await self._made()).connect_options(connector, settings, key, attested=attested)
+        return await (await self._made()).connect_options(
+            connector, settings, key, attested=attested, saved=saved
+        )
 
     async def rotate_options(
         self,
@@ -575,11 +603,12 @@ class _Later:
         now: datetime,
         expires_at: datetime | None = None,
         attested: bool = False,
+        saved: bool = False,
     ) -> ConnectOutcome:
         control = await self._made()
         return await self._after(await control.connect(
             connector, settings, key, credential, principal=principal, channel=channel, now=now,
-            expires_at=expires_at, attested=attested,
+            expires_at=expires_at, attested=attested, saved=saved,
         ))  # fmt: skip
 
     async def rotate(  # noqa: PLR0913  # as ConnectorControl.rotate
@@ -638,8 +667,10 @@ class ConnectionsWiring:
         resolver: Resolver = resolve,
         email: EmailWiring | None = None,
         sleep: Sleep = asyncio.sleep,
+        saved_keys: ServerSavedKeys | None = None,
     ) -> None:
         self._sleep = sleep  # the waits between tries at the database
+        self._saved_keys = saved_keys
         self.found = found
         self.email = email if email else None
         self._resolver = resolver
@@ -694,6 +725,7 @@ class ConnectionsWiring:
             importer=self.importer,
             oauth=None if self.email is None else self.email.desk(),
             about=self.found.about,
+            saved_keys=self._saved_keys,
         )
 
     # ---- started and stopped with the app
@@ -896,6 +928,8 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         keys=keys,
         env=env,
         email=email,
+        # The Healthchecks read key Monitoring reads, filled in at start (a credential, or the vault).
+        saved_keys=ServerSavedKeys(env, {"healthchecks": getattr(ns, "healthchecks_key_env", None)}),
     )
 
 

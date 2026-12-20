@@ -2258,6 +2258,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     # ---- connecting a connector from the dashboard (F21): connector ids, project slugs, probe kinds,
     # http statuses, vendor and reason codes and counts; never the key, any hash of it, or a vendor's words
+    "connector_saved_key_used": LogEvent(
+        "info",
+        what="Connecting {source} to {project} with the key saved on this server was started by {actor}.",
+        why="The owner chose the saved key on the Customize page and confirmed with Windows Hello; the "
+        "server read the key itself (it never went through the browser), and it now runs the same read "
+        "and write probes as a pasted key.",
+        next="Nothing to do; the next lines say whether the key passed and was connected.",
+    ),
     "connector_connect_started": LogEvent(
         "info",
         what="Connecting {source} to {project} was started by {actor}.",

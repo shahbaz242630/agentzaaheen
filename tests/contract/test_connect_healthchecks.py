@@ -30,9 +30,11 @@ KEY = "hc" + "r_" + "0" * 28
 SPEC = answers.connect_spec("healthchecks")
 
 
-def probes(read: ProbeAnswer, write: ProbeAnswer) -> tuple[ProbeResult, ProbeResult, list[httpx.Request]]:
+def probes(
+    read: ProbeAnswer, write: ProbeAnswer, settings: dict[str, str] | None = None
+) -> tuple[ProbeResult, ProbeResult, list[httpx.Request]]:
     return answers.through_probe_client(
-        "healthchecks", CONNECTABLE, key_headers(SecretStr(KEY)), {}, read, write
+        "healthchecks", CONNECTABLE, key_headers(SecretStr(KEY)), settings or {}, read, write
     )
 
 
@@ -42,7 +44,12 @@ def test_the_manifest_names_this_connector_and_its_card() -> None:
     assert SPEC.reread == timedelta(hours=1)
     assert SPEC.expiry is not None
     assert (SPEC.expiry.kind, SPEC.expiry.days) == ("default", 90)
-    assert SPEC.settings == ()
+    (tag,) = SPEC.settings
+    assert (tag.name, tag.kind, tag.required) == ("tag", "string", False)
+    assert SPEC.setting_problem("tag", "my-product_1.0") is None
+    for wrong in ("two words", "a" * 51, "comma,list", "tag&more=1"):
+        assert SPEC.setting_problem("tag", wrong) is not None
+    assert len(SPEC.guide.steps) <= 12
 
 
 def test_only_a_read_only_key_has_the_right_shape() -> None:
@@ -64,6 +71,21 @@ def test_a_read_only_key_passes_both_probes_and_the_write_cannot_create_a_check(
     # Not an empty body: a read-write key would create a check. A timeout that is not a number fails.
     assert post.content == b'{"timeout": "never"}'
     assert post.headers[KEY_HEADER] == KEY
+
+
+def test_with_a_tag_the_read_probe_asks_only_for_the_checks_that_carry_it() -> None:
+    read, write, seen = probes(
+        answers.HEALTHCHECKS_READ_OK, answers.HEALTHCHECKS_WRITE_REFUSED, {"tag": "my-product"}
+    )
+    assert judge_key(read, write).accepted
+    get, post = seen
+    assert (get.url.path, dict(get.url.params)) == ("/api/v3/checks/", {"tag": "my-product"})
+    assert (post.url.path, dict(post.url.params)) == ("/api/v3/checks/", {})  # the write probe is the same
+
+
+def test_without_a_tag_the_read_probe_asks_for_every_check() -> None:
+    _, _, seen = probes(answers.HEALTHCHECKS_READ_OK, answers.HEALTHCHECKS_WRITE_REFUSED, {"tag": ""})
+    assert dict(seen[0].url.params) == {}
 
 
 def test_a_read_write_key_is_refused() -> None:
@@ -88,6 +110,34 @@ def test_a_wrong_key_is_refused_at_the_read_even_though_the_write_also_says_401(
     read, write, _ = probes(answers.HEALTHCHECKS_READ_BAD_KEY, answers.HEALTHCHECKS_WRITE_REFUSED)
     verdict = judge_key(read, write)
     assert (verdict.accepted, verdict.reason) == (False, KeyReason.READ_REFUSED)
+
+
+def read_checks(settings: dict[str, str]) -> tuple[HeartbeatReport, list[httpx.Request]]:
+    asked: list[httpx.Request] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json=dict(answers.HEALTHCHECKS_READ_OK.body))
+
+    async def read() -> HeartbeatReport:
+        async with JsonClient(
+            BASE_URL,
+            policy=NetPolicy(allowed_hosts=ALLOWED_HOSTS),
+            headers=HEADERS,
+            secret_headers=key_headers(SecretStr(KEY)),
+            transport=httpx.MockTransport(serve),
+        ) as http:
+            batch = await CONNECTABLE.reader(http, settings, NOW)
+        assert isinstance(batch, HeartbeatReport)
+        return batch
+
+    return asyncio.run(read()), asked
+
+
+def test_with_a_tag_the_reader_reads_only_the_checks_that_carry_it() -> None:
+    batch, asked = read_checks({"tag": "my-product"})
+    assert [(r.url.path, dict(r.url.params)) for r in asked] == [("/api/v3/checks/", {"tag": "my-product"})]
+    assert [check.slug for check in batch.checks] == ["app-backups"]
 
 
 def test_the_reader_and_card_give_the_heartbeats_card() -> None:

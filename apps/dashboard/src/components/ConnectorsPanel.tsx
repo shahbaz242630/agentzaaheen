@@ -1015,6 +1015,8 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
   const [result, setResult] = useState<ConnectResult | null>(null);
   const [loading, setLoading] = useState(preset);
   const [attested, setAttested] = useState(false);
+  // "saved": use the key already saved on this server (offered only when there is one); "paste": paste a key.
+  const [keyFrom, setKeyFrom] = useState<"saved" | "paste">("saved");
   // A sign-in service (ADR-045): the customer's own OAuth client (and, for Microsoft, its directory), and the
   // provider's page once a sign-in started.
   const [clientId, setClientId] = useState("");
@@ -1085,6 +1087,8 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
   const needsWord = unprovable || partlyProvable;
   // A service with no key (uptime): settings only, confirmed with Windows Hello; nothing to paste or test.
   const keyless = guide !== null && !needsKey(guide);
+  // The key already saved on this server (Healthchecks: the one Monitoring reads), for a new connection only.
+  const useSaved = !keyless && intent === "connect" && guide?.saved_key === true && keyFrom === "saved";
   const oauth = guide?.oauth ?? null;
   const words = providerWords(oauth?.provider);
   const microsoft = oauth?.provider === "microsoft";
@@ -1100,7 +1104,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
     guide !== null &&
     settingsReady &&
     (keyless ||
-      ((!needsWord || attested) && cleanedKey !== "" && keyWrong === null && endsWrong === null));
+      ((!needsWord || attested) && (useSaved || (cleanedKey !== "" && keyWrong === null)) && endsWrong === null));
 
   // A sign-in: Windows Hello signs this client, then the browser goes to the provider. Nothing is kept until it
   // comes back and the server proves the grant (exact read-only scopes, a read). The secret box empties when sent.
@@ -1135,7 +1139,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
       return;
     }
     if (!ready || slug === null || connector === null) return;
-    const sentKey = keyless ? "" : cleanedKey;
+    const sentKey = keyless || useSaved ? "" : cleanedKey;
     setKey(""); // never kept on the page once it is sent
     setProblem(null);
     setStep("checking");
@@ -1149,6 +1153,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
               key: sentKey,
               expires_at,
               attest_read_only,
+              ...(useSaved ? { use_saved_key: true } : {}),
             };
             return withPasskeyIfNeeded(
               () => api.connect(slug, connector, input),
@@ -1602,7 +1607,42 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
           {intent === "rotate" && service !== null && Object.keys(service.settings).length > 0 && (
             <p className="text-[13px] text-muted">Its settings stay as they are.</p>
           )}
-          {!keyless && (
+          {!keyless && intent === "connect" && guide.saved_key === true && (
+            <fieldset>
+              <legend className={LABEL}>Which key?</legend>
+              <label className="mt-1 flex items-start gap-2 text-[13px] text-ink">
+                <input
+                  type="radio"
+                  name={`${ids}-key-from`}
+                  checked={keyFrom === "saved"}
+                  onChange={() => {
+                    setKeyFrom("saved");
+                  }}
+                  className="mt-0.5 accent-brand"
+                />
+                Use the {guide.display_name} key already saved on this server
+              </label>
+              <label className="mt-1 flex items-start gap-2 text-[13px] text-ink">
+                <input
+                  type="radio"
+                  name={`${ids}-key-from`}
+                  checked={keyFrom === "paste"}
+                  onChange={() => {
+                    setKeyFrom("paste");
+                  }}
+                  className="mt-0.5 accent-brand"
+                />
+                Paste a key
+              </label>
+              {useSaved && (
+                <p className="mt-1 text-xs text-muted">
+                  The server uses the key it already has; it is never shown here. It is tested the same way as a
+                  pasted key.
+                </p>
+              )}
+            </fieldset>
+          )}
+          {!keyless && !useSaved && (
             <div>
               <label htmlFor={`${ids}-key`} className={LABEL}>
                 {guide.key_label}

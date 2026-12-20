@@ -610,6 +610,74 @@ describe("the Connect wizard", () => {
   });
 });
 
+describe("a key already saved on this server (Healthchecks)", () => {
+  const TAG = { name: "tag", label: "Only checks with this tag", kind: "string" as const, required: false, pattern: "^[A-Za-z0-9_.-]{1,50}$" };
+  const SAVED_GUIDE: ConnectGuide = { ...GUIDE, settings: [TAG], saved_key: true };
+
+  it("offers the saved key first: no key to paste, the tag optional, and the server is asked to use its own key", async () => {
+    windowsHello();
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, SAVED_GUIDE]],
+      "POST /api/connections/eva/acme/connect": [NEEDS, [200, ACCEPTED]],
+      "POST /api/connections/eva/acme/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    expect(screen.getByRole("radio", { name: "Use the Acme Billing key already saved on this server" })).toBeChecked();
+    expect(screen.queryByLabelText("Acme read key")).toBeNull();
+    expect(screen.getByText(/it is never shown here/)).toBeInTheDocument();
+    const tag = screen.getByLabelText("Only checks with this tag (optional)");
+    await userEvent.type(tag, "two words");
+    expect(screen.getByText("Only checks with this tag is not in the expected form.")).toBeInTheDocument();
+    const submit = screen.getByRole("button", { name: "Test the key with Windows Hello" });
+    expect(submit).toBeDisabled();
+    await userEvent.clear(tag);
+    await userEvent.type(tag, "my-product");
+    await userEvent.click(submit);
+    expect(await screen.findByRole("heading", { name: "Acme Billing is connected and live" })).toBeInTheDocument();
+    const input = { settings: { tag: "my-product" }, key: "", expires_at: null, attest_read_only: false, use_saved_key: true };
+    expect(sent(fetch)).toEqual([
+      { path: "/api/connections/eva/acme/connect", body: input },
+      { path: "/api/connections/eva/acme/options", body: input },
+      { path: "/api/connections/eva/acme/connect", body: { ...input, credential: SIGNED } },
+    ]);
+  });
+
+  it("can still paste a key instead, with no tag, and then sends only that key", async () => {
+    windowsHello();
+    const fetch = serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, SAVED_GUIDE]],
+      "POST /api/connections/eva/acme/connect": [NEEDS, [200, ACCEPTED]],
+      "POST /api/connections/eva/acme/options": [OPTIONS],
+    });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    await userEvent.click(screen.getByRole("radio", { name: "Paste a key" }));
+    expect(screen.queryByText(/it is never shown here/)).toBeNull();
+    await userEvent.type(screen.getByLabelText("Acme read key"), KEY);
+    await userEvent.click(screen.getByRole("button", { name: "Test the key with Windows Hello" }));
+    await screen.findByRole("heading", { name: "Acme Billing is connected and live" });
+    expect(sent(fetch)[0]?.body).toEqual({ settings: {}, key: KEY, expires_at: null, attest_read_only: false });
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    noKeyOnThePage();
+  });
+
+  it("says plainly when no key is saved on this server after all", async () => {
+    windowsHello();
+    serve({
+      "GET /api/connections": [[200, PAGE]],
+      "GET /api/connections/eva/acme/guide": [[200, SAVED_GUIDE]],
+      "POST /api/connections/eva/acme/connect": [[409, { detail: "connect.no_saved_key" }]],
+    });
+    render(<ConnectorsPanel canSign />);
+    await toKeyStep();
+    await userEvent.click(screen.getByRole("button", { name: "Test the key with Windows Hello" }));
+    expect(await screen.findByText(said("connect.no_saved_key"))).toBeInTheDocument();
+  });
+});
+
 describe("a service that cannot prove a key read-only", () => {
   const UNPROVABLE: ConnectGuide = {
     ...GUIDE,
@@ -879,7 +947,7 @@ describe("the small checks", () => {
       "bad_expiry", "already_connected", "not_connected", "needs_passkey", "passkey_failed", "key_refused",
       "write_went_through", "key_can_write", "read_refused", "read_failed", "write_unexpected",
       "accepted_write_unverified", "not_attested", "needs_attestation", "keyless", "no_key_to_replace",
-      "accepted_proven_and_attested",
+      "accepted_proven_and_attested", "no_saved_key", "key_and_saved_key",
     ];
     for (const code of codes) expect(CONNECT_PROBLEM[`connect.${code}`]).toMatch(/\.$/);
     expect(connectProblem("connect.bad_key", "Ours, plainer.")).toBe("Ours, plainer.");

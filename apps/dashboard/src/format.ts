@@ -131,6 +131,10 @@ export const CONNECT_PROBLEM: Record<string, string> = {
   "connect.keyless": "Connected. This service needs no key: it only asks the addresses you gave whether they answer.",
   "connect.no_key_to_replace":
     "This service has no key to replace. To watch other addresses, disconnect it, then connect it again with the new ones.",
+  // The key already saved on this server (the Healthchecks read key Monitoring uses), chosen instead of pasting one.
+  "connect.no_saved_key":
+    "No key for this service is saved on this server. Save it first (Customize, Settings, Service keys), or paste a key here.",
+  "connect.key_and_saved_key": "Choose one: paste a key, or use the key saved on this server, not both.",
   // Signing in with the customer's own OAuth app (ADR-045): a mailbox (Gmail at Google, Outlook at Microsoft). A
   // finished sign-in comes back with the server's own words for its provider; these cover the rest.
   "connect.oauth_started": "Sign in and allow read-only access. You come back here afterwards.",

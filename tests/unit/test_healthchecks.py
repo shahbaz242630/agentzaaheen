@@ -10,7 +10,13 @@ import pytest
 import yaml
 
 from agentzaaheen.core.sdk import CheckStatus, HeartbeatCheck, SourceError, SourceErrorCode
-from agentzaaheen.plugins.connectors.healthchecks import CHECKS_PATH, FakeHealthchecksApi, HealthchecksSource
+from agentzaaheen.plugins.connectors.healthchecks import (
+    CHECKS_PATH,
+    TAG_PARAM,
+    FakeHealthchecksApi,
+    HealthchecksSource,
+    tag_params,
+)
 
 NOW = datetime(2026, 10, 27, 9, 0, tzinfo=UTC)
 
@@ -98,3 +104,11 @@ def test_the_manifest_names_the_one_host_and_endpoint_read_only() -> None:
     assert manifest["permissions"] == ["read"]
     assert manifest["egress"] == ["healthchecks.io"]
     assert manifest["endpoints"] == [f"GET {CHECKS_PATH}"]
+
+
+def test_with_a_tag_only_the_checks_that_carry_it_are_asked_for() -> None:
+    api = FakeHealthchecksApi({"checks": [{"slug": "eva", "status": "up"}]})
+    report = asyncio.run(HealthchecksSource(api, tag="my-product").fetch(now=NOW))
+    assert [check.slug for check in report.checks] == ["eva"]
+    assert api.asked == [(CHECKS_PATH, {TAG_PARAM: "my-product"})]
+    assert tag_params(None) == tag_params("") == {}
