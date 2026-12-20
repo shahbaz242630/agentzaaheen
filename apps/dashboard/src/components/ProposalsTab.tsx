@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import { ChainResultsPanel } from "./ChainResultsPanel";
 import { EmailDraftsPanel } from "./EmailDraftsPanel";
-import { LessonsSection } from "./Lessons";
+import { LessonsSection, lessonsHidden } from "./Lessons";
 import { ProposalsPanel } from "./ProposalsPanel";
 import { LINK_BUTTON } from "./ui/controlStyles";
 
@@ -19,7 +19,12 @@ export interface Waiting {
   proposals: number | null;
   drafts: number | null;
   chainResults: number | null;
+  // Candidate lessons waiting for an owner's or admin's yes or no (ADR-050); always 0 for a member, who
+  // cannot see lessons at all.
+  lessons: number | null;
 }
+
+const UNKNOWN: Waiting = { proposals: null, drafts: null, chainResults: null, lessons: null };
 
 // Without the database there can be no proposals, drafts or chain results: that is none waiting, not a failure.
 const WITHOUT_DATABASE = new Set(["proposals.read_only", "email_draft.read_only", "chain_result.not_connected"]);
@@ -31,7 +36,7 @@ type Seen = { slug: string } & Waiting;
 
 // One part of one workspace's count; a count from another workspace starts that workspace afresh.
 function told(was: Seen, slug: string, part: keyof Waiting, n: number | null): Seen {
-  const base = was.slug === slug ? was : { slug, proposals: null, drafts: null, chainResults: null };
+  const base = was.slug === slug ? was : { slug, ...UNKNOWN };
   return { ...base, [part]: n };
 }
 
@@ -40,8 +45,9 @@ export function useWaiting(slug: string): {
   setProposals: (n: number) => void;
   setDrafts: (n: number) => void;
   setChainResults: (n: number) => void;
+  setLessons: (n: number) => void;
 } {
-  const [seen, setSeen] = useState<Seen>({ slug, proposals: null, drafts: null, chainResults: null });
+  const [seen, setSeen] = useState<Seen>({ slug, ...UNKNOWN });
   useEffect(() => {
     let live = true;
     const tell = (part: keyof Waiting, n: number | null) => {
@@ -73,6 +79,15 @@ export function useWaiting(slug: string): {
         tell("chainResults", noneWithoutDatabase(failure));
       },
     );
+    // The same read as the Lessons section: a member (403) or a server without lessons counts none waiting.
+    api.lessons(slug).then(
+      (found) => {
+        tell("lessons", found.may_decide ? found.lessons.filter((l) => l.status === "candidate").length : 0);
+      },
+      (failure: unknown) => {
+        tell("lessons", lessonsHidden(failure) ? 0 : null);
+      },
+    );
     return () => {
       live = false;
     };
@@ -95,16 +110,22 @@ export function useWaiting(slug: string): {
     },
     [slug],
   );
+  const setLessons = useCallback(
+    (n: number) => {
+      setSeen((was) => told(was, slug, "lessons", n));
+    },
+    [slug],
+  );
   const waiting: Waiting =
     seen.slug === slug
-      ? { proposals: seen.proposals, drafts: seen.drafts, chainResults: seen.chainResults }
-      : { proposals: null, drafts: null, chainResults: null };
-  return { waiting, setProposals, setDrafts, setChainResults };
+      ? { proposals: seen.proposals, drafts: seen.drafts, chainResults: seen.chainResults, lessons: seen.lessons }
+      : UNKNOWN;
+  return { waiting, setProposals, setDrafts, setChainResults, setLessons };
 }
 
 // The badge's number: everything known to wait (an unknown part adds nothing).
 export function waitingTotal(waiting: Waiting): number {
-  return (waiting.proposals ?? 0) + (waiting.drafts ?? 0) + (waiting.chainResults ?? 0);
+  return (waiting.proposals ?? 0) + (waiting.drafts ?? 0) + (waiting.chainResults ?? 0) + (waiting.lessons ?? 0);
 }
 
 interface Props {
@@ -117,6 +138,7 @@ interface Props {
   onProposals: (n: number) => void;
   onDrafts: (n: number) => void;
   onChainResults?: ((n: number) => void) | undefined;
+  onLessons?: ((n: number) => void) | undefined;
   onSetUpNames?: (() => void) | undefined;
 }
 
@@ -128,6 +150,7 @@ export function ProposalsTab({
   onProposals,
   onDrafts,
   onChainResults,
+  onLessons,
   onSetUpNames,
 }: Props) {
   const showDrafts = hasMailbox !== false || (drafts ?? 0) > 0;
@@ -150,7 +173,7 @@ export function ProposalsTab({
       )}
       <ChainResultsPanel key={`chain-results-${slug}`} slug={slug} name={name} onWaiting={onChainResults} />
       {/* What the agents learned from the Not important marks (ADR-050): owners and admins only. */}
-      <LessonsSection key={`lessons-${slug}`} slug={slug} name={name} />
+      <LessonsSection key={`lessons-${slug}`} slug={slug} name={name} onWaiting={onLessons} />
     </div>
   );
 }

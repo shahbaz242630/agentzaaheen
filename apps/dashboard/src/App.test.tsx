@@ -171,6 +171,7 @@ describe("adding a project", () => {
       "fetch",
       vi.fn((path: string, init?: RequestInit) => {
         const reply = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status }));
+        if (init?.method === "POST" && path.endsWith("/read")) return reply({ may_decide: false, lessons: [] }); // a read, not a step
         if (init?.method === "POST") {
           posts.push(path);
           if (path === "/api/workspaces") {
