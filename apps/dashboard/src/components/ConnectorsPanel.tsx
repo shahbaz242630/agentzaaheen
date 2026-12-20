@@ -11,6 +11,7 @@ import { withPasskeyIfNeeded } from "../passkey";
 import { ConnectWizard, leaveFor } from "./ConnectWizard";
 import { ConnectorCatalogue } from "./ConnectorCatalogue";
 import { type Load, type Start, connectSaid, needsKey, removeAtProvider } from "./connectHelpers";
+import { UnownedChecks } from "./HealthchecksMatch";
 import { ImportBanner } from "./ImportBanner";
 import { ProjectConnectionsView } from "./ProjectConnections";
 import { BUTTON, BUTTON_PRIMARY, NOTE_ALERT, NOTE_PLAIN } from "./ui/controlStyles";
@@ -287,6 +288,7 @@ export function ConnectorsPanel({
           }}
         />
       )}
+      <UnownedChecks canSign={canSign} />
       {notes}
       {wizard}
       <ProjectConnectionsView

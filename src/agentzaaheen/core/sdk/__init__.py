@@ -9,7 +9,8 @@ What it does:
     reason code into plain English (:func:`explain`), the uptime shapes
     (an address's rule, its status and timing, never its page) and the
     backend health shapes (codes and numbers only), the heartbeat shapes
-    (each Healthchecks check's slug, status and last ping), the expiry
+    (each Healthchecks check's slug, status and last ping), the shared-account
+    rule (which workspace each item of one account serving several belongs to), the expiry
     shapes (when each certificate and domain ends), the availability history
     (each project's external checks by the hour, and its uptime-target standing), the repository bundle
     the scout reads (paths and untrusted file text, secret files never), what a
@@ -174,6 +175,16 @@ from agentzaaheen.core.sdk.revenue import (
     Subscription,
     SubscriptionStatus,
 )
+from agentzaaheen.core.sdk.shared import (
+    OwnerMark,
+    Owners,
+    SharedItem,
+    SharedRead,
+    SharedSource,
+    owned_by,
+    owner_of,
+    unowned,
+)
 from agentzaaheen.core.sdk.tools import ToolLevel, ToolSpec
 from agentzaaheen.core.sdk.trace import (
     ALLOWED_ATTRIBUTES,
@@ -263,6 +274,8 @@ __all__ = [
     "ModelInfo",
     "ModelLevel",
     "MultiCard",
+    "OwnerMark",
+    "Owners",
     "Payment",
     "PaymentStatus",
     "PieceListener",
@@ -289,6 +302,9 @@ __all__ = [
     "RunRecord",
     "ServiceHealth",
     "Severity",
+    "SharedItem",
+    "SharedRead",
+    "SharedSource",
     "SiteCheck",
     "SiteRule",
     "SourceError",
@@ -339,6 +355,8 @@ __all__ = [
     "make_idempotency_key",
     "max_data_class",
     "note",
+    "owned_by",
+    "owner_of",
     "pick_code",
     "pick_files",
     "pick_manifests",
@@ -351,6 +369,7 @@ __all__ = [
     "span",
     "trace_ids",
     "traceparent",
+    "unowned",
     "vendor_code",
     "write_unverified",
 ]

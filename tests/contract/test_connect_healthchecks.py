@@ -18,6 +18,8 @@ from agentzaaheen.core.sdk import (
     ProbeAnswer,
     ProbeResult,
     ProbeVerdict,
+    SharedRead,
+    SharedSource,
     judge_key,
 )
 from agentzaaheen.plugins.connectors.healthchecks import ALLOWED_HOSTS, BASE_URL, KEY_HEADER
@@ -73,13 +75,13 @@ def test_a_read_only_key_passes_both_probes_and_the_write_cannot_create_a_check(
     assert post.headers[KEY_HEADER] == KEY
 
 
-def test_with_a_tag_the_read_probe_asks_only_for_the_checks_that_carry_it() -> None:
+def test_with_a_tag_the_read_probe_still_asks_for_every_check() -> None:
     read, write, seen = probes(
         answers.HEALTHCHECKS_READ_OK, answers.HEALTHCHECKS_WRITE_REFUSED, {"tag": "my-product"}
     )
     assert judge_key(read, write).accepted
     get, post = seen
-    assert (get.url.path, dict(get.url.params)) == ("/api/v3/checks/", {"tag": "my-product"})
+    assert (get.url.path, dict(get.url.params)) == ("/api/v3/checks/", {})  # untagged checks are never lost
     assert (post.url.path, dict(post.url.params)) == ("/api/v3/checks/", {})  # the write probe is the same
 
 
@@ -134,10 +136,40 @@ def read_checks(settings: dict[str, str]) -> tuple[HeartbeatReport, list[httpx.R
     return asyncio.run(read()), asked
 
 
-def test_with_a_tag_the_reader_reads_only_the_checks_that_carry_it() -> None:
+def test_with_a_tag_the_reader_keeps_only_the_checks_that_carry_it() -> None:
     batch, asked = read_checks({"tag": "my-product"})
-    assert [(r.url.path, dict(r.url.params)) for r in asked] == [("/api/v3/checks/", {"tag": "my-product"})]
+    assert [(r.url.path, dict(r.url.params)) for r in asked] == [("/api/v3/checks/", {})]
     assert [check.slug for check in batch.checks] == ["app-backups"]
+    other, _ = read_checks({"tag": "another"})
+    assert other.checks == ()
+
+
+def test_the_shared_read_gives_each_checks_key_and_tags_for_the_core_to_share_out() -> None:
+    asked: list[httpx.Request] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json=dict(answers.HEALTHCHECKS_READ_OK.body))
+
+    async def read() -> SharedRead:
+        async with JsonClient(
+            BASE_URL,
+            policy=NetPolicy(allowed_hosts=ALLOWED_HOSTS),
+            headers=HEADERS,
+            secret_headers=key_headers(SecretStr(KEY)),
+            transport=httpx.MockTransport(serve),
+        ) as http:
+            return await CONNECTABLE.shared_read(http, {}, NOW)
+
+    shared = asyncio.run(read())
+    assert isinstance(CONNECTABLE, SharedSource)
+    assert [(r.url.path, dict(r.url.params)) for r in asked] == [("/api/v3/checks/", {})]
+    assert [(i.key, i.slug, i.tags) for i in shared.items] == [
+        ("a" * 40, "app-backups", ("my-product", "nightly"))
+    ]
+    kept = shared.keep(frozenset({"a" * 40}))
+    assert isinstance(kept, HeartbeatReport)
+    assert [check.slug for check in kept.checks] == ["app-backups"]
 
 
 def test_the_reader_and_card_give_the_heartbeats_card() -> None:

@@ -121,24 +121,31 @@ export function chainResultsWaiting(found: ChainResults | null): number {
   return found === null || !found.connected ? 0 : found.undecided;
 }
 
+// Healthchecks checks no project shows yet: no tag or name matched one (or matched two), so the owner chooses.
+export function unownedWords(unowned: number): string {
+  return `${count(unowned, "Healthchecks check")} ${unowned === 1 ? "belongs" : "belong"} to no project`;
+}
+
 // Home's "Action required" number (V1 review, item 2): every ITEM that needs the Chairman, not the projects
 // with something pending. Each Urgent project, each thing escalated in a project, each agent proposal waiting
 // for Windows Hello, each email from the last 7 days waiting for a person (L3/L4, no reply approved: the morning report's list),
-// each chain result waiting to be accepted or set aside (ADR-049 slice d) and each Customize request. A read that
-// failed or has not answered adds nothing: Home says it could not check.
+// each chain result waiting to be accepted or set aside (ADR-049 slice d), each Customize request, and one item when
+// Healthchecks checks belong to no project (they are chosen for together). A read that failed or has not answered
+// adds nothing: Home says it could not check.
 export function actionCount(
   workspaces: readonly ProjectSummary[],
   proposals: Seen<readonly Proposal[]>,
   emails: Seen<EmailsWaiting>,
   requests: number,
   chains: Seen<ChainResults> = {},
+  unowned = 0,
 ): number {
   return workspaces.reduce((sum, w) => {
     const urgent = w.health === "alert" ? 1 : 0;
     const waiting = waitingProposals(known(proposals, w.id) ?? []).length;
     const results = chainResultsWaiting(known(chains, w.id));
     return sum + urgent + w.escalations + waiting + (known(emails, w.id)?.waiting ?? 0) + results;
-  }, requests);
+  }, requests + (unowned > 0 ? 1 : 0));
 }
 
 // The headline's second sentence: what is waiting, by project, in plain words (the same items as actionCount).
@@ -148,6 +155,7 @@ export function waitingSentence(
   requests: number,
   emails: Seen<EmailsWaiting> = {},
   chains: Seen<ChainResults> = {},
+  unowned = 0,
 ): string {
   const parts: string[] = [];
   for (const w of workspaces) {
@@ -162,6 +170,7 @@ export function waitingSentence(
     if (bits.length > 0) parts.push(`${w.name} has ${bits.join(" and ")}`);
   }
   if (requests > 0) parts.push(`${count(requests, "Customize request")} ${requests === 1 ? "waits" : "wait"} for you`);
+  if (unowned > 0) parts.push(unownedWords(unowned));
   if (parts.length === 0) {
     // Not "nothing" while a project's proposals, emails or chain results have not answered yet (seen right after
     // a sign-in, before a mailbox's emails arrived): a read that failed counts as answered.

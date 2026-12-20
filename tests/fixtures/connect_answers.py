@@ -104,7 +104,14 @@ HEALTHCHECKS_READ_OK = ProbeAnswer(
     200,
     {
         "checks": [
-            {"name": "", "slug": "app-backups", "status": "up", "last_ping": "2026-12-05T08:00:00+00:00"}
+            {
+                "name": "",
+                "slug": "app-backups",
+                "tags": "my-product nightly",
+                "status": "up",
+                "last_ping": "2026-12-05T08:00:00+00:00",
+                "unique_key": "a" * 40,  # a read-only key's answer has this in place of the uuid and ping url
+            }
         ]
     },
 )

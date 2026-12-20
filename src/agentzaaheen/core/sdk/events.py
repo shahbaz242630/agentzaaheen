@@ -2324,6 +2324,27 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "answer. The owner confirmed those settings with Windows Hello, and every address was checked to be "
         "public.",
     ),
+    "shared_items_sorted": LogEvent(
+        "info",
+        what="The {source} account was shared out: {checks} of its items belong to {project}, and {count} "
+        "belong to no project yet.",
+        why="One {source} account holds items for several projects; each is matched to its project by the "
+        "owner's choice, then a tag, then a name. Written when the number with no project changes.",
+        next="If any belong to no project, choose their project on Customize, Connectors (Home lists them "
+        "under Action required).",
+    ),
+    "assignments_store_failed": LogEvent(
+        "warning",
+        what="The items that belong to no project could not be read or saved ({code}).",
+        why="The database did not answer.",
+        next="Check the database is running, then open Customize, Connectors again.",
+    ),
+    "assignment_decided": LogEvent(
+        "info",
+        what="Saying which project a {source} item belongs to ended as {verdict}.",
+        why="The owner chose it on the Customize page, confirmed with their own passkey; the audit log keeps "
+        "the same decision.",
+    ),
     "connector_live": LogEvent(
         "info",
         what="The {source} connector is live for {project}: its first read worked and its cards show "

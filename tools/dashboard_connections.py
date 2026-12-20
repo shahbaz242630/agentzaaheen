@@ -38,6 +38,12 @@ restart:
   Healthchecks card too, with a tag, by the owner with Windows Hello
   (:class:`ServerSavedKeys`); the server reads it from its own environment, so
   it never passes through the browser.
+- **Shared accounts.** One Healthchecks project can hold the checks of every
+  product: each project's card shows only its own checks (the reader works it
+  out), and the checks that belong to no project are listed for the owner, who
+  says which project each belongs to with Windows Hello
+  (:class:`~agentzaaheen.core.api.assignments.AssignmentsDesk`); the cards are
+  read again at once after a choice.
 - **Mailboxes.** A connector with ``key_format: oauth`` (Gmail, ADR-045) is not a
   plan here: the customer signs in with their own OAuth app and the mailbox reader
   polls it (``tools.dashboard_email``); its manifest joins the Connectors grid.
@@ -62,6 +68,7 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.api import Portfolio
+from agentzaaheen.core.api.assignments import AssignmentsDesk
 from agentzaaheen.core.api.connection_import import ImportOffer, OfferState
 from agentzaaheen.core.api.connections import ConnectionsDesk, ProjectConnections, ServiceAbout, control_maker
 from agentzaaheen.core.api.live import LivePortfolio, Offer
@@ -90,6 +97,7 @@ from agentzaaheen.core.policy import (
     KeyImport,
     Principal,
 )
+from agentzaaheen.core.policy.assignments import AssignmentControl
 from agentzaaheen.core.policy.connections import (
     ENVIRONMENT,
     KEY_NAME,
@@ -108,6 +116,7 @@ from agentzaaheen.core.runner.connections import (
     KeylessClientFor,
     Plug,
     StoreLedger,
+    UnownedItems,
 )
 from agentzaaheen.core.runner.email_poll import SenderNames
 from agentzaaheen.core.runner.email_triage import Classifier
@@ -726,6 +735,43 @@ class ConnectionsWiring:
             oauth=None if self.email is None else self.email.desk(),
             about=self.found.about,
             saved_keys=self._saved_keys,
+            assignments=AssignmentsDesk(
+                self._unowned,
+                self._assignment_control,
+                {connector: plan.spec.display_name for connector, plan in self.found.plans.items()},
+            ),
+        )
+
+    # ---- a shared account's items with no project, and the owner's "Belongs to"
+
+    async def _unowned(self) -> UnownedItems:
+        return UnownedItems(checked=False) if self._manager is None else await self._manager.unowned()
+
+    def _known(self, connector: str) -> frozenset[str]:
+        items = () if self._manager is None else self._manager.items_of(connector)
+        return frozenset(item.key for item in items)
+
+    async def _read_again(self, connector: str) -> None:
+        if self._manager is None:
+            return
+        try:
+            await self._manager.read_again(connector)
+        except Exception as exc:  # noqa: BLE001  # the choice was saved; the next scheduled read shows it
+            say(
+                self._log,
+                "connector_manager_failed",
+                stage="read again after a choice",
+                kind=type(exc).__name__,
+            )
+
+    async def _assignment_control(self) -> AssignmentControl:
+        return AssignmentControl(
+            await self._laptop.database(),
+            self._tenant,
+            passkeys=self._laptop,
+            clock=self._clock,
+            known=self._known,
+            on_change=self._read_again,
         )
 
     # ---- started and stopped with the app

@@ -32,6 +32,16 @@ removed. The runner never sees the vault: the key comes from an injected
 opener (the broker's ``open_credential`` in real use) and goes straight into an
 injected client's secret headers.
 
+**A shared account** (the SDK's ``SharedSource``: one Healthchecks project holding
+the checks of several products) is read whole by each of its connections, and
+each workspace's card shows only the items that belong to it
+(:func:`~agentzaaheen.core.sdk.owner_of`: the owner's assignment, then a tag, then
+a name), worked out from every active workspace's own slug, name and tag and the
+owner's assignments (an :class:`OwnerLedger`). The items read are kept in memory
+only, so :meth:`ConnectorManager.unowned` can list the ones that belong to no
+workspace for the owner; :meth:`ConnectorManager.read_again` reads a connector
+again at once after an assignment.
+
 Log lines name the connector and the project's slug, and carry reason codes and
 counts only: never a key, a setting or a vendor's words.
 """
@@ -43,7 +53,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -55,16 +65,22 @@ from agentzaaheen.core.sdk import (
     Connectable,
     ConnectorBatch,
     JsonReader,
+    OwnerMark,
+    Owners,
     ProbeKind,
     ProbeResult,
     ProbeVerdict,
+    SharedItem,
+    SharedSource,
     SourceError,
     SourceErrorCode,
     card_recipes,
     get_logger,
+    owned_by,
     say,
+    unowned,
 )
-from agentzaaheen.core.store import AllConnections, ConnectionRow, Connections, Scoped
+from agentzaaheen.core.store import AllAssignments, AllConnections, ConnectionRow, Connections, Scoped
 from agentzaaheen.core.store.connections import ConnectionStatus, check_code
 from agentzaaheen.core.store.workspaces import WorkspaceRows
 
@@ -169,6 +185,61 @@ class ConnectionLedger(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class OwnerBook:
+    """What the shared-account rule is worked out from, for one connector.
+
+    Every active workspace (id, slug, name), the settings of each one's connection of it, and the
+    owner's assignments (item key to workspace id).
+    """
+
+    workspaces: tuple[tuple[UUID, str, str], ...]
+    settings: Mapping[UUID, Mapping[str, object]]
+    assigned: Mapping[str, UUID]
+
+
+@runtime_checkable
+class OwnerLedger(Protocol):
+    """A ledger that also knows who owns a shared account's items (:class:`StoreLedger`)."""
+
+    async def owner_book(self, connector: str) -> OwnerBook:
+        """Every active workspace, its connection's settings for ``connector``, and the assignments."""
+        ...
+
+
+def owners_from(book: OwnerBook, shared: SharedSource) -> Owners:
+    """The SDK's :class:`Owners` for one connector.
+
+    Each workspace's mark (its tag from its own connection's settings, else its slug) and the
+    assignments by slug.
+    """
+    slugs = {workspace_id: slug for workspace_id, slug, _ in book.workspaces}
+    marks = tuple(
+        OwnerMark(slug=slug, name=name, tag=shared.tag_of(_plain(book.settings.get(workspace_id, {}))))
+        for workspace_id, slug, name in book.workspaces
+    )
+    assigned = {
+        key: slugs[workspace_id] for key, workspace_id in book.assigned.items() if workspace_id in slugs
+    }
+    return Owners(marks=marks, assigned=assigned)
+
+
+@dataclass(frozen=True)
+class UnownedGroup:
+    """One shared connector's items that belong to no workspace (in memory only: names are never stored)."""
+
+    connector: str
+    items: tuple[SharedItem, ...]
+
+
+@dataclass(frozen=True)
+class UnownedItems:
+    """The items of every shared account that belong to no workspace. ``checked`` False: none read yet."""
+
+    checked: bool
+    groups: tuple[UnownedGroup, ...] = ()
+
+
 class StoreLedger:
     """The ledger in the database: each workspace's connections behind its own wall (ADR-039)."""
 
@@ -183,6 +254,18 @@ class StoreLedger:
     async def slugs(self) -> Mapping[UUID, str]:
         """Each active workspace's slug, by workspace id."""
         return {w.workspace_id: w.slug for w in await WorkspaceRows(self._scope).workspaces()}
+
+    async def owner_book(self, connector: str) -> OwnerBook:
+        """Every active workspace, its live connection's settings for ``connector``, and the assignments."""
+        workspaces = await WorkspaceRows(self._scope).workspaces()
+        rows = [
+            row for row in await AllConnections(self._scope).list_live_all() if row.connector == connector
+        ]
+        return OwnerBook(
+            workspaces=tuple((w.workspace_id, w.slug, w.name) for w in workspaces),
+            settings={row.project_id: row.settings for row in rows},
+            assigned=await AllAssignments(self._scope).of(connector),
+        )
 
     async def status(self, row: ConnectionRow) -> ConnectionStatus | None:
         """The status of this very connection now (``None`` if gone or replaced by a newer one)."""
@@ -223,8 +306,12 @@ class _Tools:
 
 def _settings(row: ConnectionRow) -> dict[str, str | tuple[str, ...]]:
     """A connection's settings as a connector reads them: text, or a tuple of texts for a list."""
+    return _plain(row.settings)
+
+
+def _plain(settings: Mapping[str, object]) -> dict[str, str | tuple[str, ...]]:
     out: dict[str, str | tuple[str, ...]] = {}
-    for name, value in row.settings.items():
+    for name, value in settings.items():
         out[name] = tuple(str(item) for item in value) if isinstance(value, list | tuple) else str(value)
     return out
 
@@ -250,6 +337,9 @@ class _Watch:
         self.stopped_for_writing = False
         self._log = get_logger("agentzaaheen.connections")
         self.task: asyncio.Task[None] | None = None
+        # A shared account (SharedSource): every item of its newest good read, in memory only.
+        self.items: tuple[SharedItem, ...] | None = None
+        self._unowned: int | None = None
 
     @property
     def project(self) -> str:
@@ -286,7 +376,22 @@ class _Watch:
         else:
             await self._worked(recipes, batch, now)
 
+    @property
+    def shared(self) -> SharedSource | None:
+        """The connector as a shared account, when it is one and the ledger knows the owners."""
+        connectable = self.plug.connectable
+        if (
+            isinstance(connectable, SharedSource)
+            and isinstance(self.tools.ledger, OwnerLedger)
+            and not self.plug.keyless
+        ):
+            return connectable
+        return None
+
     async def _read(self, now: datetime) -> ConnectorBatch:
+        shared = self.shared
+        if shared is not None:
+            return await self._read_shared(shared, now)
         if self.plug.keyless:  # no key to open: a client made from the connection's own addresses
             if self.tools.keyless_client is None:
                 raise SourceError(SourceErrorCode.REFUSED, "no client for a connection with no key")
@@ -296,6 +401,30 @@ class _Watch:
         async with self.tools.client_for(self.row.connector, key) as http:
             del key  # only the client's secret headers hold it, until the client closes after this read
             return await self.plug.connectable.reader(http, _settings(self.row), now)
+
+    async def _read_shared(self, shared: SharedSource, now: datetime) -> ConnectorBatch:
+        """Every item of the account; the batch keeps only the ones that belong to this workspace."""
+        ledger = self.tools.ledger
+        assert isinstance(ledger, OwnerLedger)  # noqa: S101  # ``shared`` is only given with one
+        owners = owners_from(await ledger.owner_book(self.row.connector), shared)
+        key = await self.tools.open_key(self.row)
+        async with self.tools.client_for(self.row.connector, key) as http:
+            del key  # only the client's secret headers hold it, until the client closes after this read
+            read = await shared.shared_read(http, _settings(self.row), now)
+        self.items = read.items
+        mine = owned_by(read.items, owners, self.slug) if self.slug is not None else frozenset()
+        left = len(unowned(read.items, owners))
+        if left != self._unowned:
+            self._unowned = left
+            say(
+                self._log,
+                "shared_items_sorted",
+                source=self.row.connector,
+                project=self.project,
+                checks=len(mine),
+                count=left,
+            )
+        return read.keep(mine)
 
     async def _worked(self, recipes: tuple[CardRecipe, ...], batch: ConnectorBatch, now: datetime) -> None:
         row, tools = self.row, self.tools
@@ -502,6 +631,44 @@ class ConnectorManager:
         if watch.slug is not None:
             self._tools.board.hide(watch.slug, connector)
         return True
+
+    async def unowned(self) -> UnownedItems:
+        """The items of every shared account read so far that belong to no workspace, each once.
+
+        Worked out now, from the newest reads and today's workspaces and assignments, so an
+        assignment shows at once.
+        """
+        found: dict[str, tuple[SharedSource, list[SharedItem]]] = {}
+        for (_, connector), watch in self._watches.items():
+            shared = watch.shared
+            if shared is None or watch.items is None or _done(watch):
+                continue
+            found.setdefault(connector, (shared, []))[1].extend(watch.items)
+        ledger = self._tools.ledger
+        if not found or not isinstance(ledger, OwnerLedger):
+            return UnownedItems(checked=False)
+        groups = []
+        for connector, (shared, items) in sorted(found.items()):
+            owners = owners_from(await ledger.owner_book(connector), shared)
+            left = unowned(items, owners)
+            if left:
+                groups.append(UnownedGroup(connector, left))
+        return UnownedItems(checked=True, groups=tuple(groups))
+
+    def items_of(self, connector: str) -> tuple[SharedItem, ...]:
+        """Every item of ``connector``'s newest reads (each once, by key): what an assignment may name."""
+        seen: dict[str, SharedItem] = {}
+        for (_, name), watch in self._watches.items():
+            if name == connector and watch.items is not None and not _done(watch):
+                for item in watch.items:
+                    seen.setdefault(item.key, item)
+        return tuple(seen.values())
+
+    async def read_again(self, connector: str) -> None:
+        """Read every live connection of ``connector`` again now (after an assignment changed its cards)."""
+        for (_, name), watch in list(self._watches.items()):
+            if name == connector and not _done(watch):
+                await watch.read_once()
 
     async def reconcile(self) -> None:
         """Start a reader for each new live connection; stop the ones no longer live.

@@ -58,6 +58,7 @@ from agentzaaheen.core.store.agents import (
     RoleVersionRows,
     WorkspaceSettings,
 )
+from agentzaaheen.core.store.assignments import AllAssignments, Assigned, Assignments
 from agentzaaheen.core.store.audit import AuditRow, AuditRows
 from agentzaaheen.core.store.board import (
     EMAIL_REPORT,
@@ -209,10 +210,13 @@ __all__ = [
     "AgentRun",
     "AgentTask",
     "AgentTasks",
+    "AllAssignments",
     "AllConnections",
     "AllNamePrints",
     "AllSealedSecrets",
     "Archived",
+    "Assigned",
+    "Assignments",
     "AuditRow",
     "AuditRows",
     "Board",

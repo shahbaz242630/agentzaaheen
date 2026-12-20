@@ -1649,6 +1649,37 @@ export const ImportResult = z.strictObject({
 });
 export type ImportResult = z.infer<typeof ImportResult>;
 
+// A shared account's items that belong to no project (one Healthchecks project holding every product's checks):
+// the app matches each check by itself (a tag, else a name); these it could not match. Names come from the vendor,
+// shown as plain text only. `checked` false: nothing read yet, so "none" is not claimed.
+export const UnownedItem = z.strictObject({
+  key: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  name: z.string().nullable(),
+  slug: z.string().nullable(),
+  status: z.string(),
+});
+export type UnownedItem = z.infer<typeof UnownedItem>;
+export const UnownedGroup = z.strictObject({
+  connector: connectorId,
+  display_name: z.string(),
+  items: z.array(UnownedItem),
+});
+export type UnownedGroup = z.infer<typeof UnownedGroup>;
+export const AssignmentsPage = z.strictObject({
+  available: z.boolean(),
+  checked: z.boolean(),
+  count: z.int().nonnegative(),
+  groups: z.array(UnownedGroup),
+  projects: z.array(z.strictObject({ slug: item, name: z.string() })),
+});
+export type AssignmentsPage = z.infer<typeof AssignmentsPage>;
+// "This item belongs to project X" (`project` null: no project by choice).
+export interface AssignInput {
+  connector: string;
+  key: string;
+  project: string | null;
+}
+
 export const McpTool = z.strictObject({ name: z.string(), description: z.string() });
 export type McpTool = z.infer<typeof McpTool>;
 export const McpTest = z.strictObject({
@@ -2381,6 +2412,13 @@ export const api = {
     (await postJson("/api/connections/import/options", { attest }, PasskeyOptions)).options,
   importKeys: (attest: string[], credential?: unknown) =>
     postJson("/api/connections/import", { attest, credential }, ImportResult),
+  // Which project a shared account's item belongs to: saving answers `assign.needs_passkey` until the owner's own
+  // passkey signs exactly that choice.
+  assignments: () => getJson("/api/assignments", AssignmentsPage),
+  assignOptions: async (input: AssignInput) =>
+    (await postJson("/api/assignments/options", input, PasskeyOptions)).options,
+  assign: (input: AssignInput, credential?: unknown) =>
+    postJson("/api/assignments", { ...input, credential }, AssignmentsPage),
   // Custom plugins (ADR-041 slice 4a): uploaded for review only; the zip goes as base64 inside JSON.
   customPlugins: () => getJson("/api/plugins/custom", CustomPluginsPage),
   pluginReview: (name: string) => getJson(`/api/plugins/custom/${encodeURIComponent(name)}`, PluginReview),

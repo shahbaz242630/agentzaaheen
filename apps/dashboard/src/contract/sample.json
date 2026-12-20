@@ -1206,7 +1206,7 @@
         "id": "healthchecks",
         "name": "Healthchecks",
         "category": "Monitoring",
-        "description": "Each check's short name, status and last ping: never its name, notes or ping address.",
+        "description": "Each check's short name, status and last ping, matched to its project by tag or name: never its notes or ping address, and its name is never stored.",
         "version": "0.1.0",
         "level": "read",
         "hosts": [
@@ -1218,7 +1218,7 @@
         "key_slots": [
           "key"
         ],
-        "fingerprint": "bd5e44eb8e841379de9647e4a83d27fe85384d40a84bb294e7d4db9367c1c946",
+        "fingerprint": "60465bdfbf1e0ba68f53088e7164ef8a689386ea657cf58cbe7a0da7cb078adb",
         "uses": [],
         "state": "on"
       },

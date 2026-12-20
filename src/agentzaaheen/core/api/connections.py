@@ -47,6 +47,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 
 from agentzaaheen.core.api.agents import StepUpOptions
+from agentzaaheen.core.api.assignments import AssignmentsDesk, assignment_routes
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace, WorkspaceDirectory
 from agentzaaheen.core.auth import PasskeyError
@@ -616,6 +617,8 @@ class ConnectionsDesk:
     the services connected by signing in (Gmail): their manifests join the catalogue.
     ``about`` is each connector's category and one-line description (the registry's words).
     ``saved_keys`` are the keys already saved on this server a project may be connected with.
+    ``assignments`` lists a shared account's items that belong to no project, and saves the owner's
+    "Belongs to" (``core.api.assignments``).
     """
 
     def __init__(  # noqa: PLR0913  # what can be connected, then each optional part
@@ -629,8 +632,10 @@ class ConnectionsDesk:
         oauth: OAuthDesk | None = None,
         about: Mapping[str, ServiceAbout] | None = None,
         saved_keys: SavedKeys | None = None,
+        assignments: AssignmentsDesk | None = None,
     ) -> None:
         self.catalogue = dict(catalogue) | ({} if oauth is None else oauth.catalogue)
+        self.assignments = assignments
         self.about: dict[str, ServiceAbout] = dict(about or {})
         self.limiter = limiter or AttemptLimiter()
         self.importer = importer
@@ -799,6 +804,9 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         now=lambda: ready().now(),
         page=page,
     )
+
+    # A shared account's items that belong to no project, and the owner's "Belongs to".
+    assignment_routes(app, None if desk is None else desk.assignments, directory, refuse_foreign)
 
     @app.get("/api/connections")
     async def get_connections() -> ConnectionsPage:

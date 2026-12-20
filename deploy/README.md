@@ -488,9 +488,11 @@ the next backup tries again. One copy may be up to 5 GB.
 in `agentzaaheen-backup.log`. With a free [Healthchecks](https://healthchecks.io) check (or one on a
 Healthchecks you run yourself), you are told instead:
 
-1. In Healthchecks, add a check named, for example, "Agent Zaaheen backup", with the backup's
-   schedule (daily at 03:30, in your time zone) and a grace time of 1 hour. Choose how it alerts you
-   there (email, phone app, chat).
+1. In Healthchecks, add a check whose name starts with the short name (slug) of the project it
+   belongs to, for example `myproject-backup`, with the backup's schedule (daily at 03:30, in your
+   time zone) and a grace time of 1 hour. Choose how it alerts you there (email, phone app, chat).
+   A name that starts with the project's short name is matched to that project on the dashboard with
+   no tag to add; any check that matches no project is listed on Customize, Connectors to choose for.
 2. Copy the check's **ping URL** (`https://hc-ping.com/...`) into Agent Zaaheen (paste your own):
 
    ```
