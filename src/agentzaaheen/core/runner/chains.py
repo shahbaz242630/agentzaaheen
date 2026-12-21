@@ -15,7 +15,8 @@ the code (never a model) that moves a run of a chain along:
   it). A step that **finished** hands over: the next agent's task is queued
   (same run, ``asked_by = system:chain-<chain_id>``, ``after_task`` = this
   task), audited ``chain.step_queued``, and a board note says "Handed to ...".
-  A step that failed, a chain paused or removed since, or a next ask that
+  A step that failed, a step whose agent **declined** the task as outside its
+  job card (never retried), a chain paused or removed since, or a next ask that
   would be refused **stops** the run: audited ``chain.stopped`` with the code,
   and a board note says why in plain words. The last step finished: audited
   ``chain.finished`` and a note.
@@ -81,6 +82,7 @@ class ChainCode(StrEnum):
     PAUSED = "chain.paused"
     REMOVED = "chain.removed"
     STEP_FAILED = "chain.step_failed"  # the step's task failed or was blocked
+    STEP_DECLINED = "chain.step_declined"  # the step's agent said the task is outside its job card
 
 
 STEP_TRIES = 2  # a step whose answers kept failing the checks is tried once more, then the run stops
@@ -96,7 +98,9 @@ def retried_on(code: str | None) -> bool:
 
 
 # Why a run stopped (beyond the next ask's own refusal, e.g. "run.agent_off"): each in the error catalogue.
-STOP_CODES = frozenset({ChainCode.BUSY, ChainCode.PAUSED, ChainCode.REMOVED, ChainCode.STEP_FAILED})
+STOP_CODES = frozenset(
+    {ChainCode.BUSY, ChainCode.PAUSED, ChainCode.REMOVED, ChainCode.STEP_FAILED, ChainCode.STEP_DECLINED}
+)
 
 
 def chain_actor(chain_id: UUID) -> str:
@@ -130,7 +134,7 @@ def stopped_note(chain: AgentChain, step: int, code: str) -> str:
     again stopped *after* it (the step itself finished).
     """
     said = explain(code)
-    where = "at" if code == ChainCode.STEP_FAILED else "after"
+    where = "at" if code in {ChainCode.STEP_FAILED, ChainCode.STEP_DECLINED} else "after"
     return f"The chain '{chain.name}' stopped {where} step {step + 1}: {said.what} {said.fix}"
 
 
@@ -239,6 +243,7 @@ class StepEnd:
     answers: UUID | None = None  # the task's "started" note, which the chain's note answers
     customer_side: bool = False  # what the step wrote may hold customer words
     code: str | None = None  # why it did not finish (the run's own code), e.g. "run.needs_a_look"
+    declined: bool = False  # it finished by declining the task (outside its job card): the run stops
 
 
 class ChainRuns:
@@ -351,6 +356,8 @@ class ChainRuns:
             return
         if not end.finished:
             code = ChainCode.STEP_FAILED
+        elif end.declined:  # not a failure, never retried: the same agent would decline the same task
+            code = ChainCode.STEP_DECLINED
         elif chain.state is ChainState.REMOVED:
             code = ChainCode.REMOVED
         elif chain.state is ChainState.PAUSED:

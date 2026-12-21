@@ -64,7 +64,15 @@ from agentzaaheen.core.policy.chain_results import ChainResults
 from agentzaaheen.core.policy.chains import ChainChange, ChainControl, ChainSchedule, ChainVerdict, ChainWords
 from agentzaaheen.core.runner.chains import ChainCode, RunStarted, retried_on
 from agentzaaheen.core.scheduler.chain_schedule import day_names, days_mask, parse_time, time_text
-from agentzaaheen.core.store import AgentChain, AgentTask, ChainState, StoreError, TaskState, WorkspaceRow
+from agentzaaheen.core.store import (
+    TASK_DECLINED,
+    AgentChain,
+    AgentTask,
+    ChainState,
+    StoreError,
+    TaskState,
+    WorkspaceRow,
+)
 from agentzaaheen.core.store.agent_chains import MAX_NAME, MAX_STEPS, MAX_TASK, MIN_STEPS
 
 
@@ -260,11 +268,16 @@ class ChainStarter(Protocol):
 HAND_OVER_GRACE = timedelta(seconds=60)
 
 
+def _answered(task: AgentTask) -> bool:
+    """Whether a step's task finished with an answer the chain goes on from (a declined one stops it)."""
+    return task.state is TaskState.FINISHED and task.outcome != TASK_DECLINED
+
+
 def _between_steps(chain: AgentChain, newest: AgentTask, step: int, now: datetime) -> bool:
     """Whether the run is (most likely) being handed on: its step just ended in a way that goes on."""
     if chain.state is not ChainState.ON or newest.finished_at is None:
         return False
-    goes_on = (newest.state is TaskState.FINISHED and step + 1 < len(chain.steps)) or (
+    goes_on = (_answered(newest) and step + 1 < len(chain.steps)) or (
         newest.state is TaskState.FAILED and retried_on(newest.code)
     )
     return goes_on and now - newest.finished_at <= HAND_OVER_GRACE
@@ -279,7 +292,7 @@ def last_run(chain: AgentChain, newest: AgentTask | None, now: datetime | None =
         chain, newest, step, now or datetime.now(UTC)
     ):
         state: Literal["running", "finished", "stopped"] = "running"
-    elif newest.state is TaskState.FINISHED and step + 1 >= len(chain.steps):
+    elif _answered(newest) and step + 1 >= len(chain.steps):
         state = "finished"
     else:
         state = "stopped"

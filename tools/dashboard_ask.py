@@ -69,6 +69,7 @@ from agentzaaheen.core.runner.shape import needs_a_look_code
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
 from agentzaaheen.core.sdk import ModelLevel, RunOutcome, SourceError, get_logger, say
 from agentzaaheen.core.store import (
+    TASK_DECLINED,
     TASK_INTERRUPTED,
     AgentRun,
     AgentTask,
@@ -82,6 +83,7 @@ MAX_WAITING = 5  # tasks queued or running per agent: more waits for one of them
 _CHAIN_STEP = "a chain's step"  # a step's words are ours and never empty: what the ask's checks are given
 ANSWERED = frozenset({RunOutcome.OK, RunOutcome.NOTHING_FOUND})
 Phone = Callable[[str, str], Awaitable[None]]  # (title, message): one phone alert, never raises
+ProductName = Callable[[], Awaitable[str]]  # the tenant's own product name (Customize), read per task
 
 
 class AskVerdict(StrEnum):
@@ -140,7 +142,9 @@ class LaptopAsk:
         phone: Phone | None = None,
         chains: ChainData | None = None,
         reviewer: ResultReviewer | None = None,
+        product: ProductName | None = None,
     ) -> None:
+        self._product = product  # what the agent is told it is part of (white label); none: "this team"
         self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
         self._briefs = briefs  # a workspace's brief by its slug ("" for none): ProjectBriefs in real use
         self._switches = switches
@@ -262,7 +266,8 @@ class LaptopAsk:
         try:
             # A chain's step reads the previous step's result: untrusted words, never orders (ADR-049).
             handed = None if self.chains is None else await self.chains.handed(workspace, task)
-            work = ToolLoopWork(role_id, task.task, brief=brief, handed=handed)
+            product = await self._product_name(workspace)
+            work = ToolLoopWork(role_id, task.task, brief=brief, handed=handed, product=product)
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()
             opened = await self._note(
@@ -278,12 +283,16 @@ class LaptopAsk:
         finished = report.outcome in ANSWERED
         # A run that needs a look keeps why on its task too: "run.needs_a_look.loop.bad_marker".
         code = needs_a_look_code(report.code, report.detail)
+        # Declined (outside its job card) is a finished task, not a failure: its answer says who should do it.
+        outcome = None if report.outcome is None else report.outcome.value
+        if finished and report.declined:
+            outcome = TASK_DECLINED
         await tasks.end(
             task.task_id,
             TaskState.FINISHED if finished else TaskState.FAILED,
             self._clock(),
             run_id=report.run_id,
-            outcome=None if report.outcome is None else report.outcome.value,
+            outcome=outcome,
             code=code,
         )
         say(
@@ -291,7 +300,7 @@ class LaptopAsk:
             "agent_ask_ended",
             workspace=workspace.slug,
             role=role_id,
-            outcome=None if report.outcome is None else report.outcome.value,
+            outcome=outcome,
             code=code,
             findings=report.findings,
         )
@@ -303,7 +312,10 @@ class LaptopAsk:
             words, step = blocked_text(name, code or TASK_ERROR), WorkStep.BLOCKED
         tainted = finished and report.customer_side  # its answer's title may hold customer words
         await self._note(workspace, board, task, step, words, answers=opened, customer_side=tainted)
-        ended = StepEnd(task, finished, board, opened, tainted, code=None if finished else code)
+        declined = finished and report.declined
+        ended = StepEnd(
+            task, finished, board, opened, tainted, code=None if finished else code, declined=declined
+        )
         await self._chain_after(ended, workspace)
         await self._tell(workspace, task, role_id, finished=finished)
 
@@ -325,6 +337,16 @@ class LaptopAsk:
             await self._note(workspace, board, task, WorkStep.BLOCKED, words, answers=opened)
         await self._chain_after(StepEnd(task, False, board, opened, code=code), workspace)
         await self._tell(workspace, task, role_id, finished=False)
+
+    async def _product_name(self, workspace: WorkspaceRow) -> str:
+        """The tenant's own product name for the agent's prompt; "" (plain words) when it cannot be read."""
+        if self._product is None:
+            return ""
+        try:
+            return await self._product()
+        except StoreError as exc:
+            say(self._log, "agent_product_name_unread", workspace=workspace.slug, code=exc.code.value)
+            return ""
 
     async def _chain_after(self, end: StepEnd, workspace: WorkspaceRow) -> None:
         """A chain's step ended: hand the work on, stop or finish (never raises; nothing for a plain task)."""

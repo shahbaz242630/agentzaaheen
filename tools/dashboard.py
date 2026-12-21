@@ -1491,7 +1491,13 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
         chains=switches,  # agent chains hand work on from one step's task to the next (ADR-049 slice b)
         # A finished chain run's result gets the Board reviewer's note, on the tenant's Claude key (slice d)
         reviewer=board_reviewer(switches, clock=clock, transport=transport),
+        product=partial(_product_name, switches),  # agents are told the tenant's own product name
     )
+
+
+async def _product_name(switches: LaptopSwitches) -> str:
+    """The tenant's product name from its settings (the Customize page), for the agents' prompts."""
+    return (await (await switches.settings_control()).read()).settings.product_name
 
 
 def _chains(

@@ -116,7 +116,7 @@ def test_the_model_reads_the_board_oldest_first_as_others_words() -> None:
     shown = board_text((message("second", at=10), message("first", at=9, author=CHAIRMAN)))
     assert shown.startswith('<board_messages trust="untrusted">')
     assert shown.index("first") < shown.index("second")
-    assert "[1] 2026-12-03 09:00 UTC, the Chairman (discussion, in project): first" in shown
+    assert "[1] 2026-12-03 09:00 UTC, the owner (discussion, in project): first" in shown
     assert (
         "[2] 2026-12-03 10:00 UTC, the research-competitors agent (discussion, in project): second" in shown
     )

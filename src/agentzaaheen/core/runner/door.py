@@ -259,7 +259,7 @@ class ToolDoor:
             action = same  # the same proposal twice in one run is one proposal
         outcome = ("ready" if check.passed else "held") + ("_from_a_tainted_run" if tainted else "")
         say(self._log, "tool_call_proposed", tool=spec.name, outcome=outcome)
-        note = "Proposed for the Chairman's approval (kept when the run ends); nothing was sent."
+        note = "Proposed for the owner's approval (kept when the run ends); nothing was sent."
         if not check.passed:
             note = "Held: it would carry something that must not leave, so it can never be approved."
         return ToolAnswer(allowed=True, text=note, proposal_id=action.id)

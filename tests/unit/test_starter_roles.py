@@ -7,6 +7,7 @@ library of our own is there; a folder given with --roles still wins.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -18,10 +19,12 @@ from agentzaaheen.core.api.email_reads import EMAIL_READ
 from agentzaaheen.core.api.folder_passages import FOLDER_SEARCH
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
 from agentzaaheen.core.registry.roles import LINE_LIMITS, SYSTEM_ROLES, load_roles, version_of
+from agentzaaheen.core.runner import door, tool_loop
 from agentzaaheen.core.runner.chain_review import BOARD_REVIEWER
+from agentzaaheen.core.runner.tool_loop import messages_for
 from agentzaaheen.core.sdk import ModelLevel
 from agentzaaheen.plugins.roles import STARTER_ROLES
-from tools import dashboard, path_guard
+from tools import dashboard, dashboard_web, path_guard
 from tools.dashboard_monitoring import MONITORING_TOOLS
 from tools.dashboard_web import WEB_READ, WEB_SEARCH
 
@@ -53,6 +56,12 @@ KNOWN_TOOLS = {
 FORBIDDEN = re.compile(
     r"zaaheen|sandoq|\beva\b|agent\s*x\b|family\s*check-?in|nearby|chairman|shahbaz", re.IGNORECASE
 )
+# Code whose words a model or a customer is shown: the runner's prompt and refusals, and the tools' own
+# descriptions and answers. (core/api/connector_reads.py is left out for now: another change owns it.)
+from agentzaaheen.core.api import folder_passages  # noqa: E402  # after FORBIDDEN, which it is checked by
+
+SHOWN = (tool_loop, door, dashboard_web, folder_passages)
+_IDENTIFIER = re.compile(r"^[a-z0-9_.:-]*$")  # a logger, module or code name: never shown as words
 SHIPPED = sorted(p for p in STARTER_ROLES.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
 
 
@@ -113,6 +122,47 @@ def test_no_shipped_file_carries_our_own_names(path: Path) -> None:
     text = path.read_text(encoding="utf-8")
     assert FORBIDDEN.search(text) is None
     assert FORBIDDEN.search(path.relative_to(STARTER_ROLES).as_posix()) is None
+
+
+def shown_words(source: str) -> list[str]:
+    """Every string in ``source`` that may reach a model or a person: not docstrings, not code names."""
+    tree = ast.parse(source)
+    docs = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+    }
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docs
+        and not _IDENTIFIER.match(node.value)
+    ]
+
+
+@pytest.mark.parametrize("module", SHOWN, ids=lambda m: m.__name__)
+def test_no_runner_or_tool_text_carries_our_own_names(module: object) -> None:
+    path = Path(str(getattr(module, "__file__", "")))
+    words = shown_words(path.read_text(encoding="utf-8"))
+    assert words  # the scan found the module's words
+    assert [w for w in words if FORBIDDEN.search(w)] == []
+
+
+def test_the_scan_finds_a_name_in_words_but_not_in_docstrings_or_code_names() -> None:
+    source = '"""The Chairman\'s module."""\nLOG = "agentzaaheen.web"\nSAID = "Ask the Chairman."\n'
+    assert shown_words(source) == ["Ask the Chairman."]
+
+
+def test_an_agent_prompt_says_the_owner_and_the_tenants_own_product_name() -> None:
+    plain = messages_for({}, (), "A task.")[0]["content"]
+    assert FORBIDDEN.search(plain) is None
+    assert plain.startswith("You are one agent of this team,")
+    named = messages_for({}, (), "A task.", product="  Acme   Helpers ")[0]["content"]
+    assert named.startswith("You are one agent of Acme Helpers,")
 
 
 def test_the_path_guard_lets_in_exactly_the_shipped_files() -> None:

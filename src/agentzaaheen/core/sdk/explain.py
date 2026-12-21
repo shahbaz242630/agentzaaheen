@@ -529,6 +529,12 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The chain hands work on only when a step finished; a failed or blocked one stops the run.",
         "Read why on the agent's task, fix it, then press Run now again.",
     ),
+    "chain.step_declined": (
+        "A step's agent declined its task: it said the task is outside its job card.",
+        "An agent may say a task is not its job and who should do it; the chain stops there and is not "
+        "tried again, because the same agent would decline the same task again.",
+        "Read its answer on the agent's task, then change the chain's steps or its task, and press Run now.",
+    ),
     "chain.paused": (
         "The chain is paused.",
         "A paused chain starts nothing new, and a run under way stops at its next hand-over.",

@@ -183,6 +183,8 @@ class RunReport:
     # What it wrote may hold customer words: it was shown a customer-side message, read private data, or
     # its role works with customers' words. Its "finished" note on the board is customer side then (ADR-049).
     customer_side: bool = False
+    # The agent declined the task as outside its job card, and its finding saying so was kept.
+    declined: bool = False
 
     @property
     def started(self) -> bool:
@@ -709,6 +711,7 @@ class Runner:
             posts_held,
             len(refused),
             customer_side=_tainted(seen) or data_class is DataClass.CUSTOMER_PII,
+            declined=outcome is RunOutcome.OK and result is not None and result.declined,
         )
 
     async def _lessons(self, scope: Scoped, who: _Who, run_id: UUID, now: datetime) -> tuple[LessonLine, ...]:

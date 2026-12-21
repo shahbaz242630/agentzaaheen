@@ -735,6 +735,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The {role} agent of {workspace} finished its task: {outcome} ({findings} finding(s)).",
         why="One run of a model agent with only the tools it was given (F20 slice 3b-2b).",
     ),
+    "agent_product_name_unread": LogEvent(
+        "warning",
+        what="The product name could not be read from the settings, so the agent of {workspace} is told it "
+        "works for 'this team' instead.",
+        why="The database did not answer when the task started; the task goes on.",
+        explains="code",
+    ),
     "agent_ask_failed": LogEvent(
         "warning",
         what="The {role} agent of {workspace} could not start its task.",
