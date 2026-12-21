@@ -100,3 +100,11 @@ def test_how_rows_and_audit_entries_name_each_principal() -> None:
     assert is_person(f"user:{PERSON}")
     assert not is_person("user:chairman")  # read in old rows, never written
     assert not is_person("system:identity")
+
+
+def test_a_system_actors_name_is_never_a_persons_role() -> None:
+    """ADR-051: "board" names the Board; a membership row saying it gives a person nothing."""
+    assert principal_from(PERSON, [held(None, "board")]) is None
+    found = principal_from(PERSON, [held(None, "board"), held(EVA, "member")])
+    assert found is not None
+    assert found.tenant_role is None

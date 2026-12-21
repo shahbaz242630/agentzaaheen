@@ -834,8 +834,9 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="The Board reviewer read the result of an agent chain run of {workspace} (chain run {run_id}) "
         "and said {verdict}, with {count} points.",
-        why="The chain's last step finished; the reviewer advises once per run and never approves anything.",
-        next="An owner or admin accepts the result or sets it aside on the Proposals tab.",
+        why="The chain's last step finished; the reviewer reads each run once and never sends anything.",
+        next="An owner or admin accepts the result or sets it aside on the Proposals tab, unless the Board "
+        "accepts a ready one itself where the owner switched it on.",
     ),
     "chain_review_skipped": LogEvent(
         "info",
@@ -876,6 +877,43 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "warning",
         what="The Board reviewer could not reach {model}.",
         explains="code",
+    ),
+    # ADR-051 slice 1: the Board accepts routine chain results itself (codes and counts only)
+    "board_accepted": LogEvent(
+        "info",
+        what="The Board accepted the result of an agent chain run of {workspace} itself "
+        "(chain run {run_id}).",
+        why="The owner switched Board approvals on; the reviewer said ready with no points, and every code "
+        "check passed (no customer data, no secrets or customer names, within the day's limit).",
+        next="Nothing to do; the result is marked Accepted by the Board on the Proposals tab.",
+    ),
+    "board_skipped": LogEvent(
+        "info",
+        what="The Board left the result of an agent chain run of {workspace} to a person "
+        "(chain run {run_id}).",
+        explains="code",
+        next="An owner or admin accepts the result or sets it aside on the Proposals tab.",
+    ),
+    "board_paused": LogEvent(
+        "warning",
+        what="The Board switched itself off in {workspace}: it would have decided with another model.",
+        why="A change of the Board's model pauses its decisions until the owner looks (ADR-051).",
+        next="The owner switches Board approvals on again with a passkey once the new model is fine.",
+        explains="code",
+    ),
+    "board_failed": LogEvent(
+        "warning",
+        what="The Board's decision on an agent chain run of {workspace} was not kept (chain run {run_id}).",
+        why="The database did not answer; the result waits for a person, as without the Board.",
+        next="Check that the database is running; an owner or admin decides on the result meanwhile.",
+        explains="code",
+    ),
+    "board_switched": LogEvent(
+        "info",
+        what="A change of the Board approvals switch of a project ended as {verdict} (switch {setting}, up "
+        "to {count} a day).",
+        why="Switching on or raising the daily cap is the owner's, with a passkey; switching off or lowering "
+        "it is an admin's or the owner's. The audit log keeps the same decision.",
     ),
     "chain_result_decided": LogEvent(
         "info",

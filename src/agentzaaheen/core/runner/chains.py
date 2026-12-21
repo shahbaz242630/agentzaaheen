@@ -28,7 +28,8 @@ the code (never a model) that moves a run of a chain along:
   :mod:`agentzaaheen.core.runner.chain_review`), when one is given, reviews the
   run's result once and its note goes on the board under the last step's
   agent: "Board review of the chain 'X': Ready: ..." or "Not reviewed: ...".
-  A run that stopped is never reviewed.
+  A run that stopped is never reviewed. When the Board accepted the result
+  itself (ADR-051), a second note says so and why.
 - :meth:`ChainRuns.handed` reads the previous step's result for a step's run,
   at work time, through ``after_task`` → its run → its answers. It is given to
   the run as **untrusted** input, never orders, and carries the previous run's
@@ -49,6 +50,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
+from agentzaaheen.core.runner.board_decide import board_note
 from agentzaaheen.core.runner.chain_review import review_note
 from agentzaaheen.core.runner.shape import needed_a_look
 from agentzaaheen.core.runner.tool_loop import MAX_HANDED_CHARS, MAX_TASK_CHARS, Handed
@@ -67,6 +69,7 @@ from agentzaaheen.core.store import (
     TaskState,
     WorkspaceRow,
 )
+from agentzaaheen.core.store.board_settings import BOARD_ACTOR
 
 
 class ChainCode(StrEnum):
@@ -506,8 +509,11 @@ class ChainRuns:
             say(self._log, "chain_review_crashed", workspace=workspace.slug, run_id=str(link.chain_run),
                 kind=type(exc).__name__)  # fmt: skip
             return
-        if review is not None:
-            await self._note(workspace, end, WorkStep.CHAIN_REVIEWED, review_note(chain, review))
+        if review is None:
+            return
+        await self._note(workspace, end, WorkStep.CHAIN_REVIEWED, review_note(chain, review))
+        if review.decided_by == BOARD_ACTOR:  # the Board accepted it itself (ADR-051): it says so, and why
+            await self._note(workspace, end, WorkStep.BOARD_DECIDED, board_note(chain.name, review))
 
     # ---- the previous step's result, at work time
 

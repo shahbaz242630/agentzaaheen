@@ -127,6 +127,14 @@ _STEP_TRIES = """
 SELECT count(*) FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND chain_run = $3 AND chain_step = $4
 """
+# A chain run read outside text when any of its steps' runs did (or a step has no run to judge by).
+_CHAIN_UNTRUSTED = """
+SELECT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks AS t
+    LEFT JOIN agentzaaheen.runs AS r
+        ON r.tenant_id = t.tenant_id AND r.project_id = t.project_id AND r.id = t.run_id
+    WHERE t.tenant_id = $1 AND t.project_id = $2 AND t.chain_run = $3 AND t.run_id IS NOT NULL
+        AND (r.id IS NULL OR r.trust <> 'trusted'))
+"""
 _CHAINS_LATEST = f"""
 SELECT DISTINCT ON (chain_id) {_COLUMNS} FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND chain_id IS NOT NULL
@@ -215,6 +223,11 @@ class AgentTasks:
         """How many tasks one run of a chain has had at one step (its first try and any retry)."""
         async with self._scope.connection() as conn:
             return int(await conn.fetchval(_STEP_TRIES, *self._key, chain_run, step))
+
+    async def chain_untrusted(self, chain_run: UUID) -> bool:
+        """Whether any step of this chain run read outside text (``runs.trust``), so its result did too."""
+        async with self._scope.connection() as conn:
+            return bool(await conn.fetchval(_CHAIN_UNTRUSTED, *self._key, chain_run))
 
     async def chains_latest(self) -> dict[UUID, AgentTask]:
         """Each chain's newest step task (its last run, as far as it got)."""

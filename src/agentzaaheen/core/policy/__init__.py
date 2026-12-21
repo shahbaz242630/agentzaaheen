@@ -26,6 +26,7 @@ Must never:
 
 from agentzaaheen.core.policy.access import (
     ACCESS,
+    BOARD_OPS,
     INCREASES_RISK,
     MEMBER_OPS,
     OWN_ACCOUNT_OPS,
@@ -217,6 +218,7 @@ from agentzaaheen.core.policy.workspaces import Added, LifecycleVerdict, Removal
 
 __all__ = [
     "ACCESS",
+    "BOARD_OPS",
     "DEFAULT_SETTINGS",
     "GENESIS_HASH",
     "HEALTH_WORDS",

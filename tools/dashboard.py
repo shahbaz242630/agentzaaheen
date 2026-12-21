@@ -196,6 +196,7 @@ from tools.chat_tools import BuildLogs, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
 from tools.dashboard_ask import LaptopAsk, Phone, ntfy_phone
+from tools.dashboard_board import LaptopBoardApprovals
 from tools.dashboard_briefs import ProjectBriefs, project_briefs
 from tools.dashboard_chain_schedules import ChainSchedules
 from tools.dashboard_chat_setup import setup_kinds
@@ -1284,6 +1285,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         chains=_chains(switches, asking, summaries),
         # The Proposals tab's chain results: the Board reviewer's note, then Accept or Set aside (slice d)
         chain_results=DashboardChainResults(switches.chain_results) if switches is not None else None,
+        # A project's "Board approvals" switch: the Board accepts routine chain results itself (ADR-051)
+        board_approvals=LaptopBoardApprovals(switches, clock=clock) if switches is not None else None,
         lessons=lessons,
         summaries=summaries,
         timeline=timeline,

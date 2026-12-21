@@ -222,3 +222,20 @@ def test_each_chain_on_the_agents_tab_carries_its_last_review() -> None:
     assert second.last_review is None
     plain = asyncio.run(DashboardChains(control, agents, None, zone=zone).view(EVA))
     assert [c.last_review for c in plain.chains] == [None, None]
+
+
+def test_a_result_the_board_accepted_is_marked_with_its_reason_and_its_taint() -> None:
+    """ADR-051: "Accepted by the Board" and why; the web taint stays on the result."""
+    by_board = ChainReview(
+        REVIEW, CHAIN, RUN, TASK, NOW, ReviewVerdict.READY, "It answers the task.", (),
+        model="claude-sonnet-5-5",
+        decision=ResultDecision.ACCEPTED, decided_by="system:board", decided_at=NOW, untrusted=True,
+    )  # fmt: skip
+    out = result_out(ChainResult(by_board, "Morning news", (ANSWER,), tainted=False))
+    assert out.untrusted is True
+    assert out.review.decided_by_board is True
+    assert out.review.board_reason is not None
+    assert out.review.board_reason.startswith("The reviewer said it is ready with no points")
+    by_person = review_out(KEPT)
+    assert (by_person.decided_by_board, by_person.board_reason) == (False, None)
+    assert result_out(ChainResult(KEPT, "Morning news", (ANSWER,), tainted=False)).untrusted is None

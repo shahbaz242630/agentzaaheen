@@ -36,6 +36,7 @@ async def _app_executes(url: str, statement: str) -> None:
         "DELETE FROM agentzaaheen.actions",
         "UPDATE agentzaaheen.actions SET replaces_action_id = NULL",  # what an edit replaced: fixed (0073)
         "UPDATE agentzaaheen.lesson_runs SET at = now()",  # only its counted outcome is set (0073)
+        "UPDATE agentzaaheen.chain_reviews SET untrusted = false",  # a chain's taint is kept as judged (0074)
         "DELETE FROM agentzaaheen.kill_switches",
         "DELETE FROM agentzaaheen.revenue_subscriptions",
         "DELETE FROM agentzaaheen.revenue_payments",

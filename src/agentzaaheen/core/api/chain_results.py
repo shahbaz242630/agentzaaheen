@@ -6,7 +6,9 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
   each with its result (the last step's answers: titles and bodies), the Board
   reviewer's note (``ready`` / ``needs_changes`` / ``do_not_use``, a summary and
   up to 5 points) or why it was not reviewed (a ``review.*`` code with its plain
-  words), and the decision once made; plus ``undecided``, how many wait for a
+  words), and the decision once made (``decided_by_board`` with its reason when
+  the Board accepted it itself, ADR-051), and ``untrusted`` when a step read
+  outside text; plus ``undecided``, how many wait for a
   decision (Home's "Action required" counts it). Anyone with a role here reads
   it, as they read the agents' answers on the Agents tab.
 - ``POST .../chain-results/{id}/decide`` with ``{"decision": "accepted"}`` or
@@ -32,9 +34,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.llm_gateway.model_map import usd
+from agentzaaheen.core.policy.board_list import BOARD_REASON
 from agentzaaheen.core.policy.chain_results import ChainResult, ChainResults, ResultVerdict
 from agentzaaheen.core.sdk import explain
 from agentzaaheen.core.store import ChainReview, ResultDecision, StoreError, WorkspaceRow
+from agentzaaheen.core.store.board_settings import BOARD_ACTOR
 from agentzaaheen.core.store.chain_reviews import MAX_POINTS
 
 type Verdict = Literal["ready", "needs_changes", "do_not_use"]
@@ -59,6 +63,8 @@ class ReviewOut(_View):
     decision: Decision | None
     decided_by: str | None
     decided_at: datetime | None
+    decided_by_board: bool = False  # accepted by the Board itself (ADR-051), not a person
+    board_reason: str | None = None  # why, in plain words, when the Board decided
 
 
 class AnswerOut(_View):
@@ -77,6 +83,7 @@ class ChainResultOut(_View):
     chain_run: UUID
     answers: tuple[AnswerOut, ...]
     tainted: bool  # it may hold customer words
+    untrusted: bool | None = None  # a step read outside text (web); None: not known (reviewed before 0074)
     review: ReviewOut
 
 
@@ -121,6 +128,8 @@ def review_out(review: ChainReview) -> ReviewOut:
         decision=None if review.decision is None else review.decision.value,
         decided_by=review.decided_by,
         decided_at=review.decided_at,
+        decided_by_board=review.decided_by == BOARD_ACTOR,
+        board_reason=BOARD_REASON if review.decided_by == BOARD_ACTOR else None,
     )
 
 
@@ -133,6 +142,7 @@ def result_out(result: ChainResult) -> ChainResultOut:
         chain_run=result.review.chain_run,
         answers=tuple(AnswerOut(title=f.title, body=f.body) for f in result.answers),
         tainted=result.tainted,
+        untrusted=result.review.untrusted,
         review=review_out(result.review),
     )
 

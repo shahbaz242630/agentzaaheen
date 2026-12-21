@@ -4,8 +4,8 @@ Every policy call takes one instead of assuming the Chairman. A person is a
 user of the tenant (a uuid) with the roles their active memberships give them:
 tenant-wide (``tenant_role``: owner, admin, member or viewer) and in single
 workspaces (``workspace_roles``, ADR-042 slice 4). Rows and audit entries name
-them ``user:<uuid>`` and never a name. The two system actors (``ai-operator``,
-``agent-auditor``) are principals too, with no user id.
+them ``user:<uuid>`` and never a name. The three system actors (``ai-operator``,
+``agent-auditor``, ``board``) are principals too, with no user id.
 
 ``role`` is the role that counts where the request is: tenant-wide outside a
 workspace, and inside one (:meth:`Principal.in_workspace`, set by the workspace door)
@@ -36,7 +36,12 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from agentzaaheen.core.policy.access import PEOPLE, Channel, Operation, Role, authorize
 from agentzaaheen.core.store import Database, MembershipRow, UserRows
 
-_SYSTEM_ACTORS = {Role.AI_OPERATOR: "system:ai-operator", Role.AGENT_AUDITOR: "system:agent-auditor"}
+_SYSTEM_ACTORS = {
+    Role.AI_OPERATOR: "system:ai-operator",
+    Role.AGENT_AUDITOR: "system:agent-auditor",
+    Role.BOARD: "system:board",  # ADR-051: never a person's role
+}
+_PEOPLES_ROLES = frozenset(r.value for r in PEOPLE)
 OTHER_USER = "step_up.other_user"  # a step-up signed by someone other than the person acting
 # A person as new rows and audit entries name them (``user:chairman`` is only ever read, never written).
 _PERSON = re.compile(r"^user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -127,7 +132,7 @@ class Principal(BaseModel):
 
     @classmethod
     def system(cls, role: Role) -> Principal:
-        """One of the system actors (``ai-operator`` or ``agent-auditor``)."""
+        """One of the system actors (``ai-operator``, ``agent-auditor`` or ``board``)."""
         return cls(role=role)
 
     def signed_by(self, user_id: UUID | None) -> bool:
@@ -149,8 +154,8 @@ def principal_from(user_id: UUID, memberships: Iterable[MembershipRow]) -> Princ
     tenant_role: Role | None = None
     in_workspaces: dict[UUID, Role] = {}
     for m in memberships:
-        if m.revoked_at is not None or m.user_id != user_id:
-            continue
+        if m.revoked_at is not None or m.user_id != user_id or m.role not in _PEOPLES_ROLES:
+            continue  # a system actor's name (e.g. "board") is never a person's role (ADR-051)
         if m.project_id is None:
             tenant_role = _higher(tenant_role, Role(m.role))
         else:

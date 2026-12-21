@@ -138,6 +138,8 @@ describe("the Chains section", () => {
       decision: "accepted" as const,
       decided_by: "user:00000000-0000-4000-8000-000000000001",
       decided_at: minutesAgo(1),
+      decided_by_board: false,
+      board_reason: null,
     };
     const skipped = {
       ...review,

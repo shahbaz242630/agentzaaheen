@@ -2,7 +2,8 @@
 
 One row per chain run whose last step finished: the reviewer's verdict, summary
 and points, or why it was not reviewed (``skipped``), so the result lands
-either way. An owner or admin then accepts the result or sets it aside, once.
+either way. An owner or admin then accepts the result or sets it aside, once; or, where the owner
+switched the Board on, the Board accepts a ``ready`` result by itself (``system:board``, ADR-051).
 The reviewer's words are a model's: shown back to people with a role in the
 workspace as plain text, never written to a log. The app never deletes a row;
 deleting a workspace for good removes them.
@@ -58,16 +59,19 @@ class ChainReview:
     decision: ResultDecision | None = None
     decided_by: str | None = None
     decided_at: datetime | None = None
+    # Whether any step of the run read outside text, or was handed answers from such a step (0074):
+    # kept on the result for any later use; ``None`` on results reviewed before it was stored.
+    untrusted: bool | None = None
 
 
 _COLUMNS = """review_id, chain_id, chain_run, last_task, created_at, verdict, summary, points, skipped, model,
-    cost_micro, decision, decided_by, decided_at"""
+    cost_micro, decision, decided_by, decided_at, untrusted"""
 # One review per run: a second one for the same run is not kept (False).
 _ADD = """
 INSERT INTO agentzaaheen.chain_reviews
     (tenant_id, project_id, review_id, chain_id, chain_run, last_task, created_at, verdict, summary, points,
-    skipped, model, cost_micro)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+    skipped, model, cost_micro, untrusted)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (tenant_id, project_id, chain_run) DO NOTHING
 """
 _ONE = f"""
@@ -135,6 +139,7 @@ class ChainReviews:
                 review.skipped,
                 review.model,
                 review.cost_micro,
+                review.untrusted,
             )
         return done.split()[-1] == "1"
 

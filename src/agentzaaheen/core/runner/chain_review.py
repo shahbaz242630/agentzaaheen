@@ -3,8 +3,9 @@
 Once per chain run, right after its last step finished (``chain.finished``),
 :class:`BoardReviewer` reads the owner's task and the last step's answers and
 asks Claude, on the tenant's own key, for a short note. A run that stopped is
-never reviewed. The reviewer **advises only**: it never approves, sends or
-changes anything; an owner or admin accepts the result or sets it aside.
+never reviewed. The reviewer only gives its verdict: it never sends or
+changes anything; an owner or admin accepts the result or sets it aside, or
+the Board accepts it where code allows (below).
 
 - **Customer data never goes to a cloud model** (ADR-023/026): a run whose
   answers may hold customer words (slice b's taint rule: its notes, or the
@@ -37,6 +38,13 @@ Every review is kept (``chain_reviews``, one per run), audited
 (``chain.reviewed`` or ``chain.review_skipped`` with its code) and said on the
 board under the last step's agent. Logs carry event names, codes and counts
 only: never the task, the answers or the reviewer's words.
+
+**The Board may then accept it** (ADR-051 slice 1): with a
+:class:`~agentzaaheen.core.runner.board_decide.BoardDecider`, its code checks
+run before the reviewer is asked and again before writing, and a ``ready``
+result with no points that passes them all is accepted as ``system:board``.
+Each review also keeps the chain's taint (``untrusted``: any step's run read
+outside text), judged from every step's run.
 """
 
 from __future__ import annotations
@@ -52,6 +60,7 @@ from uuid import UUID, uuid4
 from agentzaaheen.core.llm_gateway import PromptPart
 from agentzaaheen.core.llm_gateway.board_review import ReviewRefused, ReviewReply, ReviewSkip
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome
+from agentzaaheen.core.runner.board_decide import BoardDecider, BoardLook, rules_hash
 from agentzaaheen.core.sdk import DataClass, Finding, explain, get_logger, max_data_class, say
 from agentzaaheen.core.store import (
     AgentChain,
@@ -89,7 +98,9 @@ ANSWER_SHAPE = (
     "points name. do_not_use: wrong, unsafe or off the task.\n"
     "- Never ready: a result that cites no web link while the task needed outside facts, or one that mostly "
     "restates the previous step's result in other words. At most needs_changes, with a point saying why.\n"
-    "You advise only: you never approve, send, publish or change anything."
+    "You never send, publish, spend or change anything. Code, not you, decides what happens next: where the "
+    "owner allowed it, a result you call ready with no points may be accepted without a person, so say ready "
+    "only when it can be used exactly as it is."
 )
 RETRY_WORDS = (
     "Your last answer was not the JSON object asked for. Answer again with only that JSON object, "
@@ -250,8 +261,10 @@ class BoardReviewer:
         *,
         rules: Mapping[str, str] | None,
         clock: Callable[[], datetime],
+        board: BoardDecider | None = None,
     ) -> None:
         self._data = data
+        self._board = board  # the Board's own decision after the note (ADR-051); none: a person decides
         self._model = model  # read at each review: a key saved a moment ago counts at once
         self._rules = None if rules is None else rules_text(rules)
         self._clock = clock
@@ -261,14 +274,17 @@ class BoardReviewer:
         self, workspace: WorkspaceRow, chain: AgentChain, task_id: UUID, chain_run: UUID, *, tainted: bool
     ) -> ChainReview | None:
         """Review the run whose last task is ``task_id``; the kept review, or ``None`` if it had one."""
-        task = await (await self._data.agent_tasks(workspace.workspace_id)).get(task_id)
+        tasks = await self._data.agent_tasks(workspace.workspace_id)
+        task = await tasks.get(task_id)
         run_id = None if task is None else task.run_id
         findings: list[Finding] = []
         if run_id is not None:
             runs = await self._data.runs_by_id(workspace.workspace_id, [run_id])
             findings = [f for r in runs for f in r.findings]
             tainted = tainted or await self._data.run_customer_side(workspace.workspace_id, run_id)
-        asked = await self._asked(chain, findings, customer_side=tainted or run_id is None)
+        customer_side = tainted or run_id is None
+        before = None if self._board is None else await self._board.before(workspace)
+        asked = await self._asked(chain, findings, customer_side=customer_side)
         review = ChainReview(
             uuid4(),
             chain.chain_id,
@@ -281,11 +297,20 @@ class BoardReviewer:
             skipped=asked.skipped,
             model=asked.model,
             cost_micro=asked.cost_micro,
+            untrusted=await tasks.chain_untrusted(chain_run),
         )
         if not await (await self._data.chain_reviews(workspace.workspace_id)).add(review):
             return None  # this run was reviewed already: one review per run
         await self._audit(workspace, review, findings=len(findings))
-        return review
+        if self._board is None:
+            return review
+        look = BoardLook(workspace, review, findings, customer_side, rules_hash(self._rules))
+        try:
+            return await self._board.decide(look, before=before)
+        except StoreError as exc:  # the note is kept; the result waits for a person
+            say(self._log, "board_failed", workspace=workspace.slug, code=exc.code.value,
+                run_id=str(review.chain_run))  # fmt: skip
+            return review
 
     async def _asked(self, chain: AgentChain, findings: Sequence[Finding], *, customer_side: bool) -> _Asked:
         if customer_side:  # never to a cloud model; the reviewer is one

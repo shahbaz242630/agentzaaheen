@@ -25,6 +25,8 @@ const REVIEW: ReviewOut = {
   decision: null,
   decided_by: null,
   decided_at: null,
+  decided_by_board: false,
+  board_reason: null,
 };
 const RESULT: ChainResult = {
   id: ID,
@@ -36,6 +38,7 @@ const RESULT: ChainResult = {
     { title: "Weather", body: "Sunny all week." },
   ],
   tainted: true,
+  untrusted: null,
   review: REVIEW,
 };
 const NOT_REVIEWED: ChainResult = {
@@ -179,6 +182,44 @@ describe("the Chain results panel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("That chain result was already decided.");
     await userEvent.click(screen.getByRole("button", { name: "Accept: Morning news" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("That did not work (chain_result.something_new).");
+  });
+
+  it("marks a result the Board accepted, with its reason, and no buttons", async () => {
+    const byBoard: ChainResult = {
+      ...RESULT,
+      tainted: false,
+      untrusted: true,
+      review: {
+        ...REVIEW,
+        verdict: "ready",
+        points: [],
+        decision: "accepted",
+        decided_by: "board",
+        decided_at: minutesAgo(0),
+        decided_by_board: true,
+        board_reason: "Ready with no points, <b>no customer data</b>, every check passed.",
+      },
+    };
+    serve(list(byBoard));
+    const { container } = render(<ChainResultsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Accepted by the Board")).toBeInTheDocument();
+    expect(screen.getByText("Ready with no points, <b>no customer data</b>, every check passed.")).toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
+    expect(screen.getByText("Read outside text (web): treat it as untrusted when you reuse it.")).toBeInTheDocument();
+    expect(screen.getByText("Accepted · just now by the Board")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept: Morning news" })).not.toBeInTheDocument();
+  });
+
+  it("reads an older result without the Board's fields and shows neither mark", async () => {
+    const older = JSON.parse(JSON.stringify(RESULT)) as Record<string, unknown> & { review: Record<string, unknown> };
+    delete older.untrusted;
+    delete older.review.decided_by_board;
+    delete older.review.board_reason;
+    serve({ connected: true, undecided: 1, results: [older] } as unknown as ChainResults);
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByRole("button", { name: "Accept: Morning news" })).toBeInTheDocument();
+    expect(screen.queryByText("Accepted by the Board")).not.toBeInTheDocument();
+    expect(screen.queryByText(/treat it as untrusted/)).not.toBeInTheDocument();
   });
 
   it("says when there are no results yet", async () => {
