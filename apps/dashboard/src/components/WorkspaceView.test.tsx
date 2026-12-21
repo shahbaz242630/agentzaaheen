@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Lesson, ProjectDetail, Proposal } from "../api";
+import type { Card, Lesson, ProjectDetail, Proposal } from "../api";
 import { type Tab, WorkspaceView } from "./WorkspaceView";
 
 const DETAIL: ProjectDetail = {
@@ -11,9 +11,16 @@ const DETAIL: ProjectDetail = {
   cards: [],
 };
 
-function Harness({ start = "overview" }: { start?: Tab }) {
+function Harness({ start = "overview", detail = DETAIL }: { start?: Tab; detail?: ProjectDetail }) {
   const [tab, setTab] = useState<Tab>(start);
-  return <WorkspaceView detail={DETAIL} registry={null} tab={tab} onTab={setTab} onRemoved={() => undefined} />;
+  return <WorkspaceView detail={detail} registry={null} tab={tab} onTab={setTab} onRemoved={() => undefined} />;
+}
+
+function card(id: string, title: string, connected: boolean): Card {
+  return {
+    id, title, source: title, freshness: connected ? "fresh" : "never", last_success_at: null, sample: false,
+    connected, metrics: [], entries: [],
+  };  // prettier-ignore
 }
 
 beforeEach(() => {
@@ -48,6 +55,16 @@ describe("a project's header and tabs", () => {
       "Messages",
       "Folders",
     ]);
+  });
+
+  it("folds services never connected into one line under the connected cards", () => {
+    const cards = [card("pay", "Paddle", false), card("code", "GitHub", true), card("up", "Uptime", false)];
+    render(<Harness detail={{ ...DETAIL, cards }} />);
+    expect(screen.getByRole("article", { name: "GitHub" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Paddle" })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/^Not connected yet: Paddle, Uptime\. Connect them on the Customize page/),
+    ).toBeInTheDocument();
   });
 
   it("moves between tabs with the arrow keys, Home and End", async () => {

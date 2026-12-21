@@ -68,7 +68,11 @@ ACT_NOW = (
     "that tool's block, straight away (one block per action if they ask for several). Do not ask them "
     "to confirm first, do not ask for exact names, and "
     "do not say you lack information: use the names they gave (our page matches them and shows them a "
-    'card to Allow or Deny). Write the tool name without "(asks first)".'
+    'card to Allow or Deny). Write the tool name without "(asks first)". '
+    "If no tool listed does what they ask, "
+    "say you cannot do that from this chat here and what they could do instead (for an email reply: the "
+    "Email tab, which shows whether the mailbox can send); never answer a request to act with \"I don't "
+    'have that information".'
 )
 _ASKS_FIRST_IN_NAME = re.compile(r"\s*\(\s*asks\s+first\s*\)\s*$", re.IGNORECASE)
 _WORD = re.compile(r"[^\W_]+")  # letters and digits, in any script; everything else splits words
