@@ -135,7 +135,8 @@ def test_a_task_that_found_nothing_or_was_refused_says_so(test_db: ScratchDb, li
     assert state is TaskState.FAILED
     assert bodies == [
         "Research started: Look.",
-        "Research is blocked: It kept answering in the wrong shape, so it stopped. Give the task again in "
+        "Research is blocked: It kept answering in the wrong shape, so it stopped. Its last answer was "
+        "refused: it did not write exactly one tool block or one answer block. Give the task again in "
         "other words; report it to Claude with the code if it repeats.",
     ]
 
