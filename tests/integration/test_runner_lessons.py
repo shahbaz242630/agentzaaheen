@@ -132,6 +132,8 @@ def test_the_chat_reads_its_projects_lessons_for_email_replies(test_db: ScratchD
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
             desk = LessonDesk(_opened(db), TENANT, clock=Clock())
+            nothing_yet = ChatAdvice(_opened(db), TENANT, rows.get)
+            assert await nothing_yet.section("eva", _run_id(out=False)) == ""  # no lessons: no section
             assert (
                 await desk.teach(EVA, ADMIN, "task:email_reply", "Greet people by name.")
             ).lesson is not None
