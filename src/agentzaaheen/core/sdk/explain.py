@@ -580,6 +580,62 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The reviewer must answer in a fixed shape; it did not, even when asked again.",
         "Decide on the result yourself; if it keeps happening, report it to Claude with the code.",
     ),
+    # ADR-051 slice 1: why the Board left a chain result to a person (or paused itself).
+    "board.kind_off": (
+        "The Board did not decide: chain results are taken off its list in this project.",
+        "The owner chose that a person decides chain results here.",
+        "Accept the result or set it aside yourself.",
+    ),
+    "board.stopped": (
+        "The Board did not decide: STOP ALL is on, or this project is frozen.",
+        "A stop switch stops the Board too.",
+        "Decide on the result yourself, or lift the stop switch first.",
+    ),
+    "board.daily_cap": (
+        "The Board did not decide: it reached today's limit of decisions in this project.",
+        "The Board decides at most so many results a day, so a mistake cannot spread far.",
+        "Decide on the result yourself; the Board decides again tomorrow.",
+    ),
+    "board.customer_data": (
+        "The Board did not decide: the result may hold customer data.",
+        "Anything with customer data is always a person's decision.",
+        "Read the result yourself before you accept it.",
+    ),
+    "board.not_reviewed": (
+        "The Board did not decide: the result was not reviewed.",
+        "The Board accepts only what its reviewer read and called ready.",
+        "Read the result yourself; the note says why it was not reviewed.",
+    ),
+    "board.not_ready": (
+        "The Board did not decide: the reviewer did not call it ready with no points.",
+        "Only a result ready to use as it is may be accepted without a person.",
+        "Read the reviewer's points, then accept the result or set it aside.",
+    ),
+    "board.no_name_list": (
+        "The Board did not decide: the customer-name check is not set up.",
+        "The Board accepts only results checked for our customers' names.",
+        "Set up Customer names in Customize, Settings, Privacy.",
+    ),
+    "board.leak_check": (
+        "The Board did not decide: the result holds a secret, customer details or a customer's name.",
+        "The leak and name checks must pass before the Board may accept anything.",
+        "Read the result yourself and remove what should not be there.",
+    ),
+    "board.model_changed": (
+        "The Board switched itself off: it would have decided with a different model.",
+        "A change of the Board's model pauses its decisions until the owner looks.",
+        "Switch Board approvals on again with your passkey once the new model is fine.",
+    ),
+    "board.not_allowed": (
+        "The Board did not decide: the access rules do not let it.",
+        "The Board may only accept chain results, from the system.",
+        "Decide on the result yourself, and report it to Claude with the code.",
+    ),
+    "board.decided": (
+        "The Board did not decide: someone decided on the result first.",
+        "A result is decided once.",
+        "Nothing to do.",
+    ),
     "task.error": (
         "Its run broke in a way nothing else names.",
         "An unexpected error stopped the run.",

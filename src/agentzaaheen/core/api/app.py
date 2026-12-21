@@ -72,6 +72,7 @@ from agentzaaheen.core.api.agent_chains import AgentChainsApi, chain_routes
 from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.alert_keys import AlertKeysApi, alert_key_routes
 from agentzaaheen.core.api.board import WorkspaceBoard, board_routes
+from agentzaaheen.core.api.board_approvals import BoardApprovalsApi, board_approval_routes
 from agentzaaheen.core.api.chain_results import ChainResultsApi, chain_result_routes
 from agentzaaheen.core.api.chat_allow import ChatAllowApi, chat_allow_routes, open_card
 from agentzaaheen.core.api.chat_stream import (
@@ -665,6 +666,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     email_sends: EmailSendPages | None = None,
     draft_grants: DraftGrants | None = None,
     email_settings: EmailSettingsApi | None = None,
+    board_approvals: BoardApprovalsApi | None = None,
     email_retriage: EmailRetriageApi | None = None,
     emails_waiting: EmailsWaiting | None = None,
     agent_states: Agents | None = None,
@@ -877,6 +879,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     ask_routes(app, asking, _refuse_foreign)
     chain_routes(app, chains, _refuse_foreign)  # agent chains on the Agents tab (ADR-049 slice b)
     chain_result_routes(app, chain_results, _refuse_foreign)  # chain results on the Proposals tab (slice d)
+    board_approval_routes(app, board_approvals, _refuse_foreign)  # the Board accepts routine work (ADR-051)
     lesson_routes(app, lessons, _refuse_foreign)  # what agents learned from marks (ADR-050 slice 1)
     chat_thread_routes(app, chats, _refuse_foreign)
     settings_routes(app, settings, _refuse_foreign, site_address)

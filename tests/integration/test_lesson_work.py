@@ -274,7 +274,7 @@ def test_edits_kept_before_the_migration_are_linked_by_it(server: Server) -> Non
             await here.reject_action(original.id, at=DAY1)
             stray = _draft(parent.id).model_copy(update={"idempotency_key": f"edit:{uuid4()}:{'c' * 32}"})
             await here.add_action(stray)  # names an original that does not exist: left alone
-            assert await migrate(db) == [73]
+            assert await migrate(db, tuple(m for m in MIGRATIONS if m.version <= 73)) == [73]
             async with db.scoped(TENANT, SHOP).connection() as conn:
                 linked = await conn.fetch(
                     "SELECT id, replaces_action_id FROM agentzaaheen.actions"

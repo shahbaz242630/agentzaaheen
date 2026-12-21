@@ -16,6 +16,9 @@
   chat's email replies), and which of them a run was given (``lesson_runs``, ``used += 1``, audited);
 - :meth:`~LessonWork.uncounted` and :meth:`~LessonWork.count`: how a run that was given lessons went
   (helped or contradicted), counted once per lesson and run.
+
+Only a person's decision grades the learning loop (ADR-051 decision 10, review B2): a chain result decided
+by a ``system:`` actor (the Board) is never a correction, never contradicts a lesson and never "helps" one.
 """
 
 from __future__ import annotations
@@ -75,17 +78,20 @@ WHERE a.tenant_id = $1 AND a.project_id = $2 AND a.replaces_action_id IS NULL
     AND (a.run_id IS NULL OR coalesce(s.role_id, g.role_id) IS NOT NULL)
     AND (b.id IS NOT NULL OR a.status IN ('rejected', 'approved', 'sent', 'failed'))
 """  # noqa: S608  # nosec B608  # our own fixed words joined, never a value
-# A chain run's result someone decided on, or the reviewer sent back; for the agent of its last task.
+# A chain run's result a person decided on, or the reviewer sent back; for the agent of its last task. A
+# decision by a system actor (the Board, ADR-051 decision 10) is counted apart: never evidence on its own.
 _CHAIN_FACTS = """
-SELECT v.review_id, v.chain_id, v.verdict, v.points, v.created_at, v.decision, v.decided_by, v.decided_at,
-    g.role_id
+SELECT v.review_id, v.chain_id, v.verdict, v.points, v.created_at,
+    CASE WHEN v.decided_by LIKE 'system:%' THEN NULL ELSE v.decision END AS decision,
+    v.decided_by, v.decided_at, g.role_id
 FROM agentzaaheen.chain_reviews AS v
 JOIN agentzaaheen.agent_tasks AS t
     ON t.tenant_id = v.tenant_id AND t.project_id = v.project_id AND t.task_id = v.last_task
 JOIN agentzaaheen.agents AS g
     ON g.tenant_id = t.tenant_id AND g.project_id = t.project_id AND g.agent_id = t.agent_id
 WHERE v.tenant_id = $1 AND v.project_id = $2
-    AND (v.decision IS NOT NULL OR v.verdict IN ('needs_changes', 'do_not_use'))
+    AND ((v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%')
+        OR v.verdict IN ('needs_changes', 'do_not_use'))
 """
 _CHAIN_NAMES = "SELECT chain_id, name FROM agentzaaheen.agent_chains WHERE tenant_id = $1 AND project_id = $2"
 _ROLES = "SELECT DISTINCT role_id FROM agentzaaheen.agents WHERE tenant_id = $1 AND project_id = $2"
@@ -155,7 +161,7 @@ SELECT n.lesson_id, n.run_id,
         JOIN agentzaaheen.chain_reviews AS v
             ON v.tenant_id = t.tenant_id AND v.project_id = t.project_id AND v.last_task = t.task_id
         WHERE t.tenant_id = n.tenant_id AND t.project_id = n.project_id AND t.run_id = n.run_id
-            AND v.decision IS NOT NULL
+            AND v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%'
         LIMIT 1) AS decision
 FROM agentzaaheen.lesson_runs AS n
 LEFT JOIN agentzaaheen.actions AS a

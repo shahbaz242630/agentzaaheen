@@ -10,6 +10,7 @@ import pytest
 
 from agentzaaheen.core.policy import (
     ACCESS,
+    BOARD_OPS,
     INCREASES_RISK,
     MEMBER_OPS,
     OWN_ACCOUNT_OPS,
@@ -43,6 +44,8 @@ OWNER_ONLY = {
     Operation.ADD_SHARED_MAILBOX,  # one more mailbox read (ADR-SEC-020)
     Operation.REMOVE_SHARED_MAILBOX,  # the owner keeps the list of shared mailboxes (ADR-SEC-020)
     Operation.ACCEPT_UNTRUSTED_LESSON,  # a Board reviewer's words become advice agents read (ADR-050)
+    Operation.BOARD_ON,  # a model may decide for the owner (ADR-051)
+    Operation.RAISE_BOARD_CAP,  # more Board decisions a day (ADR-051)
 }
 
 
@@ -97,7 +100,7 @@ def test_every_person_manages_their_own_passkeys_and_adding_or_removing_needs_a_
             assert authorize(role, op, Channel.DASHBOARD, step_up_at=FRESH, now=NOW).allowed
         stale = authorize(role, Operation.ADD_PASSKEY, Channel.DASHBOARD, step_up_at=None, now=NOW)
         assert (stale.allowed, stale.reason) == (False, "access.needs_fresh_passkey")
-    for system in (Role.AI_OPERATOR, Role.AGENT_AUDITOR):
+    for system in (Role.AI_OPERATOR, Role.AGENT_AUDITOR, Role.BOARD):
         assert not authorize(
             system, Operation.RENAME_PASSKEY, Channel.DASHBOARD, step_up_at=FRESH, now=NOW
         ).allowed
@@ -255,7 +258,13 @@ def test_a_principal_names_a_person_by_id_and_a_system_actor_by_role() -> None:
 
 @pytest.mark.parametrize(
     ("role", "user"),
-    [(Role.OWNER, None), (Role.VIEWER, None), (Role.AI_OPERATOR, uuid4()), (Role.AGENT_AUDITOR, uuid4())],
+    [
+        (Role.OWNER, None),
+        (Role.VIEWER, None),
+        (Role.AI_OPERATOR, uuid4()),
+        (Role.AGENT_AUDITOR, uuid4()),
+        (Role.BOARD, uuid4()),
+    ],
 )
 def test_a_person_needs_an_id_and_a_system_actor_has_none(role: Role, user: object) -> None:
     with pytest.raises(ValueError, match="user id"):
@@ -384,3 +393,26 @@ def test_deciding_a_chain_result_is_an_admins_without_a_passkey() -> None:
     assert may_on_dashboard(Role.OWNER, Operation.DECIDE_CHAIN_RESULT, NOW)
     assert not may_on_dashboard(Role.MEMBER, Operation.DECIDE_CHAIN_RESULT, NOW)
     assert not may_on_dashboard(Role.VIEWER, Operation.DECIDE_CHAIN_RESULT, NOW)
+
+
+@pytest.mark.parametrize("operation", list(Operation))
+@pytest.mark.parametrize("channel", list(Channel))
+def test_the_board_only_decides_chain_results_from_the_system(operation: Operation, channel: Channel) -> None:
+    """ADR-051 decision 1: a closed list, Channel.SYSTEM only, never with a passkey's help."""
+    decision = authorize(Role.BOARD, operation, channel, step_up_at=FRESH, now=NOW)
+    assert decision.allowed == (operation is Operation.DECIDE_CHAIN_RESULT and channel is Channel.SYSTEM)
+    assert {Operation.DECIDE_CHAIN_RESULT} == BOARD_OPS
+    if not decision.allowed:
+        assert decision.reason == "access.board_decides_only"
+
+
+def test_the_board_switch_is_the_owners_with_a_passkey_and_anyone_running_the_place_switches_it_off() -> None:
+    for op in (Operation.BOARD_ON, Operation.RAISE_BOARD_CAP):
+        assert ACCESS[op] == Rule(Role.OWNER, step_up=True)
+        assert not authorize(Role.ADMIN, op, Channel.DASHBOARD, step_up_at=FRESH, now=NOW).allowed
+        assert not authorize(Role.OWNER, op, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
+    for op in (Operation.BOARD_OFF, Operation.LOWER_BOARD_CAP):
+        assert ACCESS[op] == Rule(Role.ADMIN, step_up=False)
+        assert authorize(Role.ADMIN, op, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
+        assert not authorize(Role.MEMBER, op, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
+    assert Principal.system(Role.BOARD).actor == "system:board"

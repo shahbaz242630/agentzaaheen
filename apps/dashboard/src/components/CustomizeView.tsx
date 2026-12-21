@@ -25,6 +25,7 @@ import {
   withPasskeyIfNeeded,
 } from "../passkey";
 import { AlertKeysPanel } from "./AlertKeysPanel";
+import { BoardApprovalsPanel } from "./BoardApprovalsPanel";
 import { ChatAllowPanel } from "./ChatAllowPanel";
 import { ConnectorCatalogue } from "./ConnectorCatalogue";
 import { type ConnectAt, type ConnectionsLoad, ConnectorsPanel } from "./ConnectorsPanel";
@@ -83,12 +84,13 @@ const TABS: { kind: Tab; label: string }[] = [
 ];
 
 // The Settings tab's parts, one at a time.
-type SettingsPart = "general" | "site" | "models" | "privacy";
+type SettingsPart = "general" | "site" | "models" | "privacy" | "board";
 const SETTINGS_PARTS: { part: SettingsPart; label: string }[] = [
   { part: "general", label: "General" },
   { part: "site", label: "Site and sign-in" },
   { part: "models", label: "AI models" },
   { part: "privacy", label: "Privacy" },
+  { part: "board", label: "Board approvals" },
 ];
 
 // The chat Connect card rounds already opened, so coming back to the page never opens the wizard again.
@@ -561,6 +563,7 @@ export function CustomizeView({
           {part === "site" && <SiteAddressPanel canSign={canSign} />}
           {part === "models" && <ModelHostsPanel canSign={canSign} />}
           {part === "privacy" && <NameCheckPanel focus={focusNames} />}
+          {part === "board" && <BoardApprovalsPanel />}
         </div>
       ) : tab === "projects" ? (
         <ConnectorsPanel

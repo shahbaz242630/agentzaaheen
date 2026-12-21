@@ -17,7 +17,10 @@ member > viewer. The rule follows the *direction of risk*:
 
 Telegram, voice and ntfy are the owner's only, until a later ADR binds those
 channels to people. Claude (``ai-operator``) may only read, and only over MCP;
-the agent auditor may only pause, from the system. Anything not listed is denied.
+the agent auditor may only pause, from the system; the Board (ADR-051,
+ADR-SEC-023) may only decide a chain result, from the system, never with a
+passkey (what it may decide is narrowed again by ``policy.board_list``).
+Anything not listed is denied.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ STEP_UP_MAX_AGE = timedelta(minutes=15)
 
 
 class Role(StrEnum):
-    """Who is asking: a person's role in the tenant, or one of the two system actors."""
+    """Who is asking: a person's role in the tenant, or one of the three system actors."""
 
     OWNER = "owner"
     ADMIN = "admin"
@@ -41,6 +44,7 @@ class Role(StrEnum):
     VIEWER = "viewer"
     AI_OPERATOR = "ai-operator"
     AGENT_AUDITOR = "agent-auditor"
+    BOARD = "board"  # Claude via the API, deciding routine work by the code's list (ADR-051)
 
 
 # People's roles, lowest first: a higher role may do everything a lower one may.
@@ -221,6 +225,14 @@ class Operation(StrEnum):
     # ADR-050 slice 2: accepting a lesson worded from the Board reviewer's own words (it read outside text).
     # Once accepted, agents read it before they work: the owner's alone, with their passkey.
     ACCEPT_UNTRUSTED_LESSON = "accept_untrusted_lesson"
+    # ADR-051 slice 1: a workspace's "Board approvals" switch. Switching it on, raising its daily cap, or
+    # putting a kind back on its list lets a model decide for the owner: the owner's alone, with their
+    # passkey. Switching it off or lowering the cap only takes that away: an admin's or the owner's, one
+    # click.
+    BOARD_ON = "board_on"
+    RAISE_BOARD_CAP = "raise_board_cap"
+    BOARD_OFF = "board_off"
+    LOWER_BOARD_CAP = "lower_board_cap"
 
 
 REDUCES_RISK = frozenset(
@@ -300,6 +312,9 @@ REDUCES_RISK = frozenset(
         Operation.CHAT_TEST_NOTE,
         # A chain run's result accepted or set aside: words kept with it, nothing sent (ADR-049 slice d).
         Operation.DECIDE_CHAIN_RESULT,
+        # The Board switched off, or allowed fewer decisions a day: results wait for a person again.
+        Operation.BOARD_OFF,
+        Operation.LOWER_BOARD_CAP,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
@@ -364,6 +379,8 @@ def _rules() -> dict[Operation, Rule]:
         Operation.ADD_SHARED_MAILBOX,  # one more mailbox read (ADR-SEC-020)
         Operation.REMOVE_SHARED_MAILBOX,  # the owner keeps the list (ADR-SEC-020)
         Operation.ACCEPT_UNTRUSTED_LESSON,  # a reviewer's words become advice agents read (ADR-050 slice 2)
+        Operation.BOARD_ON,  # a model may decide for the owner (ADR-051)
+        Operation.RAISE_BOARD_CAP,  # more decisions a day by the Board (ADR-051)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     # Who is an admin or owner is the owner's to say (ADR-042 §2), with their passkey either way.
@@ -372,6 +389,10 @@ def _rules() -> dict[Operation, Rule]:
 
 
 ACCESS: Mapping[Operation, Rule] = _rules()
+
+# The Board's closed list of operations (ADR-051 decision 1): deciding a chain result, from the system only.
+# Which decision, on which kind, is narrowed again in code (``policy.board_list``: slice 1 accepts only).
+BOARD_OPS = frozenset({Operation.DECIDE_CHAIN_RESULT})
 
 # Where people may ask from. Only the dashboard is high-assurance; the others are the owner's only.
 _PEOPLE_CHANNELS = frozenset({Channel.DASHBOARD, Channel.TELEGRAM, Channel.VOICE, Channel.NTFY})
@@ -401,7 +422,7 @@ def _rank(role: Role) -> int:
     return PEOPLE.index(role)
 
 
-def authorize(
+def authorize(  # noqa: PLR0911  # one return per actor, read top to bottom
     role: Role,
     operation: Operation,
     channel: Channel,
@@ -423,6 +444,10 @@ def authorize(
         if operation is Operation.PAUSE_AGENT and channel is Channel.SYSTEM:
             return AccessDecision(allowed=True, reason="access.auditor_pause")
         return _deny("auditor_pause_only")
+    if role is Role.BOARD:
+        if operation in BOARD_OPS and channel is Channel.SYSTEM:
+            return AccessDecision(allowed=True, reason="access.board_decides")
+        return _deny("board_decides_only")
     return _authorize_person(role, operation, channel, step_up_at, now)
 
 

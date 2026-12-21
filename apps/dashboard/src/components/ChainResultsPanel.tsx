@@ -1,4 +1,4 @@
-import { Archive, Check, SquareX, TriangleAlert } from "lucide-react";
+import { Archive, Check, Gavel, SquareX, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type ReviewOut } from "../api";
@@ -48,7 +48,8 @@ function byWhom(decidedBy: string | null): string {
 export function decisionWords(review: ReviewOut, now?: Date): string | null {
   if (review.decision === null) return null;
   const when = review.decided_at === null ? "" : ` · ${ago(review.decided_at, now)}`;
-  return `${DECISION[review.decision]}${when}${byWhom(review.decided_by)}`;
+  const who = review.decided_by_board ? " by the Board" : byWhom(review.decided_by);
+  return `${DECISION[review.decision]}${when}${who}`;
 }
 
 interface Props {
@@ -208,10 +209,25 @@ function ResultItem({
             May hold customer data
           </span>
         )}
+        {review.decided_by_board && (
+          <span className="inline-flex items-center gap-1 rounded border border-ok-line bg-ok-soft px-2 py-px text-xs text-ink">
+            <Gavel className="size-3 shrink-0 text-ok" strokeWidth={1.8} aria-hidden="true" />
+            Accepted by the Board
+          </span>
+        )}
         <span className="ml-auto text-xs text-muted" title={new Date(review.at).toLocaleString()}>
           Ended {ago(review.at)}
         </span>
       </div>
+      {review.decided_by_board && review.board_reason !== null && (
+        <p className="text-[13px] whitespace-pre-wrap text-body">{review.board_reason}</p>
+      )}
+      {result.untrusted === true && (
+        <p className="flex gap-2 text-xs text-muted">
+          <TriangleAlert className="mt-px size-3.5 shrink-0 text-warn" strokeWidth={1.8} aria-hidden="true" />
+          Read outside text (web): treat it as untrusted when you reuse it.
+        </p>
+      )}
       <section aria-label={`Board reviewer's note on ${result.chain_name}`} className="rounded-md border border-line bg-well px-3 py-2.5">
         <p className="mb-1.5 text-xs text-muted">
           Board reviewer's note (advice only)

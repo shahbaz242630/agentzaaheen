@@ -104,7 +104,7 @@ describe("the Customize page's tabs", () => {
     expect(await screen.findByRole("tab", { name: /Project connections/, selected: true })).toBeInTheDocument();
   });
 
-  it("splits Settings into General, Site and sign-in, AI models and Privacy", async () => {
+  it("splits Settings into General, Site and sign-in, AI models, Privacy and Board approvals", async () => {
     serve();
     render(<CustomizeView page={page} projectName={projectName} onChange={vi.fn()} />);
     await userEvent.click(screen.getByRole("tab", { name: "Settings" }));
@@ -114,6 +114,7 @@ describe("the Customize page's tabs", () => {
       "Site and sign-in",
       "AI models",
       "Privacy",
+      "Board approvals",
     ]);
     expect(within(parts).getByRole("button", { name: "General" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByText(/The settings could not be loaded/)).toBeInTheDocument();
@@ -124,6 +125,8 @@ describe("the Customize page's tabs", () => {
     expect(screen.queryByRole("heading", { name: "Models" })).toBeNull();
     await userEvent.click(within(parts).getByRole("button", { name: "Privacy" }));
     expect(await screen.findByRole("heading", { name: "Customer names" })).toBeInTheDocument();
+    await userEvent.click(within(parts).getByRole("button", { name: "Board approvals" }));
+    expect(await screen.findByText(/The projects could not be loaded/)).toBeInTheDocument();
   });
 
   it("opens the wizard once for each chat Connect card, never again on a tab switch", async () => {

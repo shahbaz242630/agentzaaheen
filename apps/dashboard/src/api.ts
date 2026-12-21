@@ -371,6 +371,9 @@ export const ReviewOut = z.strictObject({
   decision: z.enum(["accepted", "set_aside"]).nullable(),
   decided_by: z.string().nullable(),
   decided_at: time.nullable(),
+  // ADR-051: the Board (Claude, on the owner's key) accepted it by itself, and why. Older servers leave both out.
+  decided_by_board: z.boolean().default(false),
+  board_reason: z.string().nullable().default(null),
 });
 export type ReviewOut = z.infer<typeof ReviewOut>;
 export type ChainDecision = NonNullable<ReviewOut["decision"]>;
@@ -415,6 +418,8 @@ export const ChainResult = z.strictObject({
   chain_run: z.uuid(),
   answers: z.array(z.strictObject({ title: z.string(), body: z.string() })),
   tainted: z.boolean(), // it may hold customer words
+  // A step read outside text (the web): reuse it with care. Null for results from before this was kept.
+  untrusted: z.boolean().nullable().default(null),
   review: ReviewOut,
 });
 export type ChainResult = z.infer<typeof ChainResult>;
@@ -424,6 +429,32 @@ export const ChainResults = z.strictObject({
   results: z.array(ChainResult),
 });
 export type ChainResults = z.infer<typeof ChainResults>;
+// A project's "Board approvals" switch (ADR-051 slice 1): when on, the Board accepts a chain result by itself
+// only when code says it may (reviewer Ready with no points, no customer data, every check passed), at most
+// `daily_cap` a day. Switching on is the owner's, with a passkey; an owner or admin switches it off with one click.
+// `week` is this week's measure: who closed what, and what still waits.
+export const BoardApprovals = z.strictObject({
+  on: z.boolean(),
+  daily_cap: z.int().nonnegative(),
+  accepted_today: z.int().nonnegative(),
+  claude_key: z.boolean(),
+  may_switch_on: z.boolean(),
+  may_switch_off: z.boolean(),
+  changed_at: time.nullable(),
+  week: z.strictObject({
+    since: z.string(),
+    by_board: z.int().nonnegative(),
+    by_people: z.int().nonnegative(),
+    waiting: z.int().nonnegative(),
+    share_without_person: z.number().min(0).max(1).nullable(),
+    email_replies_by_people: z.int().nonnegative(),
+  }),
+});
+export type BoardApprovals = z.infer<typeof BoardApprovals>;
+export interface BoardSwitch {
+  on: boolean;
+  daily_cap?: number;
+}
 
 // The bell: ended tasks not seen yet, in every workspace this person may see. `task` is its first words.
 export const Notification = z.strictObject({
@@ -2325,6 +2356,13 @@ export const api = {
     (await postJson(`${workspacePath(slug)}/email-settings/options`, lists, PasskeyOptions)).options,
   saveEmailSettings: (slug: string, lists: TriageLists, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/email-settings`, { ...lists, credential }, EmailSettings),
+  // A project's Board approvals switch (POSTs: they name the person). Switching on answers
+  // `board.needs_passkey` until Windows Hello signs exactly that change; switching off needs none.
+  boardApprovals: (slug: string) => postJson(`${workspacePath(slug)}/board-approvals/read`, {}, BoardApprovals),
+  boardApprovalsOptions: async (slug: string, change: BoardSwitch) =>
+    (await postJson(`${workspacePath(slug)}/board-approvals/options`, change, PasskeyOptions)).options,
+  setBoardApprovals: (slug: string, change: BoardSwitch, credential?: unknown) =>
+    postJson(`${workspacePath(slug)}/board-approvals`, { ...change, credential }, BoardApprovals),
   // Another look at emails the model never classified (POSTs: they name the person). Asking is an admin's.
   emailRetriage: (slug: string) => postJson(`${workspacePath(slug)}/email-retriage/read`, {}, EmailRetriage),
   askEmailRetriage: (slug: string) => postJson(`${workspacePath(slug)}/email-retriage`, {}, EmailRetriage),
