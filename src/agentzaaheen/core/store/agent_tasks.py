@@ -3,7 +3,8 @@
 A task is ``queued`` when a person gives it, ``running`` once the dashboard's
 task worker takes it, then ``finished`` (its run answered or found nothing) or
 ``failed`` (the run could not run or was refused, or the dashboard stopped half
-way). Each ended task waits as a notification until the person has seen it.
+way). A finished task whose agent declined it as outside its job card has the
+outcome :data:`TASK_DECLINED`. Each ended task waits as a notification until the person has seen it.
 A task only moves forward; the database refuses anything else.
 
 A task may be one step of a run of an agent chain (migration 0064, ADR-049
@@ -25,6 +26,9 @@ from agentzaaheen.core.store.db import Scoped, require_aware
 MAX_TASKS = 20  # an agent's newest tasks shown on its page
 MAX_UNSEEN = 50  # notifications listed at most per workspace
 TASK_INTERRUPTED = "task.interrupted"  # the dashboard stopped while the task waited or ran
+# A finished task's outcome when its agent said the task is outside its job card (agent quality, 21 Dec):
+# not a failure, and never retried. Any outcome fits agent_tasks' own check (0058), so no migration.
+TASK_DECLINED = "declined"
 
 
 class TaskState(StrEnum):

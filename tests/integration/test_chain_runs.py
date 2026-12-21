@@ -15,9 +15,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from agentzaaheen.core.api.agent_chains import last_run
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner.chains import ChainCode, RunStarted, StepEnd, chain_actor
 from agentzaaheen.core.store import (
+    TASK_DECLINED,
     AgentChain,
     AgentChains,
     AgentTask,
@@ -164,6 +166,44 @@ def test_a_failed_step_stops_the_run_and_says_why(test_db: ScratchDb, library: R
         ("chain.step_retried", "chain.step_retried"),
         ("chain.stopped", "chain.step_failed"),
     ]
+
+
+DECLINE = "```answer\ndeclined: Writing it up is not my job; the content-writer agent should do it.\n```"
+
+
+def test_a_declined_step_stops_the_run_as_declined_never_failed_and_never_retried(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([DECLINE])
+
+    async def use(
+        r: Rig,
+    ) -> tuple[list[AgentTask], list[AgentTask], list[str], list[tuple[str, str, str]], str | None]:
+        first, second = await two_agents(r)
+        chain = await chain_of(r, (first, second))
+        asking = asker(r, model)
+        assert asking.chains is not None
+        await asking.chains.start_run(WORKSPACE, chain.chain_id, actor=ME)
+        await asking.wait()
+        tasks = AgentTasks(r.db.scoped(TENANT, EVA))
+        latest = (await tasks.chains_latest())[chain.chain_id]
+        state = last_run(chain, latest, r.clock())
+        firsts, seconds = await tasks.of_agent(first), await tasks.of_agent(second)
+        return firsts, seconds, await notes(r), await chain_audit(r), None if state is None else state.state
+
+    firsts, seconds, said, audit, state = rig(test_db, library, use)
+    (declined,) = firsts  # asked once: a declined task is never tried again
+    assert (declined.state, declined.outcome, declined.code) == (TaskState.FINISHED, TASK_DECLINED, None)
+    assert seconds == []  # nothing was handed on
+    assert len(model.seen) == 1
+    assert any(n.startswith("Research finished: Declined: Writing it up is not my job") for n in said)
+    stopped = "The chain 'Morning news' stopped at step 1: A step's agent declined its task"
+    assert any(n.startswith(stopped) for n in said)
+    assert [a[:2] for a in audit] == [
+        ("chain.run", "chain.started"),
+        ("chain.stopped", "chain.step_declined"),
+    ]
+    assert state == "stopped"  # the page never says "finished" or "running" for it
 
 
 def test_a_step_retried_after_failing_the_checks_hands_on_when_it_finishes(

@@ -318,7 +318,7 @@ def test_the_model_sees_numbers_channels_answers_and_closed_conversations() -> N
         in shown
     )
     assert (
-        "[2] 2026-12-03 08:00 UTC, the Chairman (discussion, in help, answering [1], conversation closed)"
+        "[2] 2026-12-03 08:00 UTC, the owner (discussion, in help, answering [1], conversation closed)"
         in shown
     )
     assert (
@@ -335,7 +335,7 @@ def test_the_prompt_names_only_the_seats_channels() -> None:
     assert "'reply N:'" in system
     head = messages_for({}, (), "task", (), seat_for("cfo", card("CEO", OPUS)))[0]["content"]
     assert "team (your department's channel, team-finance)" in head
-    assert "board (the heads and the Chairman)" in head
+    assert "board (the heads and the owner)" in head
     plain = messages_for({}, (), "task")[0]["content"]
     assert "project (the default), help;" in plain
 

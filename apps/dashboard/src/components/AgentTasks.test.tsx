@@ -108,6 +108,24 @@ describe("an agent's tasks", () => {
     expect(screen.getByText(/It kept answering in the wrong shape/)).toBeInTheDocument();
   });
 
+  it("shows a declined task as declined in plain words, not as a failure", async () => {
+    const turnedDown: AgentTask = {
+      ...finished,
+      task_id: "77777777-2222-4333-8444-555555555555",
+      task: "Write a welcome email.",
+      outcome: "declined",
+      answers: [{ title: "Declined: not my job", body: "The content writer should do it.", sources: [], untrusted: true }],
+    };
+    serve([{ connected: true, tasks: [turnedDown, finished] }]);
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    expect(await screen.findByText("Declined: not this agent's job")).toBeInTheDocument();
+    expect(screen.getByText(/It said this task is outside its job card/)).toBeInTheDocument();
+    expect(screen.getByText("The content writer should do it.")).toBeInTheDocument();
+    expect(screen.getByText("Finished")).toBeInTheDocument(); // the other task, answered as usual
+    expect(screen.queryByText("Could not finish")).toBeNull();
+    expect(screen.getAllByText(/outside its job card/)).toHaveLength(1);
+  });
+
   it("marks the ended tasks shown here as seen, so the bell looks again", async () => {
     const fetch = serve([{ connected: true, tasks: [finished, failed] }]);
     const told = vi.fn();

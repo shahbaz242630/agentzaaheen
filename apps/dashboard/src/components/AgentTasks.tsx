@@ -1,4 +1,4 @@
-import { CircleCheck, CircleX, Clock3, LoaderCircle, Send, SquareX } from "lucide-react";
+import { CircleCheck, CircleSlash, CircleX, Clock3, LoaderCircle, Send, SquareX } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 
 import { ApiError, api, type AgentAnswer, type AgentOut, type AgentTask, type AgentTasks } from "../api";
@@ -7,7 +7,7 @@ import { BTN_PRIMARY, FIELD, LABEL, UntrustedNote } from "./ui/AgentsKit";
 // Giving one agent a task, and its tasks (Agents tab revamp, 12 Dec). A task is kept and worked in the
 // background, one at a time per agent: the page can be closed, another agent opened and given a task too;
 // when one ends, the bell in the top bar says so. Each run goes through the runner like any other: its
-// switches, caps and tools decide what it may do, and anything it would *do* is a proposal for the Chairman
+// switches, caps and tools decide what it may do, and anything it would *do* is a proposal for the owner
 // (Proposals tab). Answers were written by a model from outside text: shown as plain text, and their sources
 // as plain text too (never links that open or load anything, SECURITY §6.6). Sources are numbered in
 // evidence order, so a marker like [2] in the answer points at the second one.
@@ -209,8 +209,16 @@ const STATE: Record<AgentTask["state"], string> = {
   failed: "Could not finish",
 };
 
-function StateMark({ state }: { state: AgentTask["state"] }) {
+// A finished task whose agent said it is outside its job card: not a failure, and its answer says who should
+// do it instead (agent quality, 21 Dec).
+const DECLINED = "declined";
+const declined = (task: AgentTask) => task.state === "finished" && task.outcome === DECLINED;
+const DECLINED_WORDS = "Declined: not this agent's job";
+const DECLINED_HINT = "It said this task is outside its job card. Its answer says who should do it instead.";
+
+function StateMark({ state, turnedDown }: { state: AgentTask["state"]; turnedDown: boolean }) {
   const cls = "size-4 shrink-0";
+  if (turnedDown) return <CircleSlash className={`${cls} text-muted`} strokeWidth={1.8} aria-hidden="true" />;
   if (state === "running") return <LoaderCircle className={`${cls} text-brand motion-safe:animate-spin`} strokeWidth={1.8} aria-hidden="true" />;
   if (state === "queued") return <Clock3 className={`${cls} text-muted`} strokeWidth={1.8} aria-hidden="true" />;
   if (state === "finished") return <CircleCheck className={`${cls} text-ok`} strokeWidth={1.8} aria-hidden="true" />;
@@ -222,8 +230,8 @@ function TaskRow({ task }: { task: AgentTask }) {
   return (
     <li id={`task-${task.task_id}`} className="border-b border-line px-4 py-3.5 last:border-b-0">
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-muted">
-        <StateMark state={task.state} />
-        <span className="font-medium text-ink">{STATE[task.state]}</span>
+        <StateMark state={task.state} turnedDown={declined(task)} />
+        <span className="font-medium text-ink">{declined(task) ? DECLINED_WORDS : STATE[task.state]}</span>
         <span aria-hidden="true">·</span>
         <time dateTime={when}>{new Date(when).toLocaleString()}</time>
       </p>
@@ -243,6 +251,7 @@ function Result({ task }: { task: AgentTask }) {
   }
   return (
     <div className="mt-3 rounded-md border border-line bg-well px-3.5 py-3">
+      {declined(task) && <p className="mb-2 text-[12.5px] text-muted">{DECLINED_HINT}</p>}
       {task.answers.map((a, i) => (
         <Answer key={`${task.task_id}-${String(i)}`} answer={a} first={i === 0} />
       ))}

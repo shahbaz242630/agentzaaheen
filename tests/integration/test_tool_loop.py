@@ -168,7 +168,7 @@ def test_an_acting_tool_only_proposes_and_a_read_first_marks_it_tainted(
         "proposed",
         True,
     )
-    assert "Proposed for the Chairman's approval" in model.seen[2][-1]["content"]
+    assert "Proposed for the owner's approval" in model.seen[2][-1]["content"]
     assert "rests on what mcp.example.search answered in this run" in found[0]["body"]  # not the proposal
     assert "tool:mcp.example.search" in str(found[0]["evidence"])
 

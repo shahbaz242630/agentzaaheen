@@ -179,6 +179,9 @@ class AgentResult(BaseModel):
     delivered: bool = False
     bookmarks: dict[BookmarkName, BookmarkValue] = Field(default_factory=dict, max_length=MAX_BOOKMARKS)
     messages: tuple[MessageDraft, ...] = Field(default=(), max_length=MAX_MESSAGES)
+    # The agent said the task is outside its job card (its one finding says why and who should do it):
+    # the task ends as "declined", not a failure, and a chain stops there without a retry.
+    declined: bool = False
 
 
 class AgentWork(Protocol):

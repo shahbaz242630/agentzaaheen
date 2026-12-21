@@ -153,7 +153,7 @@ def test_tool_descriptions_are_marked_as_their_owners_words() -> None:
     assert lines[0].startswith(
         '- mcp.example.search (only reads). Its owner describes it as: "Search the web.'
     )
-    assert "acts: becomes a proposal for the Chairman" in lines[1]
+    assert "acts: becomes a proposal for the owner" in lines[1]
     assert catalogue(()).startswith("(no tools")
 
 

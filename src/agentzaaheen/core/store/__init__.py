@@ -47,7 +47,14 @@ from agentzaaheen.core.store.agent_mcp_tools import (
     McpCallRecord,
     McpCallRows,
 )
-from agentzaaheen.core.store.agent_tasks import TASK_INTERRUPTED, AgentTask, AgentTasks, ChainLink, TaskState
+from agentzaaheen.core.store.agent_tasks import (
+    TASK_DECLINED,
+    TASK_INTERRUPTED,
+    AgentTask,
+    AgentTasks,
+    ChainLink,
+    TaskState,
+)
 from agentzaaheen.core.store.agents import (
     AgentChange,
     AgentRow,
@@ -197,6 +204,7 @@ __all__ = [
     "SECRETARY",
     "SITE_DOWN",
     "SITE_UP",
+    "TASK_DECLINED",
     "TASK_INTERRUPTED",
     "THREAD_CLOSED",
     "THREAD_TURNS",
