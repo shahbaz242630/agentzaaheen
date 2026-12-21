@@ -144,6 +144,9 @@ DOORS = {
     "src/agentzaaheen/core/runner/email_triage.py",
     # An asked agent's email.read: the workspace the runner gives the run (from the job's saved record).
     "src/agentzaaheen/core/api/email_reads.py",
+    # An asked agent's findings.read (agent quality #4): the workspace the runner gives the run (from the
+    # job's saved record), never a tool argument; only that workspace's findings are read, behind its wall.
+    "src/agentzaaheen/core/api/findings_reads.py",
     # A workspace's email triage lists (0047): the workspace comes from the API door's address; the lists
     # are read and kept only behind that workspace's wall.
     "src/agentzaaheen/core/policy/email_settings.py",

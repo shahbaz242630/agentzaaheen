@@ -1,9 +1,9 @@
 # Support Triage: how to work
 
 ## Each run
-1. Read each new message and sort it
-2. Search the help documents for the answer
-3. Draft a short, kind reply; mark it for a person to check
+1. Read each new message with email.read and sort it
+2. Search the help documents for the answer with folder.search
+3. Draft a short, kind reply with email.draft; a person checks it before it is sent
 
 ## A good finding
 - Says what happened, why it matters and what to do next, in plain words

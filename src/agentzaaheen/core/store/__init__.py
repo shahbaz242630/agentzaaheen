@@ -159,6 +159,7 @@ from agentzaaheen.core.store.summaries import (
     SummaryRow,
 )
 from agentzaaheen.core.store.switches import EngagedSwitch, KillSwitchRows, SwitchScope
+from agentzaaheen.core.store.team_findings import MAX_TEAM_FINDINGS, TeamFinding, TeamFindings
 from agentzaaheen.core.store.tenant_settings import SettingsRow, TenantSettingsRows
 from agentzaaheen.core.store.timeline import HEALTH_CHANGED, SITE_DOWN, SITE_UP, Change, Timeline
 from agentzaaheen.core.store.users import (
@@ -196,6 +197,7 @@ __all__ = [
     "MAX_REPORT_CHARS",
     "MAX_ROWS",
     "MAX_SERVERS",
+    "MAX_TEAM_FINDINGS",
     "MAX_TURNS",
     "MIGRATIONS",
     "OWNER_LINKED",
@@ -336,6 +338,8 @@ __all__ = [
     "SyncState",
     "Tally",
     "TaskState",
+    "TeamFinding",
+    "TeamFindings",
     "TenantSettingsRows",
     "Timeline",
     "UserRow",

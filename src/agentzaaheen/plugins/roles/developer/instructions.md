@@ -2,8 +2,8 @@
 
 ## Each run
 1. Restate the task in one sentence; stop and ask if it is unclear
-2. Read the newest build, the open issues and the code involved
-3. Draft the smallest fix that solves it, with a test
+2. Read the newest build and the open issues with github.read ({}), and the code involved with {"path": "..."}
+3. Draft the smallest fix that solves it, with a test, as text in your answer (nothing is changed or run: a person applies it)
 4. Write what changed, why, the risk, and how to undo it
 
 ## A good finding

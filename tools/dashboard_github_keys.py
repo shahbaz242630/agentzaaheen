@@ -1,8 +1,9 @@
 """Which GitHub key each GitHub feature reads with: the vaulted connection first, then the start key (G25).
 
 Product documents (``--knowledge``, F12), each workspace page's "Built with"
-panel, the Add a project form (G25), the scout and the chat's failed build log
-(G27) read GitHub. A customer connects GitHub on
+panel, the Add a project form (G25), the scout, the chat's failed build log
+(G27) and an agent's ``github.read`` of a pull request or a file read GitHub.
+A customer connects GitHub on
 Customize → Connectors (F21): a read-only key is sealed in the vault for that
 one workspace, with the repository it was made for. Our own server may still
 pass ``--github-token-env``. One rule, the same for every feature:
@@ -48,7 +49,9 @@ _REPO = re.compile(REPO_PATTERN)
 
 type Source = Literal["vault", "start"]
 # What a read is for, as said in the log line.
-type Use = Literal["product documents", "Built with panel", "repository list", "scout", "failed build log"]
+type Use = Literal[
+    "product documents", "Built with panel", "repository list", "scout", "failed build log", "agent code read"
+]
 
 _SOURCE_WORDS: dict[Source, str] = {
     "vault": "the key of its GitHub connection in the vault",

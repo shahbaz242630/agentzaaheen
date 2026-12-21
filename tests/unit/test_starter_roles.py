@@ -16,6 +16,7 @@ import pytest
 from agentzaaheen.core.api.agents import DashboardAgents
 from agentzaaheen.core.api.connector_reads import GITHUB_READ, PADDLE_READ, SUPABASE_READ
 from agentzaaheen.core.api.email_reads import EMAIL_READ
+from agentzaaheen.core.api.findings_reads import FINDINGS_READ
 from agentzaaheen.core.api.folder_passages import FOLDER_SEARCH
 from agentzaaheen.core.policy.email_drafts import EMAIL_DRAFT
 from agentzaaheen.core.registry.roles import LINE_LIMITS, SYSTEM_ROLES, load_roles, version_of
@@ -48,6 +49,7 @@ KNOWN_TOOLS = {
     PADDLE_READ,
     SUPABASE_READ,
     FOLDER_SEARCH,
+    FINDINGS_READ,
     EMAIL_READ,
     EMAIL_DRAFT,  # eligible only: an owner or admin must still give it with a passkey (ADR-045 E4)
     *MONITORING_TOOLS,
@@ -57,11 +59,15 @@ FORBIDDEN = re.compile(
     r"zaaheen|sandoq|\beva\b|agent\s*x\b|family\s*check-?in|nearby|chairman|shahbaz", re.IGNORECASE
 )
 # Code whose words a model or a customer is shown: the runner's prompt and refusals, and the tools' own
-# descriptions and answers. (core/api/connector_reads.py is left out for now: another change owns it.)
-from agentzaaheen.core.api import folder_passages  # noqa: E402  # after FORBIDDEN, which it is checked by
+# descriptions and answers.
+from agentzaaheen.core.api import connector_reads, folder_passages  # noqa: E402  # after FORBIDDEN, which it is checked by
 
-SHOWN = (tool_loop, door, dashboard_web, folder_passages)
+SHOWN = (tool_loop, door, dashboard_web, folder_passages, connector_reads)
 _IDENTIFIER = re.compile(r"^[a-z0-9_.:-]*$")  # a logger, module or code name: never shown as words
+# A tool's name as a card writes it (web.search, github.read, email.draft ...).
+TOOL_NAME = re.compile(r"\b[a-z]+\.(?:read|search|draft)\b")
+# A step that gathers material must say which of its tools it gathers with.
+GATHERS = ("Read", "Search", "Gather", "Check")
 SHIPPED = sorted(p for p in STARTER_ROLES.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
 
 
@@ -192,3 +198,41 @@ def test_with_no_library_of_our_own_the_dashboard_uses_the_starter_library() -> 
 
 def test_a_folder_given_with_roles_still_wins(tmp_path: Path) -> None:
     assert dashboard._parser().parse_args(["--roles", str(tmp_path)]).roles == tmp_path
+
+
+def each_run(instructions: str) -> list[str]:
+    """The numbered steps of a pack's "Each run" section."""
+    section = instructions.partition("## Each run\n")[2].partition("\n## ")[0]
+    return [re.sub(r"^\d+\.\s*", "", line) for line in section.splitlines() if re.match(r"^\d+\.", line)]
+
+
+@pytest.mark.parametrize("role_id", sorted(STARTER_IDS))
+def test_each_run_names_only_tools_the_pack_has_and_every_gathering_step_names_one(role_id: str) -> None:
+    role = load_roles(STARTER_ROLES).get(role_id)
+    assert role is not None
+    steps = each_run(role.files["instructions.md"])
+    for step in steps:
+        named = set(TOOL_NAME.findall(step))
+        assert named <= role.tools, (step, named - role.tools)
+        if step.startswith(GATHERS):
+            assert named, f"{role_id}: say which tool this step uses: {step}"
+    for name, text in role.files.items():  # a tip or a rule may not promise a tool the pack lacks either
+        assert set(TOOL_NAME.findall(text)) <= role.tools, (name, set(TOOL_NAME.findall(text)) - role.tools)
+    if role.tools and role_id != BOARD_REVIEWER:
+        assert steps, f"{role_id} has tools but no Each run steps"
+
+
+def test_the_team_readers_have_findings_read() -> None:
+    library = load_roles(STARTER_ROLES)
+    readers = {p.id for p in library.packs if FINDINGS_READ in p.tools}
+    assert readers == {"head-of-operations", "analytics", "revenue-tracker", "cost-watcher", BOARD_REVIEWER}
+    head = library.get("head-of-operations")
+    assert head is not None
+    assert "findings.read" in each_run(head.files["instructions.md"])[0]
+
+
+def test_the_web_comes_before_our_own_files_where_a_pack_has_both() -> None:
+    for role in load_roles(STARTER_ROLES).packs:
+        text = role.files["instructions.md"]
+        if WEB_SEARCH in role.tools and FOLDER_SEARCH in role.tools:
+            assert text.index(WEB_SEARCH) < text.index(FOLDER_SEARCH), role.id

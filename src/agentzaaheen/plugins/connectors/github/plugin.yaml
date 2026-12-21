@@ -1,7 +1,7 @@
 id: github
 type: connector
-version: 0.6.0
-sdk: ">=1.17,<2"
+version: 0.7.0
+sdk: ">=1.20,<2"
 permissions: [read]
 egress: [api.github.com, "productionresultssa<n>.blob.core.windows.net"]
 endpoints:
@@ -14,6 +14,8 @@ endpoints:
   - GET /repos/{owner}/{repo}/contents/{path}
   - GET /user/repos
   - GET /repos/{owner}/{repo}/languages
+  - GET /repos/{owner}/{repo}/pulls/{number}
+  - GET /repos/{owner}/{repo}/pulls/{number}/files
 credentials:
   - name: token
     scope_hint: "fine-grained, read-only: contents, issues, pull requests, actions, metadata; chosen repositories only"
@@ -22,7 +24,7 @@ data_class: internal
 interface:
   display_name: GitHub
   category: Code
-  description: "Issue, PR and build counts; a failed build's log on demand; the scout's files; languages and providers, found by code; listed product documents (files are untrusted)."
+  description: "Issue, PR and build counts; a failed build's log, a pull request or a file on demand; the scout's files; languages and providers, found by code; listed product documents (files are untrusted)."
 connect:
   display_name: GitHub
   applies_to: any

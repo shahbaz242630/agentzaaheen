@@ -49,6 +49,7 @@ from agentzaaheen.core.sdk.backend import (
     ServiceHealth,
 )
 from agentzaaheen.core.sdk.code import REPO_PATTERN, BuildState, RepoHealth, RepoSource
+from agentzaaheen.core.sdk.code_review import ChangedFile, CodeFileRead, PullRequestRead, is_plain_ref
 from agentzaaheen.core.sdk.connect import (
     WRITE_UNVERIFIED,
     CardRecipe,
@@ -244,7 +245,9 @@ __all__ = [
     "CardRecipe",
     "CertAnswer",
     "CertGetter",
+    "ChangedFile",
     "CheckStatus",
+    "CodeFileRead",
     "ConnectSettings",
     "Connectable",
     "ConnectorBatch",
@@ -289,6 +292,7 @@ __all__ = [
     "ProjectState",
     "Provider",
     "ProviderCategory",
+    "PullRequestRead",
     "Refund",
     "RefundKind",
     "RefundStatus",
@@ -344,6 +348,7 @@ __all__ = [
     "install_tracing",
     "is_doc",
     "is_plain_path",
+    "is_plain_ref",
     "is_secret_path",
     "is_sensitive_key",
     "judge",

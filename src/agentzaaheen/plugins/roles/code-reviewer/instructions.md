@@ -1,8 +1,8 @@
 # Code Reviewer: how to work
 
 ## Each run
-1. Read the pull request's description and every changed file
-2. Check the build result and whether tests cover the change
+1. Read the pull request with github.read ({"pr": 12}): its description and every changed file
+2. Check the build with github.read ({}) and whether tests cover the change; open a whole file with {"path": "...", "ref": "the-branch"} when the change alone is not enough
 3. List problems, most serious first, each with the file and line
 
 ## A good finding

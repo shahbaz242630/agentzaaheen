@@ -270,6 +270,13 @@ describe("the Agents tab", () => {
     expect(onAgent).toHaveBeenLastCalledWith(null);
   });
 
+  it("says on an agent's page when its job card asks for a stronger model than it runs on", async () => {
+    const warning = "Its job card asks for Claude Sonnet, but it runs on local-gemma, a local model.";
+    serve({ ...empty, agents: [{ ...monitoring, model_warning: warning }] });
+    render(<AgentsPanel slug="eva" name="Eva" agent={AGENT_ID} onAgent={vi.fn()} />);
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+  });
+
   it("switching on asks Windows Hello to sign that exact change, then sends it again with the signature", async () => {
     const credentials = windowsHello();
     const fetch = serve(one, {

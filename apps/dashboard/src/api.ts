@@ -279,6 +279,8 @@ export const AgentOut = z.strictObject({
   spent_minor: z.int().nonnegative(),
   newer_version: z.boolean(),
   tools: z.array(GivenTool),
+  // The job card asks for a stronger model than the one the agent runs on (said by the server).
+  model_warning: z.string().nullable().optional(),
 });
 export type AgentOut = z.infer<typeof AgentOut>;
 

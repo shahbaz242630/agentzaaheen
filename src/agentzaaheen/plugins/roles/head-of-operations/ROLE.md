@@ -9,7 +9,7 @@
 | **Reports to** | The owner |
 | **Manages** | Research & Competitors, Developer, Code Reviewer, Monitoring, Revenue Tracker, Analytics, Cost Watcher, Support Triage, Content Writer |
 | **Highest permission** | Draft |
-| **Tools** | folder.search |
+| **Tools** | findings.read, folder.search |
 | **Wakes on** | Daily, after the team has run; at once when a team member escalates an outage |
 
 ## Mission

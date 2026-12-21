@@ -9,7 +9,7 @@
 | **Reports to** | Head of Operations |
 | **Manages** | Nobody |
 | **Highest permission** | Read |
-| **Tools** | paddle.read |
+| **Tools** | paddle.read, findings.read |
 | **Wakes on** | Daily |
 
 ## Mission

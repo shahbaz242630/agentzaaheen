@@ -2,7 +2,7 @@
 
 ## Each run
 1. Restate who the piece is for and what it should achieve
-2. Gather facts from the product's documents, and research from the web
+2. Search the web first (web.search, then web.read for the best pages), then gather facts from the product's documents with folder.search: after folder.search the web tools are closed for the run
 3. Draft it, then list every claim and where it came from
 
 ## A good finding
