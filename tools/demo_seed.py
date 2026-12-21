@@ -25,7 +25,8 @@ real one and logged in plain words. If the dashboard is running, restart it to s
 
 Usage:
     python -m tools.demo_seed --workspace SLUG --company "Made-up Co" [--days 5] [--person USER_ID]
-    add --from-credentials on the server (systemd-run with the service's credentials)
+    add --bundle inside the bundle's app container (docker exec agentzaaheen-app-1 python -m tools...)
+    or --from-credentials on the old server set-up (systemd-run with the service's credentials)
 
 To remove the demo project, archive and delete it from its page in the dashboard (needs the owner's
 passkey).
@@ -67,7 +68,7 @@ from agentzaaheen.core.store.db import Scoped
 from agentzaaheen.core.store.email import EmailMessages
 from agentzaaheen.core.store.email_marks import EmailMark
 from agentzaaheen.core.store.email_triage import EmailTriageRows
-from tools import laptop_db, server_core
+from tools import bundle_start, laptop_db, server_core
 
 Clock = Callable[[], datetime]
 Prepare = Callable[[], Awaitable[SecretStr | None]]
@@ -384,6 +385,11 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="use the server's database through the systemd credentials (run with the service's credentials)",
     )
+    parser.add_argument(
+        "--bundle",
+        action="store_true",
+        help="use the bundle's database (run inside the bundle's app container)",
+    )
     return parser
 
 
@@ -399,6 +405,12 @@ async def _server_url(environ: Mapping[str, str], set_up: SetUp) -> SecretStr:
     return await set_up(server_core.admin_url(creds[server_core.DB_PASSWORD]))
 
 
+async def _bundle_url(environ: Mapping[str, str], secret_file: Path, set_up: SetUp) -> SecretStr:
+    """The bundle database's app address from its Compose secret file (raises NotReadyError)."""
+    secret = bundle_start.read_secret(secret_file)
+    return await set_up(bundle_start.admin_url(environ, secret))
+
+
 def main(  # noqa: PLR0913  # the real world (env, database, clock) is injectable for tests
     argv: Sequence[str] | None = None,
     *,
@@ -407,6 +419,7 @@ def main(  # noqa: PLR0913  # the real world (env, database, clock) is injectabl
     set_up: SetUp = laptop_db.set_up,
     clock: Clock = utc_now,
     tenant: UUID = laptop_db.LAPTOP_TENANT,
+    secret_file: Path = bundle_start.SECRET_FILE,
 ) -> int:
     """Seed the demo project and say what happened; 1 (after saying why) if it did not."""
     ns = _parser().parse_args(argv)
@@ -416,7 +429,12 @@ def main(  # noqa: PLR0913  # the real world (env, database, clock) is injectabl
     outer = os.environ if environ is None else environ
 
     async def run() -> list[str] | None:
-        url = await (_server_url(outer, set_up) if ns.from_credentials else prepare())
+        if ns.bundle:
+            url: SecretStr | None = await _bundle_url(outer, secret_file, set_up)
+        elif ns.from_credentials:
+            url = await _server_url(outer, set_up)
+        else:
+            url = await prepare()
         return None if url is None else await run_seed(url, ns, tenant=tenant, clock=clock)
 
     try:
@@ -424,7 +442,7 @@ def main(  # noqa: PLR0913  # the real world (env, database, clock) is injectabl
     except Refused as exc:
         print(f"demo-seed: refused ({exc.code}): {exc}. Nothing was changed.")
         return 1
-    except server_core.NotReadyError as exc:
+    except (server_core.NotReadyError, bundle_start.NotReadyError) as exc:
         print(f"demo-seed: not started: {exc}.")
         return 1
     except StoreError as exc:
