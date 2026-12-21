@@ -5,6 +5,7 @@ import {
   ApiError,
   api,
   type Decided,
+  type Lesson,
   type MarkedAll,
   type NameCheck,
   type PasskeysPage,
@@ -202,6 +203,19 @@ export async function markAllWithPasskey(slug: string, before: string): Promise<
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
   return api.markAll(slug, before, asJson(credential));
+}
+
+// Accept a lesson in the Board reviewer's words (ADR-050 slice 2): only the owner, with their passkey. The server first
+// says whether they may (403 `lesson.owner_passkey` for anyone else); then Windows Hello signs exactly this lesson and
+// these words (null keeps the sentence), and the server accepts it.
+export async function acceptLessonWithPasskey(slug: string, id: string, text: string | null): Promise<Lesson> {
+  ready();
+  const options = await api.acceptLessonOptions(slug, id, text);
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(
+    options as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
+  return api.acceptLesson(slug, id, text, asJson(credential));
 }
 
 // The owner takes names that are not customers off every project's list (15 Dec 2026): the server first says

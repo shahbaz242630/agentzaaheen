@@ -171,6 +171,9 @@ const CANDIDATE: Lesson = {
   proposed_at: "2026-12-19T08:00:00Z",
   decided_by: null,
   decided_at: null,
+  applies_to: null,
+  applies_label: null,
+  runs: 0,
 };
 
 // One waiting proposal, two reply drafts (a member's view: the count only) and one chain result waiting for a
