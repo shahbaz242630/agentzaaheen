@@ -225,7 +225,8 @@ def test_each_run_names_only_tools_the_pack_has_and_every_gathering_step_names_o
 def test_the_team_readers_have_findings_read() -> None:
     library = load_roles(STARTER_ROLES)
     readers = {p.id for p in library.packs if FINDINGS_READ in p.tools}
-    assert readers == {"head-of-operations", "analytics", "revenue-tracker", "cost-watcher", BOARD_REVIEWER}
+    # The board reviewer is one Claude call with no tool loop: its card names no tool it cannot use.
+    assert readers == {"head-of-operations", "analytics", "revenue-tracker", "cost-watcher"}
     head = library.get("head-of-operations")
     assert head is not None
     assert "findings.read" in each_run(head.files["instructions.md"])[0]

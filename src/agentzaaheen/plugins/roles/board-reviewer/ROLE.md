@@ -9,7 +9,7 @@
 | **Reports to** | Head of Operations |
 | **Manages** | Nobody |
 | **Highest permission** | Read |
-| **Tools** | findings.read |
+| **Tools** | None |
 | **Wakes on** | Each time the last step of an agent chain finishes |
 
 ## Mission
