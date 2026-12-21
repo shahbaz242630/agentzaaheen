@@ -25,9 +25,15 @@ briefing names it.
 and must finish inside its time budget. Every tool it calls goes through the
 ticket's :class:`~agentzaaheen.core.runner.door.ToolDoor` and the gate (checkpoint 2).
 
+A workspace agent's run is also given today's date and its own newest
+findings in its project (:mod:`~agentzaaheen.core.runner.recent_work`), as it
+is given its lessons; a read that fails leaves them out, never the run.
+
 **After** (checkpoint 5): the run's end and its findings are saved together;
 its cost is added up from the Claude calls made for it (rounded up to the
-cent), so its caps count it; one plain-English line and one audit entry.
+cent), so its caps count it; the tokens a local model's server said it used
+are added to them, with that model's name (its cost stays 0); one
+plain-English line and one audit entry.
 The agent's bookmarks move in that same save, after its findings, and only
 when the run ended well with every finding kept (slice 4): a run that failed,
 or had a finding held back, leaves them where they were, so the next run
@@ -83,12 +89,14 @@ from agentzaaheen.core.registry.roles import tools_of
 from agentzaaheen.core.runner.agent import AgentResult, AgentWork, MessageDraft, RunTicket, SystemWork, _mint
 from agentzaaheen.core.runner.door import DoorChecks, ToolDoor, ToolRun
 from agentzaaheen.core.runner.leak import check_findings, check_messages
+from agentzaaheen.core.runner.recent_work import PAST_RUNS, PastFinding, past_findings
 from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, NeedsALookError
 from agentzaaheen.core.runner.work_posts import WorkBoard
 from agentzaaheen.core.sdk import (
     Action,
     DataClass,
     Finding,
+    ModelInfo,
     RunOutcome,
     RunRecord,
     ToolLevel,
@@ -365,6 +373,7 @@ class Runner:
         )
         door = await self._door(who, work, workspace_id=workspace_id, run_id=run_id, now=now, ceiling=ceiling)
         lessons = await self._lessons(scope, who, run_id, now) if advised else ()
+        past = await self._past(scope, who) if advised else ()
         ticket = _mint(
             run_id=run_id,
             workspace_id=workspace_id,
@@ -381,6 +390,7 @@ class Runner:
             board=board,
             seat=seat,
             lessons=lessons,
+            past=past,
         )
         worked = await _work(work, ticket)
         steps = checked.attempts if checked is not None else 0
@@ -390,7 +400,7 @@ class Runner:
         # A chain step handed words that may hold customer text (ADR-049 slice b): its posts are too.
         handed = getattr(work, "customer_side_input", False) is True
         seen = _Seen(seat, board, private=private, handed=handed)
-        return await self._end(scope, start, worked, steps, door, seen=seen)
+        return await self._end(scope, start, worked, steps, door, seen=seen, local=checked)
 
     async def _door(  # noqa: PLR0913  # who, what, where, which run, when, how high
         self,
@@ -550,8 +560,16 @@ class Runner:
                 return RunCode.TOOL_ABOVE_PERMISSION
         return None
 
-    async def _end(  # noqa: PLR0913  # where, which run, how it went, its steps, its door, its board
-        self, scope: Scoped, start: RunStart, worked: _Worked, steps: int, door: ToolDoor, *, seen: _Seen
+    async def _end(  # noqa: PLR0913  # where, which run, how it went, its steps, its door, its board, its model
+        self,
+        scope: Scoped,
+        start: RunStart,
+        worked: _Worked,
+        steps: int,
+        door: ToolDoor,
+        *,
+        seen: _Seen,
+        local: CheckedModel | None = None,
     ) -> RunReport:
         outcome, code, result = worked.outcome, worked.code, worked.result
         workspace = scope.require_workspace()
@@ -613,9 +631,11 @@ class Runner:
                 prompt_hash=start.version,
                 data_class_max=data_class,
                 trust=trust,
+                model=_local_model(local),
                 steps=steps,
-                tokens_in=calls.tokens_in,
-                tokens_out=calls.tokens_out,
+                # Claude's calls from the gate's rows; a local model's from what its server said (cost 0).
+                tokens_in=calls.tokens_in + (local.tokens_in if local is not None else 0),
+                tokens_out=calls.tokens_out + (local.tokens_out if local is not None else 0),
                 cost_minor_units=calls.cost_minor,
                 started_at=start.started_at,
                 duration_ms=max(0, int((now - start.started_at).total_seconds() * 1000)),
@@ -716,6 +736,22 @@ class Runner:
                 count=len(given),
             )  # fmt: skip
         return lines_of(given)
+
+    async def _past(self, scope: Scoped, who: _Who) -> tuple[PastFinding, ...]:
+        """The agent's own newest findings in its project, for its prompt; none if they cannot be read.
+
+        Context, not a must (agent quality, 21 Dec): a read that fails leaves them out and says so.
+        """
+        workspace = str(scope.require_workspace())
+        try:
+            past = past_findings(await Records(scope).agent_runs(str(who.agent_id), limit=PAST_RUNS))
+        except StoreError as exc:
+            say(self._log, "past_findings_unreadable", project_id=workspace, role=who.role_id,
+                code=exc.code.value)  # fmt: skip
+            return ()
+        if past:
+            say(self._log, "past_findings_given", project_id=workspace, role=who.role_id, count=len(past))
+        return past
 
     async def _board(
         self, scope: Scoped, who: _Who, seat: BoardSeat, now: datetime
@@ -1041,6 +1077,13 @@ def _given(lesson_id: UUID, run_id: UUID, scope: Scoped, now: datetime) -> Audit
         target_ref=f"lesson:{lesson_id}",
         details={"run_id": str(run_id)},
     )
+
+
+def _local_model(model: CheckedModel | None) -> ModelInfo | None:
+    """The model a local server said answered the run (tier 1, ``local``), or ``None`` when none said."""
+    if model is None or model.model_name is None:
+        return None
+    return ModelInfo(tier=1, model_id=model.model_name, provider="local")
 
 
 def system_agent_id(role_id: str) -> UUID:

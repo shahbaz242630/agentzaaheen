@@ -186,7 +186,7 @@ def test_a_step_retried_after_failing_the_checks_hands_on_when_it_finishes(
     # Both tries share the test clock's time: tell them apart by how each ended.
     (tried,) = [t for t in firsts if t.state is TaskState.FAILED]
     (again,) = [t for t in firsts if t.state is TaskState.FINISHED]
-    assert (tried.state, tried.code) == (TaskState.FAILED, "run.needs_a_look")
+    assert (tried.state, tried.code) == (TaskState.FAILED, "run.needs_a_look.loop.one_block")
     assert again.state is TaskState.FINISHED
     assert again.chain is not None
     assert tried.chain is not None

@@ -99,6 +99,15 @@ describe("an agent's tasks", () => {
     expect(screen.getByText(/The dashboard stopped while it worked/)).toBeInTheDocument();
   });
 
+  it("says why a task's answers kept being refused, from its last refusal when it has one", async () => {
+    const marked = { ...failed, task_id: "55555555-2222-4333-8444-555555555555", task: "Marked.", code: "run.needs_a_look.loop.bad_marker" };
+    const other = { ...failed, task_id: "66666666-2222-4333-8444-555555555555", task: "Other.", code: "run.needs_a_look.loop.made_up" };
+    serve([{ connected: true, tasks: [marked, other] }]);
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    expect(await screen.findByText(/Its source numbers did not match the links it listed/)).toBeInTheDocument();
+    expect(screen.getByText(/It kept answering in the wrong shape/)).toBeInTheDocument();
+  });
+
   it("marks the ended tasks shown here as seen, so the bell looks again", async () => {
     const fetch = serve([{ connected: true, tasks: [finished, failed] }]);
     const told = vi.fn();

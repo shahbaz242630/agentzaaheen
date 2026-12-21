@@ -154,7 +154,7 @@ def test_a_task_is_kept_and_worked_in_the_background_and_leaves_a_finding(
     verdicts, shown, titles, given = rig(test_db, library, use)
     assert verdicts == ["ask.started", "ask.started"]
     assert shown == [  # newest first: the second ran after the first, and its answer was refused
-        (TaskState.FAILED, "run.needs_a_look", "And another."),
+        (TaskState.FAILED, "run.needs_a_look.loop.one_block", "And another."),
         (TaskState.FINISHED, None, "Find open-source status pages."),  # trimmed
     ]
     assert titles == ["Status pages"]
@@ -285,13 +285,17 @@ def test_without_a_brief_the_agent_works_as_before(
         await plain.wait()
 
     rig(test_db, library, use)
-    # The board differs: the second run also reads the first task's notes (ADR-049); nothing else does.
+    # The board differs: the second run also reads the first task's notes (ADR-049), and its own first
+    # finding (agent quality, 21 Dec); nothing else does.
     assert [_without_board(m) for m in with_none.seen[0]] == [_without_board(m) for m in without.seen[0]]
+    assert "earlier_findings" in without.seen[0][0]["content"]
     assert "project_brief" not in with_none.seen[0][0]["content"]
 
 
 def _without_board(message: dict[str, str]) -> dict[str, str]:
-    board = re.compile(r"<board_messages.*?</board_messages>", re.DOTALL)
+    board = re.compile(
+        r"<board_messages.*?</board_messages>|Your earlier findings.*?</earlier_findings>\n", re.DOTALL
+    )
     return {**message, "content": board.sub("", message["content"])}
 
 

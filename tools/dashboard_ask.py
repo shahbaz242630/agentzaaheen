@@ -65,6 +65,7 @@ from agentzaaheen.core.runner import (
     started_text,
 )
 from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
+from agentzaaheen.core.runner.shape import needs_a_look_code
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
 from agentzaaheen.core.sdk import ModelLevel, RunOutcome, SourceError, get_logger, say
 from agentzaaheen.core.store import (
@@ -275,13 +276,15 @@ class LaptopAsk:
             await self._failed(workspace, tasks, task, role_id, TASK_ERROR, board=board, opened=opened)
             return
         finished = report.outcome in ANSWERED
+        # A run that needs a look keeps why on its task too: "run.needs_a_look.loop.bad_marker".
+        code = needs_a_look_code(report.code, report.detail)
         await tasks.end(
             task.task_id,
             TaskState.FINISHED if finished else TaskState.FAILED,
             self._clock(),
             run_id=report.run_id,
             outcome=None if report.outcome is None else report.outcome.value,
-            code=report.code,
+            code=code,
         )
         say(
             self._log,
@@ -289,7 +292,7 @@ class LaptopAsk:
             workspace=workspace.slug,
             role=role_id,
             outcome=None if report.outcome is None else report.outcome.value,
-            code=report.code,
+            code=code,
             findings=report.findings,
         )
         if finished:
@@ -297,10 +300,10 @@ class LaptopAsk:
             words = finished_text(name, title, report.findings)
             step = WorkStep.FINISHED
         else:
-            words, step = blocked_text(name, report.code or TASK_ERROR), WorkStep.BLOCKED
+            words, step = blocked_text(name, code or TASK_ERROR), WorkStep.BLOCKED
         tainted = finished and report.customer_side  # its answer's title may hold customer words
         await self._note(workspace, board, task, step, words, answers=opened, customer_side=tainted)
-        ended = StepEnd(task, finished, board, opened, tainted, code=None if finished else report.code)
+        ended = StepEnd(task, finished, board, opened, tainted, code=None if finished else code)
         await self._chain_after(ended, workspace)
         await self._tell(workspace, task, role_id, finished=finished)
 

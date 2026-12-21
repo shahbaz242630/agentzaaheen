@@ -50,7 +50,7 @@ from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
 from agentzaaheen.core.runner.chain_review import review_note
-from agentzaaheen.core.runner.shape import NEEDS_A_LOOK
+from agentzaaheen.core.runner.shape import needed_a_look
 from agentzaaheen.core.runner.tool_loop import MAX_HANDED_CHARS, MAX_TASK_CHARS, Handed
 from agentzaaheen.core.runner.work_posts import WorkBoard, WorkNote, WorkStep
 from agentzaaheen.core.sdk import DataClass, explain, get_logger, max_data_class, say
@@ -81,9 +81,16 @@ class ChainCode(StrEnum):
 
 
 STEP_TRIES = 2  # a step whose answers kept failing the checks is tried once more, then the run stops
-# Only a step whose model kept writing answers the checks refused is tried again: a cap, a switch, a stop
-# or a broken connection would only fail the same way twice.
-RETRIED_ON = frozenset({NEEDS_A_LOOK})
+
+
+def retried_on(code: str | None) -> bool:
+    """Only a step whose model kept writing answers the checks refused is tried again.
+
+    Its code is ``run.needs_a_look``, maybe with the last refusal's code after it. A cap, a switch, a stop
+    or a broken connection would only fail the same way twice.
+    """
+    return needed_a_look(code)
+
 
 # Why a run stopped (beyond the next ask's own refusal, e.g. "run.agent_off"): each in the error catalogue.
 STOP_CODES = frozenset({ChainCode.BUSY, ChainCode.PAUSED, ChainCode.REMOVED, ChainCode.STEP_FAILED})
@@ -364,7 +371,7 @@ class ChainRuns:
         self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink
     ) -> bool:
         """Try a step once more when its answers kept failing the checks; whether it was queued again."""
-        if end.code not in RETRIED_ON or chain.state is not ChainState.ON:
+        if not retried_on(end.code) or chain.state is not ChainState.ON:
             return False
         tasks = await self._data.agent_tasks(workspace.workspace_id)
         if await tasks.step_tries(link.chain_run, link.step) >= STEP_TRIES:

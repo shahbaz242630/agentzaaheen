@@ -21,6 +21,11 @@ changes anything; an owner or admin accepts the result or sets it aside.
   ``do_not_use``), ``summary`` (≤ 300 characters) and ``points`` (≤ 5, each
   ≤ 200). An answer of another shape gets one more try, then the note says
   "Review failed" (``review.bad_answer``). Output is capped (800 tokens).
+- **Code caps a lenient verdict** (:func:`capped`): a last step whose answers
+  cite no web link is at most ``needs_changes``, with a point saying why, when
+  it used web research tools (``tool:web.search`` or ``tool:web.read`` in its
+  evidence) or, in a chain of two or more steps, used no tool at all (it can
+  only have restated the step before). The reviewer's rules say the same.
 - With no key, or the month's budget used up, the result still lands, with the
   note "Not reviewed: ..." (``review.no_model``, ``review.no_budget``).
 - Any other failure of the call (a timeout or dropped line the model client did
@@ -82,6 +87,8 @@ ANSWER_SHAPE = (
     "there is nothing to point out.\n"
     "- ready: it answers the task and can be used as it is. needs_changes: usable after the changes your "
     "points name. do_not_use: wrong, unsafe or off the task.\n"
+    "- Never ready: a result that cites no web link while the task needed outside facts, or one that mostly "
+    "restates the previous step's result in other words. At most needs_changes, with a point saying why.\n"
     "You advise only: you never approve, send, publish or change anything."
 )
 RETRY_WORDS = (
@@ -125,6 +132,29 @@ def _shaped(verdict: object, summary: object, points: object) -> Review | None:
     if len(said) != len(points) or not sizes_ok:
         return None
     return Review(ReviewVerdict(str(verdict)), summary.strip(), said)
+
+
+RESEARCH_TOOLS = frozenset({"tool:web.search", "tool:web.read"})  # the evidence a web-research run leaves
+NO_SOURCE_POINT = "It cites no web source although it used web research tools: check its claims before use."
+RESTATED_POINT = "It used no tool and cites no source: it may only restate the previous step's result."
+
+
+def capped(review: Review, steps: int, findings: Sequence[Finding]) -> Review:
+    """``review`` with a ``ready`` verdict lowered to ``needs_changes`` when its result rests on nothing.
+
+    That is a last step whose answers cite no web link, when it used web research tools, or (in a chain of
+    two or more steps) used no tool at all. Its point goes first; the others follow, up to the limit.
+    """
+    if review.verdict is not ReviewVerdict.READY or not findings or any(_web_links(f) for f in findings):
+        return review
+    read = {e.metric_id for f in findings for e in f.evidence if (e.metric_id or "").startswith("tool:")}
+    if read & RESEARCH_TOOLS:
+        point = NO_SOURCE_POINT
+    elif steps > 1 and not read:  # a chain's later step: the one before it exists
+        point = RESTATED_POINT
+    else:
+        return review
+    return Review(ReviewVerdict.NEEDS_CHANGES, review.summary, (point, *review.points)[:MAX_POINTS])
 
 
 def rules_text(pack: Mapping[str, str]) -> str:
@@ -280,7 +310,10 @@ class BoardReviewer:
             model, cost = reply.model, cost + reply.cost_micro
             found = None if reply.declined else parse_review(reply.text)
             if found is not None:
-                return _Asked(found, None, model, cost)
+                kept = capped(found, len(chain.steps), findings)
+                if kept is not found:
+                    say(self._log, "board_review_capped", verdict=kept.verdict.value, count=len(findings))
+                return _Asked(kept, None, model, cost)
         return _Asked(None, ReviewSkip.BAD_ANSWER, model, cost)
 
     async def _audit(self, workspace: WorkspaceRow, review: ChainReview, *, findings: int) -> None:
