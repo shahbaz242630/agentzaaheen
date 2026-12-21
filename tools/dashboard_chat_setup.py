@@ -15,6 +15,10 @@ Email tab's "Recent emails" and keeps only those its own rule says a reply could
 be sent to now (:func:`~agentzaaheen.core.api.email_needs_you.reply_state`), and
 writes the draft through the Email tab's own route
 (:meth:`~agentzaaheen.core.api.email_drafts.EmailDraftDesk.write`, ``via="chat"``).
+
+The chat's offer to keep a correction as a lesson (``policy.chat_lesson``, ADR-050) reads the Lessons
+card's own list of who a lesson can be for and keeps it through the card's own Teach
+(:meth:`~agentzaaheen.core.policy.lessons.LessonDesk.teach`, ``via="chat"``), with the customer-name list.
 """
 
 from __future__ import annotations
@@ -37,9 +41,11 @@ from agentzaaheen.core.api.emails_waiting import HOME_WAITING_WINDOW
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy import AgentControl, Principal, WorkspaceControl
 from agentzaaheen.core.policy.chat_allow import ActionKind
+from agentzaaheen.core.policy.chat_lesson import ChatLesson
 from agentzaaheen.core.policy.chat_manage import MAX_EMAILS, ChatManage, WaitingEmail
 from agentzaaheen.core.policy.chat_reply import MAX_REPLY_EMAILS, ChatReply, ReplyEmail
 from agentzaaheen.core.policy.chat_setup import ChatSetup
+from agentzaaheen.core.policy.lessons import LessonDesk, RoleChoice
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.store import WorkspaceRow
@@ -65,6 +71,7 @@ class LaptopSetupDoors:
         self._emails: EmailNeedsYouDesk | None = None
         self._directory: WorkspaceDirectory | None = None
         self._catalogue: Catalogue | None = None
+        self._lessons: LessonDesk | None = None
 
     def bind_switches(self, switches: LaptopSwitches) -> None:
         """Use these switches' agents, projects and emails (the laptop database)."""
@@ -160,6 +167,23 @@ class LaptopSetupDoors:
         step = await desk.write(workspace_id, email_id, body, principal, via=VIA_CHAT)
         return step.verdict.value, step.detail
 
+    async def lesson_roles(self, workspace_id: UUID) -> list[RoleChoice]:
+        """Who a lesson can be for in the project, as the Lessons card's Teach form lists them."""
+        return await self._lesson_desk().roles(workspace_id)
+
+    async def teach_lesson(self, workspace_id: UUID, principal: Principal, applies_to: str, text: str) -> str:
+        """Keep the chat's sentence through the Lessons card's own Teach (``via: chat``): its verdict."""
+        done = await self._lesson_desk().teach(workspace_id, principal, applies_to, text, via=VIA_CHAT)
+        return done.verdict.value
+
+    def _lesson_desk(self) -> LessonDesk:
+        switches = self._ready()
+        if self._lessons is None:  # its text checked with the customer-name list, as the card's own
+            self._lessons = LessonDesk(
+                switches.database, laptop_db.LAPTOP_TENANT, clock=self._clock, names=switches.name_source
+            )
+        return self._lessons
+
     def _ready(self) -> LaptopSwitches:
         if self._switches is None:
             raise RuntimeError("the chat's setup helper needs the laptop database")
@@ -175,4 +199,5 @@ def setup_kinds(
         *ChatSetup(doors, clock).kinds(),
         *ChatManage(doors, clock).kinds(),
         *ChatReply(doors, clock).kinds(),
+        *ChatLesson(doors, clock).kinds(),
     )

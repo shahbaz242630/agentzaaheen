@@ -2949,6 +2949,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "shown stops it, and nothing is kept.",
         next="Ask the chat again; if the mailbox has no sender, add one on the Connectors tab first.",
     ),
+    "chat_lesson_refused": LogEvent(
+        "info",
+        what="The chat's offer to keep a lesson was allowed, but no lesson was kept ({reason}).",
+        why="Before a lesson is kept the person's role, the agent it is for and the sentence are checked "
+        "again (ADR-050): a role lowered, an agent removed, or a sentence with a link or a customer's name "
+        "stops it, and nothing is kept.",
+        next="Ask the chat again with a plain sentence, or teach the lesson on the project's Lessons card.",
+    ),
     "email_draft_decided": LogEvent(
         "info",
         what="A step on an email draft ({action}) ended as {verdict}.",

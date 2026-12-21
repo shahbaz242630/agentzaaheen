@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from uuid import UUID
 
 import pytest
@@ -16,16 +16,18 @@ import pytest
 from agentzaaheen.core.api.email_needs_you import NOT_ALLOWED
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy import Principal
+from agentzaaheen.core.policy.chat_lesson import LESSON_KEEP
 from agentzaaheen.core.policy.chat_manage import AGENT_CAPS, AGENT_SWITCH, EMAIL_MARK, WaitingEmail
 from agentzaaheen.core.policy.chat_reply import EMAIL_REPLY_DRAFT, ReplyEmail
 from agentzaaheen.core.policy.chat_setup import AGENT_ADD, CONNECT_OPEN, PROJECT_CREATE
+from agentzaaheen.core.policy.lessons import Decided, LessonVerdict, RoleChoice
 from agentzaaheen.core.registry.connectors import ConnectSpec
 from agentzaaheen.core.registry.roles import load_roles
 from agentzaaheen.core.store import WorkspaceRow
 from agentzaaheen.core.store.email_marks import EmailMark
 from tests.fixtures.principals import ADMIN
 from tests.unit.test_registry_roles import pack
-from tools import dashboard_chat_setup
+from tools import dashboard_chat_setup, laptop_db
 from tools.dashboard_chat_setup import LaptopSetupDoors, setup_kinds
 from tools.dashboard_switches import LaptopSwitches
 
@@ -54,6 +56,9 @@ class _Switches:
 
     async def database(self) -> object:
         return _Database()
+
+    async def name_source(self) -> object:  # pragma: no cover  # handed to the desk, never called here
+        return None
 
     async def agent_control(self) -> str:
         return "agents"
@@ -113,6 +118,7 @@ def test_the_kinds_are_the_setup_helpers(tmp_path: Path) -> None:
         AGENT_CAPS,
         EMAIL_MARK,
         EMAIL_REPLY_DRAFT,
+        LESSON_KEEP,
     ]
     assert [p.id for p in doors.library().packs] == ["monitoring"]
 
@@ -249,3 +255,41 @@ def test_bound_doors_list_only_emails_a_reply_can_go_to_and_write_through_the_em
     said = asyncio.run(doors.write_reply(SHOP.workspace_id, ADMIN, LIVE, "Hello."))
     assert said == ("email_draft.bad_body", "email.not_plain_text")
     assert drafts.calls == [(SHOP.workspace_id, LIVE, "Hello.", ADMIN.actor, "chat")]
+
+
+class _LessonDesk:
+    """The Lessons card's desk as the chat's door uses it: who, and Teach (``via: chat``)."""
+
+    made: ClassVar[list[tuple[object, UUID, object]]] = []
+    taught: ClassVar[list[tuple[UUID, str, str, str, str | None]]] = []
+
+    def __init__(self, database: object, tenant_id: UUID, *, clock: object, names: object) -> None:
+        self.made.append((database, tenant_id, names))
+
+    async def roles(self, workspace_id: UUID) -> list[RoleChoice]:
+        return [RoleChoice("role:writer", "Writer"), RoleChoice("task:email_reply", "Email replies (chat)")]
+
+    async def teach(
+        self, workspace_id: UUID, principal: Principal, applies_to: str, text: str, *, via: str | None = None
+    ) -> Decided:
+        self.taught.append((workspace_id, principal.actor, applies_to, text, via))
+        return Decided(LessonVerdict.TEXT_REFUSED)
+
+
+def test_bound_doors_list_who_and_teach_through_the_lessons_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(dashboard_chat_setup, "LessonDesk", _LessonDesk)
+    _LessonDesk.made, _LessonDesk.taught = [], []
+    doors = LaptopSetupDoors(load_roles(tmp_path), lambda: NOW)
+    with pytest.raises(RuntimeError, match="laptop database"):
+        asyncio.run(doors.lesson_roles(SHOP.workspace_id))
+    switches = _Switches()
+    doors.bind_switches(cast(LaptopSwitches, switches))
+    roles = asyncio.run(doors.lesson_roles(SHOP.workspace_id))
+    assert [r.applies_to for r in roles] == ["role:writer", "task:email_reply"]
+    said = asyncio.run(doors.teach_lesson(SHOP.workspace_id, ADMIN, "role:writer", "Be brief."))
+    assert said == "lesson.text_refused"
+    assert _LessonDesk.taught == [(SHOP.workspace_id, ADMIN.actor, "role:writer", "Be brief.", "chat")]
+    # One desk, on the laptop's database, its text checked with the customer-name list.
+    assert _LessonDesk.made == [(switches.database, laptop_db.LAPTOP_TENANT, switches.name_source)]
