@@ -284,7 +284,10 @@ function MailboxStrip({ slug, needs, shared }: { slug: string; needs: NeedsYou |
       {boxes === null ? (
         <span className="text-muted">Reading the mailbox…</span>
       ) : boxes.length === 0 ? (
-        <span className="text-muted">No mailbox details to show.</span>
+        <span className="text-muted">
+          No mailbox is connected to this project: these are the emails it kept. Connect one on the Customize page to
+          read new mail.
+        </span>
       ) : (
         boxes.map((b, n) => (
           <span key={`${b.address ?? "mailbox"}-${String(n)}`} className="flex flex-wrap items-baseline gap-x-2">

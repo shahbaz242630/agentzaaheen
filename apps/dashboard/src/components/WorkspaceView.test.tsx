@@ -4,7 +4,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Card, Lesson, ProjectDetail, Proposal } from "../api";
-import { type Tab, WorkspaceView } from "./WorkspaceView";
+import { type Tab, WorkspaceView, waitingLine } from "./WorkspaceView";
 
 const DETAIL: ProjectDetail = {
   project: { id: "shop", name: "Shop", summary: "Online shop", health: "warn", escalations: 2, sample: false, live: false },
@@ -89,6 +89,26 @@ describe("a project's header and tabs", () => {
     await vi.waitFor(() => {
       expect(screen.queryByRole("tab", { name: "Email" }) !== null).toBe(shown);
     });
+  });
+
+  it.each([
+    [0, 0, "Nothing waiting for you"],
+    [4, 0, "4 waiting for you"],
+    [5, 1, "5 waiting for you (1 severe)"],
+  ])("says how much waits: %i with %i severe", (total, severe, said) => {
+    expect(waitingLine(total, severe)).toBe(said);
+  });
+
+  it("counts the emails waiting for a person in the header", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/workspaces/shop/emails-waiting")
+        return Promise.resolve(Response.json({ waiting: 5, severe: 1 }));
+      return Promise.resolve(new Response("{}", { status: 500 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Harness />);
+    // The 5 emails, added to the 2 things the sample project already has escalated.
+    expect(await screen.findByText(/7 waiting for you \(1 severe\)/)).toBeInTheDocument();
   });
 
   it("moves between tabs with the arrow keys, Home and End", async () => {
