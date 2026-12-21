@@ -41,6 +41,7 @@ from agentzaaheen.core.llm_gateway import (
     StoreBook,
     Tool,
 )
+from agentzaaheen.core.llm_gateway.chat import Advice
 from agentzaaheen.core.net import OPENAI_BASE, ClaudeClient, OpenAIDoor
 from agentzaaheen.core.policy import (
     ClaudeKeyControl,
@@ -81,7 +82,7 @@ OFFERS: dict[str, CloudOffer] = {
 class LaptopCloudChats:
     """The chat's cloud models on the laptop database: their state, the notice, and the chat on each."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # the database, the keys, the clock, the network, actions and lessons
         self,
         switches: LaptopSwitches,
         keyring: Keyring | None,
@@ -89,8 +90,10 @@ class LaptopCloudChats:
         clock: Callable[[], datetime],
         transport: httpx.AsyncBaseTransport | None = None,
         actions: Sequence[Tool] = (),
+        advice: Advice | None = None,
     ) -> None:
         self._actions = tuple(actions)  # tools that act: the chat only asks the person (ADR-SEC-019)
+        self._advice = advice  # a project's lessons for email replies (ADR-050 slice 2)
         self._switches = switches
         self._keyring = keyring
         self._clock = clock
@@ -116,7 +119,7 @@ class LaptopCloudChats:
             offer = OFFERS[model_id]
             model = GatedCloudModel(self._gate, self._door_for(offer), offer.entry, effort=offer.effort)
             chat = self._chats[model_id] = FactChat(
-                model, model_id, tools=self._actions, max_tokens=MAX_ANSWER_TOKENS
+                model, model_id, tools=self._actions, max_tokens=MAX_ANSWER_TOKENS, advice=self._advice
             )
         return chat
 

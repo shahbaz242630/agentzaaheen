@@ -54,20 +54,34 @@ JOIN agentzaaheen.email_classifications AS c
     ON c.tenant_id = k.tenant_id AND c.project_id = k.project_id AND c.message_id = k.message_id
 WHERE k.tenant_id = $1 AND k.project_id = $2
 """
-# Each lesson with its evidence counted and the last time one of its suggestions was taken.
+# Each lesson with its evidence counted (marks for an email lesson, corrections for the others), how many
+# runs were given it, and the last time it was used (a suggestion taken, or given to a run).
 _LESSONS = """
-SELECT l.*,
-    count(DISTINCT (e.marked_by, e.marked_at)) AS clicks,
-    count(DISTINCT (e.marked_at AT TIME ZONE 'UTC')::date) AS days,
-    count(e.message_id) AS emails,
-    (SELECT max(u.at) FROM agentzaaheen.lesson_uses AS u
-        WHERE u.tenant_id = l.tenant_id AND u.project_id = l.project_id AND u.lesson_id = l.id
-            AND u.outcome = 'accepted') AS last_used_at
+SELECT l.*, e.clicks + w.items AS clicks, e.days + w.days AS days, e.emails, g.runs,
+    greatest(
+        (SELECT max(u.at) FROM agentzaaheen.lesson_uses AS u
+            WHERE u.tenant_id = l.tenant_id AND u.project_id = l.project_id AND u.lesson_id = l.id
+                AND u.outcome = 'accepted'),
+        g.last_given_at
+    ) AS last_used_at
 FROM agentzaaheen.lessons AS l
-LEFT JOIN agentzaaheen.lesson_evidence AS e
-    ON e.tenant_id = l.tenant_id AND e.project_id = l.project_id AND e.lesson_id = l.id
+CROSS JOIN LATERAL (
+    SELECT count(DISTINCT (x.marked_by, x.marked_at)) AS clicks,
+        count(DISTINCT (x.marked_at AT TIME ZONE 'UTC')::date) AS days, count(x.message_id) AS emails
+    FROM agentzaaheen.lesson_evidence AS x
+    WHERE x.tenant_id = l.tenant_id AND x.project_id = l.project_id AND x.lesson_id = l.id
+) AS e
+CROSS JOIN LATERAL (
+    SELECT count(*) AS items, count(DISTINCT (y.at AT TIME ZONE 'UTC')::date) AS days
+    FROM agentzaaheen.lesson_work_evidence AS y
+    WHERE y.tenant_id = l.tenant_id AND y.project_id = l.project_id AND y.lesson_id = l.id
+) AS w
+CROSS JOIN LATERAL (
+    SELECT count(*) AS runs, max(z.at) AS last_given_at
+    FROM agentzaaheen.lesson_runs AS z
+    WHERE z.tenant_id = l.tenant_id AND z.project_id = l.project_id AND z.lesson_id = l.id
+) AS g
 WHERE l.tenant_id = $1 AND l.project_id = $2 AND ($3::uuid IS NULL OR l.id = $3)
-GROUP BY l.tenant_id, l.project_id, l.id
 ORDER BY l.proposed_at DESC, l.id
 """
 _EVIDENCE = """
@@ -99,6 +113,7 @@ RETURNING message_id
 _MOVE = """
 UPDATE agentzaaheen.lessons
 SET status = $4, decided_by = $5, decided_at = $6, updated_at = $6, text = coalesce($7, text),
+    step_up_at = coalesce($9, step_up_at),
     retire_suggested = CASE WHEN $4 = 'active' AND status <> 'active' THEN false ELSE retire_suggested END
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3 AND status = ANY($8::text[])
 RETURNING id
@@ -131,7 +146,8 @@ SET used = used + $4, helped = helped + $4, contradicted = contradicted + $5, up
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3
 """
 _PROPOSED_SINCE = """
-SELECT count(*) FROM agentzaaheen.lessons WHERE tenant_id = $1 AND project_id = $2 AND proposed_at >= $3
+SELECT count(*) FROM agentzaaheen.lessons
+WHERE tenant_id = $1 AND project_id = $2 AND proposed_at >= $3 AND kind <> 'person.taught'
 """
 _KEYS_OF = f"""
 SELECT m.id, c.class AS mail_class, c.category, coalesce(c.rule_ids, ARRAY[]::text[]) AS rule_ids,
@@ -148,8 +164,8 @@ class Lesson:
     id: UUID
     kind: str
     group_hash: str
-    category: str
-    rule_ids: tuple[str, ...]
+    category: str | None  # an email lesson's keys (None for the other kinds)
+    rule_ids: tuple[str, ...] | None
     sender_domain: str | None
     list_id: str | None
     text: str
@@ -166,6 +182,8 @@ class Lesson:
     days: int  # different UTC days of those clicks
     emails: int  # marked emails behind it
     last_used_at: datetime | None = None
+    applies_to: str | None = None  # who it is for: role:<id> or task:email_reply (None: an email lesson)
+    runs: int = 0  # runs it was given to
 
 
 @dataclass(frozen=True)
@@ -193,8 +211,8 @@ def _lesson(row: asyncpg.Record) -> Lesson:
         id=row["id"],
         kind=str(row["kind"]),
         group_hash=str(row["group_hash"]),
-        category=str(row["category"]),
-        rule_ids=tuple(row["rule_ids"]),
+        category=row["category"],
+        rule_ids=None if row["rule_ids"] is None else tuple(row["rule_ids"]),
         sender_domain=row["sender_domain"],
         list_id=row["list_id"],
         text=str(row["text"]),
@@ -211,6 +229,8 @@ def _lesson(row: asyncpg.Record) -> Lesson:
         days=int(row["days"]),
         emails=int(row["emails"]),
         last_used_at=row["last_used_at"],
+        applies_to=row["applies_to"],
+        runs=int(row["runs"]),
     )
 
 
@@ -305,12 +325,18 @@ class Lessons:
         by: str,
         at: datetime,
         text: str | None = None,
+        step_up_at: datetime | None = None,
         audits: Sequence[AuditBuild],
     ) -> bool:
-        """Move a lesson to ``to`` if it is in ``allowed_from``, writing ``audits`` with it; False if not."""
+        """Move a lesson to ``to`` if it is in ``allowed_from``, writing ``audits`` with it; False if not.
+
+        ``step_up_at``: the passkey moment, when the decision needed one (an untrusted lesson accepted).
+        """
         require_aware(at)
         async with self._scope.write("a decision on a lesson") as conn:
-            moved = await conn.fetchval(_MOVE, *self._key, lesson_id, to, by, at, text, list(allowed_from))
+            moved = await conn.fetchval(
+                _MOVE, *self._key, lesson_id, to, by, at, text, list(allowed_from), step_up_at
+            )
             if moved is None:
                 return False
             for audit in audits:
@@ -373,7 +399,11 @@ class Lessons:
         asked = [m for m in dict.fromkeys(message_ids) if not held_out(m)]
         if not asked:
             return {}
-        active = {lesson.group_hash: lesson for lesson in await self.listed() if lesson.status == "active"}
+        active = {
+            lesson.group_hash: lesson
+            for lesson in await self.listed()
+            if lesson.status == "active" and lesson.kind == KIND
+        }
         if not active:
             return {}
         async with self._scope.connection() as conn:

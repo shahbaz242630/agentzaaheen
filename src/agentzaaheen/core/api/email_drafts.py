@@ -349,9 +349,9 @@ class EmailDraftDesk:
             tainted=action.tainted,  # it still answers an outsider's words
             customer=CustomerScope(email.sender, email.sender_name),  # both read from the stored email
         )
-        if not await records.add_action(edited):
+        # The edit names the draft it replaced, which is rejected with it: both, or neither (0073).
+        if not await records.replace_action(edited, action.id, at=self._clock()):
             return DraftStep(DraftVerdict.ALREADY_DECIDED)
-        await records.reject_action(action.id, at=self._clock())  # replaced by the edit
         say(self._log, "email_draft_edited", outcome="ready" if edited.leak_check_passed else "held")
         return DraftStep(DraftVerdict.EDITED, new_id=edited.id)
 

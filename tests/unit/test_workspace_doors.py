@@ -46,6 +46,10 @@ DOORS = {
     # Lessons (ADR-050 slice 1): the workspace comes from the API door's address, or the daily round's own
     # list of the server's workspaces, one at a time; every lesson is read and changed behind that wall.
     "src/agentzaaheen/core/policy/lessons.py",
+    # The chat's lessons for email replies (ADR-050 slice 2): the workspace comes from the chat's own project
+    # (the API door's address, which the chat was asked in), found in the server's own list by its slug; only
+    # that project's active lessons are read, behind its wall.
+    "src/agentzaaheen/core/policy/lesson_advice.py",
     # The customer-name check from the dashboard (G24): the workspace comes from the API door's address,
     # the server's own list (turn-on and the daily fill) or the mailbox reader's connection row.
     "src/agentzaaheen/core/policy/name_check.py",

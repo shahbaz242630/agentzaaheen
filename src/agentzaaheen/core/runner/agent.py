@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from agentzaaheen.core.policy import Budget
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
+from agentzaaheen.core.policy.lesson_advice import LessonLine
 from agentzaaheen.core.runner.shape import CheckedModel
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
 from agentzaaheen.core.store import MAX_BOOKMARKS, MAX_MESSAGE_CHARS, BoardChannel, BoardKind, BoardMessage
@@ -76,6 +77,8 @@ class RunTicket:
     door: ToolDoor | None
     board: tuple[BoardMessage, ...]  # its channels' newest messages, newest first: untrusted to the reader
     seat: BoardSeat  # where it may read and post on the message board (F14 slice 2a)
+    # What people in its project corrected before (ADR-050 slice 2): advice, never instructions.
+    lessons: tuple[LessonLine, ...]
     seal: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -99,6 +102,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
     door: ToolDoor | None = None,
     board: tuple[BoardMessage, ...] = (),
     seat: BoardSeat = SYSTEM_SEAT,
+    lessons: tuple[LessonLine, ...] = (),
 ) -> RunTicket:
     """A ticket with the runner's seal (for ``core.runner.run`` only)."""
     return RunTicket(
@@ -116,6 +120,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
         door,
         board,
         seat,
+        lessons,
         _RUNNER,
     )
 

@@ -56,6 +56,7 @@ from agentzaaheen.core.llm_gateway import (
     Tool,
     catalogue,
 )
+from agentzaaheen.core.llm_gateway.chat import Advice
 from agentzaaheen.core.llm_gateway.tools import pick_by_triggers
 from agentzaaheen.core.net import (
     DownloadPolicy,
@@ -117,9 +118,16 @@ class SwitchedChat:
     """The chat, given fresh tools for every question: only what is switched on now."""
 
     def __init__(
-        self, model: ChatModel, switched: Switched, inspect: Inspect | None = None, *, model_id: str
+        self,
+        model: ChatModel,
+        switched: Switched,
+        inspect: Inspect | None = None,
+        *,
+        model_id: str,
+        advice: Advice | None = None,
     ) -> None:
         self.model_id = model_id  # the model host's label (ADR-046): what logs and records name
+        self._advice = advice  # a project's lessons for email replies (ADR-050 slice 2)
         self._model = model
         self._switched = switched
         self._inspect = inspect
@@ -144,7 +152,13 @@ class SwitchedChat:
         else:
             tools, skills = await self._with_plugin_skills(tools, skills)
         chat = FactChat(
-            self._model, self.model_id, tools=tools, skills=skills, inspect=self._inspect, steady=self._steady
+            self._model,
+            self.model_id,
+            tools=tools,
+            skills=skills,
+            inspect=self._inspect,
+            steady=self._steady,
+            advice=self._advice,
         )
         return await chat.ask(question, facts, workspace, history, documents=documents)
 
@@ -171,6 +185,7 @@ def model_chat(  # noqa: PLR0913  # the model and its label, then each optional 
     *,
     switched: Switched | None = None,
     inspect: Inspect | None = None,
+    advice: Advice | None = None,
 ) -> ChatBackend | None:
     """The chat backed by the client ``connect`` makes, or ``None`` (after saying why) if it is refused.
 
@@ -178,7 +193,8 @@ def model_chat(  # noqa: PLR0913  # the model and its label, then each optional 
     and slots, ADR-046); ``model_id`` is that host's label, which logs and records name. With
     ``switched`` its tools follow the registry switches; otherwise it keeps ``tools`` and ``skills``.
     ``inspect`` lets the Board's chat look inside a workspace, each look recorded first (ADR-039);
-    without it the Board's chat reads summaries only.
+    without it the Board's chat reads summaries only. ``advice`` gives a project's chat that project's
+    lessons for email replies (ADR-050 slice 2).
     """
     try:
         client = connect()
@@ -187,8 +203,8 @@ def model_chat(  # noqa: PLR0913  # the model and its label, then each optional 
         print("  Use the local model server, e.g. http://127.0.0.1:8766, or your model host's https address")
         return None
     if switched is not None:
-        return SwitchedChat(client, switched, inspect, model_id=model_id)
-    return FactChat(client, model_id, tools=tools, skills=skills)
+        return SwitchedChat(client, switched, inspect, model_id=model_id, advice=advice)
+    return FactChat(client, model_id, tools=tools, skills=skills, advice=advice)
 
 
 def skill_tool(

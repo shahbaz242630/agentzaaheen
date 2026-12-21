@@ -1,28 +1,36 @@
-"""Lessons agents learn from "Not important" marks: proposed by code, decided by a person (ADR-050 slice 1).
+"""Lessons agents learn from people's corrections: proposed by code, decided by a person (ADR-050 slices 1-2).
 
 Nothing becomes active on its own. :class:`LessonDesk`:
 
-- :meth:`~LessonDesk.round` (the daily job, one workspace): proposes new **candidates**, at most
-  :data:`NEW_PER_WEEK` a week, and re-checks the active ones
-  (:func:`~agentzaaheen.core.policy.lesson_round.daily_round`);
-- owners and admins read the lessons and their evidence (``READ_EMAIL_DRAFT``: the card shows sender
-  domains and the emails' subjects) and decide (``MARK_EMAIL``: accept, with or without an edit, set
-  aside, switch off, switch on, delete, export); members may not. No passkey: slice 1 makes only
-  ``trusted`` lessons, and a lesson only *suggests*. Accept and switch on re-check the threshold first
-  (``lesson.evidence_gone``). An edited sentence passes :func:`text_problem` (300 characters, no control
-  characters, no links, no email address or other customer detail, none of our customers' names: G24);
+- :meth:`~LessonDesk.round` (the daily job, one workspace): proposes new **candidates** from "Not important"
+  marks (:func:`~agentzaaheen.core.policy.lesson_round.daily_round`) and from corrected work: edited and
+  turned-down drafts, chain results sent back
+  (:func:`~agentzaaheen.core.policy.lesson_work_round.work_round`),
+  at most :data:`NEW_PER_WEEK` a week together, and re-checks the active ones;
+- owners and admins read the lessons and their evidence (``READ_EMAIL_DRAFT``: the cards show sender domains,
+  the emails' subjects and the drafts' words) and decide (``MARK_EMAIL``: accept, with or without an edit,
+  set aside, switch off, switch on, delete, export, and **teach** a lesson of their own); members may not.
+  Accept and switch on re-check the threshold first (``lesson.evidence_gone``). An edited or taught sentence
+  passes :func:`text_problem` (300 characters, no control characters, no links, no email address or other
+  customer detail, none of our customers' names: G24);
+- an **untrusted** lesson (a Board reviewer's words, copied) is accepted by the owner only, with their own
+  passkey for exactly that lesson and sentence (``ACCEPT_UNTRUSTED_LESSON``: ``lesson.owner_passkey``,
+  ``lesson.needs_passkey``); switching one back on is the owner's too (no passkey: it was signed once);
 - :meth:`~LessonDesk.dismiss` records "Not this one" on a suggestion.
 
 Every change, and every refusal, is audited (``lesson.*``) and said in plain words, with codes and counts
-only: never an address, a domain or a subject.
+only: never an address, a domain, a subject or a draft's words.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.llm_gateway import KnownNames, NameSource, customer_details_in
@@ -30,15 +38,26 @@ from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.lesson_round import NEW_PER_WEEK, SYSTEM, RoundDone, daily_round
-from agentzaaheen.core.policy.principal import Principal
+from agentzaaheen.core.policy.lesson_work_round import work_round
+from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, WorkspaceRow
-from agentzaaheen.core.store.lesson_groups import groups_of
+from agentzaaheen.core.store.lesson_groups import KIND, groups_of
+from agentzaaheen.core.store.lesson_work import LessonWork, WorkItem
 from agentzaaheen.core.store.lessons import EvidenceRow, Lesson, Lessons, LessonStatus
+from agentzaaheen.core.store.work_groups import (
+    EMAIL_REPLY,
+    PERSON_TAUGHT,
+    ROLE_PREFIX,
+    WORK_KINDS,
+    applies_label,
+    work_groups,
+)
 
 MAX_TEXT = 300
-READ = Operation.READ_EMAIL_DRAFT  # the card shows sender domains, the evidence the emails' subjects
-DECIDE = Operation.MARK_EMAIL  # a lesson only suggests a mark: deciding one is a marker's (an admin's)
+READ = Operation.READ_EMAIL_DRAFT  # the cards show sender domains, the evidence emails' subjects and drafts
+DECIDE = Operation.MARK_EMAIL  # a lesson only advises: deciding one is a marker's (an admin's)
+UNTRUSTED = Operation.ACCEPT_UNTRUSTED_LESSON  # the owner's, with their passkey
 
 
 class LessonVerdict(StrEnum):
@@ -48,8 +67,11 @@ class LessonVerdict(StrEnum):
     NOT_ALLOWED = "lesson.not_allowed"  # owners and admins only
     UNKNOWN = "lesson.unknown"
     WRONG_STATUS = "lesson.wrong_status"  # e.g. accepting a lesson that is not a candidate
-    EVIDENCE_GONE = "lesson.evidence_gone"  # below the threshold now: marks were taken back or contradicted
+    EVIDENCE_GONE = "lesson.evidence_gone"  # below the threshold now: taken back or contradicted
     TEXT_REFUSED = "lesson.text_refused"
+    OWNER_PASSKEY = "lesson.owner_passkey"  # an untrusted lesson: the owner's to accept or switch on
+    NEEDS_PASSKEY = "lesson.needs_passkey"  # sign exactly this acceptance with your passkey, then send again
+    UNKNOWN_ROLE = "lesson.unknown_role"  # who a taught lesson is for is not an agent role of this project
 
 
 @dataclass(frozen=True)
@@ -58,6 +80,32 @@ class Decided:
 
     verdict: LessonVerdict
     lesson: Lesson | None = None
+
+
+@dataclass(frozen=True)
+class RoleChoice:
+    """Who a lesson can be for in a project: an agent role or the chat's email replies, in plain words."""
+
+    applies_to: str
+    label: str
+
+
+class LessonSigner(Protocol):
+    """A person's own passkey signing one exact change (``PasskeyApprovals`` in real use)."""
+
+    async def step_up_options(self, purpose: str, by: Principal | None = None) -> dict[str, object]:
+        """Options to sign exactly ``purpose``, offering only ``by``'s own passkeys."""
+        ...
+
+    async def step_up(self, purpose: str, answer: dict[str, object], *, by: Principal) -> datetime | None:
+        """When ``by``'s good signature for exactly ``purpose`` was checked, or ``None``."""
+        ...
+
+
+def accept_purpose(lesson_id: UUID, text: str | None) -> str:
+    """The challenge's purpose: accepting this lesson with exactly this sentence (``None``: kept as it is)."""
+    said = hashlib.sha256(("" if text is None else text).encode("utf-8")).hexdigest()
+    return f"step:lesson:accept:{lesson_id}:{said}"
 
 
 def text_problem(text: str, names: KnownNames | None = None) -> str | None:
@@ -79,8 +127,14 @@ def text_problem(text: str, names: KnownNames | None = None) -> str | None:
     return None
 
 
+def taught_hash(applies_to: str, lesson_id: UUID) -> str:
+    """A taught lesson's ``group_hash``: its own (a person may teach many lessons to one role)."""
+    canonical = json.dumps([PERSON_TAUGHT, applies_to, str(lesson_id)], separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class LessonDesk:
-    """One tenant's lessons: proposed by the daily round, decided by owners and admins."""
+    """One tenant's lessons: proposed by the daily round, decided (or taught) by owners and admins."""
 
     def __init__(
         self,
@@ -89,11 +143,13 @@ class LessonDesk:
         *,
         clock: Callable[[], datetime],
         names: Callable[[], Awaitable[NameSource | None]] | None = None,
+        passkeys: Callable[[], Awaitable[LessonSigner]] | None = None,
     ) -> None:
         self._database = database
         self._tenant = tenant_id
         self._clock = clock
         self._names = names
+        self._passkeys = passkeys
         self._log = get_logger("agentzaaheen.lessons")
 
     def may_read(self, principal: Principal) -> bool:
@@ -101,7 +157,7 @@ class LessonDesk:
         return self._may(principal, READ)
 
     def may_decide(self, principal: Principal) -> bool:
-        """Whether this person may accept, set aside, switch off or on, delete and export."""
+        """Whether this person may accept, set aside, switch off or on, delete, export and teach."""
         return self._may(principal, READ) and self._may(principal, DECIDE)
 
     def _may(self, principal: Principal, operation: Operation) -> bool:
@@ -112,6 +168,9 @@ class LessonDesk:
         db = await self._database()
         return Lessons(db.scoped(self._tenant, workspace_id)), Ledger(db, self._tenant)
 
+    async def _work(self, workspace_id: UUID) -> LessonWork:
+        return LessonWork((await self._database()).scoped(self._tenant, workspace_id))
+
     # ---- reading ---------------------------------------------------------------------------------------
 
     async def listed(self, workspace_id: UUID, principal: Principal) -> list[Lesson] | None:
@@ -121,16 +180,24 @@ class LessonDesk:
         rows, _ = await self._rows(workspace_id)
         return await rows.listed()
 
+    async def roles(self, workspace_id: UUID) -> list[RoleChoice]:
+        """Who a lesson can be for here: each agent role (in name order), then the chat's email replies."""
+        found = [f"{ROLE_PREFIX}{role}" for role in await (await self._work(workspace_id)).roles()]
+        return [RoleChoice(x, applies_label(x) or x) for x in (*found, EMAIL_REPLY)]
+
     async def evidence(
         self, workspace_id: UUID, principal: Principal, lesson_id: UUID
-    ) -> tuple[LessonVerdict, list[EvidenceRow]]:
-        """The marked emails behind a lesson, for an owner or admin."""
+    ) -> tuple[LessonVerdict, Sequence[EvidenceRow | WorkItem]]:
+        """What a lesson stands on: the marked emails, or the corrections of work (none for a taught one)."""
         if not self.may_read(principal):
             return LessonVerdict.NOT_ALLOWED, []
         rows, _ = await self._rows(workspace_id)
-        if await rows.one(lesson_id) is None:
+        lesson = await rows.one(lesson_id)
+        if lesson is None:
             return LessonVerdict.UNKNOWN, []
-        return LessonVerdict.DONE, await rows.evidence(lesson_id)
+        if lesson.kind == KIND:
+            return LessonVerdict.DONE, await rows.evidence(lesson_id)
+        return LessonVerdict.DONE, await (await self._work(workspace_id)).evidence(lesson_id)
 
     async def export(self, workspace_id: UUID, principal: Principal) -> list[Lesson] | None:
         """Every lesson, to keep as a file (audited ``lesson.exported``); ``None`` for anyone else."""
@@ -146,16 +213,68 @@ class LessonDesk:
 
     # ---- deciding --------------------------------------------------------------------------------------
 
-    async def accept(
+    async def accept_options(
         self, workspace_id: UUID, principal: Principal, lesson_id: UUID, text: str | None
+    ) -> tuple[LessonVerdict, dict[str, object]]:
+        """Options for the owner's own passkey to accept exactly this lesson with exactly this sentence.
+
+        A trusted lesson needs none (``{}``). Anyone but the owner: ``lesson.owner_passkey``.
+        """
+        rows, _ = await self._rows(workspace_id)
+        lesson = await rows.one(lesson_id) if self.may_decide(principal) else None
+        if not self.may_decide(principal):
+            return LessonVerdict.NOT_ALLOWED, {}
+        if lesson is None:
+            return LessonVerdict.UNKNOWN, {}
+        if lesson.trust != "untrusted":
+            return LessonVerdict.DONE, {}
+        if self._passkeys is None or not may_on_dashboard(principal.role, UNTRUSTED, self._clock()):
+            return LessonVerdict.OWNER_PASSKEY, {}
+        cleaned = None if text is None else text.strip()
+        signer = await self._passkeys()
+        options = await signer.step_up_options(accept_purpose(lesson_id, cleaned), by=principal)
+        return LessonVerdict.DONE, options
+
+    async def accept(
+        self,
+        workspace_id: UUID,
+        principal: Principal,
+        lesson_id: UUID,
+        text: str | None,
+        credential: dict[str, object] | None = None,
     ) -> Decided:
-        """Make a candidate active, with its sentence kept or edited; the threshold is re-checked first."""
+        """Make a candidate active, with its sentence kept or edited; the threshold is re-checked first.
+
+        An untrusted one needs the owner, with their passkey for exactly this sentence (``credential``).
+        """
         text = None if text is None else text.strip()
         problem = None if text is None else await self._text_problem(text)
+
+        async def signed(lesson: Lesson) -> LessonVerdict | datetime | None:
+            if lesson.trust != "untrusted":
+                return None
+            return await self._owner_signed(principal, accept_purpose(lesson.id, text), credential)
+
         return await self._decide(
             workspace_id, principal, lesson_id, action="lesson.accepted", to="active",
-            allowed_from=("candidate",), recheck=True, text=text, problem=problem,
+            allowed_from=("candidate",), recheck=True, text=text, problem=problem, sign=signed,
         )  # fmt: skip
+
+    async def _owner_signed(
+        self, principal: Principal, purpose: str, credential: dict[str, object] | None
+    ) -> LessonVerdict | datetime:
+        """When the owner's own passkey signed exactly ``purpose`` just now, or why not."""
+        if self._passkeys is None or not may_on_dashboard(principal.role, UNTRUSTED, self._clock()):
+            return LessonVerdict.OWNER_PASSKEY
+        if credential is None:
+            return LessonVerdict.NEEDS_PASSKEY
+        at = await (await self._passkeys()).step_up(purpose, credential, by=principal)
+        if at is None:
+            return LessonVerdict.NEEDS_PASSKEY
+        allowed = authorize(
+            principal.role, UNTRUSTED, Channel.DASHBOARD, step_up_at=at, now=max(self._clock(), at)
+        ).allowed
+        return at if allowed else LessonVerdict.OWNER_PASSKEY
 
     async def set_aside(self, workspace_id: UUID, principal: Principal, lesson_id: UUID) -> Decided:
         """Set a lesson aside: its group is never proposed again (also how a lesson is retired)."""
@@ -165,7 +284,7 @@ class LessonDesk:
         )  # fmt: skip
 
     async def switch_off(self, workspace_id: UUID, principal: Principal, lesson_id: UUID) -> Decided:
-        """Stop an active lesson's suggestions at once."""
+        """Stop an active lesson at once."""
         return await self._decide(
             workspace_id,
             principal,
@@ -176,10 +295,15 @@ class LessonDesk:
         )
 
     async def switch_on(self, workspace_id: UUID, principal: Principal, lesson_id: UUID) -> Decided:
-        """Turn a switched-off lesson back on; the threshold is re-checked first."""
+        """Turn a switched-off lesson back on (an untrusted one: the owner); the threshold is re-checked."""
+
+        async def owner(lesson: Lesson) -> LessonVerdict | None:
+            owners = may_on_dashboard(principal.role, UNTRUSTED, self._clock())
+            return LessonVerdict.OWNER_PASSKEY if lesson.trust == "untrusted" and not owners else None
+
         return await self._decide(
             workspace_id, principal, lesson_id, action="lesson.switched_on", to="active",
-            allowed_from=("off",), recheck=True,
+            allowed_from=("off",), recheck=True, sign=owner,
         )  # fmt: skip
 
     async def _decide(  # noqa: PLR0913  # where, who, which, the action and its move, then the checks
@@ -194,18 +318,26 @@ class LessonDesk:
         recheck: bool = False,
         text: str | None = None,
         problem: str | None = None,
+        sign: Callable[[Lesson], Awaitable[LessonVerdict | datetime | None]] | None = None,
     ) -> Decided:
         rows, ledger = await self._rows(workspace_id)
         now, actor = self._clock(), principal.actor
         lesson = await rows.one(lesson_id) if self.may_decide(principal) else None
-        verdict = await self._refusal(principal, rows, lesson, allowed_from, recheck=recheck, problem=problem)
+        verdict = self._refusal(principal, lesson, allowed_from, problem=problem)
+        step_up_at = None
+        if verdict is LessonVerdict.DONE and lesson is not None and sign is not None:
+            signed = await sign(lesson)
+            verdict = signed if isinstance(signed, LessonVerdict) else verdict
+            step_up_at = signed if isinstance(signed, datetime) else None
+        if verdict is LessonVerdict.DONE and lesson is not None and recheck:
+            verdict = await self._recheck(workspace_id, rows, lesson)
         if verdict is LessonVerdict.DONE and lesson is not None:
             drafts = [self._draft(action, actor, workspace_id, lesson_id, verdict)]
             if text is not None and text != lesson.text:
                 drafts.append(self._draft("lesson.edited", actor, workspace_id, lesson_id, verdict))
             moved = await rows.move(
                 lesson_id, to=to, allowed_from=allowed_from, by=actor, at=now, text=text,
-                audits=[ledger.chained(d) for d in drafts],
+                step_up_at=step_up_at, audits=[ledger.chained(d) for d in drafts],
             )  # fmt: skip
             verdict = LessonVerdict.DONE if moved else LessonVerdict.WRONG_STATUS
         if verdict is not LessonVerdict.DONE:
@@ -214,14 +346,12 @@ class LessonDesk:
         self._said(action.removeprefix("lesson."), actor, workspace_id, verdict)
         return Decided(verdict, await rows.one(lesson_id) if verdict is LessonVerdict.DONE else lesson)
 
-    async def _refusal(  # noqa: PLR0911, PLR0913  # one return per refusal, in the order they are checked
+    def _refusal(
         self,
         principal: Principal,
-        rows: Lessons,
         lesson: Lesson | None,
         allowed_from: Sequence[LessonStatus],
         *,
-        recheck: bool,
         problem: str | None,
     ) -> LessonVerdict:
         if not self.may_decide(principal):
@@ -232,16 +362,53 @@ class LessonDesk:
             return LessonVerdict.WRONG_STATUS
         if problem is not None:
             return LessonVerdict.TEXT_REFUSED
-        if not recheck:
-            return LessonVerdict.DONE
-        group = groups_of(await rows.facts()).get(lesson.group_hash)
-        if group is None or not group.qualifies:
-            return LessonVerdict.EVIDENCE_GONE
-        await rows.add_evidence(lesson.id, (f.message_id for f in group.evidence))
         return LessonVerdict.DONE
 
+    async def _recheck(self, workspace_id: UUID, rows: Lessons, lesson: Lesson) -> LessonVerdict:
+        """Whether the evidence still holds (and it is kept up to date); a taught lesson stands on its own."""
+        if lesson.kind == KIND:
+            group = groups_of(await rows.facts()).get(lesson.group_hash)
+            if group is None or not group.qualifies:
+                return LessonVerdict.EVIDENCE_GONE
+            await rows.add_evidence(lesson.id, (f.message_id for f in group.evidence))
+        elif lesson.kind in WORK_KINDS:
+            work = await self._work(workspace_id)
+            found = work_groups(await work.facts()).get(lesson.group_hash)
+            if found is None or not found.qualifies:
+                return LessonVerdict.EVIDENCE_GONE
+            await work.add_evidence(lesson.id, found.evidence)
+        return LessonVerdict.DONE
+
+    async def teach(self, workspace_id: UUID, principal: Principal, applies_to: str, text: str) -> Decided:
+        """A person's own lesson for one role (or the chat's email replies): active at once, trusted."""
+        text, actor = text.strip(), principal.actor
+        lesson_id = uuid4()
+        _, ledger = await self._rows(workspace_id)
+        problem: str | None = None
+        if not self.may_decide(principal):
+            verdict = LessonVerdict.NOT_ALLOWED
+        elif applies_to not in {r.applies_to for r in await self.roles(workspace_id)}:
+            verdict = LessonVerdict.UNKNOWN_ROLE
+        else:
+            problem = await self._text_problem(text)
+            verdict = LessonVerdict.DONE if problem is None else LessonVerdict.TEXT_REFUSED
+        if verdict is LessonVerdict.DONE:
+            entry = ledger.chained(self._draft("lesson.taught", actor, workspace_id, lesson_id, verdict))
+            await (await self._work(workspace_id)).teach(
+                lesson_id, taught_hash(applies_to, lesson_id), applies_to, text, by=actor, at=self._clock(),
+                audit=entry,
+            )  # fmt: skip
+        else:
+            extra = {"problem": problem} if problem is not None else {}
+            await ledger.record(self._draft("lesson.taught", actor, workspace_id, None, verdict, **extra))
+        self._said("taught", actor, workspace_id, verdict)
+        if verdict is not LessonVerdict.DONE:
+            return Decided(verdict)
+        rows, _ = await self._rows(workspace_id)
+        return Decided(verdict, await rows.one(lesson_id))
+
     async def delete(self, workspace_id: UUID, principal: Principal, lesson_id: UUID) -> LessonVerdict:
-        """Delete a lesson with its evidence and uses (audited ``lesson.deleted``)."""
+        """Delete a lesson with its evidence, uses and runs (audited ``lesson.deleted``)."""
         rows, ledger = await self._rows(workspace_id)
         actor = principal.actor
         verdict = LessonVerdict.DONE if self.may_decide(principal) else LessonVerdict.NOT_ALLOWED
@@ -288,7 +455,7 @@ class LessonDesk:
             try:
                 source = await self._names()
                 names = None if source is None else await source.known_names()
-            except Exception:  # noqa: BLE001  # without the list the edit cannot be checked: refuse it
+            except Exception:  # noqa: BLE001  # without the list the text cannot be checked: refuse it
                 say(self._log, "lesson_names_unreadable")
                 return "names_unreadable"
         return text_problem(text, names)
@@ -296,7 +463,7 @@ class LessonDesk:
     # ---- the daily round -------------------------------------------------------------------------------
 
     async def round(self, workspace_id: UUID, slug: str) -> RoundDone:
-        """One workspace's daily round (:func:`~agentzaaheen.core.policy.lesson_round.daily_round`).
+        """One workspace's daily round: the email lessons, then the lessons from corrected work.
 
         ``slug`` is the workspace's address, so the log line names the project in plain words.
         """
@@ -305,11 +472,23 @@ class LessonDesk:
         def entry(action: str, lesson_id: UUID, /, **details: int) -> AuditDraft:
             return self._draft(action, SYSTEM, workspace_id, lesson_id, LessonVerdict.DONE, **details)
 
-        done = await daily_round(rows, ledger, self._clock(), entry)
+        now = self._clock()
+        email = await daily_round(rows, ledger, now, entry)
+        work = await work_round(rows, await self._work(workspace_id), ledger, now, entry, self._text_problem)
+        done = RoundDone(
+            email.proposed + work.proposed,
+            email.back_to_candidate + work.back_to_candidate,
+            email.retire_suggested + work.retire_suggested,
+        )
         say(
             self._log, "lesson_round_done", project=slug, project_id=str(workspace_id), count=done.proposed,
             removed=done.back_to_candidate, checked=done.retire_suggested,
         )  # fmt: skip
+        if work.helped or work.contradicted:
+            say(
+                self._log, "lesson_runs_counted", project=slug, project_id=str(workspace_id),
+                count=work.helped, removed=work.contradicted,
+            )  # fmt: skip
         return done
 
     async def round_all(self, workspaces: Sequence[WorkspaceRow]) -> int:
@@ -360,7 +539,11 @@ __all__ = [
     "NEW_PER_WEEK",
     "Decided",
     "LessonDesk",
+    "LessonSigner",
     "LessonVerdict",
+    "RoleChoice",
     "RoundDone",
+    "accept_purpose",
+    "taught_hash",
     "text_problem",
 ]

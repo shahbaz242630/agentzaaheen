@@ -110,6 +110,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
 RETURNING id
 """
+# An edit: the new proposal names the one it replaced (0073), written with that one's rejection.
+_INSERT_REPLACEMENT = """
+INSERT INTO agentzaaheen.actions (id, tenant_id, project_id, run_id, tool, level, payload, target_kind,
+    target_ref,
+    data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
+    outcome, replaces_action_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+"""
 _SELECT_ACTION = """
 SELECT id, tenant_id, project_id, run_id, tool, level, payload, target_kind, target_ref,
     data_classes, leak_check_passed, idempotency_key, status, approved_by, approved_at, tainted, finished_at,
@@ -348,6 +356,19 @@ class Records:
         values = _values(action, _ACTION_COLUMNS, frozenset({"payload"}))
         async with self._scope.write("a proposed action") as conn:
             return written(await conn.fetchval(_INSERT_ACTION, *values))
+
+    async def replace_action(self, action: Action, replaced: UUID, *, at: datetime) -> bool:
+        """Keep ``action`` in place of ``replaced`` (an edit, 0073): the old one is rejected, both or neither.
+
+        False when ``replaced`` is no longer waiting (decided, or replaced already): nothing is kept.
+        """
+        require_aware(at)
+        values = _values(action, _ACTION_COLUMNS, frozenset({"payload"}))
+        async with self._scope.write("a proposal replaced by an edit") as conn:
+            if await conn.fetchval(_REJECT_ACTION, *self._key, replaced, at) is None:
+                return written(None)
+            await conn.execute(_INSERT_REPLACEMENT, *values, replaced)
+        return True
 
     async def get_action(self, action_id: UUID) -> Action | None:
         """One action, or None."""

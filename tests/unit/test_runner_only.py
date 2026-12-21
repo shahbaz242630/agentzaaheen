@@ -39,6 +39,7 @@ def _ticket(seal: object) -> RunTicket:
         door=None,
         board=(),
         seat=SYSTEM_SEAT,
+        lessons=(),
         seal=seal,
     )
 

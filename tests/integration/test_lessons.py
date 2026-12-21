@@ -29,7 +29,7 @@ from agentzaaheen.core.store.email import EmailMessages
 from agentzaaheen.core.store.email_marks import EmailMark, EmailMarks
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 from agentzaaheen.core.store.lesson_groups import groups_of, held_out
-from agentzaaheen.core.store.lessons import Lesson, Lessons
+from agentzaaheen.core.store.lessons import EvidenceRow, Lesson, Lessons
 from tests.fixtures.principals import ADMIN, MEMBER, OWNER
 from tests.integration.conftest import ScratchDb, open_db, run
 from tests.integration.test_email_sends import (
@@ -173,7 +173,8 @@ def test_three_clicks_on_two_days_propose_one_candidate_and_never_from_severe_ma
             assert "example" not in one.text
             assert (await lessons.round(SHOP, "shop")).proposed == 0  # one lesson per group
             verdict, rows = await lessons.evidence(SHOP, ADMIN, one.id)
-            assert (verdict, {r.message_id for r in rows}) == (LessonVerdict.DONE, {*emails, third})
+            marked = {r.message_id for r in rows if isinstance(r, EvidenceRow)}
+            assert (verdict, marked) == (LessonVerdict.DONE, {*emails, third})
             assert await _actions(db) == ["lesson.proposed"]
             # Next door sees nothing of it (the wall).
             assert await Lessons(db.scoped(TENANT, NEXT_DOOR)).listed() == []
