@@ -1,4 +1,4 @@
-import { FlaskConical } from "lucide-react";
+import { FlaskConical, Info } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { api, type Card, type ProjectDetail, type RegistryPage, type Tone } from "../api";
@@ -234,6 +234,8 @@ export function WorkspaceView({
 
 function Overview({ detail }: { detail: ProjectDetail }) {
   const { project, cards } = detail;
+  const waiting = cards.filter((card) => !card.connected && !card.sample);
+  const shownCards = cards.filter((card) => card.connected || card.sample);
   return (
     <div className="flex flex-col gap-3">
       <Alerts cards={cards} />
@@ -245,11 +247,23 @@ function Overview({ detail }: { detail: ProjectDetail }) {
             : "Cards marked Sample data use made-up numbers. The others are real."}
         </p>
       )}
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-3">
-        {cards.map((card) => (
-          <CardView key={card.id} card={card} />
-        ))}
-      </div>
+      {shownCards.length > 0 && (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-3">
+          {shownCards.map((card) => (
+            <CardView key={card.id} card={card} />
+          ))}
+        </div>
+      )}
+      {/* Services offered but never connected: one line, not a card each (live test, 21 Dec). */}
+      {waiting.length > 0 && (
+        <p className="flex items-start gap-2 rounded-lg border border-line bg-panel px-3.5 py-2.5 text-[13px] text-body shadow-panel">
+          <Info className="mt-0.5 size-3.5 shrink-0 text-info" strokeWidth={1.8} aria-hidden="true" />
+          <span>
+            Not connected yet: {waiting.map((card) => card.title).join(", ")}. Connect them on the Customize page to
+            see their live numbers.
+          </span>
+        </p>
+      )}
       {/* What the agents learned from the Not important marks (ADR-050): owners and admins only. */}
       <LearnedPanel key={`learned-${project.id}`} slug={project.id} />
       {/* What went down, came back and changed colour today (V1 review 5); keyed so another project's never shows. */}
@@ -259,6 +273,7 @@ function Overview({ detail }: { detail: ProjectDetail }) {
 }
 
 // Whether this workspace has a connected mailbox: ``null`` while unknown or if the list could not be read.
+// The Email tab shows when the project has a mailbox, or still keeps emails (one disconnected, or a demo project).
 function useMailbox(slug: string): boolean | null {
   const [has, setHas] = useState<{ slug: string; has: boolean | null }>({ slug, has: null });
   useEffect(() => {
@@ -266,7 +281,18 @@ function useMailbox(slug: string): boolean | null {
     api.connections().then(
       (page) => {
         const mine = page.projects.find((p) => p.slug === slug);
-        if (live) setHas({ slug, has: mine?.services.some((s) => s.mailbox != null) ?? false });
+        if (mine?.services.some((s) => s.mailbox != null)) {
+          if (live) setHas({ slug, has: true });
+          return;
+        }
+        api.emailsRecent(slug).then(
+          (recent) => {
+            if (live) setHas({ slug, has: recent.total > 0 });
+          },
+          () => {
+            if (live) setHas({ slug, has: false });
+          },
+        );
       },
       () => {
         if (live) setHas({ slug, has: null });

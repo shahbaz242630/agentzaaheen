@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Lesson, ProjectDetail, Proposal } from "../api";
+import type { Card, Lesson, ProjectDetail, Proposal } from "../api";
 import { type Tab, WorkspaceView } from "./WorkspaceView";
 
 const DETAIL: ProjectDetail = {
@@ -11,9 +11,16 @@ const DETAIL: ProjectDetail = {
   cards: [],
 };
 
-function Harness({ start = "overview" }: { start?: Tab }) {
+function Harness({ start = "overview", detail = DETAIL }: { start?: Tab; detail?: ProjectDetail }) {
   const [tab, setTab] = useState<Tab>(start);
-  return <WorkspaceView detail={DETAIL} registry={null} tab={tab} onTab={setTab} onRemoved={() => undefined} />;
+  return <WorkspaceView detail={detail} registry={null} tab={tab} onTab={setTab} onRemoved={() => undefined} />;
+}
+
+function card(id: string, title: string, connected: boolean): Card {
+  return {
+    id, title, source: title, freshness: connected ? "fresh" : "never", last_success_at: null, sample: false,
+    connected, metrics: [], entries: [],
+  };  // prettier-ignore
 }
 
 beforeEach(() => {
@@ -48,6 +55,40 @@ describe("a project's header and tabs", () => {
       "Messages",
       "Folders",
     ]);
+  });
+
+  it("folds services never connected into one line under the connected cards", () => {
+    const cards = [card("pay", "Paddle", false), card("code", "GitHub", true), card("up", "Uptime", false)];
+    render(<Harness detail={{ ...DETAIL, cards }} />);
+    expect(screen.getByRole("article", { name: "GitHub" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Paddle" })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/^Not connected yet: Paddle, Uptime\. Connect them on the Customize page/),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    [3, true],
+    [0, false],
+  ])("shows Email without a mailbox only while the project keeps emails (%i kept)", async (total, shown) => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/connections")
+        return Promise.resolve(
+          Response.json({ available: true, projects: [{ slug: "shop", name: "Shop", services: [] }] }),
+        );
+      if (url === "/api/workspaces/shop/emails/recent/read")
+        return Promise.resolve(Response.json({ may_read: true, may_write: true, window_days: 7, total, rows: [] }));
+      return Promise.resolve(new Response("{}", { status: 500 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Harness />);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith("/api/workspaces/shop/emails/recent/read", expect.anything());
+    });
+    await new Promise((settle) => setTimeout(settle, 20)); // the answer lands before the tabs are read
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("tab", { name: "Email" }) !== null).toBe(shown);
+    });
   });
 
   it("moves between tabs with the arrow keys, Home and End", async () => {

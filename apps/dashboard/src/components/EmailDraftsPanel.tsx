@@ -85,7 +85,7 @@ function heldWhy(hits: readonly string[], checkOn: boolean | null | undefined, n
     .join(", ");
 }
 
-const TEXT = "overflow-x-auto rounded-md border border-line bg-well px-3 py-2.5 text-[13px] whitespace-pre-wrap text-body";
+const TEXT = "rounded-md border border-line bg-well px-3 py-2.5 text-[13px] wrap-anywhere whitespace-pre-wrap text-body";
 
 interface Props {
   slug: string;

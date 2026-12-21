@@ -93,7 +93,7 @@ export function ChatAskCard({ ask }: { ask: ChatAsk }) {
       {ask.quote != null && (
         <section aria-label="The exact text" className="flex flex-col gap-1">
           <p className="text-xs text-muted">Exactly as it would be kept:</p>
-          <pre className="max-h-64 overflow-auto rounded border border-line bg-well px-2.5 py-2 font-sans text-[13px] whitespace-pre-wrap text-ink">
+          <pre className="max-h-64 overflow-auto rounded border border-line bg-well px-2.5 py-2 font-sans text-[13px] wrap-anywhere whitespace-pre-wrap text-ink">
             {ask.quote}
           </pre>
         </section>
