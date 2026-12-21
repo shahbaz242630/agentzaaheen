@@ -273,6 +273,7 @@ function Overview({ detail }: { detail: ProjectDetail }) {
 }
 
 // Whether this workspace has a connected mailbox: ``null`` while unknown or if the list could not be read.
+// The Email tab shows when the project has a mailbox, or still keeps emails (one disconnected, or a demo project).
 function useMailbox(slug: string): boolean | null {
   const [has, setHas] = useState<{ slug: string; has: boolean | null }>({ slug, has: null });
   useEffect(() => {
@@ -280,7 +281,18 @@ function useMailbox(slug: string): boolean | null {
     api.connections().then(
       (page) => {
         const mine = page.projects.find((p) => p.slug === slug);
-        if (live) setHas({ slug, has: mine?.services.some((s) => s.mailbox != null) ?? false });
+        if (mine?.services.some((s) => s.mailbox != null)) {
+          if (live) setHas({ slug, has: true });
+          return;
+        }
+        api.emailsRecent(slug).then(
+          (recent) => {
+            if (live) setHas({ slug, has: recent.total > 0 });
+          },
+          () => {
+            if (live) setHas({ slug, has: false });
+          },
+        );
       },
       () => {
         if (live) setHas({ slug, has: null });

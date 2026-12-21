@@ -67,6 +67,30 @@ describe("a project's header and tabs", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    [3, true],
+    [0, false],
+  ])("shows Email without a mailbox only while the project keeps emails (%i kept)", async (total, shown) => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/connections")
+        return Promise.resolve(
+          Response.json({ available: true, projects: [{ slug: "shop", name: "Shop", services: [] }] }),
+        );
+      if (url === "/api/workspaces/shop/emails/recent/read")
+        return Promise.resolve(Response.json({ may_read: true, may_write: true, window_days: 7, total, rows: [] }));
+      return Promise.resolve(new Response("{}", { status: 500 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Harness />);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith("/api/workspaces/shop/emails/recent/read", expect.anything());
+    });
+    await new Promise((settle) => setTimeout(settle, 20)); // the answer lands before the tabs are read
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("tab", { name: "Email" }) !== null).toBe(shown);
+    });
+  });
+
   it("moves between tabs with the arrow keys, Home and End", async () => {
     render(<Harness />);
     const overview = screen.getByRole("tab", { name: "Overview" });
