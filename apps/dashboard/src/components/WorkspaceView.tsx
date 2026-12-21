@@ -1,7 +1,7 @@
 import { FlaskConical, Info } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
-import { api, type Card, type ProjectDetail, type RegistryPage, type Tone } from "../api";
+import { api, type Card, type EmailsWaiting, type ProjectDetail, type RegistryPage, type Tone } from "../api";
 import { AgentsPanel } from "./AgentsPanel";
 import { BoardPanel, useAsking } from "./BoardPanel";
 import { BuiltWith, WatchChip } from "./BuiltWith";
@@ -79,6 +79,10 @@ export function WorkspaceView({
   // Agents asking you something on the Messages tab (12 Dec): its own count, like Proposals.
   const { asking, setAsking } = useAsking(project.id);
   const askingNow = asking ?? 0;
+  // The header's "waiting for you" (live test, 21 Dec): emails waiting for a person, everything on Proposals and
+  // the agents' questions, as Home counts them; a read that failed or has not answered adds nothing.
+  const emails = useEmailsWaiting(project.id);
+  const waitingForYou = project.escalations + waitingNow + askingNow + (emails?.waiting ?? 0);
   // The Email tab only where a mailbox is connected (or while we cannot tell, so nothing is ever hidden by
   // an error); a page already on it keeps it.
   const shown = TABS.filter((t) => t !== "email" || hasMailbox !== false || tab === "email");
@@ -114,7 +118,7 @@ export function WorkspaceView({
             <span>
               {project.summary}
               {" · "}
-              {project.escalations === 0 ? "Nothing waiting for you" : `${String(project.escalations)} waiting for you`}
+              {waitingLine(waitingForYou, emails?.severe ?? 0)}
             </span>
             <span className="text-faint">Everything on this page belongs to {project.name} only.</span>
           </p>
@@ -303,6 +307,33 @@ function useMailbox(slug: string): boolean | null {
     };
   }, [slug]);
   return has.slug === slug ? has.has : null;
+}
+
+// The header's count of what waits for a person, and how many of its emails are severe.
+export function waitingLine(total: number, severe: number): string {
+  if (total === 0) return "Nothing waiting for you";
+  const what = `${String(total)} waiting for you`;
+  return severe > 0 ? `${what} (${String(severe)} severe)` : what;
+}
+
+// How many emails of the last 7 days wait for a person here (Home's count); ``null`` while unknown or failed.
+function useEmailsWaiting(slug: string): EmailsWaiting | null {
+  const [seen, setSeen] = useState<{ slug: string; found: EmailsWaiting | null }>({ slug, found: null });
+  useEffect(() => {
+    let live = true;
+    api.emailsWaiting(slug).then(
+      (found) => {
+        if (live) setSeen({ slug, found });
+      },
+      () => {
+        if (live) setSeen({ slug, found: null });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug]);
+  return seen.slug === slug ? seen.found : null;
 }
 
 // Open alerts at the top of Overview; nothing at all while there are none.
