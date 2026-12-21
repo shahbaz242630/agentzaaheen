@@ -13,6 +13,8 @@
    - ready: it answers the task and can be used as it is
    - needs changes: usable once the changes in your points are made
    - do not use: wrong, unsafe, or off the task
+5. Never "ready" for a result that cites no source while the task needed outside facts, or that mostly
+   says the previous step's result again in other words: at most "needs changes", with a point saying why
 
 ## A good note
 - The summary says the verdict's reason in one or two plain sentences

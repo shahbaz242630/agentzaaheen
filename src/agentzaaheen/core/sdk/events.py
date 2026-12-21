@@ -822,6 +822,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     # ADR-049 slice d: the Board reviewer's note on a finished chain run (codes and counts only, never the
     # task, the answers or the reviewer's words)
+    "board_review_capped": LogEvent(
+        "info",
+        what="The Board reviewer said ready for a chain result whose {count} answer(s) cite no web source; "
+        "code made it {verdict}.",
+        why="A last step that used web research but cites nothing, or that used no tool after another step, "
+        "may only restate what it was given: code never lets that be ready.",
+        next="An owner or admin reads the point that says why and accepts the result or sets it aside.",
+    ),
     "chain_reviewed": LogEvent(
         "info",
         what="The Board reviewer read the result of an agent chain run of {workspace} (chain run {run_id}) "
@@ -1893,6 +1901,20 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Its lessons could not be read or recorded; lessons are advice, so the run still works.",
         next="Nothing to do unless it keeps happening; then check the database is up.",
     ),
+    "past_findings_given": LogEvent(
+        "info",
+        what="The {role} agent's run in project {project_id} was shown today's date and its own {count} "
+        "newest finding(s).",
+        why="So it can judge what is recent and say what changed since its last work; its earlier findings "
+        "are a model's words, shown as information, never instructions.",
+    ),
+    "past_findings_unreadable": LogEvent(
+        "warning",
+        what="The {role} agent's run in project {project_id} went on without its earlier findings ({code}).",
+        why="Its newest findings could not be read; they are context, so the run still works, with today's "
+        "date only.",
+        next="Nothing to do unless it keeps happening; then check the database is up.",
+    ),
     "chat_lessons_given": LogEvent(
         "info",
         what="The chat in project {project} was given {count} lesson(s) for writing email replies.",
@@ -2926,6 +2948,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "(ADR-SEC-002 amendment e): an email gone, a sender removed or a role lowered since the card was "
         "shown stops it, and nothing is kept.",
         next="Ask the chat again; if the mailbox has no sender, add one on the Connectors tab first.",
+    ),
+    "chat_lesson_refused": LogEvent(
+        "info",
+        what="The chat's offer to keep a lesson was allowed, but no lesson was kept ({reason}).",
+        why="Before a lesson is kept the person's role, the agent it is for and the sentence are checked "
+        "again (ADR-050): a role lowered, an agent removed, or a sentence with a link or a customer's name "
+        "stops it, and nothing is kept.",
+        next="Ask the chat again with a plain sentence, or teach the lesson on the project's Lessons card.",
     ),
     "email_draft_decided": LogEvent(
         "info",

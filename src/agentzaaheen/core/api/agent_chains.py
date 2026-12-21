@@ -62,7 +62,7 @@ from agentzaaheen.core.policy import (
 )
 from agentzaaheen.core.policy.chain_results import ChainResults
 from agentzaaheen.core.policy.chains import ChainChange, ChainControl, ChainSchedule, ChainVerdict, ChainWords
-from agentzaaheen.core.runner.chains import RETRIED_ON, ChainCode, RunStarted
+from agentzaaheen.core.runner.chains import ChainCode, RunStarted, retried_on
 from agentzaaheen.core.scheduler.chain_schedule import day_names, days_mask, parse_time, time_text
 from agentzaaheen.core.store import AgentChain, AgentTask, ChainState, StoreError, TaskState, WorkspaceRow
 from agentzaaheen.core.store.agent_chains import MAX_NAME, MAX_STEPS, MAX_TASK, MIN_STEPS
@@ -265,7 +265,7 @@ def _between_steps(chain: AgentChain, newest: AgentTask, step: int, now: datetim
     if chain.state is not ChainState.ON or newest.finished_at is None:
         return False
     goes_on = (newest.state is TaskState.FINISHED and step + 1 < len(chain.steps)) or (
-        newest.state is TaskState.FAILED and newest.code in RETRIED_ON
+        newest.state is TaskState.FAILED and retried_on(newest.code)
     )
     return goes_on and now - newest.finished_at <= HAND_OVER_GRACE
 

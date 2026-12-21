@@ -38,6 +38,7 @@ from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger
 from agentzaaheen.core.policy.board import seat_for
 from agentzaaheen.core.runner.agent import MessageDraft
 from agentzaaheen.core.runner.leak import check_messages
+from agentzaaheen.core.runner.shape import NEEDS_A_LOOK, last_refusal, refusal_words
 from agentzaaheen.core.sdk import KNOWN_CODES, explain, get_logger, say
 from agentzaaheen.core.store import (
     AgentRows,
@@ -121,6 +122,11 @@ def finished_text(name: str, title: str | None, count: int) -> str:
 def blocked_text(name: str, code: str | None) -> str:
     """'Research is blocked: It did not run: this agent is paused. Resume the agent ...': plain words."""
     code = code or TASK_ERROR
+    last = last_refusal(code)
+    if last is not None:  # "run.needs_a_look.loop.bad_marker": the generic words, then the last refusal's
+        said = explain(NEEDS_A_LOOK)
+        why = f"Its last answer was refused: {refusal_words(last)}."
+        return f"{name} is blocked: {said.what} {why} {said.fix}"
     said = explain(code)
     named = "" if code in KNOWN_CODES else f" (code {code})"
     return f"{name} is blocked: {said.what} {said.fix}{named}"

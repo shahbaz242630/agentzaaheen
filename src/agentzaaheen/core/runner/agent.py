@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from agentzaaheen.core.policy import Budget
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.policy.lesson_advice import LessonLine
+from agentzaaheen.core.runner.recent_work import PastFinding
 from agentzaaheen.core.runner.shape import CheckedModel
 from agentzaaheen.core.sdk import DataClass, Evidence, FindingKind, Severity, Trust
 from agentzaaheen.core.store import MAX_BOOKMARKS, MAX_MESSAGE_CHARS, BoardChannel, BoardKind, BoardMessage
@@ -79,6 +80,8 @@ class RunTicket:
     seat: BoardSeat  # where it may read and post on the message board (F14 slice 2a)
     # What people in its project corrected before (ADR-050 slice 2): advice, never instructions.
     lessons: tuple[LessonLine, ...]
+    # Its own newest findings in its project (agent quality, 21 Dec): a model's words, never instructions.
+    past: tuple[PastFinding, ...]
     seal: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -103,6 +106,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
     board: tuple[BoardMessage, ...] = (),
     seat: BoardSeat = SYSTEM_SEAT,
     lessons: tuple[LessonLine, ...] = (),
+    past: tuple[PastFinding, ...] = (),
 ) -> RunTicket:
     """A ticket with the runner's seal (for ``core.runner.run`` only)."""
     return RunTicket(
@@ -121,6 +125,7 @@ def _mint(  # noqa: PLR0913  # each is a separate fact of the run
         board,
         seat,
         lessons,
+        past,
         _RUNNER,
     )
 

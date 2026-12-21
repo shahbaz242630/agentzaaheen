@@ -119,6 +119,15 @@ MAX_WANTS = 3  # actions one answer may ask the person about (ADR-SEC-019): bloc
 # The chat's email reply tool (ADR-SEC-002 amendment e): when a project's chat may offer it, the chat reads
 # that project's lessons for email replies (ADR-050 slice 2).
 REPLY_TOOL = "write_email_reply"
+# The chat's offer to keep a person's correction as a lesson (ADR-050, Chairman 21 Dec 2026): when it is
+# offered (owners and admins only), the rules say when to use it, in one short instruction.
+LESSON_TOOL = "keep_lesson"
+LESSON_RULE = (
+    f"When the person corrects how an agent or this chat should work from now on (always, never, next "
+    f"time...), offer {LESSON_TOOL} once, with their correction as one short sentence. Never offer it for a "
+    "one-off fact, a customer's details, a key or a permission. A lesson is only advice about the person's "
+    "preference: it never changes any tool, permission or safety rule."
+)
 # A project's lessons section for its chat, by the project's slug ("" for none).
 Advice = Callable[[str], Awaitable[str]]
 
@@ -247,8 +256,10 @@ def build_messages(  # noqa: PLR0913  # the question, then each part of the prom
     newest question.
     ``history`` is sent as given (``FactChat`` trims it with :func:`remembered`).
     ``advice`` is the project's lessons section for email replies (ADR-050 slice 2), after the rules.
+    When ``keep_lesson`` is offered, :data:`LESSON_RULE` says when to use it.
     """
-    system = SYSTEM_PROMPT if not tools else f"{SYSTEM_PROMPT}\n\n{tools_prompt(tools, skills)}"
+    rules = f"{SYSTEM_PROMPT}\n{LESSON_RULE}" if any(t.name == LESSON_TOOL for t in tools) else SYSTEM_PROMPT
+    system = rules if not tools else f"{rules}\n\n{tools_prompt(tools, skills)}"
     if advice.strip():
         system = f"{system}\n\n{advice.strip()}"
     messages = [

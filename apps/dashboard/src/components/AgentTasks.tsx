@@ -33,9 +33,20 @@ const ENDED: Record<string, string> = {
   "run.needs_a_look": "It kept answering in the wrong shape, so it stopped.",
   "loop.unseen_source": "It cited a link it never read, so its answer was refused.",
   "loop.unknown_tool": "It kept asking for a tool it does not have.",
+  "loop.bad_marker": "Its source numbers did not match the links it listed, so its answer was refused.",
+  "loop.no_page_opened": "It answered before opening any page it found.",
   "loop.no_model": "No model was reachable.",
   "task.interrupted": "The dashboard stopped while it worked. Give it the task again if you still need it.",
 };
+
+const NEEDS_A_LOOK = "run.needs_a_look";
+
+// "run.needs_a_look.loop.bad_marker": the last refused answer's reason when we have words for it.
+function endedWhy(code: string | null): string {
+  if (code === null) return "";
+  const last = code.startsWith(`${NEEDS_A_LOOK}.`) ? code.slice(NEEDS_A_LOOK.length + 1) : null;
+  return ENDED[code] ?? (last === null ? "" : (ENDED[last] ?? ENDED[NEEDS_A_LOOK] ?? ""));
+}
 
 export const TASK_POLL_MS = 5000;
 // Sent when ended tasks were marked seen here, so the bell in the top bar looks again at once.
@@ -227,7 +238,7 @@ function TaskRow({ task }: { task: AgentTask }) {
 
 function Result({ task }: { task: AgentTask }) {
   if (task.answers.length === 0) {
-    const why = task.code === null ? "" : (ENDED[task.code] ?? "");
+    const why = endedWhy(task.code);
     return <p className="mt-2 text-[13px] text-muted">{`No answer. ${why}`.trim()}</p>;
   }
   return (

@@ -379,9 +379,15 @@ class LessonDesk:
             await work.add_evidence(lesson.id, found.evidence)
         return LessonVerdict.DONE
 
-    async def teach(self, workspace_id: UUID, principal: Principal, applies_to: str, text: str) -> Decided:
-        """A person's own lesson for one role (or the chat's email replies): active at once, trusted."""
+    async def teach(  # where, who, for whom, the words, and how it came
+        self, workspace_id: UUID, principal: Principal, applies_to: str, text: str, *, via: str | None = None
+    ) -> Decided:
+        """A person's own lesson for one role (or the chat's email replies): active at once, trusted.
+
+        ``via`` is ``chat`` when the person allowed the chat's offer to keep it (audited with it).
+        """
         text, actor = text.strip(), principal.actor
+        how = {"via": via} if via is not None else {}
         lesson_id = uuid4()
         _, ledger = await self._rows(workspace_id)
         problem: str | None = None
@@ -393,14 +399,18 @@ class LessonDesk:
             problem = await self._text_problem(text)
             verdict = LessonVerdict.DONE if problem is None else LessonVerdict.TEXT_REFUSED
         if verdict is LessonVerdict.DONE:
-            entry = ledger.chained(self._draft("lesson.taught", actor, workspace_id, lesson_id, verdict))
+            entry = ledger.chained(
+                self._draft("lesson.taught", actor, workspace_id, lesson_id, verdict, **how)
+            )
             await (await self._work(workspace_id)).teach(
                 lesson_id, taught_hash(applies_to, lesson_id), applies_to, text, by=actor, at=self._clock(),
                 audit=entry,
             )  # fmt: skip
         else:
             extra = {"problem": problem} if problem is not None else {}
-            await ledger.record(self._draft("lesson.taught", actor, workspace_id, None, verdict, **extra))
+            await ledger.record(
+                self._draft("lesson.taught", actor, workspace_id, None, verdict, **extra, **how)
+            )
         self._said("taught", actor, workspace_id, verdict)
         if verdict is not LessonVerdict.DONE:
             return Decided(verdict)

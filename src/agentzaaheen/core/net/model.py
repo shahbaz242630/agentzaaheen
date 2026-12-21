@@ -83,7 +83,17 @@ from agentzaaheen.core.net.client import (
 from agentzaaheen.core.net.errors import NetError, NetErrorCode
 from agentzaaheen.core.net.host_gateway import HOST_GATEWAY_NAME, GatewaySource, is_this_machine, this_machine
 from agentzaaheen.core.net.public import Resolver, resolve
-from agentzaaheen.core.sdk import SourceError, elapsed_ms, get_logger, heard, say, span
+from agentzaaheen.core.sdk import (
+    ModelUsage,
+    SourceError,
+    elapsed_ms,
+    get_logger,
+    heard,
+    say,
+    span,
+    usage_of,
+    used,
+)
 
 LOOPBACK = "127.0.0.1"
 MAX_MODEL_NAME_CHARS = 200  # an upstream model name (``qwen3:8b``, ``Qwen/Qwen3-8B``), as a host row keeps it
@@ -309,6 +319,8 @@ class ModelClient:
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
+            # The last piece then carries the answer's counts (``usage``), so a local run counts its tokens.
+            "stream_options": {"include_usage": True},
         }
         host = urlsplit(self._base).hostname or ""
         started = time.monotonic()
@@ -424,8 +436,10 @@ class ModelClient:
             raise NetError(NetErrorCode.TIMEOUT, "the model took too long") from None
         except httpx.TransportError:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the model server") from None
-        answer = _first_answer(decode_object(raw))
+        payload = decode_object(raw)
+        answer = _first_answer(payload)
         heard(answer)  # a server that does not stream: the whole answer is its one piece
+        _counted(usage_of(payload))
         return answer
 
     async def _on_this_machine(self) -> None:
@@ -472,6 +486,7 @@ class ModelClient:
 async def _read_stream(response: httpx.Response, limit: int) -> str:
     """Join a streamed answer's pieces; refuse it if it is over ``limit`` bytes or never says ``[DONE]``."""
     pieces: list[str] = []
+    counts: list[ModelUsage] = []  # the counts a piece carried (the last piece, asked with include_usage)
     pending = b""
     size = 0
     async for chunk in response.aiter_bytes():
@@ -480,15 +495,23 @@ async def _read_stream(response: httpx.Response, limit: int) -> str:
             raise NetError(NetErrorCode.TOO_LARGE, "the response is over the size cap", status=200)
         *lines, pending = (pending + chunk).split(b"\n")
         for line in lines:
-            if _take_line(line.strip(), pieces):
+            if _take_line(line.strip(), pieces, counts):
+                _counted(counts[-1] if counts else None)
                 return "".join(pieces)
-    if _take_line(pending.strip(), pieces):
+    if _take_line(pending.strip(), pieces, counts):
+        _counted(counts[-1] if counts else None)
         return "".join(pieces)
     raise NetError(NetErrorCode.BAD_RESPONSE, "the answer stopped before it finished", status=200)
 
 
-def _take_line(line: bytes, pieces: list[str]) -> bool:
-    """Add one stream line's text to ``pieces``; ``True`` once the stream says ``[DONE]``.
+def _counted(usage: ModelUsage | None) -> None:
+    """Pass a whole answer's counts on (``core.sdk.used``), when its server sent them."""
+    if usage is not None:
+        used(usage)
+
+
+def _take_line(line: bytes, pieces: list[str], counts: list[ModelUsage]) -> bool:
+    """Add one stream line's text to ``pieces``, its counts to ``counts``; ``True`` once it says ``[DONE]``.
 
     Blank lines end an event, ``:`` lines are pings, and lines other than
     ``data:`` (``event:``, ``id:``) carry nothing we use.
@@ -506,6 +529,8 @@ def _take_line(line: bytes, pieces: list[str]) -> bool:
         raise NetError(NetErrorCode.BAD_RESPONSE, "a piece of the answer is not a JSON object", status=200)
     if "error" in event:
         raise NetError(NetErrorCode.SERVER_ERROR, "the model stopped with an error", status=200)
+    if (usage := usage_of(event)) is not None:
+        counts.append(usage)
     choices = event.get("choices")
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
         delta = choices[0].get("delta")

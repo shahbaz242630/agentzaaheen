@@ -68,6 +68,7 @@ def test_posts_one_chat_request_and_returns_the_text() -> None:
         "max_tokens": 64,
         "temperature": 0.2,
         "stream": True,  # so Cloudflare sees the answer start (and pings) within 100 s
+        "stream_options": {"include_usage": True},  # the last piece says the tokens, so a run counts them
     }
 
 
