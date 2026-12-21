@@ -177,6 +177,7 @@ from agentzaaheen.core.net.model import SearchResult
 from agentzaaheen.core.policy import ModelHost, ModelRoutes, RunTools, Standing, TimelineControl, data_allowed
 from agentzaaheen.core.policy.agent_mcp_tools import ArgsCheck, Drafter, McpToolRun, TargetOwner
 from agentzaaheen.core.policy.chat_allow import TEST_NOTE, ActionKind
+from agentzaaheen.core.policy.lesson_advice import ChatAdvice
 from agentzaaheen.core.policy.lessons import LessonDesk
 from agentzaaheen.core.policy.model_routes import EMBED_JOB, meaning_model
 from agentzaaheen.core.policy.name_check import NameCheck
@@ -1156,7 +1157,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     schedules = _chain_schedules(switches, asking, summaries, directory=directory, clock=clock)
     # What agents learn from Not important marks: proposed daily, decided by a person (ADR-050 slice 1).
     lessons = (
-        LessonDesk(switches.database, laptop_db.LAPTOP_TENANT, clock=clock, names=switches.name_source)
+        LessonDesk(
+            switches.database,
+            laptop_db.LAPTOP_TENANT,
+            clock=clock,
+            names=switches.name_source,
+            passkeys=switches.passkey_signer,
+        )
         if switches is not None
         else None
     )
@@ -1252,6 +1259,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             clock=clock,
             transport=transport,
             actions=[kind.tool_for_chat(current) for kind in kinds],
+            advice=ChatAdvice(switches.database, laptop_db.LAPTOP_TENANT, directory.find).section,
         )
         if switches is not None
         else None
@@ -2006,6 +2014,8 @@ def _chat(  # noqa: PLR0913  # the model, GitHub, what exists, what is on, and t
         host.label,
         switched=Switched(build=build, standing=switches.standing, plugin_skills=switches.plugin_skills),
         inspect=switches.recorder(workspaces),
+        # A project's lessons for email replies, when its chat may write one (ADR-050 slice 2).
+        advice=ChatAdvice(switches.database, laptop_db.LAPTOP_TENANT, workspaces.find).section,
     )
 
 

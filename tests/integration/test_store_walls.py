@@ -221,11 +221,10 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         first_step = AgentTask(uuid4(), agent_id, "Step 1.", CHAIRMAN, NOW, TaskState.QUEUED, chain=step)
         await AgentTasks(here).add_step(first_step)
         # The Board reviewer's note on a run of it (ADR-049 slice d, 0067).
-        await ChainReviews(here).add(
-            ChainReview(
-                uuid4(), chain.chain_id, uuid4(), first_step.task_id, NOW, ReviewVerdict.READY, "Walled."
-            )
+        reviewed = ChainReview(
+            uuid4(), chain.chain_id, uuid4(), first_step.task_id, NOW, ReviewVerdict.READY, "Walled."
         )
+        await ChainReviews(here).add(reviewed)
         await WorkspaceSources(here).connect_github("owner/walled", by=CHAIRMAN, at=NOW)
         # Which project a shared account's item belongs to, as the owner said (0071).
         await Assignments(here).add("healthchecks", "f" * 40, Assigned(by=CHAIRMAN, at=NOW, step_up_at=NOW))
@@ -240,9 +239,8 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             MissRow(NOW, "heads", "heads", "claude-opus-5-5", "model.declined", None, "run-1")
         )
         await NamePrints(here).add({("single", bytes(32))}, key_id="names-1", at=NOW)
-        await RunStarts(here).open(
-            RunStart(uuid4(), uuid4(), "monitoring", "f" * 64, NOW, NOW + timedelta(minutes=1))
-        )
+        started = RunStart(uuid4(), uuid4(), "monitoring", "f" * 64, NOW, NOW + timedelta(minutes=1))
+        await RunStarts(here).open(started)
         moved = run_record(agent=str(uuid4()))  # an agent run moves a bookmark (F11 slice 4)
         await records.end_run(  # with a message-board post (F14)
             moved, [], {"uptime.state": "up"}, moved_at=NOW, messages=[board_post(moved.id)]
@@ -361,6 +359,28 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
                 "INSERT INTO agentzaaheen.lesson_uses (tenant_id, project_id, lesson_id, message_id, outcome,"
                 " by, at) VALUES ($1, $2, $3, $4, 'dismissed', $5, $6)",
                 TENANT, PROJECT, lesson, waiting.id, CHAIRMAN, NOW,
+            )  # fmt: skip
+            work = uuid4()  # a lesson from corrected work, its evidence and a run it was given to (0073)
+            await inside.execute(
+                "INSERT INTO agentzaaheen.lessons (tenant_id, project_id, id, kind, group_hash, applies_to,"
+                " text, trust, status, proposed_at, updated_at) VALUES ($1, $2, $3, 'draft.rejected', $4,"
+                " 'role:monitoring', 'Drafts like this were turned down.', 'trusted', 'active', $5, $5)",
+                TENANT, PROJECT, work, "c" * 64, NOW,
+            )  # fmt: skip
+            await inside.execute(
+                "INSERT INTO agentzaaheen.lesson_work_evidence (tenant_id, project_id, lesson_id, action_id,"
+                " by, at) VALUES ($1, $2, $3, $4, $5, $6)",
+                TENANT, PROJECT, work, proposal.id, CHAIRMAN, NOW,
+            )  # fmt: skip
+            await inside.execute(
+                "INSERT INTO agentzaaheen.lesson_work_evidence (tenant_id, project_id, lesson_id, review_id,"
+                " by, at) VALUES ($1, $2, $3, $4, $5, $6)",
+                TENANT, PROJECT, work, reviewed.review_id, CHAIRMAN, NOW,
+            )  # fmt: skip
+            await inside.execute(
+                "INSERT INTO agentzaaheen.lesson_runs (tenant_id, project_id, lesson_id, run_id, at)"
+                " VALUES ($1, $2, $3, $4, $5)",
+                TENANT, PROJECT, work, started.run_id, NOW,
             )  # fmt: skip
         host, jobs = first_host(  # the tenant's first model host and its jobs (ADR-046)
             "http://127.0.0.1:8766", private=True, search=False, now=NOW
@@ -622,6 +642,8 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "lessons" in left
     assert "lesson_evidence" in left
     assert "lesson_uses" in left
+    assert "lesson_work_evidence" in left
+    assert "lesson_runs" in left
     assert "chat_allow_grants" in left
     assert "email_shared_mailboxes" in left
     assert "email_triage_settings" in left

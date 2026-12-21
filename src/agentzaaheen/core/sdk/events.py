@@ -1861,10 +1861,61 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     # ---- lessons agents learn from people's marks (ADR-050 slice 1): proposed by code, decided by a person
     "lesson_round_done": LogEvent(
         "info",
-        what="The daily look at Not important marks in project {project} proposed {count} new lesson(s), "
+        what="The daily look at people's corrections in project {project} proposed {count} new lesson(s), "
         "sent {removed} back to wait for a person and asked to retire {checked}.",
-        why="People marked emails of one kind Not important often enough (3 separate clicks on 2 days); "
-        "nothing changes until an owner or admin accepts a lesson, and a lesson only ever suggests.",
+        why="People corrected the same kind of thing often enough (Not important marks, edited or "
+        "turned-down drafts, chain results sent back: 3 times on 2 days); nothing changes until an owner "
+        "or admin accepts a lesson, and a lesson only ever advises.",
+    ),
+    "lesson_runs_counted": LogEvent(
+        "info",
+        what="The daily look in project {project} counted how runs given lessons went: {count} helped, "
+        "{removed} contradicted.",
+        why="A run's drafts approved without an edit (or its chain result accepted) count as helped; edited, "
+        "turned down or set aside count as contradicted. Each run counts once per lesson.",
+    ),
+    "lessons_given": LogEvent(
+        "info",
+        what="The {role} agent's run {run_id} in project {project_id} was given {count} lesson(s) people "
+        "taught it.",
+        why="Active lessons for its role go into its prompt as advice, never instructions; each one given is "
+        "recorded with the run, so the run can be replayed exactly.",
+    ),
+    "lessons_held_out": LogEvent(
+        "info",
+        what="The {role} agent's run {run_id} in project {project_id} was given no lessons: it is in the "
+        "holdout.",
+        why="About 1 run in 10 runs without lessons, so we can measure whether lessons help.",
+    ),
+    "lessons_not_given": LogEvent(
+        "warning",
+        what="The {role} agent's run in project {project_id} went on without its lessons ({code}).",
+        why="Its lessons could not be read or recorded; lessons are advice, so the run still works.",
+        next="Nothing to do unless it keeps happening; then check the database is up.",
+    ),
+    "chat_lessons_given": LogEvent(
+        "info",
+        what="The chat in project {project} was given {count} lesson(s) for writing email replies.",
+        why="The chat may write an email reply there, so it reads what people corrected in replies before, "
+        "as advice; chat questions are not runs, so no run is named.",
+    ),
+    "chat_lessons_held_out": LogEvent(
+        "info",
+        what="The chat in project {project} was given no lessons for this question: it is in the holdout.",
+        why="About 1 question in 10 is answered without lessons, so we can measure whether lessons help.",
+    ),
+    "chat_lessons_unreadable": LogEvent(
+        "warning",
+        what="The chat in project {project} answered without its lessons for email replies ({code}).",
+        why="Its lessons could not be read; lessons are advice, so the chat still answers.",
+        next="Nothing to do unless it keeps happening; then check the database is up.",
+    ),
+    "chat_lessons_not_given": LogEvent(
+        "warning",
+        what="The chat in project {project} answered without its lessons for email replies.",
+        why="Reading them stopped with an unexpected {kind} error; lessons are advice, so the chat still "
+        "answers.",
+        next="Nothing to do unless it keeps happening; then check the dashboard's log around this line.",
     ),
     # ---- the demo seed tool (tools.demo_seed): a made-up project for the championship video, never a real
     "demo_seed_created": LogEvent(

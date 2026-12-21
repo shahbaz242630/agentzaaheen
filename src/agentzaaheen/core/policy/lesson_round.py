@@ -22,7 +22,7 @@ from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy.audit import AuditDraft
 from agentzaaheen.core.policy.ledger import Ledger
-from agentzaaheen.core.store.lesson_groups import Group, groups_of, lesson_text
+from agentzaaheen.core.store.lesson_groups import KIND, Group, groups_of, lesson_text
 from agentzaaheen.core.store.lessons import Lesson, Lessons
 
 NEW_PER_WEEK = 3
@@ -58,7 +58,7 @@ def worn_out(lesson: Lesson, now: datetime) -> bool:
 async def daily_round(rows: Lessons, ledger: Ledger, now: datetime, entry: Entry) -> RoundDone:
     """One workspace's round: evidence kept up to date, re-checks, then new candidates."""
     groups = groups_of(await rows.facts())
-    lessons = await rows.listed()
+    lessons = [x for x in await rows.listed() if x.kind == KIND]  # the email lessons (slice 1's)
     back = retire = 0
     for lesson in lessons:
         group = groups.get(lesson.group_hash)

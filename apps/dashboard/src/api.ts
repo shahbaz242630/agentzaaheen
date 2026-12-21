@@ -550,44 +550,76 @@ export const NeedsYouRow = z.strictObject({
 });
 export type NeedsYouRow = z.infer<typeof NeedsYouRow>;
 
-// What the agents learned (ADR-050 slice 1): a lesson is a pattern in the "Not important" marks, worded by a fixed
+// What the agents learned (ADR-050). Slice 1: a lesson is a pattern in the "Not important" marks, worded by a fixed
 // template (never a model). A candidate waits in Proposals for an owner or admin; an active one only *suggests* on
-// Needs you. Sender domain and list id are someone else's words: shown as plain text, apart from the sentence.
-// Read with z.object (not strict) so a field the server adds later does not blank the list.
+// Needs you. Slice 2: lessons for agents and for the chat's email replies, from edited or turned-down drafts, the
+// Board reviewer's points on chain results, or a person's own words ("Teach your agents"); an active one is read by
+// the agent it is for before it works. Sender domain, list id, draft text and reviewer points are someone else's
+// words: shown as plain text, apart from the sentence.
+// Read with z.object (not strict) so a field the server adds later does not blank the list; slice 2's fields have
+// defaults so a server still on slice 1 keeps working.
 export const LessonStatus = z.enum(["candidate", "active", "set_aside", "off"]);
 export type LessonStatus = z.infer<typeof LessonStatus>;
+// "email.not_important" (slice 1), "draft.edited", "draft.rejected", "chain.review", "person.taught" (slice 2).
+export const EMAIL_LESSON = "email.not_important";
 export const Lesson = z.object({
   id: z.uuid(),
   kind: z.string(),
   text: z.string(),
   status: LessonStatus,
   trust: z.enum(["trusted", "untrusted"]),
-  evidence: z.int().nonnegative(), // clicks (a group mark or a Mark all is one click)
+  evidence: z.int().nonnegative(), // clicks (a group mark or a Mark all is one click), or corrections for work
   days: z.int().nonnegative(),
   emails: z.int().nonnegative(),
   used: z.int().nonnegative(),
   helped: z.int().nonnegative(),
   contradicted: z.int().nonnegative(),
   retire_suggested: z.boolean(),
-  category: z.string(),
-  rule_ids: z.array(z.string()),
+  category: z.string().nullable(), // email lessons only
+  rule_ids: z.array(z.string()).nullable(), // email lessons only
   sender_domain: z.string().nullable(),
   list_id: z.string().nullable(),
   proposed_at: time,
   decided_by: z.string().nullable(),
   decided_at: time.nullable(),
+  // Who it is for: "role:<role id>" or "task:email_reply"; null for email lessons. The label is the plain name.
+  applies_to: z.string().nullable().default(null),
+  applies_label: z.string().nullable().default(null),
+  runs: z.int().nonnegative().default(0), // how many runs were given it
 });
 export type Lesson = z.infer<typeof Lesson>;
-export const Lessons = z.object({ may_decide: z.boolean(), lessons: z.array(Lesson) });
+// One "who" a lesson can be for: this project's agent roles, and "Email replies (chat)".
+export const LessonRole = z.object({ applies_to: z.string(), label: z.string() });
+export type LessonRole = z.infer<typeof LessonRole>;
+export const Lessons = z.object({
+  may_decide: z.boolean(),
+  may_teach: z.boolean().default(false), // owners and admins: "Teach your agents"
+  roles: z.array(LessonRole).default([]),
+  lessons: z.array(Lesson),
+});
 export type Lessons = z.infer<typeof Lessons>;
-// One marked email behind a lesson. ``body_gone``: its text was blanked after 30 days (sender and subject stay).
+// One correction behind a work lesson: an edited draft (before → after), a turned-down draft (in ``before``), or a
+// Board reviewer's points and verdict. Every text is someone else's words, capped at 1,000 characters: plain text.
+export const LessonWork = z.object({
+  kind: z.enum(["edit", "reject", "review"]),
+  at: time,
+  by: z.string().nullable(),
+  before: z.string().nullable(),
+  after: z.string().nullable(),
+  points: z.array(z.string()).default([]),
+  verdict: z.string().nullable(),
+});
+export type LessonWork = z.infer<typeof LessonWork>;
+// One item behind a lesson: a marked email (``body_gone``: its text was blanked after 30 days; sender and subject
+// stay), or a work item (``work`` set, the email fields null).
 export const LessonEvidenceItem = z.object({
-  message_id: z.string(),
-  received_at: time,
-  sender: z.string(),
-  subject: z.string(),
-  marked_at: time,
-  body_gone: z.boolean(),
+  message_id: z.string().nullable(),
+  received_at: time.nullable(),
+  sender: z.string().nullable(),
+  subject: z.string().nullable(),
+  marked_at: time.nullable(),
+  body_gone: z.boolean().default(false),
+  work: LessonWork.nullable().default(null),
 });
 export type LessonEvidenceItem = z.infer<typeof LessonEvidenceItem>;
 const LessonEvidence = z.object({ items: z.array(LessonEvidenceItem) });
@@ -2213,8 +2245,16 @@ export const api = {
   lessons: (slug: string) => postJson(`${workspacePath(slug)}/lessons/read`, {}, Lessons),
   lessonEvidence: async (slug: string, id: string) =>
     (await postJson(`${lessonPath(slug, id)}/evidence/read`, {}, LessonEvidence)).items,
-  acceptLesson: (slug: string, id: string, text: string | null = null) =>
-    postJson(`${lessonPath(slug, id)}/accept`, { text }, Lesson),
+  acceptLesson: (slug: string, id: string, text: string | null = null, credential?: unknown) =>
+    postJson(`${lessonPath(slug, id)}/accept`, credential === undefined ? { text } : { text, credential }, Lesson),
+  // An untrusted lesson (the Board reviewer's words): only the owner accepts it, with their passkey (403
+  // `lesson.owner_passkey` otherwise). Windows Hello signs exactly this lesson and these words.
+  acceptLessonOptions: async (slug: string, id: string, text: string | null = null) =>
+    (await postJson(`${lessonPath(slug, id)}/accept/options`, { text }, PasskeyOptions)).options,
+  // "Teach your agents": an owner's or admin's own sentence for one role (or the chat's email replies); it is on at
+  // once. 422 `lesson.text_refused` or `lesson.unknown_role`.
+  teachLesson: (slug: string, appliesTo: string, text: string) =>
+    postJson(`${workspacePath(slug)}/lessons/teach`, { applies_to: appliesTo, text }, Lesson),
   setLessonAside: (slug: string, id: string) => postJson(`${lessonPath(slug, id)}/set-aside`, {}, Lesson),
   switchLessonOff: (slug: string, id: string) => postJson(`${lessonPath(slug, id)}/switch-off`, {}, Lesson),
   switchLessonOn: (slug: string, id: string) => postJson(`${lessonPath(slug, id)}/switch-on`, {}, Lesson),

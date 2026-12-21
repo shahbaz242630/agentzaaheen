@@ -116,6 +116,11 @@ LAST_STEP = "You have used all your tool calls. Write the final answer now, with
 ACTED = "I've asked you about this in the card below. Nothing happens unless you allow it."
 ACTED_MANY = "I've asked you about each of these in the cards below. Nothing happens unless you allow it."
 MAX_WANTS = 3  # actions one answer may ask the person about (ADR-SEC-019): blocks after these are ignored
+# The chat's email reply tool (ADR-SEC-002 amendment e): when a project's chat may offer it, the chat reads
+# that project's lessons for email replies (ADR-050 slice 2).
+REPLY_TOOL = "write_email_reply"
+# A project's lessons section for its chat, by the project's slug ("" for none).
+Advice = Callable[[str], Awaitable[str]]
 
 
 class ChatModel(Protocol):
@@ -233,6 +238,7 @@ def build_messages(  # noqa: PLR0913  # the question, then each part of the prom
     *,
     documents: str = "",
     updated: str = "",
+    advice: str = "",
 ) -> list[dict[str, str]]:
     """The exact first messages: the rules (plus tools), the facts, earlier exchanges, then the question.
 
@@ -240,8 +246,11 @@ def build_messages(  # noqa: PLR0913  # the question, then each part of the prom
     ``updated`` (cards changed since) and ``documents`` (found for this question) go with the
     newest question.
     ``history`` is sent as given (``FactChat`` trims it with :func:`remembered`).
+    ``advice`` is the project's lessons section for email replies (ADR-050 slice 2), after the rules.
     """
     system = SYSTEM_PROMPT if not tools else f"{SYSTEM_PROMPT}\n\n{tools_prompt(tools, skills)}"
+    if advice.strip():
+        system = f"{system}\n\n{advice.strip()}"
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": _block(facts).rstrip()},
@@ -292,8 +301,10 @@ class FactChat:
         temperature: float = 0.2,
         inspect: Inspect | None = None,
         steady: SteadyFacts | None = None,
+        advice: Advice | None = None,
     ) -> None:
         self.model_id = model_id
+        self._advice = advice
         self._steady = steady if steady is not None else SteadyFacts()
         self._inspect = inspect
         self._model = model
@@ -335,6 +346,7 @@ class FactChat:
                 },
                 workspace,
             )
+        advice = await self._advice_for(workspace, tools)
         earlier = remembered(history)
         if history:
             say(self._log, "chat_remembered", entries=len(earlier), count=len(history))
@@ -357,6 +369,7 @@ class FactChat:
             earlier,
             documents=documents,
             updated=updated,
+            advice=advice,
         )
         used: list[str] = []
         wants: list[ToolCall] = []
@@ -398,6 +411,16 @@ class FactChat:
                 used.append(label)
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": result}]
         raise AssertionError("unreachable: the last step always answers")  # pragma: no cover
+
+    async def _advice_for(self, workspace: str | None, tools: Mapping[str, Tool]) -> str:
+        """The project's lessons for email replies, when this chat may write one there; "" otherwise."""
+        if self._advice is None or workspace is None or REPLY_TOOL not in tools:
+            return ""
+        try:
+            return await self._advice(workspace)
+        except Exception as exc:  # noqa: BLE001  # lessons are advice, never a must: the chat answers anyway
+            say(self._log, "chat_lessons_not_given", project=workspace, kind=type(exc).__name__)
+            return ""
 
     async def _open_routed(
         self,

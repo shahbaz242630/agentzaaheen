@@ -77,6 +77,7 @@ from agentzaaheen.core.policy import (
 from agentzaaheen.core.policy.agent_mcp_tools import TARGET_KIND as MCP_TARGET_KIND
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat, seat_for
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD
+from agentzaaheen.core.policy.lesson_advice import LessonLine, chosen, held_out, lines_of
 from agentzaaheen.core.policy.tool_grants import GRANTED_ONLY
 from agentzaaheen.core.registry.roles import tools_of
 from agentzaaheen.core.runner.agent import AgentResult, AgentWork, MessageDraft, RunTicket, SystemWork, _mint
@@ -112,6 +113,8 @@ from agentzaaheen.core.store import (
     Scoped,
     StoreError,
 )
+from agentzaaheen.core.store.lesson_work import LessonWork
+from agentzaaheen.core.store.work_groups import ROLE_PREFIX
 
 # Not the agent's own: a workspace's tools for one run, e.g. its Our server folders (F18 slice 3b).
 WorkspaceTools = Callable[[UUID], Awaitable[RunTools]]
@@ -262,6 +265,7 @@ class Runner:
             run_id=run_id,
             ceiling=ToolLevel(pack.permission),
             seat=seat_for(agent.role_id, pack.files),
+            advised=True,
         )
 
     async def run_system(
@@ -306,6 +310,7 @@ class Runner:
         run_id: UUID,
         ceiling: ToolLevel,
         seat: BoardSeat,
+        advised: bool = False,
     ) -> RunReport:
         workspace_id = scope.require_workspace()
         try:
@@ -359,6 +364,7 @@ class Runner:
             else None
         )
         door = await self._door(who, work, workspace_id=workspace_id, run_id=run_id, now=now, ceiling=ceiling)
+        lessons = await self._lessons(scope, who, run_id, now) if advised else ()
         ticket = _mint(
             run_id=run_id,
             workspace_id=workspace_id,
@@ -374,6 +380,7 @@ class Runner:
             door=door,
             board=board,
             seat=seat,
+            lessons=lessons,
         )
         worked = await _work(work, ticket)
         steps = checked.attempts if checked is not None else 0
@@ -684,6 +691,32 @@ class Runner:
             customer_side=_tainted(seen) or data_class is DataClass.CUSTOMER_PII,
         )
 
+    async def _lessons(self, scope: Scoped, who: _Who, run_id: UUID, now: datetime) -> tuple[LessonLine, ...]:
+        """The active lessons for the run's role (ADR-050 slice 2), each recorded as given to it, audited.
+
+        About 1 run in 10 is held out and gets none. They are advice, not a must: if they cannot be read or
+        recorded, the run goes on without them (a line says so).
+        """
+        workspace = str(scope.require_workspace())
+        if held_out(run_id):
+            say(self._log, "lessons_held_out", project_id=workspace, role=who.role_id, run_id=str(run_id))
+            return ()
+        try:
+            work = LessonWork(scope)
+            given = chosen(await work.active_for(f"{ROLE_PREFIX}{who.role_id}"))
+            if given:
+                audits = [self._ledger.chained(_given(lesson.id, run_id, scope, now)) for lesson in given]
+                await work.give(run_id, [lesson.id for lesson in given], at=now, audits=audits)
+        except StoreError as exc:
+            say(self._log, "lessons_not_given", project_id=workspace, role=who.role_id, code=exc.code.value)
+            return ()
+        if given:
+            say(
+                self._log, "lessons_given", project_id=workspace, role=who.role_id, run_id=str(run_id),
+                count=len(given),
+            )  # fmt: skip
+        return lines_of(given)
+
     async def _board(
         self, scope: Scoped, who: _Who, seat: BoardSeat, now: datetime
     ) -> tuple[BoardMessage, ...]:
@@ -992,6 +1025,21 @@ def _tainted(seen: _Seen) -> bool:
         or seen.handed
         or seen.seat.posts_customer_side
         or any(m.customer_side for m in seen.board)
+    )
+
+
+def _given(lesson_id: UUID, run_id: UUID, scope: Scoped, now: datetime) -> AuditDraft:
+    """The audit entry of one lesson given to one run (ids only)."""
+    return AuditDraft(
+        at=now,
+        actor=_ACTOR,
+        action="lesson.given",
+        outcome=AuditOutcome.INFO,
+        reason_code="lesson.given",
+        correlation_id=run_id,
+        project_id=scope.require_workspace(),
+        target_ref=f"lesson:{lesson_id}",
+        details={"run_id": str(run_id)},
     )
 
 

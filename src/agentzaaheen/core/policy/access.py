@@ -218,6 +218,9 @@ class Operation(StrEnum):
     # nothing is switched on (anything that would send still waits as a proposal), so no passkey; it is still
     # running the place, so an admin's or the owner's, never a member's. The decision is audited.
     DECIDE_CHAIN_RESULT = "decide_chain_result"
+    # ADR-050 slice 2: accepting a lesson worded from the Board reviewer's own words (it read outside text).
+    # Once accepted, agents read it before they work: the owner's alone, with their passkey.
+    ACCEPT_UNTRUSTED_LESSON = "accept_untrusted_lesson"
 
 
 REDUCES_RISK = frozenset(
@@ -360,6 +363,7 @@ def _rules() -> dict[Operation, Rule]:
         Operation.LEAVE_STANDBY,  # a standby copy goes live: it reads mail and sends (ADR-047)
         Operation.ADD_SHARED_MAILBOX,  # one more mailbox read (ADR-SEC-020)
         Operation.REMOVE_SHARED_MAILBOX,  # the owner keeps the list (ADR-SEC-020)
+        Operation.ACCEPT_UNTRUSTED_LESSON,  # a reviewer's words become advice agents read (ADR-050 slice 2)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     # Who is an admin or owner is the owner's to say (ADR-042 §2), with their passkey either way.

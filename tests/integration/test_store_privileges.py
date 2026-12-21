@@ -34,6 +34,8 @@ async def _app_executes(url: str, statement: str) -> None:
         "UPDATE agentzaaheen.actions SET leak_check_passed = true",
         "UPDATE agentzaaheen.actions SET tainted = false",
         "DELETE FROM agentzaaheen.actions",
+        "UPDATE agentzaaheen.actions SET replaces_action_id = NULL",  # what an edit replaced: fixed (0073)
+        "UPDATE agentzaaheen.lesson_runs SET at = now()",  # only its counted outcome is set (0073)
         "DELETE FROM agentzaaheen.kill_switches",
         "DELETE FROM agentzaaheen.revenue_subscriptions",
         "DELETE FROM agentzaaheen.revenue_payments",
@@ -144,6 +146,11 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "lessons": {"SELECT", "INSERT", "UPDATE", "DELETE"},
         "lesson_evidence": {"SELECT", "INSERT", "DELETE"},
         "lesson_uses": {"SELECT", "INSERT", "DELETE"},
+        # Lessons from corrected work (0073, ADR-050 slice 2): the corrections behind one, and which runs were
+        # given one, are added and removed (with the lesson), never changed; plus UPDATE on a run's counted
+        # outcome only (a column grant, set once: a trigger).
+        "lesson_work_evidence": {"SELECT", "INSERT", "DELETE"},
+        "lesson_runs": {"SELECT", "INSERT", "DELETE"},
         "model_calls": read_add,  # a cost is added, never changed: a cap can only fill up
         "model_call_misses": read_add,  # a run that did not run stays written down
         # Fingerprints only; removed with the workspace, or one by one when never a customer's (0062).

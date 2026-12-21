@@ -42,6 +42,7 @@ OWNER_ONLY = {
     Operation.LEAVE_STANDBY,  # a standby copy goes live: it reads mail and sends (ADR-047)
     Operation.ADD_SHARED_MAILBOX,  # one more mailbox read (ADR-SEC-020)
     Operation.REMOVE_SHARED_MAILBOX,  # the owner keeps the list of shared mailboxes (ADR-SEC-020)
+    Operation.ACCEPT_UNTRUSTED_LESSON,  # a Board reviewer's words become advice agents read (ADR-050)
 }
 
 
