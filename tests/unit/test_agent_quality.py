@@ -192,12 +192,13 @@ def test_a_call_still_passes_and_with_no_calls_left_the_answer_is_kept() -> None
     assert isinstance(StepShape(RESEARCH, SEEN, calls_left=4).check(ANSWER), Answer)
 
 
-def test_a_badly_shaped_answer_is_refused_for_its_shape_first() -> None:
+def test_a_page_is_asked_for_before_the_shape_is_judged() -> None:
+    """Live run, 22 Dec 2026: three tries went on the form, and it was never told to open a page."""
     shape = StepShape(RESEARCH, SEEN, calls_left=4, page_first=True)
     with pytest.raises(ShapeRefusal) as refused:
         shape.check("```answer\nno title here\n```")
-    assert refused.value.code == "loop.bad_title"
-    assert not shape.asked_for_page
+    assert refused.value.code == "loop.no_page_opened"
+    assert shape.asked_for_page
 
 
 # ---- C: the Board reviewer ------------------------------------------------------------------------

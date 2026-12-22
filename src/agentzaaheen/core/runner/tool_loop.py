@@ -186,7 +186,12 @@ _ARGS = re.compile(r"^\s*args\s*[:=]\s*(.*)\Z", re.IGNORECASE | re.MULTILINE | r
 # The same call written on one line: "mcp.example.search: {"q": "words"}" (the name must still match exactly).
 _COMPACT = re.compile(r"\A\s*([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)\s*[:=]\s*(\{.*\})\s*\Z", re.DOTALL)
 _TITLE = re.compile(r"^\s*title\s*[:=]\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
-_SOURCES = re.compile(r"^\s*sources\s*[:=]\s*(.*?)\s*$", re.IGNORECASE | re.MULTILINE)
+# The links may also stand one a line under "sources:" ("- https://...", "[1] https://...", "2. https://..."),
+# as small models like to write them (live run, 22 Dec 2026). An empty line never takes the next field's line.
+_SOURCES = re.compile(
+    r"^[ \t]*sources[ \t]*[:=][ \t]*([^\n]*(?:\n[ \t]*(?:[-*•][ \t]*)?(?:\[?\d{1,2}[\].):]*[ \t]*)?<?https://[^\n]*)*)",
+    re.IGNORECASE | re.MULTILINE,
+)
 # Spaces and tabs only around the line's words: "board:" with nothing after it never takes the next line.
 _BOARD = re.compile(r"^[ \t]*board[ \t]*[:=][ \t]*(.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 # The words before a note, each with its colon: where it goes, what it answers, whether it asks.
@@ -199,6 +204,7 @@ MAX_BOARD_CHARS = 4_000  # of the channel's messages shown to the model
 _HANDED_TAG = re.compile(r"</?\s*previous_step", re.IGNORECASE)
 MAX_HANDED_CHARS = 6_000  # of the previous chain step's result shown to the model
 MAX_SOURCES = 10  # links one finding may cite: each [n] must stay the n-th link of its evidence
+MAX_LINK_CHARS = 300  # of a link shown again in a refusal
 MAX_BODY = 20_000  # a finding's body (FindingDraft's limit), notes included
 WEB_READ = "web.read"  # the tool that opens a page: what "strong" may rest on (tools.dashboard_web's)
 WEB_SEARCH = "web.search"  # our own web search (tools.dashboard_web's)
@@ -434,6 +440,7 @@ class StepShape:
         declined = _DECLINED.search(body)
         if declined is not None and declined.group(1).strip().lower() not in _NOT_DECLINED:
             return self._declined(body, declined.group(1))
+        self._page_opened_first()  # before the form: a try spent on a form it must rewrite anyway is lost
         parts = answer_parts(body)
         if len(parts) > MAX_ANSWERS:
             raise ShapeRefusal(
@@ -444,7 +451,6 @@ class StepShape:
             raise ShapeRefusal("loop.many_boards", "write at most one board: line in the whole answer.")
         many = len(parts) > 1
         found = [self._one(part, n if many else 0) for n, part in enumerate(parts, start=1)]
-        self._page_opened_first()
         board = next((a.board for a in found if a.board is not None), None)
         return replace(found[0], board=board, more=tuple(replace(a, board=None) for a in found[1:]))
 
@@ -463,16 +469,19 @@ class StepShape:
             raise ShapeRefusal("loop.bad_title", "start the answer with 'title:' and at most 120 characters.")
         found = _SOURCES.search(body)
         listed = found.group(1) if found else ""
-        sources = tuple(dict.fromkeys(u.rstrip(".,;:") for u in _URL.findall(listed)))
+        sources = tuple(dict.fromkeys(self._as_shown(u.rstrip(".,;:")) for u in _URL.findall(listed)))
         if not sources and listed.strip().lower() not in {"none", ""}:
             raise ShapeRefusal(
-                "loop.bad_sources", "list sources as https links separated by commas, or 'none'."
+                "loop.bad_sources",
+                f"list sources as https links separated by commas, or 'none'.{self._links_shown()}",
             )
-        unseen = [s for s in sources if s not in self._seen]
+        links = set(self._links())
+        unseen = [s for s in sources if s not in links]
         if unseen:
             raise ShapeRefusal(
                 "loop.unseen_source",
-                "every source must be a link that appeared in a tool answer in this run; remove the others.",
+                "every source must be a link that appeared in a tool answer in this run; remove the others."
+                f"{self._links_shown()}",
             )
         posted = _BOARD.search(body)
         board = self._message(posted.group(1)) if posted else None
@@ -499,7 +508,7 @@ class StepShape:
             raise ShapeRefusal(
                 "loop.bad_marker",
                 f"each [n] must be the number of a link on your sources line ([1] is the first); "
-                f"you listed {len(sources)}. Fix the numbers or the sources line.",
+                f"you listed {len(sources)}. Fix the numbers or the sources line.{self._links_shown()}",
             )
         body, kept, notes = cited(text[:MAX_BODY], sources)
         if removed:
@@ -511,6 +520,24 @@ class StepShape:
             kind.group(1) if kind else "", severity.group(1) if severity else "", cited=bool(kept)
         )
         return Answer(title.group(1).strip(), kept, body, board, (*notes, *rated), rated_kind, rated_severity)
+
+    def _links(self) -> list[str]:
+        """The links the run's tools answered with, each once, in the order shown."""
+        return list(dict.fromkeys(u.rstrip(".,;:") for u in _URL.findall(self._seen)))
+
+    def _as_shown(self, url: str) -> str:
+        """``url`` as a tool showed it when only its last slash differs; else as it is (then it is unseen)."""
+        links = self._links()
+        if url in links:
+            return url
+        return next((link for link in links if link.rstrip("/") == url.rstrip("/")), url)
+
+    def _links_shown(self) -> str:
+        """The links it may cite, for a refusal: a small model copies them better than it recalls them."""
+        links = [link for link in self._links() if len(link) <= MAX_LINK_CHARS][:MAX_SOURCES]
+        if not links:
+            return " No tool showed a link in this run: write 'sources: none' and no numbers."
+        return " The links you may cite (copy them exactly): " + " , ".join(links)
 
     def _declined(self, body: str, said: str) -> Answer:
         """A task outside the agent's job card: its reason (and who should do it) as one plain finding."""
@@ -756,7 +783,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         "```answer\ntitle: <one line>\n"
         "kind: <incident, risk, opportunity, info or question>\n"
         "severity: <P1, P2 or P3>\n"
-        "sources: <links that appeared in tool answers, or none>\n"
+        "sources: <links that appeared in tool answers, separated by commas, or none>\n"
         "board: <one short note for the other agents and the owner, or none>\n"
         "<your answer in plain words, each claim ending with its source number, like [1]>\n```\n"
         "Kind and severity: info and P3 unless you found more. risk or incident for something that can hurt "

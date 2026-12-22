@@ -220,3 +220,53 @@ def test_a_slow_or_broken_model_ends_the_run_with_its_reason_not_a_crash(
     with pytest.raises(AgentFailedError) as caught:
         asyncio.run(_asked(model, [{"role": "user", "content": "Go."}], shape()))
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "sources: https://a.example/page, https://b.example/x",
+        "sources:\n- https://a.example/page\n- https://b.example/x",
+        "sources:\n[1] https://a.example/page\n[2] https://b.example/x",
+        "sources:\n1. https://a.example/page\n2. https://b.example/x",
+        "sources: https://a.example/page\n  https://b.example/x/",  # only the last slash differs
+    ],
+)
+def test_links_may_stand_one_a_line_under_sources(listed: str) -> None:
+    said = shape().check(f"```answer\ntitle: T\n{listed}\nboard: none\nOne [1]. Two [2].\n```")
+    assert isinstance(said, Answer)
+    assert said.sources == ("https://a.example/page", "https://b.example/x")
+    assert said.body == "One [1]. Two [2]."
+
+
+def test_an_empty_sources_line_does_not_take_the_next_line() -> None:
+    said = shape().check("```answer\ntitle: T\nsources:\nboard: none\nPlain words.\n```")
+    assert isinstance(said, Answer)
+    assert (said.sources, said.body) == ((), "Plain words.")
+
+
+def test_an_invented_link_under_sources_is_still_refused_and_the_real_ones_are_shown() -> None:
+    with pytest.raises(ShapeRefusal) as caught:
+        shape().check(
+            "```answer\ntitle: T\nsources:\n- https://a.example/page\n- https://made-up.example\nX [1].\n```"
+        )
+    assert caught.value.code == "loop.unseen_source"
+    assert "https://a.example/page , https://b.example/x" in caught.value.tell
+    assert "made-up" not in caught.value.tell
+
+
+def test_a_part_of_a_shown_link_is_not_a_shown_link() -> None:
+    with pytest.raises(ShapeRefusal) as caught:
+        shape().check("```answer\ntitle: T\nsources: https://a.example/pa\nX [1].\n```")
+    assert caught.value.code == "loop.unseen_source"
+
+
+def test_a_research_answer_is_sent_to_open_a_page_before_its_form_is_checked() -> None:
+    step = StepShape(TOOLS, SEEN, calls_left=3, page_first=True)
+    badly_formed = "```answer\nsources: [1, 2]\nNo title [9].\n```"
+    with pytest.raises(ShapeRefusal) as first:
+        step.check(badly_formed)
+    assert first.value.code == "loop.no_page_opened"
+    with pytest.raises(ShapeRefusal) as second:
+        step.check(badly_formed)
+    assert second.value.code == "loop.bad_title"
