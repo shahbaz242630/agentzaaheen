@@ -3,6 +3,7 @@
 - ``GET /api/summaries``: the Board's cards, each workspace's newest summary in one line.
 - ``GET /api/workspaces/{slug}/summaries``: one workspace's last 7 days in full (the door picks it).
 - ``GET /api/briefings``: the Board's last 7 briefings, the exact words, and whether each was sent.
+  What the Board decided by itself (ADR-051) is left out for anyone but owners and admins.
 - ``POST /api/summaries/make``: make today's summaries again now (it reads and saves; nothing is sent).
 - ``GET /api/summaries/days``, ``/api/workspaces/{slug}/summaries/days`` and ``/api/briefings/days``:
   every day that has one, newest first, and today (the owner's date), for the date picker (V1 review 4).
@@ -16,15 +17,17 @@ longer reads as a summary is shown as unreadable, never guessed.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, Literal, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from agentzaaheen.core.api.summary import DailySummary, first_line, read_summary
+from agentzaaheen.core.api.principal import current
+from agentzaaheen.core.api.summary import DailySummary, first_line, for_everyone, read_summary
 from agentzaaheen.core.api.views import Health
 from agentzaaheen.core.api.workspaces import InWorkspace
+from agentzaaheen.core.policy import Channel, Operation, authorize
 from agentzaaheen.core.store import BriefingRow, StoreError, SummaryRow, WorkspaceRow
 
 
@@ -180,12 +183,25 @@ def _line(row: SummaryRow) -> SummaryLine:
     return SummaryLine(day=row.day, made_at=row.made_at, health=summary.health, line=first_line(summary))
 
 
+def _reads_board_lines() -> bool:
+    """Whether the person acting may read what the Board decided, in every project: an owner or admin."""
+    asking = current()
+    if asking is None:  # sign-in off: this computer's owner
+        return True
+    role, now = asking.tenant_role, datetime.now(UTC)  # None: a person of some workspaces only
+    if role is None:
+        return False
+    return authorize(role, Operation.BOARD_OFF, Channel.DASHBOARD, step_up_at=None, now=now).allowed
+
+
 def _briefing(row: BriefingRow) -> BriefingOut:
+    """A saved briefing as the person acting may read it: the Board's lines for owners and admins only."""
+    full = _reads_board_lines()
     return BriefingOut(
         day=row.day,
         made_at=row.made_at,
         title=row.title,
-        message=row.message,
+        message=row.message if full else for_everyone(row.message),
         state=row.state,
         sent_at=row.sent_at,
         reason=row.reason,

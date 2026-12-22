@@ -481,6 +481,15 @@ def minutes_text(name: str, week: BoardWeekFact, day: date) -> str:
     return " ".join(parts)[:MINUTES_MAX_CHARS]
 
 
+# In a project's line of what the Board decided by itself; those lines are for owners and admins only.
+BOARD_LINE = ", Board approvals: "
+
+
+def for_everyone(message: str) -> str:
+    """A briefing's words without what the Board decided by itself (ADR-051 decision 9)."""
+    return "\n".join(line for line in message.split("\n") if BOARD_LINE not in line)
+
+
 def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kind of extra line
     summaries: Sequence[DailySummary],
     *,
@@ -526,7 +535,7 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     for index, summary in enumerate(_worst_first(summaries)):
         line = f"{summary.name}: {first_line(summary, inbox=not _reported(summary))}"
         said = (board or {}).get(summary.workspace)
-        own = [line] if said is None else [line, f"{summary.name}, Board approvals: {said}"]
+        own = [line] if said is None else [line, f"{summary.name}{BOARD_LINE}{said}"]
         size = sum(_bytes(part) for part in own)
         if used + size > MAX_MESSAGE_BYTES - 60:  # room left for the "more" line
             lines.append(f"... and {_count(len(summaries) - index, 'more project')}.")
