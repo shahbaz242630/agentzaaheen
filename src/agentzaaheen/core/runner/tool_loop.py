@@ -87,6 +87,9 @@ Rules held in code, not by asking nicely:
   ``findings.read`` is asked once to do so, the same way; if it still does not, the finding says so.
 - **Then say it.** A run that did look and answers without a word on it is asked once to add it (seen
   live 22 Dec 2026: 15 findings read, none mentioned); if it still does not, the finding says so.
+- **Never "nothing" when there is something.** An answer that says the team found nothing, while findings
+  it read have a title about the task (:func:`team_about`), is asked once to correct it; if it still says
+  so, the finding says how many there are (seen live 22 Dec 2026: an old sentence was repeated).
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -237,6 +240,7 @@ WEB_READ = "web.read"  # the tool that opens a page: what "strong" may rest on (
 WEB_SEARCH = "web.search"  # our own web search (tools.dashboard_web's)
 NO_PAGE_OPENED = f"No page was opened with {WEB_READ}: these claims rest on search excerpts only."
 NOT_ALL_OPENED = "Some claims rest only on search excerpts: the pages they cite were not opened."
+MAX_TEAM_NAMED = 5  # of the team's findings named when an answer says there are none
 MAX_TO_OPEN = 3  # unopened pages named when an answer is sent back to open them
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
@@ -248,6 +252,79 @@ TEAM_UNTOLD = (
 )
 _TEAM = re.compile(r"\bteam\b", re.IGNORECASE)
 _TELLS_TEAM = re.compile(r"\b(?:team|agents?|findings?|found|reported)\b", re.IGNORECASE)
+# "The team found nothing", "no new trends have been reported by the team".
+_TEAM_NOTHING = re.compile(
+    r"\b(?:no|nothing|none)\b[^,;.?!\n]{0,60}\b(?:team|agents?)\b"
+    r"|\b(?:team|agents?)\b\W+(?:\w+\W+){0,3}(?:nothing|none|not\s+(?:yet\s+)?(?:found|reported)"
+    r"|no\s+(?:\w+\s+){0,2}(?:findings?|trends?|reports?|news|updates?|information))\b",
+    re.IGNORECASE,
+)
+# One finding's head line as findings.read writes it: when | role | kind severity | status | title.
+_TEAM_LINE = re.compile(r"^- ([\w :+-]{8,40}) \| ([^|\n]{1,64}) \| [^|\n]+ \| [^|\n]+ \| (.+)$", re.MULTILINE)
+_WORD = re.compile(r"[a-z]{4,}")
+# Words of a task that name no subject: a title that shares only these is not about the task.
+_NO_SUBJECT = frozenset(
+    [
+        "about",
+        "agent",
+        "already",
+        "also",
+        "analytic",
+        "been",
+        "call",
+        "came",
+        "change",
+        "could",
+        "data",
+        "date",
+        "days",
+        "each",
+        "find",
+        "finding",
+        "found",
+        "from",
+        "give",
+        "have",
+        "last",
+        "list",
+        "month",
+        "more",
+        "much",
+        "number",
+        "over",
+        "project",
+        "read",
+        "report",
+        "review",
+        "said",
+        "summarise",
+        "summary",
+        "task",
+        "team",
+        "that",
+        "their",
+        "them",
+        "there",
+        "these",
+        "this",
+        "through",
+        "today",
+        "trend",
+        "update",
+        "were",
+        "week",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "with",
+        "would",
+        "write",
+        "year",
+        "your",
+    ]
+)
 # A task that asks what others found: "what has the team already found", "the agents' findings".
 _ASKS_TEAM = re.compile(
     r"\b(?:team|agents?)\b[^.?!\n]{0,60}\b(?:found|findings?|reported|noticed)\b"
@@ -440,6 +517,40 @@ TEAM_TELL = (
     'Give the whole answer again and add a part that starts "The team found": what the findings you read say '
     "about this task, with their dates, or say plainly that they say nothing about it."
 )
+
+
+def _subjects(text: str) -> set[str]:
+    """The words of ``text`` that may name its subject, without a plural's s."""
+    return {w.removesuffix("s") for w in _WORD.findall(text.lower())} - _NO_SUBJECT
+
+
+def team_about(task: str, said: str) -> tuple[str, ...]:
+    """When and by which role each finding in ``said`` (findings.read's answer) with a title about ``task``.
+
+    Only the date and the role, which our own code wrote: a title is an agent's words, never repeated here.
+    """
+    wanted = _subjects(task)
+    return tuple(
+        f"{when} by {role}" for when, role, title in _TEAM_LINE.findall(said) if wanted & _subjects(title)
+    )
+
+
+def team_has(about: Sequence[str]) -> str:
+    """What an answer that says "the team found nothing" is told, naming the findings it read."""
+    return (
+        f"Your answer says the team found nothing about this, but {len(about)} of the findings you read with "
+        f"{FINDINGS_READ} have a title about this task: {'; '.join(about[:MAX_TEAM_NAMED])}. Your own "
+        "earlier findings count as the team's. Give the whole answer again and say what they say, with "
+        "their dates, or why they do not fit."
+    )
+
+
+def team_has_note(about: Sequence[str]) -> str:
+    """The note on a finding that still says the team found nothing."""
+    return (
+        f"The team does have findings with a title about this: {len(about)}, the newest from {about[0]}. "
+        "If the words above say it found nothing, do not rely on them."
+    )
 
 
 DECLINED_NOTE = (
@@ -1071,6 +1182,7 @@ class ToolLoopWork:
         research = researches(specs)
         asked_for_page = False  # its answer was sent back once for opening no page: never again
         kept: Answer | None = None  # the newest answer sent back to look further (_ask_more)
+        about: list[str] = []  # the team's findings about the task that findings.read showed
         asked: set[str] = set()  # what it was sent back for: each at most once in a run
         while True:
             shape = StepShape(
@@ -1093,7 +1205,9 @@ class ToolLoopWork:
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
-                more = self._ask_more(step, specs, read, prices, asked) if calls < MAX_CALLS else ""
+                more = (
+                    self._ask_more(step, specs, read, prices, asked, about=about) if calls < MAX_CALLS else ""
+                )
                 if more:
                     kept = step
                     talk += [
@@ -1101,7 +1215,9 @@ class ToolLoopWork:
                         {"role": "user", "content": more},
                     ]
                     continue
-                return self._result(ticket, step, tools=specs, read=read, opened=opened, prices=prices)
+                return self._result(
+                    ticket, step, tools=specs, read=read, opened=opened, prices=prices, about=about
+                )
             calls += 1
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
@@ -1109,6 +1225,8 @@ class ToolLoopWork:
             if said.allowed and said.proposal_id is None:
                 seen += "\n" + said.text
                 read.append(step.tool)
+                if step.tool == FINDINGS_READ:
+                    about += [a for a in team_about(self.task, said.text) if a not in about]
                 if step.tool == WEB_READ and isinstance(url := step.args.get("url"), str):
                     opened.add(url)
                     prices.opened(url, said.text)
@@ -1120,13 +1238,15 @@ class ToolLoopWork:
             wrote = f"```tool\nname: {step.tool}\nargs: {json.dumps(step.args, ensure_ascii=False)}\n```"
             talk += [{"role": "assistant", "content": wrote}, {"role": "user", "content": reply}]
 
-    def _ask_more(
+    def _ask_more(  # noqa: PLR0913  # the answer, and what the run has seen
         self,
         step: Answer,
         tools: Mapping[str, ToolSpec],
         read: Sequence[str],
         prices: SourcePrices,
         asked: set[str],
+        *,
+        about: Sequence[str],
     ) -> str:
         """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
         if step.declined:
@@ -1137,6 +1257,9 @@ class ToolLoopWork:
         if self._team_untold(step.findings, read) and TEAM_TELL not in asked:
             asked.add(TEAM_TELL)
             return TEAM_TELL
+        if self._team_denied(step.findings, about) and "team_has" not in asked:
+            asked.add("team_has")
+            return team_has(about)
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
         if leaning and WEB_READ not in asked:
             asked.add(WEB_READ)
@@ -1155,6 +1278,14 @@ class ToolLoopWork:
             and not any(_TELLS_TEAM.search(a.body) for a in answers)
         )
 
+    def _team_denied(self, answers: Sequence[Answer], about: Sequence[str]) -> bool:
+        """Whether the task asks what the team found and the answer says "nothing", though there is some."""
+        return (
+            bool(about)
+            and bool(_ASKS_TEAM.search(self.task))
+            and any(_TEAM_NOTHING.search(a.body) for a in answers)
+        )
+
     def _result(  # noqa: PLR0913  # the answer, and what the run used and read
         self,
         ticket: RunTicket,
@@ -1164,6 +1295,7 @@ class ToolLoopWork:
         read: Sequence[str],
         opened: set[str],
         prices: SourcePrices,
+        about: Sequence[str] = (),
     ) -> AgentResult:
         """The run's result: the answer's findings, each with notes on what it did not open."""
         posts = (step.board,) if step.board is not None else ()
@@ -1187,6 +1319,8 @@ class ToolLoopWork:
                 answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_LEFT_OUT)), *answers[1:])
         if not step.declined and self._team_untold(answers, read):
             answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_UNTOLD)), *answers[1:])
+        if not step.declined and self._team_denied(answers, about):
+            answers = (replace(answers[0], notes=(*answers[0].notes, team_has_note(about))), *answers[1:])
         found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
         return AgentResult(findings=found, messages=posts, declined=step.declined)
 

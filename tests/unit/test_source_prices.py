@@ -15,7 +15,7 @@ from uuid import UUID
 
 import pytest
 
-from agentzaaheen.core.api.findings_reads import FINDINGS_READ_SPEC
+from agentzaaheen.core.api.findings_reads import FINDINGS_READ_SPEC, findings_text
 from agentzaaheen.core.policy.board import SYSTEM_SEAT
 from agentzaaheen.core.runner.agent import AgentResult
 from agentzaaheen.core.runner.door import ToolAnswer, wrapped
@@ -36,6 +36,7 @@ from agentzaaheen.core.runner.tool_loop import (
     messages_for,
 )
 from agentzaaheen.core.sdk import DataClass
+from agentzaaheen.core.store import TeamFinding
 from tests.unit.test_agent_quality import RESEARCH
 
 A, B, C = "https://alpha.example/pricing", "https://beta.example/plans", "https://news.example/item"
@@ -348,6 +349,60 @@ def test_an_answer_that_looked_but_does_not_say_what_the_team_found_goes_back_on
     found, model = run([look, SALES], TeamDoor(), "What changed in sales?")  # nobody asked for it
     assert len(model.told) == 2
     assert TEAM_UNTOLD not in found.findings[0].body
+
+
+DENIES = (
+    "```answer\ntitle: Sales\nsources: none\nSales are up. "
+    "No new trends have been reported by the team in the last 7 days.\n```"
+)
+SAYS = "```answer\ntitle: Sales\nsources: none\nSales are up. The team found the same on 22 December.\n```"
+
+
+class SalesDoor(TeamDoor):
+    """The team has one finding about sales and one about something else, in findings.read's real words."""
+
+    async def use(self, tool: str, args: Mapping[str, object], *, target: object = None) -> ToolAnswer:
+        rows = [
+            TeamFinding(
+                datetime(2026, 12, 22, 8, 10, tzinfo=UTC), "analytics", "info", "P3", "open", t, "Up."
+            )
+            for t in ("Sales and Subscriber Trends", "Welcome email")
+        ]
+        text = findings_text(rows, since=datetime(2026, 12, 15, tzinfo=UTC), days=7, role=None)
+        return ToolAnswer(allowed=True, text=wrapped(f"tool:{tool}", text))
+
+
+def test_an_answer_that_denies_what_the_team_found_is_corrected_once() -> None:
+    look = _call(FINDINGS_READ, '{"days": 7}')
+    found, model = run([look, DENIES, SAYS], SalesDoor(), ASKS_TEAM)
+    assert "1 of the findings you read" in str(model.told[2])
+    assert "by analytics" in str(model.told[2])
+    assert "Subscriber Trends" not in str(model.told[2])  # a title is an agent's words: never repeated
+    assert "The team does have findings" not in found.findings[0].body
+
+    found, model = run([look, DENIES, DENIES], SalesDoor(), ASKS_TEAM)  # never a third time: a note
+    assert len(model.told) == 3
+    assert "The team does have findings with a title about this: 1" in found.findings[0].body
+
+    found, model = run([look, DENIES], TeamDoor(), ASKS_TEAM)  # it really found nothing
+    assert len(model.told) == 2
+    assert "The team does have findings" not in found.findings[0].body
+
+
+@pytest.mark.parametrize(
+    ("body", "denied"),
+    [
+        ("No new trends have been reported by the team in the last 7 days.", True),
+        ("The team found nothing about this.", True),
+        ("The team has not reported anything on sales.", True),
+        ("The team found the same on 22 December, with no change since.", False),
+        ("Analytics, on our team, reported 2 sales.", False),
+    ],
+)
+def test_only_words_that_say_the_team_found_nothing_are_a_denial(body: str, denied: bool) -> None:
+    answer = f"```answer\ntitle: Sales\nsources: none\n{body}\n```"
+    found, _ = run([_call(FINDINGS_READ, "{}"), answer, answer], SalesDoor(), ASKS_TEAM)
+    assert ("The team does have findings" in found.findings[0].body) is denied
 
 
 def test_an_answer_sent_back_to_look_is_kept_when_no_later_one_is_usable() -> None:
