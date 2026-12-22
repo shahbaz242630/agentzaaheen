@@ -38,6 +38,7 @@ from agentzaaheen.core.store import (
     WorkspaceRow,
     WorkspaceRows,
 )
+from agentzaaheen.plugins.roles import STARTER_ROLES
 from tests.fixtures.principals import ADMIN, OWNER, OWNER_ID
 from tests.integration.conftest import ScratchDb, open_db, run
 from tools import agent_exam, agent_exam_run, dashboard
@@ -139,6 +140,12 @@ async def _set_up(test_db: ScratchDb, roles: Sequence[str]) -> UUID:
                 is done
             )  # fmt: skip
         return ws.workspace_id
+
+
+@pytest.fixture(autouse=True)
+def _shipped_roles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The roles we ship, as the bundle has them, even where a private organisation folder is present."""
+    monkeypatch.setattr(dashboard, "ROLES_ROOT", STARTER_ROLES)
 
 
 @pytest.fixture

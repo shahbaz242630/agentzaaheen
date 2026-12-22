@@ -23,6 +23,8 @@ from agentzaaheen.core.runner.shape import CheckedModel, ShapeRefusal, refusal_w
 from agentzaaheen.core.runner.source_prices import MAX_NAMED, SourcePrices
 from agentzaaheen.core.runner.tool_loop import (
     FINDINGS_READ,
+    TEAM_FIRST,
+    TEAM_LEFT_OUT,
     TEAM_UNREAD,
     WEB_READ,
     WEB_SEARCH,
@@ -269,14 +271,16 @@ class Door:
         return ToolAnswer(allowed=True, text=wrapped(f"tool:{tool}", text))
 
 
-def run(replies: Sequence[str], door: Door | None = None) -> tuple[AgentResult, Scripted]:
+def run(
+    replies: Sequence[str], door: Door | None = None, task: str = "Compare prices."
+) -> tuple[AgentResult, Scripted]:
     model = Scripted(replies)
     ticket = SimpleNamespace(
         model=CheckedModel(model, role="research", run_id="r"), door=door or Door(), pack={}, board=(),
         seat=SYSTEM_SEAT,
         lessons=(), past=(), started_at=datetime(2026, 12, 22, tzinfo=UTC), run_id=UUID(int=1),
     )  # fmt: skip
-    return asyncio.run(ToolLoopWork("research", "Compare prices.").run(ticket)), model  # type: ignore[arg-type]
+    return asyncio.run(ToolLoopWork("research", task).run(ticket)), model  # type: ignore[arg-type]
 
 
 class TeamDoor(Door):
@@ -306,6 +310,45 @@ def test_words_about_the_team_without_its_findings_are_said_to_rest_on_nothing(
 
 def _call(tool: str, args: str) -> str:
     return f"```tool\nname: {tool}\nargs: {args}\n```"
+
+
+ASKS_TEAM = "How did sales change over 30 days, and what has the team already found about it?"
+SALES = "```answer\ntitle: Sales\nsources: none\nSales are up.\n```"
+WITH_TEAM = "```answer\ntitle: Sales\nsources: none\nSales are up. The team found nothing.\n```"
+
+
+def test_a_task_that_asks_what_the_team_found_goes_back_once_to_look() -> None:
+    found, model = run([SALES, _call(FINDINGS_READ, '{"days": 30}'), WITH_TEAM], TeamDoor(), ASKS_TEAM)
+    assert model.told[1] == TEAM_FIRST
+    body = found.findings[0].body
+    assert "The team found nothing" in body
+    assert TEAM_UNREAD not in body
+    assert TEAM_LEFT_OUT not in body
+
+
+def test_an_answer_that_still_leaves_the_team_out_is_kept_and_says_so() -> None:
+    found, model = run([SALES, SALES], TeamDoor(), ASKS_TEAM)
+    assert len(model.told) == 2
+    assert f"({TEAM_LEFT_OUT})" in found.findings[0].body
+
+
+def test_an_answer_sent_back_to_look_is_kept_when_no_later_one_is_usable() -> None:
+    found, _ = run([SALES, "no block", "no block", "no block"], TeamDoor(), ASKS_TEAM)
+    assert found.findings[0].body.startswith("Sales are up.")
+
+
+@pytest.mark.parametrize(
+    ("task", "sent_back"),
+    [
+        ("What did the agents find? List the team's findings.", True),
+        ("Summarise the findings of the team.", True),
+        ("How many people are in a support team?", False),
+        ("What changed in sales?", False),
+    ],
+)
+def test_only_a_task_that_asks_what_the_team_found_is_sent_back(task: str, sent_back: bool) -> None:
+    _, model = run([SALES, SALES], TeamDoor(), task)
+    assert (len(model.told) == 2) is sent_back
 
 
 OPENED = (

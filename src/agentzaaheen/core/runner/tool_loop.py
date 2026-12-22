@@ -83,6 +83,8 @@ Rules held in code, not by asking nicely:
   (:func:`leans_on`; seen live 22 Dec 2026: one product's page was opened, the other product was
   described from excerpts). The first answer is kept in case no later one is usable, and a finding
   that still leans on an unopened page says so.
+- **Look when asked what the team found.** A run whose task asks that and that did not call
+  ``findings.read`` is asked once to do so, the same way; if it still does not, the finding says so.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -236,7 +238,16 @@ NOT_ALL_OPENED = "Some claims rest only on search excerpts: the pages they cite 
 MAX_TO_OPEN = 3  # unopened pages named when an answer is sent back to open them
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
+TEAM_LEFT_OUT = (
+    f"The task asks what the team found, but it did not open the team's findings ({FINDINGS_READ})."
+)
 _TEAM = re.compile(r"\bteam\b", re.IGNORECASE)
+# A task that asks what others found: "what has the team already found", "the agents' findings".
+_ASKS_TEAM = re.compile(
+    r"\b(?:team|agents?)\b[^.?!\n]{0,60}\b(?:found|findings?|reported|noticed)\b"
+    r"|\bfindings\b[^.?!\n]{0,60}\b(?:team|agents?)\b",
+    re.IGNORECASE,
+)
 # The label a model may put before a link on its sources line: "[2] https://..." or "2. https://...".
 _LABEL = re.compile(r"(?:\[(\d{1,2})\]|(?<!\d)(\d{1,2})[.):])[ \t:]*<?\Z")
 _UNMARK = re.compile(r"[ \t]*" + MARKER.pattern)  # a source marker and the spaces before it
@@ -411,6 +422,13 @@ def open_first(links: Sequence[str]) -> str:
         "names more than one product or company, open each one's own page: never describe one from another "
         "one's page. Then give the whole answer again, with what the pages say."
     )
+
+
+TEAM_FIRST = (
+    f"The task asks what the team found, and you have not looked. Call {FINDINGS_READ} now (its args take "
+    'the days to look back, like {"days": 30}), then give the whole answer again with what the team found, '
+    "or say plainly that it found nothing about this."
+)
 
 
 DECLINED_NOTE = (
@@ -1041,7 +1059,8 @@ class ToolLoopWork:
         price_asked = False  # its answer was sent back once for a price's source number: never again
         research = researches(specs)
         asked_for_page = False  # its answer was sent back once for opening no page: never again
-        kept: Answer | None = None  # the answer sent back once to open the pages it leans on
+        kept: Answer | None = None  # the newest answer sent back to look further (_ask_more)
+        asked: set[str] = set()  # what it was sent back for: each at most once in a run
         while True:
             shape = StepShape(
                 specs,
@@ -1063,12 +1082,12 @@ class ToolLoopWork:
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
-                leaning = () if step.declined or not opened else leans_on(step, prices.is_open)
-                if research and leaning and kept is None and calls < MAX_CALLS:
+                more = self._ask_more(step, specs, read, prices, asked) if calls < MAX_CALLS else ""
+                if more:
                     kept = step
                     talk += [
                         {"role": "assistant", "content": _as_written(step)},
-                        {"role": "user", "content": open_first(leaning[:MAX_TO_OPEN])},
+                        {"role": "user", "content": more},
                     ]
                     continue
                 return self._result(ticket, step, tools=specs, read=read, opened=opened, prices=prices)
@@ -1087,8 +1106,32 @@ class ToolLoopWork:
             reply = (
                 said.text if said.allowed else f"The call was refused ({said.reason}). Do not try it again."
             )
-            asked = f"```tool\nname: {step.tool}\nargs: {json.dumps(step.args, ensure_ascii=False)}\n```"
-            talk += [{"role": "assistant", "content": asked}, {"role": "user", "content": reply}]
+            wrote = f"```tool\nname: {step.tool}\nargs: {json.dumps(step.args, ensure_ascii=False)}\n```"
+            talk += [{"role": "assistant", "content": wrote}, {"role": "user", "content": reply}]
+
+    def _ask_more(
+        self,
+        step: Answer,
+        tools: Mapping[str, ToolSpec],
+        read: Sequence[str],
+        prices: SourcePrices,
+        asked: set[str],
+    ) -> str:
+        """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
+        if step.declined:
+            return ""
+        if self._team_left_out(tools, read) and FINDINGS_READ not in asked:
+            asked.add(FINDINGS_READ)
+            return TEAM_FIRST
+        leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
+        if leaning and WEB_READ not in asked:
+            asked.add(WEB_READ)
+            return open_first(leaning[:MAX_TO_OPEN])
+        return ""
+
+    def _team_left_out(self, tools: Mapping[str, ToolSpec], read: Sequence[str]) -> bool:
+        """Whether the task asks what the team found and the run, which could look, did not."""
+        return FINDINGS_READ in tools and FINDINGS_READ not in read and bool(_ASKS_TEAM.search(self.task))
 
     def _result(  # noqa: PLR0913  # the answer, and what the run used and read
         self,
@@ -1118,6 +1161,8 @@ class ToolLoopWork:
             answers = tuple(
                 replace(a, notes=(*a.notes, TEAM_UNREAD)) if _TEAM.search(a.body) else a for a in answers
             )
+            if self._team_left_out(tools, read) and not any(_TEAM.search(a.body) for a in answers):
+                answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_LEFT_OUT)), *answers[1:])
         found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
         return AgentResult(findings=found, messages=posts, declined=step.declined)
 
