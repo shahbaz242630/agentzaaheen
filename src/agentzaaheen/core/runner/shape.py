@@ -96,6 +96,7 @@ REFUSAL_WORDS: Mapping[str, str] = {
     "loop.empty": "its answer had a title but no text",
     "loop.many_sources": "it listed too many links",
     "loop.bad_marker": "its source numbers did not match the links on its sources line",
+    "loop.wrong_source": "it gave a price the number of a source that does not show it",
     "loop.no_page_opened": "it answered before opening any page it found",
     "loop.many_findings": "it wrote more findings than one answer may hold",
     "loop.many_boards": "it wrote more than one board note in one answer",

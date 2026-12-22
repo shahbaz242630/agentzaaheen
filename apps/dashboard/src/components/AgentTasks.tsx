@@ -36,6 +36,7 @@ const ENDED: Record<string, string> = {
   "loop.unseen_source": "It cited a link it never read, so its answer was refused.",
   "loop.unknown_tool": "It kept asking for a tool it does not have.",
   "loop.bad_marker": "Its source numbers did not match the links it listed, so its answer was refused.",
+  "loop.wrong_source": "It gave a price the number of a source that does not show it.",
   "loop.no_page_opened": "It answered before opening any page it found.",
   "loop.no_model": "No model was reachable.",
   "loop.model_timeout":
