@@ -31,6 +31,12 @@ the code (never a model) that moves a run of a chain along:
   agent: "Board review of the chain 'X': Ready: ..." or "Not reviewed: ...".
   A run that stopped is never reviewed. When the Board accepted the result
   itself (ADR-051), a second note says so and why.
+- The Board may instead send the result back (ADR-051 slice 2, twice at most):
+  the chain's **last** step, never an earlier one, is queued once more for the
+  run's next round, and its agent reads its last result and the reviewer's
+  points as untrusted notes. When that new try fails, is declined or is cut
+  off, the result waits for a person (``review.fix_stopped``), also when the
+  app stopped in between (:meth:`ChainRuns.recover`, at start).
 - :meth:`ChainRuns.handed` reads the previous step's result for a step's run,
   at work time, through ``after_task`` → its run → its answers. It is given to
   the run as **untrusted** input, never orders, and carries the previous run's
@@ -44,20 +50,21 @@ codes and ids only: never a chain's name, its task or any model text.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy import AgentControl, AuditDraft, AuditOutcome
-from agentzaaheen.core.runner.board_decide import board_note
+from agentzaaheen.core.runner.board_decide import FixStep, board_note, sent_back_note
 from agentzaaheen.core.runner.chain_review import review_note
 from agentzaaheen.core.runner.shape import needed_a_look
-from agentzaaheen.core.runner.tool_loop import MAX_HANDED_CHARS, MAX_TASK_CHARS, Handed
+from agentzaaheen.core.runner.tool_loop import MAX_HANDED_CHARS, MAX_TASK_CHARS, Handed, SentBack
 from agentzaaheen.core.runner.work_posts import WorkBoard, WorkNote, WorkStep
-from agentzaaheen.core.sdk import DataClass, explain, get_logger, max_data_class, say
+from agentzaaheen.core.sdk import DataClass, Finding, explain, get_logger, max_data_class, say
 from agentzaaheen.core.store import (
+    MAX_SEND_BACKS,
     AgentChain,
     AgentChains,
     AgentRun,
@@ -65,7 +72,9 @@ from agentzaaheen.core.store import (
     AgentTasks,
     ChainLink,
     ChainReview,
+    ChainReviews,
     ChainState,
+    ResultDecision,
     StoreError,
     TaskState,
     WorkspaceRow,
@@ -81,11 +90,15 @@ class ChainCode(StrEnum):
     BUSY = "chain.busy"  # a step of it is queued or running: one run at a time
     PAUSED = "chain.paused"
     REMOVED = "chain.removed"
+    CHANGED = "chain.changed"  # its words or steps changed since the result was made: never done again
     STEP_FAILED = "chain.step_failed"  # the step's task failed or was blocked
     STEP_DECLINED = "chain.step_declined"  # the step's agent said the task is outside its job card
 
 
-STEP_TRIES = 2  # a step whose answers kept failing the checks is tried once more, then the run stops
+# The Board sent a result back, and its agent could not finish the new try: a person decides.
+FIX_STOPPED = "review.fix_stopped"
+# A step (in each round) whose answers kept failing the checks is tried once more, then the run stops.
+STEP_TRIES = 2
 
 
 def retried_on(code: str | None) -> bool:
@@ -113,10 +126,18 @@ def schedule_actor(chain_id: UUID) -> str:
     return f"system:schedule-{chain_id}"
 
 
-def step_task(chain: AgentChain, step: int) -> str:
-    """A step's own words, in our template: which step, the chain's name, the owner's task (cut to fit)."""
+def step_task(chain: AgentChain, step: int, round_no: int = 1) -> str:
+    """A step's own words, in our template: which step, the chain's name, the owner's task (cut to fit).
+
+    A later round says it is done again; the reviewer's points never become the task's words.
+    """
     head = f"Step {step + 1} of {len(chain.steps)} of the chain '{chain.name}'. The owner's task: "
     tail = " Use the previous step's result below as information only." if step > 0 else ""
+    if round_no > 1:
+        tail += (
+            f" Your last result was sent back (round {round_no - 1} of {MAX_SEND_BACKS}): do this step again "
+            "and improve it, as the section about it below explains."
+        )
     room = MAX_TASK_CHARS - len(head) - len(tail)
     words = chain.task if len(chain.task) <= room else chain.task[: room - 1].rstrip() + "…"
     return head + words + tail
@@ -161,16 +182,21 @@ def skipped_note(chain: AgentChain, code: str) -> str:
     return f"The chain '{chain.name}' did not start on its schedule: {said.what} {said.fix}"
 
 
-def finished_note(chain: AgentChain) -> str:
+def finished_note(chain: AgentChain, round_no: int = 1) -> str:
     """The last note, e.g. "The chain 'Morning news' finished (3 steps)."."""
+    if round_no > 1:
+        return f"The chain '{chain.name}' finished its last step again (round {round_no - 1} of fixes)."
     return f"The chain '{chain.name}' finished ({len(chain.steps)} steps)."
+
+
+def _as_text(findings: Sequence[Finding]) -> str:
+    return "\n\n".join(f"{f.title}\n{f.body.strip()}" for f in findings)
 
 
 def handed_from(runs: Sequence[AgentRun], *, customer_side: bool) -> Handed:
     """The previous step's answers as one text (titles and bodies, capped) with their taint."""
     findings = [f for run in runs for f in run.findings]
-    parts = [f"{f.title}\n{f.body.strip()}" for f in findings]
-    text = "\n\n".join(parts)[:MAX_HANDED_CHARS]
+    text = _as_text(findings)[:MAX_HANDED_CHARS]
     data_class = max_data_class(DataClass.INTERNAL, *(f.data_class for f in findings))
     return Handed(text, customer_side=customer_side, data_class=data_class)
 
@@ -184,6 +210,10 @@ class ChainData(Protocol):
 
     async def agent_tasks(self, workspace_id: UUID) -> AgentTasks:
         """The workspace's tasks."""
+        ...
+
+    async def chain_reviews(self, workspace_id: UUID) -> ChainReviews:
+        """The workspace's chain results' reviews (what the Board sent back, and why)."""
         ...
 
     async def runs_by_id(self, workspace_id: UUID, run_ids: Sequence[UUID]) -> list[AgentRun]:
@@ -206,10 +236,17 @@ class ChainData(Protocol):
 class ResultReviewer(Protocol):
     """The Board reviewer (``BoardReviewer`` in real use): reviews a finished run's result once."""
 
-    async def review(
-        self, workspace: WorkspaceRow, chain: AgentChain, task_id: UUID, chain_run: UUID, *, tainted: bool
+    async def review(  # noqa: PLR0913  # where, which run and task, its taint, and how it is done again
+        self,
+        workspace: WorkspaceRow,
+        chain: AgentChain,
+        task_id: UUID,
+        chain_run: UUID,
+        *,
+        tainted: bool,
+        fix: FixStep | None = None,
     ) -> ChainReview | None:
-        """The run's kept review (or why none), or ``None`` when the run already had one."""
+        """The round's kept review (or why none), or ``None`` when that round already had one."""
         ...
 
 
@@ -272,7 +309,7 @@ class ChainRuns:
         refused = await self._refusal(workspace, chain)
         started: AgentTask | None = None
         if refused is None and chain is not None:
-            started = self._step(chain, 0, actor=actor, run=uuid4(), after=None)
+            started = self._step(chain, actor, ChainLink(chain.chain_id, uuid4(), 0))
             if not await (await self._data.agent_tasks(workspace.workspace_id)).add_step(started):
                 refused, started = ChainCode.BUSY, None  # another run started in between
         code = refused or ChainCode.STARTED
@@ -293,7 +330,7 @@ class ChainRuns:
         self._asker.wake(workspace, started.agent_id)
         return RunStarted(code, started.task_id)
 
-    async def _refusal(self, workspace: WorkspaceRow, chain: AgentChain | None) -> str | None:
+    async def _refusal(self, workspace: WorkspaceRow, chain: AgentChain | None, step: int = 0) -> str | None:
         if chain is None:
             return ChainCode.UNKNOWN
         if chain.state is ChainState.REMOVED:
@@ -302,7 +339,9 @@ class ChainRuns:
             return ChainCode.PAUSED
         if await (await self._data.agent_tasks(workspace.workspace_id)).chain_busy(chain.chain_id):
             return ChainCode.BUSY
-        return await self._asker.step_refusal(workspace, chain.steps[0])
+        if step >= len(chain.steps):
+            return ChainCode.CHANGED  # its steps were cut since
+        return await self._asker.step_refusal(workspace, chain.steps[step])
 
     async def start_scheduled(
         self, workspace: WorkspaceRow, chain: AgentChain, board: WorkBoard | None
@@ -384,12 +423,12 @@ class ChainRuns:
         if not retried_on(end.code) or chain.state is not ChainState.ON:
             return False
         tasks = await self._data.agent_tasks(workspace.workspace_id)
-        if await tasks.step_tries(link.chain_run, link.step) >= STEP_TRIES:
+        if await tasks.step_tries(link) >= STEP_TRIES:
             return False
         if await self._asker.step_refusal(workspace, end.task.agent_id) is not None:
             return False  # the agent may not take a task now: the run stops as a failed step, saying so
         actor = chain_actor(chain.chain_id)
-        again = self._step(chain, link.step, actor=actor, run=link.chain_run, after=link.after_task)
+        again = self._step(chain, actor, link)  # the same round: it reads the same points again
         if not await tasks.add_step(again):
             return False  # another run of the chain was started in between
         await self._audit(
@@ -421,7 +460,7 @@ class ChainRuns:
         """Queue the next step's task; ``None`` when queued, else why not."""
         actor = chain_actor(chain.chain_id)
         step = link.step + 1
-        task = self._step(chain, step, actor=actor, run=link.chain_run, after=end.task.task_id)
+        task = self._step(chain, actor, ChainLink(chain.chain_id, link.chain_run, step, end.task.task_id))
         if not await (await self._data.agent_tasks(workspace.workspace_id)).add_step(task):
             return ChainCode.BUSY  # another run of the chain was started in between
         await self._audit(
@@ -475,6 +514,65 @@ class ChainRuns:
         )
         note = words if words is not None else stopped_note(chain, link.step, code)
         await self._note(workspace, end, WorkStep.CHAIN_STOPPED, note)
+        if link.round > 1:
+            await self._to_person(workspace, chain, end, link)
+
+    async def _to_person(
+        self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink
+    ) -> None:
+        """A result sent back got no reviewed new round: it waits for a person, and a note says so."""
+        kept = await self._handed_to_person(workspace, chain.chain_id, link.chain_run, link.round)
+        if kept is not None:
+            await self._note(workspace, end, WorkStep.CHAIN_REVIEWED, review_note(chain, kept))
+
+    async def _handed_to_person(
+        self, workspace: WorkspaceRow, chain_id: UUID, chain_run: UUID, round_no: int
+    ) -> ChainReview | None:
+        """Close this round undecided, with the newest result there is; ``None`` when it is kept already."""
+        reviews = await self._data.chain_reviews(workspace.workspace_id)
+        before = await self._round(reviews, chain_run, round_no - 1)
+        if before is None:  # pragma: no cover  # a later round exists only after one sent back (0075)
+            return None
+        made = await (await self._data.agent_tasks(workspace.workspace_id)).answered(chain_run, round_no)
+        kept = ChainReview(
+            uuid4(),
+            chain_id,
+            chain_run,
+            before.last_task if made is None else made.task_id,
+            self._clock(),
+            skipped=FIX_STOPPED,
+            untrusted=True,
+            round=round_no,
+        )
+        if not await reviews.add(kept):
+            return None
+        say(self._log, "chain_review_skipped", workspace=workspace.slug, code=FIX_STOPPED,
+            run_id=str(chain_run))  # fmt: skip
+        await self._audit(
+            workspace,
+            chain_id,
+            actor=chain_actor(chain_id),
+            action="chain.review_skipped",
+            code=FIX_STOPPED,
+            allowed=False,
+            details={"chain_run": str(chain_run), "review_id": str(kept.review_id), "round": round_no},
+        )
+        return kept
+
+    @staticmethod
+    async def _round(reviews: ChainReviews, chain_run: UUID, round_no: int) -> ChainReview | None:
+        rounds = (await reviews.rounds([chain_run])).get(chain_run, [])
+        return next((r for r in rounds if r.round == round_no), None)
+
+    async def recover(self, workspace: WorkspaceRow) -> int:
+        """At start: results sent back whose new round was lost when the app stopped wait for a person.
+
+        Run before any worker starts: a round still queued is going, not lost. Safe to run again.
+        """
+        lost = await (await self._data.chain_reviews(workspace.workspace_id)).stranded()
+        for review in lost:
+            await self._handed_to_person(workspace, review.chain_id, review.chain_run, review.round + 1)
+        return len(lost)
 
     async def _finished(
         self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink
@@ -486,7 +584,7 @@ class ChainRuns:
             action="chain.finished",
             code="chain.finished",
             allowed=True,
-            details={"chain_run": str(link.chain_run), "step": link.step},
+            details={"chain_run": str(link.chain_run), "step": link.step, "round": link.round},
         )
         say(
             self._log,
@@ -495,32 +593,67 @@ class ChainRuns:
             count=len(chain.steps),
             run_id=str(link.chain_run),
         )
-        await self._note(workspace, end, WorkStep.CHAIN_FINISHED, finished_note(chain))
+        await self._note(workspace, end, WorkStep.CHAIN_FINISHED, finished_note(chain, link.round))
         await self._reviewed(workspace, chain, end, link)
 
     async def _reviewed(
         self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink
     ) -> None:
-        """The Board reviewer's note on the finished run's result (slice d), once; never raises."""
+        """The Board reviewer's note on the finished run's result (slice d), once a round."""
         if self._reviewer is None:
+            if link.round > 1:  # sent back while there was a reviewer; there is none now
+                await self._to_person(workspace, chain, end, link)
             return
+        fix = _LastStep(self, workspace, chain, link)
         try:
             review = await self._reviewer.review(
-                workspace, chain, end.task.task_id, link.chain_run, tainted=end.customer_side
+                workspace, chain, end.task.task_id, link.chain_run, tainted=end.customer_side, fix=fix
             )
         except StoreError as exc:  # the result still stands; the log says the review was not kept
             say(self._log, "chain_review_failed", workspace=workspace.slug, run_id=str(link.chain_run),
                 code=exc.code.value)  # fmt: skip
+            await self._unreviewed(workspace, chain, end, link)
             return
         except Exception as exc:  # noqa: BLE001  # never ends the run; a cancelled task is not caught
             say(self._log, "chain_review_crashed", workspace=workspace.slug, run_id=str(link.chain_run),
                 kind=type(exc).__name__)  # fmt: skip
+            await self._unreviewed(workspace, chain, end, link)
             return
         if review is None:
             return
         await self._note(workspace, end, WorkStep.CHAIN_REVIEWED, review_note(chain, review))
-        if review.decided_by == BOARD_ACTOR:  # the Board accepted it itself (ADR-051): it says so, and why
-            await self._note(workspace, end, WorkStep.BOARD_DECIDED, board_note(chain.name, review))
+        if review.decided_by != BOARD_ACTOR:
+            return
+        if review.decision is ResultDecision.SENT_BACK:  # its last step is queued again already (ADR-051)
+            title = await self._title(workspace, end.task.agent_id)
+            words = sent_back_note(chain.name, review, title)
+            await self._note(workspace, end, WorkStep.BOARD_DECIDED, words)
+            self._asker.wake(workspace, end.task.agent_id)
+            return
+        # The Board accepted it itself (ADR-051): it says so, and why.
+        await self._note(workspace, end, WorkStep.BOARD_DECIDED, board_note(chain.name, review))
+
+    async def _unreviewed(
+        self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink
+    ) -> None:
+        """A later round's review broke: its result must not be lost between the Board and a person."""
+        if link.round > 1:
+            await self._to_person(workspace, chain, end, link)
+
+    async def fix_refusal(self, workspace: WorkspaceRow, chain: AgentChain, link: ChainLink) -> str | None:
+        """Why the chain's last step may not be done again now, or ``None``.
+
+        The chain must still be as the result was made with: nothing here changes it, or follows a change.
+        """
+        now = await (await self._data.agent_chains(workspace.workspace_id)).get(chain.chain_id)
+        refused = await self._refusal(workspace, now, step=link.step)
+        if refused is None and now is not None and (now.task, now.steps) != (chain.task, chain.steps):
+            return ChainCode.CHANGED
+        return refused
+
+    def fix_task(self, chain: AgentChain, link: ChainLink) -> AgentTask:
+        """The last step's task for the next round, reading the same step before it."""
+        return self._step(chain, BOARD_ACTOR, replace(link, round=link.round + 1))
 
     # ---- the previous step's result, at work time
 
@@ -535,19 +668,43 @@ class ChainRuns:
             return Handed("", customer_side=True)
         runs = await self._data.runs_by_id(workspace.workspace_id, [run_id])
         customer_side = await self._data.run_customer_side(workspace.workspace_id, run_id)
-        return handed_from(runs, customer_side=customer_side)
+        handed = handed_from(runs, customer_side=customer_side)
+        if task.chain.round == 1:
+            return handed
+        return await self._with_points(workspace, handed, task.chain)
+
+    async def _with_points(self, workspace: WorkspaceRow, handed: Handed, link: ChainLink) -> Handed:
+        """``handed`` and what the Board sent back: the step's last result and the reviewer's points on it."""
+        reviews = await self._data.chain_reviews(workspace.workspace_id)
+        sent = await self._round(reviews, link.chain_run, link.round - 1)
+        last = (
+            None
+            if sent is None
+            else await (await self._data.agent_tasks(workspace.workspace_id)).get(sent.last_task)
+        )
+        if sent is None or last is None or last.run_id is None:  # pragma: no cover  # 0075: it was sent back
+            return replace(handed, customer_side=True, sent_back=SentBack("", ()))
+        runs = await self._data.runs_by_id(workspace.workspace_id, [last.run_id])
+        findings = [f for r in runs for f in r.findings]
+        customer_side = await self._data.run_customer_side(workspace.workspace_id, last.run_id)
+        return replace(
+            handed,
+            customer_side=handed.customer_side or customer_side,
+            data_class=max_data_class(handed.data_class, *(f.data_class for f in findings)),
+            sent_back=SentBack(_as_text(findings), sent.points),
+        )
 
     # ---- helpers
 
-    def _step(self, chain: AgentChain, step: int, *, actor: str, run: UUID, after: UUID | None) -> AgentTask:
+    def _step(self, chain: AgentChain, actor: str, link: ChainLink) -> AgentTask:
         return AgentTask(
             uuid4(),
-            chain.steps[step],
-            step_task(chain, step),
+            chain.steps[link.step],
+            step_task(chain, link.step, link.round),
             actor,
             self._clock(),
             TaskState.QUEUED,
-            chain=ChainLink(chain.chain_id, run, step, after),
+            chain=link,
         )
 
     async def _title(self, workspace: WorkspaceRow, agent_id: UUID) -> str:
@@ -592,3 +749,21 @@ class ChainRuns:
                 details={"verdict": code, **details},
             )
         )
+
+
+@dataclass(frozen=True)
+class _LastStep:
+    """How the Board has a chain's last step done again (``board_decide.FixStep``)."""
+
+    runs: ChainRuns
+    workspace: WorkspaceRow
+    chain: AgentChain
+    link: ChainLink  # the last step whose result was reviewed
+
+    async def refusal(self) -> str | None:
+        """Why it may not be queued again now, or ``None``."""
+        return await self.runs.fix_refusal(self.workspace, self.chain, self.link)
+
+    def task(self) -> AgentTask:
+        """Its task for the next round."""
+        return self.runs.fix_task(self.chain, self.link)

@@ -18,7 +18,8 @@
   (helped or contradicted), counted once per lesson and run.
 
 Only a person's decision grades the learning loop (ADR-051 decision 10, review B2): a chain result decided
-by a ``system:`` actor (the Board) is never a correction, never contradicts a lesson and never "helps" one.
+by a ``system:`` actor (the Board) is never a correction, never contradicts a lesson and never "helps" one;
+nor is a round it sent back for fixes (slice 2).
 """
 
 from __future__ import annotations
@@ -79,7 +80,8 @@ WHERE a.tenant_id = $1 AND a.project_id = $2 AND a.replaces_action_id IS NULL
     AND (b.id IS NOT NULL OR a.status IN ('rejected', 'approved', 'sent', 'failed'))
 """  # noqa: S608  # nosec B608  # our own fixed words joined, never a value
 # A chain run's result a person decided on, or the reviewer sent back; for the agent of its last task. A
-# decision by a system actor (the Board, ADR-051 decision 10) is counted apart: never evidence on its own.
+# decision by a system actor (the Board, ADR-051 decision 10) is counted apart: never evidence on its own. So
+# is a round the Board sent back: a run is one correction at most (its newest round), however many it took.
 _CHAIN_FACTS = """
 SELECT v.review_id, v.chain_id, v.verdict, v.points, v.created_at,
     CASE WHEN v.decided_by LIKE 'system:%' THEN NULL ELSE v.decision END AS decision,
@@ -92,6 +94,7 @@ JOIN agentzaaheen.agents AS g
 WHERE v.tenant_id = $1 AND v.project_id = $2
     AND ((v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%')
         OR v.verdict IN ('needs_changes', 'do_not_use'))
+    AND v.decision IS DISTINCT FROM 'sent_back'
 """
 _CHAIN_NAMES = "SELECT chain_id, name FROM agentzaaheen.agent_chains WHERE tenant_id = $1 AND project_id = $2"
 _ROLES = "SELECT DISTINCT role_id FROM agentzaaheen.agents WHERE tenant_id = $1 AND project_id = $2"

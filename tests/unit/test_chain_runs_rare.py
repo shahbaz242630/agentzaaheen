@@ -61,6 +61,9 @@ class Data:
     async def agent_chains(self, workspace_id: UUID) -> Any:
         return Chains(self.fail)
 
+    async def chain_reviews(self, workspace_id: UUID) -> Any:
+        raise AssertionError("not needed")
+
     async def agent_tasks(self, workspace_id: UUID) -> Any:
         return Tasks()
 

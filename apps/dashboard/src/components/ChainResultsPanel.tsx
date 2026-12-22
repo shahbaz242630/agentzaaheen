@@ -1,7 +1,7 @@
-import { Archive, Check, Gavel, SquareX, TriangleAlert } from "lucide-react";
+import { Archive, Check, Gavel, SquareX, TriangleAlert, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type ReviewOut } from "../api";
+import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type EarlierRound, type ReviewOut } from "../api";
 import { ago } from "../format";
 import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
@@ -9,7 +9,9 @@ import { Panel } from "./ui/Panel";
 // Chain results (ADR-049 slice d), on the workspace's Proposals tab: each finished chain run's result (its last
 // step's answers) with the Board reviewer's note on it. The reviewer advises only; the owner or an admin accepts
 // the result or sets it aside, once, with no passkey (nothing leaves either way). The answers and the reviewer's
-// summary and points are a model's words: shown as plain text only, never as markup.
+// summary and points are a model's words: shown as plain text only, never as markup. Where the owner switched it
+// on, the Board may send a result back for fixes, twice at most (ADR-051 slice 2): the newest result shows first,
+// and under it what was sent back and why.
 
 const REASON: Record<string, string> = {
   "chain_result.not_allowed": "You can read chain results here, but only an owner or admin can accept one or set it aside.",
@@ -36,7 +38,11 @@ const VERDICT_TONE: Record<NonNullable<ReviewOut["verdict"]>, string> = {
   needs_changes: "border-warn-line bg-warn-soft",
   do_not_use: "border-alert-line bg-alert-soft",
 };
-export const DECISION: Record<ChainDecision, string> = { accepted: "Accepted", set_aside: "Set aside" };
+export const DECISION: Record<NonNullable<ReviewOut["decision"]>, string> = {
+  accepted: "Accepted",
+  set_aside: "Set aside",
+  sent_back: "Sent back",
+};
 
 // Who decided, in words: only an owner or admin may, and the server names them by an id, not a name.
 function byWhom(decidedBy: string | null): string {
@@ -129,8 +135,8 @@ export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
     <Panel title="Chain results" meta={`${String(found.undecided)} waiting`} bodyClassName="">
       <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
         <p className="text-[13px] text-body">
-          What {name}'s chains made on their last step, with the Board reviewer's note. The note is advice only: you
-          decide whether to use the result. Nothing is sent anywhere either way.
+          What {name}'s chains made on their last step, with the Board reviewer's note. You decide whether to use
+          each result, unless Board approvals are on and the Board decided it. Nothing is sent anywhere either way.
         </p>
         {problem !== null && (
           <p role="alert" className="flex gap-2 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">
@@ -187,6 +193,45 @@ export function ReviewNote({ review }: { review: ReviewOut }) {
   );
 }
 
+function Answers({ answers }: { answers: ChainResult["answers"] }) {
+  return (
+    <ol className="mt-2 flex flex-col gap-2.5">
+      {answers.map((a, n) => (
+        <li key={n}>
+          <p className="text-[13px] font-medium text-ink">{a.title}</p>
+          <p className="text-[13px] whitespace-pre-wrap text-body">{a.body}</p>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+// The results the Board sent back before this one, newest first: what each was and what had to change.
+function EarlierRounds({ chain, rounds }: { chain: string; rounds: EarlierRound[] }) {
+  return (
+    <section aria-label={`Sent back before: ${chain}`} className="flex flex-col gap-2">
+      <p className="text-xs text-muted">Sent back before this result</p>
+      {rounds.map((r) => (
+        <details key={r.round} className="rounded-md border border-line px-3 py-2">
+          <summary className="cursor-pointer text-[13px] font-medium text-ink">
+            Round {r.round}: sent back by the Board {ago(r.review.decided_at ?? r.review.at)}
+          </summary>
+          <div className="mt-2 flex flex-col gap-2">
+            <p className="text-xs text-muted">What had to change</p>
+            <ReviewNote review={r.review} />
+            {r.answers.length > 0 && (
+              <>
+                <p className="text-xs text-muted">The result then</p>
+                <Answers answers={r.answers} />
+              </>
+            )}
+          </div>
+        </details>
+      ))}
+    </section>
+  );
+}
+
 function ResultItem({
   result,
   busy,
@@ -198,6 +243,7 @@ function ResultItem({
 }) {
   const { review } = result;
   const decided = decisionWords(review);
+  const sentBack = review.decision === "sent_back";
   const answers = result.answers.length;
   return (
     <>
@@ -209,7 +255,13 @@ function ResultItem({
             May hold customer data
           </span>
         )}
-        {review.decided_by_board && (
+        {sentBack && (
+          <span className="inline-flex items-center gap-1 rounded border border-warn-line bg-warn-soft px-2 py-px text-xs text-ink">
+            <Undo2 className="size-3 shrink-0 text-warn" strokeWidth={1.8} aria-hidden="true" />
+            Sent back by the Board: being fixed
+          </span>
+        )}
+        {review.decided_by_board && !sentBack && (
           <span className="inline-flex items-center gap-1 rounded border border-ok-line bg-ok-soft px-2 py-px text-xs text-ink">
             <Gavel className="size-3 shrink-0 text-ok" strokeWidth={1.8} aria-hidden="true" />
             Accepted by the Board
@@ -230,7 +282,7 @@ function ResultItem({
       )}
       <section aria-label={`Board reviewer's note on ${result.chain_name}`} className="rounded-md border border-line bg-well px-3 py-2.5">
         <p className="mb-1.5 text-xs text-muted">
-          Board reviewer's note (advice only)
+          Board reviewer's note{review.decided_by_board ? "" : " (advice only)"}
           {review.model !== null ? ` · ${review.model}` : ""}
         </p>
         <ReviewNote review={review} />
@@ -242,14 +294,7 @@ function ResultItem({
         {answers === 0 ? (
           <p className="mt-2 text-[13px] text-muted">The last step gave no answers.</p>
         ) : (
-          <ol className="mt-2 flex flex-col gap-2.5">
-            {result.answers.map((a, n) => (
-              <li key={n}>
-                <p className="text-[13px] font-medium text-ink">{a.title}</p>
-                <p className="text-[13px] whitespace-pre-wrap text-body">{a.body}</p>
-              </li>
-            ))}
-          </ol>
+          <Answers answers={result.answers} />
         )}
       </details>
       {decided === null ? (
@@ -282,6 +327,7 @@ function ResultItem({
       ) : (
         <p className="text-[13px] text-muted">{decided}</p>
       )}
+      {result.earlier.length > 0 && <EarlierRounds chain={result.chain_name} rounds={result.earlier} />}
     </>
   );
 }

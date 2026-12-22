@@ -6,8 +6,8 @@ import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { OnOffSwitch } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
-// Board approvals (ADR-051 slice 1), in Customize → Settings: one card per project with its switch. When on, the
-// Board (Claude, on the owner's own key) accepts a chain result by itself, but only when code says it may; all
+// Board approvals (ADR-051 slices 1 and 2), in Customize → Settings: one card per project with its switch. When on, the
+// Board (Claude, on the owner's own key) accepts a chain result by itself or sends it back for fixes, but only when code says it may; all
 // else still waits for a person. Switching on is the owner's and asks Windows Hello; switching off is one click.
 
 export const BOARD_REASON: Record<string, string> = {
@@ -134,7 +134,8 @@ export function BoardApprovalsCard({ slug, name }: CardProps) {
       <div className="flex flex-col gap-2.5 px-4 py-3">
         <p className="text-[13px] text-body">
           When on, the Board (Claude, on your own key) accepts a chain result by itself only when its reviewer said
-          Ready with no points, it holds no customer data, and every check passed. Everything else still waits for you.
+          Ready with no points, it holds no customer data, and every check passed. When the reviewer said Needs changes,
+          the Board sends the result back to its agent to fix, twice at most. Everything else still waits for you.
         </p>
         {problem !== null && (
           <p role="alert" className="flex gap-2 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">

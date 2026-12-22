@@ -5,7 +5,8 @@ reviewer's verdict, summary and points, or why it was not reviewed. This lists
 them with the run's result (the last step's answers, titles and bodies) for
 anyone with a role in the workspace, and records an owner's or admin's
 decision on each: **accepted** or **set aside**, once
-(:data:`~agentzaaheen.core.policy.access.Operation.DECIDE_CHAIN_RESULT`). No
+(:data:`~agentzaaheen.core.policy.access.Operation.DECIDE_CHAIN_RESULT`). A run the Board sent back for
+fixes (ADR-051 slice 2) is one result: its newest round, with the earlier rounds and why each went back. No
 passkey: nothing leaves Agent Zaaheen and nothing is switched on; anything a
 step would send still waits as a proposal of its own. Every decision, allowed
 or not, is audited (``chain.result_decided``) and logged with its verdict only.
@@ -36,6 +37,7 @@ from agentzaaheen.core.store import (
     Database,
     Records,
     ResultDecision,
+    Scoped,
 )
 
 LISTED = 20  # chain results shown at most, newest first
@@ -51,6 +53,14 @@ class ResultVerdict(StrEnum):
 
 
 @dataclass(frozen=True)
+class EarlierRound:
+    """A result of the same run the Board sent back: its answers, and the review saying what to change."""
+
+    review: ChainReview
+    answers: tuple[Finding, ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
 class ChainResult:
     """One finished chain run: its review (or why none), the chain's name, and the result itself."""
 
@@ -58,6 +68,7 @@ class ChainResult:
     chain_name: str
     answers: tuple[Finding, ...] = field(repr=False)
     tainted: bool  # the result may hold customer words (shown only to people with a role here)
+    earlier: tuple[EarlierRound, ...] = ()  # the rounds before this one, newest first
 
 
 class ChainResults:
@@ -77,20 +88,33 @@ class ChainResults:
         """The workspace's chain results, newest first, each with its last step's answers."""
         scope = self._db.scoped(self._tenant, workspace_id)
         reviews = await ChainReviews(scope).newest(limit=limit)
-        chains, tasks, records, board = AgentChains(scope), AgentTasks(scope), Records(scope), Board(scope)
+        chains = AgentChains(scope)
+        rounds = await ChainReviews(scope).rounds([r.chain_run for r in reviews if r.round > 1])
         names: dict[UUID, str] = {}
         found: list[ChainResult] = []
         for review in reviews:
             if review.chain_id not in names:
                 chain = await chains.get(review.chain_id)
                 names[review.chain_id] = "A chain" if chain is None else chain.name
-            task = await tasks.get(review.last_task)
-            run_id = None if task is None else task.run_id
-            runs = [] if run_id is None else await records.runs_by_id([run_id])
-            answers = tuple(f for r in runs for f in r.findings)
-            tainted = run_id is None or await board.run_customer_side(run_id)
-            found.append(ChainResult(review, names[review.chain_id], answers, tainted))
+            answers, tainted = await self._answers(scope, review)
+            earlier: list[EarlierRound] = []
+            for before in rounds.get(review.chain_run, []):
+                if before.round < review.round:
+                    given, held = await self._answers(scope, before)
+                    earlier.append(EarlierRound(before, given))
+                    tainted = tainted or held
+            found.append(ChainResult(review, names[review.chain_id], answers, tainted, tuple(earlier)))
         return found
+
+    @staticmethod
+    async def _answers(scope: Scoped, review: ChainReview) -> tuple[tuple[Finding, ...], bool]:
+        """A round's answers, and whether they may hold customer words (unknown counts as yes)."""
+        task = await AgentTasks(scope).get(review.last_task)
+        if task is None or task.run_id is None:
+            return (), True
+        runs = await Records(scope).runs_by_id([task.run_id])
+        tainted = await Board(scope).run_customer_side(task.run_id)
+        return tuple(f for r in runs for f in r.findings), tainted
 
     async def undecided(self, workspace_id: UUID) -> int:
         """How many of the workspace's chain results wait for a decision (Home's Action required)."""
@@ -135,4 +159,4 @@ class ChainResults:
         return verdict
 
 
-__all__ = ["LISTED", "ChainResult", "ChainResults", "ResultVerdict"]
+__all__ = ["LISTED", "ChainResult", "ChainResults", "EarlierRound", "ResultVerdict"]

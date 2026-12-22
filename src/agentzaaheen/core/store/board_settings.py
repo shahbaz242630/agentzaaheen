@@ -9,7 +9,8 @@ The switch lives on the workspace's ``workspace_settings`` row:
   higher cap or a kind put back without a fresh passkey step-up by a person (0074's trigger);
 - :meth:`BoardSettingsRows.pin_model` and :meth:`BoardSettingsRows.pause`: the Board's own record of the
   model it decides with, and switching itself off when that model changes;
-- :meth:`BoardSettingsRows.decided_since`: how many results the Board decided since a moment (the cap);
+- :meth:`BoardSettingsRows.decided_since`: how many decisions the Board made since a moment (the cap; each
+  result sent back counts too);
 - :meth:`BoardSettingsRows.week`: the measure, decision points closed with and without a person since a
   moment, and what still waits (ADR-051 § Measures).
 """
@@ -68,12 +69,15 @@ _DECIDED_SINCE = """
 SELECT count(*) FROM agentzaaheen.chain_reviews
 WHERE tenant_id = $1 AND project_id = $2 AND decided_by = $3 AND decided_at >= $4
 """
+# One chain result is one decision point however many rounds it took: a round the Board sent back is not
+# closed, and only a run's newest round can wait.
 # Decision points (proposals, chain results, lessons) closed since $3, by a system actor or a person, and
 # what waits for a person now. A proposal that expired was never decided; an email reply is its own line.
 _WEEK = """
 SELECT
     (SELECT count(*) FROM agentzaaheen.chain_reviews
-        WHERE tenant_id = $1 AND project_id = $2 AND decided_at >= $3 AND decided_by LIKE 'system:%')
+        WHERE tenant_id = $1 AND project_id = $2 AND decided_at >= $3 AND decided_by LIKE 'system:%'
+            AND decision <> 'sent_back')
         AS by_board,
     (SELECT count(*) FROM agentzaaheen.chain_reviews
         WHERE tenant_id = $1 AND project_id = $2 AND decided_at >= $3 AND decided_by NOT LIKE 'system:%')
@@ -195,7 +199,7 @@ class BoardSettingsRows:
             return await conn.fetchval(_PAUSE, *self._key, BOARD_ACTOR, at) is not None
 
     async def decided_since(self, since: datetime) -> int:
-        """How many chain results the Board decided here since ``since``."""
+        """How many decisions the Board made here since ``since`` (accepted, and each round sent back)."""
         require_aware(since)
         async with self._scope.connection() as conn:
             return int(await conn.fetchval(_DECIDED_SINCE, *self._key, BOARD_ACTOR, since))

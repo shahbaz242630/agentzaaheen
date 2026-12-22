@@ -370,15 +370,16 @@ export const ReviewOut = z.strictObject({
   model: z.string().nullable(),
   cost_usd: z.string(),
   at: time,
-  decision: z.enum(["accepted", "set_aside"]).nullable(),
+  // "sent_back": the Board sent it back for fixes (ADR-051 slice 2). Only the Board does that, never a person.
+  decision: z.enum(["accepted", "set_aside", "sent_back"]).nullable(),
   decided_by: z.string().nullable(),
   decided_at: time.nullable(),
-  // ADR-051: the Board (Claude, on the owner's key) accepted it by itself, and why. Older servers leave both out.
+  // ADR-051: the Board (Claude, on the owner's key) accepted it or sent it back by itself, and why. Older servers leave both out.
   decided_by_board: z.boolean().default(false),
   board_reason: z.string().nullable().default(null),
 });
 export type ReviewOut = z.infer<typeof ReviewOut>;
-export type ChainDecision = NonNullable<ReviewOut["decision"]>;
+export type ChainDecision = Exclude<NonNullable<ReviewOut["decision"]>, "sent_back">; // what a person may decide
 export const ChainOut = z.strictObject({
   id: z.uuid(),
   name: z.string(),
@@ -413,16 +414,24 @@ const ChainStarted = z.strictObject({ verdict: z.literal("chain.started"), task_
 // The Proposals tab's "Chain results" (ADR-049 slice d): finished chain runs, newest first (at most 20), each with
 // its last step's answers (a model's words: plain text only), its review and the decision on it. `undecided` is
 // how many wait for an owner's or admin's decision (Home's Action required counts it).
+const ChainAnswers = z.array(z.strictObject({ title: z.string(), body: z.string() }));
+// A result of the same run the Board sent back: its answers, and the review saying what to change.
+export const EarlierRound = z.strictObject({ round: z.int().positive(), answers: ChainAnswers, review: ReviewOut });
+export type EarlierRound = z.infer<typeof EarlierRound>;
 export const ChainResult = z.strictObject({
   id: z.uuid(), // the review's id: what a decision names
   chain_id: z.uuid(),
   chain_name: z.string(),
   chain_run: z.uuid(),
-  answers: z.array(z.strictObject({ title: z.string(), body: z.string() })),
+  answers: ChainAnswers,
   tainted: z.boolean(), // it may hold customer words
   // A step read outside text (the web): reuse it with care. Null for results from before this was kept.
   untrusted: z.boolean().nullable().default(null),
   review: ReviewOut,
+  // One run is one result: this is its newest round (2 or 3 once the Board sent it back), with the rounds
+  // before it, newest first. Older servers leave both out.
+  round: z.int().positive().default(1),
+  earlier: z.array(EarlierRound).default([]),
 });
 export type ChainResult = z.infer<typeof ChainResult>;
 export const ChainResults = z.strictObject({
@@ -432,8 +441,9 @@ export const ChainResults = z.strictObject({
 });
 export type ChainResults = z.infer<typeof ChainResults>;
 // A project's "Board approvals" switch (ADR-051 slice 1): when on, the Board accepts a chain result by itself
-// only when code says it may (reviewer Ready with no points, no customer data, every check passed), at most
-// `daily_cap` a day. Switching on is the owner's, with a passkey; an owner or admin switches it off with one click.
+// only when code says it may (reviewer Ready with no points, no customer data, every check passed), or sends one
+// that needs changes back to its agent (twice at most), at most `daily_cap` decisions a day (`accepted_today`
+// counts both). Switching on is the owner's, with a passkey; an owner or admin switches it off with one click.
 // `week` is this week's measure: who closed what, and what still waits.
 export const BoardApprovals = z.strictObject({
   on: z.boolean(),
