@@ -9,7 +9,9 @@ connect that takes too long is tried again, on a fresh connection, up to
 ``CONNECT_ATTEMPTS`` times inside the one time limit: nothing was sent yet, and
 a fresh connection takes a new route (18 Dec 2026: about 1 in 10 connects from
 our server to one Cloudflare number lost every packet, while a second connect
-got through at once). Any other failure is what the card shows.
+got through at once). Most tries are short, so a few lost ones in a row do not
+use up the limit and look like an outage (22 Dec 2026); some wait longer, for
+an address that is only slow. Any other failure is what the card shows.
 
 The time reported (``elapsed_ms``) is the connect try that answered, never the tries given up before it:
 those are packets lost on the way, not a slow site (22 Dec 2026: they made healthy sites look slow). They
@@ -39,9 +41,10 @@ from agentzaaheen.core.sdk import StatusAnswer, get_logger, say, span
 
 USER_AGENT = "AgentZaaheen-uptime/1"
 DEFAULT_TIMEOUT_S = 10.0
-# One connect attempt (the name lookup included) may take this long before a fresh one is started.
-CONNECT_ATTEMPT_S = 2.5
-CONNECT_ATTEMPTS = 4
+# How long each connect attempt may take before a fresh one is started. A long one comes second, so a slow
+# address with several numbers still gets it in time. Together they stay under DEFAULT_TIMEOUT_S.
+CONNECT_TRIES_S = (1.0, 2.5, 1.0, 1.0, 2.5, 1.0)
+CONNECT_ATTEMPTS = len(CONNECT_TRIES_S)
 
 
 def check_probe_url(url: str, policy: NetPolicy) -> str:
@@ -86,11 +89,9 @@ class StatusProbe:
         self._clock = clock
         self._http = httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
-            # A connect attempt (name lookup included) is short; a slow one is started again on a fresh
-            # connection (a new route, a new lookup) up to CONNECT_ATTEMPTS times. One long attempt waited
-            # on a lost packet until the whole limit was gone (V1-REVIEW item 1, 11 Dec; 18 Dec 2026).
-            # The total limit still bounds every check.
-            timeout=httpx.Timeout(timeout_s, connect=min(CONNECT_ATTEMPT_S, timeout_s)),
+            # Each connect attempt sets its own, shorter limit (_patience). The total limit still bounds
+            # every check.
+            timeout=timeout_s,
             follow_redirects=False,
             trust_env=False,
             transport=transport,
@@ -133,16 +134,21 @@ class StatusProbe:
             )
         return StatusAnswer(status=found.status, elapsed_ms=found.elapsed_ms)
 
+    def _patience(self, connect_s: float) -> httpx.Timeout:
+        """This try's limits: a short wait to connect, then up to the whole limit for the answer."""
+        whole = self._policy.total_timeout_s
+        return httpx.Timeout(whole, connect=min(connect_s, whole))
+
     def _ms_since(self, started: float) -> int:
         return max(0, round((self._clock() - started) * 1000))
 
     async def _status(self, checked: str) -> _Answered:
         try:
             async with asyncio.timeout(self._policy.total_timeout_s):
-                for tries in range(1, CONNECT_ATTEMPTS + 1):
+                for tries, connect_s in enumerate(CONNECT_TRIES_S, start=1):
                     started = self._clock()  # each try is timed on its own
                     try:
-                        status = await self._once(checked)
+                        status = await self._once(checked, connect_s)
                     except httpx.ConnectTimeout:
                         continue  # nothing was sent: a fresh connection takes a new route
                     return _Answered(status, self._ms_since(started), tries)
@@ -152,8 +158,8 @@ class StatusProbe:
         except httpx.TransportError:
             raise NetError(NetErrorCode.UNAVAILABLE, "could not reach the address") from None
 
-    async def _once(self, checked: str) -> int:
-        async with self._http.stream("GET", checked) as response:
+    async def _once(self, checked: str, connect_s: float) -> int:
+        async with self._http.stream("GET", checked, timeout=self._patience(connect_s)) as response:
             return response.status_code
 
 
@@ -208,13 +214,14 @@ class PublicStatusProbe(StatusProbe):
                 lookup_ms = self._ms_since(started)  # a slow name lookup is part of a slow answer
                 tries = 0
                 failure = NetError(NetErrorCode.UNAVAILABLE, "could not reach the address")
-                for _round in range(CONNECT_ATTEMPTS):
+                for connect_s in CONNECT_TRIES_S:
                     timed_out = False
                     for number in numbers:  # IPv4 first; only a failed connect moves on (nothing was sent)
                         tries += 1
                         started = self._clock()  # each try is timed on its own
                         try:
-                            status = await self._pinned(pinned_base(number) + (parts.path or "/"), host)
+                            target = pinned_base(number) + (parts.path or "/")
+                            status = await self._pinned(target, host, connect_s)
                         except _ConnectFailedError as exc:
                             failure = exc.error
                             timed_out = timed_out or exc.error.net_code is NetErrorCode.TIMEOUT
@@ -226,10 +233,14 @@ class PublicStatusProbe(StatusProbe):
         except (TimeoutError, httpx.TimeoutException):
             raise NetError(NetErrorCode.TIMEOUT, "the address did not answer in time") from None
 
-    async def _pinned(self, target: str, host: str) -> int:
+    async def _pinned(self, target: str, host: str, connect_s: float) -> int:
         try:
             async with self._http.stream(
-                "GET", target, headers={"Host": host}, extensions={"sni_hostname": host}
+                "GET",
+                target,
+                headers={"Host": host},
+                extensions={"sni_hostname": host},
+                timeout=self._patience(connect_s),
             ) as response:
                 return response.status_code
         except httpx.ConnectTimeout:
