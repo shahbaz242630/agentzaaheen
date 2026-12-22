@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from agentzaaheen.core.api.board_digest import BoardDigest, PassedFact, read_board_digest
 from agentzaaheen.core.llm_gateway import FixedNames
 from agentzaaheen.core.llm_gateway.cloud_check import KnownNames
 from agentzaaheen.core.policy import AuditDraft, Ledger
@@ -229,7 +230,7 @@ def test_the_owner_switches_the_board_on_and_it_accepts_a_ready_result_counted_a
             assert await board.change(SHOP, on=True, daily_cap=None, credential=None, principal=OWNER) is (
                 BoardVerdict.NEEDS_PASSKEY
             )
-            purpose = board_purpose(SHOP, on=True, daily_cap=25)
+            purpose = board_purpose(SHOP, on=True, daily_cap=25, kinds_off=())
             assert await board.options(SHOP, on=True, daily_cap=25) == {"challenge": purpose}
             assert (
                 await board.change(
@@ -317,5 +318,72 @@ def test_a_change_on_a_switch_someone_changed_meanwhile_is_not_kept(test_db: Scr
             assert await rows.pause(at=NOW)
             assert not await rows.pause(at=NOW)
             assert not await rows.pin_model(MODEL)  # off: nothing pinned
+
+    run(body())
+
+
+def test_a_kind_taken_off_stops_the_board_there_until_the_owner_puts_it_back(
+    test_db: ScratchDb, tmp_path: Path
+) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            clock = Clock()
+            clock.now = NOW
+
+            async def key_saved() -> bool:
+                return True
+
+            board = BoardApprovals(db, TENANT, passkeys=Hello(clock), key_saved=key_saved, clock=clock)
+            for shop in (SHOP, CAFE):
+                on = signed(board_purpose(shop, on=True, daily_cap=25, kinds_off=()))
+                assert await board.change(shop, on=True, credential=on, principal=OWNER) is BoardVerdict.SAVED
+            clock.now = NOW + timedelta(minutes=1)
+            off, back = {"chain_result": False}, {"chain_result": True}
+            assert await board.change(SHOP, kinds=off, credential=None, principal=MEMBER) is (
+                BoardVerdict.NOT_ALLOWED
+            )
+            assert await board.change(SHOP, kinds=off, credential=None, principal=ADMIN) is BoardVerdict.SAVED
+            assert (await board.read(SHOP, ADMIN)).settings.kinds_off == ("chain_result",)
+            assert (await board.read(CAFE, ADMIN)).settings.kinds_off == ()  # the wall holds
+
+            decider = BoardDecider(_Data(db, KnownNames.of(["Fatima Example"], str.encode)), clock=clock)
+            workspace = WorkspaceRow(SHOP, "shop", "Shop")
+            review = await _review(db, tmp_path)
+            look = BoardLook(workspace, review, (), False, rules_hash("rules"))
+            left = await decider.decide(look, before=await decider.before(workspace))
+            assert left.decision is None  # a person's now
+
+            here, next_door = db.scoped(TENANT, SHOP), db.scoped(TENANT, CAFE)
+            digest = await read_board_digest(here, since=NOW, now=clock.now)
+            assert digest == BoardDigest(
+                decided=0, passed=(PassedFact(reason="board.kind_off", count=1),),
+                week_by_board=0, week_closed=0,
+            )  # fmt: skip
+            assert await read_board_digest(next_door, since=NOW, now=clock.now) is None  # nothing there
+            later = clock.now + timedelta(seconds=1)
+            assert await read_board_digest(here, since=later, now=later) is None  # nothing since
+
+            assert await board.change(SHOP, kinds=back, credential=None, principal=ADMIN) is (
+                BoardVerdict.NOT_ALLOWED
+            )
+            assert await board.change(SHOP, kinds=back, credential=None, principal=OWNER) is (
+                BoardVerdict.NEEDS_PASSKEY
+            )
+            theirs = signed(board_purpose(CAFE, on=True, daily_cap=25, kinds_off=()))
+            assert await board.change(SHOP, kinds=back, credential=theirs, principal=OWNER) is (
+                BoardVerdict.PASSKEY_FAILED  # signed for another workspace
+            )
+            ours = signed(board_purpose(SHOP, on=True, daily_cap=25, kinds_off=()))
+            assert await board.change(SHOP, kinds=back, credential=ours, principal=OWNER) is (
+                BoardVerdict.SAVED
+            )
+            decided = await decider.decide(look, before=await decider.before(workspace))
+            assert decided.decided_by == BOARD_ACTOR
+            digest = await read_board_digest(here, since=NOW, now=clock.now)
+            assert digest is not None
+            assert (digest.decided, digest.week_by_board, digest.week_closed) == (1, 1, 1)
+
+            assert await board.change(SHOP, on=False, credential=None, principal=ADMIN) is BoardVerdict.SAVED
+            assert await read_board_digest(here, since=NOW, now=clock.now) is None  # off: nothing is said
 
     run(body())

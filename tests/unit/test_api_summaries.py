@@ -8,14 +8,20 @@ comes from the address; "make now" answers only our own page.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextvars import copy_context
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
-from agentzaaheen.core.api.summary import summarise
+from agentzaaheen.core.api.principal import act_as
+from agentzaaheen.core.api.summaries import _briefing
+from agentzaaheen.core.api.summary import briefing, summarise
+from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.store import BriefingRow, StoreError, StoreErrorCode, SummaryRow, WorkspaceRow
+from tests.fixtures.principals import ADMIN, MEMBER, OWNER, VIEWER
 
 NOW = datetime(2026, 10, 25, 3, 0, tzinfo=UTC)
 DAY = date(2026, 10, 25)
@@ -143,6 +149,33 @@ def test_the_briefings_show_the_exact_words_and_whether_they_went() -> None:
         "not_sent",
         "net.timeout",
     )
+
+
+SOME_ONLY = ADMIN.model_copy(
+    update={"tenant_role": None}
+)  # an admin of some workspaces, with no role over them all
+
+
+@pytest.mark.parametrize(
+    ("person", "full"),
+    [(None, True), (OWNER, True), (ADMIN, True), (MEMBER, False), (VIEWER, False), (SOME_ONLY, False)],
+)
+def test_what_the_board_decided_is_in_the_briefing_for_owners_and_admins_only(
+    person: Principal | None, full: bool
+) -> None:
+    said = {"zaaheen": "4 decided."}
+    title, lines = briefing([GOOD], day=DAY, local_time="07:00", late=False, board=said)
+    row = BriefingRow(DAY, NOW, title, "\n".join(lines), "sent", NOW, None)
+
+    def read() -> str:
+        act_as(person)  # None: sign-in is off, so this computer's owner reads it
+        return _briefing(row).message
+
+    message = copy_context().run(read)
+    assert ("4 decided." in message) is full
+    assert [x for x in message.split("\n") if "4 decided." not in x] == [
+        x for x in lines if "4 decided." not in x
+    ]
 
 
 def test_make_now_answers_only_our_page() -> None:

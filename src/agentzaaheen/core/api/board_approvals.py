@@ -4,21 +4,24 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``) and
 names the person acting, so every one is a POST:
 
 - ``.../board-approvals/read``: the switch (on or off), its daily cap and how
-  many results the Board accepted today, whether a Claude key is saved, what
+  many results the Board accepted today, each kind of work on the code's list
+  and whether the Board may decide it here, whether a Claude key is saved, what
   this person may do with it, and this week's measure: decision points closed
   by the Board and by people, what waits now, and the share closed without a
   person; email replies decided by people on their own line;
 - ``.../board-approvals/options``: Windows Hello options to sign exactly one
-  switch and cap here (switching on, or a higher cap);
-- ``.../board-approvals``: a change. Switching on or raising the cap is the
-  owner's, with their passkey (``board.needs_passkey`` until it is signed),
-  and refused while no Claude key is saved; switching off or lowering the cap
-  is an admin's or the owner's, at once. Any refusal is a 409 with its code.
+  change here (switching on, a higher cap, a kind put back);
+- ``.../board-approvals``: a change of the switch, the cap or the kinds; what it
+  leaves out stays. Switching on, raising the cap or putting a kind back is the
+  owner's, with their passkey (``board.needs_passkey`` until it is signed), and
+  switching on is refused while no Claude key is saved; switching off, lowering
+  the cap or taking a kind off is an admin's or the owner's, at once. A kind not
+  on the code's list is refused. Any refusal is a 409 with its code.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
@@ -31,6 +34,7 @@ from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy import Principal
 from agentzaaheen.core.policy.board_approvals import BoardVerdict, BoardView
+from agentzaaheen.core.policy.board_list import BOARD_LIST
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
 _OK = frozenset({BoardVerdict.SAVED, BoardVerdict.UNCHANGED})
@@ -41,14 +45,16 @@ class _View(BaseModel):
 
 
 class SwitchIn(_View):
-    """The switch a person wants, and the daily cap (unchanged when left out)."""
+    """What a person wants changed: the switch, the daily cap, kinds of work. Left out: unchanged."""
 
-    on: bool
+    on: bool | None = None
     daily_cap: int | None = None  # checked by the policy (0 to MAX_DAILY_CAP): a refusal says board.bad_cap
+    # Whether the Board may decide each kind named; checked by the policy: a refusal says board.unknown_kind.
+    kinds: dict[str, bool] | None = Field(default=None, max_length=20)
 
 
 class ChangeIn(SwitchIn):
-    """A change, with Windows Hello's signed answer when it switches on or raises the cap."""
+    """A change, with Windows Hello's signed answer when it needs the passkey."""
 
     credential: dict[str, Any] | None = None
 
@@ -64,6 +70,13 @@ class WeekOut(_View):
     email_replies_by_people: int = Field(ge=0)
 
 
+class KindOut(_View):
+    """A kind of work on the code's list, and whether the Board may decide it here."""
+
+    kind: str
+    on: bool
+
+
 class BoardApprovalsOut(_View):
     """The switch as the page shows it."""
 
@@ -73,6 +86,11 @@ class BoardApprovalsOut(_View):
     claude_key: bool
     may_switch_on: bool
     may_switch_off: bool
+    may_raise_cap: bool
+    may_lower_cap: bool
+    kinds: tuple[KindOut, ...]
+    may_put_kind_back: bool
+    may_take_kind_off: bool
     changed_at: datetime | None
     week: WeekOut
 
@@ -90,20 +108,28 @@ class BoardApprovalsApi(Protocol):
         """The switch and the measure."""
         ...
 
-    async def options(self, workspace_id: UUID, *, on: bool, daily_cap: int) -> dict[str, object]:
-        """Windows Hello options for exactly this switch."""
-        ...
-
-    async def change(  # the workspace, the switch, the cap, the signature and who
+    async def options(
         self,
         workspace_id: UUID,
         *,
-        on: bool,
+        on: bool | None,
         daily_cap: int | None,
+        kinds: Mapping[str, bool] | None,
+    ) -> dict[str, object]:
+        """Windows Hello options for exactly this change."""
+        ...
+
+    async def change(  # noqa: PLR0913  # the workspace, each part of the change, the signature and who
+        self,
+        workspace_id: UUID,
+        *,
+        on: bool | None,
+        daily_cap: int | None,
+        kinds: Mapping[str, bool] | None,
         credential: dict[str, object] | None,
         principal: Principal,
     ) -> BoardVerdict:
-        """Keep this switch, if this person may."""
+        """Keep this change, if this person may."""
         ...
 
 
@@ -117,6 +143,11 @@ def board_out(view: BoardView) -> BoardApprovalsOut:
         claude_key=view.claude_key,
         may_switch_on=view.may_switch_on,
         may_switch_off=view.may_switch_off,
+        may_raise_cap=view.may_raise_cap,
+        may_lower_cap=view.may_lower_cap,
+        kinds=tuple(KindOut(kind=k.value, on=k.value not in view.settings.kinds_off) for k in BOARD_LIST),
+        may_put_kind_back=view.may_put_kind_back,
+        may_take_kind_off=view.may_take_kind_off,
         changed_at=view.settings.changed_at,
         week=WeekOut(
             since=view.week_since,
@@ -156,9 +187,11 @@ def board_approval_routes(
 
     @app.post("/api/workspaces/{slug}/board-approvals/options", dependencies=[Depends(refuse_foreign)])
     async def board_approvals_options(workspace: InWorkspace, wanted: SwitchIn) -> StepUpOptionsOut:
-        view = await stored(ready().read(workspace.workspace_id, acting()))
-        cap = view.settings.daily_cap if wanted.daily_cap is None else wanted.daily_cap
-        options = await stored(ready().options(workspace.workspace_id, on=wanted.on, daily_cap=cap))
+        options = await stored(
+            ready().options(
+                workspace.workspace_id, on=wanted.on, daily_cap=wanted.daily_cap, kinds=wanted.kinds
+            )
+        )
         return StepUpOptionsOut(options=options)
 
     @app.post("/api/workspaces/{slug}/board-approvals", dependencies=[Depends(refuse_foreign)])
@@ -168,6 +201,7 @@ def board_approval_routes(
                 workspace.workspace_id,
                 on=change.on,
                 daily_cap=change.daily_cap,
+                kinds=change.kinds,
                 credential=change.credential,
                 principal=acting(),
             )
@@ -181,6 +215,7 @@ __all__ = [
     "BoardApprovalsApi",
     "BoardApprovalsOut",
     "ChangeIn",
+    "KindOut",
     "SwitchIn",
     "WeekOut",
     "board_approval_routes",

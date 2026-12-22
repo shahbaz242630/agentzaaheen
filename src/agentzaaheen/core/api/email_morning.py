@@ -12,12 +12,14 @@ with a connected mailbox it:
    read ("new"): an email from last week is not counted again every morning
    (V1-REVIEW item 6, 11 Dec 2026: the count only ever rose);
 2. reads whether replies are held (:func:`~agentzaaheen.core.policy.reply_names.reply_names`);
-3. writes the report into the workspace's own board (``team-customers``, customer
+3. reads what the Board decided by itself since that last report, when it is
+   switched on there (:func:`~agentzaaheen.core.api.board_digest.read_board_digest`);
+4. writes the report into the workspace's own board (``team-customers``, customer
    side) once a day: the check and the write share one transaction under a lock
    (:meth:`~agentzaaheen.core.store.Board.add_email_report`), so "Make today's
    summaries now" never writes it twice; audited as ``board.email_report``
    (counts only);
-4. returns the report in counts (:class:`~agentzaaheen.core.api.summary.InboxFact`)
+5. returns the report in counts (:class:`~agentzaaheen.core.api.summary.InboxFact`)
    for the summary and the briefing's email line.
 
 A mailbox that is disconnected, or whose mailbox row is missing, is left out of
@@ -33,6 +35,7 @@ from datetime import date, datetime, timedelta
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+from agentzaaheen.core.api.board_digest import read_board_digest
 from agentzaaheen.core.api.email_report import (
     HOLDS,
     MAX_MAILBOXES,
@@ -63,6 +66,7 @@ from agentzaaheen.core.store.email_report import EmailReportRows
 from agentzaaheen.core.store.email_triage import EmailTriageRows
 
 LOOKBACK = timedelta(days=30)  # a report never covers more
+FIRST_BOARD = timedelta(days=1)  # the first report's Board part: the day before
 WRITTEN = "board.email_report_written"
 NOT_CONNECTED = "email.not_connected"
 NO_MAILBOX = "email.no_mailbox"
@@ -114,12 +118,14 @@ class EmailReporting:
                 sections.append(section)
         if not sections:
             return None
+        board_since = now - FIRST_BOARD if last is None else max(last, now - LOOKBACK)
         report = EmailReport(
             name=workspace.name,
             day=day,
             made_at=now,
             hold=_hold(await self._names()),
             sections=tuple(sections[:MAX_MAILBOXES]),
+            board=await read_board_digest(scope, since=board_since, now=now),
         )
         await self._post(board, workspace, report, zone, start)
         return inbox_of(report)

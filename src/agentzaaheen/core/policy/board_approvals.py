@@ -4,13 +4,19 @@ When the switch is on, the Board (Claude on the tenant's own key) accepts a
 chain result by itself when code says so (``runner.board_decide``). Who may
 change it follows the direction of risk (``policy.access``):
 
-- **on**, a **higher daily cap**: the owner's alone, with their own passkey
-  (``BOARD_ON``, ``RAISE_BOARD_CAP``), signing exactly this workspace, on or
-  off and the cap: ``step:board:{workspace}:{on|off}:{cap}``. Switching on is
-  refused while no Claude key is saved (the Board would have no model);
-- **off**, a **lower cap**: an admin's or the owner's, one click
-  (``BOARD_OFF``, ``LOWER_BOARD_CAP``);
+- **on**, a **higher daily cap**, a **kind put back**: the owner's alone, with
+  their own passkey (``BOARD_ON``, ``RAISE_BOARD_CAP``,
+  ``PUT_BOARD_KIND_BACK``), signing exactly this workspace, on or off, the cap
+  and the kinds taken off: ``step:board:{workspace}:{on|off}:{cap}:{kinds off}``.
+  Switching on is refused while no Claude key is saved (the Board would have
+  no model);
+- **off**, a **lower cap**, a **kind taken off**: an admin's or the owner's,
+  one click (``BOARD_OFF``, ``LOWER_BOARD_CAP``, ``TAKE_BOARD_KIND_OFF``);
 - members and viewers see the switch and the measure, and change nothing.
+
+A person only ever takes a kind of the code's list (``policy.board_list``) off
+or puts it back; any other kind is refused (``board.unknown_kind``). What a
+change leaves out stays as it is kept.
 
 A change is kept only if the switch is still as the person saw it (compare
 and swap), with its audit entry (``board.switched``) in the same transaction;
@@ -23,8 +29,8 @@ email replies decided by people (on their own line).
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from uuid import UUID, uuid4
@@ -32,6 +38,7 @@ from uuid import UUID, uuid4
 from agentzaaheen.core.auth import PasskeyError
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
+from agentzaaheen.core.policy.board_list import BOARD_LIST
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
@@ -55,12 +62,13 @@ class BoardVerdict(StrEnum):
     """How a change of the switch ended. Safe to log, audit and show."""
 
     SAVED = "board.saved"
-    UNCHANGED = "board.unchanged"  # the same switch and cap: nothing written, nothing audited
+    UNCHANGED = "board.unchanged"  # the same switch, cap and kinds: nothing written, nothing audited
     NOT_ALLOWED = "board.not_allowed"
     NEEDS_PASSKEY = "board.needs_passkey"
     PASSKEY_FAILED = "board.passkey_failed"
     NO_CLAUDE_KEY = "board.no_claude_key"
     BAD_CAP = "board.bad_cap"
+    UNKNOWN_KIND = "board.unknown_kind"  # not a kind of the code's list: never kept, on or off
     CHANGED_MEANWHILE = "board.changed_meanwhile"
 
 
@@ -73,30 +81,51 @@ class BoardView:
     claude_key: bool
     may_switch_on: bool
     may_switch_off: bool
+    may_raise_cap: bool
+    may_lower_cap: bool
+    may_put_kind_back: bool
+    may_take_kind_off: bool
     week_since: datetime
     week: BoardWeek
 
 
-def board_purpose(workspace_id: UUID, *, on: bool, daily_cap: int) -> str:
-    """The challenge's purpose: this workspace, on or off, and this cap, and nothing else."""
-    return f"step:board:{workspace_id}:{'on' if on else 'off'}:{daily_cap}"
+def board_purpose(workspace_id: UUID, *, on: bool, daily_cap: int, kinds_off: Collection[str]) -> str:
+    """The challenge's purpose: this workspace, on or off, this cap, these kinds off, and nothing else."""
+    kinds = ".".join(sorted(kinds_off)) or "none"
+    return f"step:board:{workspace_id}:{'on' if on else 'off'}:{daily_cap}:{kinds}"
 
 
-def riskier_ops(before: BoardSettings, on: bool, daily_cap: int) -> tuple[Operation, ...]:
+def riskier_ops(before: BoardSettings, after: BoardSettings) -> tuple[Operation, ...]:
     """The operations a change makes, the riskier ones first (each needs its own role)."""
-    ops: list[Operation] = []
-    if on and not before.on:
-        ops.append(Operation.BOARD_ON)
-    if daily_cap > before.daily_cap:
-        ops.append(Operation.RAISE_BOARD_CAP)
-    if before.on and not on:
-        ops.append(Operation.BOARD_OFF)
-    if daily_cap < before.daily_cap:
-        ops.append(Operation.LOWER_BOARD_CAP)
-    return tuple(ops)
+    was_off, now_off = set(before.kinds_off), set(after.kinds_off)
+    made = (
+        (Operation.BOARD_ON, after.on and not before.on),
+        (Operation.RAISE_BOARD_CAP, after.daily_cap > before.daily_cap),
+        (Operation.PUT_BOARD_KIND_BACK, bool(was_off - now_off)),
+        (Operation.BOARD_OFF, before.on and not after.on),
+        (Operation.LOWER_BOARD_CAP, after.daily_cap < before.daily_cap),
+        (Operation.TAKE_BOARD_KIND_OFF, bool(now_off - was_off)),
+    )
+    return tuple(op for op, does in made if does)
 
 
-_RISKY = frozenset({Operation.BOARD_ON, Operation.RAISE_BOARD_CAP})
+def _after(
+    before: BoardSettings, on: bool | None, daily_cap: int | None, kinds: Mapping[str, bool] | None
+) -> BoardSettings | BoardVerdict:
+    """The settings a change asks for (what it leaves out stays), or why nobody may ask for them."""
+    cap = before.daily_cap if daily_cap is None else daily_cap
+    if not 0 <= cap <= MAX_DAILY_CAP:
+        return BoardVerdict.BAD_CAP
+    wanted = kinds or {}
+    if not set(wanted) <= {kind.value for kind in BOARD_LIST}:
+        return BoardVerdict.UNKNOWN_KIND
+    off = (set(before.kinds_off) | {k for k, may in wanted.items() if not may}) - {
+        k for k, may in wanted.items() if may
+    }
+    return replace(before, on=before.on if on is None else on, daily_cap=cap, kinds_off=tuple(sorted(off)))
+
+
+_RISKY = frozenset({Operation.BOARD_ON, Operation.RAISE_BOARD_CAP, Operation.PUT_BOARD_KIND_BACK})
 
 
 class BoardApprovals:
@@ -128,64 +157,87 @@ class BoardApprovals:
         rows = self._rows(workspace_id)
         settings = await rows.get() or BoardSettings()
         since = now - WEEK
+
+        def signed(op: Operation) -> bool:
+            return may_on_dashboard(principal.role, op, now)
+
+        def at_once(op: Operation) -> bool:
+            return authorize(principal.role, op, Channel.DASHBOARD, step_up_at=None, now=now).allowed
+
         return BoardView(
             settings=settings,
             accepted_today=await rows.decided_since(day_start(now)),
             claude_key=await self._key_saved(),
-            may_switch_on=may_on_dashboard(principal.role, Operation.BOARD_ON, now),
-            may_switch_off=authorize(
-                principal.role, Operation.BOARD_OFF, Channel.DASHBOARD, step_up_at=None, now=now
-            ).allowed,
+            may_switch_on=signed(Operation.BOARD_ON),
+            may_switch_off=at_once(Operation.BOARD_OFF),
+            may_raise_cap=signed(Operation.RAISE_BOARD_CAP),
+            may_lower_cap=at_once(Operation.LOWER_BOARD_CAP),
+            may_put_kind_back=signed(Operation.PUT_BOARD_KIND_BACK),
+            may_take_kind_off=at_once(Operation.TAKE_BOARD_KIND_OFF),
             week_since=since,
             week=await rows.week(since),
         )
 
-    async def options(self, workspace_id: UUID, *, on: bool, daily_cap: int) -> dict[str, object]:
-        """Options for Windows Hello to sign exactly this switch here; refused for a cap out of range."""
-        if not 0 <= daily_cap <= MAX_DAILY_CAP:
-            raise PasskeyError(BoardVerdict.BAD_CAP.value)
-        if self._passkeys is None:
-            return {}
-        return await self._passkeys.step_up_options(board_purpose(workspace_id, on=on, daily_cap=daily_cap))
-
-    async def change(  # one return per refusal, read top to bottom
+    async def options(
         self,
         workspace_id: UUID,
         *,
-        on: bool,
-        daily_cap: int | None,
+        on: bool | None = None,
+        daily_cap: int | None = None,
+        kinds: Mapping[str, bool] | None = None,
+    ) -> dict[str, object]:
+        """Options for Windows Hello to sign exactly this change here; refused for a bad cap or kind."""
+        before = await self._rows(workspace_id).get() or BoardSettings()
+        after = _after(before, on, daily_cap, kinds)
+        if isinstance(after, BoardVerdict):
+            raise PasskeyError(after.value)
+        if self._passkeys is None:
+            return {}
+        return await self._passkeys.step_up_options(_purpose(workspace_id, after))
+
+    async def change(  # noqa: PLR0913  # the workspace, each part of the change, the signature and who
+        self,
+        workspace_id: UUID,
+        *,
+        on: bool | None = None,
+        daily_cap: int | None = None,
+        kinds: Mapping[str, bool] | None = None,
         credential: dict[str, object] | None,
         principal: Principal,
     ) -> BoardVerdict:
-        """Keep this switch and cap here, if ``principal`` may make this change (see the module text)."""
+        """Keep this change here, if ``principal`` may make it (see the module text).
+
+        ``kinds``: whether the Board may decide each kind named; what is left out stays as it is.
+        """
         now = self._clock()
         rows = self._rows(workspace_id)
         before = await rows.get() or BoardSettings()  # no settings row yet: the Board is off
-        cap = before.daily_cap if daily_cap is None else daily_cap
-        if not 0 <= cap <= MAX_DAILY_CAP:
-            return await self._refused(workspace_id, BoardVerdict.BAD_CAP, on, 0, principal, now)
-        ops = riskier_ops(before, on, cap)
+        after = _after(before, on, daily_cap, kinds)
+        if isinstance(after, BoardVerdict):  # what was asked is not kept anywhere, the audit log included
+            return await self._refused(workspace_id, after, before, principal, now)
+        ops = riskier_ops(before, after)
         if not ops:
             return BoardVerdict.UNCHANGED
-        judged = await self._judged(workspace_id, ops, on, cap, credential, principal, now)
+        judged = await self._judged(workspace_id, ops, after, credential, principal, now)
         if judged is BoardVerdict.NEEDS_PASSKEY:
             return judged  # a prompt for Windows Hello, not a decision: nothing is audited yet
         if isinstance(judged, BoardVerdict):
-            return await self._refused(workspace_id, judged, on, cap, principal, now)
-        change = BoardChange(on, cap, before.kinds_off, principal.actor, now, step_up_at=judged)
-        audit = self._ledger.chained(self._draft(workspace_id, BoardVerdict.SAVED, on, cap, principal, now))
+            return await self._refused(workspace_id, judged, after, principal, now)
+        change = BoardChange(
+            after.on, after.daily_cap, after.kinds_off, principal.actor, now, step_up_at=judged
+        )
+        audit = self._ledger.chained(self._draft(workspace_id, BoardVerdict.SAVED, after, principal, now))
         if not await rows.change(change, before=before, audit=audit):
-            return await self._refused(workspace_id, BoardVerdict.CHANGED_MEANWHILE, on, cap, principal, now)
+            return await self._refused(workspace_id, BoardVerdict.CHANGED_MEANWHILE, after, principal, now)
         say(self._log, "board_switched", workspace=str(workspace_id), verdict=BoardVerdict.SAVED.value,
-            setting="on" if on else "off", count=cap)  # fmt: skip
+            setting="on" if after.on else "off", count=after.daily_cap)  # fmt: skip
         return BoardVerdict.SAVED
 
     async def _judged(  # noqa: PLR0913, PLR0917  # the change and who signs it
         self,
         workspace_id: UUID,
         ops: tuple[Operation, ...],
-        on: bool,
-        cap: int,
+        after: BoardSettings,
         credential: dict[str, object] | None,
         principal: Principal,
         now: datetime,
@@ -205,30 +257,27 @@ class BoardApprovals:
             return BoardVerdict.NO_CLAUDE_KEY
         if credential is None:
             return BoardVerdict.NEEDS_PASSKEY
-        purpose = board_purpose(workspace_id, on=on, daily_cap=cap)
-        signed = await self._passkeys.step_up(purpose, credential, by=principal)
+        signed = await self._passkeys.step_up(_purpose(workspace_id, after), credential, by=principal)
         return BoardVerdict.PASSKEY_FAILED if signed is None else signed
 
-    async def _refused(  # noqa: PLR0913, PLR0917  # each is a separate audit field
+    async def _refused(  # each is a separate audit field
         self,
         workspace_id: UUID,
         verdict: BoardVerdict,
-        on: bool,
-        cap: int,
+        wanted: BoardSettings,
         principal: Principal,
         now: datetime,
     ) -> BoardVerdict:
         say(self._log, "board_switched", workspace=str(workspace_id), verdict=verdict.value,
-            setting="on" if on else "off", count=cap)  # fmt: skip
-        await self._ledger.record(self._draft(workspace_id, verdict, on, cap, principal, now))
+            setting="on" if wanted.on else "off", count=wanted.daily_cap)  # fmt: skip
+        await self._ledger.record(self._draft(workspace_id, verdict, wanted, principal, now))
         return verdict
 
-    def _draft(  # noqa: PLR0913, PLR0917  # each is a separate audit field
+    def _draft(  # each is a separate audit field
         self,
         workspace_id: UUID,
         verdict: BoardVerdict,
-        on: bool,
-        cap: int,
+        wanted: BoardSettings,
         principal: Principal,
         now: datetime,
     ) -> AuditDraft:
@@ -241,8 +290,17 @@ class BoardApprovals:
             correlation_id=uuid4(),
             project_id=workspace_id,
             target_ref=f"settings:board:{BOARD_ACTOR}",
-            details={"verdict": verdict.value, "on": on, "daily_cap": cap},
+            details={
+                "verdict": verdict.value,
+                "on": wanted.on,
+                "daily_cap": wanted.daily_cap,
+                "kinds_off": ",".join(wanted.kinds_off) or None,
+            },
         )
+
+
+def _purpose(workspace_id: UUID, after: BoardSettings) -> str:
+    return board_purpose(workspace_id, on=after.on, daily_cap=after.daily_cap, kinds_off=after.kinds_off)
 
 
 __all__ = ["WEEK", "BoardApprovals", "BoardVerdict", "BoardView", "board_purpose", "riskier_ops"]
