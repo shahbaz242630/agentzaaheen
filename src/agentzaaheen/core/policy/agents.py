@@ -32,7 +32,7 @@ from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
-from agentzaaheen.core.registry.roles import RoleLibrary
+from agentzaaheen.core.registry.roles import RoleLibrary, tools_of
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import (
     AgentChange,
@@ -42,6 +42,8 @@ from agentzaaheen.core.store import (
     Database,
     MissedRun,
     NewAgent,
+    Permission,
+    RoleChange,
     RoleVersion,
     RoleVersionRows,
     RunStarts,
@@ -64,6 +66,8 @@ class AgentVerdict(StrEnum):
     ALREADY_GIVEN = "agents.already_given"
     UNKNOWN_AGENT = "agents.unknown_agent"
     BAD_CAP = "agents.bad_cap"
+    ROLE_CURRENT = "agents.role_current"  # it runs the newest copy of its role already
+    ROLE_CHANGED = "agents.role_changed"  # the role is not the one the person was shown: look again
 
 
 class RunRefusal(StrEnum):
@@ -123,6 +127,17 @@ class RunPermit:
 
 
 @dataclass(frozen=True)
+class RoleUpdate:
+    """A newer copy of an agent's role, and what it changes: shown before a person signs for it."""
+
+    version: str
+    adds: tuple[str, ...]  # tools its job card names now and did not before
+    drops: tuple[str, ...]
+    permission: Permission
+    permission_before: Permission
+
+
+@dataclass(frozen=True)
 class AgentView:
     """One agent as the workspace page shows it."""
 
@@ -130,6 +145,7 @@ class AgentView:
     title: str
     spent_minor: int
     newer_version: bool  # the role pack changed since this agent's frozen copy
+    update: RoleUpdate | None = None  # what taking that newer copy would change
 
 
 @dataclass(frozen=True)
@@ -184,12 +200,14 @@ class AgentControl:
         views = []
         for agent in await rows.agents():
             pack = self._library.get(agent.role_id)
+            newer = pack is not None and pack.version != agent.version
             views.append(
                 AgentView(
                     agent=agent,
                     title=pack.title if pack else agent.role_id,
                     spent_minor=await rows.spent(since, agent.agent_id),
-                    newer_version=pack is not None and pack.version != agent.version,
+                    newer_version=newer,
+                    update=await self._update(agent) if newer else None,
                 )
             )
         return WorkspaceAgents(
@@ -197,6 +215,21 @@ class AgentControl:
             cap_minor=settings.cap_minor if settings else None,
             spent_minor=await rows.spent(since),
             agents=tuple(views),
+        )
+
+    async def _update(self, agent: AgentRow) -> RoleUpdate | None:
+        """What taking the library's copy of its role would change (none for a role no longer offered)."""
+        pack = self._library.offer(agent.role_id)
+        frozen = await RoleVersionRows(self._db.scoped(self._tenant)).get(agent.role_id, agent.version)
+        if pack is None or frozen is None:
+            return None
+        before = tools_of(frozen.files.get("ROLE.md", ""))
+        return RoleUpdate(
+            pack.version,
+            tuple(sorted(pack.tools - before)),
+            tuple(sorted(before - pack.tools)),
+            pack.permission,
+            frozen.permission,
         )
 
     async def give(
@@ -293,6 +326,49 @@ class AgentControl:
                 changed = await rows.change(agent_id, change)
                 verdict = AgentVerdict.DONE if changed else AgentVerdict.UNKNOWN_AGENT
         await self._audit("agents.set", verdict, principal, workspace_id, now, target=f"agent:{agent_id}")
+        return verdict
+
+    async def update_role(  # noqa: PLR0913  # which agent, the copy it was shown, who, from where, the step-up
+        self,
+        workspace_id: UUID,
+        agent_id: UUID,
+        *,
+        version: str,
+        principal: Principal,
+        channel: Channel,
+        step_up_at: datetime | None = None,
+    ) -> AgentVerdict:
+        """Move an agent to the library's copy of its role: always a passkey, as it may add tools.
+
+        ``version`` is the copy the person was shown; if the library has another one by now, nothing
+        changes. Its switch, cap, tasks and lessons stay. A run already started keeps the copy it began with.
+        """
+        now, rows = self._clock(), self._rows(workspace_id)
+        agent = await rows.get(agent_id)
+        pack = None if agent is None else self._library.offer(agent.role_id)
+        if agent is None:
+            verdict = AgentVerdict.UNKNOWN_AGENT
+        elif pack is None:
+            verdict = AgentVerdict.UNKNOWN_ROLE
+        elif pack.version == agent.version:
+            verdict = AgentVerdict.ROLE_CURRENT
+        elif pack.version != version:
+            verdict = AgentVerdict.ROLE_CHANGED
+        # One Windows Hello approval covers one change: a reused one asks again.
+        elif step_up_at is None or step_up_at == agent.step_up_at:
+            verdict = AgentVerdict.NEEDS_PASSKEY
+        elif not authorize(principal.role, Operation.RESUME, channel, step_up_at=step_up_at, now=now).allowed:
+            verdict = AgentVerdict.NOT_ALLOWED
+        else:
+            await RoleVersionRows(self._db.scoped(self._tenant)).put(
+                RoleVersion(pack.id, pack.version, pack.files, pack.permission, now)
+            )
+            change = RoleChange(agent.version, pack.version, principal.actor, now, step_up_at)
+            moved = await rows.update_role(agent_id, change)
+            verdict = AgentVerdict.DONE if moved else AgentVerdict.ROLE_CHANGED
+        await self._audit(
+            "agents.update_role", verdict, principal, workspace_id, now, target=f"agent:{agent_id}"
+        )
         return verdict
 
     async def set_workspace(  # noqa: PLR0913  # which workspace, its new switch and cap, who, from where, step-up

@@ -61,6 +61,7 @@ from agentzaaheen.core.store.agents import (
     AgentRows,
     NewAgent,
     Permission,
+    RoleChange,
     RoleVersion,
     RoleVersionRows,
     WorkspaceSettings,
@@ -83,7 +84,14 @@ from agentzaaheen.core.store.board import (
     by_person,
 )
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, Bookmarks
-from agentzaaheen.core.store.chain_reviews import ChainReview, ChainReviews, ResultDecision, ReviewVerdict
+from agentzaaheen.core.store.chain_reviews import (
+    MAX_SEND_BACKS,
+    ChainReview,
+    ChainReviews,
+    ResultDecision,
+    ReviewVerdict,
+    SendBack,
+)
 from agentzaaheen.core.store.chats import MAX_TURNS, ChatRows, ChatThread, KeptTurn, SealedTurn, Sealer
 from agentzaaheen.core.store.connections import AllConnections, ConnectionRow, Connections
 from agentzaaheen.core.store.custom_mcp import (
@@ -196,6 +204,7 @@ __all__ = [
     "MAX_PASSKEYS",
     "MAX_REPORT_CHARS",
     "MAX_ROWS",
+    "MAX_SEND_BACKS",
     "MAX_SERVERS",
     "MAX_TEAM_FINDINGS",
     "MAX_TURNS",
@@ -314,6 +323,7 @@ __all__ = [
     "ResultDecision",
     "RevenueRows",
     "ReviewVerdict",
+    "RoleChange",
     "RoleVersion",
     "RoleVersionRows",
     "RunCalls",
@@ -326,6 +336,7 @@ __all__ = [
     "SealedSecrets",
     "SealedTurn",
     "Sealer",
+    "SendBack",
     "SettingsRow",
     "Shelf",
     "SlotKey",

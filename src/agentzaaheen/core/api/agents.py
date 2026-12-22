@@ -117,6 +117,28 @@ class SignedGiveToolIn(GiveToolIn):
     credential: dict[str, Any] | None = None
 
 
+class RoleUpdateOut(_View):
+    """A newer copy of the agent's role, and what taking it changes (asked for with a passkey)."""
+
+    version: str = Field(pattern=_FINGERPRINT)
+    adds: tuple[str, ...]
+    drops: tuple[str, ...]
+    permission: Literal["read", "draft", "act"]
+    permission_before: Literal["read", "draft", "act"]
+
+
+class RoleUpdateIn(_View):
+    """Take this copy of the role: the one the person was shown."""
+
+    version: str = Field(pattern=_FINGERPRINT)
+
+
+class SignedRoleUpdateIn(RoleUpdateIn):
+    """The same, with Windows Hello's signed answer."""
+
+    credential: dict[str, Any] | None = None
+
+
 class AgentOut(_View):
     """One agent of a workspace."""
 
@@ -128,6 +150,7 @@ class AgentOut(_View):
     cap_minor: int | None
     spent_minor: int = Field(ge=0)
     newer_version: bool
+    role_update: RoleUpdateOut | None = None
     tools: tuple[GivenToolOut, ...] = ()  # custom MCP tools given to it
     # Its job card asks for a stronger model than the one it runs on (agent quality #9): said, never hidden.
     model_warning: str | None = Field(default=None, max_length=300)
@@ -174,6 +197,11 @@ def purpose(kind: Literal["agent", "workspace"], target: UUID, change: SwitchIn)
     return f"step:{kind}:{target}:{'on' if change.enabled else 'off'}:{cap}"
 
 
+def role_purpose(agent_id: UUID, version: str) -> str:
+    """The challenge's purpose for a role update: this agent, this copy of its role, nothing else."""
+    return f"step:agent-role:{agent_id}:{version}"
+
+
 class AgentSwitches(Protocol):
     """What the Agents tab needs (``DashboardAgents`` in real use)."""
 
@@ -193,6 +221,12 @@ class AgentSwitches(Protocol):
         self, workspace: WorkspaceRow, agent_id: UUID, change: SwitchIn, credential: dict[str, Any] | None
     ) -> AgentVerdict:
         """Change one agent's switch and cap."""
+        ...
+
+    async def update_role(
+        self, workspace: WorkspaceRow, agent_id: UUID, version: str, credential: dict[str, Any] | None
+    ) -> AgentVerdict:
+        """Move an agent to the newer copy of its role, once signed."""
         ...
 
     async def set_workspace(
@@ -279,6 +313,15 @@ class DashboardAgents:
                 cap_minor=v.agent.cap_minor,
                 spent_minor=v.spent_minor,
                 newer_version=v.newer_version,
+                role_update=None
+                if v.update is None
+                else RoleUpdateOut(
+                    version=v.update.version,
+                    adds=v.update.adds,
+                    drops=v.update.drops,
+                    permission=v.update.permission,
+                    permission_before=v.update.permission_before,
+                ),
                 model_warning=model_warning(self._level(v.agent.role_id), v.agent.model),
                 tools=tuple(
                     GivenToolOut(
@@ -326,6 +369,24 @@ class DashboardAgents:
             agent_id,
             enabled=change.enabled,
             cap_minor=change.cap_minor,
+            principal=acting(),
+            channel=Channel.DASHBOARD,
+            step_up_at=step,
+        )
+
+    async def update_role(
+        self, workspace: WorkspaceRow, agent_id: UUID, version: str, credential: dict[str, Any] | None
+    ) -> AgentVerdict:
+        """Move an agent to the newer copy of its role; the signed answer must be for exactly that copy."""
+        step = None
+        if credential is not None:
+            step = await self._passkeys.step_up(role_purpose(agent_id, version), credential, by=acting())
+            if step is None:
+                return AgentVerdict.PASSKEY_FAILED
+        return await self._control.update_role(
+            workspace.workspace_id,
+            agent_id,
+            version=version,
             principal=acting(),
             channel=Channel.DASHBOARD,
             step_up_at=step,
@@ -443,6 +504,19 @@ def agent_routes(app: FastAPI, agents: AgentSwitches | None, refuse_foreign: Cal
     async def agent_options(workspace: InWorkspace, agent_id: UUID, change: SwitchIn) -> StepUpOptions:
         del workspace  # the door has checked the address; the purpose names the agent
         return StepUpOptions(options=await stored(ready().options(purpose("agent", agent_id, change))))
+
+    @app.post("/api/workspaces/{slug}/agents/{agent_id}/role", dependencies=[Depends(refuse_foreign)])
+    async def update_role(
+        workspace: InWorkspace, agent_id: UUID, wanted: SignedRoleUpdateIn
+    ) -> WorkspaceAgentsOut:
+        return await changed(
+            workspace, ready().update_role(workspace, agent_id, wanted.version, wanted.credential)
+        )
+
+    @app.post("/api/workspaces/{slug}/agents/{agent_id}/role/options", dependencies=[Depends(refuse_foreign)])
+    async def role_options(workspace: InWorkspace, agent_id: UUID, wanted: RoleUpdateIn) -> StepUpOptions:
+        del workspace  # the door has checked the address; the purpose names the agent
+        return StepUpOptions(options=await stored(ready().options(role_purpose(agent_id, wanted.version))))
 
     @app.post("/api/workspaces/{slug}/settings", dependencies=[Depends(refuse_foreign)])
     async def set_workspace(workspace: InWorkspace, change: SignedSwitchIn) -> WorkspaceAgentsOut:

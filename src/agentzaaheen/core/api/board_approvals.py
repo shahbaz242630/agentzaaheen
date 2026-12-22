@@ -69,7 +69,7 @@ class BoardApprovalsOut(_View):
 
     on: bool
     daily_cap: int
-    accepted_today: int = Field(ge=0)
+    accepted_today: int = Field(ge=0)  # its decisions today: accepted, and each one sent back
     claude_key: bool
     may_switch_on: bool
     may_switch_off: bool

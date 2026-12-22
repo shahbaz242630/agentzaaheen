@@ -8,6 +8,7 @@ import {
   type AgentStatus,
   type Giving,
   type RoleChoice,
+  type RoleUpdate,
   type ScoutReport,
   type SwitchChange,
   type ToolChoice,
@@ -34,6 +35,8 @@ const REASON: Record<string, string> = {
   "agents.unknown_agent": "That agent is not in this workspace.",
   "agents.not_allowed": "That is not allowed from here.",
   "agents.passkey_failed": "Windows Hello did not confirm it, so nothing changed. Please try again.",
+  "agents.role_current": "This agent already has the newest version of its role.",
+  "agents.role_changed": "The role changed again since you opened this page. Reload it and look once more.",
   "agents.bad_cap": "A cap must be zero or more.",
   "registry.no_passkey": "Set up your passkey first (start the dashboard with --enrol-passkey).",
   "agent_tools.passkey_failed": "Windows Hello did not confirm it, so the tool was not given. Please try again.",
@@ -210,6 +213,15 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       ),
     );
 
+  const updateRole = (one: AgentOut, version: string) =>
+    act(() =>
+      withPasskeyIfNeeded(
+        () => api.updateAgentRole(slug, one.id, version),
+        () => api.agentRoleOptions(slug, one.id, version),
+        (credential) => api.updateAgentRole(slug, one.id, version, credential),
+      ),
+    );
+
   const giveTool = (one: AgentOut, giving: Giving) =>
     act(() =>
       withPasskeyIfNeeded(
@@ -299,6 +311,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
             choose(null);
           }}
           onSwitch={(change) => void setAgent(open, change)}
+          onUpdateRole={(version) => void updateRole(open, version)}
           onGive={(giving) => void giveTool(open, giving)}
           onTake={(tool) => void act(() => api.takeTool(slug, open.id, tool))}
         />
@@ -553,13 +566,19 @@ interface PageProps {
   busy: boolean;
   onBack: () => void;
   onSwitch: (change: SwitchChange) => void;
+  onUpdateRole: (version: string) => void;
   onGive: (giving: Giving) => void;
   onTake: (tool: { server_id: string; tool: string }) => void;
 }
 
 // The agent's own page, in place of the grid: who it is and its switch, the task box, its tasks, and its
 // settings folded away (model, tools, email permission, monthly cap).
-function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onGive, onTake }: PageProps) {
+function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onUpdateRole, onGive, onTake }: PageProps) {
+  const update = agent.role_update ?? null;
+  // What this agent has now: until it takes the newer copy, that is its old job card's list.
+  const adds = new Set(update?.adds);
+  const tools = role === undefined ? [] : [...role.tools.filter((t) => !adds.has(t)), ...(update?.drops ?? [])];
+  const may = update?.permission_before ?? role?.permission;
   const heading = useId();
   const back = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -580,9 +599,6 @@ function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onGive,
             {agent.title}
           </h2>
           {role !== undefined && <p className="text-[13px] text-muted">{role.mission}</p>}
-          {agent.newer_version && (
-            <p className="text-[12.5px] text-muted">Its role pack changed; it keeps running the copy it was given.</p>
-          )}
           {agent.model_warning && <p className="text-[12.5px] text-warn">{agent.model_warning}</p>}
         </div>
         <OnOffSwitch
@@ -595,6 +611,8 @@ function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onGive,
           className="ml-auto"
         />
       </header>
+
+      {update !== null && <RoleUpdateCard title={agent.title} update={update} busy={busy} onUpdate={onUpdateRole} />}
 
       <AgentTaskBox slug={slug} agent={agent} />
 
@@ -611,21 +629,21 @@ function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onGive,
             <span className={`${LABEL} mb-1`}>Model</span>
             <p className="text-[13px] text-ink">{modelWords(agent.model)}</p>
           </Sect>
-          {role !== undefined && (
+          {may !== undefined && (
             <Sect>
-              <span className={`${LABEL} mb-1.5`}>Tools it may use ({PERMISSION[role.permission]})</span>
-              {role.tools.length === 0 ? (
+              <span className={`${LABEL} mb-1.5`}>Tools it may use ({PERMISSION[may]})</span>
+              {tools.length === 0 ? (
                 <p className="text-[13px] text-muted">None: its job card names no tools.</p>
               ) : (
                 <ul aria-label={`Tools ${agent.title} may use`} className="flex flex-wrap gap-1.5">
-                  {role.tools.map((tool) => (
+                  {tools.map((tool) => (
                     <li key={tool} className={CHIP}>
                       {tool}
                     </li>
                   ))}
                 </ul>
               )}
-              {role.tools.includes("email.draft") && <EmailDraftGrant slug={slug} agentId={agent.id} title={agent.title} />}
+              {tools.includes("email.draft") && <EmailDraftGrant slug={slug} agentId={agent.id} title={agent.title} />}
             </Sect>
           )}
           <AgentTools agent={agent} choices={choices} disabled={busy} onGive={onGive} onTake={onTake} />
@@ -642,6 +660,41 @@ function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onGive,
         </div>
       </details>
     </article>
+  );
+}
+
+// A newer copy of its role: what changes, said before the person signs. It keeps its switch, cap and tasks.
+function RoleUpdateCard({ title, update, busy, onUpdate }: { title: string; update: RoleUpdate; busy: boolean; onUpdate: (version: string) => void }) {
+  const changes = [
+    update.adds.length > 0 ? `Adds: ${update.adds.join(", ")}.` : "",
+    update.drops.length > 0 ? `Removes: ${update.drops.join(", ")}.` : "",
+    update.permission === update.permission_before
+      ? ""
+      : `Permission changes from ${PERMISSION[update.permission_before]} to ${PERMISSION[update.permission]}.`,
+  ].filter(Boolean);
+  return (
+    <section
+      aria-label="Role update"
+      className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-panel px-4 py-3 shadow-panel"
+    >
+      <div className="min-w-0 flex-[1_1_16rem] text-[13px]">
+        <p className="font-medium text-ink">A newer version of this role is ready</p>
+        <p className="text-muted [overflow-wrap:anywhere]">
+          {changes.length > 0 ? changes.join(" ") : "Its instructions changed; its tools stay the same."} Until then,{" "}
+          {title} works with the version it has.
+        </p>
+      </div>
+      <button
+        type="button"
+        className={BTN}
+        disabled={busy}
+        onClick={() => {
+          onUpdate(update.version);
+        }}
+      >
+        Update role
+      </button>
+    </section>
   );
 }
 

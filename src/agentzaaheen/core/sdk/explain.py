@@ -596,6 +596,12 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The reviewer must answer in a fixed shape; it did not, even when asked again.",
         "Decide on the result yourself; if it keeps happening, report it to Claude with the code.",
     ),
+    "review.fix_stopped": (
+        "Not reviewed again: the changes the Board asked for could not be finished.",
+        "The Board sent the result back, but the agent's new try failed, was declined or was cut off, or the "
+        "chain was paused.",
+        "Read the newest result and the points to fix, then accept it or set it aside yourself.",
+    ),
     # ADR-051 slice 1: why the Board left a chain result to a person (or paused itself).
     "board.kind_off": (
         "The Board did not decide: chain results are taken off its list in this project.",
@@ -623,9 +629,20 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "Read the result yourself; the note says why it was not reviewed.",
     ),
     "board.not_ready": (
-        "The Board did not decide: the reviewer did not call it ready with no points.",
-        "Only a result ready to use as it is may be accepted without a person.",
+        "The Board did not decide: it is not ready, and not something its agent can simply fix.",
+        "Only a result ready to use as it is may be accepted without a person, and only one that needs named "
+        "changes goes back to its agent.",
         "Read the reviewer's points, then accept the result or set it aside.",
+    ),
+    "board.rounds_used": (
+        "The Board did not decide: it sent this result back twice and it still needs changes.",
+        "The Board sends a result back at most twice, so work never goes round in circles.",
+        "Read every round and the points on each, then accept the result or set it aside.",
+    ),
+    "board.fix_refused": (
+        "The Board did not decide: it needs changes, but its agent cannot do the step again now.",
+        "The chain is paused, changed or running again, or the agent is off, at its cap or too busy.",
+        "Read the points to fix, then accept the result or set it aside yourself.",
     ),
     "board.no_name_list": (
         "The Board did not decide: the customer-name check is not set up.",
@@ -644,7 +661,7 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
     ),
     "board.not_allowed": (
         "The Board did not decide: the access rules do not let it.",
-        "The Board may only accept chain results, from the system.",
+        "The Board may only accept chain results or send them back, from the system.",
         "Decide on the result yourself, and report it to Claude with the code.",
     ),
     "board.decided": (

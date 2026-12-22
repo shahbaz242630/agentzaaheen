@@ -70,7 +70,7 @@ class WorkStep(StrEnum):
     CHAIN_FINISHED = "chain_finished"
     CHAIN_SKIPPED = "chain_skipped"  # a scheduled start was refused (slice c): under the chain's first agent
     CHAIN_REVIEWED = "chain_reviewed"  # the Board reviewer's note on the run's result (slice d), or why none
-    BOARD_DECIDED = "board_decided"  # the Board accepted the run's result itself (ADR-051)
+    BOARD_DECIDED = "board_decided"  # the Board accepted the run's result itself, or sent it back (ADR-051)
 
 
 class NoteVerdict(StrEnum):

@@ -657,6 +657,7 @@ def test_the_agents_tab_and_removal_reach_the_laptop_database(laptop_url: Secret
                 (await dashboard_switches.LaptopAgentStates(switches).view(eva.workspace_id)).agents,  # chat
                 await switches.give(eva, "monitoring"),  # the library here is empty
                 await switches.set_agent(eva, uuid4(), on, None),
+                await switches.update_role(eva, uuid4(), "0" * 64, None),
                 await switches.set_workspace(eva, on, None),
             ]
             with pytest.raises(PasskeyError) as caught:  # no passkey set up yet
@@ -677,6 +678,7 @@ def test_the_agents_tab_and_removal_reach_the_laptop_database(laptop_url: Secret
         (),
         (),
         AgentVerdict.UNKNOWN_ROLE,
+        AgentVerdict.UNKNOWN_AGENT,
         AgentVerdict.UNKNOWN_AGENT,
         AgentVerdict.NEEDS_PASSKEY,
         "registry.no_passkey",

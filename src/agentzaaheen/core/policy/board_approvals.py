@@ -69,7 +69,7 @@ class BoardView:
     """The switch as a person sees it, what they may do with it, and this week's measure."""
 
     settings: BoardSettings
-    accepted_today: int
+    accepted_today: int  # the Board's decisions today, each result sent back included (its daily cap)
     claude_key: bool
     may_switch_on: bool
     may_switch_off: bool

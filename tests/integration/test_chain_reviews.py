@@ -201,11 +201,6 @@ class Claude:
         return ReviewReply(self.answers.pop(0), "claude-sonnet-5-5", 2_000)
 
 
-class ReviewSwitches(ChainSwitches):
-    async def chain_reviews(self, workspace_id: UUID) -> ChainReviews:
-        return ChainReviews(self._r.db.scoped(RIG_TENANT, workspace_id))
-
-
 def test_a_finished_run_gets_the_reviewers_note_once_and_a_stopped_one_none(
     test_db: ScratchDb, library: RoleLibrary
 ) -> None:
@@ -216,7 +211,7 @@ def test_a_finished_run_gets_the_reviewers_note_once_and_a_stopped_one_none(
     async def use(r: Rig) -> tuple[list[str], list[ChainReview], list[str]]:
         first, second = await two_agents(r)
         chain = await chain_of(r, (first, second))
-        switches = ReviewSwitches(r)
+        switches = ChainSwitches(r)
 
         async def reviewer_model() -> Claude:
             return claude

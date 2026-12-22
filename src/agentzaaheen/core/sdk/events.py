@@ -873,9 +873,9 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         "info",
         what="The Board reviewer read the result of an agent chain run of {workspace} (chain run {run_id}) "
         "and said {verdict}, with {count} points.",
-        why="The chain's last step finished; the reviewer reads each run once and never sends anything.",
+        why="The chain's last step finished; the reviewer reads each result once and never sends anything.",
         next="An owner or admin accepts the result or sets it aside on the Proposals tab, unless the Board "
-        "accepts a ready one itself where the owner switched it on.",
+        "accepts a ready one itself, or sends one back for fixes, where the owner switched it on.",
     ),
     "chain_review_skipped": LogEvent(
         "info",
@@ -925,6 +925,14 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The owner switched Board approvals on; the reviewer said ready with no points, and every code "
         "check passed (no customer data, no secrets or customer names, within the day's limit).",
         next="Nothing to do; the result is marked Accepted by the Board on the Proposals tab.",
+    ),
+    "board_sent_back": LogEvent(
+        "info",
+        what="Sent back by the Board, round {attempt} of 2: the result of an agent chain run of "
+        "{workspace} needs {count} changes (chain run {run_id}).",
+        why="The owner switched Board approvals on, the reviewer said it needs changes, and every code check "
+        "passed; code queued the chain's last step once more with the reviewer's points (ADR-051).",
+        next="Nothing to do; the new result is reviewed again, and after 2 rounds a person decides.",
     ),
     "board_skipped": LogEvent(
         "info",
