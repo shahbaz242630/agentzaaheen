@@ -1180,6 +1180,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             clock=clock,
             names=switches.name_source,
             passkeys=switches.passkey_signer,
+            library=library,
         )
         if switches is not None
         else None

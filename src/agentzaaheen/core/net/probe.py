@@ -9,8 +9,13 @@ connect that takes too long is tried again, on a fresh connection, up to
 ``CONNECT_ATTEMPTS`` times inside the one time limit: nothing was sent yet, and
 a fresh connection takes a new route (18 Dec 2026: about 1 in 10 connects from
 our server to one Cloudflare number lost every packet, while a second connect
-got through at once). Any other failure is what the card shows. Implements the SDK's
-``StatusGetter``. :class:`PublicStatusProbe` is the same for addresses a
+got through at once). Any other failure is what the card shows.
+
+The time reported (``elapsed_ms``) is the connect try that answered, never the tries given up before it:
+those are packets lost on the way, not a slow site (22 Dec 2026: they made healthy sites look slow). They
+are not hidden: the ``probe_answered`` log line and the span say how many tries it took.
+
+Implements the SDK's ``StatusGetter``. :class:`PublicStatusProbe` is the same for addresses a
 customer typed in (uptime connected from the dashboard): every number the name
 points to must be public, and the connection is pinned to it.
 """
@@ -20,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from types import TracebackType
 from typing import Self
 from urllib.parse import urlsplit
@@ -52,6 +58,15 @@ def check_probe_url(url: str, policy: NetPolicy) -> str:
     host = check_host(parts.hostname, policy)
     path = check_path(parts.path or "/")
     return f"https://{host}{path}"
+
+
+@dataclass(frozen=True)
+class _Answered:
+    """The status code, how long the try that got it took, and how many connect tries were needed."""
+
+    status: int
+    elapsed_ms: int
+    tries: int
 
 
 class StatusProbe:
@@ -94,33 +109,44 @@ class StatusProbe:
         await self._http.aclose()
 
     async def status_of(self, url: str) -> StatusAnswer:
-        """The status code and how long it took; the page itself is never read."""
+        """The status code and how long the try that answered took; the page itself is never read."""
         checked = check_probe_url(url, self._policy)
         host = urlsplit(checked).hostname or ""
         attributes = {"server.address": host, "http.request.method": "GET"}
         with span(f"probe {host}", kind="client", attributes=attributes) as current:
-            started = self._clock()
             log = get_logger("agentzaaheen.net.probe", host=host)
             try:
-                status = await self._status(checked)
+                found = await self._status(checked)
             except NetError as exc:
                 say(log, "probe_failed", host=host, code=exc.net_code.value)
                 raise
-            elapsed_ms = max(0, round((self._clock() - started) * 1000))
-            current.set_attribute("http.response.status_code", status)
-            current.set_attribute("agentzaaheen.elapsed_ms", elapsed_ms)
-            say(log, "probe_answered", host=host, http_status=status, duration_ms=elapsed_ms)
-        return StatusAnswer(status=status, elapsed_ms=elapsed_ms)
+            current.set_attribute("http.response.status_code", found.status)
+            current.set_attribute("agentzaaheen.elapsed_ms", found.elapsed_ms)
+            current.set_attribute("agentzaaheen.attempts", found.tries)
+            say(
+                log,
+                "probe_answered",
+                host=host,
+                http_status=found.status,
+                duration_ms=found.elapsed_ms,
+                attempt=found.tries,
+            )
+        return StatusAnswer(status=found.status, elapsed_ms=found.elapsed_ms)
 
-    async def _status(self, checked: str) -> int:
+    def _ms_since(self, started: float) -> int:
+        return max(0, round((self._clock() - started) * 1000))
+
+    async def _status(self, checked: str) -> _Answered:
         try:
             async with asyncio.timeout(self._policy.total_timeout_s):
-                for _attempt in range(CONNECT_ATTEMPTS - 1):
+                for tries in range(1, CONNECT_ATTEMPTS + 1):
+                    started = self._clock()  # each try is timed on its own
                     try:
-                        return await self._once(checked)
+                        status = await self._once(checked)
                     except httpx.ConnectTimeout:
                         continue  # nothing was sent: a fresh connection takes a new route
-                return await self._once(checked)
+                    return _Answered(status, self._ms_since(started), tries)
+                raise TimeoutError  # every connect took too long
         except (TimeoutError, httpx.TimeoutException):
             raise NetError(NetErrorCode.TIMEOUT, "the address did not answer in time") from None
         except httpx.TransportError:
@@ -147,6 +173,7 @@ class PublicStatusProbe(StatusProbe):
     before each GET every number the name points to must be public (``core.net.public``). The
     connection then goes to that exact number, the name kept for TLS and the Host header
     (**pinned**), so a name cannot point somewhere private between the check and the request.
+    The time reported is that name lookup plus the connect try that answered.
 
     It is handed to the connector as its reader; it reads no JSON at all (those calls are refused).
     """
@@ -171,21 +198,28 @@ class PublicStatusProbe(StatusProbe):
         """Refused: an uptime probe reads no data, only an address's status."""
         raise NetError(NetErrorCode.BLOCKED, "an uptime probe reads no data")
 
-    async def _status(self, checked: str) -> int:
+    async def _status(self, checked: str) -> _Answered:
         parts = urlsplit(checked)
         host = parts.hostname or ""
         try:
             async with asyncio.timeout(self._policy.total_timeout_s):
+                started = self._clock()
                 numbers = sorted(await check_public(host, self._resolver), key=lambda number: ":" in number)
+                lookup_ms = self._ms_since(started)  # a slow name lookup is part of a slow answer
+                tries = 0
                 failure = NetError(NetErrorCode.UNAVAILABLE, "could not reach the address")
                 for _round in range(CONNECT_ATTEMPTS):
                     timed_out = False
                     for number in numbers:  # IPv4 first; only a failed connect moves on (nothing was sent)
+                        tries += 1
+                        started = self._clock()  # each try is timed on its own
                         try:
-                            return await self._pinned(pinned_base(number) + (parts.path or "/"), host)
+                            status = await self._pinned(pinned_base(number) + (parts.path or "/"), host)
                         except _ConnectFailedError as exc:
                             failure = exc.error
                             timed_out = timed_out or exc.error.net_code is NetErrorCode.TIMEOUT
+                            continue
+                        return _Answered(status, lookup_ms + self._ms_since(started), tries)
                     if not timed_out:
                         break  # every number refused: trying again would not help
                 raise failure

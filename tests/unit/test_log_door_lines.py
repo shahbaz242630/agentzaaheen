@@ -144,7 +144,19 @@ def test_the_uptime_probe_logs_answers_and_silence(capsys: pytest.CaptureFixture
 
     asyncio.run(probe(lambda request: httpx.Response(204)))
     [line] = lines(capsys, "probe_answered")
-    assert (line["host"], line["http_status"]) == (HOST, 204)
+    assert (line["host"], line["http_status"], line["attempt"]) == (HOST, 204, 1)
+
+    lost = iter([httpx.ConnectTimeout("lost"), httpx.ConnectTimeout("lost")])
+
+    def third_time(request: httpx.Request) -> httpx.Response:
+        for error in lost:
+            raise error
+        return httpx.Response(204)
+
+    asyncio.run(probe(third_time))
+    [line] = lines(capsys, "probe_answered")
+    assert line["attempt"] == 3
+    assert "on connect try 3" in line["what"]
 
     def silent(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no route", request=request)

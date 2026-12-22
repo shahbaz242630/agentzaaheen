@@ -115,7 +115,9 @@ describe("the date picker", () => {
   it("lists changes at the viewer's time with a dot for each kind, or says there were none", () => {
     render(<ChangeList changes={[CHANGE, HEALTH_CHANGE, { ...HEALTH_CHANGE, to_state: "odd" }]} empty="None." />);
     expect(screen.getByText(CHANGE.line)).toBeInTheDocument();
-    expect(screen.getAllByText(localTime(CHANGE.at)).length).toBeGreaterThan(0);
+    const times = screen.getAllByText(localTime(CHANGE.at));
+    expect(times.length).toBeGreaterThan(0);
+    for (const time of times) expect(time).toHaveClass("whitespace-nowrap"); // "12:00 AM" stays on one line
     cleanup();
     render(<ChangeList changes={[]} empty="Nothing has changed today." />);
     expect(screen.getByText("Nothing has changed today.")).toBeInTheDocument();

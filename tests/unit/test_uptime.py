@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from pathlib import Path
 
 import httpx
@@ -248,7 +249,7 @@ class NeverRead(httpx.AsyncByteStream):
 
 
 def probe(handler: object, hosts: frozenset[str] = frozenset({"site.example"})) -> StatusProbe:
-    ticks = iter([1.0, 1.25])
+    ticks = count(1.0, 0.25)  # each look at the clock is 250 ms after the last
     return StatusProbe(hosts, transport=httpx.MockTransport(handler), clock=lambda: next(ticks))  # type: ignore[arg-type]
 
 
@@ -265,6 +266,37 @@ def test_the_probe_reads_only_the_status_and_times_it() -> None:
     assert (request.method, str(request.url)) == ("GET", "https://site.example/health")
     assert request.headers["User-Agent"] == "AgentZaaheen-uptime/1"
     assert "authorization" not in {k.lower() for k in request.headers}
+
+
+def _after_a_lost_connect(answer_s: float) -> StatusAnswer:
+    """One connect is lost (2.5 s), then the next is answered after ``answer_s``, on a pretend clock."""
+    now = [100.0]
+    calls: list[str] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if len(calls) == 1:
+            now[0] += 2.5
+            raise httpx.ConnectTimeout("lost")
+        now[0] += answer_s
+        return httpx.Response(200)
+
+    checker = StatusProbe(
+        frozenset({"site.example"}), transport=httpx.MockTransport(serve), clock=lambda: now[0]
+    )
+    found = asyncio.run(checker.status_of("https://site.example"))
+    assert len(calls) == 2
+    return found
+
+
+def test_a_lost_connect_is_not_counted_in_the_time_but_a_slow_answer_is() -> None:
+    quick = _after_a_lost_connect(0.07)
+    assert quick.elapsed_ms == 70
+    slow = _after_a_lost_connect(4.0)
+    assert slow.elapsed_ms == 4000
+    site = check_site(SiteRule(url=SITE), slow, NOW)
+    card = uptime_card(report(site), schedule=HOUR, now=NOW)
+    assert [(e.text, e.tone) for e in card.entries] == [("site.example is slow: 4000 ms", "warn")]
 
 
 def test_a_redirect_is_reported_not_followed() -> None:

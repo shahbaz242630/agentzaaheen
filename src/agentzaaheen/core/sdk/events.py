@@ -371,8 +371,10 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "probe_answered": LogEvent(
         "info",
-        what="The uptime check of {host} got http {http_status} in {duration_ms} ms.",
-        why="The uptime check asks each listed address whether it is up; the page itself is never read.",
+        what="The uptime check of {host} got http {http_status} in {duration_ms} ms, "
+        "on connect try {attempt}.",
+        why="The uptime check asks each listed address whether it is up; the page itself is never read. "
+        "When more than one connect try was needed, the time is only that of the try that answered.",
     ),
     "cert_answered": LogEvent(
         "info",

@@ -158,6 +158,7 @@ def test_a_probe_span_has_the_status_and_time(spans: Recorded) -> None:
         "http.request.method": "GET",
         "http.response.status_code": 204,
         "agentzaaheen.elapsed_ms": 250,
+        "agentzaaheen.attempts": 1,
     }
 
 
