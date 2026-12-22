@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -24,13 +25,29 @@ from agentzaaheen.core.api.summary import DailySummary, SourceFact, Unread
 from agentzaaheen.core.api.views import Count, Health, Metric, Money
 from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.sdk import ChangedFile, CodeFileRead, PullRequestRead, SourceError
-from agentzaaheen.core.sdk.code_review import MAX_CODE_CHARS, MAX_PATCH_CHARS
+from agentzaaheen.core.sdk.code_review import (
+    MAX_CODE_CHARS,
+    MAX_PATCH_CHARS,
+    CheckResult,
+    PullRequestChecks,
+    WorkflowCheck,
+)
 from agentzaaheen.core.store import SummaryRow, WorkspaceRow
 from tests.unit.test_connector_reads import EVA, WORKSPACE, Cards, call, github_card, paddle_card
 
 NOW = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
 TODAY = NOW.date()
 REPO = "owner/shop"
+SHA = "abc1234" + "0" * 33
+
+
+def _checks(*found: tuple[str, CheckResult], more: int = 0, all_read: bool = True) -> PullRequestChecks:
+    """``found`` listed in the order given, and ``more`` passed ones counted but not listed."""
+    counts = Counter[CheckResult](result for _, result in found)
+    if more:
+        counts["passed"] += more
+    listed = tuple(WorkflowCheck(name=name, result=result) for name, result in found)
+    return PullRequestChecks(commit=SHA, listed=listed, counts=dict(counts), all_read=all_read)
 
 
 def _pr(**more: Any) -> PullRequestRead:
@@ -55,6 +72,7 @@ def _pr(**more: Any) -> PullRequestRead:
                 path="src/late.py", change="modified", additions=1, deletions=1, why_no_patch="over_total"
             ),
         ),
+        "checks": _checks(("CI", "passed")),
         **more,
     }
     return PullRequestRead(**fields)
@@ -225,6 +243,41 @@ def test_a_cut_description_and_more_files_than_listed_are_said() -> None:
     assert "Changed files: 80 (the first 5 listed; the rest are not shown)" in text
     odd = pull_request_text("Eva", _pr(head="(a branch whose name is not shown)"))
     assert '{"path": "src/late.py"}' in odd
+
+
+CHECKS_HEAD = "Checks (GitHub Actions workflows only, the newest run of each, commit abc1234)"
+
+
+def test_a_pull_request_says_how_each_workflow_ended_and_a_total() -> None:
+    found = _checks(
+        ("Lint", "failed"), ("E2E", "running"), ("Old", "cancelled"), ("Odd", "no_verdict"),
+        ("Docs", "skipped"), ('Say "ok": passed', "passed"),
+    )  # fmt: skip
+    text = pull_request_text("Eva", _pr(checks=found))
+    assert (
+        f'{CHECKS_HEAD}:\n- "Lint": failed\n- "E2E": still running\n- "Old": cancelled\n'
+        '- "Odd": finished with no verdict\n- "Docs": skipped\n- "Say \'ok\': passed": passed\n'
+        "Total: 6 workflows: 1 passed, 1 failed, 1 cancelled, 1 skipped, 1 finished with no verdict, "
+        "1 still running.\nChanged files:"
+    ) in text
+
+
+def test_checks_that_could_not_be_read_or_do_not_exist_are_never_said_as_passed() -> None:
+    unread = pull_request_text("Eva", _pr(checks=None))
+    assert "its checks could not be read" in unread
+    assert "Title: Add checkout" in unread  # the pull request itself is still handed over
+    none = pull_request_text("Eva", _pr(checks=_checks()))
+    assert f"{CHECKS_HEAD}: no workflow runs found for this commit." in none
+    for text in (unread, none):
+        assert ": passed" not in text
+
+
+def test_workflows_not_listed_or_not_read_are_said() -> None:
+    text = pull_request_text("Eva", _pr(checks=_checks(("CI", "passed"), more=4, all_read=False)))
+    assert "[4 more not listed, counted in the total]\nTotal: 5 workflows: 5 passed." in text
+    assert "[not every run was read: a workflow may be missing here]" in text
+    one = pull_request_text("Eva", _pr())
+    assert "Total: 1 workflow: 1 passed.\nChanged files" in one
 
 
 def test_a_file_is_handed_over_or_said_to_be_not_text() -> None:

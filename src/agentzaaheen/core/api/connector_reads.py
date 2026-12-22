@@ -10,7 +10,8 @@ GitHub, Paddle and Supabase every hour with its read-only keys.
 Asked for more, a tool reads more, still only for its own project:
 
 - ``github.read`` with ``{"pr": n}`` reads pull request ``n`` (title,
-  description, changed files with their patches) and with ``{"path": "...",
+  description, how its GitHub Actions workflows ended, changed files with
+  their patches) and with ``{"path": "...",
   "ref": "..."}`` one file's text (``ref`` is optional: the main branch). Both
   go to GitHub with the key of the workspace's own GitHub connection
   (``CodeReads``, wired by the dashboard); every text is cut at the SDK's caps
@@ -65,7 +66,13 @@ from agentzaaheen.core.sdk import (
     is_secret_path,
     say,
 )
-from agentzaaheen.core.sdk.code_review import MAX_CODE_CHARS, MAX_PATCH_CHARS, MAX_PR_NUMBER
+from agentzaaheen.core.sdk.code_review import (
+    MAX_CODE_CHARS,
+    MAX_PATCH_CHARS,
+    MAX_PR_NUMBER,
+    CheckResult,
+    PullRequestChecks,
+)
 from agentzaaheen.core.store import SummaryRow, WorkspaceRow
 
 GITHUB_READ = "github.read"
@@ -79,7 +86,7 @@ _AFTER = (
 )
 _GITHUB_ARGS = (
     'Args: {} for the counts and the newest build on the main branch; {"pr": 12} for pull request 12 '
-    "(its title, description and changed files with their changes); "
+    "(its title, description, check results and changed files with their changes); "
     '{"path": "src/app.py"} or {"path": "src/app.py", "ref": "a-branch"} for one file\'s text. '
 )
 _HISTORY_ARGS = 'Args: {} for the newest totals; {"since": "7d"} or {"since": "30d"} for each day\'s totals. '
@@ -196,6 +203,33 @@ def history_days(tool: str, args: Mapping[str, object]) -> int | str | None:
     return SINCE[since]
 
 
+# Each check result in the agent's words, in the order the total names them.
+_CHECK_WORDS: Mapping[CheckResult, str] = {
+    "passed": "passed",
+    "failed": "failed",
+    "cancelled": "cancelled",
+    "skipped": "skipped",
+    "no_verdict": "finished with no verdict",
+    "running": "still running",
+}
+
+
+def checks_text(checks: PullRequestChecks | None) -> list[str]:
+    """How a pull request's workflows ended, one line each and a total; unknown is never said as passed."""
+    if checks is None:
+        return ["Checks: its checks could not be read, so whether they passed is unknown."]
+    about = f"Checks (GitHub Actions workflows only, the newest run of each, commit {checks.commit[:7]})"
+    more = [] if checks.all_read else ["[not every run was read: a workflow may be missing here]"]
+    total = sum(checks.counts.values())
+    if not total:
+        return [f"{about}: no workflow runs found for this commit.", *more]
+    lines = [f'- "{c.name.replace(chr(34), chr(39))}": {_CHECK_WORDS[c.result]}' for c in checks.listed]
+    if total > len(checks.listed):
+        lines.append(f"[{total - len(checks.listed)} more not listed, counted in the total]")
+    said = ", ".join(f"{checks.counts[r]} {words}" for r, words in _CHECK_WORDS.items() if r in checks.counts)
+    return [f"{about}:", *lines, f"Total: {total} workflow{'' if total == 1 else 's'}: {said}.", *more]
+
+
 def pull_request_text(project: str, pr: PullRequestRead) -> str:
     """A pull request as the agent reads it: what it says, then each changed file and its change."""
     listed = (
@@ -209,6 +243,7 @@ def pull_request_text(project: str, pr: PullRequestRead) -> str:
         f"Title: {pr.title}",
         "Description (cut short):" if pr.body_cut else "Description:",
         pr.body or "(none)",
+        *checks_text(pr.checks),
         f"Changed files: {pr.changed_files} ({listed})",
     ]
     for f in pr.files:
