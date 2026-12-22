@@ -3,13 +3,14 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type ReviewOut } from "../api";
 import { ago } from "../format";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
 // Chain results (ADR-049 slice d), on the workspace's Proposals tab: each finished chain run's result (its last
 // step's answers) with the Board reviewer's note on it. The reviewer advises only; the owner or an admin accepts
 // the result or sets it aside, once, with no passkey (nothing leaves either way). The answers and the reviewer's
-// summary and points are a model's words: shown as plain text only, never as markup.
+// summary and points are a model's words: shown by the chat's safe formatter (React text only, never HTML or a link).
 
 const REASON: Record<string, string> = {
   "chain_result.not_allowed": "You can read chain results here, but only an owner or admin can accept one or set it aside.",
@@ -173,12 +174,16 @@ export function ReviewNote({ review }: { review: ReviewOut }) {
       >
         {VERDICT[review.verdict]}
       </span>
-      {review.summary !== null && <p className="text-[13px] whitespace-pre-wrap text-body">{review.summary}</p>}
+      {review.summary !== null && (
+        <div className="text-[13px] text-body">
+          <ChatMarkdown text={review.summary} />
+        </div>
+      )}
       {review.points.length > 0 && (
         <ul aria-label="The reviewer's points" className="list-disc pl-5 text-[13px] text-body">
           {review.points.map((point, n) => (
-            <li key={n} className="whitespace-pre-wrap">
-              {point}
+            <li key={n}>
+              <ChatMarkdown text={point} />
             </li>
           ))}
         </ul>
@@ -220,7 +225,9 @@ function ResultItem({
         </span>
       </div>
       {review.decided_by_board && review.board_reason !== null && (
-        <p className="text-[13px] whitespace-pre-wrap text-body">{review.board_reason}</p>
+        <div className="text-[13px] text-body">
+          <ChatMarkdown text={review.board_reason} />
+        </div>
       )}
       {result.untrusted === true && (
         <p className="flex gap-2 text-xs text-muted">
@@ -246,7 +253,9 @@ function ResultItem({
             {result.answers.map((a, n) => (
               <li key={n}>
                 <p className="text-[13px] font-medium text-ink">{a.title}</p>
-                <p className="text-[13px] whitespace-pre-wrap text-body">{a.body}</p>
+                <div className="text-[13px] wrap-anywhere text-body">
+                  <ChatMarkdown text={a.body} />
+                </div>
               </li>
             ))}
           </ol>

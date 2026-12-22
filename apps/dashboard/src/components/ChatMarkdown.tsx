@@ -2,7 +2,7 @@ import { Fragment, type ReactNode } from "react";
 
 import { type Inline, type Line, parseMarkdown } from "../chatMarkdown";
 
-// A model's answer with its simple markdown shown as formatting (bold, italic, code, lists). Every piece is
+// A model's words (the chat, agents' answers, chain results, agents' messages) with its simple markdown shown as formatting (bold, italic, code, lists). Every piece is
 // React text: nothing from the answer becomes HTML or a link. The person's own messages never come here.
 
 const DEPTH_INDENT = ["", "ml-4", "ml-8", "ml-12"] as const;

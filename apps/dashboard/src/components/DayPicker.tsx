@@ -177,10 +177,11 @@ const STATE_DOT: Record<string, string> = { ok: "bg-ok", warn: "bg-warn", alert:
 export function ChangeList({ changes, empty }: { changes: readonly TimelineChange[]; empty: string }) {
   if (changes.length === 0) return <p className="text-sm text-muted">{empty}</p>;
   return (
-    <ol className="flex flex-col gap-1.5">
+    // One shared grid, so the time column is as wide as its longest time ("12:00 AM") and never wraps.
+    <ol className="grid grid-cols-[auto_auto_minmax(0,1fr)] gap-x-2 gap-y-1.5">
       {changes.map((c, n) => (
-        <li key={`${c.at}-${String(n)}`} className="grid grid-cols-[3.25rem_auto_minmax(0,1fr)] items-baseline gap-2 text-[13px]">
-          <time dateTime={c.at} className="font-mono text-xs text-muted tabular">
+        <li key={`${c.at}-${String(n)}`} className="col-span-3 grid grid-cols-subgrid items-baseline text-[13px]">
+          <time dateTime={c.at} className="font-mono text-xs whitespace-nowrap text-muted tabular">
             {localTime(c.at)}
           </time>
           <span

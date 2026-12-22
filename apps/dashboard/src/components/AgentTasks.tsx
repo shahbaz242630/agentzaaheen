@@ -2,14 +2,16 @@ import { CircleCheck, CircleSlash, CircleX, Clock3, LoaderCircle, Send, SquareX 
 import { useCallback, useEffect, useId, useState } from "react";
 
 import { ApiError, api, type AgentAnswer, type AgentOut, type AgentTask, type AgentTasks } from "../api";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { BTN_PRIMARY, FIELD, LABEL, UntrustedNote } from "./ui/AgentsKit";
 
 // Giving one agent a task, and its tasks (Agents tab revamp, 12 Dec). A task is kept and worked in the
 // background, one at a time per agent: the page can be closed, another agent opened and given a task too;
 // when one ends, the bell in the top bar says so. Each run goes through the runner like any other: its
 // switches, caps and tools decide what it may do, and anything it would *do* is a proposal for the owner
-// (Proposals tab). Answers were written by a model from outside text: shown as plain text, and their sources
-// as plain text too (never links that open or load anything, SECURITY §6.6). Sources are numbered in
+// (Proposals tab). Answers were written by a model from outside text: shown by the chat's safe formatter
+// (bold and lists, as React text only), and their sources as plain text (never links that open or load
+// anything, SECURITY §6.6). Sources are numbered in
 // evidence order, so a marker like [2] in the answer points at the second one.
 
 const REASON: Record<string, string> = {
@@ -268,7 +270,9 @@ function Answer({ answer, first }: { answer: AgentAnswer; first: boolean }) {
   return (
     <div className={first ? undefined : "mt-4"}>
       <h4 className="mb-2 text-[15px] font-semibold text-ink">{answer.title}</h4>
-      <p className="mb-3 text-[13.5px] whitespace-pre-wrap text-body">{answer.body}</p>
+      <div className="mb-3 text-[13.5px] wrap-anywhere text-body">
+        <ChatMarkdown text={answer.body} />
+      </div>
       {answer.sources.length > 0 && (
         <>
           <p className={`${LABEL} mb-1.5`}>Sources (plain text for safety, not clickable)</p>

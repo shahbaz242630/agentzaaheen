@@ -180,7 +180,11 @@ class LaptopSetupDoors:
         switches = self._ready()
         if self._lessons is None:  # its text checked with the customer-name list, as the card's own
             self._lessons = LessonDesk(
-                switches.database, laptop_db.LAPTOP_TENANT, clock=self._clock, names=switches.name_source
+                switches.database,
+                laptop_db.LAPTOP_TENANT,
+                clock=self._clock,
+                names=switches.name_source,
+                library=self._library,
             )
         return self._lessons
 

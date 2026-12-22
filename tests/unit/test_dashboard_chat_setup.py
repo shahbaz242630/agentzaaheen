@@ -260,11 +260,13 @@ def test_bound_doors_list_only_emails_a_reply_can_go_to_and_write_through_the_em
 class _LessonDesk:
     """The Lessons card's desk as the chat's door uses it: who, and Teach (``via: chat``)."""
 
-    made: ClassVar[list[tuple[object, UUID, object]]] = []
+    made: ClassVar[list[tuple[object, UUID, object, object]]] = []
     taught: ClassVar[list[tuple[UUID, str, str, str, str | None]]] = []
 
-    def __init__(self, database: object, tenant_id: UUID, *, clock: object, names: object) -> None:
-        self.made.append((database, tenant_id, names))
+    def __init__(
+        self, database: object, tenant_id: UUID, *, clock: object, names: object, library: object
+    ) -> None:
+        self.made.append((database, tenant_id, names, library))
 
     async def roles(self, workspace_id: UUID) -> list[RoleChoice]:
         return [RoleChoice("role:writer", "Writer"), RoleChoice("task:email_reply", "Email replies (chat)")]
@@ -291,5 +293,7 @@ def test_bound_doors_list_who_and_teach_through_the_lessons_card(
     said = asyncio.run(doors.teach_lesson(SHOP.workspace_id, ADMIN, "role:writer", "Be brief."))
     assert said == "lesson.text_refused"
     assert _LessonDesk.taught == [(SHOP.workspace_id, ADMIN.actor, "role:writer", "Be brief.", "chat")]
-    # One desk, on the laptop's database, its text checked with the customer-name list.
-    assert _LessonDesk.made == [(switches.database, laptop_db.LAPTOP_TENANT, switches.name_source)]
+    # One desk, on the laptop's database, its text checked with the customer-name list, the roles' own titles.
+    assert _LessonDesk.made == [
+        (switches.database, laptop_db.LAPTOP_TENANT, switches.name_source, doors.library())
+    ]

@@ -82,7 +82,10 @@ class SiteRule(BaseModel):
 
 @dataclass(frozen=True)
 class StatusAnswer:
-    """What an address answered: its status code and how long the answer took."""
+    """What an address answered: its status code and how long the answer took.
+
+    ``elapsed_ms`` leaves out connect tries that were given up before the one that answered.
+    """
 
     status: int
     elapsed_ms: int

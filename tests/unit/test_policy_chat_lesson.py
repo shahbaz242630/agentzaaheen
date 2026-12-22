@@ -36,7 +36,7 @@ from agentzaaheen.core.policy.chat_lesson import (
     lesson_parts,
     sentence_ok,
 )
-from agentzaaheen.core.policy.lessons import RoleChoice
+from agentzaaheen.core.policy.lessons import LessonDesk, RoleChoice, who_label
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.store import Database, WorkspaceRow
 from tests.fixtures.principals import MEMBER, OWNER
@@ -227,6 +227,37 @@ def test_the_models_words_for_who_are_matched_in_code(doors: _Doors) -> None:
     both = run(kind.tool_for_chat(lambda: OWNER).offer("shop"))
     assert both.resolve(f"support agent | {SAID}")[0] is None
     assert both.resolve(f"support | {SAID}") == (target("role:support"), "")
+
+
+def test_a_role_is_named_by_its_packs_own_title(
+    doors: _Doors, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = pack(tmp_path, "customer-support")
+    card = (folder / "ROLE.md").read_text(encoding="utf-8")
+    (folder / "ROLE.md").write_text(card.replace("# Monitoring", "# Care & Support", 1), encoding="utf-8")
+    doors.lib = load_roles(tmp_path)
+    assert who_label("role:customer-support", doors.lib) == "Care & Support"
+    assert who_label("role:order-checker", doors.lib) == "Order checker"  # not in the library: from its id
+    assert who_label("role:order-checker", None) == "Order checker"
+    assert who_label(EMAIL, doors.lib) == "Email replies (chat)"
+
+    class _Work:
+        async def roles(self) -> list[str]:
+            return ["customer-support", "order-checker"]
+
+    async def work(_self: LessonDesk, _workspace: UUID) -> _Work:
+        return _Work()
+
+    monkeypatch.setattr(LessonDesk, "_work", work)  # the Teach form's own list
+    desk = LessonDesk(cast(Any, None), TENANT, clock=lambda: NOW, library=doors.lib)
+    assert [r.label for r in run(desk.roles(SHOP.workspace_id))] == [
+        "Care & Support", "Order checker", "Email replies (chat)",
+    ]  # fmt: skip
+    kind = kind_of(doors)
+    shop = run(kind.tool_for_chat(lambda: OWNER).offer("shop"))
+    for words in ("Care & Support", "the care & support agent", "customer support"):  # the title or the id
+        assert shop.resolve(f"{words} | {SAID}") == (target(), "")
+    assert run(kind.card("shop", target())).startswith("Keep as a lesson for Care & Support in Shop:")
 
 
 def test_a_sentence_the_lesson_filter_refuses_is_never_asked(doors: _Doors) -> None:

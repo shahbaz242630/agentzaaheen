@@ -108,6 +108,18 @@ describe("an agent's tasks", () => {
     expect(screen.getByText(/It kept answering in the wrong shape/)).toBeInTheDocument();
   });
 
+  it("shows bold and lists in an answer as formatting, and its sources and links as plain text", async () => {
+    const body = "**Two** good ones [1]:\n- **Upptime**\n- Cachet, see [docs](https://a.example)";
+    const answers = [{ title: "Status pages", body, sources: ["https://a.example/**x**"], untrusted: true }];
+    serve([{ connected: true, tasks: [{ ...finished, answers }] }]);
+    const { container } = render(<AgentTaskBox slug="eva" agent={agent} />);
+    expect((await screen.findByText("Upptime")).tagName).toBe("STRONG");
+    expect(screen.getByText("Two").tagName).toBe("STRONG");
+    expect(screen.getByText("Upptime").closest("ul > li")).not.toBeNull();
+    expect(screen.getByText("[1] https://a.example/**x**")).toBeInTheDocument();
+    expect(container.querySelector("a")).toBeNull();
+  });
+
   it("shows a declined task as declined in plain words, not as a failure", async () => {
     const turnedDown: AgentTask = {
       ...finished,
