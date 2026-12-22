@@ -36,6 +36,11 @@ const ENDED: Record<string, string> = {
   "loop.bad_marker": "Its source numbers did not match the links it listed, so its answer was refused.",
   "loop.no_page_opened": "It answered before opening any page it found.",
   "loop.no_model": "No model was reachable.",
+  "loop.model_timeout":
+    "The model took too long to answer. Give the task again when less is running, or give this agent a faster model.",
+  "loop.model_failed": "The model did not give a usable reply. Check the model server is running, then give the task again.",
+  "run.time_budget": "It ran out of time. Give the task again, smaller if you can.",
+  "run.crashed": "It stopped on an error in its own code. If this repeats, tell the person who runs this app.",
   "task.interrupted": "The dashboard stopped while it worked. Give it the task again if you still need it.",
 };
 
@@ -237,7 +242,7 @@ function TaskRow({ task }: { task: AgentTask }) {
       </p>
       <p className="mt-1.5 text-[13.5px] whitespace-pre-wrap text-ink">{task.task}</p>
       {task.state === "running" && (
-        <p className="mt-1.5 text-[12.5px] text-muted">The local model can take a minute or two.</p>
+        <p className="mt-1.5 text-[12.5px] text-muted">A local model can take 10 to 20 minutes for a research task. You can leave this page.</p>
       )}
       {(task.state === "finished" || task.state === "failed") && <Result task={task} />}
     </li>

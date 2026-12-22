@@ -119,12 +119,13 @@ from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import brief_text
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
-from agentzaaheen.core.runner.shape import AgentFailedError, ShapeRefusal
+from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, Shape, ShapeRefusal
 from agentzaaheen.core.sdk import (
     DataClass,
     Evidence,
     FindingKind,
     Severity,
+    SourceError,
     ToolLevel,
     ToolSpec,
     Trust,
@@ -148,7 +149,11 @@ MAX_TASK_CHARS = 2_000
 MAX_PACK_CHARS = 6_000
 STEP_TOKENS = 1_200
 TEMPERATURE = 0.2
-LOOP_BUDGET = Budget(steps=MAX_CALLS, tokens=60_000, seconds=900)
+# A model on a server's CPU reads ~20 tokens/s and writes ~4: a search, two opened pages and an answer need
+# about 20 minutes (live run, 22 Dec 2026: 15 was too short). A background job, so slow beats stopped.
+LOOP_BUDGET = Budget(steps=MAX_CALLS, tokens=60_000, seconds=2_700)
+MODEL_TIMEOUT = "loop.model_timeout"
+MODEL_FAILED = "loop.model_failed"
 PACK_FILES = ("ROLE.md", "instructions.md", "dos-and-donts.md")
 # Target kinds the model names with one argument (the object's own id): moved out of the arguments into
 # the gate-checked target, so it is never part of what is proposed (ADR-045 E4: the email a draft answers).
@@ -787,6 +792,14 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     return [{"role": "system", "content": system}, {"role": "user", "content": task[:MAX_TASK_CHARS]}]
 
 
+async def _asked[T](model: CheckedModel, talk: Sequence[Mapping[str, str]], shape: Shape[T]) -> T:
+    """The checked answer; a model that is too slow or fails ends the run with that reason, not a crash."""
+    try:
+        return await model.answer(talk, shape, max_tokens=STEP_TOKENS, temperature=TEMPERATURE)
+    except SourceError as exc:  # the model client's NetError: its reason code says why
+        raise AgentFailedError(MODEL_TIMEOUT if exc.reason_code == "net.timeout" else MODEL_FAILED) from exc
+
+
 @dataclass(frozen=True)
 class ToolLoopWork:
     """One run of a model agent on one task (an :class:`~agentzaaheen.core.runner.agent.AgentWork`)."""
@@ -843,7 +856,7 @@ class ToolLoopWork:
                 handed_customer_side=self.customer_side_input,
                 page_first=research and not opened and not asked_for_page,
             )
-            step = await ticket.model.answer(talk, shape, max_tokens=STEP_TOKENS, temperature=TEMPERATURE)
+            step = await _asked(ticket.model, talk, shape)
             asked_for_page = asked_for_page or shape.asked_for_page
             if isinstance(step, Answer):
                 posts = (step.board,) if step.board is not None else ()

@@ -499,6 +499,16 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The agent needs a model, and none answered.",
         "Check the model server is running, then give the task again.",
     ),
+    "loop.model_timeout": (
+        "It stopped: the model took too long to answer.",
+        "One step has a time limit, and the model was too slow, often because it was busy with other work.",
+        "Give the task again when less is running, or give this agent a faster model.",
+    ),
+    "loop.model_failed": (
+        "It stopped: the model did not give a usable reply.",
+        "The model server could not be reached, refused the question or sent back an error.",
+        "Check the model server is running, then give the task again.",
+    ),
     "loop.no_door": (
         "It could not work: it was started without its tools.",
         "A model agent works only through its own tools.",

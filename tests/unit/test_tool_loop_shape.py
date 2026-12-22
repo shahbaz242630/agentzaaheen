@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Mapping, Sequence
+
 import pytest
 
-from agentzaaheen.core.runner.shape import ShapeRefusal
+from agentzaaheen.core.net import NetError, NetErrorCode
+from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, ShapeRefusal
 from agentzaaheen.core.runner.tool_loop import (
     MAX_CALLS,
+    MODEL_FAILED,
+    MODEL_TIMEOUT,
     Answer,
     Call,
     StepShape,
+    _asked,
     catalogue,
     messages_for,
     pack_text,
@@ -184,3 +191,32 @@ def test_the_one_line_form_keeps_the_rules(reply: str) -> None:
         shape().check(reply)
     assert refused.value.code == "loop.unknown_tool"
     assert "name: mcp.example.search" in refused.value.tell  # an exact example to copy
+
+
+class _Broken:
+    """A model whose every call fails with ``code``."""
+
+    def __init__(self, code: NetErrorCode) -> None:
+        self.code = code
+
+    async def chat(
+        self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
+    ) -> str:
+        raise NetError(self.code, "the model took too long")
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (NetErrorCode.TIMEOUT, MODEL_TIMEOUT),
+        (NetErrorCode.UNAVAILABLE, MODEL_FAILED),
+        (NetErrorCode.SERVER_ERROR, MODEL_FAILED),
+    ],
+)
+def test_a_slow_or_broken_model_ends_the_run_with_its_reason_not_a_crash(
+    failure: NetErrorCode, code: str
+) -> None:
+    model = CheckedModel(_Broken(failure), role="tester", run_id="run-1")
+    with pytest.raises(AgentFailedError) as caught:
+        asyncio.run(_asked(model, [{"role": "user", "content": "Go."}], shape()))
+    assert caught.value.code == code

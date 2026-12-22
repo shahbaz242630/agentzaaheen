@@ -325,7 +325,7 @@ HOST = "127.0.0.1"
 # reaches through the port the bundle publishes on the host's 127.0.0.1 only.
 ALL_ADDRESSES = "0.0.0.0"  # noqa: S104  # nosec B104  # only with --listen-all, inside the container
 SCOUT_TIMEOUT_S = 900.0  # one scout answer takes about 5 minutes on the server's CPU
-ASK_TIMEOUT_S = 300.0  # one step of an asked agent: a short answer or one tool call
+ASK_TIMEOUT_S = 900.0  # one step of an asked agent: 1,200 tokens at ~4 a second, while a chat shares the CPU
 TRIAGE_TIMEOUT_S = MODEL_TIMEOUT_S  # one email's class from the private model (a background job; ADR-045 E3)
 MEANING_TIMEOUT_S = 30.0  # 16 passages take about 4 s on the server; a question well under 1 s
 DEFAULT_PORT = 8765
