@@ -134,6 +134,10 @@ class SourcePrices:
         link = ended.group(1) if ended else url
         self._pages.append(_Seen(frozenset({_key(url), _key(link)}), link, _shown(answer)))
 
+    def is_open(self, link: str) -> bool:
+        """Whether ``link`` is a page this run opened, by the address asked for or the one it ended at."""
+        return any(_key(link) in page.keys for page in self._pages)
+
     def answered(self, answer: str) -> None:
         """Another tool's answer: the amounts in each part of it (up to a blank line) go with its links."""
         for part in _BLANK.split(answer):

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -46,6 +47,7 @@ from agentzaaheen.core.runner.tool_loop import (
     Answer,
     Call,
     StepShape,
+    leans_on,
     messages_for,
     researches,
 )
@@ -282,3 +284,18 @@ def test_the_blocked_note_says_the_last_refusal_in_plain_words() -> None:
     assert "(code" not in said
     assert refusal_words("loop.made_up") == "code loop.made_up"
     assert "code loop.made_up" in blocked_text("Research", "run.needs_a_look.loop.made_up")
+
+
+def _opened(*links: str) -> Callable[[str], bool]:
+    return lambda link: link in links
+
+
+def test_a_claim_leans_only_on_pages_that_were_not_opened() -> None:
+    a, b, c = "https://a.example/", "https://b.example/", "https://c.example/"
+    said = Answer("T", (a, b, c), "One [1].\nTwo, both [1, 2].\nThree [3].\nNo number.")
+    assert leans_on(said, _opened(a)) == (c,)  # b stands beside an opened page
+    assert leans_on(said, _opened(a, c)) == ()
+    assert leans_on(Answer("T", (a, b), "No numbers."), _opened(a)) == ()
+    assert leans_on(Answer("T", (a, b), "No numbers."), _opened()) == (a, b)
+    assert leans_on(Answer("T", (), "Nothing cited."), _opened()) == ()
+    assert leans_on(Answer("T", (a,), "One [1].", more=(Answer("U", (b,), "Two [1]."),)), _opened(a)) == (b,)

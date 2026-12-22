@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import timedelta
 
 import asyncpg
@@ -23,7 +23,7 @@ from agentzaaheen.core.policy import AgentControl
 from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.runner import Runner
 from agentzaaheen.core.runner.recent_work import HEADING
-from agentzaaheen.core.runner.tool_loop import NO_PAGE_OPENED, ToolLoopWork
+from agentzaaheen.core.runner.tool_loop import NO_PAGE_OPENED, NOT_ALL_OPENED, ToolLoopWork
 from agentzaaheen.core.sdk import ModelUsage, used
 from agentzaaheen.core.store import StoreError, StoreErrorCode
 from tests.integration.conftest import ScratchDb
@@ -48,7 +48,9 @@ async def _results(words: str) -> list[SearchResult]:
     return [SearchResult("Cachet", PAGE, "The open source status page.")]
 
 
-def _runner(r: Rig, model: object) -> Runner:
+def _runner(
+    r: Rig, model: object, results: Callable[[str], Awaitable[list[SearchResult]]] = _results
+) -> Runner:
     return Runner(
         r.db,
         TENANT,
@@ -57,7 +59,7 @@ def _runner(r: Rig, model: object) -> Runner:
         r.clock,
         model=model,  # type: ignore[arg-type]  # a scripted model with the client's chat()
         names=FixedNames(NAMES),
-        tool_runs=web_runs(_page, _results),
+        tool_runs=web_runs(_page, results),
     )
 
 
@@ -117,6 +119,63 @@ def test_with_no_calls_left_the_answer_is_kept_with_the_note(
     assert f"({NO_PAGE_OPENED})" in body
     # "Strong" on one unopened site is still caught.
     assert "1 claim(s) rated strong rest on no page opened with web.read" in body
+
+
+OTHER = "https://other.example/pricing"
+READ_OTHER = f'```tool\nname: web.read\nargs: {{"url": "{OTHER}"}}\n```'
+BOTH = "- Cachet is free [1].\n- Other has plans [2]."
+
+
+async def _two_results(words: str) -> list[SearchResult]:
+    return [SearchResult("Cachet", PAGE, "Free."), SearchResult("Other", OTHER, "Credits.")]
+
+
+def _compare(test_db: ScratchDb, library: RoleLibrary, model: ScriptedModel) -> str:
+    """One research run that compares two products; its finding's body."""
+
+    async def use(r: Rig) -> list[str]:
+        agent = await r.agent("research", switched_on=True)
+        runner = _runner(r, model, _two_results)
+        report = await runner.run(EVA, agent, ToolLoopWork("research", "Compare Cachet and Other."))
+        assert (report.outcome, report.code) == ("ok", None)
+        return await _bodies(r)
+
+    (body,) = rig(test_db, library, use)
+    return body
+
+
+def test_an_answer_that_leans_on_an_unopened_page_goes_back_and_the_page_is_read(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    full = "- Cachet is free [1].\n- Other has Flex and Flex Plus [2]."
+    both = f"{PAGE}, {OTHER}"
+    model = ScriptedModel([SEARCH, READ, answer(both, BOTH), READ_OTHER, answer(both, full)])
+    body = _compare(test_db, library, model)
+    asked = model.seen[3][-1]["content"]
+    assert OTHER in asked
+    assert PAGE not in asked  # it was opened
+    assert "Flex Plus" in body
+    assert NOT_ALL_OPENED not in body
+
+
+def test_an_answer_that_still_leans_on_it_is_kept_with_a_note_and_never_loops(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    both = f"{PAGE}, {OTHER}"
+    model = ScriptedModel([SEARCH, READ, answer(both, BOTH), answer(both, BOTH)])
+    body = _compare(test_db, library, model)
+    assert len(model.seen) == 4
+    assert f"({NOT_ALL_OPENED})" in body
+
+
+def test_an_answer_sent_back_to_open_pages_is_used_when_no_later_one_is(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    both = f"{PAGE}, {OTHER}"
+    model = ScriptedModel([SEARCH, READ, answer(both, BOTH), "no block", "no block", "no block"])
+    body = _compare(test_db, library, model)
+    assert "Other has plans [2]." in body
+    assert f"({NOT_ALL_OPENED})" in body
 
 
 class CountingModel(ScriptedModel):

@@ -78,6 +78,11 @@ Rules held in code, not by asking nicely:
   (``loop.no_page_opened``), while calls are left. It is never asked twice, and
   with no calls left the answer is kept; either way the finding then says no
   page was opened.
+- **Open the pages it leans on.** When a claim in a research run's answer rests only on pages it never
+  opened, the run is asked once, while calls are left, to open them and answer again
+  (:func:`leans_on`; seen live 22 Dec 2026: one product's page was opened, the other product was
+  described from excerpts). The first answer is kept in case no later one is usable, and a finding
+  that still leans on an unopened page says so.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -116,7 +121,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -227,6 +232,8 @@ MAX_BODY = 20_000  # a finding's body (FindingDraft's limit), notes included
 WEB_READ = "web.read"  # the tool that opens a page: what "strong" may rest on (tools.dashboard_web's)
 WEB_SEARCH = "web.search"  # our own web search (tools.dashboard_web's)
 NO_PAGE_OPENED = f"No page was opened with {WEB_READ}: these claims rest on search excerpts only."
+NOT_ALL_OPENED = "Some claims rest only on search excerpts: the pages they cite were not opened."
+MAX_TO_OPEN = 3  # unopened pages named when an answer is sent back to open them
 FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
 TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
 _TEAM = re.compile(r"\bteam\b", re.IGNORECASE)
@@ -375,6 +382,35 @@ def unchecked_strong(body: str, sources: Sequence[str], opened: frozenset[str]) 
         if not read and len(sites) < 2:  # two different sites
             weak += 1
     return weak
+
+
+def leans_on(answer: Answer, is_open: Callable[[str], bool]) -> tuple[str, ...]:
+    """The unopened links that some claim of ``answer`` rests on with no opened page beside them.
+
+    A claim is a line with source numbers; with no number at all, the sources back the whole text.
+    """
+    found: dict[str, None] = {}
+    for finding in answer.findings:
+        lines = [
+            [finding.sources[n - 1] for m in marks for n in marker_numbers(m) if n <= len(finding.sources)]
+            for line in finding.body.splitlines()
+            if (marks := list(MARKER.finditer(line)))
+        ]
+        for behind in lines or [list(finding.sources)]:
+            if not any(is_open(link) for link in behind):
+                found.update(dict.fromkeys(behind))
+    return tuple(found)
+
+
+def open_first(links: Sequence[str]) -> str:
+    """What a research run is told when its answer leans on pages it never opened."""
+    named = " , ".join(link for link in links if len(link) <= MAX_LINK_CHARS)
+    return (
+        f"Some claims rest only on pages you have not opened: {named}. A search excerpt is a lead, not "
+        f"proof. Open the page each of those claims needs with {WEB_READ}, one call at a time. If the task "
+        "names more than one product or company, open each one's own page: never describe one from another "
+        "one's page. Then give the whole answer again, with what the pages say."
+    )
 
 
 DECLINED_NOTE = (
@@ -839,7 +875,7 @@ def _research(tools: Sequence[ToolSpec]) -> str:
     return (
         f"Research: search at least two different angles (different words) with {WEB_SEARCH}, then open "
         f"the one or two best pages with {WEB_READ} before you answer. An answer before any page was "
-        "opened is sent back.\n"
+        "opened is sent back. When the task names several products or companies, open each one's own page.\n"
     )
 
 
@@ -934,6 +970,16 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
     return [{"role": "system", "content": system}, {"role": "user", "content": task[:MAX_TASK_CHARS]}]
 
 
+def _as_written(answer: Answer) -> str:
+    """A checked answer back in the shape it was written in, for the talk."""
+    parts = [
+        f"title: {a.title}\nkind: {a.kind.value}\nseverity: {a.severity.value}\n"
+        f"sources: {', '.join(a.sources) or 'none'}\n{a.body}"
+        for a in answer.findings
+    ]
+    return "```answer\n" + "\n---\n".join(parts) + "\n```"
+
+
 async def _asked[T](model: CheckedModel, talk: Sequence[Mapping[str, str]], shape: Shape[T]) -> T:
     """The checked answer; a model that is too slow or fails ends the run with that reason, not a crash."""
     try:
@@ -995,6 +1041,7 @@ class ToolLoopWork:
         price_asked = False  # its answer was sent back once for a price's source number: never again
         research = researches(specs)
         asked_for_page = False  # its answer was sent back once for opening no page: never again
+        kept: Answer | None = None  # the answer sent back once to open the pages it leans on
         while True:
             shape = StepShape(
                 specs,
@@ -1007,21 +1054,24 @@ class ToolLoopWork:
                 prices=prices,
                 price_asked=price_asked,
             )
-            step = await _asked(ticket.model, talk, shape)
+            try:
+                step = await _asked(ticket.model, talk, shape)
+            except AgentFailedError:
+                if kept is None:
+                    raise
+                step = kept  # asking for more never costs a run the answer it had
             asked_for_page = asked_for_page or shape.asked_for_page
             price_asked = shape.asked_for_source
             if isinstance(step, Answer):
-                posts = (step.board,) if step.board is not None else ()
-                answers = step.findings
-                if research and not opened and not step.declined:  # kept anyway: asked once, or no calls left
-                    answers = tuple(replace(a, notes=(*a.notes, NO_PAGE_OPENED)) for a in answers)
-                if FINDINGS_READ in specs and FINDINGS_READ not in read and not step.declined:
-                    answers = tuple(
-                        replace(a, notes=(*a.notes, TEAM_UNREAD)) if _TEAM.search(a.body) else a
-                        for a in answers
-                    )
-                found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
-                return AgentResult(findings=found, messages=posts, declined=step.declined)
+                leaning = () if step.declined or not opened else leans_on(step, prices.is_open)
+                if research and leaning and kept is None and calls < MAX_CALLS:
+                    kept = step
+                    talk += [
+                        {"role": "assistant", "content": _as_written(step)},
+                        {"role": "user", "content": open_first(leaning[:MAX_TO_OPEN])},
+                    ]
+                    continue
+                return self._result(ticket, step, tools=specs, read=read, opened=opened, prices=prices)
             calls += 1
             spec = specs[step.tool]
             target, args = call_target(spec, step.args)
@@ -1039,6 +1089,37 @@ class ToolLoopWork:
             )
             asked = f"```tool\nname: {step.tool}\nargs: {json.dumps(step.args, ensure_ascii=False)}\n```"
             talk += [{"role": "assistant", "content": asked}, {"role": "user", "content": reply}]
+
+    def _result(  # noqa: PLR0913  # the answer, and what the run used and read
+        self,
+        ticket: RunTicket,
+        step: Answer,
+        *,
+        tools: Mapping[str, ToolSpec],
+        read: Sequence[str],
+        opened: set[str],
+        prices: SourcePrices,
+    ) -> AgentResult:
+        """The run's result: the answer's findings, each with notes on what it did not open."""
+        posts = (step.board,) if step.board is not None else ()
+        answers = step.findings
+        if (
+            researches(tools) and not opened and not step.declined
+        ):  # kept anyway: asked once, or no calls left
+            answers = tuple(replace(a, notes=(*a.notes, NO_PAGE_OPENED)) for a in answers)
+        elif researches(tools):
+            answers = tuple(
+                replace(a, notes=(*a.notes, NOT_ALL_OPENED))
+                if leans_on(replace(a, more=()), prices.is_open)
+                else a
+                for a in answers
+            )
+        if FINDINGS_READ in tools and FINDINGS_READ not in read and not step.declined:
+            answers = tuple(
+                replace(a, notes=(*a.notes, TEAM_UNREAD)) if _TEAM.search(a.body) else a for a in answers
+            )
+        found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
+        return AgentResult(findings=found, messages=posts, declined=step.declined)
 
     def _finding(
         self,
