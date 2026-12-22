@@ -216,6 +216,15 @@ def test_the_newest_run_of_each_workflow_on_the_newest_commit_is_read_failed_fir
     assert (checks.commit, checks.all_read, sum(checks.counts.values())) == (SHA, True, 6)
 
 
+def test_a_newer_pass_on_the_push_never_hides_a_failure_on_the_pull_request() -> None:
+    world = World()
+    world.runs = [
+        _run(1, "CI", conclusion="success", created_at="2026-01-02T10:00:00Z", event="push"),
+        _run(1, "CI", conclusion="failure", created_at="2026-01-02T09:00:00Z", event="pull_request"),
+    ]
+    assert _results(world) == [("CI", "failed"), ("CI", "passed")]
+
+
 def test_a_workflows_name_is_one_short_plain_line() -> None:
     world = World()
     world.runs = [_run(1, "CI\n- \u2028Evil\x07\u202e"), _run(2, "n" * 500), _run(3, None)]

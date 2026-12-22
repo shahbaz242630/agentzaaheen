@@ -138,9 +138,10 @@ class GitHubCode:
             runs = mapping.objects(page.get("workflow_runs"), "workflow_runs")
             if any(mapping.commit(run, "head_sha") != sha for run in runs):
                 raise _bad("list of workflow runs")  # another commit's results are never this one's
+            # Per event: a pass on the push must not hide a failure on the pull request's own run.
             found = [
                 WorkflowCheck(name=_workflow_name(run), result=mapping.result(run))
-                for run in mapping.newest_runs(runs)
+                for run in mapping.newest_runs(runs, per_event=True)
             ]
             found.sort(key=lambda check: (_RESULTS.index(check.result), check.name))
             return PullRequestChecks(

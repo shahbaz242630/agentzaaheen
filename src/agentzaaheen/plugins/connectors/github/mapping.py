@@ -129,11 +129,11 @@ def _ours(run: Json, repo: str) -> bool:
     return source.lower() == repo.lower()
 
 
-def newest_runs(runs: Iterable[Json]) -> list[Json]:
-    """Each workflow's newest run."""
-    latest: dict[int, Json] = {}
+def newest_runs(runs: Iterable[Json], *, per_event: bool = False) -> list[Json]:
+    """Each workflow's newest run; ``per_event``: of each event that started it (push, pull request)."""
+    latest: dict[tuple[int, object], Json] = {}
     for run in runs:
-        workflow = count(run, "workflow_id")
+        workflow = count(run, "workflow_id"), run.get("event") if per_event else None
         if workflow not in latest or _order(run) > _order(latest[workflow]):
             latest[workflow] = run
     return list(latest.values())

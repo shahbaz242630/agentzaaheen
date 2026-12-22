@@ -227,7 +227,7 @@ def checks_text(checks: PullRequestChecks | None) -> list[str]:
     if total > len(checks.listed):
         lines.append(f"[{total - len(checks.listed)} more not listed, counted in the total]")
     said = ", ".join(f"{checks.counts[r]} {words}" for r, words in _CHECK_WORDS.items() if r in checks.counts)
-    return [f"{about}:", *lines, f"Total: {total} workflow{'' if total == 1 else 's'}: {said}.", *more]
+    return [f"{about}:", *lines, f"Total: {total} run{'' if total == 1 else 's'}: {said}.", *more]
 
 
 def pull_request_text(project: str, pr: PullRequestRead) -> str:

@@ -257,7 +257,7 @@ def test_a_pull_request_says_how_each_workflow_ended_and_a_total() -> None:
     assert (
         f'{CHECKS_HEAD}:\n- "Lint": failed\n- "E2E": still running\n- "Old": cancelled\n'
         '- "Odd": finished with no verdict\n- "Docs": skipped\n- "Say \'ok\': passed": passed\n'
-        "Total: 6 workflows: 1 passed, 1 failed, 1 cancelled, 1 skipped, 1 finished with no verdict, "
+        "Total: 6 runs: 1 passed, 1 failed, 1 cancelled, 1 skipped, 1 finished with no verdict, "
         "1 still running.\nChanged files:"
     ) in text
 
@@ -274,10 +274,10 @@ def test_checks_that_could_not_be_read_or_do_not_exist_are_never_said_as_passed(
 
 def test_workflows_not_listed_or_not_read_are_said() -> None:
     text = pull_request_text("Eva", _pr(checks=_checks(("CI", "passed"), more=4, all_read=False)))
-    assert "[4 more not listed, counted in the total]\nTotal: 5 workflows: 5 passed." in text
+    assert "[4 more not listed, counted in the total]\nTotal: 5 runs: 5 passed." in text
     assert "[not every run was read: a workflow may be missing here]" in text
     one = pull_request_text("Eva", _pr())
-    assert "Total: 1 workflow: 1 passed.\nChanged files" in one
+    assert "Total: 1 run: 1 passed.\nChanged files" in one
 
 
 def test_a_file_is_handed_over_or_said_to_be_not_text() -> None:
