@@ -2,6 +2,7 @@ import { Archive, ArchiveRestore, Trash2, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type ArchivedList } from "../api";
+import { notDone } from "../outerSignIn";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { BUTTON, BUTTON_DANGER, BUTTON_GHOST, NOTE_ALERT, NOTE_PLAIN } from "./ui/controlStyles";
 
@@ -28,7 +29,7 @@ const PROBLEM: Record<PasskeyProblem["reason"], string> = {
 function said(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && REASON[code]) ?? "That did not work. Please try again.";
+  return (code && REASON[code]) ?? notDone(code);
 }
 
 // What each choice does, in a line or two: the popup shows these before anything happens.

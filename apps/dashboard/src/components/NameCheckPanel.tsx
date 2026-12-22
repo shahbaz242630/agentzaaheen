@@ -23,6 +23,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type NameCheck, type NameProject } from "../api";
 import { ago } from "../format";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, confirmNoNamesWithPasskey, removeNamesWithPasskey } from "../passkey";
 import { BADGE, BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_ALERT, NOTE_PLAIN, NOTE_WARN } from "./ui/controlStyles";
 import { Panel } from "./ui/Panel";
@@ -62,7 +63,7 @@ function explain(failure: unknown, extra: Record<string, string> = {}): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
   const known = code !== null ? (extra[code] ?? PROBLEM[code]) : undefined;
-  return known ?? "That did not work. Please try again.";
+  return known ?? notDone(code);
 }
 
 function day(iso: string): string {

@@ -2,6 +2,7 @@ import { SquareX } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type BoardApprovals, type ProjectSummary } from "../api";
+import { notDone } from "../outerSignIn";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { OnOffSwitch } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
@@ -29,7 +30,7 @@ const PROBLEM: Record<PasskeyProblem["reason"], string> = {
 function said(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && BOARD_REASON[code]) ?? "That did not work. Please try again.";
+  return (code && BOARD_REASON[code]) ?? notDone(code);
 }
 
 // "This week: 3 closed by the Board, 1 by people, 2 waiting · 75% closed without a person".

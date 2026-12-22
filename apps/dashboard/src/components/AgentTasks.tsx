@@ -2,6 +2,7 @@ import { CircleCheck, CircleSlash, CircleX, Clock3, LoaderCircle, Send, SquareX 
 import { useCallback, useEffect, useId, useState } from "react";
 
 import { ApiError, api, type AgentAnswer, type AgentOut, type AgentTask, type AgentTasks } from "../api";
+import { notDone } from "../outerSignIn";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { BTN_PRIMARY, FIELD, LABEL, UntrustedNote } from "./ui/AgentsKit";
 
@@ -61,7 +62,13 @@ export const SEEN_EVENT = "agentzaaheen:tasks-seen";
 
 function said(failure: unknown): string {
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && REASON[code]) ?? "That did not work. Please try again.";
+  return (code && REASON[code]) ?? notDone(code);
+}
+
+// Why the list could not be read. "Tasks need the database" only when the server itself said so.
+function unreadWhy(failure: unknown): string {
+  const code = failure instanceof ApiError ? failure.code : null;
+  return (code && REASON[code]) ?? notDone(code, "The tasks could not be loaded.");
 }
 
 const busy = (task: AgentTask) => task.state === "queued" || task.state === "running";
@@ -77,6 +84,8 @@ export function AgentTaskBox({ slug, agent, pollMs = TASK_POLL_MS }: Props) {
   const hint = useId();
   const [task, setTask] = useState("");
   const [tasks, setTasks] = useState<AgentTasks | null>(null);
+  // Why the tasks could not be read, until they are.
+  const [unread, setUnread] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -84,8 +93,8 @@ export function AgentTaskBox({ slug, agent, pollMs = TASK_POLL_MS }: Props) {
   const load = useCallback(async () => {
     try {
       setTasks(await api.agentTasks(slug, agent.id));
-    } catch {
-      setTasks((was) => was ?? { connected: false, tasks: [] });
+    } catch (failure) {
+      setUnread(unreadWhy(failure)); // shown only while no tasks were ever read: the ones on screen stay
     }
   }, [slug, agent.id]);
 
@@ -95,8 +104,8 @@ export function AgentTaskBox({ slug, agent, pollMs = TASK_POLL_MS }: Props) {
       (data) => {
         if (live) setTasks(data);
       },
-      () => {
-        if (live) setTasks({ connected: false, tasks: [] });
+      (failure: unknown) => {
+        if (live) setUnread(unreadWhy(failure));
       },
     );
     return () => {
@@ -192,7 +201,9 @@ export function AgentTaskBox({ slug, agent, pollMs = TASK_POLL_MS }: Props) {
       <section aria-label={`${agent.title}'s tasks`} className="rounded-lg border border-line bg-panel shadow-panel">
         <h3 className="border-b border-line px-4 py-3 text-[14px] font-semibold text-ink">Tasks</h3>
         {tasks === null ? (
-          <p className="px-4 py-3.5 text-[13px] text-muted">Loading…</p>
+          <p role={unread === null ? undefined : "alert"} className="px-4 py-3.5 text-[13px] text-muted">
+            {unread ?? "Loading…"}
+          </p>
         ) : list.length === 0 ? (
           <p className="px-4 py-3.5 text-[13px] text-muted">
             {tasks.connected ? "No tasks yet. Give it one above." : REASON["ask.not_connected"]}

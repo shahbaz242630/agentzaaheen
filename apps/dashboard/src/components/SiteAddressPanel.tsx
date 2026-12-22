@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 
 import { ApiError, api, type SiteAddress } from "../api";
 import { ago } from "../format";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { BUTTON, BUTTON_PRIMARY, FIELD_MONO, LABEL, NOTE_PLAIN, NOTE_WARN } from "./ui/controlStyles";
 import { KeyTitle } from "./ui/KeySaved";
@@ -32,7 +33,7 @@ const PROBLEM: Record<string, string> = {
 function explain(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code !== null ? PROBLEM[code] : undefined) ?? "That did not work. Please try again.";
+  return (code !== null ? PROBLEM[code] : undefined) ?? notDone(code);
 }
 
 // The host name a site address names, for the plain words below it (the server checked the address).

@@ -197,4 +197,36 @@ describe("an agent's tasks", () => {
     render(<AgentTaskBox slug="eva" agent={agent} />);
     expect(await screen.findByText(/Tasks need the database/)).toBeInTheDocument();
   });
+
+  it("says the tasks could not be loaded when the read failed, never that the database is missing", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    expect(await screen.findByText("The tasks could not be loaded.")).toBeInTheDocument();
+    expect(screen.queryByText(/Tasks need the database/)).toBeNull();
+    expect(screen.queryByText(/sign-in/)).toBeNull();
+  });
+
+  it("says tasks need the database when the refusal itself says so", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify({ detail: "ask.not_connected" }), { status: 409 }))),
+    );
+    render(<AgentTaskBox slug="eva" agent={agent} />);
+    expect(await screen.findByText(/Tasks need the database/)).toBeInTheDocument();
+  });
+
+  it("keeps the tasks on screen when a later read fails", async () => {
+    const reads = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ connected: true, tasks: [queued] })))
+      .mockRejectedValue(new TypeError("Failed to fetch"));
+    vi.stubGlobal("fetch", reads);
+    render(<AgentTaskBox slug="eva" agent={agent} pollMs={20} />);
+    expect(await screen.findByText("Waiting its turn")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(reads.mock.calls.length).toBeGreaterThan(2);
+    });
+    expect(screen.getByText("Waiting its turn")).toBeInTheDocument();
+    expect(screen.queryByText("The tasks could not be loaded.")).toBeNull();
+  });
 });

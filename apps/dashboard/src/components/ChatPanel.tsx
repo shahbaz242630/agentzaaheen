@@ -4,6 +4,7 @@ import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } fr
 import { ApiError, api, type ChatAnswer, type ChatOpen, type ModelChoice } from "../api";
 import { type ChatThreads, DOCUMENT_SAMPLE_NOTE, type Message, type Reply, SAMPLE_NOTE } from "../chatThreads";
 import { type FoundKey, PROVIDER_NAME, findKey } from "../keyShapes";
+import { OUTER_SIGN_IN_ENDED, OUTER_SIGN_IN_WORDS } from "../outerSignIn";
 import { ChatAskCard, ChatOpenCard } from "./ChatAskCard";
 import { ChatCloudSetup } from "./ChatCloudSetup";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -85,6 +86,8 @@ export function failureReply(error: unknown, model: ModelChoice | undefined, pro
         : "The model server refused our key. Check the model key under Customize, Keys.";
     case "net.rate_limited":
       return `${who} is busy right now. Ask again in a minute.`;
+    case OUTER_SIGN_IN_ENDED:
+      return `Your question was not sent. ${OUTER_SIGN_IN_WORDS}`;
     case "chat.stopped":
       return "Stopped. Nothing from this question was kept.";
     case "chat.busy":

@@ -2,6 +2,7 @@ import { Ban, Check, Fingerprint, RotateCcw, SquareX, TriangleAlert, X } from "l
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type Decided, type Proposal } from "../api";
+import { notDone } from "../outerSignIn";
 import { PasskeyProblem, approveProposalWithPasskey } from "../passkey";
 import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
@@ -63,7 +64,7 @@ const STATUS: Record<Proposal["status"], string> = {
 function said(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && REASON[code]) ?? "That did not work. Please try again.";
+  return (code && REASON[code]) ?? notDone(code);
 }
 
 function when(iso: string | null): string {

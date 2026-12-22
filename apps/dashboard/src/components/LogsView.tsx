@@ -9,6 +9,7 @@ import {
   type LogsPage,
   type ProjectSummary,
 } from "../api";
+import { OUTER_SIGN_IN_WORDS, useOuterSignInEnded } from "../outerSignIn";
 import { BUTTON_PRIMARY, FIELD, FIELD_MONO, LABEL, LINK_BUTTON, SEG_BUTTON, SEG_GROUP } from "./ui/controlStyles";
 import { StatusChip, type Status } from "./ui/StatusChip";
 
@@ -224,12 +225,13 @@ function LogsBody({
   load: Load;
   onTrace: (trace: string) => void;
 }) {
+  const outerEnded = useOuterSignInEnded();
   if (load.state === "loading") return <p className="text-[13px] text-muted">Loading…</p>;
   if (load.state === "failed") {
     return (
       <p role="alert" className="inline-flex items-center gap-1.5 text-[13px] text-alert">
         <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
-        The logs could not be read. Is the dashboard server running?
+        The logs could not be read. {outerEnded ? OUTER_SIGN_IN_WORDS : "Is the dashboard server running?"}
       </p>
     );
   }

@@ -10,6 +10,7 @@ import { Activity, Globe, type LucideIcon, ScanFace, Search, Waypoints } from "l
 import { useEffect, useState } from "react";
 
 import { ApiError, type ServiceKeys, type ServiceSetting, api } from "../api";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { BUTTON_PRIMARY, FIELD_MONO, LABEL } from "./ui/controlStyles";
 import { VaultShelf } from "./ui/VaultShelf";
@@ -30,7 +31,7 @@ const PROBLEM: Record<string, string> = {
 function explain(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code !== null ? PROBLEM[code] : undefined) ?? "That did not work. Please try again.";
+  return (code !== null ? PROBLEM[code] : undefined) ?? notDone(code);
 }
 
 interface Kind {

@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 
 import { ApiError, api, type ChatAllowGrant } from "../api";
 import { ago } from "../format";
+import { notDone } from "../outerSignIn";
 import { BUTTON_DANGER } from "./ui/controlStyles";
 import { KeyTitle } from "./ui/KeySaved";
 import { Panel } from "./ui/Panel";
@@ -20,7 +21,7 @@ const PROBLEM: Record<string, string> = {
 
 function problem(failure: unknown): string {
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && PROBLEM[code]) ?? "That did not work. Please try again.";
+  return (code && PROBLEM[code]) ?? notDone(code);
 }
 
 function until(iso: string): string {

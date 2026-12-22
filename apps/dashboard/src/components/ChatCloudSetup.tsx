@@ -8,6 +8,7 @@ import { useState } from "react";
 
 import { ApiError, api, type ModelChoice } from "../api";
 import { COMPANY_NAME, KEY_START, type KeyProvider, PROVIDER_NAME, keyFits } from "../keyShapes";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { BUTTON, BUTTON_PRIMARY, FIELD_BOX, FIELD_BOX_INPUT, FIELD_BOX_LABEL, NOTE_PLAIN, NOTE_WARN } from "./ui/controlStyles";
 
@@ -47,7 +48,7 @@ export function setupProblem(failure: unknown, provider: KeyProvider): string {
     case "key.read_only":
       return "Keys can't be saved on this copy (it has no database).";
     default:
-      return `That did not work${code === null ? "" : ` (${code})`}. Nothing was changed.`;
+      return notDone(code, `That did not work${code === null ? "" : ` (${code})`}. Nothing was changed.`);
   }
 }
 

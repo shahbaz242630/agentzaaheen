@@ -13,6 +13,7 @@ import { useState } from "react";
 
 import { ApiError, type McpPage, type McpServer } from "../api";
 import { ago } from "../format";
+import { notDone } from "../outerSignIn";
 import {
   BUTTON,
   BUTTON_GHOST,
@@ -68,7 +69,7 @@ export function mcpProblem(failure: unknown): string {
     if (failure.code === "mcp.bad_address" && failure.why !== null) return `That address can't be used: ${failure.why}.`;
     if (known !== undefined) return known;
   }
-  return "That didn't work. Try again in a moment.";
+  return notDone(failure instanceof ApiError ? failure.code : null, "That didn't work. Try again in a moment.");
 }
 
 function plural(count: number, one: string): string {

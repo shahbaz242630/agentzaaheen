@@ -2,6 +2,8 @@
 // Mirrors src/agentzaaheen/core/api/views.py. Anything that does not match is refused.
 import { z } from "zod";
 
+import { OUTER_SIGN_IN_ENDED } from "./outerSignIn";
+
 const code = z.string().regex(/^[a-z0-9_]+(\.[a-z0-9_]+)*$/);
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 const time = z.iso.datetime({ offset: true });
@@ -1948,6 +1950,29 @@ function checkSignedIn(response: Response): void {
   if (response.status === 401) for (const listener of signedOutListeners) listener();
 }
 
+// Told whenever an outer sign-in (a proxy in front of the dashboard) answers a call instead of our server, so
+// the page can ask for a reload.
+const outerSignInListeners = new Set<() => void>();
+export function onOuterSignInEnded(listener: () => void): () => void {
+  outerSignInListeners.add(listener);
+  return () => {
+    outerSignInListeners.delete(listener);
+  };
+}
+
+// Every call to the server goes through here. Our API never redirects a call of the page, so a redirect means
+// the outer sign-in has ended. It is not followed (the CSP would refuse it, and that looks like being offline).
+// A real network failure still rejects as fetch does: that is never called a sign-in problem.
+async function callServer(path: string, init: RequestInit): Promise<Response> {
+  const response = await fetch(path, { ...init, redirect: "manual" });
+  if (response.type === "opaqueredirect") {
+    for (const listener of outerSignInListeners) listener();
+    throw new ApiError(path, null, OUTER_SIGN_IN_ENDED);
+  }
+  checkSignedIn(response);
+  return response;
+}
+
 // Marks a call as something the Chairman did, so it keeps the sign-in alive for 3 more hours.
 // Every call the page makes today follows a click, a keystroke or opening the page; an automatic
 // refresh added later must leave this header off, so an open page never keeps itself signed in.
@@ -1985,7 +2010,13 @@ export class ApiError extends Error {
     readonly code: string | null = null,
     readonly why: string | null = null, // our own words for a broken rule, when the server sent them
   ) {
-    super(status === null ? `${path}: the answer did not match the contract` : `${path}: HTTP ${status}`);
+    super(
+      code === OUTER_SIGN_IN_ENDED
+        ? `${path}: the outer sign-in has ended`
+        : status === null
+          ? `${path}: the answer did not match the contract`
+          : `${path}: HTTP ${status}`,
+    );
   }
 }
 
@@ -2010,7 +2041,7 @@ async function postJson<T>(path: string, body: unknown, schema: z.ZodType<T>): P
 
 // A POST, PATCH or PUT with a JSON body and the custom header, so only our own page can ask for it.
 async function sendJson<T>(method: "POST" | "PATCH" | "PUT", path: string, body: unknown, schema: z.ZodType<T>): Promise<T> {
-  const response = await fetch(path, {
+  const response = await callServer(path, {
     method,
     headers: {
       Accept: "application/json",
@@ -2020,7 +2051,6 @@ async function sendJson<T>(method: "POST" | "PATCH" | "PUT", path: string, body:
     },
     body: JSON.stringify(body),
   });
-  checkSignedIn(response);
   if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
   const parsed = schema.safeParse(await response.json());
   if (!parsed.success) throw new ApiError(path, null);
@@ -2029,11 +2059,10 @@ async function sendJson<T>(method: "POST" | "PATCH" | "PUT", path: string, body:
 
 // A DELETE: the same custom header, so only our own page can ask for it.
 async function deleteJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
-  const response = await fetch(path, {
+  const response = await callServer(path, {
     method: "DELETE",
     headers: { Accept: "application/json", "X-AgentZaaheen-Request": "1", ...ACTIVE },
   });
-  checkSignedIn(response);
   if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
   const parsed = schema.safeParse(await response.json());
   if (!parsed.success) throw new ApiError(path, null);
@@ -2042,12 +2071,11 @@ async function deleteJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
 
 // A POST that answers a file (an export): its bytes and the name from Content-Disposition, else ``fallback``.
 async function postDownload(path: string, fallback: string): Promise<Download> {
-  const response = await fetch(path, {
+  const response = await callServer(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-AgentZaaheen-Request": "1", ...ACTIVE },
     body: "{}",
   });
-  checkSignedIn(response);
   if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
   const named = /filename="?([A-Za-z0-9._-]+)"?/.exec(response.headers.get("Content-Disposition") ?? "");
   return { blob: await response.blob(), filename: named?.[1] ?? fallback };
@@ -2095,7 +2123,7 @@ async function askChatStreamed(
   onText: (text: string) => void,
 ): Promise<ChatAnswer> {
   const path = chatPath(workspace);
-  const response = await fetch(path, {
+  const response = await callServer(path, {
     method: "POST",
     headers: {
       Accept: `${STREAM_TYPE}, application/json`,
@@ -2105,7 +2133,6 @@ async function askChatStreamed(
     },
     body: JSON.stringify({ model_id: modelId, question }),
   });
-  checkSignedIn(response);
   if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
   if (!(response.headers.get("Content-Type") ?? "").startsWith(STREAM_TYPE) || response.body === null) {
     const parsed = ChatAnswer.safeParse(await response.json());
@@ -2151,8 +2178,7 @@ async function askChatStreamed(
 }
 
 async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
-  const response = await fetch(path, { headers: { Accept: "application/json", ...ACTIVE } });
-  checkSignedIn(response);
+  const response = await callServer(path, { headers: { Accept: "application/json", ...ACTIVE } });
   if (!response.ok) throw new ApiError(path, response.status, ...(await errorDetail(response)));
   const parsed = schema.safeParse(await response.json());
   if (!parsed.success) throw new ApiError(path, null);
