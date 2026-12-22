@@ -59,7 +59,7 @@ class Control:
 
     async def view(self, _workspace_id: UUID) -> SimpleNamespace:
         agents = tuple(
-            SimpleNamespace(agent=_agent(role), title=role, spent_minor=0, newer_version=False)
+            SimpleNamespace(agent=_agent(role), title=role, spent_minor=0, newer_version=False, update=None)
             for role in ("code-reviewer", "monitoring", "gone")
         )
         return SimpleNamespace(enabled=True, cap_minor=None, spent_minor=0, agents=agents)
