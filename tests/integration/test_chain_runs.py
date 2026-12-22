@@ -27,6 +27,7 @@ from agentzaaheen.core.store import (
     AuditRows,
     Board,
     ChainLink,
+    ChainReviews,
     ChainState,
     TaskState,
 )
@@ -51,6 +52,9 @@ class ChainSwitches(Switches):
 
     async def agent_chains(self, workspace_id: UUID) -> AgentChains:
         return AgentChains(self._r.db.scoped(TENANT, workspace_id))
+
+    async def chain_reviews(self, workspace_id: UUID) -> ChainReviews:
+        return ChainReviews(self._r.db.scoped(TENANT, workspace_id))
 
     async def run_customer_side(self, workspace_id: UUID, run_id: UUID) -> bool:
         return await Board(self._r.db.scoped(TENANT, workspace_id)).run_customer_side(run_id)

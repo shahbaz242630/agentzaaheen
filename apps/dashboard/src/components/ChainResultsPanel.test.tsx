@@ -40,6 +40,8 @@ const RESULT: ChainResult = {
   tainted: true,
   untrusted: null,
   review: REVIEW,
+  round: 1,
+  earlier: [],
 };
 const NOT_REVIEWED: ChainResult = {
   ...RESULT,
@@ -220,9 +222,61 @@ describe("the Chain results panel", () => {
     expect(screen.queryByRole("button", { name: "Accept: Morning news" })).not.toBeInTheDocument();
   });
 
+  const sent: ReviewOut = {
+    ...REVIEW,
+    decision: "sent_back",
+    decided_by: "system:board",
+    decided_at: minutesAgo(3),
+    decided_by_board: true,
+    board_reason: "The reviewer said it needs changes, so its agent does the last step again.",
+  };
+
+  it("shows a result the Board sent back as being fixed, with why and nothing to decide", async () => {
+    serve(list({ ...RESULT, tainted: false, review: sent }));
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Sent back by the Board: being fixed")).toBeInTheDocument();
+    expect(screen.queryByText("Accepted by the Board")).not.toBeInTheDocument();
+    expect(screen.getByText(/its agent does the last step again/)).toBeInTheDocument();
+    expect(screen.getByText("Check the date in story two.")).toBeInTheDocument();
+    expect(screen.getByText("Sent back · 3 min ago by the Board")).toBeInTheDocument();
+    expect(screen.getByText("0 waiting")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Morning news/ })).not.toBeInTheDocument();
+  });
+
+  it("shows the newest result first, then each round sent back and why, as plain text", async () => {
+    const newest: ChainResult = {
+      ...RESULT,
+      round: 3,
+      answers: [{ title: "Third try", body: "Newest words." }],
+      review: { ...REVIEW, points: ["Still one date to check."] },
+      earlier: [
+        { round: 2, answers: [{ title: "Second try", body: "Better words." }], review: { ...sent, points: ["Add a source."] } },
+        { round: 1, answers: [], review: { ...sent, points: ["<b>Shorten</b> it."] } },
+      ],
+    };
+    serve(list(newest));
+    const { container } = render(<ChainResultsPanel slug="eva" name="Eva" />);
+    const rounds = await screen.findByRole("region", { name: "Sent back before: Morning news" });
+    expect(within(rounds).getAllByText(/^Round \d: sent back by the Board/).map((r) => r.textContent.slice(0, 7))).toEqual([
+      "Round 2",
+      "Round 1",
+    ]);
+    expect(within(rounds).getByText("Add a source.")).toBeInTheDocument();
+    expect(within(rounds).getByText("Better words.")).toBeInTheDocument();
+    expect(within(rounds).getByText("<b>Shorten</b> it.")).toBeInTheDocument();
+    expect(within(rounds).queryByText("Newest words.")).not.toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
+    const text = container.textContent;
+    expect(text.indexOf("Newest words.")).toBeLessThan(text.indexOf("Better words."));
+    // One run, one result: one Accept button, for the newest round.
+    expect(screen.getAllByRole("button", { name: "Accept: Morning news" })).toHaveLength(1);
+  });
+
   it("reads an older result without the Board's fields and shows neither mark", async () => {
     const older = JSON.parse(JSON.stringify(RESULT)) as Record<string, unknown> & { review: Record<string, unknown> };
     delete older.untrusted;
+    delete older.round;
+    delete older.earlier;
     delete older.review.decided_by_board;
     delete older.review.board_reason;
     serve({ connected: true, undecided: 1, results: [older] } as unknown as ChainResults);

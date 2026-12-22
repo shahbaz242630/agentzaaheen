@@ -9,7 +9,8 @@ A task only moves forward; the database refuses anything else.
 
 A task may be one step of a run of an agent chain (migration 0064, ADR-049
 slice b): :class:`ChainLink` names the chain, the run, the step and the task
-before it. At most one task of a chain waits or runs at a time.
+before it. At most one task of a chain waits or runs at a time. Its ``round`` is above 1 only for the last
+step done again after the Board sent the result back (0075, ADR-051 slice 2).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from uuid import UUID
 
 import asyncpg
 
-from agentzaaheen.core.store.db import Scoped, require_aware
+from agentzaaheen.core.store.db import Connection, Scoped, require_aware
 
 MAX_TASKS = 20  # an agent's newest tasks shown on its page
 MAX_UNSEEN = 50  # notifications listed at most per workspace
@@ -48,6 +49,7 @@ class ChainLink:
     chain_run: UUID
     step: int  # 0 for the first step
     after_task: UUID | None = None
+    round: int = 1  # which round of the run's result it works for: 2 or 3 after the Board sent it back (0075)
 
 
 @dataclass(frozen=True)
@@ -70,12 +72,12 @@ class AgentTask:
 
 
 _COLUMNS = """task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome,
-    code, seen_at, chain_id, chain_run, chain_step, after_task"""
+    code, seen_at, chain_id, chain_run, chain_step, after_task, chain_round"""
 _ADD = """
 INSERT INTO agentzaaheen.agent_tasks
     (tenant_id, project_id, task_id, agent_id, task, asked_by, asked_at, state, chain_id, chain_run,
-    chain_step, after_task)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9, $10, $11)
+    chain_step, after_task, chain_round)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9, $10, $11, $12)
 """
 # A chain's step: kept only while none of the chain's tasks waits or runs (one run of a chain at a time).
 _ADD_STEP = (
@@ -129,8 +131,15 @@ SELECT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks
 """
 _STEP_TRIES = """
 SELECT count(*) FROM agentzaaheen.agent_tasks
-WHERE tenant_id = $1 AND project_id = $2 AND chain_run = $3 AND chain_step = $4
+WHERE tenant_id = $1 AND project_id = $2 AND chain_run = $3 AND chain_step = $4 AND chain_round = $5
 """
+# The answer a round of a run ended with, if its step finished (a declined task made no result).
+_ANSWERED = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks
+WHERE tenant_id = $1 AND project_id = $2 AND chain_run = $3 AND chain_round = $4
+    AND state = 'finished' AND run_id IS NOT NULL AND outcome IS DISTINCT FROM '{TASK_DECLINED}'
+ORDER BY finished_at DESC, task_id LIMIT 1
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 # A chain run read outside text when any of its steps' runs did (or a step has no run to judge by).
 _CHAIN_UNTRUSTED = """
 SELECT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks AS t
@@ -158,18 +167,29 @@ WHERE tenant_id = $1 AND project_id = $2 AND finished_at IS NOT NULL AND seen_at
 
 def _task(row: asyncpg.Record) -> AgentTask:
     values = dict(row)
-    chain_id, run, step, after = (
-        values.pop(k) for k in ("chain_id", "chain_run", "chain_step", "after_task")
+    chain_id, run, step, after, turn = (
+        values.pop(k) for k in ("chain_id", "chain_run", "chain_step", "after_task", "chain_round")
     )
-    chain = None if chain_id is None else ChainLink(chain_id, run, step, after)
+    chain = None if chain_id is None else ChainLink(chain_id, run, step, after, turn)
     return AgentTask(**{**values, "state": TaskState(values["state"]), "chain": chain})
 
 
-def _link(task: AgentTask) -> tuple[UUID | None, UUID | None, int | None, UUID | None]:
+def _link(task: AgentTask) -> tuple[UUID | None, UUID | None, int | None, UUID | None, int]:
     chain = task.chain
     if chain is None:
-        return None, None, None, None
-    return chain.chain_id, chain.chain_run, chain.step, chain.after_task
+        return None, None, None, None, 1
+    return chain.chain_id, chain.chain_run, chain.step, chain.after_task, chain.round
+
+
+async def add_step_in(conn: Connection, key: tuple[UUID, UUID], task: AgentTask) -> bool:
+    """Keep a chain's step in the caller's transaction; ``False`` when another task of its chain is going."""
+    if task.chain is None:
+        raise ValueError("a chain step names its chain")
+    require_aware(task.asked_at)
+    done = await conn.execute(
+        _ADD_STEP, *key, task.task_id, task.agent_id, task.task, task.asked_by, task.asked_at, *_link(task)
+    )
+    return done.split()[-1] == "1"
 
 
 class AgentTasks:
@@ -196,21 +216,8 @@ class AgentTasks:
 
     async def add_step(self, task: AgentTask) -> bool:
         """Keep a chain's step, queued; ``False`` when another task of its chain waits or runs."""
-        if task.chain is None:
-            raise ValueError("a chain step names its chain")
-        require_aware(task.asked_at)
         async with self._scope.write("a chain step") as conn:
-            done = await conn.execute(
-                _ADD_STEP,
-                *self._key,
-                task.task_id,
-                task.agent_id,
-                task.task,
-                task.asked_by,
-                task.asked_at,
-                *_link(task),
-            )
-        return done.split()[-1] == "1"
+            return await add_step_in(conn, self._key, task)
 
     async def get(self, task_id: UUID) -> AgentTask | None:
         """One task of this workspace, or ``None``."""
@@ -223,10 +230,16 @@ class AgentTasks:
         async with self._scope.connection() as conn:
             return bool(await conn.fetchval(_CHAIN_BUSY, *self._key, chain_id))
 
-    async def step_tries(self, chain_run: UUID, step: int) -> int:
-        """How many tasks one run of a chain has had at one step (its first try and any retry)."""
+    async def step_tries(self, link: ChainLink) -> int:
+        """How many tasks a run has had at this step in this round (its first try and any retry)."""
         async with self._scope.connection() as conn:
-            return int(await conn.fetchval(_STEP_TRIES, *self._key, chain_run, step))
+            return int(await conn.fetchval(_STEP_TRIES, *self._key, link.chain_run, link.step, link.round))
+
+    async def answered(self, chain_run: UUID, round_no: int) -> AgentTask | None:
+        """The last step's finished task of one later round of a run, or ``None`` when it made no result."""
+        async with self._scope.connection() as conn:
+            row = await conn.fetchrow(_ANSWERED, *self._key, chain_run, round_no)
+        return None if row is None else _task(row)
 
     async def chain_untrusted(self, chain_run: UUID) -> bool:
         """Whether any step of this chain run read outside text (``runs.trust``), so its result did too."""

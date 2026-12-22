@@ -410,6 +410,8 @@ class LaptopAsk:
                 stopped = await tasks.interrupt(self._clock())
                 queued = await tasks.queued_agents()
                 await self._interrupted(workspace, stopped)
+                if self.chains is not None:  # a result the Board sent back, lost when the app stopped
+                    await self.chains.recover(workspace)
             except StoreError as exc:
                 say(
                     self._log, "agent_ask_failed", workspace=workspace.slug, role="asked", code=exc.code.value

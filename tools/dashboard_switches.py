@@ -633,6 +633,12 @@ class LaptopSwitches:
         """Change one agent."""
         return await (await self._agents_now()).set_agent(workspace, agent_id, change, credential)
 
+    async def update_role(
+        self, workspace: WorkspaceRow, agent_id: UUID, version: str, credential: dict[str, Any] | None
+    ) -> AgentVerdict:
+        """Move an agent to the newer copy of its role."""
+        return await (await self._agents_now()).update_role(workspace, agent_id, version, credential)
+
     async def set_workspace(
         self, workspace: WorkspaceRow, change: SwitchIn, credential: dict[str, Any] | None
     ) -> AgentVerdict:

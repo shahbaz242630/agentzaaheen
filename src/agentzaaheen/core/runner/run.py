@@ -429,7 +429,14 @@ class Runner:
         return ToolDoor(
             self._db,
             self._tenant,
-            state=RunState(run_id=run_id, agent=agent, project_id=workspace_id, started_at=now),
+            state=RunState(
+                run_id=run_id,
+                agent=agent,
+                project_id=workspace_id,
+                started_at=now,
+                # A step done again from a reviewer's notes starts untrusted, before any tool (ADR-051).
+                trust=Trust.UNTRUSTED if getattr(work, "untrusted_input", False) is True else Trust.TRUSTED,
+            ),
             agent=AgentPolicy(
                 agent=agent, tools=work.tools | frozenset(given.specs), ceiling=ceiling, budget=work.budget
             ),

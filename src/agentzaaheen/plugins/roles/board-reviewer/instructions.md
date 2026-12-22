@@ -21,7 +21,8 @@
 
 ## A good note
 - The summary says the verdict's reason in one or two plain sentences
-- Each point names one problem and what to change, most important first
+- Each point names one problem and exactly what to change, most important first: the agent that wrote the
+  result may get your points, and nothing else, to fix it
 - No points when there is nothing to change; never invent problems
 
 ## Tips

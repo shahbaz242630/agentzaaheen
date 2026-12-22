@@ -8,7 +8,10 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
   up to 5 points) or why it was not reviewed (a ``review.*`` code with its plain
   words), and the decision once made (``decided_by_board`` with its reason when
   the Board accepted it itself, ADR-051), and ``untrusted`` when a step read
-  outside text; plus ``undecided``, how many wait for a
+  outside text. A run the Board sent back for fixes is one result: its newest
+  round, with ``earlier`` rounds and what each was sent back for (newest
+  first); while its new round is being made its decision is ``sent_back`` and
+  nobody decides on it. Plus ``undecided``, how many wait for a
   decision (Home's "Action required" counts it). Anyone with a role here reads
   it, as they read the agents' answers on the Agents tab.
 - ``POST .../chain-results/{id}/decide`` with ``{"decision": "accepted"}`` or
@@ -23,7 +26,7 @@ plain text, never as markup.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID
@@ -34,9 +37,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.llm_gateway.model_map import usd
-from agentzaaheen.core.policy.board_list import BOARD_REASON
+from agentzaaheen.core.policy.board_list import BOARD_REASON, BOARD_SENT_BACK_REASON
 from agentzaaheen.core.policy.chain_results import ChainResult, ChainResults, ResultVerdict
-from agentzaaheen.core.sdk import explain
+from agentzaaheen.core.sdk import Finding, explain
 from agentzaaheen.core.store import ChainReview, ResultDecision, StoreError, WorkspaceRow
 from agentzaaheen.core.store.board_settings import BOARD_ACTOR
 from agentzaaheen.core.store.chain_reviews import MAX_POINTS
@@ -60,10 +63,10 @@ class ReviewOut(_View):
     model: str | None
     cost_usd: str  # what the review cost, e.g. "0.0123" (0 when it was not sent)
     at: datetime
-    decision: Decision | None
+    decision: Decision | Literal["sent_back"] | None  # "sent_back": by the Board, for fixes (slice 2)
     decided_by: str | None
     decided_at: datetime | None
-    decided_by_board: bool = False  # accepted by the Board itself (ADR-051), not a person
+    decided_by_board: bool = False  # accepted or sent back by the Board itself (ADR-051), not a person
     board_reason: str | None = None  # why, in plain words, when the Board decided
 
 
@@ -72,6 +75,14 @@ class AnswerOut(_View):
 
     title: str
     body: str
+
+
+class EarlierRoundOut(_View):
+    """A result of the run the Board sent back: its answers, and the review saying what to change."""
+
+    round: int = Field(ge=1)
+    answers: tuple[AnswerOut, ...]
+    review: ReviewOut
 
 
 class ChainResultOut(_View):
@@ -85,6 +96,8 @@ class ChainResultOut(_View):
     tainted: bool  # it may hold customer words
     untrusted: bool | None = None  # a step read outside text (web); None: not known (reviewed before 0074)
     review: ReviewOut
+    round: int = Field(default=1, ge=1)  # 2 or 3 after the Board sent the run's result back
+    earlier: tuple[EarlierRoundOut, ...] = ()  # the rounds before, newest first
 
 
 class ChainResultsOut(_View):
@@ -116,6 +129,8 @@ class ChainResultsApi(Protocol):
 def review_out(review: ChainReview) -> ReviewOut:
     """A review as the page shows it, with its plain reason when it was not reviewed."""
     skipped = review.skipped
+    by_board = review.decided_by == BOARD_ACTOR
+    why = BOARD_SENT_BACK_REASON if review.decision is ResultDecision.SENT_BACK else BOARD_REASON
     return ReviewOut(
         verdict=None if review.verdict is None else review.verdict.value,
         summary=review.summary,
@@ -128,9 +143,13 @@ def review_out(review: ChainReview) -> ReviewOut:
         decision=None if review.decision is None else review.decision.value,
         decided_by=review.decided_by,
         decided_at=review.decided_at,
-        decided_by_board=review.decided_by == BOARD_ACTOR,
-        board_reason=BOARD_REASON if review.decided_by == BOARD_ACTOR else None,
+        decided_by_board=by_board,
+        board_reason=why if by_board else None,
     )
+
+
+def _answers_out(answers: Sequence[Finding]) -> tuple[AnswerOut, ...]:
+    return tuple(AnswerOut(title=f.title, body=f.body) for f in answers)
 
 
 def result_out(result: ChainResult) -> ChainResultOut:
@@ -140,10 +159,17 @@ def result_out(result: ChainResult) -> ChainResultOut:
         chain_id=result.review.chain_id,
         chain_name=result.chain_name,
         chain_run=result.review.chain_run,
-        answers=tuple(AnswerOut(title=f.title, body=f.body) for f in result.answers),
+        answers=_answers_out(result.answers),
         tainted=result.tainted,
         untrusted=result.review.untrusted,
         review=review_out(result.review),
+        round=result.review.round,
+        earlier=tuple(
+            EarlierRoundOut(
+                round=e.review.round, answers=_answers_out(e.answers), review=review_out(e.review)
+            )
+            for e in result.earlier
+        ),
     )
 
 
