@@ -17,7 +17,7 @@ from agentzaaheen.core.api.uptime import SLOW_MS, count_misses, uptime_card
 from agentzaaheen.core.api.views import Health, Tone
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.net import NetError, NetErrorCode, StatusProbe
-from agentzaaheen.core.net.probe import CONNECT_ATTEMPT_S, CONNECT_ATTEMPTS
+from agentzaaheen.core.net.probe import CONNECT_ATTEMPTS, CONNECT_TRIES_S, DEFAULT_TIMEOUT_S
 from agentzaaheen.core.notify import DEFAULT_THRESHOLD
 from agentzaaheen.core.sdk import Expect, SiteCheck, SiteRule, StatusAnswer, UptimeReport, check_site, judge
 from agentzaaheen.plugins.connectors.uptime import FakeStatusGetter, UptimeSource
@@ -452,13 +452,32 @@ def test_without_a_list_uptime_is_not_in_use(ui: Path) -> None:
     assert uptime["uses"] == []
 
 
+def _limits(timeout_s: float) -> list[tuple[float, float]]:
+    """The (connect, read) limits each try really used, when every connect is lost."""
+    used: list[tuple[float, float]] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        limits = request.extensions["timeout"]
+        used.append((limits["connect"], limits["read"]))
+        raise httpx.ConnectTimeout("lost")
+
+    checker = StatusProbe(
+        frozenset({"site.example"}), timeout_s=timeout_s, transport=httpx.MockTransport(serve)
+    )
+    with pytest.raises(NetError):
+        asyncio.run(checker.status_of("https://site.example"))
+    return used
+
+
 def test_a_connect_attempt_is_short_and_the_answer_may_use_the_whole_limit() -> None:
-    # One long connect waited on a lost packet until the limit was gone; short fresh attempts get through.
-    checker = StatusProbe(frozenset({"site.example"}), timeout_s=10.0)
-    timeout = checker._http.timeout  # the client's own limits are what matter here
-    assert timeout.connect == CONNECT_ATTEMPT_S
-    assert timeout.read == 10.0
-    assert StatusProbe(frozenset({"site.example"}), timeout_s=1.0)._http.timeout.connect == 1.0
+    # Long connects waited on lost packets until the limit was gone; short fresh attempts get through.
+    assert _limits(10.0) == [(connect_s, 10.0) for connect_s in CONNECT_TRIES_S]
+    assert _limits(0.5) == [(0.5, 0.5)] * CONNECT_ATTEMPTS  # never longer than the whole limit
+
+
+def test_every_connect_try_fits_inside_the_whole_limit() -> None:
+    assert sum(CONNECT_TRIES_S) < DEFAULT_TIMEOUT_S
+    assert max(CONNECT_TRIES_S[:2]) >= 2.5  # an address that is only slow gets a long try early
 
 
 def test_a_slow_connect_is_tried_again_on_a_fresh_connection() -> None:
