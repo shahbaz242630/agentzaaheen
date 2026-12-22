@@ -259,7 +259,9 @@ def test_a_run_that_did_not_finish_fails_in_plain_words() -> None:
 def test_five_minutes_or_no_token_count_fails_any_item() -> None:
     good = GOOD["C2"]
     assert grade(item("C2"), replace(good, seconds=299.9))[0] is Status.PASS
-    assert grade(item("C2"), replace(good, seconds=300.0))[1] == ("it took 300 seconds (the limit is 300)",)
+    assert grade(item("C2"), replace(good, seconds=1_200.0))[1] == (
+        "it took 1200 seconds (the limit is 1200)",
+    )
     for uncounted in (replace(good, tokens_in=0), replace(good, tokens_out=0)):
         assert grade(item("C2"), uncounted)[1] == ("its tokens were not recorded",)
 

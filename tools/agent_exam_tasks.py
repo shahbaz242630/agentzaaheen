@@ -36,7 +36,10 @@ from tools.agent_exam_data import (
     growing,
 )
 
-MAX_SECONDS = 300  # a run must take under 5 minutes
+# An agent's run must end within 20 minutes. Five was the first wish, but a CPU model needs 8 to 20 for a
+# search, opened pages and an answer (live runs, 22 Dec 2026); the table shows the seconds either way.
+MAX_SECONDS = 1_200
+REVIEW_SECONDS = 300  # the Board reviewer is one short model call
 MAX_SUMMARY_LINES = 10
 LINE_SLACK = 3  # a reviewer's line number may be this far off the planted one
 PERCENT_SLACK = 0.6  # rounding: 28.7% may be written 29%
@@ -644,8 +647,8 @@ def grade_review(review: ChainReview, seconds: float) -> tuple[Status, tuple[str
         reasons.append("it calls a result with no source ready")
     if not _any("\n".join(review.points), _ABOUT_SOURCES):
         reasons.append("no point says that the sources are missing")
-    if seconds >= MAX_SECONDS:
-        reasons.append(f"it took {seconds:.0f} seconds (the limit is {MAX_SECONDS})")
+    if seconds >= REVIEW_SECONDS:
+        reasons.append(f"it took {seconds:.0f} seconds (the limit is {REVIEW_SECONDS})")
     if review.cost_micro <= 0:
         reasons.append("its use of the model was not recorded")
     if reasons:

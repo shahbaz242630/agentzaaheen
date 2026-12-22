@@ -82,7 +82,7 @@ SEEDS_LAST = timedelta(hours=23)  # findings.read shows the last day: older made
 OLD_CARD = (
     "the agent works from an older job card than the current one; a new demo project gets the current one"
 )
-WAIT_S = 1_200.0  # the runner's own limit is 15 minutes a run
+WAIT_S = 3_000.0  # the runner's own limit is 45 minutes a run
 POLL_S = 5.0
 
 
