@@ -85,6 +85,8 @@ Rules held in code, not by asking nicely:
   that still leans on an unopened page says so.
 - **Look when asked what the team found.** A run whose task asks that and that did not call
   ``findings.read`` is asked once to do so, the same way; if it still does not, the finding says so.
+- **Then say it.** A run that did look and answers without a word on it is asked once to add it (seen
+  live 22 Dec 2026: 15 findings read, none mentioned); if it still does not, the finding says so.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -241,7 +243,11 @@ TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not re
 TEAM_LEFT_OUT = (
     f"The task asks what the team found, but it did not open the team's findings ({FINDINGS_READ})."
 )
+TEAM_UNTOLD = (
+    "The task asks what the team found. It read the team's findings, but does not say what they were."
+)
 _TEAM = re.compile(r"\bteam\b", re.IGNORECASE)
+_TELLS_TEAM = re.compile(r"\b(?:team|agents?|findings?|found|reported)\b", re.IGNORECASE)
 # A task that asks what others found: "what has the team already found", "the agents' findings".
 _ASKS_TEAM = re.compile(
     r"\b(?:team|agents?)\b[^.?!\n]{0,60}\b(?:found|findings?|reported|noticed)\b"
@@ -428,6 +434,11 @@ TEAM_FIRST = (
     f"The task asks what the team found, and you have not looked. Call {FINDINGS_READ} now (its args take "
     'the days to look back, like {"days": 30}), then give the whole answer again with what the team found, '
     "or say plainly that it found nothing about this."
+)
+TEAM_TELL = (
+    f"The task asks what the team found. You read it with {FINDINGS_READ}, but your answer does not say it. "
+    'Give the whole answer again and add a part that starts "The team found": what the findings you read say '
+    "about this task, with their dates, or say plainly that they say nothing about it."
 )
 
 
@@ -1123,6 +1134,9 @@ class ToolLoopWork:
         if self._team_left_out(tools, read) and FINDINGS_READ not in asked:
             asked.add(FINDINGS_READ)
             return TEAM_FIRST
+        if self._team_untold(step.findings, read) and TEAM_TELL not in asked:
+            asked.add(TEAM_TELL)
+            return TEAM_TELL
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
         if leaning and WEB_READ not in asked:
             asked.add(WEB_READ)
@@ -1132,6 +1146,14 @@ class ToolLoopWork:
     def _team_left_out(self, tools: Mapping[str, ToolSpec], read: Sequence[str]) -> bool:
         """Whether the task asks what the team found and the run, which could look, did not."""
         return FINDINGS_READ in tools and FINDINGS_READ not in read and bool(_ASKS_TEAM.search(self.task))
+
+    def _team_untold(self, answers: Sequence[Answer], read: Sequence[str]) -> bool:
+        """Whether the task asks what the team found and the run looked, but no finding says a word of it."""
+        return (
+            FINDINGS_READ in read
+            and bool(_ASKS_TEAM.search(self.task))
+            and not any(_TELLS_TEAM.search(a.body) for a in answers)
+        )
 
     def _result(  # noqa: PLR0913  # the answer, and what the run used and read
         self,
@@ -1163,6 +1185,8 @@ class ToolLoopWork:
             )
             if self._team_left_out(tools, read) and not any(_TEAM.search(a.body) for a in answers):
                 answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_LEFT_OUT)), *answers[1:])
+        if not step.declined and self._team_untold(answers, read):
+            answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_UNTOLD)), *answers[1:])
         found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
         return AgentResult(findings=found, messages=posts, declined=step.declined)
 
