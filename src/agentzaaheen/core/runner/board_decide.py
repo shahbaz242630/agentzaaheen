@@ -283,7 +283,7 @@ class BoardDecider:
             say(self._log, "board_accepted", workspace=slug, code=code.value, run_id=run_id)
         elif code is BoardCode.SENT_BACK:
             say(self._log, "board_sent_back", workspace=slug, code=code.value, run_id=run_id,
-                attempt=look.review.round, limit=MAX_SEND_BACKS, count=len(look.review.points))  # fmt: skip
+                attempt=look.review.round, count=len(look.review.points))  # fmt: skip
         else:
             say(self._log, "board_skipped", workspace=slug, code=code.value, run_id=run_id)
         done = code in _DECIDED_AS

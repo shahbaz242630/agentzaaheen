@@ -36,6 +36,7 @@ from agentzaaheen.core.runner.tool_loop import (
 from agentzaaheen.core.runner.work_posts import WorkStep
 from agentzaaheen.core.sdk import DataClass, Finding
 from agentzaaheen.core.store import (
+    MAX_SEND_BACKS,
     AgentChain,
     AgentRun,
     AgentTask,
@@ -253,7 +254,8 @@ def test_needs_changes_does_the_last_step_again_with_the_points_and_a_ready_one_
     assert "agent" in str(entry.details["checks"])
     assert "Cite page two" not in str(entry.details)
     (line,) = lines(capsys, "board_sent_back")
-    assert (line["attempt"], line["limit"], line["count"]) == (1, 2, 1)
+    assert (line["attempt"], line["count"]) == (1, 1)
+    assert f"round 1 of {MAX_SEND_BACKS}: " in line["what"]  # the sentence's fixed number is the code's
     assert "Cite" not in str(line)
 
     world.end(runs, again)

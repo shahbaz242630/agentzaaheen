@@ -926,11 +926,11 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "board_sent_back": LogEvent(
         "info",
-        what="Sent back by the Board, round {attempt} of {limit}: the result of an agent chain run of "
+        what="Sent back by the Board, round {attempt} of 2: the result of an agent chain run of "
         "{workspace} needs {count} changes (chain run {run_id}).",
         why="The owner switched Board approvals on, the reviewer said it needs changes, and every code check "
         "passed; code queued the chain's last step once more with the reviewer's points (ADR-051).",
-        next="Nothing to do; the new result is reviewed again, and after round {limit} a person decides.",
+        next="Nothing to do; the new result is reviewed again, and after 2 rounds a person decides.",
     ),
     "board_skipped": LogEvent(
         "info",
