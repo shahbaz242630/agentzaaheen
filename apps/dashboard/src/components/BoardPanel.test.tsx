@@ -107,6 +107,32 @@ describe("BoardPanel", () => {
     expect(talks[1]).toHaveTextContent("Research competitors agent · asks");
   });
 
+  it("names agents as the Agents page does, and shows an agent's bold as bold but yours as typed", async () => {
+    const agent = {
+      id: "55555555-2222-4333-8444-555555555555",
+      role_id: "research-competitors",
+      title: "Research & Competitors",
+      enabled: true,
+      model: "local",
+      cap_minor: null,
+      spent_minor: 0,
+      newer_version: false,
+      tools: [],
+    };
+    const agents = { enabled: true, cap_minor: null, spent_minor: 0, agents: [agent], switches: true };
+    const messages = [{ ...note, body: "My **own** words" }, { ...request, body: "Is **this** slow?" }];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        Promise.resolve(new Response(JSON.stringify(url.endsWith("/agents") ? agents : { messages }))),
+      ),
+    );
+    render(<BoardPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Research & Competitors agent → everyone on the project")).toBeInTheDocument();
+    for (const bold of screen.getAllByText("this")) expect(bold.tagName).toBe("STRONG");
+    expect(screen.getByText("My **own** words")).toBeInTheDocument();
+  });
+
   it("puts an agent's open request at the top, waiting for your answer, and tells the tab", async () => {
     serve(200, { messages: [note, request] });
     const onAsking = vi.fn();
@@ -262,7 +288,7 @@ describe("BoardPanel", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Send reply" }));
     expect(await screen.findByText("Nothing needs your answer.")).toBeInTheDocument();
     expect(screen.queryByRole("form")).toBeNull();
-    const [path, init] = fetch.mock.calls[1] as [string, RequestInit];
+    const [path, init] = fetch.mock.calls.find(([, i]) => i?.method === "POST") as [string, RequestInit];
     expect(path).toBe("/api/workspaces/eva/board");
     expect(JSON.parse(init.body as string)).toEqual({
       channel: "project",
@@ -303,7 +329,7 @@ describe("BoardPanel", () => {
     await waitFor(() => {
       expect(screen.queryByRole("form")).toBeNull();
     });
-    const sent: unknown = JSON.parse((fetch.mock.calls[1] as [string, RequestInit])[1].body as string);
+    const sent: unknown = JSON.parse(fetch.mock.calls.find(([, i]) => i?.method === "POST")?.[1]?.body as string);
     expect(sent).toEqual({ channel: "project", kind: "discussion", body: "Thanks.", reply_to: request.id });
   });
 
@@ -339,7 +365,7 @@ describe("BoardPanel", () => {
     fireEvent.change(within(form).getByRole("textbox", { name: "Your message" }), { target: { value: "   " } });
     expect(within(form).getByRole("button", { name: "Send reply" })).toBeDisabled();
     fireEvent.submit(form);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ method: "POST" }));
   });
 
   it("counts what waits for the tab, leaving the email report out", () => {

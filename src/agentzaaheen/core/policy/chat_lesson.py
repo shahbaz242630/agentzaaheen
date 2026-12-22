@@ -44,7 +44,7 @@ from agentzaaheen.core.llm_gateway.chat import LESSON_TOOL
 from agentzaaheen.core.policy.access import Operation
 from agentzaaheen.core.policy.chat_allow import ActFailed, ActionKind, Level, plain
 from agentzaaheen.core.policy.chat_setup import SEP, ChatSetup, SetupDoors, may
-from agentzaaheen.core.policy.lessons import LessonVerdict, RoleChoice, text_problem
+from agentzaaheen.core.policy.lessons import LessonVerdict, RoleChoice, text_problem, who_label
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import WorkspaceRow
@@ -105,16 +105,13 @@ def cleaned(sentence: str) -> str:
     return " ".join(sentence.split()).strip(_QUOTES).strip()
 
 
-def _who(applies_to: str) -> str:
-    return applies_label(applies_to) or applies_to
-
-
-def _aliases(applies_to: str) -> frozenset[str]:
-    """The ways the model may name who (folded as :func:`plain` folds them)."""
+def _aliases(applies_to: str, title: str) -> frozenset[str]:
+    """The ways the model may name who, folded by :func:`plain`; ``title`` is the name the pages show."""
     if applies_to == EMAIL_REPLY:
         return _EMAIL_WORDS | {applies_to}
     role = role_of(applies_to) or applies_to
-    return frozenset({applies_to, role, plain(_who(applies_to))})
+    from_id = applies_label(applies_to) or applies_to
+    return frozenset({applies_to, role, plain(from_id), plain(title)})
 
 
 def _named(words: str) -> frozenset[str]:
@@ -170,6 +167,9 @@ class ChatLesson:
             ),
         )
 
+    def _who(self, applies_to: str) -> str:
+        return who_label(applies_to, self._doors.library())
+
     # ---- which project, who
 
     async def _project_of(self, principal: Principal, chat: str | None, target: str) -> WorkspaceRow | None:
@@ -207,9 +207,11 @@ class ChatLesson:
         if project is None or not who:  # the Board's chat: which project?
             return None
         wanted = _named(who)
-        found = [
-            c for c in choices if c.partition(SEP)[0] == project and wanted & _aliases(c.partition(SEP)[2])
-        ]
+        found = []
+        for choice in choices:
+            where, _, applies_to = choice.partition(SEP)
+            if where == project and wanted & _aliases(applies_to, self._who(applies_to)):
+                found.append(choice)
         return f"{found[0]}{SEP}{text}" if len(found) == 1 else None
 
     # ---- the card, in our own words (the sentence word for word)
@@ -220,8 +222,8 @@ class ChatLesson:
         if parts is None or workspace is None:
             return "Keep a lesson."
         return (
-            f"Keep as a lesson for {_who(parts[1])} in {workspace.name}: “{parts[2]}” It is advice only: it "
-            "never changes what anyone may do. You can switch it off or delete it on the project's "
+            f"Keep as a lesson for {self._who(parts[1])} in {workspace.name}: “{parts[2]}” It is advice "
+            "only: it never changes what anyone may do. You can switch it off or delete it on the project's "
             '"What your agents learned" card.'
         )
 
@@ -243,7 +245,7 @@ class ChatLesson:
             self._refused(verdict.rpartition(".")[2] or "failed")
             raise ActFailed(_FAILED.get(verdict, "The lesson was not kept."))
         return (
-            f"Kept as a lesson for {_who(applies_to)} in {workspace.name}. It is on the project's "
+            f"Kept as a lesson for {self._who(applies_to)} in {workspace.name}. It is on the project's "
             '"What your agents learned" card, where you can switch it off or delete it.'
         )
 

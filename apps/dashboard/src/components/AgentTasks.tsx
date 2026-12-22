@@ -2,14 +2,16 @@ import { CircleCheck, CircleSlash, CircleX, Clock3, LoaderCircle, Send, SquareX 
 import { useCallback, useEffect, useId, useState } from "react";
 
 import { ApiError, api, type AgentAnswer, type AgentOut, type AgentTask, type AgentTasks } from "../api";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { BTN_PRIMARY, FIELD, LABEL, UntrustedNote } from "./ui/AgentsKit";
 
 // Giving one agent a task, and its tasks (Agents tab revamp, 12 Dec). A task is kept and worked in the
 // background, one at a time per agent: the page can be closed, another agent opened and given a task too;
 // when one ends, the bell in the top bar says so. Each run goes through the runner like any other: its
 // switches, caps and tools decide what it may do, and anything it would *do* is a proposal for the owner
-// (Proposals tab). Answers were written by a model from outside text: shown as plain text, and their sources
-// as plain text too (never links that open or load anything, SECURITY §6.6). Sources are numbered in
+// (Proposals tab). Answers were written by a model from outside text: shown by the chat's safe formatter
+// (bold and lists, as React text only), and their sources as plain text (never links that open or load
+// anything, SECURITY §6.6). Sources are numbered in
 // evidence order, so a marker like [2] in the answer points at the second one.
 
 const REASON: Record<string, string> = {
@@ -36,6 +38,11 @@ const ENDED: Record<string, string> = {
   "loop.bad_marker": "Its source numbers did not match the links it listed, so its answer was refused.",
   "loop.no_page_opened": "It answered before opening any page it found.",
   "loop.no_model": "No model was reachable.",
+  "loop.model_timeout":
+    "The model took too long to answer. Give the task again when less is running, or give this agent a faster model.",
+  "loop.model_failed": "The model did not give a usable reply. Check the model server is running, then give the task again.",
+  "run.time_budget": "It ran out of time. Give the task again, smaller if you can.",
+  "run.crashed": "It stopped on an error in its own code. If this repeats, tell the person who runs this app.",
   "task.interrupted": "The dashboard stopped while it worked. Give it the task again if you still need it.",
 };
 
@@ -237,7 +244,7 @@ function TaskRow({ task }: { task: AgentTask }) {
       </p>
       <p className="mt-1.5 text-[13.5px] whitespace-pre-wrap text-ink">{task.task}</p>
       {task.state === "running" && (
-        <p className="mt-1.5 text-[12.5px] text-muted">The local model can take a minute or two.</p>
+        <p className="mt-1.5 text-[12.5px] text-muted">A local model can take 10 to 20 minutes for a research task. You can leave this page.</p>
       )}
       {(task.state === "finished" || task.state === "failed") && <Result task={task} />}
     </li>
@@ -263,7 +270,9 @@ function Answer({ answer, first }: { answer: AgentAnswer; first: boolean }) {
   return (
     <div className={first ? undefined : "mt-4"}>
       <h4 className="mb-2 text-[15px] font-semibold text-ink">{answer.title}</h4>
-      <p className="mb-3 text-[13.5px] whitespace-pre-wrap text-body">{answer.body}</p>
+      <div className="mb-3 text-[13.5px] wrap-anywhere text-body">
+        <ChatMarkdown text={answer.body} />
+      </div>
       {answer.sources.length > 0 && (
         <>
           <p className={`${LABEL} mb-1.5`}>Sources (plain text for safety, not clickable)</p>

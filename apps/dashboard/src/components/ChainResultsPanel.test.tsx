@@ -116,6 +116,16 @@ describe("the Chain results panel", () => {
     expect(panel).not.toHaveTextContent(/approved/i);
   });
 
+  it("shows bold in the answers and the reviewer's words as bold, not stars", async () => {
+    const review = { ...RESULT.review, summary: "A **clear** post.", points: ["Fix the **title**."] };
+    serve(list({ ...RESULT, review, answers: [{ title: "Post", body: "Water **early**." }] }));
+    const { container } = render(<ChainResultsPanel slug="eva" name="Eva" />);
+    for (const word of ["clear", "title", "early"]) {
+      expect((await screen.findByText(word)).tagName).toBe("STRONG");
+    }
+    expect(container).not.toHaveTextContent("**");
+  });
+
   it("shows our own words when a result was not reviewed", async () => {
     serve(list(NOT_REVIEWED));
     render(<ChainResultsPanel slug="eva" name="Eva" />);

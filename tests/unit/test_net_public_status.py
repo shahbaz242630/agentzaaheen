@@ -247,3 +247,36 @@ def test_a_name_that_takes_too_long_to_look_up_is_a_timeout_and_nothing_is_asked
         asyncio.run(body())
     assert caught.value.net_code is NetErrorCode.TIMEOUT
     assert seen == []
+
+
+@pytest.mark.parametrize("answer_s", [0.07, 4.0])
+def test_only_the_lookup_and_the_try_that_answered_are_timed(
+    answer_s: float, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = [100.0]
+    seen: list[str] = []
+
+    async def lookup(_host: str) -> Sequence[str]:
+        now[0] += 0.01
+        return [PUBLIC, SECOND]
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if len(seen) <= 2:  # the first number, then the second, lose their packets
+            now[0] += 2.5
+            raise httpx.ConnectTimeout("lost")
+        now[0] += answer_s
+        return httpx.Response(200)
+
+    async def body() -> int:
+        async with PublicStatusProbe(
+            frozenset({"shop.example.com"}),
+            resolver=lookup,
+            transport=httpx.MockTransport(serve),
+            clock=lambda: now[0],
+        ) as probe:
+            return (await probe.status_of("https://shop.example.com")).elapsed_ms
+
+    assert asyncio.run(body()) == round((0.01 + answer_s) * 1000)
+    assert seen == [PUBLIC, SECOND, PUBLIC]
+    assert "on connect try 3" in capsys.readouterr().err

@@ -17,6 +17,7 @@ from agentzaaheen.core.policy.name_check import NOT_SAVED, SOURCE_FAILED
 from agentzaaheen.core.runner import NEEDS_A_LOOK, TASK_ERROR, RunCode
 from agentzaaheen.core.runner.board_decide import BoardCode
 from agentzaaheen.core.runner.chains import STOP_CODES
+from agentzaaheen.core.runner.tool_loop import MODEL_FAILED, MODEL_TIMEOUT
 from agentzaaheen.core.scheduler.collect import _CRASHED, _where
 from agentzaaheen.core.sdk import KNOWN_CODES, SourceError, SourceErrorCode, explain
 from agentzaaheen.core.store import TASK_INTERRUPTED, StoreError, StoreErrorCode
@@ -39,7 +40,15 @@ RAISED = sorted(
     # how an agent's run or task ended without an answer (its "blocked" note on the board, ADR-049)
     | {c.value for c in RunCode}
     | {r.value for r in RunRefusal}
-    | {NEEDS_A_LOOK, TASK_INTERRUPTED, TASK_ERROR, "loop.no_model", "loop.no_door"}
+    | {
+        NEEDS_A_LOOK,
+        TASK_INTERRUPTED,
+        TASK_ERROR,
+        "loop.no_model",
+        "loop.no_door",
+        MODEL_TIMEOUT,
+        MODEL_FAILED,
+    }
     # why a run of an agent chain stopped (its "stopped" note on the board, ADR-049 slice b): the chain's own
     # codes, and the next agent's ask refused (the run's refusals are above)
     | {c.value for c in STOP_CODES}

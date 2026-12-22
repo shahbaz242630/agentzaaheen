@@ -183,6 +183,12 @@ def planned(company: str, now: datetime, days: int) -> list[Planned]:
     return sorted(out, key=lambda p: p.message.received_at)
 
 
+async def made_here(db: Database, tenant_id: UUID, workspace_id: UUID) -> bool:
+    """Whether this tool made the workspace: its ``workspaces.add`` audit entry says ``demo_seed``."""
+    added = await AuditRows(db.scoped(tenant_id)).newest(workspace_id, ADDED)
+    return added is not None and added.outcome == "allow" and added.details.get("demo_seed") is True
+
+
 class DemoSeed:
     """Seeds the demo project of one tenant, as one person (an owner)."""
 
@@ -201,8 +207,7 @@ class DemoSeed:
 
     async def _ours(self, workspace_id: UUID) -> bool:
         """Whether this tool made the workspace: its ``workspaces.add`` entry says ``demo_seed``."""
-        added = await AuditRows(self._db.scoped(self._tenant)).newest(workspace_id, ADDED)
-        return added is not None and added.outcome == "allow" and added.details.get("demo_seed") is True
+        return await made_here(self._db, self._tenant, workspace_id)
 
     async def _found(self, slug: str) -> tuple[WorkspaceRow | None, str | None]:
         """The workspace at ``slug`` and its state: ``active``, ``archived``, ``used``; or (None, None)."""

@@ -40,6 +40,7 @@ from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.lesson_round import NEW_PER_WEEK, SYSTEM, RoundDone, daily_round
 from agentzaaheen.core.policy.lesson_work_round import work_round
 from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
+from agentzaaheen.core.registry.roles import RoleLibrary
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, WorkspaceRow
 from agentzaaheen.core.store.lesson_groups import KIND, groups_of
@@ -51,6 +52,7 @@ from agentzaaheen.core.store.work_groups import (
     ROLE_PREFIX,
     WORK_KINDS,
     applies_label,
+    role_of,
     work_groups,
 )
 
@@ -88,6 +90,16 @@ class RoleChoice:
 
     applies_to: str
     label: str
+
+
+def who_label(applies_to: str, library: RoleLibrary | None) -> str:
+    """Who a lesson is for, in plain words: a role by its pack's own title, as the Agents page shows it.
+
+    A role that is not in the library (any more) is named from its id.
+    """
+    role = role_of(applies_to)
+    pack = library.get(role) if library is not None and role is not None else None
+    return pack.title if pack is not None else applies_label(applies_to) or applies_to
 
 
 class LessonSigner(Protocol):
@@ -136,7 +148,7 @@ def taught_hash(applies_to: str, lesson_id: UUID) -> str:
 class LessonDesk:
     """One tenant's lessons: proposed by the daily round, decided (or taught) by owners and admins."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # its database and tenant, the clock, and who names, signs and titles
         self,
         database: Callable[[], Awaitable[Database]],
         tenant_id: UUID,
@@ -144,12 +156,14 @@ class LessonDesk:
         clock: Callable[[], datetime],
         names: Callable[[], Awaitable[NameSource | None]] | None = None,
         passkeys: Callable[[], Awaitable[LessonSigner]] | None = None,
+        library: RoleLibrary | None = None,
     ) -> None:
         self._database = database
         self._tenant = tenant_id
         self._clock = clock
         self._names = names
         self._passkeys = passkeys
+        self._library = library  # the roles' own titles
         self._log = get_logger("agentzaaheen.lessons")
 
     def may_read(self, principal: Principal) -> bool:
@@ -183,7 +197,7 @@ class LessonDesk:
     async def roles(self, workspace_id: UUID) -> list[RoleChoice]:
         """Who a lesson can be for here: each agent role (in name order), then the chat's email replies."""
         found = [f"{ROLE_PREFIX}{role}" for role in await (await self._work(workspace_id)).roles()]
-        return [RoleChoice(x, applies_label(x) or x) for x in (*found, EMAIL_REPLY)]
+        return [RoleChoice(x, who_label(x, self._library)) for x in (*found, EMAIL_REPLY)]
 
     async def evidence(
         self, workspace_id: UUID, principal: Principal, lesson_id: UUID

@@ -2,6 +2,7 @@ import { CircleHelp, Lock, MessageSquare, Reply, SquareX } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ApiError, api, type BoardChannel, type BoardMessage } from "../api";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
@@ -13,7 +14,8 @@ import { Panel } from "./ui/Panel";
 // A reply is the same POST as before (the member's POST_MESSAGE operation, the same leak check), answering
 // the conversation in its own channel; a closed one reopens for agents.
 // Every message passed the leak check before it was kept. The words were written by an agent or the Chairman:
-// shown as plain text, never as markup. You see every channel; each agent sees only its own.
+// an agent's go through the chat's safe formatter (React text only, never HTML or a link), yours stay as typed.
+// You see every channel; each agent sees only its own.
 // The morning email report (written by code) is kept on this board but shown on the Email tab (12 Dec);
 // this page leaves it out and says where it went. The weekly minutes stay here.
 // Every task given to an agent posts here too (ADR-049): "<agent> started: …", then "finished: …" or "is
@@ -42,17 +44,23 @@ function said(failure: unknown): string {
   return "The messages could not be read. Please try again.";
 }
 
-// "research-competitors" -> "Research competitors"
-function roleName(role: string | null): string {
+// Each role's own display name in this project, as the Agents page shows it (role id -> title).
+type Titles = ReadonlyMap<string, string>;
+
+// An agent's role by its display name; while unknown (or the agent is gone), its id in words:
+// "research-competitors" -> "Research competitors".
+function roleName(role: string | null, titles: Titles): string {
   if (role === null) return "An agent";
+  const title = titles.get(role);
+  if (title !== undefined) return title;
   const words = role.replaceAll("-", " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function who(message: BoardMessage): string {
+function who(message: BoardMessage, titles: Titles): string {
   if (message.author === "chairman") return "You";
   if (message.author === "secretary") return "Board Secretary";
-  return `${roleName(message.role)} agent`;
+  return `${roleName(message.role, titles)} agent`;
 }
 
 const CHANNEL_NAMES: Record<BoardChannel, string> = {
@@ -128,11 +136,11 @@ export function askingCount(items: BoardMessage[]): number {
 }
 
 // "Writer agent → Research agent": who started it, then who answered (each once); unanswered, its channel's people.
-function names(talk: Conversation): string {
+function names(talk: Conversation, titles: Titles): string {
   const [first, ...rest] = talk.messages;
   if (first === undefined) return "";
-  const starter = who(first);
-  const others = [...new Set(rest.map(who))].filter((name) => name !== starter);
+  const starter = who(first, titles);
+  const others = [...new Set(rest.map((message) => who(message, titles)))].filter((name) => name !== starter);
   return `${starter} → ${others.length > 0 ? others.join(", ") : AUDIENCE[talk.channel]}`;
 }
 
@@ -169,17 +177,29 @@ type OpenTask = (agentId: string) => void;
 const SMALL_LINK =
   "inline-flex items-center gap-1 rounded text-xs font-medium text-brand-ink hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
 
-function Line({ message, onOpenTask }: { message: BoardMessage; onOpenTask?: OpenTask | undefined }) {
+interface LineProps {
+  message: BoardMessage;
+  titles: Titles;
+  onOpenTask?: OpenTask | undefined;
+}
+
+function Line({ message, titles, onOpenTask }: LineProps) {
   const task = message.task;
   return (
     <>
       <p className="text-xs text-muted">
-        <span className="font-medium text-ink">{who(message)}</span>
+        <span className="font-medium text-ink">{who(message, titles)}</span>
         {message.kind === "request" && " · asks"}
         {" · "}
         <time dateTime={message.posted_at}>{new Date(message.posted_at).toLocaleString()}</time>
       </p>
-      <p className="mt-1 text-[13px] break-words whitespace-pre-wrap text-ink">{message.body}</p>
+      {message.author === "agent" ? (
+        <div className="mt-1 text-[13px] break-words text-ink">
+          <ChatMarkdown text={message.body} />
+        </div>
+      ) : (
+        <p className="mt-1 text-[13px] break-words whitespace-pre-wrap text-ink">{message.body}</p>
+      )}
       {task && onOpenTask && (
         <button
           type="button"
@@ -267,6 +287,7 @@ interface Props {
 
 export function BoardPanel({ slug, name, onAsking, onOpenTask }: Props) {
   const [items, setItems] = useState<BoardMessage[] | null>(null);
+  const [titles, setTitles] = useState<Titles>(new Map());
   const [problem, setProblem] = useState<string | null>(null);
   const [shown, setShown] = useState<BoardChannel | "all">("all");
   const [replying, setReplying] = useState<string | null>(null); // where a reply box is open: "asking:<thread>" or "all:<thread>"
@@ -289,6 +310,13 @@ export function BoardPanel({ slug, name, onAsking, onOpenTask }: Props) {
           setProblem(said(failure));
         }
       },
+    );
+    // The agents' display names; without them each is named from its role id.
+    api.agents(slug).then(
+      (data) => {
+        if (live) setTitles(new Map(data.agents.map((a) => [a.role_id, a.title])));
+      },
+      () => undefined,
     );
     return () => {
       live = false;
@@ -421,7 +449,7 @@ export function BoardPanel({ slug, name, onAsking, onOpenTask }: Props) {
                       {CHANNEL_NAMES[talk.channel]}
                     </span>
                   </p>
-                  {last && <Line message={last} onOpenTask={onOpenTask} />}
+                  {last && <Line message={last} titles={titles} onOpenTask={onOpenTask} />}
                   {replyControls(talk, "asking")}
                 </li>
               );
@@ -461,7 +489,7 @@ export function BoardPanel({ slug, name, onAsking, onOpenTask }: Props) {
             {visible.map((talk) => (
               <li key={talk.thread} className="rounded-md border border-line bg-panel p-3">
                 <p className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">
-                  <span className="font-medium text-ink">{names(talk)}</span>
+                  <span className="font-medium text-ink">{names(talk, titles)}</span>
                   <span className="rounded border border-line-strong bg-well px-2 py-px font-medium text-ink">
                     {CHANNEL_NAMES[talk.channel]}
                   </span>
@@ -477,7 +505,7 @@ export function BoardPanel({ slug, name, onAsking, onOpenTask }: Props) {
                 <ol className="flex flex-col gap-2">
                   {talk.messages.map((message) => (
                     <li key={message.id} className={message.answers ? "border-l-2 border-line pl-3" : undefined}>
-                      <Line message={message} onOpenTask={onOpenTask} />
+                      <Line message={message} titles={titles} onOpenTask={onOpenTask} />
                     </li>
                   ))}
                 </ol>

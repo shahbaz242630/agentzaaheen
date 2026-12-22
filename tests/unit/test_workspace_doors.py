@@ -175,6 +175,9 @@ DOORS = {
     # The demo seed (championship video): the workspace is the one this tool made itself (its own new id, or
     # the one its demo_seed audit entry names, by the address the Chairman gives); a real one is refused.
     "tools/demo_seed.py",
+    # The agent exam: the demo project named on the command line, only once the demo seed's own audit entry
+    # says it made it; a real one is refused.
+    "tools/agent_exam_run.py",
 }
 
 
