@@ -583,6 +583,7 @@ function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onGive,
           {agent.newer_version && (
             <p className="text-[12.5px] text-muted">Its role pack changed; it keeps running the copy it was given.</p>
           )}
+          {agent.model_warning && <p className="text-[12.5px] text-warn">{agent.model_warning}</p>}
         </div>
         <OnOffSwitch
           on={agent.enabled}

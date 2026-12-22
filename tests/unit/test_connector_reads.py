@@ -29,7 +29,7 @@ from agentzaaheen.core.api.views import (
 )
 from agentzaaheen.core.metrics import Freshness
 from agentzaaheen.core.policy import RunTools
-from agentzaaheen.core.sdk import DataClass, SourceError, SourceErrorCode, ToolLevel, Trust
+from agentzaaheen.core.sdk import DataClass, ToolLevel, Trust
 from agentzaaheen.core.store import WorkspaceRow
 
 NOW = datetime(2026, 12, 5, 6, 0, tzinfo=UTC)
@@ -156,12 +156,17 @@ def test_the_numbers_are_read_when_asked_not_when_the_run_starts() -> None:
     assert "Open issues: 7" in call(found, GITHUB_READ)
 
 
-@pytest.mark.parametrize("args", [{"project": "zaaheen"}, {"q": "x"}, {"": ""}])
-def test_any_argument_is_refused_so_no_other_project_can_be_named(args: dict[str, object]) -> None:
-    found = asyncio.run(reads(github_card()).tools_for(EVA))
-    with pytest.raises(SourceError) as raised:
-        call(found, GITHUB_READ, args)
-    assert raised.value.code is SourceErrorCode.REFUSED
+@pytest.mark.parametrize("tool", [GITHUB_READ, PADDLE_READ, SUPABASE_READ])
+@pytest.mark.parametrize("args", [{"project": "zaaheen"}, {"q": "x"}, {"": ""}, {"repo": "other/repo"}])
+def test_an_unknown_argument_reads_nothing_so_no_other_project_can_be_named(
+    tool: str, args: dict[str, object]
+) -> None:
+    found = asyncio.run(reads(github_card(), paddle_card(sample=False)).tools_for(EVA))
+    text = call(found, tool, args)
+    assert text.startswith("Not read: unknown argument")
+    assert "Args:" in text  # what it takes, in plain words
+    assert "Open issues" not in text
+    assert "4242" not in text
 
 
 def test_only_runs_are_offered_never_specs_or_targets() -> None:

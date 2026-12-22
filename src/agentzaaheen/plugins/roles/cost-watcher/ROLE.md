@@ -9,7 +9,7 @@
 | **Reports to** | Head of Operations |
 | **Manages** | Nobody |
 | **Highest permission** | Read |
-| **Tools** | supabase.read, folder.search |
+| **Tools** | supabase.read, folder.search, findings.read |
 | **Wakes on** | Daily |
 
 ## Mission

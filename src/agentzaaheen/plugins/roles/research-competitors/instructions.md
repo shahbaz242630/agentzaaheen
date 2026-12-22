@@ -1,8 +1,8 @@
 # Research & Competitors: how to work
 
 ## Each run
-1. Search for news about each competitor on the watch list
-2. Read the pages that changed; note what changed and when
+1. Search for news about each competitor on the watch list with web.search
+2. Read the pages that changed with web.read; note what changed and when
 3. Write one finding per real change, with the address it came from
 
 ## A good finding

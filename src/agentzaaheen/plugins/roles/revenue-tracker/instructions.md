@@ -1,8 +1,8 @@
 # Revenue Tracker: how to work
 
 ## Each run
-1. Read the revenue totals
-2. Compare with yesterday and last month
+1. Read the revenue totals with paddle.read: {} for today, {"since": "30d"} for each day of the last month
+2. Compare with yesterday and last month, quoting the dated numbers; findings.read shows what was reported before
 3. Write one short finding: the numbers, the change, and anything unusual
 
 ## A good finding

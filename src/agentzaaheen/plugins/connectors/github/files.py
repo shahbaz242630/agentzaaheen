@@ -306,7 +306,7 @@ async def _tree(http: JsonReader, repo: str, branch: str) -> dict[str, int]:
 
 async def _text(http: JsonReader, repo: str, path: str, branch: str) -> str | None:
     """One file's text on ``branch``, or ``None`` if it is not UTF-8 text."""
-    return _decoded(await _get(http, f"/repos/{repo}/contents/{quote(path)}", {"ref": branch}))
+    return decoded(await _get(http, f"/repos/{repo}/contents/{quote(path)}", {"ref": branch}))
 
 
 def _languages(found: Json) -> tuple[Language, ...]:
@@ -335,7 +335,7 @@ def _blobs(entries: list[Json]) -> dict[str, int]:
     return found
 
 
-def _decoded(found: Json) -> str | None:
+def decoded(found: Json) -> str | None:
     """A file's text, or ``None`` if it is not UTF-8 text."""
     content = found.get("content")
     if found.get("encoding") != "base64" or not isinstance(content, str):

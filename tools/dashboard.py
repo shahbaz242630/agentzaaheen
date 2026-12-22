@@ -135,7 +135,7 @@ import secrets
 import sys
 import zoneinfo
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from typing import Literal
@@ -150,10 +150,11 @@ from agentzaaheen.core.api import ChatBackend, Portfolio, SamplePortfolio, creat
 from agentzaaheen.core.api.agent_chains import DashboardChains
 from agentzaaheen.core.api.chain_results import DashboardChainResults
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
-from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
+from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads, History
 from agentzaaheen.core.api.email_needs_you import EmailNeedsYouDesk
 from agentzaaheen.core.api.email_reads import EMAIL_TOOLS, EmailReads
 from agentzaaheen.core.api.emails_waiting import EmailsWaitingDesk
+from agentzaaheen.core.api.findings_reads import FINDINGS_TOOLS, FindingsReads
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.live import LivePortfolio
@@ -187,11 +188,12 @@ from agentzaaheen.core.runner import WorkBoard, WorkspaceTools
 from agentzaaheen.core.runner.email_triage import MODEL_TIMEOUT_S, ModelClassifier
 from agentzaaheen.core.scheduler import DEFAULT_ZONE
 from agentzaaheen.core.sdk import SiteRule, ToolSpec, get_logger, say, span
-from agentzaaheen.core.store import ScoutRun, Shelf, StoreError, WorkspaceRow
+from agentzaaheen.core.store import ScoutRun, Shelf, StoreError, SummaryRow, WorkspaceRow
 from agentzaaheen.core.telemetry import LogFile, LogFolder, Tracing
 from agentzaaheen.core.vault import Keyring, NamePrinter, VaultError, load_master_key
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import dashboard_sources, laptop_db, name_prints, vault_key
+from tools.agent_code_reads import AgentCodeReads
 from tools.chat_tools import BuildLogs, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
 from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
@@ -1098,8 +1100,21 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None and ns.folders
         else None
     )  # fmt: skip
-    # An asked agent reads its own project's live GitHub, Paddle and Supabase cards (F15 slice 4).
-    connector_reads = ConnectorReads(lambda: chosen, directory.by_id)
+    # An asked agent reads its own project's live GitHub, Paddle and Supabase cards (F15 slice 4), a pull
+    # request or a file with its own project's GitHub key, and the daily summaries' numbers (quality #3, #5).
+    connector_reads = ConnectorReads(
+        lambda: chosen,
+        directory.by_id,
+        code=AgentCodeReads(github, _repos_of(switches, repos), transport) if github.possible else None,
+        history=_summary_history(switches) if switches is not None else None,
+        clock=clock,
+    )
+    # ... and what its team found lately (agent quality #4).
+    findings_reads = (
+        FindingsReads(switches.database, laptop_db.LAPTOP_TENANT, directory.by_id, clock)
+        if switches is not None
+        else None
+    )
     asking = _asking(
         routes.chat,
         switches,
@@ -1107,6 +1122,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         transport=transport,
         workspace_tools=_workspace_tools(
             connector_reads.tools_for,
+            *(() if findings_reads is None else (findings_reads.tools_for,)),
             *(() if folder_passages is None else (folder_passages.tools_for,)),
             # email.read (ADR-045 E3), only while customer data may go to the chat's host
             *(() if email_reads is None else (gated_tools(gate.chat_open, email_reads.tools_for),)),
@@ -1937,6 +1953,15 @@ def _briefing_ping(env: Mapping[str, str], ping_env: str | None, topic: SecretSt
     return SecretStr(raw)
 
 
+def _summary_history(switches: LaptopSwitches) -> History:
+    """A workspace's daily summaries for an agent's ``since`` (quality #5): newest first, at most so many."""
+
+    async def recent(workspace: WorkspaceRow, until: date, days: int) -> list[SummaryRow]:
+        return await (await switches.summary_control()).recent(workspace, until=until, days=days)
+
+    return recent
+
+
 def _repos_of(switches: LaptopSwitches | None, repos: Mapping[str, str]) -> Repos:
     """Where each workspace's repository is read from: the laptop database, or ``repos`` without it."""
     if switches is not None:
@@ -2069,7 +2094,13 @@ class OurSearch:
 
 def agent_tools(*, search: bool) -> dict[str, ToolSpec]:
     """Every tool an agent run may name here; each agent gets only those its frozen job card names (F15)."""
-    return {**MONITORING_TOOLS, **web_tools(search=search), **CONNECTOR_TOOLS, **EMAIL_TOOLS}
+    return {
+        **MONITORING_TOOLS,
+        **web_tools(search=search),
+        **CONNECTOR_TOOLS,
+        **FINDINGS_TOOLS,
+        **EMAIL_TOOLS,
+    }
 
 
 def _workspace_tools(*sources: WorkspaceTools) -> WorkspaceTools:

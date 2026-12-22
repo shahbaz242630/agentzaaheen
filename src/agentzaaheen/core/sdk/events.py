@@ -628,7 +628,7 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "connector_tool_read": LogEvent(
         "info",
         what="An agent read {project}'s live numbers with {tool} (data {status}).",
-        why="Its role's job card names {tool} (F15); it gets the same card the Chairman sees, already read "
+        why="Its role's job card names {tool} (F15); it gets the same card the owner sees, already read "
         "by the dashboard every hour, so no key or network is touched.",
     ),
     "connector_tool_not_connected": LogEvent(
@@ -636,6 +636,36 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="An agent asked {tool} for {project}, but that connector is not live for this project.",
         why="Only real numbers are handed to agents; it was told the connector is not connected, never "
         "given the sample numbers.",
+    ),
+    "connector_tool_bad_args": LogEvent(
+        "info",
+        what="An agent asked {tool} for {project} with arguments it does not take, so nothing was read.",
+        why="Tool arguments are checked strictly (whole numbers, plain paths, known keys only); the agent "
+        "was told in plain words what the tool takes, so it can ask again.",
+    ),
+    "connector_tool_history": LogEvent(
+        "info",
+        what="An agent read {project}'s day-by-day numbers with {tool}: {count} daily summaries.",
+        why="Its role's job card names {tool}; the numbers are the totals the daily summary kept each day, "
+        "never a customer.",
+    ),
+    "github_tool_read": LogEvent(
+        "info",
+        what="An agent read a {kind} of {project}'s repository with {tool}.",
+        why="Its role's job card names {tool}; it was read with that project's own read-only GitHub key and "
+        "handed over as untrusted text, cut at fixed limits.",
+    ),
+    "github_tool_not_found": LogEvent(
+        "info",
+        what="An agent asked {tool} for a {kind} that {project}'s repository does not have (or the key "
+        "cannot read).",
+        why="GitHub answered 404; the agent was told so in plain words, never given a guess.",
+    ),
+    "findings_tool_read": LogEvent(
+        "info",
+        what="An agent in {project} read {count} of its team's findings with {tool}.",
+        why="Its role's job card names findings.read; it reads only its own project's findings, fenced as "
+        "untrusted, and after that its run can no longer use the web tools.",
     ),
     "web_search_failed": LogEvent(
         "warning",

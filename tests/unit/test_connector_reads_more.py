@@ -1,0 +1,325 @@
+"""``github.read`` with arguments, and day-by-day numbers for the number tools (quality #3, #5)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from agentzaaheen.core.api.connector_reads import (
+    CONNECTOR_TOOLS,
+    GITHUB_READ,
+    PADDLE_READ,
+    SUPABASE_READ,
+    ConnectorReads,
+    code_file_text,
+    github_ask,
+    history_days,
+    pull_request_text,
+)
+from agentzaaheen.core.api.summary import DailySummary, SourceFact, Unread
+from agentzaaheen.core.api.views import Count, Health, Metric, Money
+from agentzaaheen.core.net import NetError, NetErrorCode
+from agentzaaheen.core.sdk import ChangedFile, CodeFileRead, PullRequestRead, SourceError
+from agentzaaheen.core.sdk.code_review import MAX_CODE_CHARS, MAX_PATCH_CHARS
+from agentzaaheen.core.store import SummaryRow, WorkspaceRow
+from tests.unit.test_connector_reads import EVA, WORKSPACE, Cards, call, github_card, paddle_card
+
+NOW = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
+TODAY = NOW.date()
+REPO = "owner/shop"
+
+
+def _pr(**more: Any) -> PullRequestRead:
+    fields: dict[str, Any] = {
+        "repo": REPO,
+        "number": 12,
+        "title": "Add checkout",
+        "body": "Adds a checkout page.",
+        "body_cut": False,
+        "state": "open",
+        "base": "main",
+        "head": "feature/checkout",
+        "changed_files": 4,
+        "files": (
+            ChangedFile(path="src/pay.py", change="modified", additions=2, deletions=1, patch="+a\n-b"),
+            ChangedFile(path="src/big.py", change="added", additions=9, deletions=0, patch="+x", cut=True),
+            ChangedFile(path=".env", change="modified", additions=1, deletions=1, why_no_patch="secret"),
+            ChangedFile(
+                path="logo.png", change="added", additions=0, deletions=0, why_no_patch="binary_or_large"
+            ),
+            ChangedFile(
+                path="src/late.py", change="modified", additions=1, deletions=1, why_no_patch="over_total"
+            ),
+        ),
+        **more,
+    }
+    return PullRequestRead(**fields)
+
+
+class Code:
+    """A pretend repository reader: ``connected`` False is a project with no GitHub key."""
+
+    def __init__(self, *, connected: bool = True, error: SourceError | None = None) -> None:
+        self.connected = connected
+        self.error = error
+        self.asked: list[tuple[str, object]] = []
+
+    async def pull_request(self, workspace: WorkspaceRow, number: int) -> PullRequestRead | None:
+        self.asked.append((workspace.slug, number))
+        if self.error is not None:
+            raise self.error
+        return _pr(number=number) if self.connected else None
+
+    async def code_file(self, workspace: WorkspaceRow, path: str, ref: str | None) -> CodeFileRead | None:
+        self.asked.append((workspace.slug, (path, ref)))
+        if self.error is not None:
+            raise self.error
+        return CodeFileRead(repo=REPO, path=path, ref=ref, text="print(1)\n") if self.connected else None
+
+
+def _summary(
+    day: date, *, sources: Sequence[SourceFact] = (), unread: Sequence[Unread] = ()
+) -> dict[str, Any]:
+    made = datetime(day.year, day.month, day.day, 5, 0, tzinfo=UTC)
+    return DailySummary(
+        workspace="eva", name="Eva", day=day, made_at=made, window_start=made - timedelta(days=1),
+        health=Health.OK, unread=tuple(unread), sources=tuple(sources), sample_left_out=(), changes=(),
+    ).model_dump(mode="json")  # fmt: skip
+
+
+def _revenue(minor: int, subscribers: int) -> SourceFact:
+    return SourceFact(
+        card="paddle",
+        title="Revenue",
+        metrics=(
+            Metric(label="MRR", value=Money(minor=minor, currency="USD")),
+            Metric(label="Active subscribers", value=Count(value=subscribers)),
+        ),
+        flagged=(),
+    )
+
+
+class Kept:
+    """Daily summaries as SummaryControl.recent gives them: newest first, at most ``days``."""
+
+    def __init__(self, rows: Sequence[SummaryRow]) -> None:
+        self.rows = sorted(rows, key=lambda r: r.day, reverse=True)
+        self.asked: list[tuple[str, date, int]] = []
+
+    async def __call__(self, workspace: WorkspaceRow, until: date, days: int) -> list[SummaryRow]:
+        self.asked.append((workspace.slug, until, days))
+        return [r for r in self.rows if r.day <= until][:days]
+
+
+def _row(day: date, facts: dict[str, Any]) -> SummaryRow:
+    return SummaryRow(day=day, made_at=NOW, facts=facts)
+
+
+def tools(*, code: Code | None = None, kept: Kept | None = None) -> ConnectorReads:
+    portfolio = Cards("eva", github_card(), paddle_card(sample=False))
+    return ConnectorReads(
+        lambda: portfolio,  # type: ignore[arg-type,return-value]
+        lambda wid: WORKSPACE if wid == EVA else None,
+        code=code,
+        history=kept,
+        clock=(lambda: NOW) if kept is not None else None,
+    )
+
+
+def run(reads: ConnectorReads, tool: str, args: dict[str, object]) -> str:
+    return call(asyncio.run(reads.tools_for(EVA)), tool, args)
+
+
+# --- the arguments ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "asked"),
+    [
+        ({}, None),
+        ({"pr": 12}, 12),
+        ({"path": "src/app.py"}, ("src/app.py", None)),
+        ({"path": "src/app.py", "ref": "feature/x"}, ("src/app.py", "feature/x")),
+    ],
+)
+def test_github_read_takes_a_pull_request_or_a_path(args: dict[str, object], asked: object) -> None:
+    assert github_ask(args) == asked
+
+
+@pytest.mark.parametrize(
+    ("args", "why"),
+    [
+        ({"pr": "12"}, "pr must be"),
+        ({"pr": True}, "pr must be"),
+        ({"pr": 0}, "pr must be"),
+        ({"pr": 1.5}, "pr must be"),
+        ({"pr": 1, "path": "a.py"}, "not both"),
+        ({"ref": "main"}, "a ref needs a path"),
+        ({"path": "../secrets.txt"}, "with no .."),
+        ({"path": "/etc/passwd"}, "with no .."),
+        ({"path": 3}, "with no .."),
+        ({"path": "a" * 401}, "with no .."),
+        ({"path": "config/.env"}, "may hold secrets"),
+        ({"path": "keys/deploy.pem"}, "may hold secrets"),
+        ({"path": "a.py", "ref": "../main"}, "ref must be"),
+        ({"path": "a.py", "ref": 7}, "ref must be"),
+        ({"pr": 1, "owner": "x"}, "unknown argument owner"),
+    ],
+)
+def test_github_read_refuses_anything_odd_in_plain_words(args: dict[str, object], why: str) -> None:
+    said = github_ask(args)
+    assert isinstance(said, str)
+    assert said.startswith("Not read: ")
+    assert why in said
+
+
+@pytest.mark.parametrize(
+    ("args", "asked"),
+    [({}, None), ({"since": "7d"}, 7), ({"since": "30d"}, 30)],
+)
+def test_the_number_tools_take_since(args: dict[str, object], asked: object) -> None:
+    assert history_days(PADDLE_READ, args) == asked
+
+
+@pytest.mark.parametrize("args", [{"since": "1y"}, {"since": 7}, {"days": 7}, {"since": "7d", "x": 1}])
+def test_the_number_tools_refuse_anything_else(args: dict[str, object]) -> None:
+    said = history_days(SUPABASE_READ, args)
+    assert isinstance(said, str)
+    assert said.startswith("Not read: ")
+
+
+def test_every_tool_says_which_arguments_it_takes() -> None:
+    assert '{"pr": 12}' in CONNECTOR_TOOLS[GITHUB_READ].description
+    assert '{"path": "src/app.py"' in CONNECTOR_TOOLS[GITHUB_READ].description
+    for tool in (PADDLE_READ, SUPABASE_READ):
+        assert '{"since": "30d"}' in CONNECTOR_TOOLS[tool].description
+    for spec in CONNECTOR_TOOLS.values():
+        assert "Chairman" not in spec.description
+        assert "Zaaheen" not in spec.description
+
+
+# --- github.read: a pull request or a file ------------------------------------------------------
+
+
+def test_a_pull_request_is_handed_over_with_each_files_change_and_what_was_left_out() -> None:
+    code = Code()
+    text = run(tools(code=code), GITHUB_READ, {"pr": 12})
+    assert code.asked == [("eva", 12)]
+    assert text.startswith(f"Project: Eva ({REPO}), pull request #12: open, from feature/checkout into main")
+    assert "Title: Add checkout" in text
+    assert "--- src/pay.py (modified, +2 -1)\n+a\n-b" in text
+    assert f"[this change was cut at {MAX_PATCH_CHARS} characters]" in text
+    assert ".env (modified, +1 -1): a file that may hold secrets" in text
+    assert "logo.png (added, +0 -0): no change shown" in text
+    assert '{"path": "src/late.py", "ref": "feature/checkout"}' in text
+    assert "Changed files: 4 (all listed)" in text
+
+
+def test_a_cut_description_and_more_files_than_listed_are_said() -> None:
+    text = pull_request_text("Eva", _pr(body="", body_cut=True, changed_files=80))
+    assert "Description (cut short):\n(none)" in text
+    assert "Changed files: 80 (the first 5 listed; the rest are not shown)" in text
+    odd = pull_request_text("Eva", _pr(head="(a branch whose name is not shown)"))
+    assert '{"path": "src/late.py"}' in odd
+
+
+def test_a_file_is_handed_over_or_said_to_be_not_text() -> None:
+    code = Code()
+    text = run(tools(code=code), GITHUB_READ, {"path": "src/app.py", "ref": "dev"})
+    assert code.asked == [("eva", ("src/app.py", "dev"))]
+    assert text == f"Project: Eva ({REPO}), file src/app.py at dev:\nprint(1)\n"
+    cut = CodeFileRead(repo=REPO, path="a.py", text="x", cut=True)
+    assert code_file_text("Eva", cut).endswith(f"[the file was cut at {MAX_CODE_CHARS} characters]")
+    assert "at the main branch" in code_file_text("Eva", cut)
+    binary = CodeFileRead(repo=REPO, path="logo.png", text=None)
+    assert code_file_text("Eva", binary).endswith(
+        "its text is not shown (not text, or larger than an agent may read)."
+    )
+
+
+def test_a_project_without_github_is_told_so() -> None:
+    asks: tuple[dict[str, object], ...] = ({"pr": 1}, {"path": "a.py"})
+    for args in asks:
+        assert "GitHub is not connected for Eva" in run(tools(code=Code(connected=False)), GITHUB_READ, args)
+
+
+def test_a_missing_pull_request_or_file_is_said_and_other_failures_reach_the_door() -> None:
+    missing = Code(error=NetError(NetErrorCode.CLIENT_ERROR, "refused", status=404))
+    assert "GitHub has no such pull request in Eva's repository" in run(
+        tools(code=missing), GITHUB_READ, {"pr": 9}
+    )
+    assert "GitHub has no such file" in run(tools(code=missing), GITHUB_READ, {"path": "nope.py"})
+    down = Code(error=NetError(NetErrorCode.SERVER_ERROR, "down", status=502))
+    with pytest.raises(SourceError):
+        run(tools(code=down), GITHUB_READ, {"pr": 9})
+
+
+def test_without_a_code_reader_only_the_card_works() -> None:
+    reads = tools()
+    assert "Pull requests and files cannot be read here" in run(reads, GITHUB_READ, {"pr": 1})
+    assert "Open issues: 7" in run(reads, GITHUB_READ, {})
+
+
+def test_a_bad_argument_never_reaches_github() -> None:
+    code = Code()
+    assert run(tools(code=code), GITHUB_READ, {"path": ".env"}).startswith("Not read:")
+    assert code.asked == []
+
+
+# --- paddle.read and supabase.read: day by day ------------------------------------------------------
+
+
+def test_the_daily_numbers_come_oldest_first_with_the_days_that_have_none() -> None:
+    kept = Kept(
+        [
+            _row(TODAY, _summary(TODAY, sources=[_revenue(5000_00, 50)])),
+            _row(TODAY - timedelta(days=1), _summary(TODAY - timedelta(days=1))),
+            _row(
+                TODAY - timedelta(days=2),
+                _summary(TODAY - timedelta(days=2), unread=[Unread(title="Revenue", reason="source.auth")]),
+            ),
+            _row(TODAY - timedelta(days=3), {"not": "a summary"}),
+            _row(
+                TODAY - timedelta(days=6),
+                _summary(TODAY - timedelta(days=6), sources=[_revenue(4000_00, 40)]),
+            ),
+            _row(TODAY - timedelta(days=9), _summary(TODAY - timedelta(days=9), sources=[_revenue(1, 1)])),
+        ]
+    )
+    text = run(tools(kept=kept), PADDLE_READ, {"since": "7d"})
+    assert kept.asked == [("eva", TODAY, 8)]
+    lines = text.splitlines()
+    assert lines[0] == (
+        "Project: Eva, Paddle totals as each daily summary kept them, 2026-12-15 to 2026-12-21 "
+        "(oldest first; totals only):"
+    )
+    assert lines[1:] == [
+        "2026-12-15: MRR: USD 4000.00 | Active subscribers: 40",
+        "2026-12-18: that day's summary can no longer be read",
+        "2026-12-19: could not be read (source.auth)",
+        "2026-12-20: no real numbers that day",
+        "2026-12-21: MRR: USD 5000.00 | Active subscribers: 50",
+        "Days with numbers: 2 of the 7 days asked for.",
+    ]
+    assert "USD 0.01" not in text  # older than the window asked for
+
+
+def test_no_kept_summary_says_there_is_no_history() -> None:
+    text = run(tools(kept=Kept([])), SUPABASE_READ, {"since": "30d"})
+    assert text.endswith("no daily summary was kept in those 30 days, so there is no history to compare.")
+
+
+def test_thirty_days_asks_for_at_most_the_stores_limit() -> None:
+    kept = Kept([])
+    run(tools(kept=kept), SUPABASE_READ, {"since": "30d"})
+    assert kept.asked == [("eva", TODAY, 31)]
+
+
+def test_without_kept_summaries_only_the_newest_totals_work() -> None:
+    reads = tools()
+    assert "Day-by-day numbers cannot be read here" in run(reads, PADDLE_READ, {"since": "7d"})
+    assert "MRR: USD 4242.00" in run(reads, PADDLE_READ, {})

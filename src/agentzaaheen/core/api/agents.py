@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.auth import PasskeyError
+from agentzaaheen.core.llm_gateway.model_map import MODELS
 from agentzaaheen.core.policy import (
     AgentControl,
     AgentMcpTools,
@@ -39,12 +40,26 @@ from agentzaaheen.core.policy import (
     RunsReport,
 )
 from agentzaaheen.core.registry.roles import RoleLibrary
+from agentzaaheen.core.sdk import ModelLevel
 from agentzaaheen.core.store import StoreError, WorkspaceRow
 
 _SLUG = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 _TOOL = r"^[A-Za-z0-9_./-]{1,128}$"
 _FINGERPRINT = r"^[0-9a-f]{64}$"
 MAX_CAP_MINOR = 100_000_000  # USD 1,000,000 a month: anything above is a typo
+LOCAL_MODELS = frozenset(entry.model_id for entry in MODELS.values() if not entry.cloud)
+_LEVEL_WORDS = {ModelLevel.SONNET: "Claude Sonnet", ModelLevel.OPUS: "Claude Opus"}
+
+
+def model_warning(card_level: ModelLevel | None, model: str) -> str | None:
+    """A plain warning when the job card asks for a cloud model but the agent runs on a local one."""
+    wanted = _LEVEL_WORDS.get(card_level) if card_level is not None else None
+    if wanted is None or model not in LOCAL_MODELS:
+        return None
+    return (
+        f"Its job card asks for {wanted}, but it runs on {model}, a local model: its work may be weaker "
+        "than the card expects."
+    )
 
 
 class _View(BaseModel):
@@ -114,6 +129,8 @@ class AgentOut(_View):
     spent_minor: int = Field(ge=0)
     newer_version: bool
     tools: tuple[GivenToolOut, ...] = ()  # custom MCP tools given to it
+    # Its job card asks for a stronger model than the one it runs on (agent quality #9): said, never hidden.
+    model_warning: str | None = Field(default=None, max_length=300)
 
 
 class WorkspaceAgentsOut(_View):
@@ -262,6 +279,7 @@ class DashboardAgents:
                 cap_minor=v.agent.cap_minor,
                 spent_minor=v.spent_minor,
                 newer_version=v.newer_version,
+                model_warning=model_warning(self._level(v.agent.role_id), v.agent.model),
                 tools=tuple(
                     GivenToolOut(
                         server_id=g.server_id,
@@ -283,6 +301,10 @@ class DashboardAgents:
             agents=agents,
             switches=True,
         )
+
+    def _level(self, role_id: str) -> ModelLevel | None:
+        pack = self._library.get(role_id)
+        return None if pack is None else pack.level
 
     async def give(self, workspace: WorkspaceRow, role_id: str) -> AgentVerdict:
         """Give the workspace an agent for ``role_id``."""
