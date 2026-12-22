@@ -6,6 +6,7 @@ import { ScanFace, TriangleAlert, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ApiError } from "../api";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, joinWithInvite, onPasskeyAddress } from "../passkey";
 import { BrandMark } from "./ui/BrandMark";
 import { BUTTON_PRIMARY, FIELD, LABEL, NOTE_WARN } from "./ui/controlStyles";
@@ -26,7 +27,7 @@ const JOIN_PROBLEM: Record<string, string> = {
 export function joinProblem(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && JOIN_PROBLEM[code]) ?? "Joining did not work. Please try again.";
+  return (code && JOIN_PROBLEM[code]) ?? notDone(code, "Joining did not work. Please try again.");
 }
 
 // The token from a link's fragment ("#<token>"), or null if there is none.

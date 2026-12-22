@@ -2,6 +2,7 @@ import { Plus, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
 import { ApiError, api, type RepoList } from "../api";
+import { notDone } from "../outerSignIn";
 import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_ALERT } from "./ui/controlStyles";
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
@@ -22,7 +23,7 @@ const REASON: Record<string, string> = {
 
 function said(failure: unknown): string {
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && REASON[code]) ?? "That did not work. Please try again.";
+  return (code && REASON[code]) ?? notDone(code);
 }
 
 interface Props {

@@ -10,6 +10,7 @@ import { CircleHelp, ScanFace, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 
 import { ApiError, api, type AssignInput, type AssignmentsPage, type UnownedItem } from "../api";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { BUTTON_PRIMARY, FIELD, LABEL, NOTE_ALERT, NOTE_PLAIN } from "./ui/controlStyles";
 import { KeyTitle } from "./ui/KeySaved";
@@ -32,7 +33,7 @@ export const ASSIGN_PROBLEM: Record<string, string> = {
 export function assignSaid(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   if (failure instanceof ApiError && failure.code !== null) {
-    return ASSIGN_PROBLEM[failure.code] ?? "That did not work. Try again in a moment.";
+    return ASSIGN_PROBLEM[failure.code] ?? notDone(failure.code, "That did not work. Try again in a moment.");
   }
   return "That did not work. Try again in a moment.";
 }

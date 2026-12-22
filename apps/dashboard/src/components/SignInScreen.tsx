@@ -7,6 +7,7 @@ import { ScanFace, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type PasskeyStatus } from "../api";
+import { notDone } from "../outerSignIn";
 import {
   PASSKEY_PROBLEM,
   PasskeyProblem,
@@ -38,7 +39,7 @@ const SIGN_IN_PROBLEM: Record<string, string> = {
 function explain(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && SIGN_IN_PROBLEM[code]) ?? "Sign-in did not work. Try again.";
+  return (code && SIGN_IN_PROBLEM[code]) ?? notDone(code, "Sign-in did not work. Try again.");
 }
 
 interface Props {

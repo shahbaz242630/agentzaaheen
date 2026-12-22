@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type RoleAdvice, type RoleChoice, type ScoutReport, type ScoutView } from "../api";
 import { ago, centsFrom } from "../format";
+import { notDone } from "../outerSignIn";
 import { BTN, BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
@@ -46,7 +47,7 @@ const REASON: Record<string, string> = {
 };
 
 function reasonWords(code: string | null): string {
-  return (code && REASON[code]) ?? "The scout could not finish. Please try again.";
+  return (code && REASON[code]) ?? notDone(code, "The scout could not finish. Please try again.");
 }
 
 type Step = "connect" | "review" | "choose" | "done";

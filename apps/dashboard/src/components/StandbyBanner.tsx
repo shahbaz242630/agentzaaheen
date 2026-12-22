@@ -6,6 +6,7 @@ import { CircleCheck, CirclePause, Rocket, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ApiError, api, type Standby } from "../api";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { BUTTON_PRIMARY, NOTE_PLAIN, NOTE_WARN } from "./ui/controlStyles";
 
@@ -20,7 +21,7 @@ const PROBLEM: Record<string, string> = {
 function explain(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code !== null ? PROBLEM[code] : undefined) ?? "That did not work. Please try again.";
+  return (code !== null ? PROBLEM[code] : undefined) ?? notDone(code);
 }
 
 export function StandbyBanner() {

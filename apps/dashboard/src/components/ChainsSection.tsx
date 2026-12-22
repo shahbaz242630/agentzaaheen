@@ -13,6 +13,7 @@ import {
   type ReviewOut,
 } from "../api";
 import { ago } from "../format";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { DECISION, VERDICT } from "./ChainResultsPanel";
 import { ChainScheduleControl, scheduleWords } from "./ChainScheduleControl";
@@ -46,7 +47,7 @@ function said(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
   if (code === null) return "That did not work. Please try again.";
-  return REASON[code] ?? `That did not work (${code}). Please try again.`;
+  return REASON[code] ?? notDone(code, `That did not work (${code}). Please try again.`);
 }
 
 const MIN_STEPS = 2;

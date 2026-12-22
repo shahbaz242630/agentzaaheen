@@ -31,6 +31,7 @@ import {
   type SharedMailbox,
   type SharedMailboxes,
 } from "../api";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, markAllWithPasskey, withPasskeyIfNeeded } from "../passkey";
 import { DayPicker } from "./DayPicker";
 import { EmailRetriagePanel } from "./EmailRetriagePanel";
@@ -100,7 +101,7 @@ const MAX_REPLY = 8000;
 
 function said(failure: unknown, otherwise: string): string {
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && REASON[code]) ?? otherwise;
+  return (code && REASON[code]) ?? notDone(code, otherwise);
 }
 
 // A number with its thousands marked: "5,000".

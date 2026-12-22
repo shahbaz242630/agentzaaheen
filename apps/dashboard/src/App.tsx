@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   api,
+  onOuterSignInEnded,
   onSignedOut,
   type ModelChoice,
   type ProjectDetail,
@@ -18,9 +19,11 @@ import { OAuthReturnNote, readOAuthReturn } from "./components/ConnectorsPanel";
 import { CustomizeView } from "./components/CustomizeView";
 import { InviteScreen } from "./components/InviteScreen";
 import { LogsView } from "./components/LogsView";
+import { OuterSignInNotice } from "./components/OuterSignInNotice";
 import { SignInScreen } from "./components/SignInScreen";
 import { StandbyBanner } from "./components/StandbyBanner";
 import { type Tab, TAB_LABEL, WorkspaceView } from "./components/WorkspaceView";
+import { OuterSignInEndedContext, useOuterSignInEnded } from "./outerSignIn";
 import { DEFAULT_SETTINGS, SettingsContext } from "./settings";
 
 type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed" };
@@ -41,7 +44,26 @@ type View =
 // itself failed, in which case the dashboard shows its own "could not load" and any 401 brings sign-in back.
 type Session = "checking" | "open" | "signed_in" | "signed_out" | "ended";
 
+// The whole page, and over it the notice that the outer sign-in has ended. The screens stay mounted under the
+// notice, so nothing typed is lost.
 export function App() {
+  const [outerEnded, setOuterEnded] = useState(false);
+  useEffect(
+    () =>
+      onOuterSignInEnded(() => {
+        setOuterEnded(true);
+      }),
+    [],
+  );
+  return (
+    <OuterSignInEndedContext value={outerEnded}>
+      {outerEnded && <OuterSignInNotice />}
+      <Screens />
+    </OuterSignInEndedContext>
+  );
+}
+
+function Screens() {
   const [session, setSession] = useState<Session>("checking");
   // A fresh dashboard after each sign-in, so it reads everything again.
   const [round, setRound] = useState(0);
@@ -122,6 +144,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
   const [settings, setSettings] = useState<SettingsValues>(DEFAULT_SETTINGS);
 
   const slug = view.kind === "workspace" ? view.slug : null;
+  const outerEnded = useOuterSignInEnded();
 
   // The browser tab carries the product's name too (white label A3).
   useEffect(() => {
@@ -265,7 +288,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
       <p className="text-muted">Loading workspaces…</p>
     ) : workspaces.state === "failed" ? (
       <p role="alert" className="text-alert">
-        Could not load the workspaces. Is the dashboard server running?
+        {outerEnded ? "Could not load the workspaces." : "Could not load the workspaces. Is the dashboard server running?"}
       </p>
     ) : (
       <p className="text-muted">No workspaces yet.</p>

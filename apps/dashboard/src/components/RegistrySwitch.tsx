@@ -16,6 +16,7 @@ import {
 import { useState } from "react";
 
 import type { ItemState, Kind, SwitchRequest } from "../api";
+import { notDone } from "../outerSignIn";
 import { BUTTON, BUTTON_DANGER, BUTTON_PRIMARY, type ChipTone } from "./ui/controlStyles";
 import { Panel } from "./ui/Panel";
 import { StateTag } from "./ui/StateTag";
@@ -65,7 +66,7 @@ const REASON: Record<string, string> = {
 };
 
 export function reason(code: string | null): string {
-  return (code && REASON[code]) ?? "That did not work. Please try again.";
+  return (code && REASON[code]) ?? notDone(code);
 }
 
 export function StatePill({ state }: { state: ItemState }) {

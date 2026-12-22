@@ -29,6 +29,7 @@ import {
   type Folders,
   type LeftLaptop,
 } from "../api";
+import { notDone } from "../outerSignIn";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import {
   BUTTON,
@@ -67,7 +68,7 @@ const REASON: Record<string, string> = {
 export function reasonFor(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return failure.message;
   if (failure instanceof ApiError && failure.code !== null) {
-    return REASON[failure.code] ?? `Refused (${failure.code}).`;
+    return REASON[failure.code] ?? notDone(failure.code, `Refused (${failure.code}).`);
   }
   return "That did not work. Is the dashboard still running?";
 }
