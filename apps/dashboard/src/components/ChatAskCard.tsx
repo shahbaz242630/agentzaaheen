@@ -9,6 +9,7 @@ import { PlugZap, ShieldQuestion } from "lucide-react";
 import { useState } from "react";
 
 import { ApiError, api, type AskAnswer, type ChatAsk, type ChatOpen } from "../api";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { BUTTON, BUTTON_GHOST, BUTTON_PRIMARY } from "./ui/controlStyles";
 
@@ -32,7 +33,7 @@ const STILL_OPEN = new Set(["chat_allow.passkey_failed", "chat_allow.needs_passk
 export function askProblem(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && PROBLEM[code]) ?? "That did not work, so nothing was done. Please try again.";
+  return (code && PROBLEM[code]) ?? notDone(code, "That did not work, so nothing was done. Please try again.");
 }
 
 function stillOpen(failure: unknown): boolean {

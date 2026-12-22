@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import {
+  ApiError,
   api,
   type BoardSummaries,
   type Briefing,
@@ -13,6 +14,7 @@ import {
   type WorkspaceSummaryOn,
 } from "../api";
 import { ago, capWords, explainUnknown, formatValue, money } from "../format";
+import { notDone } from "../outerSignIn";
 import { DEFAULT_SETTINGS, useSettings, usableZone, zoneLabel } from "../settings";
 import { ChangeList, DayPicker, localTime, NoneThatDay, useDays } from "./DayPicker";
 import { LINK_BUTTON } from "./ui/controlStyles";
@@ -501,8 +503,9 @@ export function BriefingsPanel({ onMade }: { onMade: () => void }) {
         );
         onMade();
       },
-      () => {
-        setMaking("Today's summaries could not be made. Is the database running?");
+      (failure: unknown) => {
+        const code = failure instanceof ApiError ? failure.code : null;
+        setMaking(notDone(code, "Today's summaries could not be made. Is the database running?"));
       },
     );
   };

@@ -3,18 +3,20 @@
 Only these fields are ever read: a repository's ``default_branch``, a search's
 ``total_count`` and ``incomplete_results``, and each workflow run's
 ``workflow_id``, ``head_sha``, ``status``, ``conclusion``, ``created_at`` and
-``updated_at``, ``id``, ``event`` and ``head_repository.full_name``. Titles,
+``updated_at``, ``id``, ``event`` and ``head_repository.full_name``. (A pull
+request's own read, ``review.py``, also uses the title and names.) Titles,
 bodies, people's names and commit messages are never touched.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from agentzaaheen.core.sdk import BuildState, SourceError, SourceErrorCode
+from agentzaaheen.core.sdk.code_review import CheckResult
 
 SOURCE = "github"
 
@@ -127,6 +129,37 @@ def _ours(run: Json, repo: str) -> bool:
     return source.lower() == repo.lower()
 
 
+def newest_runs(runs: Iterable[Json], *, per_event: bool = False) -> list[Json]:
+    """Each workflow's newest run; ``per_event``: of each event that started it (push, pull request)."""
+    latest: dict[tuple[int, object], Json] = {}
+    for run in runs:
+        workflow = count(run, "workflow_id"), run.get("event") if per_event else None
+        if workflow not in latest or _order(run) > _order(latest[workflow]):
+            latest[workflow] = run
+    return list(latest.values())
+
+
+def result(run: Json) -> CheckResult:
+    """How one run stands. A status or conclusion we do not know raises: it is never taken as a pass."""
+    status = text(run, "status")
+    if status in _UNFINISHED:
+        return "running"
+    if status != "completed":
+        raise SourceError(SourceErrorCode.UNKNOWN_VALUE, "github sent a run status we do not know")
+    conclusion = text(run, "conclusion")
+    if conclusion == _PASSING:
+        return "passed"
+    if conclusion in _FAILING:
+        return "failed"
+    if conclusion == "cancelled":
+        return "cancelled"
+    if conclusion == "skipped":
+        return "skipped"
+    if conclusion in _NO_VERDICT:
+        return "no_verdict"
+    raise SourceError(SourceErrorCode.UNKNOWN_VALUE, "github sent a run conclusion we do not know")
+
+
 def build(runs: Sequence[Json], repo: str) -> Build:
     """How the main branch builds: each workflow's latest run of ours there decides.
 
@@ -134,32 +167,21 @@ def build(runs: Sequence[Json], repo: str) -> Build:
     any unfinished workflow means it is still running. A pass needs at least one
     workflow that succeeded; all cancelled or skipped is "inconclusive", never a pass.
     """
-    latest: dict[int, Json] = {}
-    for run in runs:
-        if not _ours(run, repo):
-            continue
-        workflow = count(run, "workflow_id")
-        if workflow not in latest or _order(run) > _order(latest[workflow]):
-            latest[workflow] = run
+    latest = newest_runs(run for run in runs if _ours(run, repo))
     if not latest:
         return Build(BuildState.NONE, None, 0, None)
-    head = commit(max(latest.values(), key=_order), "head_sha")
+    head = commit(max(latest, key=_order), "head_sha")
     failing = 0
     running = False
     passed = False
     finished: list[datetime] = []
-    for run in latest.values():
-        status = text(run, "status")
-        if status in _UNFINISHED:
+    for run in latest:
+        ended = result(run)
+        if ended == "running":
             running = True
             continue
-        if status != "completed":
-            raise SourceError(SourceErrorCode.UNKNOWN_VALUE, "github sent a run status we do not know")
-        conclusion = text(run, "conclusion")
-        if conclusion not in {*_FAILING, _PASSING, *_NO_VERDICT}:
-            raise SourceError(SourceErrorCode.UNKNOWN_VALUE, "github sent a run conclusion we do not know")
-        failing += conclusion in _FAILING
-        passed = passed or conclusion == _PASSING
+        failing += ended == "failed"
+        passed = passed or ended == "passed"
         finished.append(time(run, "updated_at"))
     if failing:
         return Build(BuildState.FAILED, head, failing, max(finished))

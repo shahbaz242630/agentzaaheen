@@ -1,3 +1,5 @@
+import { useOuterSignInEnded } from "../../outerSignIn";
+
 interface Props {
   // "pill": the top bar's LIVE, with a slow ring on its dot. "tag": a card's small "live" mark.
   variant?: "pill" | "tag";
@@ -6,7 +8,10 @@ interface Props {
 }
 
 // Says the figures beside it come from a real, connected source. Only show it when that is true.
+// Once the outer sign-in has ended nothing new can be read, so no badge says live.
 export function LiveBadge({ variant = "pill", title = "Live data from a connected source" }: Props) {
+  const ended = useOuterSignInEnded();
+  if (ended) return null;
   if (variant === "tag") {
     return (
       <span

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -15,22 +16,39 @@ from agentzaaheen.core.api.connector_reads import (
     PADDLE_READ,
     SUPABASE_READ,
     ConnectorReads,
+    changes_text,
     code_file_text,
     github_ask,
     history_days,
     pull_request_text,
 )
 from agentzaaheen.core.api.summary import DailySummary, SourceFact, Unread
-from agentzaaheen.core.api.views import Count, Health, Metric, Money
+from agentzaaheen.core.api.views import Count, Health, Metric, Money, Percent, Value
 from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.sdk import ChangedFile, CodeFileRead, PullRequestRead, SourceError
-from agentzaaheen.core.sdk.code_review import MAX_CODE_CHARS, MAX_PATCH_CHARS
+from agentzaaheen.core.sdk.code_review import (
+    MAX_CODE_CHARS,
+    MAX_PATCH_CHARS,
+    CheckResult,
+    PullRequestChecks,
+    WorkflowCheck,
+)
 from agentzaaheen.core.store import SummaryRow, WorkspaceRow
 from tests.unit.test_connector_reads import EVA, WORKSPACE, Cards, call, github_card, paddle_card
 
 NOW = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
 TODAY = NOW.date()
 REPO = "owner/shop"
+SHA = "abc1234" + "0" * 33
+
+
+def _checks(*found: tuple[str, CheckResult], more: int = 0, all_read: bool = True) -> PullRequestChecks:
+    """``found`` listed in the order given, and ``more`` passed ones counted but not listed."""
+    counts = Counter[CheckResult](result for _, result in found)
+    if more:
+        counts["passed"] += more
+    listed = tuple(WorkflowCheck(name=name, result=result) for name, result in found)
+    return PullRequestChecks(commit=SHA, listed=listed, counts=dict(counts), all_read=all_read)
 
 
 def _pr(**more: Any) -> PullRequestRead:
@@ -55,6 +73,7 @@ def _pr(**more: Any) -> PullRequestRead:
                 path="src/late.py", change="modified", additions=1, deletions=1, why_no_patch="over_total"
             ),
         ),
+        "checks": _checks(("CI", "passed")),
         **more,
     }
     return PullRequestRead(**fields)
@@ -227,6 +246,41 @@ def test_a_cut_description_and_more_files_than_listed_are_said() -> None:
     assert '{"path": "src/late.py"}' in odd
 
 
+CHECKS_HEAD = "Checks (GitHub Actions workflows only, the newest run of each, commit abc1234)"
+
+
+def test_a_pull_request_says_how_each_workflow_ended_and_a_total() -> None:
+    found = _checks(
+        ("Lint", "failed"), ("E2E", "running"), ("Old", "cancelled"), ("Odd", "no_verdict"),
+        ("Docs", "skipped"), ('Say "ok": passed', "passed"),
+    )  # fmt: skip
+    text = pull_request_text("Eva", _pr(checks=found))
+    assert (
+        f'{CHECKS_HEAD}:\n- "Lint": failed\n- "E2E": still running\n- "Old": cancelled\n'
+        '- "Odd": finished with no verdict\n- "Docs": skipped\n- "Say \'ok\': passed": passed\n'
+        "Total: 6 runs: 1 passed, 1 failed, 1 cancelled, 1 skipped, 1 finished with no verdict, "
+        "1 still running.\nChanged files:"
+    ) in text
+
+
+def test_checks_that_could_not_be_read_or_do_not_exist_are_never_said_as_passed() -> None:
+    unread = pull_request_text("Eva", _pr(checks=None))
+    assert "its checks could not be read" in unread
+    assert "Title: Add checkout" in unread  # the pull request itself is still handed over
+    none = pull_request_text("Eva", _pr(checks=_checks()))
+    assert f"{CHECKS_HEAD}: no workflow runs found for this commit." in none
+    for text in (unread, none):
+        assert ": passed" not in text
+
+
+def test_workflows_not_listed_or_not_read_are_said() -> None:
+    text = pull_request_text("Eva", _pr(checks=_checks(("CI", "passed"), more=4, all_read=False)))
+    assert "[4 more not listed, counted in the total]\nTotal: 5 runs: 5 passed." in text
+    assert "[not every run was read: a workflow may be missing here]" in text
+    one = pull_request_text("Eva", _pr())
+    assert "Total: 1 run: 1 passed.\nChanged files" in one
+
+
 def test_a_file_is_handed_over_or_said_to_be_not_text() -> None:
     code = Code()
     text = run(tools(code=code), GITHUB_READ, {"path": "src/app.py", "ref": "dev"})
@@ -304,8 +358,51 @@ def test_the_daily_numbers_come_oldest_first_with_the_days_that_have_none() -> N
         "2026-12-20: no real numbers that day",
         "2026-12-21: MRR: USD 5000.00 | Active subscribers: 50",
         "Days with numbers: 2 of the 7 days asked for.",
+        "Change from 2026-12-15 to 2026-12-21, worked out for you:",
+        "- MRR: up by 25%, from USD 4000.00 to USD 5000.00 (last changed 2026-12-21)",
+        "- Active subscribers: up by 25%, from 40 to 50 (last changed 2026-12-21)",
     ]
     assert "USD 0.01" not in text  # older than the window asked for
+
+
+def _days(*values: Value) -> list[tuple[date, list[Metric]]]:
+    return [(date(2026, 1, n), [Metric(label="Thing", value=v)]) for n, v in enumerate(values, start=1)]
+
+
+@pytest.mark.parametrize(
+    ("values", "said"),
+    [
+        (
+            (Count(value=1), Count(value=2), Count(value=2)),
+            "up by 100%, from 1 to 2 (last changed 2026-01-02)",
+        ),
+        ((Count(value=4), Count(value=3)), "down by 25%, from 4 to 3 (last changed 2026-01-02)"),
+        ((Count(value=0), Count(value=3)), "up, from 0 to 3 (last changed 2026-01-02)"),
+        ((Count(value=3), Count(value=3)), "3, the same every day read"),
+        (
+            (Count(value=3), Count(value=1), Count(value=3)),
+            "3 at both ends, but it changed in between (last on 2026-01-03)",
+        ),
+        (
+            (Percent(basis_points=1000), Percent(basis_points=1550)),
+            "up, from 10.00% to 15.50% (last changed 2026-01-02)",
+        ),
+    ],
+)
+def test_the_change_over_the_days_is_worked_out_in_code(values: tuple[Value, ...], said: str) -> None:
+    assert changes_text(_days(*values)) == [
+        f"Change from 2026-01-01 to {date(2026, 1, len(values)).isoformat()}, worked out for you:",
+        f"- Thing: {said}",
+    ]
+
+
+def test_a_number_that_starts_later_says_when_and_unlike_ones_are_never_compared() -> None:
+    days = _days(Count(value=1), Count(value=1), Count(value=1))
+    days[0] = (days[0][0], [])
+    assert changes_text(days)[1] == "- Thing: 1, the same every day read [first kept 2026-01-02]"
+    usd, eur = Money(minor=100, currency="USD"), Money(minor=200, currency="EUR")
+    assert changes_text(_days(usd, eur)) == []
+    assert changes_text(_days(usd)) == []  # one day is no change
 
 
 def test_no_kept_summary_says_there_is_no_history() -> None:

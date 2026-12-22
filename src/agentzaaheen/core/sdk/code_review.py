@@ -10,6 +10,10 @@ The caps are the same for every connector: a patch, a description and a file
 are cut at a fixed length and the shape says so (``cut``), so a model is never
 shown a cut text as if it were whole. Secret files (the SDK's list) are named
 but their patches are never read.
+
+A pull request also carries the results of its automatic checks (one entry per
+workflow, by name and result only, never a log). ``checks`` is ``None`` when
+they could not be read: unknown is said as unknown, never as passed.
 """
 
 from __future__ import annotations
@@ -28,6 +32,8 @@ MAX_BODY_CHARS = 4_000  # of a pull request's description
 MAX_PATCH_CHARS = 6_000  # of one changed file's patch
 MAX_PATCHES_CHARS = 24_000  # of every patch together (about 6k tokens)
 MAX_PR_FILES = 50  # changed files listed; more are counted, not listed
+MAX_CHECKS = 30  # workflows listed with their result; more are counted, not listed
+MAX_CHECK_NAME = 100  # of a workflow's name
 MAX_CODE_CHARS = 12_000  # of one file's text
 MAX_REF_CHARS = 100
 # A branch, tag or commit as git writes them here: no spaces, no "..", no leading "-" or "/".
@@ -35,6 +41,8 @@ _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 
 FileChange = Literal["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]
 PullState = Literal["open", "closed", "merged"]
+# How a workflow's newest run ended. "no_verdict": it finished without judging the code (neutral, stale).
+CheckResult = Literal["passed", "failed", "cancelled", "skipped", "no_verdict", "running"]
 
 
 def is_plain_ref(ref: str) -> bool:
@@ -71,6 +79,22 @@ class ChangedFile(_Shape):
         return self
 
 
+class WorkflowCheck(_Shape):
+    """One workflow's newest run on a commit. ``name`` is untrusted text on one line."""
+
+    name: str = Field(min_length=1, max_length=MAX_CHECK_NAME)
+    result: CheckResult
+
+
+class PullRequestChecks(_Shape):
+    """The workflow runs of a pull request's newest commit, failed ones first."""
+
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    listed: tuple[WorkflowCheck, ...] = Field(max_length=MAX_CHECKS)
+    counts: dict[CheckResult, int]  # every workflow read, listed or not
+    all_read: bool  # False: the commit has more runs than were read, so a workflow may be missing
+
+
 class PullRequestRead(_Shape):
     """One pull request as an agent reads it. Title, description and patches are untrusted text."""
 
@@ -84,6 +108,7 @@ class PullRequestRead(_Shape):
     head: str = Field(max_length=255)
     changed_files: int = Field(ge=0)  # as GitHub counts them (may be more than are listed)
     files: tuple[ChangedFile, ...] = Field(max_length=MAX_PR_FILES)
+    checks: PullRequestChecks | None  # None: they could not be read (never the same as passed)
 
     @model_validator(mode="after")
     def _within_caps(self) -> PullRequestRead:

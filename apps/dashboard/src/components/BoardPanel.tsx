@@ -2,6 +2,7 @@ import { CircleHelp, Lock, MessageSquare, Reply, SquareX } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ApiError, api, type BoardChannel, type BoardMessage } from "../api";
+import { notDone } from "../outerSignIn";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
@@ -35,13 +36,13 @@ function notKept(failure: unknown): string {
     if (failure.code === "board.no_such_message") return "That conversation is no longer on this board.";
     if (failure.status === 503) return "The database did not answer. Is it running?";
   }
-  return "Your reply could not be kept. Please try again.";
+  return notDone(failure instanceof ApiError ? failure.code : null, "Your reply could not be kept. Please try again.");
 }
 
 // A read that fails says so quietly (it is background information, not something to act on now).
 function said(failure: unknown): string {
   if (failure instanceof ApiError && failure.status === 503) return "The database did not answer. Is it running?";
-  return "The messages could not be read. Please try again.";
+  return notDone(failure instanceof ApiError ? failure.code : null, "The messages could not be read. Please try again.");
 }
 
 // Each role's own display name in this project, as the Agents page shows it (role id -> title).

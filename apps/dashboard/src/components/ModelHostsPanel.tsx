@@ -27,6 +27,7 @@ import {
   type ModelJob,
 } from "../api";
 import { ago } from "../format";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import {
   BADGE,
@@ -154,8 +155,9 @@ const PROBLEM: Record<string, string> = {
 
 function explain(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
-  const known = failure instanceof ApiError && failure.code !== null ? PROBLEM[failure.code] : undefined;
-  return known ?? "That did not work. Please try again.";
+  const code = failure instanceof ApiError ? failure.code : null;
+  const known = code !== null ? PROBLEM[code] : undefined;
+  return known ?? notDone(code);
 }
 
 /** The meaning model changed (ADR-046 slice 5): how far the documents are read again. */

@@ -30,10 +30,12 @@ def _serve(seen: list[str]) -> httpx.MockTransport:
             return httpx.Response(
                 200,
                 json={"title": "Fix", "body": "", "state": "open", "base": {"ref": "main"},
-                      "head": {"ref": "fix"}, "changed_files": 0},
+                      "head": {"ref": "fix", "sha": "e" * 40}, "changed_files": 0},
             )  # fmt: skip
         if request.url.path == "/repos/owner/shop/pulls/3/files":
             return httpx.Response(200, json=[])
+        if request.url.path == "/repos/owner/shop/actions/runs":
+            return httpx.Response(200, json={"total_count": 0, "workflow_runs": []})
         if request.url.path == "/repos/owner/shop/contents/a.py":
             content = base64.b64encode(b"x = 1\n").decode()
             return httpx.Response(
@@ -51,6 +53,8 @@ def test_a_pull_request_and_a_file_are_read_with_the_workspaces_key_and_reposito
     found = asyncio.run(reads.code_file(SHOP, "a.py", None))
     assert pr is not None
     assert (pr.repo, pr.number, pr.title) == ("owner/shop", 3, "Fix")
+    assert pr.checks is not None  # read with the same key; this commit has no runs
+    assert pr.checks.counts == {}
     assert found is not None
     assert found.text == "x = 1\n"
     assert seen[0] == "/repos/owner/shop/pulls/3 Bearer github_pat"

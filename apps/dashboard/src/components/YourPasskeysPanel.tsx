@@ -20,6 +20,7 @@ import { useEffect, useState } from "react";
 
 import { ApiError, api, type OwnPasskey, type PasskeysPage } from "../api";
 import { ago, formatWhen } from "../format";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, addPasskeyHere, removePasskey, thisDevicePasskey } from "../passkey";
 import { useSettings } from "../settings";
 import { BUTTON, BUTTON_DANGER, BUTTON_GHOST, BUTTON_PRIMARY, FIELD, LABEL, NOTE_WARN } from "./ui/controlStyles";
@@ -47,7 +48,7 @@ const PROBLEM: Record<string, string> = {
 export function passkeysProblem(failure: unknown): string {
   if (failure instanceof PasskeyProblem) return PASSKEY_PROBLEM[failure.reason];
   const code = failure instanceof ApiError ? failure.code : null;
-  return (code && PROBLEM[code]) ?? "That did not work. Please try again.";
+  return (code && PROBLEM[code]) ?? notDone(code);
 }
 
 // A sensible name for a new passkey on this device, from what the browser says about it. Only a starting

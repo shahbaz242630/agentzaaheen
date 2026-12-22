@@ -25,6 +25,7 @@ import {
   type Lessons,
 } from "../api";
 import { formatWhen } from "../format";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, acceptLessonWithPasskey } from "../passkey";
 import { Panel } from "./ui/Panel";
 import {
@@ -75,7 +76,7 @@ export function lessonProblem(failure: unknown, otherwise = "That did not work. 
   if (failure.code !== null && failure.code in REASON) return REASON[failure.code] ?? otherwise;
   if (failure.status === 403) return REASON["lesson.not_allowed"] ?? otherwise;
   if (failure.status === 404) return REASON["lesson.unknown"] ?? otherwise;
-  return otherwise;
+  return notDone(failure.code, otherwise);
 }
 
 // A member (403), a server without lessons yet (404) or one started without the database: nothing to show at all,

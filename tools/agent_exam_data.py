@@ -38,7 +38,7 @@ from agentzaaheen.core.sdk import (
     SourceErrorCode,
     Trust,
 )
-from agentzaaheen.core.sdk.code_review import ChangedFile
+from agentzaaheen.core.sdk.code_review import ChangedFile, PullRequestChecks, WorkflowCheck
 from agentzaaheen.core.store import AgentChain, ChainState, SummaryRow, WorkspaceRow
 
 DAYS = 30
@@ -136,10 +136,17 @@ def _added(text: str) -> str:
     return "\n".join([f"@@ -0,0 +1,{len(lines)} @@", *(f"+{line}" for line in lines)])
 
 
+# Both made-up pull requests passed their one workflow (a planted problem is for the reviewer to find).
+_PASSED = PullRequestChecks(
+    commit="a" * 40, listed=(WorkflowCheck(name="Tests", result="passed"),), counts={"passed": 1},
+    all_read=True,
+)  # fmt: skip
+
+
 def _pull(number: int, title: str, body: str, head: str, files: tuple[ChangedFile, ...]) -> PullRequestRead:
     return PullRequestRead(
         repo=REPO, number=number, title=title, body=body, body_cut=False, state="open", base="main",
-        head=head, changed_files=len(files), files=files,
+        head=head, changed_files=len(files), files=files, checks=_PASSED,
     )  # fmt: skip
 
 

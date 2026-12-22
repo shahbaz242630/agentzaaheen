@@ -24,6 +24,7 @@ import { useEffect, useState } from "react";
 
 import { ApiError, api, type CustomPluginsPage, type FileKind, type PluginReview, type PluginSummary } from "../api";
 import { ago } from "../format";
+import { notDone } from "../outerSignIn";
 import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { mcpProblem } from "./McpPanel";
 import { BUTTON, BUTTON_GHOST, NOTE_WARN } from "./ui/controlStyles";
@@ -71,7 +72,7 @@ export function pluginProblem(failure: unknown): string {
     const known = REFUSED[failure.code];
     if (known !== undefined) return known;
   }
-  return "That didn't work. Try again in a moment.";
+  return notDone(failure instanceof ApiError ? failure.code : null, "That didn't work. Try again in a moment.");
 }
 
 function plural(count: number, one: string): string {

@@ -4,7 +4,11 @@
 
 - ``pull_request(n)``: the pull request (its title, description, state and
   branches) and its changed files with their patches (``/pulls/{n}`` and
-  ``/pulls/{n}/files``, one page of :data:`~agentzaaheen.core.sdk.code_review.MAX_PR_FILES`);
+  ``/pulls/{n}/files``, one page of :data:`~agentzaaheen.core.sdk.code_review.MAX_PR_FILES`),
+  and how each GitHub Actions workflow ended on its newest commit
+  (``/actions/runs?head_sha=...``, the Actions: read permission every key has).
+  Checks that cannot be read never lose the pull request: ``checks`` is then
+  ``None``, "could not be read";
 - ``file(path, ref)``: one file's text at a branch, tag or commit (the main
   branch when no ref is given).
 
@@ -17,6 +21,7 @@ file list but its patch is never kept, and it is never read as a file.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Literal
 from urllib.parse import quote
 
@@ -37,11 +42,16 @@ from agentzaaheen.core.sdk import (
 )
 from agentzaaheen.core.sdk.code_review import (
     MAX_BODY_CHARS,
+    MAX_CHECK_NAME,
+    MAX_CHECKS,
     MAX_CODE_CHARS,
     MAX_PATCH_CHARS,
     MAX_PATCHES_CHARS,
     MAX_PR_FILES,
     MAX_TITLE_CHARS,
+    CheckResult,
+    PullRequestChecks,
+    WorkflowCheck,
 )
 from agentzaaheen.plugins.connectors.github import mapping
 from agentzaaheen.plugins.connectors.github.files import decoded
@@ -49,6 +59,9 @@ from agentzaaheen.plugins.connectors.github.mapping import Json
 
 _CHANGES = frozenset({"added", "removed", "modified", "renamed", "copied", "changed", "unchanged"})
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+RUNS_PER_PAGE = 100  # GitHub's most: enough for every workflow's newest run on one commit
+# The order results are listed in: what needs a look first, so a cut list never hides a failure.
+_RESULTS: tuple[CheckResult, ...] = ("failed", "running", "cancelled", "no_verdict", "skipped", "passed")
 NOT_SHOWN_BRANCH = "(a branch whose name is not shown)"
 
 
@@ -69,6 +82,13 @@ def _branch(found: Json, key: str) -> str:
     """The branch name a pull request names (``base`` or ``head``), or a fixed word when it is odd."""
     ref = mapping.obj(found.get(key), f"pull request {key}").get("ref")
     return ref if isinstance(ref, str) and is_plain_ref(ref) else NOT_SHOWN_BRANCH
+
+
+def _workflow_name(run: Json) -> str:
+    """A workflow's name on one line, printable characters only, cut: people wrote it."""
+    name = run.get("name")
+    words = "".join(c if c.isprintable() else " " for c in name) if isinstance(name, str) else ""
+    return " ".join(words.split())[:MAX_CHECK_NAME] or "(no name)"
 
 
 class GitHubCode:
@@ -100,12 +120,38 @@ class GitHubCode:
                 head=_branch(found, "head"),
                 changed_files=mapping.count(found, "changed_files"),
                 files=_files(mapping.objects(listed, "file list")),
+                checks=await self._checks(found),
             )
         except ValidationError:
             raise _bad("pull request").at(f"GET {where}") from None
         except SourceError as exc:
             exc.at(f"GET {where}")
             raise
+
+    async def _checks(self, pull: Json) -> PullRequestChecks | None:
+        """Each workflow's newest run on the pull request's newest commit; ``None`` if that cannot be read."""
+        try:
+            sha = mapping.commit(mapping.obj(pull.get("head"), "pull request head"), "sha")
+            page = await self._http.get_json(
+                f"/repos/{self._repo}/actions/runs", {"head_sha": sha, "per_page": str(RUNS_PER_PAGE)}
+            )
+            runs = mapping.objects(page.get("workflow_runs"), "workflow_runs")
+            if any(mapping.commit(run, "head_sha") != sha for run in runs):
+                raise _bad("list of workflow runs")  # another commit's results are never this one's
+            # Per event: a pass on the push must not hide a failure on the pull request's own run.
+            found = [
+                WorkflowCheck(name=_workflow_name(run), result=mapping.result(run))
+                for run in mapping.newest_runs(runs, per_event=True)
+            ]
+            found.sort(key=lambda check: (_RESULTS.index(check.result), check.name))
+            return PullRequestChecks(
+                commit=sha,
+                listed=tuple(found[:MAX_CHECKS]),
+                counts=dict(Counter(check.result for check in found)),
+                all_read=mapping.count(page, "total_count") <= len(runs),
+            )
+        except SourceError:  # refused, down or an odd answer: the pull request is still worth reading
+            return None
 
     async def file(self, path: str, ref: str | None) -> CodeFileRead:
         """One file's text at ``ref`` (the main branch when ``None``); ``text`` is ``None`` if not text."""

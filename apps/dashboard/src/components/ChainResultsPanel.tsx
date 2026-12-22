@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type EarlierRound, type ReviewOut } from "../api";
 import { ago } from "../format";
+import { notDone } from "../outerSignIn";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
@@ -25,7 +26,7 @@ const REASON: Record<string, string> = {
 function said(failure: unknown): string {
   const code = failure instanceof ApiError ? failure.code : null;
   if (code === null) return "That did not work. Please try again.";
-  return REASON[code] ?? `That did not work (${code}). Please try again.`;
+  return REASON[code] ?? notDone(code, `That did not work (${code}). Please try again.`);
 }
 
 // The reviewer's verdict as a label, and its colour.

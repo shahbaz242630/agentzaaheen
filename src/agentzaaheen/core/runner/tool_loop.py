@@ -56,7 +56,17 @@ Rules held in code, not by asking nicely:
   ``[n]`` is always the n-th link of the finding's evidence. Claims with no
   number at all (two or more links) are kept with a plain note that they are
   not tied to sources one by one: a note, not a refusal, so a useful answer
-  from a small local model is not lost after two tries.
+  from a small local model is not lost after two tries. Numbers are read as
+  the model wrote its sources line: by the labels it put before the links
+  (``[2] https://...``) when they fit the text, else by place, a link listed
+  twice keeping both places. So our own clean-up never moves a claim to another link.
+- **A price stands on its own source.** An amount of money on a line with
+  source numbers that none of those sources shows, while another page opened
+  in this run does, sends the answer back once (``loop.wrong_source``) with
+  the amount and the right number
+  (:mod:`~agentzaaheen.core.runner.source_prices`). It never fails a run: if
+  the fault stays, or no later try is usable, the answer is kept and the
+  finding names the amounts whose source number may be wrong.
 - **No links in the text.** A link written in the answer text is removed
   (it counts only on the ``sources`` line) and the finding says how many.
 - **Strong needs checking.** A line that rates a claim strong must cite a
@@ -119,7 +129,14 @@ from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import brief_text
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
-from agentzaaheen.core.runner.shape import AgentFailedError, CheckedModel, Shape, ShapeRefusal
+from agentzaaheen.core.runner.shape import (
+    MAX_RETRIES,
+    AgentFailedError,
+    CheckedModel,
+    Shape,
+    ShapeRefusal,
+)
+from agentzaaheen.core.runner.source_prices import MARKER, SourcePrices, hint, marker_numbers
 from agentzaaheen.core.sdk import (
     DataClass,
     Evidence,
@@ -210,10 +227,13 @@ MAX_BODY = 20_000  # a finding's body (FindingDraft's limit), notes included
 WEB_READ = "web.read"  # the tool that opens a page: what "strong" may rest on (tools.dashboard_web's)
 WEB_SEARCH = "web.search"  # our own web search (tools.dashboard_web's)
 NO_PAGE_OPENED = f"No page was opened with {WEB_READ}: these claims rest on search excerpts only."
-# A claim's source numbers: [1], [2, 3] or [1][2]. Four digits ([2026]) are a year, not a source.
-_MARKER = re.compile(r"\[\s*(\d{1,3}(?:\s*,\s*\d{1,3})*)\s*\]")
+FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
+TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
+_TEAM = re.compile(r"\bteam\b", re.IGNORECASE)
+# The label a model may put before a link on its sources line: "[2] https://..." or "2. https://...".
+_LABEL = re.compile(r"(?:\[(\d{1,2})\]|(?<!\d)(\d{1,2})[.):])[ \t:]*<?\Z")
+_UNMARK = re.compile(r"[ \t]*" + MARKER.pattern)  # a source marker and the spaces before it
 # A link written in the text: markdown "[words](link)" keeps its words; a bare link goes.
-_UNMARK = re.compile(r"[ \t]*" + _MARKER.pattern)  # a source marker and the spaces before it
 _MD_LINK = re.compile(r"\[([^\]\n]*)\]\(\s*(?:https?://|www\.)[^)\s]*\s*\)", re.IGNORECASE)
 _BARE_LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"'`)\]]+", re.IGNORECASE)
 _POINT = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+\S", re.MULTILINE)  # a bullet or numbered line
@@ -288,15 +308,30 @@ class Answer:
         return (self, *self.more)
 
 
-def _numbers(found: re.Match[str]) -> list[int]:
-    return [int(n) for n in found.group(1).split(",")]
-
-
 def unlinked(text: str) -> tuple[str, int]:
     """``text`` with every link written in it taken out, and how many were."""
     text, named = _MD_LINK.subn(r"\1", text)
     text, bare = _BARE_LINK.subn("", text)
     return text, named + bare
+
+
+def source_numbers(listed: str, links: Sequence[str], text: str) -> dict[int, str]:
+    """What each number in ``text`` points at, as the model wrote its sources line.
+
+    ``links`` are the line's links in order, one for each link in ``listed`` (a repeated one stays). The
+    labels before them count when every link has its own and they cover the numbers used; else the places.
+    """
+    said: list[int] = []
+    start = 0
+    for found in _URL.finditer(listed):
+        label = _LABEL.search(listed[start : found.start()])
+        if label is not None:
+            said.append(int(label.group(1) or label.group(2)))
+        start = found.end()
+    used = {n for found in MARKER.finditer(text) for n in marker_numbers(found)}
+    if len(said) == len(links) == len(set(said)) and used <= set(said):
+        return dict(zip(said, links, strict=True))
+    return dict(enumerate(links, start=1))
 
 
 def cited(body: str, sources: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
@@ -305,7 +340,7 @@ def cited(body: str, sources: tuple[str, ...]) -> tuple[str, tuple[str, ...], tu
     With no number in the text, one link backs every claim; two or more are kept with a note that
     the claims are not tied to them one by one (kept, so the answer is not lost).
     """
-    used = sorted({n for found in _MARKER.finditer(body) for n in _numbers(found)})
+    used = sorted({n for found in MARKER.finditer(body) for n in marker_numbers(found)})
     if not used:
         if len(sources) > 1:
             return body, sources, ("These claims are not tied to their sources one by one.",)
@@ -313,17 +348,17 @@ def cited(body: str, sources: tuple[str, ...]) -> tuple[str, tuple[str, ...], tu
     renumber = {old: new for new, old in enumerate(used, start=1)}
 
     def again(found: re.Match[str]) -> str:
-        return "[" + ", ".join(str(renumber[n]) for n in dict.fromkeys(_numbers(found))) + "]"
+        return "[" + ", ".join(str(renumber[n]) for n in dict.fromkeys(marker_numbers(found))) + "]"
 
     notes: list[str] = []
     points = _POINT.findall(body)
-    bare = [line for line in body.splitlines() if _POINT.match(line) and not _MARKER.search(line)]
+    bare = [line for line in body.splitlines() if _POINT.match(line) and not MARKER.search(line)]
     if points and bare:
         notes.append(f"{len(bare)} of {len(points)} points name no source.")
     left_out = len(sources) - len(used)
     if left_out:
         notes.append(f"{left_out} listed link(s) that no claim cites were left out.")
-    return _MARKER.sub(again, body), tuple(sources[n - 1] for n in used), tuple(notes)
+    return MARKER.sub(again, body), tuple(sources[n - 1] for n in used), tuple(notes)
 
 
 def unchecked_strong(body: str, sources: Sequence[str], opened: frozenset[str]) -> int:
@@ -332,7 +367,9 @@ def unchecked_strong(body: str, sources: Sequence[str], opened: frozenset[str]) 
     for line in body.splitlines():
         if not _STRONG.search(line):
             continue
-        behind = [sources[n - 1] for m in _MARKER.finditer(line) for n in _numbers(m) if n <= len(sources)]
+        behind = [
+            sources[n - 1] for m in MARKER.finditer(line) for n in marker_numbers(m) if n <= len(sources)
+        ]
         sites = {(urlsplit(url).hostname or "").removeprefix("www.") for url in behind}
         read = {url.rstrip("/") for url in opened} & {url.rstrip("/") for url in behind}
         if not read and len(sites) < 2:  # two different sites
@@ -401,6 +438,8 @@ class StepShape:
         seat: BoardSeat = SYSTEM_SEAT,
         handed_customer_side: bool = False,
         page_first: bool = False,
+        prices: SourcePrices | None = None,
+        price_asked: bool = False,
     ) -> None:
         self._tools = tools
         self._seen = seen
@@ -408,13 +447,31 @@ class StepShape:
         # A research run that opened no page yet: its first answer goes back once while calls are left.
         self._page_first = page_first
         self.asked_for_page = False  # it was sent back for that (never twice in one run)
+        self._prices = prices or SourcePrices()  # the amounts the run's pages showed
+        self.asked_for_source = price_asked  # sent back for a price's source number (once in one run)
+        self._wrong: list[str] = []  # what to tell the model about the prices of the answer being checked
+        self._kept: Answer | None = None  # the answer sent back only for that: used if no later try is
+        self._tries = 0
         self._shown = tuple(reversed(board))  # numbered oldest first, as the model was shown them
         self._seat = seat
         # Its words may hold customer text: what it was shown on the board, or what a chain handed it.
         self._tainted = handed_customer_side or any(m.customer_side for m in board)
 
     def check(self, answer: str) -> Call | Answer:
-        """The step, checked by code; a :class:`ShapeRefusal` says what was wrong."""
+        """The step, checked by code; a :class:`ShapeRefusal` says what was wrong.
+
+        An answer sent back only for a price's source number is kept, with its note, when the last try
+        is refused too: that check never costs a run its answer.
+        """
+        self._tries += 1
+        try:
+            return self._checked(answer)
+        except ShapeRefusal:
+            if self._kept is None or self._tries <= MAX_RETRIES:
+                raise
+            return self._kept
+
+    def _checked(self, answer: str) -> Call | Answer:
         blocks = _BLOCK.findall(answer)
         if len(blocks) != 1:
             raise ShapeRefusal("loop.one_block", "write exactly one ```tool block or one ```answer block.")
@@ -462,34 +519,45 @@ class StepShape:
             )
         if sum(1 for part in parts if _BOARD.search(part)) > 1:
             raise ShapeRefusal("loop.many_boards", "write at most one board: line in the whole answer.")
+        self._wrong = []
         many = len(parts) > 1
         found = [self._one(part, n if many else 0) for n, part in enumerate(parts, start=1)]
         board = next((a.board for a in found if a.board is not None), None)
-        return replace(found[0], board=board, more=tuple(replace(a, board=None) for a in found[1:]))
+        whole = replace(found[0], board=board, more=tuple(replace(a, board=None) for a in found[1:]))
+        if self._wrong and not self.asked_for_source:
+            self.asked_for_source = True
+            self._kept = whole
+            raise ShapeRefusal(
+                "loop.wrong_source",
+                f"a price has the wrong source number. {'. '.join(self._wrong)}. Give the whole answer again "
+                "with each price's number pointing at the page that shows it.",
+            )
+        return whole
 
     def _one(self, body: str, number: int) -> Answer:
         """One finding of the answer; a refusal names it (``finding 2: ...``) when there are several."""
         try:
-            return self._finding_of(body)
+            return self._finding_of(body, number)
         except ShapeRefusal as refusal:
             if not number:
                 raise
             raise ShapeRefusal(refusal.code, f"finding {number}: {refusal.tell}") from None
 
-    def _finding_of(self, body: str) -> Answer:
+    def _finding_of(self, body: str, number: int) -> Answer:
         title = _TITLE.search(body)
         if title is None or not 1 <= len(title.group(1)) <= 120:  # the finding's title limit
             raise ShapeRefusal("loop.bad_title", "start the answer with 'title:' and at most 120 characters.")
         found = _SOURCES.search(body)
         listed = found.group(1) if found else ""
-        sources = tuple(dict.fromkeys(self._as_shown(u.rstrip(".,;:")) for u in _URL.findall(listed)))
+        links = [self._as_shown(u.rstrip(".,;:")) for u in _URL.findall(listed)]
+        sources = tuple(dict.fromkeys(links))
         if not sources and listed.strip().lower() not in {"none", ""}:
             raise ShapeRefusal(
                 "loop.bad_sources",
                 f"list sources as https links separated by commas, or 'none'.{self._links_shown()}",
             )
-        links = set(self._links())
-        unseen = [s for s in sources if s not in links]
+        shown = set(self._links())
+        unseen = [s for s in sources if s not in shown]
         if unseen:
             raise ShapeRefusal(
                 "loop.unseen_source",
@@ -517,13 +585,23 @@ class StepShape:
         unlinked_marks = 0
         if not sources and not _URL.search(self._seen):
             text, unlinked_marks = _UNMARK.subn("", text)
-        if any(not 1 <= n <= len(sources) for m in _MARKER.finditer(text) for n in _numbers(m)):
+        points_at = source_numbers(listed, links, text)
+        if any(n not in points_at for m in MARKER.finditer(text) for n in marker_numbers(m)):
             raise ShapeRefusal(
                 "loop.bad_marker",
                 f"each [n] must be the number of a link on your sources line ([1] is the first); "
-                f"you listed {len(sources)}. Fix the numbers or the sources line.{self._links_shown()}",
+                f"you listed {len(links)}. Fix the numbers or the sources line.{self._links_shown()}",
             )
+        wrong = self._prices.misplaced(text, points_at)
+        self._wrong += [(f"finding {number}: " if number else "") + hint(w) for w in wrong]
+        # From the model's own numbers to each link's place among the sources (every link once).
+        text = MARKER.sub(
+            lambda m: f"[{', '.join(str(sources.index(points_at[n]) + 1) for n in marker_numbers(m))}]", text
+        )
         body, kept, notes = cited(text[:MAX_BODY], sources)
+        if wrong:
+            named = ", ".join(w.said for w in wrong)
+            notes = (*notes, f"The source number may be wrong for {named}: another page opened shows it.")
         if removed:
             taken = f"{removed} link(s) written in the text were taken out: links count only as sources."
             notes = (taken, *notes)
@@ -837,6 +915,8 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         "When your sources line is none, write no numbers like [1] at all. "
         "List only links a claim uses, at most "
         f"{MAX_SOURCES}. Never write a link in the answer text: links go only on the sources line.\n"
+        "When you list plans, prices or options from a page, include every one it shows, or say which you "
+        "left out.\n"
         "Checking: a search result's short excerpt is a lead, not proof. Rate a claim strong only if a page "
         f"you opened with {WEB_READ} confirms it, or links from two or more different sites you cite "
         "confirm it; otherwise call it weak or unconfirmed. Anything serious (legal, financial, security, "
@@ -911,6 +991,8 @@ class ToolLoopWork:
         seen, calls = "", 0
         read: list[str] = []  # the tools that answered, in order: evidence when there is no address
         opened: set[str] = set()  # the pages web.read opened in this run: what "strong" may rest on
+        prices = SourcePrices()  # the amounts each page showed: a price's source number is checked
+        price_asked = False  # its answer was sent back once for a price's source number: never again
         research = researches(specs)
         asked_for_page = False  # its answer was sent back once for opening no page: never again
         while True:
@@ -922,14 +1004,22 @@ class ToolLoopWork:
                 seat=ticket.seat,
                 handed_customer_side=self.customer_side_input,
                 page_first=research and not opened and not asked_for_page,
+                prices=prices,
+                price_asked=price_asked,
             )
             step = await _asked(ticket.model, talk, shape)
             asked_for_page = asked_for_page or shape.asked_for_page
+            price_asked = shape.asked_for_source
             if isinstance(step, Answer):
                 posts = (step.board,) if step.board is not None else ()
                 answers = step.findings
                 if research and not opened and not step.declined:  # kept anyway: asked once, or no calls left
                     answers = tuple(replace(a, notes=(*a.notes, NO_PAGE_OPENED)) for a in answers)
+                if FINDINGS_READ in specs and FINDINGS_READ not in read and not step.declined:
+                    answers = tuple(
+                        replace(a, notes=(*a.notes, TEAM_UNREAD)) if _TEAM.search(a.body) else a
+                        for a in answers
+                    )
                 found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
                 return AgentResult(findings=found, messages=posts, declined=step.declined)
             calls += 1
@@ -941,6 +1031,9 @@ class ToolLoopWork:
                 read.append(step.tool)
                 if step.tool == WEB_READ and isinstance(url := step.args.get("url"), str):
                     opened.add(url)
+                    prices.opened(url, said.text)
+                else:
+                    prices.answered(said.text)
             reply = (
                 said.text if said.allowed else f"The call was refused ({said.reason}). Do not try it again."
             )
