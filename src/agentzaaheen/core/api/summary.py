@@ -20,7 +20,7 @@ no links.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -490,6 +490,7 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     keys: Sequence[str] = (),
     claude: Sequence[str] = (),
     stops: Sequence[str] = (),
+    board: Mapping[str, str] | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """The Board's morning message: a title and its lines (one per workspace, worst first), no links.
 
@@ -498,7 +499,8 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     ``llm_gateway.claude_lines`` from fixed templates; both come right after the count line, keys first.
     ``stops`` are the stop switches that are on (:func:`stop_lines`): they come first of all.
     The email line (:func:`email_line`) comes after them; a project it covers leaves its emails out
-    of its own line, so nothing is said twice.
+    of its own line, so nothing is said twice. ``board`` is what the Board decided by itself, in words
+    (``board_digest.digest_text``), by project address: a line right under that project's own.
     """
     title = f"Agent Zaaheen briefing, {day.strftime('%a')} {day.day} {day.strftime('%b')}"
     lines: list[str] = []
@@ -523,11 +525,14 @@ def briefing(  # noqa: PLR0913  # the summaries, the day and time, then each kin
     used = sum(_bytes(line) for line in lines) + _bytes(end)
     for index, summary in enumerate(_worst_first(summaries)):
         line = f"{summary.name}: {first_line(summary, inbox=not _reported(summary))}"
-        if used + _bytes(line) > MAX_MESSAGE_BYTES - 60:  # room left for the "more" line
+        said = (board or {}).get(summary.workspace)
+        own = [line] if said is None else [line, f"{summary.name}, Board approvals: {said}"]
+        size = sum(_bytes(part) for part in own)
+        if used + size > MAX_MESSAGE_BYTES - 60:  # room left for the "more" line
             lines.append(f"... and {_count(len(summaries) - index, 'more project')}.")
             break
-        lines.append(line)
-        used += _bytes(line)
+        lines.extend(own)
+        used += size
     lines.append(end)
     return title, tuple(lines)
 

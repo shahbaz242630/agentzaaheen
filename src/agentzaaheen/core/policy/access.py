@@ -227,12 +227,14 @@ class Operation(StrEnum):
     ACCEPT_UNTRUSTED_LESSON = "accept_untrusted_lesson"
     # ADR-051 slice 1: a workspace's "Board approvals" switch. Switching it on, raising its daily cap, or
     # putting a kind back on its list lets a model decide for the owner: the owner's alone, with their
-    # passkey. Switching it off or lowering the cap only takes that away: an admin's or the owner's, one
-    # click.
+    # passkey. Switching it off, lowering the cap or taking a kind off only takes that away: an admin's or
+    # the owner's, one click.
     BOARD_ON = "board_on"
     RAISE_BOARD_CAP = "raise_board_cap"
     BOARD_OFF = "board_off"
     LOWER_BOARD_CAP = "lower_board_cap"
+    TAKE_BOARD_KIND_OFF = "take_board_kind_off"
+    PUT_BOARD_KIND_BACK = "put_board_kind_back"
 
 
 REDUCES_RISK = frozenset(
@@ -315,6 +317,7 @@ REDUCES_RISK = frozenset(
         # The Board switched off, or allowed fewer decisions a day: results wait for a person again.
         Operation.BOARD_OFF,
         Operation.LOWER_BOARD_CAP,
+        Operation.TAKE_BOARD_KIND_OFF,  # that kind of work waits for a person again
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
@@ -381,6 +384,7 @@ def _rules() -> dict[Operation, Rule]:
         Operation.ACCEPT_UNTRUSTED_LESSON,  # a reviewer's words become advice agents read (ADR-050 slice 2)
         Operation.BOARD_ON,  # a model may decide for the owner (ADR-051)
         Operation.RAISE_BOARD_CAP,  # more decisions a day by the Board (ADR-051)
+        Operation.PUT_BOARD_KIND_BACK,  # the Board decides a kind of work again (ADR-051)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     # Who is an admin or owner is the owner's to say (ADR-042 §2), with their passkey either way.

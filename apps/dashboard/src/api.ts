@@ -456,7 +456,8 @@ export type ChainResults = z.infer<typeof ChainResults>;
 // A project's "Board approvals" switch (ADR-051 slice 1): when on, the Board accepts a chain result by itself
 // only when code says it may (reviewer Ready with no points, no customer data, every check passed), or sends one
 // that needs changes back to its agent (twice at most), at most `daily_cap` decisions a day (`accepted_today`
-// counts both). Switching on is the owner's, with a passkey; an owner or admin switches it off with one click.
+// counts both). `kinds`: each kind of work the Board can decide, and whether it may here. Switching on, a higher
+// limit or a kind put back is the owner's, with a passkey; an owner or admin does the opposite with one click.
 // `week` is this week's measure: who closed what, and what still waits.
 export const BoardApprovals = z.strictObject({
   on: z.boolean(),
@@ -465,6 +466,11 @@ export const BoardApprovals = z.strictObject({
   claude_key: z.boolean(),
   may_switch_on: z.boolean(),
   may_switch_off: z.boolean(),
+  may_raise_cap: z.boolean(),
+  may_lower_cap: z.boolean(),
+  kinds: z.array(z.strictObject({ kind: z.string(), on: z.boolean() })),
+  may_put_kind_back: z.boolean(),
+  may_take_kind_off: z.boolean(),
   changed_at: time.nullable(),
   week: z.strictObject({
     since: z.string(),
@@ -476,9 +482,11 @@ export const BoardApprovals = z.strictObject({
   }),
 });
 export type BoardApprovals = z.infer<typeof BoardApprovals>;
+// What a person changes; anything left out stays as it is.
 export interface BoardSwitch {
-  on: boolean;
+  on?: boolean;
   daily_cap?: number;
+  kinds?: Record<string, boolean>;
 }
 
 // The bell: ended tasks not seen yet, in every workspace this person may see. `task` is its first words.
@@ -2410,8 +2418,8 @@ export const api = {
     (await postJson(`${workspacePath(slug)}/email-settings/options`, lists, PasskeyOptions)).options,
   saveEmailSettings: (slug: string, lists: TriageLists, credential?: unknown) =>
     postJson(`${workspacePath(slug)}/email-settings`, { ...lists, credential }, EmailSettings),
-  // A project's Board approvals switch (POSTs: they name the person). Switching on answers
-  // `board.needs_passkey` until Windows Hello signs exactly that change; switching off needs none.
+  // A project's Board approvals (POSTs: they name the person). Switching on, a higher limit or a kind put back
+  // answers `board.needs_passkey` until Windows Hello signs exactly that change; the opposite needs none.
   boardApprovals: (slug: string) => postJson(`${workspacePath(slug)}/board-approvals/read`, {}, BoardApprovals),
   boardApprovalsOptions: async (slug: string, change: BoardSwitch) =>
     (await postJson(`${workspacePath(slug)}/board-approvals/options`, change, PasskeyOptions)).options,

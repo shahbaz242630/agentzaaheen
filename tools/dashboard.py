@@ -1906,6 +1906,7 @@ def _summaries(  # noqa: PLR0913  # the options, the database, the facts' source
         board=True,  # Mondays: the board's week and the Secretary's minutes (F14 slice 3)
         inbox=inbox,  # a connected mailbox's emails by class (ADR-045 E3)
         email_report=email_report,  # each morning's email report on the workspace's board (8 Dec 2026)
+        board_digest=LaptopBoardApprovals(switches, clock=clock).digest,  # what the Board decided (ADR-051)
     )
 
 

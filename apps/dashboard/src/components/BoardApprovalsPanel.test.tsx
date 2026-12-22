@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BoardApprovals, ProjectSummary } from "../api";
-import { BoardApprovalsCard, BoardApprovalsPanel, weekWords } from "./BoardApprovalsPanel";
+import { BoardApprovalsCard, BoardApprovalsPanel, weekWords, whyNotLimit } from "./BoardApprovalsPanel";
 
 // Made-up projects and numbers only.
 const BASE = "/api/workspaces/eva/board-approvals";
@@ -15,6 +15,11 @@ const state = (changes: Partial<BoardApprovals> = {}): BoardApprovals => ({
   claude_key: true,
   may_switch_on: true,
   may_switch_off: true,
+  may_raise_cap: true,
+  may_lower_cap: true,
+  kinds: [{ kind: "chain_result", on: true }],
+  may_put_kind_back: true,
+  may_take_kind_off: true,
   changed_at: null,
   week: { since: "2026-12-14", by_board: 3, by_people: 1, waiting: 2, share_without_person: 0.75, email_replies_by_people: 4 },
   ...changes,
@@ -190,6 +195,124 @@ describe("BoardApprovalsCard", () => {
     render(<BoardApprovalsCard slug="eva" name="Eva" />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Board approvals need the database.");
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+  });
+});
+
+describe("the daily limit", () => {
+  const field = () => screen.findByRole("spinbutton", { name: "Daily limit for Eva" });
+  const saveButton = () => screen.getByRole("button", { name: "Save the daily limit for Eva" });
+
+  it("is raised with the passkey and sends only the limit", async () => {
+    const get = windowsHello();
+    const fetch = serve({
+      [`${BASE}/read`]: [[200, state({ on: true })]],
+      [BASE]: [
+        [409, { detail: "board.needs_passkey" }],
+        [200, state({ on: true, daily_cap: 40 })],
+      ],
+      [`${BASE}/options`]: [[200, { options: { challenge: "abc" } }]],
+    });
+    render(<BoardApprovalsCard slug="eva" name="Eva" />);
+    const input = await field();
+    expect(input).toHaveValue(10);
+    expect(saveButton()).toBeDisabled(); // nothing to save yet
+    await userEvent.clear(input);
+    await userEvent.type(input, "40");
+    await userEvent.click(saveButton());
+    expect(await screen.findByText("Up to 40 a day; 0 today.")).toBeInTheDocument();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(posts(fetch).slice(1)).toEqual([
+      { path: BASE, body: { daily_cap: 40 } },
+      { path: `${BASE}/options`, body: { daily_cap: 40 } },
+      { path: BASE, body: { daily_cap: 40, credential: SIGNED } },
+    ]);
+  });
+
+  it("is lowered at once, with no passkey", async () => {
+    const get = windowsHello();
+    serve({ [`${BASE}/read`]: [[200, state({ may_raise_cap: false })]], [BASE]: [[200, state({ daily_cap: 5 })]] });
+    render(<BoardApprovalsCard slug="eva" name="Eva" />);
+    const input = await field();
+    await userEvent.clear(input);
+    await userEvent.type(input, "5{Enter}");
+    expect(await screen.findByText("Up to 5 a day; 0 today.")).toBeInTheDocument();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("keeps what was typed when the save is refused", async () => {
+    serve({ [`${BASE}/read`]: [[200, state()]], [BASE]: [[409, { detail: "board.not_allowed" }]] });
+    render(<BoardApprovalsCard slug="eva" name="Eva" />);
+    const input = await field();
+    await userEvent.clear(input);
+    await userEvent.type(input, "5{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only the owner can let the Board do more");
+    expect(input).toHaveValue(5);
+  });
+
+  it("cannot be changed by a member", async () => {
+    serve({ [`${BASE}/read`]: [[200, state({ may_raise_cap: false, may_lower_cap: false })]] });
+    render(<BoardApprovalsCard slug="eva" name="Eva" />);
+    expect(await field()).toBeDisabled();
+    expect(screen.getByText("Only an owner or admin can change the limit.")).toBeInTheDocument();
+  });
+
+  it("says why a number cannot be saved", () => {
+    for (const bad of ["", "-1", "2.5", "201", "1e2"]) {
+      expect(whyNotLimit(state(), bad)).toBe("Enter a whole number from 0 to 200.");
+    }
+    expect(whyNotLimit(state(), "10")).toBe("");
+    expect(whyNotLimit(state(), "0")).toBeNull();
+    expect(whyNotLimit(state(), "200")).toBeNull();
+    expect(whyNotLimit(state({ may_raise_cap: false }), "11")).toBe("Only the owner can raise the limit.");
+    expect(whyNotLimit(state({ may_lower_cap: false }), "9")).toBe("Only an owner or admin can lower the limit.");
+  });
+});
+
+describe("the kinds of work", () => {
+  const LABEL = { name: "The Board may decide chain results for Eva" };
+  const off = [{ kind: "chain_result", on: false }];
+
+  it("are taken off with one click, no passkey", async () => {
+    const get = windowsHello();
+    const fetch = serve({
+      [`${BASE}/read`]: [[200, state({ may_put_kind_back: false })]],
+      [BASE]: [[200, state({ may_put_kind_back: false, kinds: off })]],
+    });
+    render(<BoardApprovalsCard slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("switch", LABEL));
+    await waitFor(() => {
+      expect(screen.getByRole("switch", LABEL)).toHaveAttribute("aria-checked", "false");
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(posts(fetch)[1]).toEqual({ path: BASE, body: { kinds: { chain_result: false } } });
+    // An admin may take it off, but only the owner puts it back.
+    expect(screen.getByRole("switch", LABEL)).toBeDisabled();
+    expect(screen.getByText("Only the owner can put a kind of work back.")).toBeInTheDocument();
+  });
+
+  it("are put back with the owner's passkey", async () => {
+    const get = windowsHello();
+    const fetch = serve({
+      [`${BASE}/read`]: [[200, state({ kinds: off })]],
+      [BASE]: [
+        [409, { detail: "board.needs_passkey" }],
+        [200, state()],
+      ],
+      [`${BASE}/options`]: [[200, { options: { challenge: "abc" } }]],
+    });
+    render(<BoardApprovalsCard slug="eva" name="Eva" />);
+    await userEvent.click(await screen.findByRole("switch", LABEL));
+    await waitFor(() => {
+      expect(screen.getByRole("switch", LABEL)).toHaveAttribute("aria-checked", "true");
+    });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(posts(fetch).at(-1)).toEqual({ path: BASE, body: { kinds: { chain_result: true }, credential: SIGNED } });
+  });
+
+  it("cannot be taken off by a member", async () => {
+    serve({ [`${BASE}/read`]: [[200, state({ may_take_kind_off: false })]] });
+    render(<BoardApprovalsCard slug="eva" name="Eva" />);
+    expect(await screen.findByRole("switch", LABEL)).toBeDisabled();
   });
 });
 

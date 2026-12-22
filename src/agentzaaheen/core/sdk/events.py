@@ -957,10 +957,11 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "board_switched": LogEvent(
         "info",
-        what="A change of the Board approvals switch of a project ended as {verdict} (switch {setting}, up "
+        what="A change of the Board approvals of a project ended as {verdict} (switch {setting}, up "
         "to {count} a day).",
-        why="Switching on or raising the daily cap is the owner's, with a passkey; switching off or lowering "
-        "it is an admin's or the owner's. The audit log keeps the same decision.",
+        why="Switching on, raising the daily cap or putting a kind of work back is the owner's, with a "
+        "passkey; switching off, lowering the cap or taking a kind off is an admin's or the owner's. The "
+        "audit log keeps the same decision.",
     ),
     "chain_result_decided": LogEvent(
         "info",

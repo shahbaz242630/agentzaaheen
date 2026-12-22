@@ -4,20 +4,22 @@
   chain result (its switch and cap, the reviews, our customers' names, the stop
   switches, the audit log), each behind the workspace's wall.
 - :class:`LaptopBoardApprovals`: a project's "Board approvals" switch for the
-  dashboard's routes; switching on is signed with the person's own passkey and
-  refused while no Claude key is saved.
+  dashboard's routes; switching on, a higher cap or a kind put back is signed
+  with the person's own passkey, and switching on is refused while no Claude
+  key is saved. It also reads the morning briefing's Board part (slice 3).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from uuid import UUID
 
+from agentzaaheen.core.api.board_digest import BoardDigest, read_board_digest
 from agentzaaheen.core.llm_gateway.route import NameSource
 from agentzaaheen.core.policy import AuditDraft, Principal
 from agentzaaheen.core.policy.board_approvals import BoardApprovals, BoardVerdict, BoardView
-from agentzaaheen.core.store import ChainReviews
+from agentzaaheen.core.store import ChainReviews, WorkspaceRow
 from agentzaaheen.core.store.board_settings import BoardSettingsRows
 from agentzaaheen.core.store.switches import EngagedSwitch
 from tools.dashboard_switches import LAPTOP_TENANT, LaptopSwitches
@@ -66,25 +68,39 @@ class LaptopBoardApprovals:
             db, LAPTOP_TENANT, passkeys=self._switches, key_saved=self._key_saved, clock=self._clock
         )
 
+    async def digest(self, workspace: WorkspaceRow, since: datetime) -> BoardDigest | None:
+        """What the Board did in a workspace since ``since``; ``None``: off, or nothing happened."""
+        scope = (await self._switches.database()).scoped(LAPTOP_TENANT, workspace.workspace_id)
+        return await read_board_digest(scope, since=since, now=self._clock())
+
     async def read(self, workspace_id: UUID, principal: Principal) -> BoardView:
         """The switch and the measure."""
         return await (await self._control()).read(workspace_id, principal)
 
-    async def options(self, workspace_id: UUID, *, on: bool, daily_cap: int) -> dict[str, object]:
-        """Windows Hello options for exactly this switch."""
-        return await (await self._control()).options(workspace_id, on=on, daily_cap=daily_cap)
-
-    async def change(  # the workspace, the switch, the cap, the signature and who
+    async def options(
         self,
         workspace_id: UUID,
         *,
-        on: bool,
+        on: bool | None,
         daily_cap: int | None,
+        kinds: Mapping[str, bool] | None,
+    ) -> dict[str, object]:
+        """Windows Hello options for exactly this change."""
+        control = await self._control()
+        return await control.options(workspace_id, on=on, daily_cap=daily_cap, kinds=kinds)
+
+    async def change(  # noqa: PLR0913  # the workspace, each part of the change, the signature and who
+        self,
+        workspace_id: UUID,
+        *,
+        on: bool | None,
+        daily_cap: int | None,
+        kinds: Mapping[str, bool] | None,
         credential: dict[str, object] | None,
         principal: Principal,
     ) -> BoardVerdict:
-        """Keep this switch, if this person may."""
+        """Keep this change, if this person may."""
         control = await self._control()
         return await control.change(
-            workspace_id, on=on, daily_cap=daily_cap, credential=credential, principal=principal
+            workspace_id, on=on, daily_cap=daily_cap, kinds=kinds, credential=credential, principal=principal
         )

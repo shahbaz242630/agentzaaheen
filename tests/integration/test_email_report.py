@@ -24,7 +24,8 @@ import asyncpg
 import pytest
 
 from agentzaaheen.core.api.email_morning import EmailReporting
-from agentzaaheen.core.api.email_report import DETAIL_MARK, public_part
+from agentzaaheen.core.api.email_report import BOARD_MARK, DETAIL_MARK, public_part
+from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Ledger
 from agentzaaheen.core.policy.reply_names import ReplyNames, ReplyNamesState
 from agentzaaheen.core.store import (
     EMAIL_REPORT,
@@ -37,8 +38,10 @@ from agentzaaheen.core.store import (
     StoreError,
     WorkspaceRow,
 )
+from agentzaaheen.core.store.board_settings import BOARD_ACTOR, BoardChange, BoardSettings, BoardSettingsRows
 from agentzaaheen.core.store.email_report import EmailReportRows
 from agentzaaheen.core.store.email_triage import EmailTriageRows
+from tests.fixtures.principals import OWNER
 from tests.integration.conftest import ScratchDb, connect_as, open_db, run
 from tests.integration.test_email_sends import (
     NEXT_DOOR,
@@ -51,6 +54,7 @@ from tests.integration.test_email_sends import (
     _workspaces,  # noqa: F401  # the autouse fixture: the tenant and both workspaces exist first
 )
 from tests.integration.test_email_triage_store import classified
+from tests.integration.test_policy_ledger import draft
 
 DUBAI = ZoneInfo("Asia/Dubai")
 AT = NOW + timedelta(hours=1)  # the report is made after the emails were read and sorted
@@ -151,6 +155,47 @@ def test_the_next_report_starts_where_the_last_one_ended(test_db: ScratchDb) -> 
             # for the same window as "new", never a running total (V1-REVIEW item 6)
             assert (fact.new, fact.severe, fact.high, fact.other, fact.waiting) == (0, 0, 0, 0, 0)
             assert len(await board.newest(10)) == 2
+
+    run(body())
+
+
+def test_the_report_says_what_the_board_decided_since_the_last_one_for_owners_and_admins(
+    test_db: ScratchDb,
+) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            await _reader(db)
+            on = BoardChange(True, 25, (), OWNER.actor, NOW, step_up_at=NOW)
+            ledger = Ledger(db, TENANT)
+            switched = await BoardSettingsRows(db.scoped(TENANT, SHOP)).change(
+                on, before=BoardSettings(), audit=ledger.chained(draft(0))
+            )
+            assert switched
+            for hours, code in ((-30, "board.stopped"), (0, "board.not_ready"), (0, "board.decided")):
+                await ledger.record(
+                    AuditDraft(
+                        at=NOW + timedelta(hours=hours),
+                        actor=BOARD_ACTOR,
+                        action="board.skipped",
+                        outcome=AuditOutcome.DENY,
+                        reason_code=code,
+                        correlation_id=uuid4(),
+                        project_id=SHOP,
+                    )
+                )
+            await _reporting(db).morning(SHOP_ROW, day=AT.date(), zone=DUBAI, start=START)
+            [post] = await Board(db.scoped(TENANT, SHOP)).newest(10)
+            _, mark, said = post.body.partition(BOARD_MARK)
+            assert mark
+            assert "1 went to a person: the reviewer did not call it ready (1)." in said
+            assert "a stop switch" not in said  # before the last day
+            assert BOARD_MARK not in public_part(post.body)[0]
+            tomorrow = AT + timedelta(days=1)  # nothing since the last report: nothing said
+            await _reporting(db, tomorrow).morning(
+                SHOP_ROW, day=tomorrow.date(), zone=DUBAI, start=START + timedelta(days=1)
+            )
+            newest, _ = await Board(db.scoped(TENANT, SHOP)).newest(10)
+            assert BOARD_MARK not in newest.body
 
     run(body())
 

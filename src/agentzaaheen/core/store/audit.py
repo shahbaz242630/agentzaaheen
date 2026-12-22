@@ -39,6 +39,12 @@ WHERE tenant_id = $1 AND project_id = $2 AND action = 'run.start' AND outcome = 
 ORDER BY seq
 LIMIT $6
 """
+# How many entries of these actions one workspace has since a moment, by reason (the Board's digest).
+_REASONS = """
+SELECT reason_code, count(*) AS entries FROM agentzaaheen.audit_log
+WHERE tenant_id = $1 AND project_id = $2 AND action = ANY($3::text[]) AND at >= $4
+GROUP BY reason_code ORDER BY entries DESC, reason_code
+"""
 # The newest entry of one action in one workspace (the customer-name check's last fill, G24).
 _NEWEST = """
 SELECT tenant_id, seq, at, actor, action, outcome, reason_code, correlation_id, project_id, target_ref,
@@ -126,6 +132,15 @@ class AuditRows:
         async with self._scope.connection() as conn:
             rows = await conn.fetch(_SKIPPED, self._tenant, project_id, list(reasons), start, end, limit)
         return [(r["reason_code"], r["role"]) for r in rows]
+
+    async def reasons(
+        self, project_id: UUID, actions: Sequence[str], since: datetime
+    ) -> list[tuple[str, int]]:
+        """``(reason, how many)`` of one workspace's entries of ``actions`` since ``since``, most first."""
+        require_aware(since)
+        async with self._scope.connection() as conn:
+            rows = await conn.fetch(_REASONS, self._tenant, project_id, list(actions), since)
+        return [(r["reason_code"], int(r["entries"])) for r in rows]
 
     async def newest(self, project_id: UUID, action: str) -> AuditRow | None:
         """The newest entry of ``action`` in one workspace, or ``None`` if there is none."""

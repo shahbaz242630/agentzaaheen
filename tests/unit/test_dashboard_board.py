@@ -88,12 +88,12 @@ def test_the_switch_goes_to_the_rules_with_the_key_check(monkeypatch: Any) -> No
         return "view"
 
     async def options(
-        self: BoardApprovals, workspace_id: UUID, *, on: bool, daily_cap: int
+        self: BoardApprovals, workspace_id: UUID, *, on: bool, daily_cap: int, kinds: Any
     ) -> dict[str, object]:
-        return {"on": on, "cap": daily_cap}
+        return {"on": on, "cap": daily_cap, "kinds": kinds}
 
     async def change(self: BoardApprovals, workspace_id: UUID, **kw: Any) -> BoardVerdict:
-        seen.append(kw["daily_cap"])
+        seen.append((kw["daily_cap"], kw["kinds"]))
         return BoardVerdict.SAVED
 
     monkeypatch.setattr(BoardApprovals, "read", read)
@@ -103,9 +103,13 @@ def test_the_switch_goes_to_the_rules_with_the_key_check(monkeypatch: Any) -> No
 
     async def go() -> None:
         assert await board.read(SPACE, ADMIN) == "view"  # type: ignore[comparison-overlap]
-        assert await board.options(SPACE, on=True, daily_cap=25) == {"on": True, "cap": 25}
-        verdict = await board.change(SPACE, on=False, daily_cap=10, credential=None, principal=ADMIN)
+        kinds = {"chain_result": False}
+        signs = await board.options(SPACE, on=True, daily_cap=25, kinds=None)
+        assert signs == {"on": True, "cap": 25, "kinds": None}
+        verdict = await board.change(
+            SPACE, on=False, daily_cap=10, kinds=kinds, credential=None, principal=ADMIN
+        )
         assert verdict is BoardVerdict.SAVED
 
     asyncio.run(go())
-    assert seen == [True, 10]
+    assert seen == [True, (10, {"chain_result": False})]

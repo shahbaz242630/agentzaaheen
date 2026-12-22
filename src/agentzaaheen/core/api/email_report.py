@@ -9,15 +9,18 @@ read from the stored emails, never a body, and no model reads or writes any of i
   drafts waiting for approval and how old the oldest is, the sends that went out
   or failed, and how the mailbox stands (last read, needs reconnecting);
 - whether replies are held (the customer-name list, :mod:`~agentzaaheen.core.policy.reply_names`);
+- what the Board decided by itself since the last report, when it is switched on
+  (:mod:`~agentzaaheen.core.api.board_digest`);
 - the L3 and L4 emails still waiting for a person, oldest first, at most ten per
   mailbox: class, when it came, the sender's address and the subject cut short.
 
 :func:`report_text` words it. Everything before :data:`DETAIL_MARK` is counts and
-our own words; the waiting emails come after it. Their senders and subjects are
+our own words (the Board's part under its own :data:`BOARD_MARK`); the waiting
+emails come after it. Their senders and subjects are
 an outsider's words (``customer-pii``, untrusted): :func:`clean` strips control
 and format characters and anything that looks like markup, and the page shows
 them as plain text only. :func:`public_part` is what everyone in the workspace
-may read; the part after the mark is for owners and admins (as the drafts page).
+may read; the part after either mark is for owners and admins (as the drafts page).
 
 :func:`inbox_of` turns the report into the summary's :class:`InboxFact`, so the
 briefing's email line (counts and workspace names only, for the phone) and the
@@ -34,6 +37,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
+from agentzaaheen.core.api.board_digest import BoardDigest, digest_text
 from agentzaaheen.core.api.summary import InboxFact
 from agentzaaheen.core.store import MAX_REPORT_CHARS
 
@@ -52,6 +56,10 @@ HIDDEN_NOTE = (
     "Which emails wait, with their senders and subjects, is shown to owners and admins "
     "(Show the waiting emails)."
 )
+# The line that starts the Board's part, for owners and admins too (ADR-051 decision 9); long for the same
+# reason. It comes before DETAIL_MARK, so what everyone may read ends at whichever comes first.
+BOARD_MARK = "What the Board decided by itself, and what it left to a person (for owners and admins only):"
+BOARD_HIDDEN_NOTE = "What the Board decided by itself is shown to owners and admins."
 _TAG = re.compile(r"<[^<>]{0,200}>")
 _CODE = r"^[a-z0-9_]+(\.[a-z0-9_]+)*$"
 _HOLD_WORDS: dict[str, str] = {
@@ -118,6 +126,7 @@ class EmailReport(_View):
     made_at: AwareDatetime
     hold: str = Field(pattern=r"^(ready|confirmed_none|off|empty|unreadable)$")
     sections: tuple[MailboxSection, ...] = Field(min_length=1, max_length=MAX_MAILBOXES)
+    board: BoardDigest | None = None  # the Board is off here, or did nothing: nothing is said
 
     @property
     def held(self) -> bool:
@@ -220,6 +229,8 @@ def _text(report: EmailReport, zone: ZoneInfo, shown: Sequence[int]) -> str:
     for section in report.sections:
         parts.append("\n".join(_counts(section, report.made_at, zone)))
     parts.append(_HOLD_WORDS[report.hold])
+    if report.board is not None:
+        parts.append(f"{BOARD_MARK}\n{digest_text(report.board, last='email report')}")
     waiting = [
         "\n".join(_waiting_lines(section, n, zone))
         for section, n in zip(report.sections, shown, strict=True)
@@ -247,10 +258,13 @@ def report_text(report: EmailReport, zone: ZoneInfo) -> str:
 
 def public_part(body: str) -> tuple[str, bool]:
     """What everyone in the workspace may read, and whether a part for owners and admins was cut off."""
-    head, mark, _ = body.partition(DETAIL_MARK)
-    if not mark:
+    notes = [
+        note for mark, note in ((BOARD_MARK, BOARD_HIDDEN_NOTE), (DETAIL_MARK, HIDDEN_NOTE)) if mark in body
+    ]
+    if not notes:
         return body, False
-    return f"{head.rstrip()}\n\n{HIDDEN_NOTE}", True
+    head = body.partition(BOARD_MARK)[0].partition(DETAIL_MARK)[0]
+    return "\n\n".join([head.rstrip(), *notes]), True
 
 
 def inbox_of(report: EmailReport) -> InboxFact:
@@ -273,6 +287,8 @@ def inbox_of(report: EmailReport) -> InboxFact:
 
 
 __all__ = [
+    "BOARD_HIDDEN_NOTE",
+    "BOARD_MARK",
     "CLASSES",
     "DETAIL_MARK",
     "HIDDEN_NOTE",

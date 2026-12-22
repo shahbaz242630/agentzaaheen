@@ -46,6 +46,7 @@ OWNER_ONLY = {
     Operation.ACCEPT_UNTRUSTED_LESSON,  # a Board reviewer's words become advice agents read (ADR-050)
     Operation.BOARD_ON,  # a model may decide for the owner (ADR-051)
     Operation.RAISE_BOARD_CAP,  # more Board decisions a day (ADR-051)
+    Operation.PUT_BOARD_KIND_BACK,  # the Board decides a kind of work again (ADR-051)
 }
 
 
@@ -407,11 +408,11 @@ def test_the_board_only_decides_chain_results_from_the_system(operation: Operati
 
 
 def test_the_board_switch_is_the_owners_with_a_passkey_and_anyone_running_the_place_switches_it_off() -> None:
-    for op in (Operation.BOARD_ON, Operation.RAISE_BOARD_CAP):
+    for op in (Operation.BOARD_ON, Operation.RAISE_BOARD_CAP, Operation.PUT_BOARD_KIND_BACK):
         assert ACCESS[op] == Rule(Role.OWNER, step_up=True)
         assert not authorize(Role.ADMIN, op, Channel.DASHBOARD, step_up_at=FRESH, now=NOW).allowed
         assert not authorize(Role.OWNER, op, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
-    for op in (Operation.BOARD_OFF, Operation.LOWER_BOARD_CAP):
+    for op in (Operation.BOARD_OFF, Operation.LOWER_BOARD_CAP, Operation.TAKE_BOARD_KIND_OFF):
         assert ACCESS[op] == Rule(Role.ADMIN, step_up=False)
         assert authorize(Role.ADMIN, op, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed
         assert not authorize(Role.MEMBER, op, Channel.DASHBOARD, step_up_at=None, now=NOW).allowed

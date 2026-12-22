@@ -16,11 +16,13 @@ the times below are their defaults:
    gets its morning email report on its own board, once a day
    (``core.api.email_morning``); its counts become the summary's inbox, and the
    briefing's one email line (counts and workspace names only).
-2. **07:00, brief:** one Board message is built from today's summaries, saved,
-   then sent to the Chairman's phone through ntfy. If it cannot be sent, why
-   is saved and it is tried again every 15 minutes that day. Once it is
-   sent, the briefing's Healthchecks check is pinged (``--briefing-ping-env``),
-   so a briefing that never arrives (the laptop was off) alerts the phone too.
+2. **07:00, brief:** one Board message is built from today's summaries, with
+   what the Board decided by itself since the last briefing in each project
+   where it is switched on (ADR-051), saved, then sent to the Chairman's phone
+   through ntfy. If it cannot be sent, why is saved and it is tried again
+   every 15 minutes that day. Once it is sent, the briefing's
+   Healthchecks check is pinged (``--briefing-ping-env``), so a briefing
+   that never arrives (the laptop was off) alerts the phone too.
 
 A dashboard started later the same day catches up once, and says it is late.
 Nothing here asks a model, switches anything on or spends.
@@ -40,6 +42,7 @@ from pydantic import SecretStr, ValidationError
 
 from agentzaaheen.core.api import Portfolio
 from agentzaaheen.core.api.agents import WorkspaceAgentsOut
+from agentzaaheen.core.api.board_digest import BoardDigest, digest_text
 from agentzaaheen.core.api.summary import (
     MAX_MISSED,
     AgentsFact,
@@ -114,6 +117,9 @@ Inbox = Callable[[WorkspaceRow, datetime], Awaitable[InboxFact | None]]
 # on its board once a day, and returned in counts; None when the workspace has no connected mailbox.
 EmailMorning = Callable[[WorkspaceRow, date, ZoneInfo, datetime], Awaitable[InboxFact | None]]
 
+# What the Board did by itself in a workspace since a time (ADR-051); None: off there, or nothing happened.
+BoardDigests = Callable[[WorkspaceRow, datetime], Awaitable[BoardDigest | None]]
+
 
 class AlertLog:
     """The phone alerts the uptime watcher sent, by project, kept in memory since the dashboard started.
@@ -184,6 +190,7 @@ class LaptopSummaries:
         board: bool = False,
         inbox: Inbox | None = None,
         email_report: EmailMorning | None = None,
+        board_digest: BoardDigests | None = None,
     ) -> None:
         self._control = control
         self._portfolio = portfolio
@@ -207,6 +214,7 @@ class LaptopSummaries:
         self._board = board
         self._inbox = inbox
         self._email_report = email_report  # when given, it makes the inbox counts (and the report)
+        self._board_digest = board_digest
         self._gathered: date | None = None
         self._next_try: datetime | None = None
         self._task: asyncio.Task[None] | None = None
@@ -501,6 +509,28 @@ class LaptopSummaries:
         ]
         return stop_lines(facts, self._schedule.zone)
 
+    async def _board_lines(self, control: SummaryControl, due: Plan) -> dict[str, str]:
+        """What the Board decided since the last briefing, in words, by project address.
+
+        Since the last one that reached the owner (sent, or kept on the dashboard for want of a phone
+        topic): one that never arrived is covered again. Left out: the Board is off there, or did nothing.
+        """
+        if self._board_digest is None:
+            return {}
+        rows = await control.briefings(until=due.day - timedelta(days=1), days=7)
+        reached = [r.made_at for r in rows if r.state == "sent" or r.reason == NO_TOPIC]
+        since = reached[0] if reached else rows[-1].made_at if rows else due.window_start
+        said: dict[str, str] = {}
+        for workspace in self._directory.all():
+            try:
+                digest = await self._board_digest(workspace, since)
+            except StoreError as exc:  # never "nothing happened" when it could not be read
+                said[workspace.slug] = f"could not be read ({exc.code.value})."
+                continue
+            if digest is not None:
+                said[workspace.slug] = digest_text(digest, last="briefing")
+        return said
+
     async def _claude_lines(self) -> tuple[str, ...]:
         """The Board's Claude lines; if they cannot be read, the briefing says so (never left out)."""
         if self._claude is None:
@@ -526,6 +556,7 @@ class LaptopSummaries:
                 keys=key_lines(self._key_dates, due.day),
                 claude=await self._claude_lines(),
                 stops=await self._stop_lines(),
+                board=await self._board_lines(control, due),
             )
             await control.open_briefing(due.day, title=title, message="\n".join(lines))
         saved = (await control.briefings(until=due.day, days=1))[0]
