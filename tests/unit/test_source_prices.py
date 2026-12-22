@@ -25,7 +25,9 @@ from agentzaaheen.core.runner.tool_loop import (
     FINDINGS_READ,
     TEAM_FIRST,
     TEAM_LEFT_OUT,
+    TEAM_TELL,
     TEAM_UNREAD,
+    TEAM_UNTOLD,
     WEB_READ,
     WEB_SEARCH,
     Answer,
@@ -330,6 +332,22 @@ def test_an_answer_that_still_leaves_the_team_out_is_kept_and_says_so() -> None:
     found, model = run([SALES, SALES], TeamDoor(), ASKS_TEAM)
     assert len(model.told) == 2
     assert f"({TEAM_LEFT_OUT})" in found.findings[0].body
+
+
+def test_an_answer_that_looked_but_does_not_say_what_the_team_found_goes_back_once() -> None:
+    look = _call(FINDINGS_READ, '{"days": 30}')
+    found, model = run([look, SALES, WITH_TEAM], TeamDoor(), ASKS_TEAM)
+    assert model.told[2] == TEAM_TELL
+    assert "The team found nothing" in found.findings[0].body
+    assert TEAM_UNTOLD not in found.findings[0].body
+
+    found, model = run([look, SALES, SALES], TeamDoor(), ASKS_TEAM)  # never a third time: a note instead
+    assert len(model.told) == 3
+    assert f"({TEAM_UNTOLD})" in found.findings[0].body
+
+    found, model = run([look, SALES], TeamDoor(), "What changed in sales?")  # nobody asked for it
+    assert len(model.told) == 2
+    assert TEAM_UNTOLD not in found.findings[0].body
 
 
 def test_an_answer_sent_back_to_look_is_kept_when_no_later_one_is_usable() -> None:
