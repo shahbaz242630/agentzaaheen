@@ -15,12 +15,15 @@ from uuid import UUID
 
 import pytest
 
+from agentzaaheen.core.api.findings_reads import FINDINGS_READ_SPEC
 from agentzaaheen.core.policy.board import SYSTEM_SEAT
 from agentzaaheen.core.runner.agent import AgentResult
 from agentzaaheen.core.runner.door import ToolAnswer, wrapped
 from agentzaaheen.core.runner.shape import CheckedModel, ShapeRefusal, refusal_words
 from agentzaaheen.core.runner.source_prices import MAX_NAMED, SourcePrices
 from agentzaaheen.core.runner.tool_loop import (
+    FINDINGS_READ,
+    TEAM_UNREAD,
     WEB_READ,
     WEB_SEARCH,
     Answer,
@@ -266,14 +269,39 @@ class Door:
         return ToolAnswer(allowed=True, text=wrapped(f"tool:{tool}", text))
 
 
-def run(replies: Sequence[str]) -> tuple[AgentResult, Scripted]:
+def run(replies: Sequence[str], door: Door | None = None) -> tuple[AgentResult, Scripted]:
     model = Scripted(replies)
     ticket = SimpleNamespace(
-        model=CheckedModel(model, role="research", run_id="r"), door=Door(), pack={}, board=(),
+        model=CheckedModel(model, role="research", run_id="r"), door=door or Door(), pack={}, board=(),
         seat=SYSTEM_SEAT,
         lessons=(), past=(), started_at=datetime(2026, 12, 22, tzinfo=UTC), run_id=UUID(int=1),
     )  # fmt: skip
     return asyncio.run(ToolLoopWork("research", "Compare prices.").run(ticket)), model  # type: ignore[arg-type]
+
+
+class TeamDoor(Door):
+    """A run that may read the team's findings."""
+
+    tools = (FINDINGS_READ_SPEC,)
+
+    async def use(self, tool: str, args: Mapping[str, object], *, target: object = None) -> ToolAnswer:
+        return ToolAnswer(allowed=True, text=wrapped(f"tool:{tool}", "no findings"))
+
+
+@pytest.mark.parametrize(
+    ("opened", "body", "noted"),
+    [
+        (False, "The team found nothing new.", True),
+        (True, "The team found nothing new.", False),
+        (False, "Sales are up.", False),
+    ],
+)
+def test_words_about_the_team_without_its_findings_are_said_to_rest_on_nothing(
+    opened: bool, body: str, noted: bool
+) -> None:
+    replies = [_call(FINDINGS_READ, "{}")] if opened else []
+    found, _ = run([*replies, f"```answer\ntitle: News\nsources: none\n{body}\n```"], TeamDoor())
+    assert (TEAM_UNREAD in found.findings[0].body) is noted
 
 
 def _call(tool: str, args: str) -> str:

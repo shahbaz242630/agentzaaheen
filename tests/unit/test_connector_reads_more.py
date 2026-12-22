@@ -16,13 +16,14 @@ from agentzaaheen.core.api.connector_reads import (
     PADDLE_READ,
     SUPABASE_READ,
     ConnectorReads,
+    changes_text,
     code_file_text,
     github_ask,
     history_days,
     pull_request_text,
 )
 from agentzaaheen.core.api.summary import DailySummary, SourceFact, Unread
-from agentzaaheen.core.api.views import Count, Health, Metric, Money
+from agentzaaheen.core.api.views import Count, Health, Metric, Money, Percent, Value
 from agentzaaheen.core.net import NetError, NetErrorCode
 from agentzaaheen.core.sdk import ChangedFile, CodeFileRead, PullRequestRead, SourceError
 from agentzaaheen.core.sdk.code_review import (
@@ -357,8 +358,51 @@ def test_the_daily_numbers_come_oldest_first_with_the_days_that_have_none() -> N
         "2026-12-20: no real numbers that day",
         "2026-12-21: MRR: USD 5000.00 | Active subscribers: 50",
         "Days with numbers: 2 of the 7 days asked for.",
+        "Change from 2026-12-15 to 2026-12-21, worked out for you:",
+        "- MRR: up by 25%, from USD 4000.00 to USD 5000.00 (last changed 2026-12-21)",
+        "- Active subscribers: up by 25%, from 40 to 50 (last changed 2026-12-21)",
     ]
     assert "USD 0.01" not in text  # older than the window asked for
+
+
+def _days(*values: Value) -> list[tuple[date, list[Metric]]]:
+    return [(date(2026, 1, n), [Metric(label="Thing", value=v)]) for n, v in enumerate(values, start=1)]
+
+
+@pytest.mark.parametrize(
+    ("values", "said"),
+    [
+        (
+            (Count(value=1), Count(value=2), Count(value=2)),
+            "up by 100%, from 1 to 2 (last changed 2026-01-02)",
+        ),
+        ((Count(value=4), Count(value=3)), "down by 25%, from 4 to 3 (last changed 2026-01-02)"),
+        ((Count(value=0), Count(value=3)), "up, from 0 to 3 (last changed 2026-01-02)"),
+        ((Count(value=3), Count(value=3)), "3, the same every day read"),
+        (
+            (Count(value=3), Count(value=1), Count(value=3)),
+            "3 at both ends, but it changed in between (last on 2026-01-03)",
+        ),
+        (
+            (Percent(basis_points=1000), Percent(basis_points=1550)),
+            "up, from 10.00% to 15.50% (last changed 2026-01-02)",
+        ),
+    ],
+)
+def test_the_change_over_the_days_is_worked_out_in_code(values: tuple[Value, ...], said: str) -> None:
+    assert changes_text(_days(*values)) == [
+        f"Change from 2026-01-01 to {date(2026, 1, len(values)).isoformat()}, worked out for you:",
+        f"- Thing: {said}",
+    ]
+
+
+def test_a_number_that_starts_later_says_when_and_unlike_ones_are_never_compared() -> None:
+    days = _days(Count(value=1), Count(value=1), Count(value=1))
+    days[0] = (days[0][0], [])
+    assert changes_text(days)[1] == "- Thing: 1, the same every day read [first kept 2026-01-02]"
+    usd, eur = Money(minor=100, currency="USD"), Money(minor=200, currency="EUR")
+    assert changes_text(_days(usd, eur)) == []
+    assert changes_text(_days(usd)) == []  # one day is no change
 
 
 def test_no_kept_summary_says_there_is_no_history() -> None:

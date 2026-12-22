@@ -45,12 +45,14 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta
+from itertools import pairwise
 from typing import Protocol
 from uuid import UUID
 
 from agentzaaheen.core.api.app import Portfolio
 from agentzaaheen.core.api.facts import card_facts, metric_text
 from agentzaaheen.core.api.summary import read_summary
+from agentzaaheen.core.api.views import Count, Metric, Money, Percent
 from agentzaaheen.core.policy import RunTools, Target
 from agentzaaheen.core.sdk import (
     CodeFileRead,
@@ -274,17 +276,57 @@ def code_file_text(project: str, found: CodeFileRead) -> str:
     return f"{head}:\n{found.text}{cut}"
 
 
+def _change(before: Metric, after: Metric, changed_on: date | None) -> str | None:
+    """One number from its first day to its last: up or down, by how much; ``None``: not comparable."""
+    old, new = before.value, after.value
+    if isinstance(old, Money) and isinstance(new, Money) and old.currency == new.currency:
+        a, b = old.minor, new.minor
+    elif isinstance(old, Count) and isinstance(new, Count):
+        a, b = old.value, new.value
+    elif isinstance(old, Percent) and isinstance(new, Percent):
+        a, b = old.basis_points, new.basis_points
+    else:
+        return None
+    was, now = (metric_text(m.model_copy(update={"detail": None})) for m in (before, after))
+    if changed_on is None:
+        return f"{after.label}: {now}, the same every day read"
+    if a == b:
+        return (
+            f"{after.label}: {was} at both ends, but it changed in between (last on {changed_on.isoformat()})"
+        )
+    by = "" if a <= 0 or isinstance(new, Percent) else f" by {round(abs(b - a) * 100 / a)}%"
+    way = "up" if b > a else "down"
+    return f"{after.label}: {way}{by}, from {was} to {now} (last changed {changed_on.isoformat()})"
+
+
+def changes_text(days: Sequence[tuple[date, Sequence[Metric]]]) -> list[str]:
+    """What changed over the days read, worked out here, not by a model; nothing for under two days."""
+    if len(days) < 2:
+        return []
+    said: list[str] = []
+    for last in days[-1][1]:
+        seen = [(day, m) for day, metrics in days for m in metrics if m.label == last.label]
+        moved = [day for (_, a), (day, b) in pairwise(seen) if a.value != b.value]
+        change = _change(seen[0][1], last, moved[-1] if moved else None)
+        if change is not None:
+            since = "" if seen[0][0] == days[0][0] else f" [first kept {seen[0][0].isoformat()}]"
+            said.append(f"- {change}{since}")
+    if not said:
+        return []
+    return [f"Change from {days[0][0].isoformat()} to {days[-1][0].isoformat()}, worked out for you:", *said]
+
+
 def history_text(tool: str, project: str, rows: Sequence[SummaryRow], *, days: int, today: date) -> str:
     """The card's numbers as each daily summary kept them, oldest first, and how many days have numbers."""
     card_id, vendor, _what, _takes = _CARDS[tool]
     first = today - timedelta(days=days - 1)
     lines: list[str] = []
-    with_numbers = 0
+    read: list[tuple[date, Sequence[Metric]]] = []  # the days with numbers
     for row in sorted((r for r in rows if first <= r.day <= today), key=lambda r: r.day):
         summary = read_summary(row.facts)
         source = None if summary is None else next((s for s in summary.sources if s.card == card_id), None)
         if source is not None:
-            with_numbers += 1
+            read.append((row.day, source.metrics))
             numbers = " | ".join(f"{m.label}: {metric_text(m)}" for m in source.metrics)
             lines.append(f"{row.day.isoformat()}: {numbers}")
         elif summary is None:
@@ -299,7 +341,8 @@ def history_text(tool: str, project: str, rows: Sequence[SummaryRow], *, days: i
     )
     if not lines:
         return f"{head}: no daily summary was kept in those {days} days, so there is no history to compare."
-    return "\n".join((f"{head}:", *lines, f"Days with numbers: {with_numbers} of the {days} days asked for."))
+    counted = f"Days with numbers: {len(read)} of the {days} days asked for."
+    return "\n".join((f"{head}:", *lines, counted, *changes_text(read)))
 
 
 class ConnectorReads:

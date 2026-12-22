@@ -227,6 +227,9 @@ MAX_BODY = 20_000  # a finding's body (FindingDraft's limit), notes included
 WEB_READ = "web.read"  # the tool that opens a page: what "strong" may rest on (tools.dashboard_web's)
 WEB_SEARCH = "web.search"  # our own web search (tools.dashboard_web's)
 NO_PAGE_OPENED = f"No page was opened with {WEB_READ}: these claims rest on search excerpts only."
+FINDINGS_READ = "findings.read"  # what the project's team found (core.api.findings_reads')
+TEAM_UNREAD = f"It did not open the team's findings ({FINDINGS_READ}): do not rely on what it says of them."
+_TEAM = re.compile(r"\bteam\b", re.IGNORECASE)
 # The label a model may put before a link on its sources line: "[2] https://..." or "2. https://...".
 _LABEL = re.compile(r"(?:\[(\d{1,2})\]|(?<!\d)(\d{1,2})[.):])[ \t:]*<?\Z")
 _UNMARK = re.compile(r"[ \t]*" + MARKER.pattern)  # a source marker and the spaces before it
@@ -1012,6 +1015,11 @@ class ToolLoopWork:
                 answers = step.findings
                 if research and not opened and not step.declined:  # kept anyway: asked once, or no calls left
                     answers = tuple(replace(a, notes=(*a.notes, NO_PAGE_OPENED)) for a in answers)
+                if FINDINGS_READ in specs and FINDINGS_READ not in read and not step.declined:
+                    answers = tuple(
+                        replace(a, notes=(*a.notes, TEAM_UNREAD)) if _TEAM.search(a.body) else a
+                        for a in answers
+                    )
                 found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
                 return AgentResult(findings=found, messages=posts, declined=step.declined)
             calls += 1
