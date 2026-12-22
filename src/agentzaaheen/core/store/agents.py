@@ -57,6 +57,12 @@ UPDATE agentzaaheen.agents SET enabled = $4, cap_minor = $5, changed_by = $6, ch
 WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3
 RETURNING agent_id
 """
+# Only while it still runs the copy the person was shown: two updates at once cannot both count.
+_UPDATE_ROLE = """
+UPDATE agentzaaheen.agents SET version = $5, changed_by = $6, changed_at = $7, step_up_at = $8
+WHERE tenant_id = $1 AND project_id = $2 AND agent_id = $3 AND version = $4
+RETURNING agent_id
+"""
 _SETTINGS = """
 SELECT enabled, cap_minor, changed_by, changed_at, step_up_at FROM agentzaaheen.workspace_settings
 WHERE tenant_id = $1 AND project_id = $2
@@ -139,6 +145,17 @@ class AgentChange:
     by: str
     at: datetime
     step_up_at: datetime | None
+
+
+@dataclass(frozen=True)
+class RoleChange:
+    """An agent moved from one frozen copy of its role to a newer one, and the passkey step-up behind it."""
+
+    before: str
+    version: str
+    by: str
+    at: datetime
+    step_up_at: datetime
 
 
 def _agent(record: asyncpg.Record | None) -> AgentRow | None:
@@ -244,6 +261,20 @@ class AgentRows:
                 change.at,
                 change.step_up_at,
             )
+            return written(changed)
+
+    async def update_role(self, agent_id: UUID, change: RoleChange) -> bool:
+        """Move an agent to a newer copy of its role; its switch and cap stay.
+
+        False if it is not in this workspace, or no longer runs ``change.before``. The database refuses
+        it without a fresh passkey step-up (0007).
+        """
+        require_aware(change.at, change.step_up_at)
+        async with self._scope.write("an agent's role version") as conn:
+            changed = await conn.fetchval(
+                _UPDATE_ROLE, *self._key, agent_id, change.before, change.version, change.by, change.at,
+                change.step_up_at,
+            )  # fmt: skip
             return written(changed)
 
     async def settings(self) -> WorkspaceSettings | None:

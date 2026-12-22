@@ -54,6 +54,12 @@ class FakeAgents:
         self.calls.append(("set_agent", (workspace.slug, agent_id, change, credential)))
         return AgentVerdict.NEEDS_PASSKEY if change.enabled and credential is None else AgentVerdict.DONE
 
+    async def update_role(
+        self, workspace: WorkspaceRow, agent_id: UUID, version: str, credential: dict[str, Any] | None
+    ) -> AgentVerdict:
+        self.calls.append(("update_role", (workspace.slug, agent_id, version, credential)))
+        return AgentVerdict.NEEDS_PASSKEY if credential is None else AgentVerdict.DONE
+
     async def set_workspace(
         self, workspace: WorkspaceRow, change: SwitchIn, credential: dict[str, Any] | None
     ) -> AgentVerdict:
@@ -268,3 +274,15 @@ def test_a_tool_name_or_fingerprint_that_is_not_one_is_refused_unasked() -> None
     ):
         assert post(c, f"/api/workspaces/eva/agents/{AGENT}/tools", body).status_code == 422
     assert fake.calls == []
+
+
+def test_a_role_update_is_signed_for_exactly_the_copy_that_was_shown() -> None:
+    agents = FakeAgents()
+    c, path = client(agents), f"/api/workspaces/eva/agents/{AGENT}/role"
+    unsigned = post(c, path, {"version": PRINT})
+    assert (unsigned.status_code, unsigned.json()["detail"]) == (409, "agents.needs_passkey")
+    assert post(c, f"{path}/options", {"version": PRINT}).json() == {"options": {"challenge": "c"}}
+    assert agents.calls[-1] == ("options", f"step:agent-role:{AGENT}:{PRINT}")
+    assert post(c, path, {"version": PRINT, "credential": {"id": "x"}}).status_code == 200
+    assert ("update_role", ("eva", AGENT, PRINT, {"id": "x"})) in agents.calls
+    assert post(c, path, {"version": "not a fingerprint"}).status_code == 422

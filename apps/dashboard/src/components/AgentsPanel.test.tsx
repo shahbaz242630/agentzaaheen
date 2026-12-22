@@ -492,3 +492,38 @@ describe("RoleTools", () => {
     expect(screen.getByText(/Tools: none/)).toBeInTheDocument();
   });
 });
+
+describe("a newer copy of an agent's role", () => {
+  const VERSION = "d".repeat(64);
+  const update = { version: VERSION, adds: ["github.read"], drops: ["old.tool"], permission: "draft", permission_before: "read" } as const;
+  const stale: WorkspaceAgents = { ...one, agents: [{ ...monitoring, newer_version: true, role_update: { ...update, adds: [...update.adds], drops: [...update.drops] } }] };
+
+  it("says what changes, and Update role signs exactly that copy", async () => {
+    const hello = windowsHello();
+    const fetch = serve(stale, {
+      [`${AGENT_PATH}/role`]: [[409, { detail: "agents.needs_passkey" }], [200, one]],
+      [`${AGENT_PATH}/role/options`]: [[200, { options: { challenge: "c" } }]],
+    });
+    render(<AgentsPanel slug="eva" name="Eva" agent={AGENT_ID} onAgent={() => undefined} />);
+    const card = await screen.findByRole("region", { name: "Role update" });
+    expect(card).toHaveTextContent("Adds: github.read. Removes: old.tool. Permission changes from read only to reads and drafts.");
+    // Until then the page lists the tools it really has: its old job card's.
+    expect(screen.getByRole("list", { name: "Tools Monitoring may use" })).toHaveTextContent(/^old\.tool$/);
+    await userEvent.click(within(card).getByRole("button", { name: "Update role" }));
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Role update" })).toBeNull();
+    });
+    expect(hello.get).toHaveBeenCalledOnce();
+    expect(posts(fetch).map((p) => p.body)).toEqual([
+      { version: VERSION },
+      { version: VERSION },
+      { version: VERSION, credential: SIGNED },
+    ]);
+  });
+
+  it("says when only the instructions changed", async () => {
+    serve({ ...one, agents: [{ ...monitoring, newer_version: true, role_update: { ...update, adds: [], drops: [], permission: "read" } }] });
+    render(<AgentsPanel slug="eva" name="Eva" agent={AGENT_ID} onAgent={() => undefined} />);
+    expect(await screen.findByRole("region", { name: "Role update" })).toHaveTextContent("Its instructions changed; its tools stay the same.");
+  });
+});

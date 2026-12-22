@@ -269,6 +269,16 @@ export interface Giving {
   fingerprint: string;
 }
 
+// A newer copy of an agent's role, and what taking it changes (always the person's passkey).
+export const RoleUpdate = z.strictObject({
+  version: z.string().regex(/^[0-9a-f]{64}$/),
+  adds: z.array(z.string()),
+  drops: z.array(z.string()),
+  permission: z.enum(["read", "draft", "act"]),
+  permission_before: z.enum(["read", "draft", "act"]),
+});
+export type RoleUpdate = z.infer<typeof RoleUpdate>;
+
 export const AgentOut = z.strictObject({
   id: z.uuid(),
   role_id: item,
@@ -278,6 +288,7 @@ export const AgentOut = z.strictObject({
   cap_minor: z.int().nonnegative().nullable(),
   spent_minor: z.int().nonnegative(),
   newer_version: z.boolean(),
+  role_update: RoleUpdate.nullable().optional(),
   tools: z.array(GivenTool),
   // The job card asks for a stronger model than the one the agent runs on (said by the server).
   model_warning: z.string().nullable().optional(),
@@ -2185,6 +2196,11 @@ export const api = {
     postJson(`${workspacePath(slug)}/settings`, { ...change, credential }, WorkspaceAgents),
   workspaceOptions: async (slug: string, change: SwitchChange) =>
     (await postJson(`${workspacePath(slug)}/settings/options`, change, PasskeyOptions)).options,
+  // A newer copy of its role: answers `agents.needs_passkey` until Windows Hello signs exactly that copy.
+  updateAgentRole: (slug: string, agentId: string, version: string, credential?: unknown) =>
+    postJson(`${agentPath(slug, agentId)}/role`, { version, credential }, WorkspaceAgents),
+  agentRoleOptions: async (slug: string, agentId: string, version: string) =>
+    (await postJson(`${agentPath(slug, agentId)}/role/options`, { version }, PasskeyOptions)).options,
   // Custom MCP tools: giving one answers `agent_tools.needs_passkey` until Windows Hello signs exactly it.
   agentTools: (slug: string) => getJson(`${workspacePath(slug)}/agent-tools`, z.array(ToolChoice)),
   giveTool: (slug: string, agentId: string, giving: Giving, credential?: unknown) =>
