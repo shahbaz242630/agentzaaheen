@@ -2035,6 +2035,18 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Choose a new address for the demo project; to remove an old demo, archive and delete it from "
         "its page in the dashboard (needs the owner's passkey).",
     ),
+    # ---- the agent exam (tools.agent_exam): real tasks in a demo project, graded by code
+    "agent_exam_finished": LogEvent(
+        "info",
+        what="The agent exam in project {project} finished: {count} item(s) looked at.",
+        why="Each task went through the normal queue and checks; an item that could not run is not a pass.",
+    ),
+    "agent_exam_refused": LogEvent(
+        "warning",
+        what="The agent exam refused project {project}; nothing was changed.",
+        why="It only uses a demo project made by the demo seed tool, so a real project is never touched.",
+        next="Name a demo project, or make one with tools.demo_seed.",
+    ),
     "lesson_round_failed": LogEvent(
         "warning",
         what="The daily look at Not important marks could not run in project {project}.",
