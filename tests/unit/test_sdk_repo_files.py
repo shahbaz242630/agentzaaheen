@@ -146,3 +146,21 @@ def test_working_notes_secrets_and_other_files_are_never_picked(path: str) -> No
 
 def test_only_so_many_documents_are_picked() -> None:
     assert len(pick_documents([f"docs/guide-{i}.md" for i in range(40)])) == MAX_DOCUMENTS
+
+
+def test_a_websites_home_page_comes_first_and_empty_or_copied_pages_are_left_out() -> None:
+    pages = "site/src/pages/"
+    telling = [
+        f"{pages}index.astro",
+        f"{pages}products.astro",
+        f"{pages}pricing.astro",
+        f"{pages}company.astro",
+    ]
+    left_out = [
+        f"{pages}de/pricing.astro", f"{pages}[lang]/about.astro", f"{pages}[slug].astro", f"{pages}404.astro",
+        f"{pages}checkout.astro", "site/account/pages/sign-in.astro", "site/account/pages/account.astro",
+        "site/account/pages/sso-callback.astro",
+        "site/src/layouts/Guide.astro", "src/components/Faq.astro", "src/content/blog/a-complete-guide.md",
+        "docs/audits/brd-coverage.md", "docs/plans/product.md", "My skills folder/platform-guide.md",
+    ]  # fmt: skip
+    assert pick_documents([*left_out, *reversed(telling)]) == tuple(telling)

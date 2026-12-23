@@ -77,12 +77,35 @@ _PRODUCT_DOC = re.compile(
 )
 # A website's own pages: what the customers read.
 _SITE_PAGES = re.compile(r"(?:^|/)(?:src/)?(?:pages|content)/", re.IGNORECASE)
+# The pages that say most about a product, in the order they are picked.
+_KEY_PAGES = (
+    "index",
+    "home",
+    "products",
+    "product",
+    "features",
+    "pricing",
+    "about",
+    "about-us",
+    "faq",
+    "docs",
+)
+# Pages that say nothing about the product: errors, signing in, paying, legal notices, templates ([slug]).
+_EMPTY_PAGE = re.compile(
+    r"^(?:\d{3}|.*(?:sign-?(?:in|up|out)|log-?(?:in|out)|register|account|password|checkout|thank-?you|cookie"
+    r"|disclosure|disclaimer|imprint|unsubscribe|callback).*|.*\[.*)$",
+    re.IGNORECASE,
+)
+_LANGUAGE_FOLDER = re.compile(
+    r"(?:^|/)(?:[a-z]{2}(?:-[a-z]{2})?|\[[^/]*\])(?:/|$)", re.IGNORECASE
+)  # a translated copy
+_BLOG = re.compile(r"(?:^|/)(?:blogs?|posts?|news|articles?)(?:/|$)", re.IGNORECASE)
 # Working notes, never customer-facing: a folder with one of these words is not looked in, and a document
 # outside the website's pages is not picked by such a name (a public "security" page is for customers).
 _INTERNAL_DOC = re.compile(
     r"(?:^|[^a-z])(?:hand-?offs?|internal|security|threat|incidents?|archive|changelog|contributing|licen[cs]e"
     r"|todo|adr|decisions?|runbooks?|tests?|fixtures?|templates?|vendor|third[-_ ]?party"
-    r"|code[-_ ]of[-_ ]conduct)(?:[^a-z]|$)",
+    r"|code[-_ ]of[-_ ]conduct|audits?|plans?|skills?|layouts?|components?|crates|packages)(?:[^a-z]|$)",
     re.IGNORECASE,
 )
 
@@ -188,7 +211,8 @@ def pick_documents(paths: Sequence[str]) -> tuple[str, ...]:
     """The files that say what the product is, most telling first, at most :data:`MAX_DOCUMENTS`.
 
     The main README, then documents named for the product (a brief, pricing, an FAQ), then the
-    website's own pages. Secret files and working notes (handoffs, security, decisions) never.
+    website's own pages, the home page first. Secret files, working notes (handoffs, security,
+    decisions), translated copies, blog posts and pages such as sign-in or "not found" never.
     """
     usable = [
         p for p in paths
@@ -199,10 +223,28 @@ def pick_documents(paths: Sequence[str]) -> tuple[str, ...]:
     readme = [p for p in by_depth if p.count("/") == 0 and _named(p.upper(), ("README.*",))]
     product = [
         p for p in by_depth
-        if _PRODUCT_DOC.search(PurePosixPath(p).stem) and not _INTERNAL_DOC.search(PurePosixPath(p).stem)
+        if not _SITE_PAGES.search(p) and _PRODUCT_DOC.search(PurePosixPath(p).stem)
+        and not _INTERNAL_DOC.search(PurePosixPath(p).stem)
     ]  # fmt: skip
-    pages = [p for p in by_depth if _SITE_PAGES.search(p)]
+    pages = sorted((p for p in by_depth if _is_telling_page(p)), key=_page_order)  # stable: depth, then name
     return tuple(dict.fromkeys([*readme, *product, *pages]))[:MAX_DOCUMENTS]
+
+
+def _is_telling_page(path: str) -> bool:
+    folder, _, _ = path.rpartition("/")
+    return (
+        _SITE_PAGES.search(path) is not None
+        and _LANGUAGE_FOLDER.search(folder) is None
+        and _BLOG.search(folder) is None
+        and _EMPTY_PAGE.match(PurePosixPath(path).stem) is None
+    )
+
+
+def _page_order(path: str) -> int:
+    """The website's own top pages first, in :data:`_KEY_PAGES` order; every other page after them."""
+    stem = PurePosixPath(path).stem.lower()
+    top = path.rpartition("/")[0].lower().endswith(("pages", "content"))
+    return _KEY_PAGES.index(stem) if top and stem in _KEY_PAGES else len(_KEY_PAGES)
 
 
 def _named(path: str, patterns: Sequence[str]) -> bool:
