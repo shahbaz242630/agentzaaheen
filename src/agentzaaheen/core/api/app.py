@@ -118,6 +118,7 @@ from agentzaaheen.core.api.principal import Owner, current, owner_dependency
 from agentzaaheen.core.api.profile import WorkspaceProfiles, profile_routes
 from agentzaaheen.core.api.project_setup import ProjectSetupApi, setup_routes
 from agentzaaheen.core.api.proposals import WorkspaceProposals, proposal_routes
+from agentzaaheen.core.api.publishing import PublishingDesk, publishing_routes
 from agentzaaheen.core.api.registry import (
     EnrolAnswer,
     EnrolCode,
@@ -681,6 +682,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     agent_schedules: AgentSchedulesApi | None = None,
     setups: ProjectSetupApi | None = None,
     chain_results: ChainResultsApi | None = None,
+    publishing: PublishingDesk | None = None,
     lessons: LessonsApi | None = None,
     session: SessionGate | None = None,
     owner: Owner | None = None,
@@ -887,6 +889,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     )  # when a single agent starts by itself (0077)
     setup_routes(app, setups, _refuse_foreign)  # a project set up with one approval (0078)
     chain_result_routes(app, chain_results, _refuse_foreign)  # chain results on the Proposals tab (slice d)
+    publishing_routes(app, publishing, _refuse_foreign)  # an accepted result as a pull request (ADR-SEC-024)
     board_approval_routes(app, board_approvals, _refuse_foreign)  # the Board accepts routine work (ADR-051)
     lesson_routes(app, lessons, _refuse_foreign)  # what agents learned from marks (ADR-050 slice 1)
     chat_thread_routes(app, chats, _refuse_foreign)

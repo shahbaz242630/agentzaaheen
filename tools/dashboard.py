@@ -247,6 +247,12 @@ from tools.dashboard_monitoring import MONITORING_TOOLS, DatesWatch, LaptopMonit
 from tools.dashboard_names import KeyFileOnDisk, NameRefresh, connected_feeds
 from tools.dashboard_passkeys import LaptopPasskeys
 from tools.dashboard_profile import LaptopProfiles, Repos
+from tools.dashboard_publishing import (
+    LaptopPublishing,
+    PublishLooks,
+    StandbyPublishing,
+    publish_endpoints,
+)
 from tools.dashboard_reembed import Reembed
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_review import board_reviewer
@@ -1128,6 +1134,22 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None
     )
     lesson_rounds = LessonRounds(lessons.round_all, directory, clock=clock) if lessons is not None else None
+    # An accepted result published as a GitHub pull request, with a person's passkey (ADR-SEC-024).
+    endpoints = publish_endpoints(registry)
+    publishing = (
+        LaptopPublishing(
+            switches,
+            registry,
+            endpoints,
+            keyring,
+            names=switches.name_source,
+            clock=clock,
+            transport=transport,
+        )
+        if switches is not None and endpoints is not None
+        else None
+    )
+    publish_looks = PublishLooks(publishing.publishing, directory) if publishing is not None else None
     monitoring = _monitoring(
         switches,
         directory=directory,
@@ -1255,6 +1277,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None,
         # The Proposals tab's chain results: the Board reviewer's note, then Accept or Set aside (slice d)
         chain_results=DashboardChainResults(switches.chain_results) if switches is not None else None,
+        # ... and an accepted one published with a passkey; held while this copy is in standby (ADR-047)
+        publishing=StandbyPublishing(publishing, standby) if publishing is not None else None,
         # A project's "Board approvals" switch: the Board accepts routine chain results itself (ADR-051)
         board_approvals=LaptopBoardApprovals(switches, clock=clock) if switches is not None else None,
         lessons=lessons,
@@ -1365,6 +1389,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                             schedules=schedules,
                             agent_schedules=agent_schedules,
                             lessons=lesson_rounds,
+                            publish_looks=publish_looks,
                         ),
                         wiring,
                     ),
@@ -1391,6 +1416,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 schedules=schedules,
                 agent_schedules=agent_schedules,
                 lessons=lesson_rounds,
+                publish_looks=publish_looks,
             ),
         ),
     )
@@ -1736,6 +1762,7 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     schedules: ChainSchedules | None = None,
     agent_schedules: AgentScheduleJob | None = None,
     lessons: LessonRounds | None = None,
+    publish_looks: PublishLooks | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks.
 
@@ -1744,7 +1771,7 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     """
     every = (
         summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline, asking,
-        schedules, agent_schedules, lessons,
+        schedules, agent_schedules, lessons, publish_looks,
     )  # fmt: skip
     jobs = [job for job in every if job is not None]
     if not jobs:
@@ -1776,6 +1803,7 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     schedules: ChainSchedules | None = None,
     agent_schedules: AgentScheduleJob | None = None,
     lessons: LessonRounds | None = None,
+    publish_looks: PublishLooks | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the agents' tasks, the jobs, the scout, then the database."""
     if switches is None:
@@ -1784,8 +1812,8 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     async def close() -> None:
         # The schedules (they queue tasks), the agents' tasks, ... the scout last; then the database.
         jobs = (
-            lessons, schedules, agent_schedules, asking, timeline, reembed, names, retest, folders, company,
-            drift, docs, sweep, monitoring, summaries, scout,
+            publish_looks, lessons, schedules, agent_schedules, asking, timeline, reembed, names, retest,
+            folders, company, drift, docs, sweep, monitoring, summaries, scout,
         )  # fmt: skip
         for job in jobs:
             if job is not None:
