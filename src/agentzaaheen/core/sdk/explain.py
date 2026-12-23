@@ -684,11 +684,6 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "Those are always a person's decision, however good the result is.",
         "Read the result, then accept it or set it aside yourself.",
     ),
-    "board.outside_text": (
-        "The result was made from outside text, such as web pages.",
-        "The Board's own version of such a result is never final without a person.",
-        "Read the Board's version, then accept it or set it aside yourself.",
-    ),
     "board.fix_checks": (
         "The Board's own version did not pass the checks an agent's answer gets.",
         "It added a number or a link, moved a source, or left out where a number came from.",

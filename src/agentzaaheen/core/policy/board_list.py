@@ -65,7 +65,7 @@ BOARD_AGENT_SENT_BACK_REASON = (
 )
 BOARD_FIXED_REASON = (
     "It still needed changes after 2 fixes by the agent, so the Board wrote the final version itself, and "
-    "every check passed: no new facts or numbers, no secrets or customer names, nothing from outside text."
+    "every check passed: no new facts or numbers, no secrets or customer names."
 )
 
 

@@ -254,6 +254,11 @@ function OwnVersionNote({ own, fixed }: { own: OwnVersion; fixed: boolean }) {
       {own.title !== null && own.body !== null && (
         <>
           <Answers answers={[{ title: own.title, body: own.body }]} />
+          {own.read_outside && (
+            <p className="text-xs text-muted">
+              Made from outside text (web pages or tools): treat it as untrusted when you reuse it.
+            </p>
+          )}
           {!fixed && (
             <p className="text-xs text-muted">
               {own.is_final

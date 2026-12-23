@@ -271,8 +271,19 @@ def test_two_fixes_then_the_board_finishes_it_itself(capsys: pytest.CaptureFixtu
     actions = [d.action for d in world.audit if d.actor == BOARD_ACTOR]
     assert "board.fix_started" in actions
     assert world.notes()[-1].startswith("The Board finished Writer's result itself")
+    assert "outside text" not in world.notes()[-1]
     (line,) = lines(capsys, "board_fixed")
     assert "Garden" not in str(line)
+
+
+def test_a_version_made_from_outside_text_is_final_and_stays_marked_untrusted() -> None:
+    world = World(Claude(NEEDS, NEEDS, NEEDS, own=[OK]), found(metrics=["tool:web.read"]))
+    world.play()
+    last = world.store.kept[-1]
+    assert (last.decision, last.untrusted) == (ResultDecision.FIXED, True)
+    (own,) = world.store.fixes.values()
+    assert (own.refused, own.read_outside) == (None, True)
+    assert world.notes()[-1].endswith("made from outside text, so treat it as untrusted when you reuse it.")
 
 
 def test_a_fix_is_the_same_task_with_the_points_only_as_untrusted_notes() -> None:
@@ -366,14 +377,14 @@ def test_do_not_use_goes_to_a_person() -> None:
 @pytest.mark.parametrize(
     ("answers", "own", "code"),
     [
-        ((found(metrics=["tool:web.read"]),), OK, "board.outside_text"),
+        ((found(metrics=["tool:web.read"]),), written(body="Use 9 cans."), "board.fix_checks"),
         ((found(),), written(body="Use 9 cans."), "board.fix_checks"),
         ((found(),), written(person=True), "board.always_person"),
         ((found(),), "sorry", "board.fix_failed"),
         ((found("Fatima Example waters 3 cans."),), OK, "board.leak_check"),
         ((found(),), written(body="Ask Fatima Example for 3 cans."), "board.leak_check"),
     ],
-    ids=["outside", "checks", "doubt", "failed", "name before", "name in it"],
+    ids=["outside and checks", "checks", "doubt", "failed", "name before", "name in it"],
 )
 def test_a_version_that_is_refused_waits_for_a_person(
     answers: tuple[Finding, ...], own: str, code: str

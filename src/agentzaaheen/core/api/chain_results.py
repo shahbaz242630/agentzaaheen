@@ -103,6 +103,7 @@ class OwnVersionOut(_View):
     refused: str | None  # a "board.*" code
     reason: str | None  # its plain words
     is_final: bool  # accepting the result means this version; false: the agent's last one
+    read_outside: bool  # made from outside text: whoever reuses it treats it as untrusted
 
 
 class ChainResultOut(_View):
@@ -192,6 +193,7 @@ def own_version_out(result: ChainResult) -> OwnVersionOut | None:
         refused=own.refused,
         reason=None if own.refused is None else explain(own.refused).what,
         is_final=result.boards_words is not None,
+        read_outside=own.read_outside,
     )
 
 

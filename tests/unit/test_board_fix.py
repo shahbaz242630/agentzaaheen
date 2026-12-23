@@ -132,8 +132,8 @@ def test_a_result_too_long_for_one_review_is_never_sent() -> None:
     assert writer.asked == []
 
 
-def test_outside_text_or_the_boards_own_doubt_always_needs_a_person() -> None:
-    assert version(Writer(written()), outside=True).refused == FixCode.OUTSIDE
+def test_outside_text_refuses_nothing_but_the_boards_own_doubt_needs_a_person() -> None:
+    assert version(Writer(written()), outside=True).refused is None
     doubt = version(Writer(written(person=True)))
     assert (doubt.refused, doubt.title) == (FixCode.PERSON, "Garden post")
 

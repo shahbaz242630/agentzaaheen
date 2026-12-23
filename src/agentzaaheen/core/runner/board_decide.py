@@ -91,7 +91,6 @@ class BoardCode(StrEnum):
     FIX_TOO_LONG = FixCode.TOO_LONG
     FIX_CHECKS = FixCode.CHECKS
     FIX_USED = "board.fix_used"  # it wrote (or began) its one version before: never a second paid call
-    OUTSIDE_TEXT = FixCode.OUTSIDE
     ALWAYS_PERSON = FixCode.PERSON  # spending, code, a client's message, or something severe
     OFF = "board.off"  # the switch is off: a person decides, as before (not audited)
     KIND_OFF = "board.kind_off"  # the owner took chain results off the Board's list here
@@ -420,7 +419,7 @@ _DECIDED_AS: Mapping[BoardCode, ResultDecision] = {
 _CHECKS: Mapping[BoardCode, str] = {  # what passed before each decision (its audit entry)
     BoardCode.ACCEPTED: "switch,kind,stop,cap,customer_data,ready,names,leak,model",
     BoardCode.SENT_BACK: "switch,kind,stop,cap,customer_data,points,rounds,names,leak,model,chain,agent",
-    BoardCode.FIXED: "switch,kind,stop,cap,customer_data,person,rounds,once,shape,sources,numbers,outside,"
+    BoardCode.FIXED: "switch,kind,stop,cap,customer_data,person,rounds,once,shape,sources,numbers,"
     "names,leak,model",
     # Before it begins its own version (``board.fix_started``).
     BoardCode.ROUNDS_USED: "switch,kind,stop,cap,customer_data,person,points,rounds,names,leak,model",

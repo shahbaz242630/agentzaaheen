@@ -110,7 +110,7 @@ class Shop:
             model=MODEL, untrusted=round_no > 1, round=round_no, agent_id=agent or self.agent,
         )  # fmt: skip
 
-    async def third(self) -> ChainReview:
+    async def third(self, *, untrusted: bool | None = True) -> ChainReview:
         """Both fixes done: its third round, still not right."""
         review = self.review(self.first)
         assert await self.reviews.add(review)
@@ -119,7 +119,7 @@ class Shop:
                 review.review_id, self.again(round_no), by=BOARD_ACTOR, at=NOW
             )
             assert sent is SendBack.SENT
-            review = self.review(await self.finish(), round_no)
+            review = replace(self.review(await self.finish(), round_no), untrusted=untrusted)
             assert await self.reviews.add(review)
         return review
 
@@ -239,20 +239,46 @@ def test_the_boards_own_version_is_written_once_and_final_only_when_nothing_refu
     run(body())
 
 
-@pytest.mark.parametrize("outside", [True, False])
+@pytest.mark.parametrize("untrusted", [None, False, True])
+def test_a_version_made_from_outside_text_is_final_only_while_the_result_stays_untrusted(
+    test_db: ScratchDb, tmp_path: Path, untrusted: bool | None
+) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            shop = await _shop(db, tmp_path)
+            third = await shop.third(untrusted=untrusted)
+            assert await shop.fixes.start(third.review_id, read_outside=True, at=NOW)
+            assert await shop.fixes.finish(fix(third, read_outside=True))
+            results = ChainResults(db, TENANT, clock=lambda: NOW)
+            if untrusted is not True:  # the taint was lost: refused, and a person decides
+                with pytest.raises(StoreError):
+                    await shop.reviews.decide(third.review_id, ResultDecision.FIXED, by=BOARD_ACTOR, at=NOW)
+                assert await shop.reviews.undecided() == 1
+                assert (await results.listed(SHOP))[0].final is None
+                return
+            assert await shop.reviews.decide(third.review_id, ResultDecision.FIXED, by=BOARD_ACTOR, at=NOW)
+            (shown,) = await results.listed(SHOP)
+            assert shown.final == (("Final post", "Better."),)
+            assert shown.review.untrusted is True
+            assert shown.own is not None
+            assert shown.own.read_outside is True
+
+    run(body())
+
+
+@pytest.mark.parametrize("failed", [True, False])
 def test_a_refused_version_waits_for_a_person_who_may_accept_it(
-    test_db: ScratchDb, tmp_path: Path, outside: bool
+    test_db: ScratchDb, tmp_path: Path, failed: bool
 ) -> None:
     async def body() -> None:
         async with open_db(test_db.app_url) as db:
             shop = await _shop(db, tmp_path)
             third = await shop.third()
-            assert await shop.fixes.start(third.review_id, read_outside=outside, at=NOW)
-            if outside:
-                with pytest.raises(StoreError):  # made from outside text: it must say why a person decides
-                    await shop.fixes.finish(fix(third, read_outside=True))
-            code = "board.outside_text" if outside else "board.fix_checks"
-            assert await shop.fixes.finish(fix(third, read_outside=outside, refused=code))
+            assert await shop.fixes.start(third.review_id, read_outside=False, at=NOW)
+            with pytest.raises(StoreError):  # no words: it must say why a person decides
+                await shop.fixes.finish(fix(third, title=None, body=None))
+            code = "board.fix_checks" if failed else "board.always_person"
+            assert await shop.fixes.finish(fix(third, refused=code))
             with pytest.raises(StoreError):
                 await shop.reviews.decide(third.review_id, ResultDecision.FIXED, by=BOARD_ACTOR, at=NOW)
             results = ChainResults(db, TENANT, clock=lambda: NOW)
@@ -262,7 +288,7 @@ def test_a_refused_version_waits_for_a_person_who_may_accept_it(
             assert done is ResultVerdict.DONE
             (shown,) = await results.listed(SHOP)
             # One that failed its checks is never final: accepting means the agent's (here it kept no run).
-            assert shown.final == ((("Final post", "Better."),) if outside else ())
+            assert shown.final == (() if failed else (("Final post", "Better."),))
 
     run(body())
 
@@ -348,8 +374,9 @@ def test_where_the_board_is_on_already_the_new_kind_starts_off(test_db: ScratchD
                     )
                 for project, on in ((SHOP, True), (CAFE, False)):
                     await conn.execute(
-                        "INSERT INTO agentzaaheen.workspace_settings (tenant_id, project_id, board_on, "
-                        "board_step_up_at) VALUES ($1, $2, $3, now())",
+                        "INSERT INTO agentzaaheen.workspace_settings (tenant_id, project_id, enabled, "
+                        "changed_by, changed_at, board_on, board_step_up_at) "
+                        "VALUES ($1, $2, false, 'user:x', now(), $3, now())",
                         TENANT, project, on,
                     )  # fmt: skip
             await migrate(db, tuple(m for m in MIGRATIONS if m.version <= 79))
@@ -447,7 +474,7 @@ def test_a_scheduled_result_is_sent_back_done_again_and_told_well_done(
 
 
 @pytest.mark.parametrize("tools", [True, False])
-def test_after_both_fixes_the_board_finishes_it_unless_it_was_made_from_outside_text(
+def test_after_both_fixes_the_board_finishes_it_and_outside_text_stays_marked(
     test_db: ScratchDb, library: RoleLibrary, tools: bool
 ) -> None:
     turn = [SEARCH, answer()] if tools else [answer(sources="none")]
@@ -462,12 +489,11 @@ def test_after_both_fixes_the_board_finishes_it_unless_it_was_made_from_outside_
         assert shown.review.round == 3
         assert shown.own is not None
         assert shown.own.title == "Final post"
-        if tools:
-            assert (shown.review.decision, shown.own.refused) == (None, "board.outside_text")
-            assert shown.final is None
-        else:
-            assert (shown.review.decision, shown.own.refused) == (ResultDecision.FIXED, None)
-            assert "Two open-source status pages." in shown.final[0][1]
+        assert (shown.review.decision, shown.own.refused) == (ResultDecision.FIXED, None)
+        assert "Two open-source status pages." in shown.final[0][1]
+        assert (shown.own.read_outside, shown.review.untrusted) == (tools, True)
+        said = next(n for n in await notes(r) if n.startswith("The Board finished "))
+        assert ("made from outside text" in said) is tools
         actions = [a.action for a in await AuditRows(r.db.scoped(RIG_TENANT)).all_rows()]
         assert actions.count("board.fix_started") == 1
 

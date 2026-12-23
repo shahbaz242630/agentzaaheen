@@ -30,7 +30,7 @@ class BoardFix:
     title: str | None = field(default=None, repr=False)
     body: str | None = field(default=None, repr=False)
     refused: str | None = None  # a "board.*" code: why it is not final without a person
-    read_outside: bool = True  # some round read outside text: a person always decides
+    read_outside: bool = True  # some round read outside text: the result stays marked untrusted
     model: str | None = None
     cost_micro: int = 0
 

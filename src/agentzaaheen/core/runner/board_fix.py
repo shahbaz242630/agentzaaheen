@@ -19,6 +19,9 @@ already in the agent's result or the owner's task; prices on the source the agen
 and customer-name check is the decider's, as for every result. The agent's own notes on what it did not check
 are put back by code, so the Board can never drop a caveat.
 
+**Outside text** does not refuse a version (ADR-051, web taint): the final result is a label and nothing is
+published from it. Whether it was made from any is kept with it, and the result stays marked untrusted.
+
 **What is always a person's** (:func:`persons_matter`, ADR-051 decision 3): spending, code changes, messages
 to clients and anything severe. Code reads it from what the run did and how it rated its answers, and from
 the owner's task; the Board may add "a person should decide", never take it away.
@@ -90,7 +93,6 @@ class FixCode:
     FAILED = "board.fix_failed"  # Claude was not asked, not reached, or did not answer in the shape
     TOO_LONG = "board.fix_too_long"  # the result does not fit in one review: it is never cut and rewritten
     CHECKS = VERSION_FAILED  # what it wrote did not pass the checks an agent's answer gets
-    OUTSIDE = "board.outside_text"  # the result was made from outside text
     PERSON = "board.always_person"  # spending, code, a client's message or something severe
 
 
@@ -284,7 +286,7 @@ class OwnVersion:
         self._made = material(findings)
         self._class = max_data_class(DataClass.INTERNAL, *(f.data_class for f in findings))
         self._max = max_chars  # of the result and the notes together: what one review may send
-        self.outside = outside
+        self.outside = outside  # kept beside the version: it never refuses it, and the taint stays
         self._log = get_logger("agentzaaheen.board")
 
     async def write(self, points: Sequence[str]) -> Version:
@@ -310,8 +312,6 @@ class OwnVersion:
                 refused=FixCode.CHECKS, model=reply.model, cost_micro=reply.cost_micro, fault=fault
             )
         refused = FixCode.CHECKS if fault is not None else FixCode.PERSON if person else None
-        if refused is None and self.outside:
-            refused = FixCode.OUTSIDE
         return Version(title, self._with_notes(body), refused, reply.model, reply.cost_micro, fault)
 
     def _with_notes(self, body: str) -> str:

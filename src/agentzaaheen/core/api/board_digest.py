@@ -40,7 +40,6 @@ PASSED_WORDS: Mapping[str, str] = {
     "board.model_changed": "the Board's model changed",
     "board.not_allowed": "the access rules stopped the Board",
     "board.always_person": "about spending, code, a client or something severe",
-    "board.outside_text": "the Board's own version was made from outside text",
     "board.fix_checks": "the Board's own version did not pass its checks",
     "board.fix_failed": "the Board could not write its own version",
     "board.fix_too_long": "too long for the Board to write again",

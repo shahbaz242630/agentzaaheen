@@ -10,8 +10,8 @@ workspace and every kind of agent, after the task worker says a task ended:
 - **Still not good after both**: the Board writes the final version itself, once
   (:mod:`~agentzaaheen.core.runner.board_fix`), and code checks it.
 - **Anything else** waits for a person on the Proposals tab, with why: the Board is off, over its day's limit
-  or changed its model; customer data; outside text in the Board's own version; spending, code, a client's
-  message or something severe; a fix that failed.
+  or changed its model; customer data; spending, code, a client's message or something severe; a version or a
+  fix that failed. Outside text (web pages, tools) stops nothing here, but the result stays marked untrusted.
 
 Only tasks the agent's own schedule gave are reviewed (and their fixes); one a person gave is that person's
 to read. A run that found nothing, or a task declined as not its job, has no result to review.
@@ -116,12 +116,15 @@ def sent_back_agent_note(name: str, review: ChainReview) -> str:
     )
 
 
-def board_finished_note(name: str) -> str:
-    """The Board's own version is the final result."""
+def board_finished_note(name: str, *, read_outside: bool) -> str:
+    """The Board's own version is the final result; it says when that was made from outside text."""
+    taint = (
+        " It was made from outside text, so treat it as untrusted when you reuse it." if read_outside else ""
+    )
     return (
         f"The Board finished {name}'s result itself: it still needed changes after {_fixes(MAX_SEND_BACKS)}, "
         f"so the Board wrote the final version, and every check passed. {name} is finished until its next "
-        "scheduled time."
+        f"scheduled time.{taint}"
     )
 
 
@@ -202,7 +205,7 @@ class AgentResults:
         elif by_board and review.decision is ResultDecision.SENT_BACK:
             words = sent_back_agent_note(name, review)
         elif by_board and review.decision is ResultDecision.FIXED:
-            words = board_finished_note(name)
+            words = board_finished_note(name, read_outside=kept.own is None or kept.own.read_outside)
         elif kept.own is not None:
             words = board_stuck_note(name, kept.own)
         else:

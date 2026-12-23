@@ -459,6 +459,7 @@ export const OwnVersion = z.strictObject({
   refused: z.string().nullable(),
   reason: z.string().nullable(),
   is_final: z.boolean(),
+  read_outside: z.boolean(), // made from outside text (web pages, tools): untrusted when reused
 });
 export type OwnVersion = z.infer<typeof OwnVersion>;
 export const ChainResult = z.strictObject({

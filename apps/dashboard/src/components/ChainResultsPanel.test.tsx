@@ -123,7 +123,7 @@ describe("the Chain results panel", () => {
   });
 
   it("shows a scheduled agent's result with its task, and one the Board finished itself", async () => {
-    const own = { title: "Final post", body: "Water <b>early</b>.", finished: true, refused: null, reason: null, is_final: true };
+    const own = { title: "Final post", body: "Water <b>early</b>.", finished: true, refused: null, reason: null, is_final: true, read_outside: true };
     const fixed: ChainResult = {
       ...RESULT,
       kind: "agent",
@@ -151,6 +151,7 @@ describe("the Chain results panel", () => {
     expect(version).toHaveTextContent("The final result, written by the Board");
     expect(within(version).getByText("Water <b>early</b>.")).toBeInTheDocument();
     expect(version).not.toHaveTextContent("Accepting");
+    expect(version).toHaveTextContent("Made from outside text (web pages or tools): treat it as untrusted when you reuse it.");
     expect(container.querySelector("b")).toBeNull();
     expect(screen.getByText("The agent's last result (2 answers)")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Accept/ })).not.toBeInTheDocument();
@@ -160,18 +161,19 @@ describe("the Chain results panel", () => {
     [true, "Accepting this result means the Board's version."],
     [false, "Accepting this result means the agent's version, not this one."],
   ])("says why a person decides on the Board's version, and which one Accept takes (%s)", async (is_final, words) => {
-    const own = { title: "Final post", body: "Water early.", finished: true, refused: "board.x", reason: "It read the web.", is_final };
+    const own = { title: "Final post", body: "Water early.", finished: true, refused: "board.x", reason: "It read the web.", is_final, read_outside: false };
     serve(list({ ...RESULT, kind: "agent", chain_id: null, agent_id: CHAIN, answers: [], own_version: own }));
     render(<ChainResultsPanel slug="eva" name="Eva" />);
     const version = await screen.findByRole("region", { name: "The Board's own version" });
     expect(version).toHaveTextContent("A person decides: It read the web.");
     expect(version).toHaveTextContent(words);
+    expect(version).not.toHaveTextContent("Made from outside text");
     expect(screen.getByRole("button", { name: "Accept: Morning news" })).toBeEnabled();
     expect(screen.getByText("The agent gave no answers.")).toBeInTheDocument();
   });
 
   it("says when the Board's own version was cut off", async () => {
-    const own = { title: null, body: null, finished: false, refused: null, reason: null, is_final: false };
+    const own = { title: null, body: null, finished: false, refused: null, reason: null, is_final: false, read_outside: true };
     serve(list({ ...RESULT, kind: "agent", own_version: own }));
     render(<ChainResultsPanel slug="eva" name="Eva" />);
     expect(await screen.findByText(/was cut off\. It does not try again\./)).toBeInTheDocument();

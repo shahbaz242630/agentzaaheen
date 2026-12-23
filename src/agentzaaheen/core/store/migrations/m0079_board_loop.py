@@ -12,12 +12,13 @@ changes, writes its own version once. This adds:
   this one works for. One task per round (unique), so two fixes at most whatever the code does, and only
   after the Board sent the round before back (trigger). Never changed (no grant).
 - **The Board's own version** (``board_fixes``): at most one per result, claimed *before* the paid call, so a
-  crash never repeats it, and finished once. ``refused`` says why it may not be final without a person;
-  ``read_outside``, whether any round read outside text, always needs one.
+  crash never repeats it, and finished once. ``refused`` says why it may not be final without a person.
+  ``read_outside`` (whether any round read outside text) is kept as it was judged and never changed.
 - **What a system actor may decide, widened by one case** (``chain_reviews_board_fixes`` and the trigger):
   ``fixed`` (the Board's version is the final result), only by ``system:board``, only on a single agent's
   third round that still ``needs_changes`` with points, and only while a finished version that nothing
-  refused is kept beside it. Accepting, sending back and "never sets aside" stay as they were.
+  refused is kept beside it. One made from outside text needs the review marked ``untrusted``, so the taint
+  stays on the final result (ADR-051, web taint: deciding is a label, and nothing is published). Accepting, sending back and "never sets aside" stay as they were.
 - **A kind of work for the Board's list** (``board_kinds_off``): ``agent_result``. Where the Board is on
   already, the owner's passkey signed for chain results only, so the new kind starts taken off there.
 
@@ -104,9 +105,9 @@ CREATE TABLE agentzaaheen.board_fixes (
     CONSTRAINT board_fixes_finished CHECK (
         finished_at IS NOT NULL OR (title IS NULL AND refused IS NULL AND model IS NULL AND cost_micro = 0)
     ),
-    -- One with no words, or made from outside text, always says why a person decides.
+    -- One with no words always says why a person decides.
     CONSTRAINT board_fixes_says_why CHECK (
-        finished_at IS NULL OR refused IS NOT NULL OR (title IS NOT NULL AND NOT read_outside)
+        finished_at IS NULL OR refused IS NOT NULL OR title IS NOT NULL
     ),
     FOREIGN KEY (tenant_id, project_id) REFERENCES agentzaaheen.workspaces (tenant_id, workspace_id),
     FOREIGN KEY (tenant_id, project_id, review_id)
@@ -183,9 +184,10 @@ BEGIN
     IF NEW.decision = 'fixed' AND NOT EXISTS (
         SELECT 1 FROM agentzaaheen.board_fixes b
         WHERE b.tenant_id = NEW.tenant_id AND b.project_id = NEW.project_id AND b.review_id = NEW.review_id
-            AND b.finished_at IS NOT NULL AND b.refused IS NULL AND b.title IS NOT NULL AND NOT b.read_outside
+            AND b.finished_at IS NOT NULL AND b.refused IS NULL AND b.title IS NOT NULL
+            AND (NOT b.read_outside OR NEW.untrusted IS TRUE)  -- the taint stays on the result
     ) THEN
-        RAISE EXCEPTION 'the Board''s own version is final only when nothing refused it'
+        RAISE EXCEPTION 'the Board''s own version is final only when nothing refused it, its taint kept'
             USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
