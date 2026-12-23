@@ -44,8 +44,8 @@ import {
 // What the agents learned (ADR-050). Slice 1: when a person marks emails "Not important", the server notices
 // patterns and words them with a fixed template (never a model); an accepted one only *suggests* on Needs you.
 // Slice 2: lessons for one agent role or for the chat's email replies, from drafts people edited or turned down,
-// results (a chain's or one agent's scheduled work) the Board reviewer sent back, or a person's own sentence ("Teach your agents"); an active one is
-// advice the agent reads before it works. A new pattern waits as a candidate in the Proposals tab's "Lessons"
+// results (a chain's or one agent's scheduled work) the Board reviewer sent back, or a person's own sentence
+// ("Teach your agents"); an active one is advice the agent reads before it works. A new pattern waits as a candidate in the Proposals tab's "Lessons"
 // section; the project page's "What your agents learned" card lists the accepted ones, grouped by who they are for.
 // Owners and admins only: members are refused even the reading. A lesson in the Board reviewer's own words is
 // "untrusted": only the owner accepts it, with their passkey.

@@ -198,6 +198,20 @@ def test_a_run_sent_back_is_one_correction_by_the_reviewer_whoever_decided_it_la
     run(body())
 
 
+def test_a_remark_on_a_later_ready_round_is_not_the_correction(test_db: ScratchDb) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            shop = await _shop(db)
+            result = Result(shop, DAY1)
+            sent_back = await result.reviewed(NEEDS, "Name the source.")
+            await result.reviewed(READY, "A shorter title would be nice.")
+            await result.decide(ResultDecision.ACCEPTED)
+            (fact,) = await _facts(shop)
+            assert (fact.review_id, fact.points) == (sent_back.review_id, ("Name the source.",))
+
+    run(body())
+
+
 def test_a_result_the_board_finished_itself_is_one_correction(test_db: ScratchDb) -> None:
     async def body() -> None:
         async with open_db(test_db.app_url) as db:

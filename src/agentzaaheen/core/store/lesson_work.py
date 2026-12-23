@@ -89,10 +89,11 @@ WHERE a.tenant_id = $1 AND a.project_id = $2 AND a.replaces_action_id IS NULL
     AND (a.run_id IS NULL OR coalesce(s.role_id, g.role_id) IS NOT NULL)
     AND (b.id IS NOT NULL OR a.status IN ('rejected', 'approved', 'sent', 'failed'))
 """  # noqa: S608  # nosec B608  # our own fixed words joined, never a value
-# One row a run (a chain's, or a single agent's scheduled result): its newest round with reviewer points, or
-# its newest round when none has any; for the agent of that round's task. ``sent_back``: the Board sent any of
-# its rounds back, or finished it itself. ``decision`` is a person's only. A run the Board just accepted, or
-# one still waiting that the reviewer called ready, is left out: it says nothing.
+# One row a run (a chain's, or a single agent's scheduled result): its newest round the reviewer wanted
+# changed, one with points first (a later "ready" round's remark is no correction), or its newest round when
+# there is none; for the agent of that round's task. ``sent_back``: the Board sent any of its rounds back,
+# or finished it itself. ``decision`` is a person's only. A run the Board just accepted, or one still
+# waiting that the reviewer called ready, is left out: it says nothing.
 _RESULT_FACTS = """
 SELECT r.* FROM (
     SELECT DISTINCT ON (w.chain_run) w.review_id, w.chain_id, w.agent_id, w.verdict, w.points, w.created_at,
@@ -111,7 +112,8 @@ SELECT r.* FROM (
         ON t.tenant_id = w.tenant_id AND t.project_id = w.project_id AND t.task_id = w.last_task
     JOIN agentzaaheen.agents AS g
         ON g.tenant_id = t.tenant_id AND g.project_id = t.project_id AND g.agent_id = t.agent_id
-    ORDER BY w.chain_run, cardinality(w.points) > 0 DESC, w.round DESC
+    ORDER BY w.chain_run, (w.verdict IN ('needs_changes', 'do_not_use')) IS TRUE DESC,
+        cardinality(w.points) > 0 DESC, w.round DESC
 ) AS r
 WHERE r.sent_back OR r.decision IS NOT NULL OR r.verdict IN ('needs_changes', 'do_not_use')
 """
