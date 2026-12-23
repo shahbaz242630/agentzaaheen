@@ -377,6 +377,7 @@ class Handed:
     customer_side: bool = True  # unknown counts as customer side
     data_class: DataClass = DataClass.INTERNAL
     sent_back: SentBack | None = None  # the Board sent its last result back: what to change
+    step: bool = True  # there was a step before it; not for a single agent's task done again (0079)
 
 
 @dataclass(frozen=True)
@@ -970,7 +971,7 @@ def board_text(board: Sequence[BoardMessage]) -> str:
 
 def handed_text(handed: Handed | None) -> str:
     """The previous step's result, marked as another agent's words (never orders), capped; "" for none."""
-    if handed is None:
+    if handed is None or not handed.step:
         return ""
     # Its source markers ("[2, 4]") point at links this run never sees: a model that copies them writes an
     # answer the checks refuse (seen live 18 Dec), so they go, with the space before each.

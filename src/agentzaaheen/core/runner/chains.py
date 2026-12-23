@@ -570,9 +570,10 @@ class ChainRuns:
         Run before any worker starts: a round still queued is going, not lost. Safe to run again.
         """
         lost = await (await self._data.chain_reviews(workspace.workspace_id)).stranded()
-        for review in lost:
-            await self._handed_to_person(workspace, review.chain_id, review.chain_run, review.round + 1)
-        return len(lost)
+        chains = [(r, r.chain_id) for r in lost if r.chain_id is not None]  # an agent's own: agent_results
+        for review, chain_id in chains:
+            await self._handed_to_person(workspace, chain_id, review.chain_run, review.round + 1)
+        return len(chains)
 
     async def _finished(
         self, workspace: WorkspaceRow, chain: AgentChain, end: StepEnd, link: ChainLink

@@ -251,7 +251,7 @@ describe("the Proposals tab", () => {
     render(<Harness start="proposals" />);
     expect(await screen.findByRole("region", { name: "Agent proposals" })).toBeInTheDocument();
     expect(await screen.findByRole("region", { name: "Email reply drafts" })).toBeInTheDocument();
-    expect(await screen.findByRole("region", { name: "Chain results" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Results" })).toBeInTheDocument();
   });
 
   it("leaves one line on the Email tab that leads to the reply drafts in Proposals", async () => {

@@ -14,7 +14,10 @@ import { Panel } from "./ui/Panel";
 // asks Windows Hello; switching off, a lower limit or a kind taken off is one click (slice 3).
 
 const MAX_DAILY_LIMIT = 200;
-const KIND_NAME: Record<string, string> = { chain_result: "Chain results" };
+const KIND_NAME: Record<string, string> = {
+  chain_result: "Chain results",
+  agent_result: "Agents' scheduled results",
+};
 
 export const BOARD_REASON: Record<string, string> = {
   "board.not_allowed": "Only the owner can let the Board do more; an owner or admin can let it do less.",
@@ -150,7 +153,8 @@ export function BoardApprovalsCard({ slug, name }: CardProps) {
         <p className="text-[13px] text-body">
           When on, the Board (Claude, on your own key) accepts a chain result by itself only when its reviewer said
           Ready with no points, it holds no customer data, and every check passed. When the reviewer said Needs changes,
-          the Board sends the result back to its agent to fix, twice at most. Everything else still waits for you.
+          the Board sends the result back to its agent to fix, twice at most. A scheduled agent's result that still is
+          not right the Board then finishes itself, once. Everything else still waits for you.
         </p>
         {problem !== null && (
           <p role="alert" className="flex gap-2 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">

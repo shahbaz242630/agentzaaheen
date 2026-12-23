@@ -166,7 +166,7 @@ export function waitingSentence(
     if (w.escalations > 0) bits.push(`${count(w.escalations, "thing")} escalated to you`);
     if (waiting > 0) bits.push(`${count(waiting, "proposal")} waiting for your approval`);
     if (mail > 0) bits.push(`${count(mail, "email")} from the last 7 days waiting for a person`);
-    if (results > 0) bits.push(`${count(results, "chain result")} waiting for your decision`);
+    if (results > 0) bits.push(`${count(results, "result")} waiting for your decision`);
     if (bits.length > 0) parts.push(`${w.name} has ${bits.join(" and ")}`);
   }
   if (requests > 0) parts.push(`${count(requests, "Customize request")} ${requests === 1 ? "waits" : "wait"} for you`);

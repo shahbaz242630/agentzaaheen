@@ -15,7 +15,9 @@ from agentzaaheen.core.policy.chains import ChainVerdict
 from agentzaaheen.core.policy.email_send import SendCode
 from agentzaaheen.core.policy.name_check import NOT_SAVED, SOURCE_FAILED
 from agentzaaheen.core.runner import NEEDS_A_LOOK, TASK_ERROR, RunCode
+from agentzaaheen.core.runner.agent_results import CUT_OFF
 from agentzaaheen.core.runner.board_decide import BoardCode
+from agentzaaheen.core.runner.chain_review import _WAITS
 from agentzaaheen.core.runner.chains import FIX_STOPPED, STOP_CODES
 from agentzaaheen.core.runner.tool_loop import MODEL_FAILED, MODEL_TIMEOUT
 from agentzaaheen.core.scheduler.collect import _CRASHED, _where
@@ -58,9 +60,10 @@ RAISED = sorted(
     # why the Board reviewer did not review a finished chain run (its "Not reviewed" note, ADR-049 slice d)
     | set(SKIP_CODES)
     | {FIX_STOPPED}  # sent back by the Board, and the new try did not end in a reviewed result (ADR-051)
+    # a scheduled result not reviewed: the Board may not decide there, or it was cut off (0079)
+    | {CUT_OFF, *_WAITS.values()}
     # why the Board left a chain result to a person, or paused itself (ADR-051 slice 1)
-    | {c.value for c in BoardCode}
-    - {BoardCode.ACCEPTED.value, BoardCode.SENT_BACK.value, BoardCode.OFF.value}
+    | {c.value for c in BoardCode} - {BoardCode.ACCEPTED.value, BoardCode.SENT_BACK.value}
 )
 
 

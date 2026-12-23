@@ -11,6 +11,10 @@ passkey: nothing leaves Agent Zaaheen and nothing is switched on; anything a
 step would send still waits as a proposal of its own. Every decision, allowed
 or not, is audited (``chain.result_decided``) and logged with its verdict only.
 
+A single agent's scheduled result (migration 0079) is one here too: named by the agent, with its task, its
+rounds, and the Board's own version when it wrote one. :attr:`ChainResult.final` is the one place that says
+what the final result is.
+
 Model text (the answers and the reviewer's words) is returned as data, for the
 page to show as plain text; it is never logged.
 """
@@ -25,6 +29,7 @@ from uuid import UUID, uuid4
 
 from agentzaaheen.core.policy.access import Channel, Operation, authorize
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
+from agentzaaheen.core.policy.board_list import VERSION_FAILED
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal
 from agentzaaheen.core.sdk import Finding, get_logger, say
@@ -32,6 +37,8 @@ from agentzaaheen.core.store import (
     AgentChains,
     AgentTasks,
     Board,
+    BoardFix,
+    BoardFixes,
     ChainReview,
     ChainReviews,
     Database,
@@ -39,6 +46,8 @@ from agentzaaheen.core.store import (
     ResultDecision,
     Scoped,
 )
+from agentzaaheen.core.store.agents import AgentRows
+from agentzaaheen.core.store.work_groups import role_label
 
 LISTED = 20  # chain results shown at most, newest first
 
@@ -62,13 +71,41 @@ class EarlierRound:
 
 @dataclass(frozen=True)
 class ChainResult:
-    """One finished chain run: its review (or why none), the chain's name, and the result itself."""
+    """One finished chain run, or a single agent's scheduled result: its review (or why none) and itself."""
 
     review: ChainReview
-    chain_name: str
+    chain_name: str  # a single agent's: the agent's name
     answers: tuple[Finding, ...] = field(repr=False)
     tainted: bool  # the result may hold customer words (shown only to people with a role here)
     earlier: tuple[EarlierRound, ...] = ()  # the rounds before this one, newest first
+    task: str | None = field(default=None, repr=False)  # a single agent's: the owner's words for it
+    own: BoardFix | None = None  # the Board's own version, when it began one
+
+    @property
+    def boards_words(self) -> tuple[str, str] | None:
+        """The Board's own (title, text) when accepting this result means it; ``None`` means the agent's.
+
+        A version that failed the checks an agent's answer gets is shown, but is never the final result.
+        """
+        own = self.own
+        if own is None or own.title is None or own.body is None or own.refused == VERSION_FAILED:
+            return None
+        return own.title, own.body
+
+    @property
+    def final(self) -> tuple[tuple[str, str], ...] | None:
+        """The final result as (title, text) parts, once it is one; ``None`` while it waits or was set aside.
+
+        The Board's own version counts when the Board finished the result, or a person accepted it with that
+        version beside it (:attr:`boards_words`). **Publishing (a later slice) starts from here and nowhere
+        else**: it needs its own connector, its own rules and ``review.untrusted``, which stays with the
+        result.
+        """
+        if self.review.decision not in {ResultDecision.ACCEPTED, ResultDecision.FIXED}:
+            return None
+        if self.boards_words is not None:
+            return (self.boards_words,)
+        return tuple((f.title, f.body) for f in self.answers)
 
 
 class ChainResults:
@@ -91,11 +128,15 @@ class ChainResults:
         chains = AgentChains(scope)
         rounds = await ChainReviews(scope).rounds([r.chain_run for r in reviews if r.round > 1])
         names: dict[UUID, str] = {}
+        own = await BoardFixes(scope).of([r.review_id for r in reviews if r.agent_id is not None])
         found: list[ChainResult] = []
         for review in reviews:
-            if review.chain_id not in names:
-                chain = await chains.get(review.chain_id)
-                names[review.chain_id] = "A chain" if chain is None else chain.name
+            of, task = review.chain_id or review.agent_id or review.chain_run, None
+            if of not in names:
+                names[of] = await self._name(scope, chains, review)
+            if review.agent_id is not None:
+                first = await AgentTasks(scope).get(review.chain_run)
+                task = None if first is None else first.task
             answers, tainted = await self._answers(scope, review)
             earlier: list[EarlierRound] = []
             for before in rounds.get(review.chain_run, []):
@@ -103,8 +144,21 @@ class ChainResults:
                     given, held = await self._answers(scope, before)
                     earlier.append(EarlierRound(before, given))
                     tainted = tainted or held
-            found.append(ChainResult(review, names[review.chain_id], answers, tainted, tuple(earlier)))
+            found.append(
+                ChainResult(
+                    review, names[of], answers, tainted, tuple(earlier), task, own.get(review.review_id)
+                )
+            )
         return found
+
+    @staticmethod
+    async def _name(scope: Scoped, chains: AgentChains, review: ChainReview) -> str:
+        """The chain's name, or the agent's role in words."""
+        if review.chain_id is not None:
+            chain = await chains.get(review.chain_id)
+            return "A chain" if chain is None else chain.name
+        agent = None if review.agent_id is None else await AgentRows(scope).get(review.agent_id)
+        return "An agent" if agent is None else role_label(agent.role_id)
 
     @staticmethod
     async def _answers(scope: Scoped, review: ChainReview) -> tuple[tuple[Finding, ...], bool]:
@@ -152,7 +206,7 @@ class ChainResults:
                 reason_code=verdict.value,
                 correlation_id=uuid4(),
                 project_id=workspace_id,
-                target_ref=f"chain:{review.chain_id}" if review is not None else f"chain_review:{review_id}",
+                target_ref=review.about if review is not None else f"chain_review:{review_id}",
                 details={"verdict": verdict.value, "decision": decision.value, "review_id": str(review_id)},
             )
         )

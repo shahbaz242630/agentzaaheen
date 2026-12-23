@@ -23,7 +23,7 @@ from agentzaaheen.core.store import AuditRows, Scoped
 from agentzaaheen.core.store.board_settings import BoardSettingsRows
 
 # The audit entries that say a result went to a person: the Board's own, and a fix that never finished.
-_ACTIONS = ("board.skipped", "chain.review_skipped")
+_ACTIONS = ("board.skipped", "chain.review_skipped", "agent.review_skipped")
 # Why each went to a person, in plain words (a test holds this list to the Board's own codes). A code not
 # here is left out: ``board.decided`` (a person was first), and a skipped review's (the Board's own says it).
 PASSED_WORDS: Mapping[str, str] = {
@@ -39,7 +39,14 @@ PASSED_WORDS: Mapping[str, str] = {
     "board.leak_check": "may hold a secret or customer details",
     "board.model_changed": "the Board's model changed",
     "board.not_allowed": "the access rules stopped the Board",
+    "board.always_person": "about spending, code, a client or something severe",
+    "board.outside_text": "the Board's own version was made from outside text",
+    "board.fix_checks": "the Board's own version did not pass its checks",
+    "board.fix_failed": "the Board could not write its own version",
+    "board.fix_too_long": "too long for the Board to write again",
+    "board.fix_used": "the Board tried its own version before",
     "review.fix_stopped": "the fix did not finish",
+    "review.cut_off": "the review was cut off",
 }
 
 

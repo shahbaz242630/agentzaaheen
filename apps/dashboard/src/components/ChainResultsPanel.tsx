@@ -1,7 +1,7 @@
 import { Archive, Check, Gavel, SquareX, TriangleAlert, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type EarlierRound, type ReviewOut } from "../api";
+import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type EarlierRound, type OwnVersion, type ReviewOut } from "../api";
 import { ago } from "../format";
 import { notDone } from "../outerSignIn";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -13,13 +13,14 @@ import { Panel } from "./ui/Panel";
 // the result or sets it aside, once, with no passkey (nothing leaves either way). The answers and the reviewer's
 // summary and points are a model's words: shown by the chat's safe formatter (React text only, never HTML or a link).
 // Where the owner switched it on, the Board may send a result back for fixes, twice at most (ADR-051 slice 2): the
-// newest result shows first, and under it what was sent back and why.
+// newest result shows first, and under it what was sent back and why. A single agent's scheduled result (0079) is in
+// the same list, with its task and, after both fixes, the Board's own version.
 
 const REASON: Record<string, string> = {
-  "chain_result.not_allowed": "You can read chain results here, but only an owner or admin can accept one or set it aside.",
-  "chain_result.unknown": "That chain result is not there any more.",
-  "chain_result.decided": "That chain result was already decided. Each one is decided only once.",
-  "chain_result.not_connected": "Chain results need the database. Start the dashboard with --switches.",
+  "chain_result.not_allowed": "You can read results here, but only an owner or admin can accept one or set it aside.",
+  "chain_result.unknown": "That result is not there any more.",
+  "chain_result.decided": "That result was already decided. Each one is decided only once.",
+  "chain_result.not_connected": "Results need the database. Start the dashboard with --switches.",
   "chain_result.store_unavailable": "The database did not answer. Is it running?",
 };
 
@@ -44,6 +45,7 @@ export const DECISION: Record<NonNullable<ReviewOut["decision"]>, string> = {
   accepted: "Accepted",
   set_aside: "Set aside",
   sent_back: "Sent back",
+  fixed: "Finished",
 };
 
 // Who decided, in words: only an owner or admin may, and the server names them by an id, not a name.
@@ -125,8 +127,8 @@ export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
 
   if (found === null) {
     return (
-      <Panel title="Chain results">
-        <p className="text-[13px] text-muted">Loading chain results…</p>
+      <Panel title="Results">
+        <p className="text-[13px] text-muted">Loading results…</p>
       </Panel>
     );
   }
@@ -134,10 +136,10 @@ export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
   if (!found.connected) return null;
 
   return (
-    <Panel title="Chain results" meta={`${String(found.undecided)} waiting`} bodyClassName="">
+    <Panel title="Results" meta={`${String(found.undecided)} waiting`} bodyClassName="">
       <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
         <p className="text-[13px] text-body">
-          What {name}'s chains made on their last step, with the Board reviewer's note. You decide whether to use
+          What {name}'s chains and scheduled agents made, with the Board reviewer's note. You decide whether to use
           each result, unless Board approvals are on and the Board decided it. Nothing is sent anywhere either way.
         </p>
         {problem !== null && (
@@ -154,10 +156,10 @@ export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
       </div>
       {found.results.length === 0 ? (
         <p className="px-4 py-3.5 text-[13px] text-muted">
-          No chain results yet. When a chain finishes, its result and the reviewer's note wait here.
+          No results yet. When a chain or a scheduled agent finishes, its result and the reviewer's note wait here.
         </p>
       ) : (
-        <ul aria-label="Chain results" className="divide-y divide-line">
+        <ul aria-label="Results" className="divide-y divide-line">
           {found.results.map((r) => (
             <li key={r.id} className="flex flex-col gap-2 px-4 py-3.5">
               <ResultItem result={r} busy={busy} onDecide={(decision) => void decide(r, decision)} />
@@ -240,6 +242,31 @@ function EarlierRounds({ chain, rounds }: { chain: string; rounds: EarlierRound[
   );
 }
 
+// The Board's own version: its words when there are any, and why a person decides, or that it is the final result.
+function OwnVersionNote({ own, fixed }: { own: OwnVersion; fixed: boolean }) {
+  return (
+    <section aria-label="The Board's own version" className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2.5">
+      <p className="text-xs text-muted">{fixed ? "The final result, written by the Board" : "The Board's own version"}</p>
+      {!own.finished && (
+        <p className="text-[13px] text-body">The Board started its own version and was cut off. It does not try again.</p>
+      )}
+      {own.reason !== null && <p className="text-[13px] text-body">A person decides: {own.reason}</p>}
+      {own.title !== null && own.body !== null && (
+        <>
+          <Answers answers={[{ title: own.title, body: own.body }]} />
+          {!fixed && (
+            <p className="text-xs text-muted">
+              {own.is_final
+                ? "Accepting this result means the Board's version."
+                : "Accepting this result means the agent's version, not this one."}
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 function ResultItem({
   result,
   busy,
@@ -252,11 +279,15 @@ function ResultItem({
   const { review } = result;
   const decided = decisionWords(review);
   const sentBack = review.decision === "sent_back";
+  const fixed = review.decision === "fixed";
   const answers = result.answers.length;
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="min-w-0 font-medium text-ink">{result.chain_name}</h3>
+        {result.kind === "agent" && (
+          <span className="rounded border border-line px-2 py-px text-xs text-muted">Scheduled agent</span>
+        )}
         {result.tainted && (
           <span className="inline-flex items-center gap-1 rounded border border-warn-line bg-warn-soft px-2 py-px text-xs text-ink">
             <TriangleAlert className="size-3 shrink-0 text-warn" strokeWidth={1.8} aria-hidden="true" />
@@ -272,13 +303,16 @@ function ResultItem({
         {review.decided_by_board && !sentBack && (
           <span className="inline-flex items-center gap-1 rounded border border-ok-line bg-ok-soft px-2 py-px text-xs text-ink">
             <Gavel className="size-3 shrink-0 text-ok" strokeWidth={1.8} aria-hidden="true" />
-            Accepted by the Board
+            {fixed ? "Finished by the Board" : "Accepted by the Board"}
           </span>
         )}
         <span className="ml-auto text-xs text-muted" title={new Date(review.at).toLocaleString()}>
           Ended {ago(review.at)}
         </span>
       </div>
+      {result.task !== null && (
+        <p className="text-[13px] wrap-anywhere whitespace-pre-line text-muted">Task: {result.task}</p>
+      )}
       {review.decided_by_board && review.board_reason !== null && (
         <div className="text-[13px] text-body">
           <ChatMarkdown text={review.board_reason} />
@@ -297,12 +331,13 @@ function ResultItem({
         </p>
         <ReviewNote review={review} />
       </section>
+      {result.own_version !== null && <OwnVersionNote own={result.own_version} fixed={fixed} />}
       <details className="rounded-md border border-line px-3 py-2">
         <summary className="cursor-pointer text-[13px] font-medium text-ink">
-          The result ({answers === 1 ? "1 answer" : `${String(answers)} answers`})
+          {result.own_version === null ? "The result" : "The agent's last result"} ({answers === 1 ? "1 answer" : `${String(answers)} answers`})
         </summary>
         {answers === 0 ? (
-          <p className="mt-2 text-[13px] text-muted">The last step gave no answers.</p>
+          <p className="mt-2 text-[13px] text-muted">{result.kind === "agent" ? "The agent gave no answers." : "The last step gave no answers."}</p>
         ) : (
           <Answers answers={result.answers} />
         )}

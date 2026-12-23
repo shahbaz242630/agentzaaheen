@@ -411,8 +411,8 @@ export function NeedsYou({
             <Item key={`chains-${w.id}`} tone="brand" icon={<ListChecks className="size-4" strokeWidth={1.6} />}>
               <b className="block font-medium text-ink">
                 {n === 1
-                  ? `1 chain result in ${w.name} is waiting for your decision.`
-                  : `${String(n)} chain results in ${w.name} are waiting for your decision.`}
+                  ? `1 result in ${w.name} is waiting for your decision.`
+                  : `${String(n)} results in ${w.name} are waiting for your decision.`}
               </b>
               <small className="mt-px block text-[12.5px] text-muted">
                 Accept each one or set it aside. The Board reviewer's note on each is advice only.
@@ -501,7 +501,7 @@ export function NeedsYou({
       )}
       {chainsUnchecked.length > 0 && (
         <p className="border-t border-line px-4 py-2.5 text-xs text-muted">
-          Chain results could not be checked for {chainsUnchecked.join(", ")}.
+          Results could not be checked for {chainsUnchecked.join(", ")}.
         </p>
       )}
     </Panel>

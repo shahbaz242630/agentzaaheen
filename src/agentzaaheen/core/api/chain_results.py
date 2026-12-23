@@ -14,6 +14,9 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/...``):
   nobody decides on it. Plus ``undecided``, how many wait for a
   decision (Home's "Action required" counts it). Anyone with a role here reads
   it, as they read the agents' answers on the Agents tab.
+  A single agent's scheduled result (0079) is one of them, with ``kind`` ``agent``: ``chain_name`` is the
+  agent's name, ``task`` the owner's words, and ``own_version`` what the Board wrote itself, with why a person
+  decides on it or that it is the final result (decision ``fixed``).
 - ``POST .../chain-results/{id}/decide`` with ``{"decision": "accepted"}`` or
   ``{"decision": "set_aside"}``: an owner's or admin's, no passkey (nothing
   leaves Agent Zaaheen), once. A refusal is a plain code (409):
@@ -37,7 +40,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import InWorkspace
 from agentzaaheen.core.llm_gateway.model_map import usd
-from agentzaaheen.core.policy.board_list import BOARD_REASON, BOARD_SENT_BACK_REASON
+from agentzaaheen.core.policy.board_list import (
+    BOARD_AGENT_SENT_BACK_REASON,
+    BOARD_FIXED_REASON,
+    BOARD_REASON,
+    BOARD_SENT_BACK_REASON,
+)
 from agentzaaheen.core.policy.chain_results import ChainResult, ChainResults, ResultVerdict
 from agentzaaheen.core.sdk import Finding, explain
 from agentzaaheen.core.store import ChainReview, ResultDecision, StoreError, WorkspaceRow
@@ -63,7 +71,8 @@ class ReviewOut(_View):
     model: str | None
     cost_usd: str  # what the review cost, e.g. "0.0123" (0 when it was not sent)
     at: datetime
-    decision: Decision | Literal["sent_back"] | None  # "sent_back": by the Board, for fixes (slice 2)
+    # "sent_back": by the Board, for fixes (slice 2); "fixed": the Board's own version is final (0079)
+    decision: Decision | Literal["sent_back", "fixed"] | None
     decided_by: str | None
     decided_at: datetime | None
     decided_by_board: bool = False  # accepted or sent back by the Board itself (ADR-051), not a person
@@ -85,11 +94,24 @@ class EarlierRoundOut(_View):
     review: ReviewOut
 
 
+class OwnVersionOut(_View):
+    """The Board's own version of a result: its words (plain text), and why a person decides, if one does."""
+
+    title: str | None
+    body: str | None
+    finished: bool  # false: it was started and cut off, and is never tried again
+    refused: str | None  # a "board.*" code
+    reason: str | None  # its plain words
+    is_final: bool  # accepting the result means this version; false: the agent's last one
+
+
 class ChainResultOut(_View):
-    """One finished chain run: which chain, its result, its review, its decision."""
+    """One finished chain run or a single agent's scheduled result: its result, its review, its decision."""
 
     id: UUID  # the review's id: what a decision names
-    chain_id: UUID
+    kind: Literal["chain", "agent"] = "chain"
+    chain_id: UUID | None
+    agent_id: UUID | None = None
     chain_name: str
     chain_run: UUID
     answers: tuple[AnswerOut, ...]
@@ -98,6 +120,8 @@ class ChainResultOut(_View):
     review: ReviewOut
     round: int = Field(default=1, ge=1)  # 2 or 3 after the Board sent the run's result back
     earlier: tuple[EarlierRoundOut, ...] = ()  # the rounds before, newest first
+    task: str | None = None  # a single agent's: the owner's words
+    own_version: OwnVersionOut | None = None
 
 
 class ChainResultsOut(_View):
@@ -130,7 +154,11 @@ def review_out(review: ChainReview) -> ReviewOut:
     """A review as the page shows it, with its plain reason when it was not reviewed."""
     skipped = review.skipped
     by_board = review.decided_by == BOARD_ACTOR
-    why = BOARD_SENT_BACK_REASON if review.decision is ResultDecision.SENT_BACK else BOARD_REASON
+    why = BOARD_REASON
+    if review.decision is ResultDecision.SENT_BACK:
+        why = BOARD_SENT_BACK_REASON if review.agent_id is None else BOARD_AGENT_SENT_BACK_REASON
+    elif review.decision is ResultDecision.FIXED:
+        why = BOARD_FIXED_REASON
     return ReviewOut(
         verdict=None if review.verdict is None else review.verdict.value,
         summary=review.summary,
@@ -152,11 +180,28 @@ def _answers_out(answers: Sequence[Finding]) -> tuple[AnswerOut, ...]:
     return tuple(AnswerOut(title=f.title, body=f.body) for f in answers)
 
 
+def own_version_out(result: ChainResult) -> OwnVersionOut | None:
+    """The Board's own version as the page shows it, when there is one."""
+    own = result.own
+    if own is None:
+        return None
+    return OwnVersionOut(
+        title=own.title,
+        body=own.body,
+        finished=own.finished_at is not None,
+        refused=own.refused,
+        reason=None if own.refused is None else explain(own.refused).what,
+        is_final=result.boards_words is not None,
+    )
+
+
 def result_out(result: ChainResult) -> ChainResultOut:
     """One chain result as the page shows it."""
     return ChainResultOut(
         id=result.review.review_id,
+        kind="chain" if result.review.agent_id is None else "agent",
         chain_id=result.review.chain_id,
+        agent_id=result.review.agent_id,
         chain_name=result.chain_name,
         chain_run=result.review.chain_run,
         answers=_answers_out(result.answers),
@@ -170,6 +215,8 @@ def result_out(result: ChainResult) -> ChainResultOut:
             )
             for e in result.earlier
         ),
+        task=result.task,
+        own_version=own_version_out(result),
     )
 
 

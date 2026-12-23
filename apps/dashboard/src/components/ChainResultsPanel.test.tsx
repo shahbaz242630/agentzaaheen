@@ -30,7 +30,11 @@ const REVIEW: ReviewOut = {
 };
 const RESULT: ChainResult = {
   id: ID,
+  kind: "chain",
   chain_id: CHAIN,
+  agent_id: null,
+  task: null,
+  own_version: null,
   chain_name: "Morning news",
   chain_run: RUN,
   answers: [
@@ -96,7 +100,7 @@ describe("the Chain results panel", () => {
   it("shows each result with the reviewer's note: verdict, summary and points, all as plain text", async () => {
     serve(list(RESULT));
     const { container } = render(<ChainResultsPanel slug="eva" name="Eva" />);
-    const panel = await screen.findByRole("region", { name: "Chain results" });
+    const panel = await screen.findByRole("region", { name: "Results" });
     expect(await within(panel).findByText("Morning news")).toBeInTheDocument();
     expect(within(panel).getByText("1 waiting")).toBeInTheDocument();
     expect(within(panel).getByText("May hold customer data")).toBeInTheDocument();
@@ -116,6 +120,61 @@ describe("the Chain results panel", () => {
     expect(container.querySelector("b, i, script")).toBeNull();
     // The reviewer never approves anything: the copy says so.
     expect(panel).not.toHaveTextContent(/approved/i);
+  });
+
+  it("shows a scheduled agent's result with its task, and one the Board finished itself", async () => {
+    const own = { title: "Final post", body: "Water <b>early</b>.", finished: true, refused: null, reason: null, is_final: true };
+    const fixed: ChainResult = {
+      ...RESULT,
+      kind: "agent",
+      chain_id: null,
+      agent_id: CHAIN,
+      chain_name: "Article writer",
+      task: "Write today's post.",
+      own_version: own,
+      review: {
+        ...REVIEW,
+        decision: "fixed",
+        decided_by: "system:board",
+        decided_at: minutesAgo(1),
+        decided_by_board: true,
+        board_reason: "The Board wrote the final version itself.",
+      },
+      round: 3,
+    };
+    serve(list(fixed));
+    const { container } = render(<ChainResultsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Scheduled agent")).toBeInTheDocument();
+    expect(screen.getByText("Task: Write today's post.")).toBeInTheDocument();
+    expect(screen.getByText("Finished by the Board")).toBeInTheDocument();
+    const version = screen.getByRole("region", { name: "The Board's own version" });
+    expect(version).toHaveTextContent("The final result, written by the Board");
+    expect(within(version).getByText("Water <b>early</b>.")).toBeInTheDocument();
+    expect(version).not.toHaveTextContent("Accepting");
+    expect(container.querySelector("b")).toBeNull();
+    expect(screen.getByText("The agent's last result (2 answers)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Accept/ })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [true, "Accepting this result means the Board's version."],
+    [false, "Accepting this result means the agent's version, not this one."],
+  ])("says why a person decides on the Board's version, and which one Accept takes (%s)", async (is_final, words) => {
+    const own = { title: "Final post", body: "Water early.", finished: true, refused: "board.x", reason: "It read the web.", is_final };
+    serve(list({ ...RESULT, kind: "agent", chain_id: null, agent_id: CHAIN, answers: [], own_version: own }));
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    const version = await screen.findByRole("region", { name: "The Board's own version" });
+    expect(version).toHaveTextContent("A person decides: It read the web.");
+    expect(version).toHaveTextContent(words);
+    expect(screen.getByRole("button", { name: "Accept: Morning news" })).toBeEnabled();
+    expect(screen.getByText("The agent gave no answers.")).toBeInTheDocument();
+  });
+
+  it("says when the Board's own version was cut off", async () => {
+    const own = { title: null, body: null, finished: false, refused: null, reason: null, is_final: false };
+    serve(list({ ...RESULT, kind: "agent", own_version: own }));
+    render(<ChainResultsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText(/was cut off\. It does not try again\./)).toBeInTheDocument();
   });
 
   it("shows bold in the answers and the reviewer's words as bold, not stars", async () => {
@@ -175,7 +234,7 @@ describe("the Chain results panel", () => {
     render(<ChainResultsPanel slug="eva" name="Eva" />);
     await userEvent.click(await screen.findByRole("button", { name: "Accept: Morning news" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "You can read chain results here, but only an owner or admin can accept one or set it aside.",
+      "You can read results here, but only an owner or admin can accept one or set it aside.",
     );
     await waitFor(() => {
       expect(fetch.mock.calls.filter(([, init]) => init?.method !== "POST")).toHaveLength(2);
@@ -191,7 +250,7 @@ describe("the Chain results panel", () => {
     });
     render(<ChainResultsPanel slug="eva" name="Eva" />);
     await userEvent.click(await screen.findByRole("button", { name: "Accept: Morning news" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("That chain result was already decided.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("That result was already decided.");
     await userEvent.click(screen.getByRole("button", { name: "Accept: Morning news" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("That did not work (chain_result.something_new).");
   });
@@ -289,7 +348,7 @@ describe("the Chain results panel", () => {
   it("says when there are no results yet", async () => {
     serve(list());
     render(<ChainResultsPanel slug="eva" name="Eva" />);
-    expect(await screen.findByText(/No chain results yet\./)).toBeInTheDocument();
+    expect(await screen.findByText(/No results yet\./)).toBeInTheDocument();
   });
 
   it("shows nothing without the database", async () => {
@@ -299,7 +358,7 @@ describe("the Chain results panel", () => {
       expect(fetch).toHaveBeenCalled();
     });
     await waitFor(() => {
-      expect(screen.queryByRole("region", { name: "Chain results" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Results" })).not.toBeInTheDocument();
     });
   });
 

@@ -596,16 +596,46 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The reviewer must answer in a fixed shape; it did not, even when asked again.",
         "Decide on the result yourself; if it keeps happening, report it to Claude with the code.",
     ),
+    "review.board_off": (
+        "Not reviewed: Board approvals are switched off in this project.",
+        "A scheduled agent's result is sent to the Board only where the owner switched it on.",
+        "Accept the result or set it aside yourself, or switch Board approvals on in Customize, Settings.",
+    ),
+    "review.kind_off": (
+        "Not reviewed: agents' scheduled results are taken off the Board's list in this project.",
+        "The owner chose that a person decides them here, or has not yet let the Board decide them.",
+        "Accept the result or set it aside yourself, or put this kind of work back under Board approvals.",
+    ),
+    "review.stopped": (
+        "Not reviewed: STOP ALL is on, or this project is frozen.",
+        "A stop switch stops the Board too.",
+        "Decide on the result yourself, or lift the stop switch first.",
+    ),
+    "review.daily_cap": (
+        "Not reviewed: the Board reached today's limit of decisions in this project.",
+        "The Board decides at most so many results a day, so a mistake cannot spread far.",
+        "Decide on the result yourself; the Board decides again tomorrow.",
+    ),
+    "review.cut_off": (
+        "Not reviewed: the review was cut off before it was finished.",
+        "The app stopped or something broke half way; a review is never paid for twice.",
+        "Read the result, then accept it or set it aside yourself.",
+    ),
     "review.fix_stopped": (
         "Not reviewed again: the changes the Board asked for could not be finished.",
-        "The Board sent the result back, but the agent's new try failed, was declined or was cut off, or the "
-        "chain was paused.",
+        "The Board sent the result back, but the agent's new try failed, was declined, gave nothing or "
+        "was cut off, or the chain was paused.",
         "Read the newest result and the points to fix, then accept it or set it aside yourself.",
     ),
     # ADR-051 slice 1: why the Board left a chain result to a person (or paused itself).
+    "board.off": (
+        "The Board did not decide: Board approvals were switched off in this project.",
+        "The switch is read again just before every decision.",
+        "Decide on the result yourself, or switch Board approvals on in Customize, Settings.",
+    ),
     "board.kind_off": (
-        "The Board did not decide: chain results are taken off its list in this project.",
-        "The owner chose that a person decides chain results here.",
+        "The Board did not decide: this kind of result is taken off its list in this project.",
+        "The owner chose that a person decides these results here.",
         "Accept the result or set it aside yourself.",
     ),
     "board.stopped": (
@@ -644,6 +674,41 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
         "The chain is paused, changed or running again, or the agent is off, at its cap or too busy.",
         "Read the points to fix, then accept the result or set it aside yourself.",
     ),
+    "board.fixed": (
+        "The Board finished the result itself.",
+        "It still needed changes after 2 fixes by its agent, and the Board's own version passed every check.",
+        "Nothing to do.",
+    ),
+    "board.always_person": (
+        "It is about spending, code, a message to a client, or something severe.",
+        "Those are always a person's decision, however good the result is.",
+        "Read the result, then accept it or set it aside yourself.",
+    ),
+    "board.outside_text": (
+        "The result was made from outside text, such as web pages.",
+        "The Board's own version of such a result is never final without a person.",
+        "Read the Board's version, then accept it or set it aside yourself.",
+    ),
+    "board.fix_checks": (
+        "The Board's own version did not pass the checks an agent's answer gets.",
+        "It added a number or a link, moved a source, or left out where a number came from.",
+        "Compare it with the agent's last result, then accept it or set it aside yourself.",
+    ),
+    "board.fix_failed": (
+        "The Board could not write its own version.",
+        "Claude was not reached, the monthly budget is used up, or the answer could not be read.",
+        "Read the agent's last result and the points to fix, then decide yourself.",
+    ),
+    "board.fix_too_long": (
+        "The result is too long for the Board to write again.",
+        "It is never cut short and rewritten, so nothing is lost without anyone noticing.",
+        "Read the agent's last result and the points to fix, then decide yourself.",
+    ),
+    "board.fix_used": (
+        "The Board did not decide: it already tried its own version of this result once.",
+        "It writes its own version at most once, so work never goes round in circles.",
+        "Read the result, then accept it or set it aside yourself.",
+    ),
     "board.no_name_list": (
         "The Board did not decide: the customer-name check is not set up.",
         "The Board accepts only results checked for our customers' names.",
@@ -661,7 +726,7 @@ _CATALOGUE: dict[str, tuple[str, str, str]] = {
     ),
     "board.not_allowed": (
         "The Board did not decide: the access rules do not let it.",
-        "The Board may only accept chain results or send them back, from the system.",
+        "The Board may only accept results, send them back or finish a scheduled one, from the system.",
         "Decide on the result yourself, and report it to Claude with the code.",
     ),
     "board.decided": (

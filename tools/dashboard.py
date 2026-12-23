@@ -1509,6 +1509,7 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
             model = model_client(host, switches, timeout_s=ASK_TIMEOUT_S, transport=transport)
         except NetError:
             model = None  # the chat says why the address was refused
+    reviewer = board_reviewer(switches, clock=clock, transport=transport)
     return LaptopAsk(
         switches,
         model,
@@ -1520,7 +1521,8 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
         phone=phone,
         chains=switches,  # agent chains hand work on from one step's task to the next (ADR-049 slice b)
         # A finished chain run's result gets the Board reviewer's note, on the tenant's Claude key (slice d)
-        reviewer=board_reviewer(switches, clock=clock, transport=transport),
+        reviewer=reviewer,
+        agent_reviewer=reviewer,  # and a single agent's scheduled result (0079)
         product=partial(_product_name, switches),  # agents are told the tenant's own product name
     )
 
