@@ -18,6 +18,7 @@ from agentzaaheen.core.store.work_groups import (
     Outcome,
     WorkFact,
     WorkKey,
+    agent_target,
     applies_label,
     chain_text,
     draft_text,
@@ -89,6 +90,27 @@ def test_the_templates_name_counts_and_our_own_labels_only() -> None:
     assert "the chain Weekly prices" in chain_text(chain, "Weekly prices")
     assert "one of this project's chains" in chain_text(chain, None)
     assert target_label("email_thread") == "email replies"
+
+
+def test_a_single_agents_results_are_their_own_group_and_never_called_a_chain() -> None:
+    agent = UUID(int=7)  # the same id as the chain's: still another group
+    back = WorkFact(
+        None, uuid4(), ROLE, agent_target(agent), Outcome.SENT_BACK, "system:board_reviewer", DAY1
+    )
+    found = work_groups([back, fact(Outcome.SENT_BACK, DAY1), fact(Outcome.ACCEPTED, DAY1 + timedelta(1))])
+    assert len(found) == 2
+    mine = found[WorkKey(CHAIN_REVIEW, ROLE, f"agent:{agent}").hash]
+    assert not mine.contradicted  # the chain's acceptance is not about this agent's own work
+    words = chain_text(mine, None)
+    assert words.startswith("1 results of this agent's own scheduled work were sent back or set aside")
+    assert "chain" not in words
+
+
+def test_a_chain_groups_hash_never_changes() -> None:
+    """Lessons kept in a live database are found by it: a new hash would orphan them."""
+    assert WorkKey(CHAIN_REVIEW, ROLE, CHAIN).hash == (
+        "2ae4c2cf7b02c66b1291d1a80157cb9839d2c26469166cd1400581b4c597865d"
+    )
 
 
 def test_who_a_lesson_is_for_in_plain_words() -> None:

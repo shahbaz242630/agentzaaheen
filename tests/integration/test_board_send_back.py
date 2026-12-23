@@ -218,7 +218,7 @@ def test_a_run_of_three_rounds_is_one_result_everywhere_and_the_cap_counts_each_
             assert [r.review_id for r in rounds] == [r.review_id for r in reversed(kept)]
             assert (await board.week(since)).waiting == 1
 
-            # Lessons: one correction for the run (its newest round), never one per round sent back.
+            # Lessons: one correction for the run (its newest round with points), never one per round.
             facts = [f for f in await LessonWork(shop.scope).facts() if f.review_id is not None]
             assert [f.review_id for f in facts] == [kept[-1].review_id]
 

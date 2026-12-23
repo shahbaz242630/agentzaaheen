@@ -24,6 +24,8 @@ from collections.abc import Collection, Mapping
 from enum import StrEnum
 from types import MappingProxyType
 
+from agentzaaheen.core.store.board_fixes import VERSION_FAILED
+
 
 class BoardKind(StrEnum):
     """Kinds of work item the Board may ever decide."""
@@ -56,9 +58,6 @@ BOARD_REASON = (
 BOARD_SENT_BACK_REASON = (
     "The reviewer said it needs changes, so its agent does the last step again with the points below."
 )
-# Why the Board's own version waits when it failed the checks an agent's answer gets: it is never final then,
-# even when a person accepts the result (``ChainResult.boards_words``).
-VERSION_FAILED = "board.fix_checks"
 # The same for a single agent's scheduled result, and why the Board finished one itself.
 BOARD_AGENT_SENT_BACK_REASON = (
     "The reviewer said it needs changes, so the agent does its task again with the points below."

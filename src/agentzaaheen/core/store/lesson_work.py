@@ -3,8 +3,9 @@
 :class:`LessonWork` works in the one workspace of its handle (ADR-039):
 
 - :meth:`~LessonWork.facts`: every decision on an agent's draft (edited, rejected with no replacement,
-  approved without an edit) and on a chain run's result (sent back by the reviewer, set aside, accepted),
-  by ids only, for the grouping in :mod:`~agentzaaheen.core.store.work_groups`. A person's own reply draft
+  approved without an edit) and on a run's result, a chain's or a single agent's scheduled one (sent back
+  by the reviewer, set aside, accepted; one fact a run at most), by ids only,
+  for the grouping in :mod:`~agentzaaheen.core.store.work_groups`. A person's own reply draft
   is never one; a chat's reply is for ``task:email_reply``;
 - :meth:`~LessonWork.propose`, :meth:`~LessonWork.add_evidence`, :meth:`~LessonWork.teach`: candidates from
   a group, the corrections behind them (``lesson_work_evidence``), and a person's own lesson; each change
@@ -17,9 +18,16 @@
 - :meth:`~LessonWork.uncounted` and :meth:`~LessonWork.count`: how a run that was given lessons went
   (helped or contradicted), counted once per lesson and run.
 
-Only a person's decision grades the learning loop (ADR-051 decision 10, review B2): a chain result decided
-by a ``system:`` actor (the Board) is never a correction, never contradicts a lesson and never "helps" one;
-nor is a round it sent back for fixes (slice 2).
+**What the Board sent back may suggest a lesson; only a person makes it one, and only a person's decision
+grades one** (ADR-051 decision 10 and amendment 2):
+
+- a run with a round the Board sent back, or finished itself, is one correction by the reviewer, whoever
+  accepted it later. The Board accepting a ready result says nothing: no fact at all;
+- a decision by a ``system:`` actor never contradicts a lesson and never counts as "helped". Nor does a person
+  accepting the Board's own version of a result: those are not the agent's words.
+
+A result that may hold customer data is never sent to the reviewer, so it has no points; a review that was
+skipped gives none here either, whatever its row says.
 """
 
 from __future__ import annotations
@@ -33,6 +41,7 @@ from uuid import UUID
 import asyncpg
 
 from agentzaaheen.core.store.audit import append_in
+from agentzaaheen.core.store.board_fixes import VERSION_FAILED
 from agentzaaheen.core.store.connections import AuditBuild
 from agentzaaheen.core.store.db import Connection, Scoped, require_aware
 from agentzaaheen.core.store.work_groups import (
@@ -43,6 +52,7 @@ from agentzaaheen.core.store.work_groups import (
     Outcome,
     WorkFact,
     WorkGroup,
+    agent_target,
 )
 
 type Effect = Literal["helped", "contradicted"]
@@ -79,23 +89,33 @@ WHERE a.tenant_id = $1 AND a.project_id = $2 AND a.replaces_action_id IS NULL
     AND (a.run_id IS NULL OR coalesce(s.role_id, g.role_id) IS NOT NULL)
     AND (b.id IS NOT NULL OR a.status IN ('rejected', 'approved', 'sent', 'failed'))
 """  # noqa: S608  # nosec B608  # our own fixed words joined, never a value
-# A chain run's result a person decided on, or the reviewer sent back; for the agent of its last task. A
-# decision by a system actor (the Board, ADR-051 decision 10) is counted apart: never evidence on its own. So
-# is a round the Board sent back: a run is one correction at most (its newest round), however many it took.
-_CHAIN_FACTS = """
-SELECT v.review_id, v.chain_id, v.verdict, v.points, v.created_at,
-    CASE WHEN v.decided_by LIKE 'system:%' THEN NULL ELSE v.decision END AS decision,
-    v.decided_by, v.decided_at, g.role_id
-FROM agentzaaheen.chain_reviews AS v
-JOIN agentzaaheen.agent_tasks AS t
-    ON t.tenant_id = v.tenant_id AND t.project_id = v.project_id AND t.task_id = v.last_task
-JOIN agentzaaheen.agents AS g
-    ON g.tenant_id = t.tenant_id AND g.project_id = t.project_id AND g.agent_id = t.agent_id
-WHERE v.tenant_id = $1 AND v.project_id = $2
-    AND ((v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%')
-        OR v.verdict IN ('needs_changes', 'do_not_use'))
-    AND v.decision IS DISTINCT FROM 'sent_back'
-    AND v.chain_id IS NOT NULL  -- a single agent's scheduled result (0079) teaches nothing yet
+# One row a run (a chain's, or a single agent's scheduled result): its newest round the reviewer wanted
+# changed, one with points first (a later "ready" round's remark is no correction), or its newest round when
+# there is none; for the agent of that round's task. ``sent_back``: the Board sent any of its rounds back,
+# or finished it itself. ``decision`` is a person's only. A run the Board just accepted, or one still
+# waiting that the reviewer called ready, is left out: it says nothing.
+_RESULT_FACTS = """
+SELECT r.* FROM (
+    SELECT DISTINCT ON (w.chain_run) w.review_id, w.chain_id, w.agent_id, w.verdict, w.points, w.created_at,
+        CASE WHEN w.decided_by LIKE 'system:%' THEN NULL ELSE w.decision END AS decision,
+        w.decided_by, w.decided_at, w.sent_back, g.role_id
+    FROM (
+        SELECT v.tenant_id, v.project_id, v.review_id, v.chain_id, v.agent_id, v.chain_run, v.last_task,
+            v.round, v.verdict, v.created_at, v.decision, v.decided_by, v.decided_at,
+            CASE WHEN v.skipped IS NULL THEN v.points ELSE '{}' END AS points,  -- e.g. customer data
+            coalesce(bool_or(v.decision IN ('sent_back', 'fixed')) OVER (PARTITION BY v.chain_run), false)
+                AS sent_back
+        FROM agentzaaheen.chain_reviews AS v
+        WHERE v.tenant_id = $1 AND v.project_id = $2
+    ) AS w
+    JOIN agentzaaheen.agent_tasks AS t
+        ON t.tenant_id = w.tenant_id AND t.project_id = w.project_id AND t.task_id = w.last_task
+    JOIN agentzaaheen.agents AS g
+        ON g.tenant_id = t.tenant_id AND g.project_id = t.project_id AND g.agent_id = t.agent_id
+    ORDER BY w.chain_run, (w.verdict IN ('needs_changes', 'do_not_use')) IS TRUE DESC,
+        cardinality(w.points) > 0 DESC, w.round DESC
+) AS r
+WHERE r.sent_back OR r.decision IS NOT NULL OR r.verdict IN ('needs_changes', 'do_not_use')
 """
 _CHAIN_NAMES = "SELECT chain_id, name FROM agentzaaheen.agent_chains WHERE tenant_id = $1 AND project_id = $2"
 _ROLES = "SELECT DISTINCT role_id FROM agentzaaheen.agents WHERE tenant_id = $1 AND project_id = $2"
@@ -118,6 +138,15 @@ SELECT $1, $2, $3, item.action_id, item.review_id, item.by, item.at
 FROM unnest($4::uuid[], $5::uuid[], $6::text[], $7::timestamptz[]) AS item (action_id, review_id, by, at)
 ON CONFLICT DO NOTHING
 RETURNING lesson_id
+"""
+# A run is one correction: its evidence is one round's review, so a newer round takes an older one's place.
+_OTHER_ROUNDS = """
+DELETE FROM agentzaaheen.lesson_work_evidence AS w
+USING agentzaaheen.chain_reviews AS old, agentzaaheen.chain_reviews AS kept
+WHERE w.tenant_id = $1 AND w.project_id = $2 AND w.lesson_id = $3
+    AND old.tenant_id = w.tenant_id AND old.project_id = w.project_id AND old.review_id = w.review_id
+    AND kept.tenant_id = w.tenant_id AND kept.project_id = w.project_id AND kept.review_id = ANY($4::uuid[])
+    AND kept.chain_run = old.chain_run AND kept.review_id <> old.review_id
 """
 _EVIDENCE = """
 SELECT w.action_id, w.review_id, w.by, w.at,
@@ -155,8 +184,10 @@ _USED = """
 UPDATE agentzaaheen.lessons SET used = used + 1, updated_at = $4
 WHERE tenant_id = $1 AND project_id = $2 AND id = $3
 """
-# Runs given lessons and not counted yet, with how their work went so far.
-_UNCOUNTED = """
+# Runs given lessons and not counted yet, with how their work went so far. A result's decision counts only
+# when a person made it, about the agent's words: accepting the Board's own version (one with words that did
+# not fail its checks, as ``ChainResult.boards_words`` says) tells nothing about the agent's work.
+_UNCOUNTED = f"""
 SELECT n.lesson_id, n.run_id,
     count(a.id) FILTER (WHERE a.status = 'rejected' OR b.id IS NOT NULL) AS corrected,
     count(a.id) FILTER (WHERE a.status IN ('approved', 'sent', 'failed')) AS approved,
@@ -165,7 +196,10 @@ SELECT n.lesson_id, n.run_id,
         JOIN agentzaaheen.chain_reviews AS v
             ON v.tenant_id = t.tenant_id AND v.project_id = t.project_id AND v.last_task = t.task_id
         WHERE t.tenant_id = n.tenant_id AND t.project_id = n.project_id AND t.run_id = n.run_id
-            AND v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%' AND v.chain_id IS NOT NULL
+            AND v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%'
+            AND NOT (v.decision = 'accepted' AND EXISTS (SELECT 1 FROM agentzaaheen.board_fixes AS f
+                WHERE f.tenant_id = v.tenant_id AND f.project_id = v.project_id AND f.review_id = v.review_id
+                    AND f.title IS NOT NULL AND f.refused IS DISTINCT FROM '{VERSION_FAILED}'))
         LIMIT 1) AS decision
 FROM agentzaaheen.lesson_runs AS n
 LEFT JOIN agentzaaheen.actions AS a
@@ -175,7 +209,7 @@ LEFT JOIN agentzaaheen.actions AS b
     ON b.tenant_id = a.tenant_id AND b.project_id = a.project_id AND b.replaces_action_id = a.id
 WHERE n.tenant_id = $1 AND n.project_id = $2 AND n.outcome IS NULL
 GROUP BY n.tenant_id, n.project_id, n.lesson_id, n.run_id
-"""
+"""  # noqa: S608  # nosec B608  # our own fixed code joined, never a value
 _COUNT = """
 UPDATE agentzaaheen.lesson_runs SET outcome = $5, counted_at = $6
 WHERE tenant_id = $1 AND project_id = $2 AND lesson_id = $3 AND run_id = $4 AND outcome IS NULL
@@ -211,7 +245,7 @@ class WorkItem:
     before: str | None = field(default=None, repr=False)
     after: str | None = field(default=None, repr=False)
     points: tuple[str, ...] = field(default=(), repr=False)
-    verdict: str | None = None  # needs_changes, do_not_use or set_aside (chain results)
+    verdict: str | None = None  # needs_changes, do_not_use or set_aside (results)
 
 
 @dataclass(frozen=True)
@@ -223,7 +257,7 @@ class RunSoFar:
     corrected: int  # its drafts edited or turned down
     approved: int  # its drafts approved without an edit
     waiting: int  # its drafts still waiting for a person
-    decision: str | None  # its chain result's decision, when it was a chain's last step
+    decision: str | None  # a person's on its result (a chain's last step, or a scheduled one's), if any
 
     @property
     def effect(self) -> Effect | None:
@@ -248,17 +282,18 @@ def _draft_fact(row: asyncpg.Record) -> WorkFact:
     return WorkFact(action_id, None, applies_to, target, outcome, by or UNKNOWN_PERSON, at)
 
 
-def _chain_fact(row: asyncpg.Record) -> WorkFact:
-    if row["decision"] == "accepted":
+def _result_fact(row: asyncpg.Record) -> WorkFact:
+    if row["sent_back"]:  # whoever decided the run in the end
+        outcome, by, at = Outcome.SENT_BACK, REVIEWER, row["created_at"]
+    elif row["decision"] == "accepted":
         outcome, by, at = Outcome.ACCEPTED, str(row["decided_by"]), row["decided_at"]
     elif row["decision"] == "set_aside":
         outcome, by, at = Outcome.SENT_BACK, str(row["decided_by"]), row["decided_at"]
     else:
         outcome, by, at = Outcome.SENT_BACK, REVIEWER, row["created_at"]
     applies_to = f"{ROLE_PREFIX}{row['role_id']}"
-    return WorkFact(
-        None, row["review_id"], applies_to, str(row["chain_id"]), outcome, by, at, tuple(row["points"])
-    )
+    target = agent_target(row["agent_id"]) if row["chain_id"] is None else str(row["chain_id"])
+    return WorkFact(None, row["review_id"], applies_to, target, outcome, by, at, tuple(row["points"]))
 
 
 def _active(r: asyncpg.Record) -> ActiveLesson:
@@ -275,7 +310,7 @@ def _so_far(r: asyncpg.Record) -> RunSoFar:
 
 
 def review_verdict(decision: str | None, verdict: str | None) -> str | None:
-    """What a correction of a chain result says: a person's set-aside first, else the reviewer's verdict."""
+    """What a correction of a result says: a person's set-aside first, else the reviewer's verdict."""
     if decision == "set_aside":
         return "set_aside"
     return verdict if verdict in SENT_BACK_VERDICTS else None
@@ -284,7 +319,8 @@ def review_verdict(decision: str | None, verdict: str | None) -> str | None:
 def _work_item(row: asyncpg.Record) -> WorkItem:
     at, by = row["at"], str(row["by"])
     if row["review_id"] is not None:
-        verdict = review_verdict(row["decision"], row["verdict"])
+        # The reviewer's correction shows the reviewer's verdict, also when a person decided the run later.
+        verdict = review_verdict(None if by == REVIEWER else row["decision"], row["verdict"])
         return WorkItem("review", at, by, points=tuple(row["points"] or ()), verdict=verdict)
     if row["edited"]:
         return WorkItem("edit", at, by, before=row["before"], after=row["after"])
@@ -299,11 +335,11 @@ class LessonWork:
         self._key = (scope.tenant_id, scope.require_workspace())
 
     async def facts(self) -> list[WorkFact]:
-        """Every decision on an agent's draft or a chain run's result here, by ids only."""
+        """Every decision on an agent's draft or a run's result here (one a run at most), by ids only."""
         async with self._scope.connection() as conn:
             drafts = await conn.fetch(_DRAFT_FACTS, *self._key)
-            chains = await conn.fetch(_CHAIN_FACTS, *self._key)
-        return [_draft_fact(r) for r in drafts] + [_chain_fact(r) for r in chains]
+            results = await conn.fetch(_RESULT_FACTS, *self._key)
+        return [_draft_fact(r) for r in drafts] + [_result_fact(r) for r in results]
 
     async def chain_names(self) -> dict[str, str]:
         """Each chain's name (the owner's own words), by its id as text."""
@@ -341,13 +377,16 @@ class LessonWork:
         return True
 
     async def add_evidence(self, lesson_id: UUID, facts: Sequence[WorkFact]) -> int:
-        """Add these corrections as evidence (once each); how many were new."""
+        """Add these corrections as evidence (once each, one a run); how many were new."""
         if not facts:
             return 0
         async with self._scope.write("a lesson's evidence") as conn:
             return await self._evidence_in(conn, lesson_id, facts)
 
     async def _evidence_in(self, conn: Connection, lesson_id: UUID, facts: Sequence[WorkFact]) -> int:
+        reviews = [f.review_id for f in facts if f.review_id is not None]
+        if reviews:
+            await conn.execute(_OTHER_ROUNDS, *self._key, lesson_id, reviews)
         rows = await conn.fetch(
             _ADD_EVIDENCE, *self._key, lesson_id, [f.action_id for f in facts], [f.review_id for f in facts],
             [f.by for f in facts], [f.at for f in facts],

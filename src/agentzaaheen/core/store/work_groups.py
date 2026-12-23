@@ -4,17 +4,20 @@ A **fact** (:class:`WorkFact`) is one decision on one piece of an agent's work, 
 
 - a draft (a proposal) a person **edited** (its edit names it: ``actions.replaces_action_id``), **rejected**
   with no replacement, or **approved** without an edit;
-- a chain run's result the Board reviewer **sent back** (``needs_changes`` or ``do_not_use``) or a person
-  set aside, or a person **accepted**.
+- one run's result (a chain's, or a single agent's scheduled one) the Board reviewer **sent back**
+  (``needs_changes`` or ``do_not_use``) or a person set aside, or a person **accepted**. A run is one fact at
+  most, however many rounds it took: one the Board sent back stays a correction whoever accepted it later
+  (ADR-051 amendment 2). It may only *suggest* a lesson: a person makes it one.
 
 Who it is for (``applies_to``) is ``role:<role id>`` (the agent whose run made the draft, or the agent of the
-chain run's last task) or ``task:email_reply`` (a reply the chat wrote). A person's own reply is never a fact:
+result's last task) or ``task:email_reply`` (a reply the chat wrote). A person's own reply is never a fact:
 a person correcting their own words teaches no agent.
 
 A **group** (:class:`WorkGroup`) is the corrections of one :class:`WorkKey`: the lesson kind, who it is for
-and the target kind (drafts) or the chain (chain results); ``hash`` is the SHA-256 of that key. It
+and the target kind (drafts), the chain (chain results) or ``agent:<id>``
+(:func:`agent_target`); ``hash`` is the SHA-256 of that key. It
 **qualifies** with at least :data:`MIN_CORRECTIONS` corrections (each one decision) on at least
-:data:`MIN_DAYS` UTC days, unless a newer approval without edit (drafts) or a newer acceptance (chains)
+:data:`MIN_DAYS` UTC days, unless a newer approval without edit (drafts) or a newer acceptance (results)
 contradicts it. :func:`draft_text` and :func:`chain_text` word a lesson from fixed templates and counts.
 """
 
@@ -35,9 +38,10 @@ PERSON_TAUGHT = "person.taught"
 WORK_KINDS = (DRAFT_EDITED, DRAFT_REJECTED, CHAIN_REVIEW)  # the kinds a group of corrections forms
 EMAIL_REPLY = "task:email_reply"  # the chat, and anyone who writes email replies through it
 ROLE_PREFIX = "role:"
+AGENT_PREFIX = "agent:"  # a single agent's scheduled results; a chain's target is its bare id, so never equal
 MIN_CORRECTIONS = 3
 MIN_DAYS = 2
-REVIEWER = "system:board_reviewer"  # who a chain result's verdict is from, when no person decided it
+REVIEWER = "system:board_reviewer"  # who a result's verdict is from, when it (not a person) corrected it
 # Our own words for a target kind (drafts); any other is its name with spaces.
 TARGET_LABELS = {"email_thread": "email replies"}
 
@@ -48,8 +52,8 @@ class Outcome(StrEnum):
     EDITED = "edited"  # a person edited the draft before approving it
     REJECTED = "rejected"  # a person turned the draft down, with no replacement
     APPROVED = "approved"  # approved without an edit: contradicts the draft groups
-    SENT_BACK = "sent_back"  # the reviewer sent a chain result back, or a person set it aside
-    ACCEPTED = "accepted"  # a person accepted a chain result: contradicts the chain group
+    SENT_BACK = "sent_back"  # the reviewer sent a run's result back, or a person set it aside
+    ACCEPTED = "accepted"  # a person accepted a run's result, never sent back: contradicts its group
 
 
 _CORRECTION_KIND = {
@@ -65,7 +69,7 @@ class WorkKey:
 
     kind: str
     applies_to: str
-    target: str  # the target kind (drafts) or the chain's id (chain results)
+    target: str  # the target kind (drafts), the chain's id, or agent:<id> (a single agent's results)
 
     @property
     def hash(self) -> str:
@@ -76,7 +80,7 @@ class WorkKey:
 
 @dataclass(frozen=True)
 class WorkFact:
-    """One decision on one action (``action_id``) or one chain review (``review_id``), by ids only."""
+    """One decision on one action (``action_id``) or one run's result (``review_id``), by ids only."""
 
     action_id: UUID | None
     review_id: UUID | None
@@ -85,7 +89,7 @@ class WorkFact:
     outcome: Outcome
     by: str
     at: datetime
-    points: tuple[str, ...] = ()  # the reviewer's points (chain results): the reviewer's own words
+    points: tuple[str, ...] = ()  # the reviewer's points (results): the reviewer's own words
 
     @property
     def correction(self) -> bool:
@@ -161,6 +165,11 @@ def work_groups(facts: Iterable[WorkFact]) -> dict[str, WorkGroup]:
     return out
 
 
+def agent_target(agent_id: UUID) -> str:
+    """The target of a single agent's scheduled results: ``agent:<id>``."""
+    return f"{AGENT_PREFIX}{agent_id}"
+
+
 def target_label(target: str) -> str:
     """Our own words for a draft's target kind: ``email_thread`` is "email replies"."""
     return TARGET_LABELS.get(target, target.replace("_", " "))
@@ -181,10 +190,16 @@ def draft_text(group: WorkGroup) -> str:
 
 
 def chain_text(group: WorkGroup, chain_name: str | None) -> str:
-    """A chain lesson's sentence when no reviewer point can be used (a fixed template).
+    """A result lesson's sentence when no reviewer point can be used (a fixed template).
 
-    The chain's name is the owner's own words; it is left out when ``None``.
+    The chain's name is the owner's own words; it is left out when ``None``. A single agent's scheduled
+    results name no chain: who the lesson is for already says which agent.
     """
+    if group.key.target.startswith(AGENT_PREFIX):
+        return (
+            f"{group.corrections} results of this agent's own scheduled work were sent back or set aside, "
+            f"on {group.days} days. Look at what was wrong and say what to do differently."
+        )
     chain = f"the chain {chain_name}" if chain_name else "one of this project's chains"
     return (
         f"The Board reviewer sent back {group.corrections} results of {chain}, on {group.days} days. "
@@ -218,6 +233,7 @@ def ranked(groups: Sequence[WorkGroup]) -> list[WorkGroup]:
 
 
 __all__ = [
+    "AGENT_PREFIX",
     "CHAIN_REVIEW",
     "DRAFT_EDITED",
     "DRAFT_REJECTED",
@@ -232,6 +248,7 @@ __all__ = [
     "WorkFact",
     "WorkGroup",
     "WorkKey",
+    "agent_target",
     "applies_label",
     "chain_text",
     "draft_text",
