@@ -5,27 +5,26 @@ many sites **run** ``.md`` files as code (MDX, Liquid, Hugo, Nunjucks, Vue). So 
 gives the exact file, or refuses with a plain-English reason (:class:`Refusal`). It never changes the words
 to make them fit: the only change ever made is ``\r\n`` to ``\n`` and blank lines at the two ends.
 
-**One file from a result with several parts.** The first part's title is the page's title (front matter). The
-first part's text comes first; each further part follows as a section under its own title (``## title``), in
-order. So everything the person accepted is in the file, and nothing else.
+**One file from a result with several parts.** The first part's title is the page's title (front matter). Its
+text comes first; each further part follows as a section under its own title (``## title``), in order.
+So everything the person accepted is in the file, and nothing else.
 
-**What is code, and what is text.** ``{`` and ``<`` are safe only inside code, so everything rests on agreeing
-with every Markdown engine about what code is. Only the two plain forms all of them read the same way count:
+**Code examples are not special.** Markdown engines disagree about what code is, so this never asks: every
+rule holds on every line and in every title, whatever stands around it. A code example with a tag or a brace
+in it is refused, which is the accepted cost.
 
-- a **fenced block**: three or more backticks or tildes at the very start of a line, at most one plain word
-  after them, closed by exactly the same mark, also at the very start. One that is indented, quoted,
-  in a list, never closed or oddly closed is refused, not guessed at;
-- a **code span** opened and closed on one line. A backtick with no partner on its line is refused (it could
-  pair with one further down and turn "code" into text), and so is one after a backslash. A span holding ``|``
-  counts as text: in a table the row is cut at the ``|`` first.
+**Refused everywhere:** ``<`` not followed by a space, ``{``, lines starting ``import`` or ``export``, images,
+reference links and definitions, character references (``&#58;``, ``&colon;``), a backslash before
+punctuation, characters nobody can see, ``javascript:``, ``data:``, ``vbscript:`` and ``file:``, ``//host``,
+email addresses, and any link not written as plain ``https://`` in the usual way. The one backslash allowed
+is before ``*``, ``_`` or ``#``: every engine then shows that same character, and none of the three can be
+part of ``://``, ``www.`` or ``@``.
 
-Code by four spaces of indent is **text** here (MDX reads it as text).
+**The links given back** are every ``https`` address, and every bare name some engines turn into a link by
+themselves (``example.com``): more than a site may link, never fewer.
 
-**Refused in the text:** ``<`` followed by anything but a space (tags, comments, ``<https://...>``, JSX),
-``{``, lines starting ``import`` or ``export``, images, and any link not written as plain ``https://`` in the
-usual way: reference links and definitions, ``//host``, ``javascript:``, ``data:``, ``http://``, ``www.``.
-**Refused even in code:** ``{{``, ``{%`` and ``<%`` (template engines run before Markdown is read). **Refused
-everywhere:** control, bidirectional and invisible characters.
+What is left about code is only for a readable page: a block's mark may be followed by one ordinary language
+name (some sites give other words there a meaning), and every block must be closed.
 
 :func:`clean_folder` checks the folder the owner approves; :func:`slug_of` makes the file's name from the
 title.
@@ -56,44 +55,46 @@ class FileCode(StrEnum):
     TOO_LONG = "publish.too_long"
     BAD_TITLE = "publish.bad_title"
     HIDDEN_CHARACTERS = "publish.hidden_characters"
-    TEMPLATE_CODE = "publish.template_code"
     HTML = "publish.html"
     BRACES = "publish.braces"
     IMPORT_EXPORT = "publish.import_export"
     IMAGE = "publish.image"
     LINK = "publish.link"
     REFERENCE_LINK = "publish.reference_link"
-    CODE_UNCLEAR = "publish.code_unclear"
+    CHARACTER_CODE = "publish.character_code"
+    BACKSLASH = "publish.backslash"
+    CODE_BLOCK = "publish.code_block"
     STARTS_LIKE_HEADER = "publish.starts_like_header"
 
 
 _AGAIN = "Ask for the text again without it."
+_NO_SAMPLES = "Code samples with tags or curly brackets cannot be published yet."
 SAYS: dict[FileCode, str] = {
     FileCode.EMPTY: "This result has no title or no text, so there is nothing to publish.",
     FileCode.TOO_LONG: f"The text is longer than {MAX_FILE_CHARS:,} characters, the most one page may be.",
-    FileCode.BAD_TITLE: f"A title must be one line of plain words, at most {MAX_TITLE_CHARS} characters, "
-    "with no tags or curly brackets.",
-    FileCode.HIDDEN_CHARACTERS: "The text holds characters nobody can see (control, text-direction or "
+    FileCode.BAD_TITLE: f"A title must be one line of at most {MAX_TITLE_CHARS} characters.",
+    FileCode.HIDDEN_CHARACTERS: "The text holds characters nobody can see (control, text-direction, blank or "
     f"invisible ones), which can hide words from the person approving it. {_AGAIN}",
-    FileCode.TEMPLATE_CODE: "The text holds '{{', '{%' or '<%'. Many websites run those as code, even "
-    f"inside a code example. {_AGAIN}",
-    FileCode.HTML: "The text holds a '<' that a website could read as HTML. Only a '<' followed by a "
-    f"space, or one inside a code example, is allowed. {_AGAIN}",
-    FileCode.BRACES: "The text holds a '{' outside a code example. Some websites run what follows it as "
-    f"code. {_AGAIN}",
+    FileCode.HTML: "The text holds a '<' that a website could read as a tag, even inside a code example. "
+    f"{_NO_SAMPLES} Only a '<' followed by a space is allowed, as in 5 < 7.",
+    FileCode.BRACES: "The text holds a '{'. Some websites run what follows it as code, even inside a code "
+    f"example. {_NO_SAMPLES}",
     FileCode.IMPORT_EXPORT: "A line starts with 'import' or 'export'. Some websites run such a line as "
-    "code. Ask for that sentence to be worded differently.",
+    "code, even inside a code example. Ask for that line to be worded differently.",
     FileCode.IMAGE: "The text holds an image. Images are not published yet. Ask for the text again without "
     "it.",
-    FileCode.LINK: "The text holds a link that is not a plain https:// address in the usual form "
-    "[words](https://...). Links with spaces, brackets, titles or letters outside plain English in the "
-    "address, http:// and www. addresses are refused. Ask for the link to be written in full, starting "
-    "https://.",
+    FileCode.LINK: "The text holds an email address, a link that is not a plain https:// address in the "
+    "usual form [words](https://...), or a word such as javascript: or data: that can start a harmful one. "
+    "An address may not touch a curly quote or a long dash. Ask for each link to be written in full, "
+    "starting https://.",
     FileCode.REFERENCE_LINK: "The text holds a link or footnote defined elsewhere in it ('[words][1]' or "
     "'[1]:'), so where it leads is easy to miss. Ask for plain links: [words](https://...).",
-    FileCode.CODE_UNCLEAR: "The text marks code in a way websites read differently: a code block must "
-    "start and end at the very start of a line, and a ` must be closed on its own line. Ask for the code "
-    "to be written that way.",
+    FileCode.CHARACTER_CODE: "The text writes a character as a code, such as '&#58;' or '&amp;'. A website "
+    "shows another character there, which can hide a link. Ask for the character itself.",
+    FileCode.BACKSLASH: "The text holds a backslash before a punctuation mark. A website drops the "
+    f"backslash, which can hide a link. {_AGAIN}",
+    FileCode.CODE_BLOCK: "A code block is never closed, or its first line holds more than one ordinary "
+    "language name (such as python). Ask for the block to be written plainly.",
     FileCode.STARTS_LIKE_HEADER: "The text starts with a line of '---' or '+++', which a website could "
     f"read as the page's settings. {_AGAIN}",
 }
@@ -129,31 +130,100 @@ class _RefusedError(Exception):
         self.refusal = Refusal(code, line)
 
 
-# Invisible characters that carry meaning in real writing: joiners in Persian, Indic scripts and emoji.
-_JOINERS = frozenset({"\u200c", "\u200d"})
-_LINE_MARKS = frozenset({"\n", "\t"})
-# Control, format (bidirectional marks and overrides, zero-width space, tags), surrogate, private, unassigned,
-# and the two odd line ends.
+# Characters nobody can see, besides Unicode's own control, format, private and unassigned ones: the rest of
+# its Default_Ignorable_Code_Point list (DerivedCoreProperties.txt), and the blank Braille pattern.
+_BLANKS = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
 _HIDDEN_KINDS = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
-_TEMPLATE = ("{{", "{%", "<%")
-_FENCE_OPEN = re.compile(r"^(`{3,}|~{3,})([A-Za-z0-9_+#.-]{0,40}) *$")
-_FENCE_MARKS = ("```", "~~~")
-_TICKS = re.compile(r"`+")
+# The three real writing needs: the joiners (Persian, Indic scripts, emoji) and the emoji mark. Each only
+# right after a character it can belong to, so a row of them cannot carry a hidden message.
+_JOINERS = frozenset({"\u200c", "\u200d"})
+_EMOJI_MARK = "\ufe0f"
+_TAG = re.compile(r"<(?! +[^\s|])")  # a space, and then more words: engines trim one that ends a piece
 _IMPORT = re.compile(r"^\s*(?:import|export)(?![A-Za-z0-9_-])")
-_TAG = re.compile(r"<(?! )")
+_CHARACTER_CODE = re.compile(r"&(?:#|[A-Za-z][A-Za-z0-9]*;)")
+_BACKSLASH = re.compile(r"\\[!-\"$-)+-/:-@\[-^`{-~]")  # ASCII punctuation but * _ and #
+_MARK = re.compile(r"(?:`{3,}|~{3,})(.*)")  # a run of three, wherever it stands, and what follows it
+_LANGUAGES = frozenset(
+    [
+        "bash",
+        "bat",
+        "c",
+        "console",
+        "cpp",
+        "cs",
+        "csharp",
+        "css",
+        "csv",
+        "dart",
+        "diff",
+        "dockerfile",
+        "go",
+        "html",
+        "http",
+        "ini",
+        "java",
+        "javascript",
+        "js",
+        "json",
+        "kotlin",
+        "kt",
+        "lua",
+        "makefile",
+        "markdown",
+        "md",
+        "perl",
+        "php",
+        "plaintext",
+        "powershell",
+        "ps1",
+        "py",
+        "python",
+        "r",
+        "rb",
+        "rs",
+        "ruby",
+        "rust",
+        "scala",
+        "sh",
+        "shell",
+        "sql",
+        "swift",
+        "text",
+        "toml",
+        "ts",
+        "txt",
+        "typescript",
+        "xml",
+        "yaml",
+        "yml",
+        "zsh",
+    ]
+)
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}:/")
-# Addresses some engines turn into links by themselves, that are not https ones.
-_BARE_BAD = re.compile(r"(?<![A-Za-z0-9])(?:www\.|mailto:|xmpp:)", re.IGNORECASE)
-# An address standing in a sentence: all of it up to a space (or the end of a link's words) must be a good
-# one.
-_BARE_URL = re.compile(r"https://(?:(?!\]\()\S)*")
+# What starts a link, or something worse, without being a plain https address.
+_BAD_START = re.compile(
+    r"javascript:|vbscript:|(?<![A-Za-z0-9])(?:www\.|(?:mailto|xmpp|data|file):)", re.IGNORECASE
+)
+_HOST_ONLY = re.compile(r"//(?=\S)")
+# An email address, which sites link too: any joined @ but a version number's (package@18.2).
+_MAIL = re.compile(r"\S@(?!\d[\d.]*(?:\s|$))\S")
+# An address standing in a sentence: all of it up to a plain space (some engines stop at no other), or to the
+# end of a link's words, must be a good one.
+_TWO_IN_ONE = re.compile(r"//|[^/]@[\w.-]*\.")  # a second address or an email inside one: engines cut there
+_WORD_END = re.compile(r"[ \t]|\]\(")
 _URL = re.compile(
     r"https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})){1,8}(?::[0-9]{1,5})?"
-    r"(?:[/?#][A-Za-z0-9/?#:@!$&'*+,;=._~%-]*)?"
+    r"(?:[/?#][A-Za-z0-9/?#:@!&+,;=._~%-]*)?"  # no ' * or $: some engines end an address there
 )
 _TRAILING = ".,;:!?*_~'\")]"  # after an address in a sentence: not part of it
-_CODE = (
-    "\x00"  # stands for a code span once it is known to be one (a control character, so never in the text)
+# A name some engines link by themselves (linkify): the endings they know, or any two letters.
+_BARE_NAME = re.compile(
+    r"(?<![\w.-])(?:[\w\u2190-\u2bff\U0001f000-\U0001faff\ufe0f\u200d-]+\.)+(?:[^\W\d_]{2}|xn--[\w-]{1,59}|biz|com|edu|gov|net|org|pro|web|xxx|aero"
+    r"|asia|coop|info|museum|name|shop)(?![\w-])(?:[:/?#][^\s<>|]*)?",
+    re.IGNORECASE,
 )
 _FOLDER_PART = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
@@ -210,7 +280,7 @@ def _built(parts: Sequence[tuple[str, str]], folder: str, day: date, review_id: 
         for n, (_, body) in enumerate(parts)
     ]
     body = "\n\n".join(sections)
-    links = _checked(body)
+    links = _checked(titles[0], body)
     # JSON's double-quoted text is YAML's too; no control character can be in it (checked above).
     header = f"---\ntitle: {json.dumps(titles[0], ensure_ascii=False)}\ndate: {day.isoformat()}\n---\n"
     return BuiltFile(
@@ -222,12 +292,11 @@ def _built(parts: Sequence[tuple[str, str]], folder: str, day: date, review_id: 
 
 
 def _title(title: str) -> str:
+    """The title on one line, under every rule the text is under."""
     plain = title.strip()
-    if len(plain) > MAX_TITLE_CHARS or "\n" in plain or "\r" in plain or "\t" in plain:
+    if len(plain) > MAX_TITLE_CHARS or any(mark in plain for mark in "\n\r\t"):
         raise _RefusedError(FileCode.BAD_TITLE)
-    _no_hidden(plain, None)
-    if "{" in plain or _TAG.search(plain):
-        raise _RefusedError(FileCode.BAD_TITLE)
+    _line(plain, None)
     return plain
 
 
@@ -242,109 +311,89 @@ def _trimmed(body: str) -> str:
 
 
 def _no_hidden(text: str, line: int | None) -> None:
+    before = " "
     for char in text:
-        if char in _JOINERS or char == "\t":
-            continue
-        if unicodedata.category(char) in _HIDDEN_KINDS:
+        if char in _JOINERS or char == _EMOJI_MARK:
+            follows_mark = before == _EMOJI_MARK and char in _JOINERS  # a joined emoji: mark, then joiner
+            if before in _JOINERS or before.isspace() or (before == _EMOJI_MARK and not follows_mark):
+                raise _RefusedError(FileCode.HIDDEN_CHARACTERS, line)
+            if char in _JOINERS and before.isascii():
+                raise _RefusedError(FileCode.HIDDEN_CHARACTERS, line)
+        elif char != "\t" and (unicodedata.category(char) in _HIDDEN_KINDS or _BLANKS.match(char)):
             raise _RefusedError(FileCode.HIDDEN_CHARACTERS, line)
+        before = char
 
 
-def _checked(body: str) -> tuple[str, ...]:
-    """Every rule on the body, line by line; the links in it. Raises on the first line that breaks one."""
+def _checked(title: str, body: str) -> tuple[str, ...]:
+    """Every rule on every line of the body; its links and the title's. Raises at the first line refused."""
     lines = body.split("\n")
     if lines[0].strip() in {"---", "+++"}:
         raise _RefusedError(FileCode.STARTS_LIKE_HEADER, 1)
-    links: dict[str, None] = {}
-    fence: str | None = None
-    opened = 0
+    links = dict.fromkeys(_line(title, None))
+    marked = [number for number, line in enumerate(lines, start=1) if _MARK.search(line)]
     for number, line in enumerate(lines, start=1):
-        _no_hidden(line, number)
-        if any(mark in line for mark in _TEMPLATE):
-            raise _RefusedError(FileCode.TEMPLATE_CODE, number)
-        if fence is not None:
-            if _closes(line, fence, number):
-                fence = None
-            continue
-        opening = _FENCE_OPEN.fullmatch(line)
-        if opening is not None:
-            fence, opened = opening.group(1), number
-            continue
-        for link in _text_line(line, number):
-            links[link] = None
-    if fence is not None:
-        raise _RefusedError(FileCode.CODE_UNCLEAR, opened)
+        links |= dict.fromkeys(_line(line, number))
+    if len(marked) % 2:  # blocks open and close in pairs: the last one here is never closed
+        raise _RefusedError(FileCode.CODE_BLOCK, marked[-1])
     return tuple(links)
 
 
-def _closes(line: str, fence: str, number: int) -> bool:
-    """Whether ``line`` ends the block ``fence`` opened; one only some engines take as its end: refused."""
-    mark = line.strip()
-    if len(mark) < len(fence) or set(mark) != {fence[0]}:
-        return False
-    if line.rstrip() != fence:  # indented, or longer than the opening: engines differ on whether that ends it
-        raise _RefusedError(FileCode.CODE_UNCLEAR, number)
-    return True
+def _line(line: str, number: int | None) -> list[str]:
+    """One line, whatever it is part of: every rule, and its links."""
+    _no_hidden(line, number)
+    for code, wrong in (
+        (FileCode.HTML, _TAG.search(line)),
+        (FileCode.BRACES, "{" in line),
+        (FileCode.IMPORT_EXPORT, _IMPORT.match(line)),
+        (FileCode.IMAGE, "![" in line),
+        (FileCode.CHARACTER_CODE, _CHARACTER_CODE.search(line)),
+        (FileCode.BACKSLASH, _BACKSLASH.search(line)),
+        (FileCode.REFERENCE_LINK, "][" in line or "]:" in line),
+        (FileCode.LINK, _BAD_START.search(line)),
+    ):
+        if wrong:
+            raise _RefusedError(code, number)
+    mark = _MARK.search(line)
+    if mark is not None and mark[1].strip(" \t").lower() not in {"", *_LANGUAGES}:
+        raise _RefusedError(FileCode.CODE_BLOCK, number)
+    return _links(line, number)
 
 
-def _text_line(line: str, number: int) -> list[str]:
-    """One line outside a code block: its rules, and its links."""
-    if any(mark in line for mark in _FENCE_MARKS) or "\\`" in line:
-        raise _RefusedError(FileCode.CODE_UNCLEAR, number)
-    text = _without_spans(line, number)
-    if _TAG.search(text):
-        raise _RefusedError(FileCode.HTML, number)
-    if "{" in text:
-        raise _RefusedError(FileCode.BRACES, number)
-    if _IMPORT.match(text):
-        raise _RefusedError(FileCode.IMPORT_EXPORT, number)
-    if "![" in text:
-        raise _RefusedError(FileCode.IMAGE, number)
-    if "][" in text or "]:" in text:
-        raise _RefusedError(FileCode.REFERENCE_LINK, number)
-    return _links(text, number)
+def _next_link(text: str, at: int) -> int:
+    """Where the next ``](`` or ``https://`` starts, or -1."""
+    return min((i for i in (text.find("](", at), text.find("https://", at)) if i != -1), default=-1)
 
 
-def _without_spans(line: str, number: int) -> str:
-    """The line with each code span replaced by one mark. A backtick with no partner here is refused."""
-    out: list[str] = []
-    at = 0
-    while (start := _TICKS.search(line, at)) is not None:
-        end = next((t for t in _TICKS.finditer(line, start.end()) if len(t[0]) == len(start[0])), None)
-        if end is None:
-            raise _RefusedError(FileCode.CODE_UNCLEAR, number)
-        inside = line[start.end() : end.start()]
-        out += [line[at : start.start()], _CODE, inside + _CODE if "|" in inside else ""]
-        at = end.end()
-    out.append(line[at:])
-    return "".join(out)
-
-
-def _links(text: str, number: int) -> list[str]:
-    """Every link in a line of text, each a plain https address; anything else that could be one: refused."""
-    if _BARE_BAD.search(text):
+def _between(text: str, number: int | None) -> list[str]:
+    """What stands between the https addresses: no ``//host``, no email; the bare names a site may link."""
+    if _HOST_ONLY.search(text) or _MAIL.search(text):
         raise _RefusedError(FileCode.LINK, number)
-    for scheme in _SCHEME.finditer(text):
-        if not text.startswith("https://", scheme.start()):
-            raise _RefusedError(FileCode.LINK, number)
+    return [name[0].rstrip(_TRAILING + "`") for name in _BARE_NAME.finditer(text)]
+
+
+def _links(text: str, number: int | None) -> list[str]:
+    """Every link in a line, each a plain https address; anything else that could be one: refused."""
+    if any(not text.startswith("https://", scheme.start()) for scheme in _SCHEME.finditer(text)):
+        raise _RefusedError(FileCode.LINK, number)
     found: list[str] = []
     at = 0
-    while True:
-        inline, bare = text.find("](", at), text.find("https://", at)
-        if inline == -1 and bare == -1:
-            return found
-        if inline != -1 and (bare == -1 or inline < bare):
-            url = _URL.match(text, inline + 2)
-            if url is None or not text.startswith(")", url.end()):
+    while (start := _next_link(text, at)) != -1:
+        found += _between(text[at:start], number)
+        if text.startswith("](", start):
+            url = _URL.match(text, start + 2)
+            if url is None or not text.startswith(")", url.end()) or _TWO_IN_ONE.search(url[0], 8):
                 raise _RefusedError(FileCode.LINK, number)
             found.append(url[0])
             at = url.end()
             continue
-        word = _BARE_URL.match(text, bare)
-        address = "" if word is None else word[0].rstrip(_TRAILING)
-        if word is None or _URL.fullmatch(address) is None:
+        word = _WORD_END.split(text[start:], maxsplit=1)[0]
+        ticked = start > 0 and text[start - 1] == "`"  # `https://...`: the closing mark is not part of it
+        address = word.rstrip(_TRAILING + "`" if ticked else _TRAILING)
+        if _URL.fullmatch(address) is None or _TWO_IN_ONE.search(address, 8):
             raise _RefusedError(FileCode.LINK, number)
         found.append(address)
-        at = word.end()
+        at = start + len(word)
+    return found + _between(text[at:], number)
 
 
 __all__ = [
