@@ -2,9 +2,8 @@
 
 Built from a :class:`~agentzaaheen.core.sdk.RevenueRead`: the read plus the rows
 whose tax is not known exactly, the last payment of any date and the disputes
-still open. The same card whether the key came from a dashboard flag
-(``tools.dashboard_stripe``) or was connected on the Customize page
-(``core.api.live.build_card``).
+still open (``core.api.live.build_card``, for a service connected on the
+Customize page).
 
 - With subscriptions it is the usual Revenue card (MRR, subscribers, trials,
   failed payments, refunds, revenue excluding tax).

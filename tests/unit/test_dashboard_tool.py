@@ -1,7 +1,6 @@
 import asyncio
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,7 +14,7 @@ from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy.model_hosts import IMPORT_LABEL
 from agentzaaheen.core.store import WorkspaceRow
 from tests.fixtures import paddle_world as world
-from tools import dashboard, dashboard_knowledge, dashboard_sources
+from tools import dashboard, dashboard_knowledge
 from tools.dashboard_models import LiveGate, flag_routes, model_reach
 
 NOW = world.NOW
@@ -97,166 +96,12 @@ def test_exports_the_contract_fixture(tmp_path: Path, monkeypatch: pytest.Monkey
     assert target.read_text(encoding="utf-8") == dashboard.contract_sample()
 
 
-# --- live Paddle mode (a pretend Paddle; no real request is ever made) ---
-
-FAKE_KEY = "pdl_live_apikey_" + "q" * 20  # built here, never a real key
-
-
-class Clock:
-    def __init__(self, start: datetime) -> None:
-        self.now = start
-
-    def __call__(self) -> datetime:
-        return self.now
-
-
-def _live(
-    ui: Path, transport: httpx.AsyncBaseTransport, environ: dict[str, str], clock: Clock
-) -> tuple[int, list[FastAPI]]:
-    apps: list[FastAPI] = []
-    code = dashboard.main(
-        ["--paddle-key-env", "K"],
-        static_dir=ui,
-        serve=lambda app, _h, _p: apps.append(app),
-        environ=environ,
-        transport=transport,
-        clock=clock,
-    )
-    return code, apps
-
-
-def _paddle_card(app: FastAPI) -> dict[str, object]:
-    detail = TestClient(app, base_url="http://127.0.0.1").get("/api/workspaces/zaaheen").json()
-    return next(card for card in detail["cards"] if card["id"] == "paddle")
-
-
-def test_live_mode_shows_real_paddle_numbers_and_never_the_key(
-    ui: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    paddle = world.PaddleWorld()
-    clock = Clock(world.NOW + timedelta(minutes=1))
-    code, apps = _live(ui, httpx.MockTransport(paddle.serve), {"K": FAKE_KEY}, clock)
-    assert code == 0
-    out = capsys.readouterr().out
-    assert "read 7 subscriptions, 5 payment attempts and 4 refunds" in out
-    assert "real numbers from Paddle for Zaaheen" in out
-    assert FAKE_KEY not in out
-    assert {r.url.host for r in paddle.requests} <= {"api.paddle.com", "sandbox-api.paddle.com"}
-    assert paddle.requests[0].url.host == "api.paddle.com"
-    assert all(r.method == "GET" for r in paddle.requests)
-
-    card = _paddle_card(apps[0])
-    assert card["sample"] is False
-    assert card["freshness"] == "fresh"
-    assert card["source"] == "Paddle (live)"
-    values = {m["label"]: m["value"] for m in card["metrics"]}  # type: ignore[attr-defined]
-    assert values["MRR (USD)"] == {"kind": "money", "minor": 1300, "currency": "USD"}
-    assert values["Active subscribers"] == {"kind": "count", "value": 3}
-
-
-def test_live_numbers_turn_unknown_once_they_are_old(ui: Path) -> None:
-    clock = Clock(world.NOW)
-    code, apps = _live(ui, httpx.MockTransport(world.PaddleWorld().serve), {"K": FAKE_KEY}, clock)
-    assert code == 0
-    clock.now = world.NOW + dashboard_sources.PADDLE_SCHEDULE * 3
-    card = _paddle_card(apps[0])
-    assert card["freshness"] == "stale"
-    assert all(m["value"]["kind"] == "unknown" for m in card["metrics"])  # type: ignore[attr-defined]
-
-
-def _card(app: FastAPI, project: str, card_id: str) -> dict[str, object] | None:
-    detail = TestClient(app, base_url="http://127.0.0.1").get(f"/api/workspaces/{project}").json()
-    return next((card for card in detail["cards"] if card["id"] == card_id), None)
-
-
-def test_live_mode_replaces_the_sample_clients_card_on_zaaheen_only(
-    ui: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    clock = Clock(world.NOW + timedelta(minutes=1))
-    code, apps = _live(ui, httpx.MockTransport(world.PaddleWorld().serve), {"K": FAKE_KEY}, clock)
-    assert code == 0
-    card = _card(apps[0], "zaaheen", "clients")
-    assert card is not None
-    assert card["sample"] is False
-    assert card["freshness"] == "fresh"
-    assert card["source"] == "Paddle (live)"
-    values = {m["label"]: m["value"] for m in card["metrics"]}  # type: ignore[attr-defined]
-    # The pretend account: customers 1 (twice), 2 and 5 pay; 3 trials; 4 cancelled on 4 Oct.
-    assert values["Paying customers"] == {"kind": "count", "value": 3}
-    assert values["New this week"] == {"kind": "count", "value": 0}  # every one started on 1 Oct
-    assert values["Cancelled"] == {"kind": "count", "value": 1}
-    # Counts only: no customer id on the card or in what was printed.
-    assert "ctm_" not in json.dumps(card)
-    assert "ctm_" not in capsys.readouterr().out
-    for project in ("eva", "sandoq-kin", "agent-x", "family-checkin"):
-        other = _card(apps[0], project, "clients")
-        assert other is None or other["sample"] is True
-
-
-def test_the_live_clients_card_turns_unknown_once_the_read_is_old(ui: Path) -> None:
-    clock = Clock(world.NOW)
-    code, apps = _live(ui, httpx.MockTransport(world.PaddleWorld().serve), {"K": FAKE_KEY}, clock)
-    assert code == 0
-    clock.now = world.NOW + dashboard_sources.PADDLE_SCHEDULE * 3
-    card = _card(apps[0], "zaaheen", "clients")
-    assert card is not None
-    assert card["freshness"] == "stale"
-    assert all(m["value"]["kind"] == "unknown" for m in card["metrics"])  # type: ignore[attr-defined]
-
-
-def test_stripe_says_not_connected_and_shows_no_numbers(ui: Path) -> None:
-    clock = Clock(world.NOW + timedelta(minutes=1))
-    code, apps = _live(ui, httpx.MockTransport(world.PaddleWorld().serve), {"K": FAKE_KEY}, clock)
-    assert code == 0
-    stripe = _card(apps[0], "zaaheen", "stripe")
-    assert stripe is not None
-    assert stripe["freshness"] == "never"
-    assert all(m["value"] == {"kind": "unknown", "reason": "source.not_connected"} for m in stripe["metrics"])  # type: ignore[attr-defined]
-    assert "not connected" in stripe["entries"][0]["text"]  # type: ignore[index]
-
-
 def test_the_sample_clients_card_no_longer_claims_stripe() -> None:
     detail = SamplePortfolio(world.NOW).project("zaaheen")
     assert detail is not None
     clients = next(card for card in detail.cards if card.id == "clients")
     assert clients.source == "Paddle"
     assert "Stripe" not in clients.model_dump_json()
-
-
-def test_a_refused_key_explains_itself_and_does_not_start(
-    ui: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    code, apps = _live(
-        ui, httpx.MockTransport(lambda r: httpx.Response(403)), {"K": FAKE_KEY}, Clock(world.NOW)
-    )
-    assert code == 1
-    assert apps == []
-    out = capsys.readouterr().out
-    assert "failed with net.auth at GET /subscriptions" in out
-    assert "What to do: Create a new read-only key in Paddle's settings" in out
-    assert FAKE_KEY not in out
-
-
-@pytest.mark.parametrize(
-    ("environ", "words"),
-    [({}, "K is not set"), ({"K": "pdl live key"}, "spaces or control characters")],
-)
-def test_a_missing_or_mangled_key_is_refused_before_any_request(
-    ui: Path, environ: dict[str, str], words: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def serve(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("no request may be sent")
-
-    code, apps = _live(ui, httpx.MockTransport(serve), environ, Clock(world.NOW))
-    assert code == 1
-    assert apps == []
-    assert words in capsys.readouterr().out
-
-
-def test_the_month_starts_at_midnight_utc_on_the_first() -> None:
-    assert dashboard_sources.month_start(datetime(2026, 10, 18, 12, 30, tzinfo=UTC)) == datetime(
-        2026, 10, 1, tzinfo=UTC
-    )
 
 
 # ---------------------------------------------------------------- the chat's model (F05)
@@ -545,9 +390,8 @@ def test_the_customize_page_lists_what_is_on_disk(ui: Path) -> None:
         "supabase",
         "uptime",
     ]
-    assert {u["status"] for c in page["connectors"] for u in c["uses"]} == {"needs_key"}
-    paddle = next(c for c in page["connectors"] if c["id"] == "paddle")
-    assert [u["project_id"] for u in paddle["uses"]] == ["zaaheen"]
+    # No connector is tied to a project of ours: a use comes from a project's own connection.
+    assert [c["id"] for c in page["connectors"] if c["uses"]] == []
     assert [s["id"] for s in page["skills"]] == [
         "check-slo",
         "read-logs",
@@ -555,6 +399,13 @@ def test_the_customize_page_lists_what_is_on_disk(ui: Path) -> None:
         "triage-failing-build",
         "triage-outage",
     ]
+
+
+@pytest.mark.parametrize("option", ["--paddle-key-env", "--stripe-key-env", "--stripe-currency"])
+def test_no_option_ties_a_payment_service_to_one_project(option: str) -> None:
+    with pytest.raises(SystemExit):
+        dashboard._parser().parse_args([option, "AED"])
+    assert set(dashboard.wiring_for({})) == {"github"}  # only what this start's own lists name
 
 
 def test_bundles_are_shown_and_bad_ones_explained(

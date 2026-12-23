@@ -2270,27 +2270,6 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         explains="reason_code",
         vendor="source",
     ),
-    "stripe_read_done": LogEvent(
-        "info",
-        what="Read Zaaheen's coaching {source} account: {subscriptions} subscriptions, {payments} payment "
-        "attempts and {refunds} refunds (totals only).",
-        why="The dashboard reads Stripe at start (read-only) and again every hour for its Revenue card.",
-    ),
-    "stripe_read_failed": LogEvent(
-        "warning",
-        what="Could not read Zaaheen's coaching {source} account, so its Revenue card stays not connected: "
-        "{said}",
-        explains="code",
-        vendor="source",
-    ),
-    "stripe_not_read": LogEvent(
-        "warning",
-        what="Did not read {source}, so Zaaheen's coaching Revenue card stays not connected.",
-        why="The environment variable named by --stripe-key-env is not set, or its key has spaces or "
-        "control characters.",
-        next="Set the restricted read-only Stripe key in that variable (copy it again if it was pasted "
-        "badly), then restart the dashboard.",
-    ),
     "revenue_sync_crashed": LogEvent(
         "error",
         what="The revenue sync from {source} crashed while trying to {stage}.",

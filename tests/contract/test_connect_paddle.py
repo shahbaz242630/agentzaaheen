@@ -32,7 +32,6 @@ from agentzaaheen.plugins.connectors.paddle.connect import (
 )
 from tests.fixtures import connect_answers as answers
 from tests.fixtures import paddle_world as world
-from tools.dashboard_sources import PADDLE_SCHEDULE, paddle_card, paddle_clients_card
 
 # Built here from parts, never a real key.
 LIVE_KEY = "pdl_" + "live_" + "apikey_" + "0" * 26 + "_" + "z" * 26
@@ -48,7 +47,7 @@ def probes(read: ProbeAnswer, write: ProbeAnswer) -> tuple[ProbeResult, ProbeRes
 def test_the_manifest_names_this_connector_and_its_cards() -> None:
     assert CONNECTABLE.source == "paddle"
     assert SPEC.cards == (RECIPE.card_id, CLIENTS_RECIPE.card_id)
-    assert SPEC.reread == PADDLE_SCHEDULE == timedelta(hours=1)
+    assert SPEC.reread == timedelta(hours=1)
     assert SPEC.recheck == timedelta(days=1)
     assert SPEC.expiry_kind == "ask"
     assert SPEC.applies_to == "any"
@@ -141,7 +140,7 @@ def _read_world() -> RevenueBatch:
     return asyncio.run(read())
 
 
-def test_one_read_fills_the_revenue_and_clients_cards_the_dashboard_shows_today() -> None:
+def test_one_read_fills_the_revenue_and_clients_cards() -> None:
     batch = _read_world()
     later = world.NOW + timedelta(minutes=20)
     recipes = card_recipes(CONNECTABLE, batch)
@@ -150,22 +149,27 @@ def test_one_read_fills_the_revenue_and_clients_cards_the_dashboard_shows_today(
     revenue, clients = (
         build_card(recipe, batch, read_at=world.NOW, schedule=SPEC.reread, now=later) for recipe in recipes
     )
-    assert revenue == paddle_card(batch, world.NOW, lambda: later)()
-    assert clients == paddle_clients_card(batch, world.NOW, lambda: later)()  # the env key's Clients card
-    assert clients.id == "clients"
+    values = {m.label: m.value.model_dump() for m in (*revenue.metrics, *clients.metrics)}
+    assert values["MRR (USD)"] == {"kind": "money", "minor": 1300, "currency": "USD"}
+    assert values["Active subscribers"] == {"kind": "count", "value": 3}
+    # The pretend account: customers 1 (twice), 2 and 5 pay; 3 trials; 4 cancelled on 4 Oct.
+    assert values["Paying customers"] == {"kind": "count", "value": 3}
+    assert values["New this week"] == {"kind": "count", "value": 0}  # every one started on 1 Oct
+    assert values["Cancelled"] == {"kind": "count", "value": 1}
+    assert "ctm_" not in revenue.model_dump_json() + clients.model_dump_json()  # counts only, never who
+    assert (revenue.id, revenue.title, revenue.source) == ("paddle", "Revenue", "Paddle (live)")
+    assert (clients.id, clients.source) == ("clients", "Paddle (live)")
     assert clients.last_success_at == revenue.last_success_at == world.NOW  # the same read, the same age
     assert not clients.sample
 
 
-def test_the_reader_and_card_give_the_card_the_dashboard_shows_today() -> None:
+def test_an_old_read_shows_every_number_as_unknown() -> None:
     batch = _read_world()
-    later = world.NOW + timedelta(minutes=20)
-    recipe = CONNECTABLE.card(batch)
-    live = build_card(recipe, batch, read_at=world.NOW, schedule=SPEC.reread, now=later)
-    today = paddle_card(batch, world.NOW, lambda: later)()
-    assert live == today
-    assert live.id == "paddle"
-    assert not live.sample
+    for recipe in card_recipes(CONNECTABLE, batch):
+        now = world.NOW + SPEC.reread * 3
+        old = build_card(recipe, batch, read_at=world.NOW, schedule=SPEC.reread, now=now)
+        assert old.freshness.value == "stale"
+        assert {metric.value.kind for metric in old.metrics} == {"unknown"}
 
 
 def test_the_card_takes_a_revenue_batch_only() -> None:

@@ -1,20 +1,15 @@
 """Move our server's connector keys from its systemd credentials into its vault, once (F21 slice 7).
 
-Before F21 the server's dashboard read Paddle, GitHub and Supabase with keys
+Before F21 the server's dashboard read GitHub and Supabase with keys
 systemd hands it as credentials (``tools.server_core``). This moves each such
 key into the server's vault as a connection, exactly as the Connect page would:
 
-- the same keys the server reads today: ``PADDLE_LIVE_API_KEY_ZAAHEEN`` for
-  Zaaheen's Revenue card, ``STRIPE_READ_KEY_ZAAHEEN_COACHING`` for its Stripe card,
-  ``GITHUB_READ_TOKEN_AGENTZAAHEEN`` for each project's
-  Code card, and each token the Supabase list (``supabase.yaml``) names;
+- the same keys the server reads today: ``GITHUB_READ_TOKEN_AGENTZAAHEEN`` for
+  each project's Code card, and each token the Supabase list (``supabase.yaml``)
+  names. A payment service (Paddle, Stripe...) is connected per project on the
+  Customize page, never here;
 - each key runs the **full proof**: its shape, its settings, the read probe and
-  the write probe (a key that is not proven read-only is not stored). Paddle
-  allows no write probe, and neither does Stripe (a restricted key's writes
-  cannot be tried safely), so each is imported only with ``--attest paddle`` /
-  ``--attest stripe``: the owner's word that the key was made with only the
-  read permissions listed (without it the import says
-  ``connections.needs_attestation`` and stores nothing);
+  the write probe (a key that is not proven read-only is not stored);
 - a key that passes is sealed with the server's own vault master key, with its
   connection and its audit entry, in one transaction. Every item is audited as
   ``system:server-import``: there is no Windows Hello on the server, and this
@@ -54,8 +49,7 @@ start (nothing changes on the server); they can be removed from the unit once
 the page shows each key saved.
 
 Usage:
-    python -m tools.import_connector_keys --from-credentials [--attest paddle] [--attest stripe]
-        [--config DIR]
+    python -m tools.import_connector_keys --from-credentials [--config DIR]
     python -m tools.import_connector_keys --from-credentials --model-key
     python -m tools.import_connector_keys --from-credentials --service-keys [--config DIR]
 """
@@ -115,8 +109,6 @@ from tools.dashboard_supabase import supabase_list
 
 PLUGINS_ROOT = Path(__file__).resolve().parent.parent / "src" / "agentzaaheen" / "plugins"
 SUPABASE_LIST = "supabase.yaml"
-# The laptop's restricted read-only Stripe key, handed to the server as a credential of the same name.
-STRIPE_KEY = "STRIPE_READ_KEY_ZAAHEEN_COACHING"
 # Our model's own key: the systemd credential the server's llama-servers read with --api-key-file.
 MODEL_KEY = "llm_api_key"
 
@@ -157,22 +149,19 @@ def server_keys(
     supabase = config / SUPABASE_LIST
     backends = supabase_list(supabase if supabase.is_file() else None, projects)
     return flag_keys(
-        paddle_env=server_core.PADDLE_KEY if creds.get(server_core.PADDLE_KEY) else None,
         github_env=server_core.GITHUB_TOKEN if creds.get(server_core.GITHUB_TOKEN) else None,
-        stripe_env=STRIPE_KEY if creds.get(STRIPE_KEY) else None,
         repos={project: repo for project, repo in repos.items() if project in projects},
         backends=backends,
     )
 
 
-def plan_items(  # noqa: PLR0913  # the keys, where they are, what can be connected, and the owner's word
+def plan_items(
     keys: Sequence[FlagKey],
     creds: Mapping[str, str],
     *,
     workspaces: Sequence[WorkspaceRow],
     held: Held,
     found: Connectables,
-    attest: frozenset[str],
 ) -> tuple[list[ImportItem], list[Skipped]]:
     """What to import, and what not to try (and why). The credentials are read here, never printed."""
     by_slug = {workspace.slug: workspace for workspace in workspaces}
@@ -196,7 +185,6 @@ def plan_items(  # noqa: PLR0913  # the keys, where they are, what can be connec
         if why is not None or plan is None or workspace is None:
             skipped.append(Skipped(key, why or "not usable"))
             continue
-        unproven = plan.spec.needs_attestation  # no write probe, or probes plus the owner's word
         items.append(
             ImportItem(
                 workspace=workspace,
@@ -204,7 +192,6 @@ def plan_items(  # noqa: PLR0913  # the keys, where they are, what can be connec
                 settings=dict(key.settings),
                 source=key.env,
                 key=SecretStr(raw),
-                attested=unproven and key.connector in attest,
             )
         )
     return items, skipped
@@ -216,7 +203,6 @@ async def import_keys(  # noqa: PLR0913  # the database, the vault, the keys, an
     creds: Mapping[str, str],
     *,
     config: Path,
-    attest: frozenset[str],
     found: Connectables,
     tenant: UUID,
     transport: httpx.AsyncBaseTransport | None,
@@ -227,7 +213,7 @@ async def import_keys(  # noqa: PLR0913  # the database, the vault, the keys, an
     repos = await WorkspaceControl(db, tenant, clock).repos()  # as saved with each project
     keys = server_keys(creds, config, [workspace.slug for workspace in workspaces], repos)
     items, skipped = plan_items(
-        keys, creds, workspaces=workspaces, held=await held_keys(db, tenant), found=found, attest=attest
+        keys, creds, workspaces=workspaces, held=await held_keys(db, tenant), found=found
     )
     if not items:
         return [], skipped
@@ -414,14 +400,6 @@ def _parser() -> argparse.ArgumentParser:
         help="read the keys from the systemd credentials (the only source; run once, by hand)",
     )
     parser.add_argument(
-        "--attest",
-        action="append",
-        default=[],
-        choices=["paddle", "stripe"],
-        help="your word that this service's key has only the read permissions listed (no write probe exists"
-        " for Paddle or Stripe)",
-    )
-    parser.add_argument(
         "--model-key",
         action="store_true",
         help=f"instead of the connector keys: seal our model's key (the credential {MODEL_KEY}) and give the"
@@ -504,8 +482,8 @@ def main(  # noqa: PLR0913  # the real world (env, network, clock, database) is 
                         db, keyring, creds, config=ns.config, tenant=laptop_db.LAPTOP_TENANT, clock=clock
                     )
                 return await import_keys(
-                    db, keyring, creds, config=ns.config, attest=frozenset(ns.attest), found=found,
-                    tenant=laptop_db.LAPTOP_TENANT, transport=transport, clock=clock,
+                    db, keyring, creds, config=ns.config, found=found, tenant=laptop_db.LAPTOP_TENANT,
+                    transport=transport, clock=clock,
                 )  # fmt: skip
             finally:
                 await db.close()
