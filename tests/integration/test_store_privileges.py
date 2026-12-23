@@ -46,6 +46,10 @@ async def _app_executes(url: str, statement: str) -> None:
         "DELETE FROM agentzaaheen.agent_schedules",  # switched off, never deleted (0077)
         "UPDATE agentzaaheen.agent_schedules SET agent_id = gen_random_uuid()",  # nor moved to another agent
         "DELETE FROM agentzaaheen.project_setups",  # replaced by a newer approval, never deleted (0078)
+        "DELETE FROM agentzaaheen.publications",  # what was published stays written down (0080)
+        "UPDATE agentzaaheen.publications SET file_hash = repeat('a', 64)",  # nor changes afterwards
+        "UPDATE agentzaaheen.publications SET untrusted = false",
+        "DELETE FROM agentzaaheen.publishers",  # disconnected, never deleted
         "DELETE FROM agentzaaheen.kill_switches",
         "DELETE FROM agentzaaheen.revenue_subscriptions",
         "DELETE FROM agentzaaheen.revenue_payments",
@@ -155,6 +159,10 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         "chain_reviews": read_add,
         # The Board's own version of a result (0079): begun once, finished once (column grants and a trigger).
         "board_fixes": read_add,
+        # A project's GitHub publisher and each publication (0080, ADR-SEC-024): plus UPDATE on everything but
+        # whose it is (the publisher) and on how it moves only (a publication); never deleted by the app.
+        "publishers": read_add,
+        "publications": read_add,
         # Which project a shared account's item belongs to (0071): set and cleared by the owner
         # (audited by the code), never changed in place.
         "connector_assignments": {"SELECT", "INSERT", "DELETE"},

@@ -24,6 +24,7 @@ import pytest
 
 from agentzaaheen.core.policy import Ledger, first_host, health_change
 from agentzaaheen.core.runner.chain_review import agent_schedule_actor
+from agentzaaheen.core.sdk.publish import branch_name
 from agentzaaheen.core.store import (
     Again,
     AgentChain,
@@ -75,6 +76,7 @@ from agentzaaheen.core.store import (
     ProjectSetups,
     Records,
     RegistrySwitchRows,
+    ResultDecision,
     RevenueRows,
     ReviewVerdict,
     RoleVersion,
@@ -158,6 +160,27 @@ async def _fill_board_fix(here: Scoped, agent_id: UUID) -> None:
             task = replace(first, task_id=uuid4(), asked_by=BOARD_ACTOR, again=again)
             await reviews.send_back(last, task, by=BOARD_ACTOR, at=NOW)
     await BoardFixes(here).start(last, read_outside=False, at=NOW)
+
+
+async def _fill_publishing(here: Scoped, review_id: UUID) -> None:
+    """A GitHub publisher and one publication of an accepted result (0080, ADR-SEC-024)."""
+    await ChainReviews(here).decide(review_id, ResultDecision.ACCEPTED, by=CHAIRMAN, at=NOW)
+    async with here.connection() as inside:
+        await inside.execute(
+            "INSERT INTO agentzaaheen.publishers (tenant_id, project_id, repo, folder, status, base, public,"
+            " protection, checked_at, connected_by, connected_at, changed_by, changed_at, step_up_at)"
+            " VALUES ($1, $2, 'owner/walled', 'posts', 'live', 'main', false, 'unknown', $3, $4, $3, $4, $3,"
+            " $3)",
+            TENANT, PROJECT, NOW, CHAIRMAN,
+        )  # fmt: skip
+        one = uuid4()
+        await inside.execute(
+            "INSERT INTO agentzaaheen.publications (tenant_id, project_id, publication_id, review_id, repo,"
+            " public, base, branch, path, file_hash, untrusted, approved_by, approved_at, state)"
+            " VALUES ($1, $2, $3, $4, 'owner/walled', false, 'main', $5, 'posts/a.md', $6, true, $7, $8,"
+            " 'approved')",
+            TENANT, PROJECT, one, review_id, branch_name(one), "a" * 64, uuid4(), NOW,
+        )  # fmt: skip
 
 
 async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in every table, one after another
@@ -265,6 +288,7 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         )
         await ChainReviews(here).add(reviewed)
         await _fill_board_fix(here, agent_id)
+        await _fill_publishing(here, reviewed.review_id)
         await WorkspaceSources(here).connect_github("owner/walled", by=CHAIRMAN, at=NOW)
         # Which project a shared account's item belongs to, as the owner said (0071).
         await Assignments(here).add("healthchecks", "f" * 40, Assigned(by=CHAIRMAN, at=NOW, step_up_at=NOW))
@@ -681,6 +705,8 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "project_setups" in left
     assert "chain_reviews" in left
     assert "board_fixes" in left
+    assert "publishers" in left
+    assert "publications" in left
     assert "connector_assignments" in left
     assert "lessons" in left
     assert "lesson_evidence" in left
