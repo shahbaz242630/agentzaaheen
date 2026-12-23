@@ -175,6 +175,57 @@ def test_a_server_error_is_not_retried() -> None:
     assert (error.attempt, error.attempts) == (1, 1)
 
 
+SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
+
+
+def ask_json(handler: Handler) -> str:
+    async def body() -> str:
+        async with ModelClient(LOCAL, model="local", transport=httpx.MockTransport(handler)) as c:
+            return await c.chat_json(QUESTION, SCHEMA, max_tokens=64, temperature=0.2)
+
+    return asyncio.run(body())
+
+
+def test_a_server_is_held_to_the_answers_schema() -> None:
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return answer('{"n": 1}')(request)
+
+    assert ask_json(handler) == '{"n": 1}'
+    (sent,) = seen
+    assert sent["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": "answer", "strict": True, "schema": SCHEMA},
+    }
+    assert sent["messages"] == QUESTION
+
+
+@pytest.mark.parametrize("status", [400, 422])
+def test_a_server_that_does_not_know_schemas_is_asked_once_more_without(status: int) -> None:
+    seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(status) if "response_format" in seen[-1] else answer("plain")(request)
+
+    assert ask_json(handler) == "plain"
+    assert [("response_format" in body) for body in seen] == [True, False]
+
+
+def test_any_other_refusal_of_a_schema_request_is_not_asked_again() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(503)
+
+    with pytest.raises(NetError):
+        ask_json(handler)
+    assert calls == [1]
+
+
 def test_a_refused_key_is_an_auth_error() -> None:
     error = failure(
         lambda r: httpx.Response(401),

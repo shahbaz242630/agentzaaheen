@@ -117,6 +117,7 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 ACCESS_ID_HEADER = "CF-Access-Client-Id"
 ACCESS_SECRET_HEADER = "CF-Access-Client-Secret"  # noqa: S105  # nosec B105  # a header name, not a secret
 STREAM_TYPE = "text/event-stream"
+_SCHEMA_REFUSED = frozenset({400, 422})  # what a server says to a request it does not understand
 _DATA = b"data:"
 _DONE = b"[DONE]"
 
@@ -313,7 +314,34 @@ class ModelClient:
         self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
     ) -> str:
         """Send ``messages``; return the assistant's text. Failures carry ``POST /v1/chat/completions``."""
-        body = {
+        return await self._chat(self._chat_body(messages, max_tokens, temperature))
+
+    async def chat_json(
+        self,
+        messages: Sequence[Mapping[str, str]],
+        schema: Mapping[str, object],
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> str:
+        """As :meth:`chat`, with the server held to ``schema``: it can only write JSON of that shape.
+
+        A server that refuses the request for it (not every one knows ``response_format``) is asked once
+        more without; the caller checks the answer either way.
+        """
+        body = self._chat_body(messages, max_tokens, temperature)
+        form = {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}
+        try:
+            return await self._chat({**body, "response_format": form})
+        except NetError as exc:
+            if exc.status not in _SCHEMA_REFUSED:
+                raise
+            return await self._chat(body)
+
+    def _chat_body(
+        self, messages: Sequence[Mapping[str, str]], max_tokens: int, temperature: float
+    ) -> dict[str, object]:
+        return {
             "model": self._model,
             "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
             "max_tokens": max_tokens,
@@ -322,6 +350,9 @@ class ModelClient:
             # The last piece then carries the answer's counts (``usage``), so a local run counts its tokens.
             "stream_options": {"include_usage": True},
         }
+
+    async def _chat(self, body: dict[str, object]) -> str:
+        """One question sent and its answer read, logged and in its own span."""
         host = urlsplit(self._base).hostname or ""
         started = time.monotonic()
         try:

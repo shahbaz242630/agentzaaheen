@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Final
 from uuid import UUID
@@ -47,6 +47,7 @@ from agentzaaheen.core.llm_gateway.scout import (
     RoleBrief,
     ScoutError,
     ScoutReport,
+    answer_schema,
     check_answer,
     scout_messages,
 )
@@ -262,6 +263,11 @@ class _ScoutShape:
         self._bundle = bundle
         self._profile = profile
         self._roles = roles
+
+    @property
+    def schema(self) -> Mapping[str, object]:
+        """The answer's JSON Schema, for a model server that can be held to it."""
+        return answer_schema(self._roles)
 
     def check(self, answer: str) -> ScoutReport:
         """The report, checked by code; a :class:`ShapeRefusal` with our own words if it is unusable."""
