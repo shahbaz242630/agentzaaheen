@@ -15,7 +15,8 @@ import { AppShell, feedOf, type Place } from "./components/AppShell";
 import { NotificationBell } from "./components/NotificationBell";
 import { BoardView } from "./components/BoardView";
 import { ChatPanel } from "./components/ChatPanel";
-import { OAuthReturnNote, readOAuthReturn } from "./components/ConnectorsPanel";
+import { type ConnectAt, OAuthReturnNote, readOAuthReturn } from "./components/ConnectorsPanel";
+import { ConnectRepository, GITHUB } from "./components/ConnectRepository";
 import { CustomizeView } from "./components/CustomizeView";
 import { InviteScreen } from "./components/InviteScreen";
 import { LogsView } from "./components/LogsView";
@@ -37,8 +38,10 @@ export const HOME_REFRESH_MS = 60_000;
 type View =
   | { kind: "board" }
   | { kind: "workspace"; slug: string; tab: Tab; scout?: boolean; agent?: string | null }
+  // A project just added with a repository: its GitHub is connected before it opens.
+  | { kind: "repository"; slug: string; name: string; repo: string }
   | { kind: "logs" }
-  | { kind: "customize"; names?: boolean; tab?: "projects"; connect?: { slug: string; connector: string; round: number } };
+  | { kind: "customize"; names?: boolean; tab?: "projects"; connect?: ConnectAt & { round: number } };
 
 // Signing in (ADR-SEC-010). "open": no sign-in asked here (our server's copy, sample mode), or the check
 // itself failed, in which case the dashboard shows its own "could not load" and any 401 brings sign-in back.
@@ -271,6 +274,26 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
     );
   }
 
+  // A project just added: once the list has it, its Agents tab, where the scout is asked straight away.
+  function openAdded(added: string) {
+    api.projects().then(
+      (data) => {
+        setWorkspaces({ state: "ready", data });
+        open({ kind: "workspace", slug: added, tab: "agents", scout: true });
+      },
+      () => {
+        setWorkspaces({ state: "failed" });
+        open({ kind: "board" });
+      },
+    );
+  }
+
+  // The Customize page with one project's Connect wizard open.
+  function openConnect(at: ConnectAt) {
+    connectRound.current += 1;
+    open({ kind: "customize", connect: { ...at, round: connectRound.current } });
+  }
+
   function open(next: View) {
     setNotice(null);
     if (next.kind === "workspace" && next.slug !== slug) setDetail({ state: "loading" });
@@ -295,11 +318,16 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
     );
   // SAMPLE when every project is sample; never LIVE on a guess (see feedOf).
   const feed = feedOf(projects);
-  const place: Place = view.kind === "workspace" ? { kind: "project", slug: view.slug } : view;
+  const place: Place =
+    view.kind === "workspace"
+      ? { kind: "project", slug: view.slug }
+      : view.kind === "repository"
+        ? { kind: "board" }
+        : view;
   const crumbs =
     view.kind === "workspace"
       ? ["Projects", nameOf(view.slug), TAB_LABEL[view.tab]]
-      : [view.kind === "board" ? "Home" : view.kind === "logs" ? "Logs" : "Customize"];
+      : [view.kind === "logs" ? "Logs" : view.kind === "customize" ? "Customize" : "Home"];
 
   return (
     <SettingsContext value={settings}>
@@ -332,11 +360,7 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
           projectName={slug === null ? null : nameOf(slug)}
           onOpen={(card) => {
             // The chat's Connect card (ADR-SEC-021): the Connectors tab with that project's wizard open.
-            connectRound.current += 1;
-            open({
-              kind: "customize",
-              connect: { slug: card.project, connector: card.connector, round: connectRound.current },
-            });
+            openConnect({ slug: card.project, connector: card.connector });
           }}
         />
       }
@@ -362,16 +386,27 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
           }}
           notice={notice}
           onChanged={reloadWorkspaces}
-          onAdded={(added) => {
-            api.projects().then(
-              (data) => {
-                setWorkspaces({ state: "ready", data });
-                open({ kind: "workspace", slug: added, tab: "agents", scout: true });
-              },
-              () => {
-                setWorkspaces({ state: "failed" });
-              },
-            );
+          onAdded={({ slug: added, name, repo }) => {
+            if (repo === null) {
+              openAdded(added);
+              return;
+            }
+            reloadWorkspaces();
+            open({ kind: "repository", slug: added, name, repo });
+          }}
+        />
+      )}
+      {view.kind === "repository" && (
+        <ConnectRepository
+          key={view.slug}
+          slug={view.slug}
+          name={view.name}
+          repo={view.repo}
+          onOpen={() => {
+            openAdded(view.slug);
+          }}
+          onConnect={() => {
+            openConnect({ slug: view.slug, connector: GITHUB, settings: { repo: view.repo } });
           }}
         />
       )}

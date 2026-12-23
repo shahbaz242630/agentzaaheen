@@ -37,7 +37,8 @@ sealed (``Connections.connect_plain``). It has no "new key"; disconnect needs
 no passkey, as for every service.
 
 A key **already saved on this server** (``saved``: the Healthchecks read key the
-Monitoring agent uses, sealed as a service key) can connect a project too, so
+Monitoring agent uses, sealed as a service key; or the GitHub key of another
+project's connection that covers this project's repository) can connect a project too, so
 the owner never has to see or paste it again. Only the **key's source** differs:
 the server process hands in the key it holds (never through the browser); the
 purpose ends ``:saved``; the person must be the **owner** (the one who may

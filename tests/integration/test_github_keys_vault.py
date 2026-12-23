@@ -41,6 +41,7 @@ RING = Keyring([MasterKey.generate("g25-test")], "g25-test")
 KEY = SecretStr("github_pat_" + "k" * 70)
 REPO = "acme/shop-site"
 SHA = "c" * 40
+ENDS = datetime(2027, 2, 1, 9, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -48,12 +49,12 @@ def _workspaces(test_db: ScratchDb) -> None:
     run(add_workspaces(test_db.app_url, TENANT, SHOP_ID, CAFE_ID))
 
 
-async def _connect(db: Database, workspace: UUID = SHOP_ID) -> None:
+async def _connect(db: Database, workspace: UUID = SHOP_ID, *, ends: datetime | None = None) -> None:
     """GitHub connected for one workspace, as the connect flow leaves it: the key sealed, the row live."""
     sealed = KeySealer(RING).seal(
         SlotKey(TENANT, workspace, "github", "api_key", "production"),
         KEY,
-        expires_at=None,
+        expires_at=ends,
         access="read_only",
     )
     draft = AuditDraft(at=NOW, actor="user:owner", action="connector.connected", outcome=AuditOutcome.ALLOW,
@@ -121,6 +122,33 @@ def test_a_key_that_can_now_write_is_never_used(test_db: ScratchDb) -> None:
                 "github", "refused_now_writes", by="system:recheck", at=NOW
             )
             return await _vault(db).connection(SHOP_ID)
+
+    assert run(body()) is None
+
+
+@pytest.mark.parametrize("stopped", [None, "failing", "refused_now_writes", "disconnected"])
+def test_a_new_project_is_offered_only_a_working_connections_key(
+    test_db: ScratchDb, stopped: str | None
+) -> None:
+    async def body() -> list[tuple[SecretStr, WorkspaceRow | None, datetime | None]]:
+        async with open_db(test_db.app_url) as db:
+            await _connect(db, ends=ENDS)
+            if stopped is not None:
+                await Connections(db.scoped(TENANT, SHOP_ID)).set_status(
+                    "github", stopped, by="system:recheck", at=NOW
+                )
+            keys = GitHubKeys(None, _vault(db))
+            assert [h async for h in keys.held_by_others(SHOP)] == []  # never the project's own
+            return [(h.key, h.workspace, await keys.ends(h)) async for h in keys.held_by_others(CAFE)]
+
+    found = [(key, None if w is None else w.workspace_id, ends) for key, w, ends in run(body())]
+    assert found == ([(KEY, SHOP_ID, ENDS)] if stopped in {None, "failing"} else [])
+
+
+def test_a_connection_there_is_not_has_no_end_date(test_db: ScratchDb) -> None:
+    async def body() -> datetime | None:
+        async with open_db(test_db.app_url) as db:
+            return await _vault(db).ends(CAFE_ID)
 
     assert run(body()) is None
 

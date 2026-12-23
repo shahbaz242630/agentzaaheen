@@ -24,6 +24,7 @@ import pytest
 from pydantic import SecretStr
 
 from agentzaaheen.core.api import SamplePortfolio
+from agentzaaheen.core.api.connections import SavedKey
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.policy import (
     Channel,
@@ -759,13 +760,32 @@ def test_the_key_reader_never_lists_a_sign_in_connection(monkeypatch: pytest.Mon
 
 def test_the_saved_healthchecks_key_is_the_one_monitoring_reads_from_the_environment() -> None:
     saved = ServerSavedKeys({"HC_TEST": f" {HC_KEY} ", "BAD": "two words"}, {"healthchecks": "HC_TEST"})
-    found = saved.saved("healthchecks")
-    assert found is not None
-    assert found.get_secret_value() == HC_KEY
-    assert saved.saved("github") is None  # only the connectors named
-    assert ServerSavedKeys({}, {"healthchecks": "HC_TEST"}).saved("healthchecks") is None  # not set
-    assert ServerSavedKeys({"BAD": "two words"}, {"healthchecks": "BAD"}).saved("healthchecks") is None
-    assert ServerSavedKeys({"HC_TEST": HC_KEY}, {"healthchecks": None}).saved("healthchecks") is None
+
+    def key(keys: ServerSavedKeys, connector: str = "healthchecks") -> SavedKey | None:
+        return run(keys.saved(connector, EVA, None))
+
+    # The same key for every project, with no end date of its own.
+    assert (
+        key(saved) == SavedKey(SecretStr(HC_KEY)) == run(saved.saved("healthchecks", ZAAHEEN, {"tag": "x"}))
+    )
+    assert key(saved, "github") is None  # only the connectors named
+    assert key(saved, "stripe") is None
+    assert key(ServerSavedKeys({}, {"healthchecks": "HC_TEST"})) is None  # not set
+    assert key(ServerSavedKeys({"BAD": "two words"}, {"healthchecks": "BAD"})) is None
+    assert key(ServerSavedKeys({"HC_TEST": HC_KEY}, {"healthchecks": None})) is None
+
+
+def test_a_github_key_is_looked_for_by_project_and_repository() -> None:
+    asked: list[tuple[str, object]] = []
+
+    class _GitHub:
+        async def saved(self, workspace: WorkspaceRow, settings: object) -> SavedKey | None:
+            asked.append((workspace.slug, settings))
+            return SavedKey(SecretStr(GH_KEY), NOW)
+
+    keys = ServerSavedKeys({}, {}, _GitHub())  # type: ignore[arg-type]  # the one part it uses
+    assert run(keys.saved("github", EVA, {"repo": "acme/eva"})) == SavedKey(SecretStr(GH_KEY), NOW)
+    assert asked == [("eva", {"repo": "acme/eva"})]
 
 
 def test_connections_for_offers_the_healthchecks_key_monitoring_reads(found: Connectables) -> None:
@@ -776,10 +796,8 @@ def test_connections_for_offers_the_healthchecks_key_monitoring_reads(found: Con
         clock=lambda: NOW, transport=None, repos={}, backends={},
     )  # fmt: skip
     assert wired is not None
-    saved = wired.desk().saved_key("healthchecks")
-    assert saved is not None
-    assert saved.get_secret_value() == HC_KEY
-    assert _wiring(found).desk().saved_key("healthchecks") is None  # none handed in
+    assert run(wired.desk().saved_key("healthchecks", ZAAHEEN)) == SavedKey(SecretStr(HC_KEY))
+    assert run(_wiring(found).desk().saved_key("healthchecks", ZAAHEEN)) is None  # none handed in
 
 
 def test_a_connect_with_the_saved_key_reaches_the_control_as_saved() -> None:
