@@ -389,6 +389,30 @@ def test_a_version_that_is_refused_waits_for_a_person(
         assert "but a person decides" in world.notes()[-1]
 
 
+@pytest.mark.parametrize("person", [True, False])
+def test_a_name_in_a_version_refused_for_another_reason_is_never_kept(person: bool) -> None:
+    own = written(body="Ask Fatima Example for 9 cans.", person=person)  # a new number too
+    world = World(Claude(NEEDS, NEEDS, NEEDS, own=[own]), found(metrics=["tool:web.read"]))
+    world.play()
+    (fix,) = world.store.fixes.values()
+    assert (fix.refused, fix.title, fix.body) == ("board.leak_check", None, None)
+
+
+def test_a_name_list_that_goes_away_while_it_writes_keeps_no_words() -> None:
+    claude = Claude(NEEDS, NEEDS, NEEDS, own=[OK])
+    world = World(claude)
+    write = claude.write
+
+    async def slow(system: str, parts: Sequence[PromptPart]) -> ReviewReply:
+        world.names = None
+        return await write(system, parts)
+
+    claude.write = slow  # type: ignore[method-assign]
+    world.play()
+    (fix,) = world.store.fixes.values()
+    assert (fix.refused, fix.title) == ("board.no_name_list", None)
+
+
 def test_a_person_who_decides_while_the_board_writes_wins() -> None:
     claude = Claude(NEEDS, NEEDS, NEEDS, own=[OK])
     world = World(claude)

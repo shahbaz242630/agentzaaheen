@@ -329,10 +329,10 @@ class BoardDecider:
             return BoardCode.FIX_USED
         await self._data.record(self._draft(look, "board.fix_started", BoardCode.ROUNDS_USED, allowed=True))
         made = await own.write(look.review.points)
-        refused = made.refused or await self._version_refused(look, rows, made)
+        unsafe = await self._unsafe_words(made)  # first, whatever else refused it: it is kept and shown
+        refused = unsafe or made.refused or await self._version_refused(look, rows, made)
         now = self._clock()
-        leaked = refused == BoardCode.LEAK  # what may not be kept is not kept: only why
-        title, body = (None, None) if leaked else (made.title, made.body)
+        title, body = (made.title, made.body) if unsafe is None else (None, None)  # not kept: only why
         await fixes.finish(
             BoardFix(review_id, started, now, title, body, refused, own.outside, made.model, made.cost_micro)
         )
@@ -345,13 +345,17 @@ class BoardDecider:
         done = await reviews.decide(review_id, ResultDecision.FIXED, by=BOARD_ACTOR, at=now)
         return BoardCode.FIXED if done else BoardCode.DECIDED
 
-    async def _version_refused(self, look: BoardLook, rows: BoardSettingsRows, made: Version) -> str | None:
-        """The leak and name check on the version, then the switch, the cap and the model, once more."""
+    async def _unsafe_words(self, made: Version) -> BoardCode | None:
+        """Why the version may not even be kept: a secret or a customer's name in it, or no list to check."""
+        if made.title is None or made.body is None:
+            return None
         names = await (await self._data.name_source()).known_names()
         if names is None:
             return BoardCode.NO_NAME_LIST
-        if leak_check([made.title or "", made.body or ""], names).hits:
-            return BoardCode.LEAK
+        return BoardCode.LEAK if leak_check([made.title, made.body], names).hits else None
+
+    async def _version_refused(self, look: BoardLook, rows: BoardSettingsRows, made: Version) -> str | None:
+        """The switch, the kind, the stops, the cap and the model, once more: writing it took a while."""
         settings = await rows.get()
         code = await self._standing(look.workspace, settings, look.kind, BoardDecision.FIX)
         if code is None and settings is not None:  # pragma: no branch  # no settings is OFF, above
