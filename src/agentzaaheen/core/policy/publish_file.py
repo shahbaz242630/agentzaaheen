@@ -13,15 +13,23 @@ So everything the person accepted is in the file, and nothing else.
 rule holds on every line and in every title, whatever stands around it. A code example with a tag or a brace
 in it is refused, which is the accepted cost.
 
-**Refused everywhere:** ``<`` not followed by a space, ``{``, lines starting ``import`` or ``export``, images,
-reference links and definitions, character references (``&#58;``, ``&colon;``), a backslash before
-punctuation, characters nobody can see, ``javascript:``, ``data:``, ``vbscript:`` and ``file:``, ``//host``,
-email addresses, and any link not written as plain ``https://`` in the usual way. The one backslash allowed
-is before ``*``, ``_`` or ``#``: every engine then shows that same character, and none of the three can be
-part of ``://``, ``www.`` or ``@``.
+**Refused everywhere:** ``<`` not followed by a space, ``{``, lines starting ``import`` or ``export``,
+images, reference links and definitions, character references (``&#58;``, ``&colon;``), characters nobody
+can see, ``javascript:`` and its like, ``//host``, email addresses, and any link not written as plain
+``https://`` in the usual way. Also every backslash but one before ``*``, ``_`` or ``#``: engines show that
+same character, and none of the three can be part of ``://``, ``www.`` or ``@``.
 
-**The links given back** are every ``https`` address, and every bare name some engines turn into a link by
-themselves (``example.com``): more than a site may link, never fewer.
+**Commands to a website** are refused by where they stand, not by name, as each engine has its own. Nuxt's
+``::iframe`` with a few lines of settings made a live page inside the page. A line, once its indent and any
+quote, list, number or heading marks are taken off, may not begin with one of ``: ! @ % = ^ & ; / \ ?``,
+``+++`` or ``[[``. That covers directives and containers (``::name``, ``:::``), admonitions, tabs and blocks
+(``!!!``, ``???``, ``===``, ``///``), file includes (``@import``, ``@include``, ``@[code]``, ``!!!include``,
+``/file``, ``;--8<--``), and comments and marks of Obsidian and Pandoc (``%%``, ``^id``). Inside a line,
+``:name`` after a space or a mark, ``!!!include``, ``[[`` and ``$$`` are refused.
+
+**What is given back:** ``links`` is every ``https`` address in the file. ``names`` are bare names
+(``example.com``) that some engines turn into links by themselves; engines differ on those, so that list is
+a help, not a promise.
 
 What is left about code is only for a readable page: a block's mark may be followed by one ordinary language
 name (some sites give other words there a meaning), and every block must be closed.
@@ -64,6 +72,7 @@ class FileCode(StrEnum):
     CHARACTER_CODE = "publish.character_code"
     BACKSLASH = "publish.backslash"
     CODE_BLOCK = "publish.code_block"
+    COMMAND = "publish.website_command"
     STARTS_LIKE_HEADER = "publish.starts_like_header"
 
 
@@ -91,8 +100,10 @@ SAYS: dict[FileCode, str] = {
     "'[1]:'), so where it leads is easy to miss. Ask for plain links: [words](https://...).",
     FileCode.CHARACTER_CODE: "The text writes a character as a code, such as '&#58;' or '&amp;'. A website "
     "shows another character there, which can hide a link. Ask for the character itself.",
-    FileCode.BACKSLASH: "The text holds a backslash before a punctuation mark. A website drops the "
-    f"backslash, which can hide a link. {_AGAIN}",
+    FileCode.BACKSLASH: "The text holds a backslash. A website can drop it or read what follows as a "
+    "code, which can hide a link. Ask for the text again without it, Windows paths too.",
+    FileCode.COMMAND: "A line begins with a mark such as : ! @ % = / or ?, or the text holds :name, [[ or "
+    "$$. Some websites take those as a command to load something. Ask for the line to begin with a word.",
     FileCode.CODE_BLOCK: "A code block is never closed, or its first line holds more than one ordinary "
     "language name (such as python). Ask for the block to be written plainly.",
     FileCode.STARTS_LIKE_HEADER: "The text starts with a line of '---' or '+++', which a website could "
@@ -116,12 +127,13 @@ class Refusal:
 
 @dataclass(frozen=True)
 class BuiltFile:
-    """The exact file, its title and every link in it, in the order they appear."""
+    """The exact file, its title, every https link in it, and the bare names a site may link by itself."""
 
     path: str
     title: str
     text: str
     links: tuple[str, ...]
+    names: tuple[str, ...]
 
 
 class _RefusedError(Exception):
@@ -144,7 +156,11 @@ _EMOJI_MARK = "\ufe0f"
 _TAG = re.compile(r"<(?! +[^\s|])")  # a space, and then more words: engines trim one that ends a piece
 _IMPORT = re.compile(r"^\s*(?:import|export)(?![A-Za-z0-9_-])")
 _CHARACTER_CODE = re.compile(r"&(?:#|[A-Za-z][A-Za-z0-9]*;)")
-_BACKSLASH = re.compile(r"\\[!-\"$-)+-/:-@\[-^`{-~]")  # ASCII punctuation but * _ and #
+_BACKSLASH = re.compile(r"\\(?![*_#])")
+# What a line may stand behind: indent, quote, list, number and heading marks, as often as they come.
+_BEFORE_LINE = re.compile(r"(?:[\s>#]|[-*+](?=\s)|[0-9]{1,9}[.)](?=\s))*")
+_LINE_COMMANDS = (*":!@%=^&;/\\?", "+++", "[[")
+_COMMAND = re.compile(r"(?<![^\W_]):(?=[^\W\d_]|\[)|\[\[|\$\$|!!!\s*include", re.IGNORECASE)
 _MARK = re.compile(r"(?:`{3,}|~{3,})(.*)")  # a run of three, wherever it stands, and what follows it
 _LANGUAGES = frozenset(
     [
@@ -205,26 +221,28 @@ _LANGUAGES = frozenset(
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}:/")
 # What starts a link, or something worse, without being a plain https address.
 _BAD_START = re.compile(
-    r"javascript:|vbscript:|(?<![A-Za-z0-9])(?:www\.|(?:mailto|xmpp|data|file):)", re.IGNORECASE
+    r"javascript:|vbscript:|(?<![A-Za-z0-9])(?:www\.|(?:mailto|xmpp):|(?:data|file):(?=\S))", re.IGNORECASE
 )
 _HOST_ONLY = re.compile(r"//(?=\S)")
-# An email address, which sites link too: any joined @ but a version number's (package@18.2).
-_MAIL = re.compile(r"\S@(?!\d[\d.]*(?:\s|$))\S")
+# An email address, which sites link too: something, an @, then a name with a dot and no number after it. So
+# package@18.2, `@scope/package` and (@someone) are not one.
+_MAIL = re.compile(r"[^\s/(\[]@[^\s@/]*\.(?=[^\s\d])")
 # An address standing in a sentence: all of it up to a plain space (some engines stop at no other), or to the
 # end of a link's words, must be a good one.
 _TWO_IN_ONE = re.compile(r"//|[^/]@[\w.-]*\.")  # a second address or an email inside one: engines cut there
-_WORD_END = re.compile(r"[ \t]|\]\(")
+_WORD_END = re.compile(r"[ \t]|\]\(|$")
+_LINK_START = re.compile(r"\]\(|https://")
 _URL = re.compile(
     r"https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})){1,8}(?::[0-9]{1,5})?"
     r"(?:[/?#][A-Za-z0-9/?#:@!&+,;=._~%-]*)?"  # no ' * or $: some engines end an address there
 )
 _TRAILING = ".,;:!?*_~'\")]"  # after an address in a sentence: not part of it
-# A name some engines link by themselves (linkify): the endings they know, or any two letters.
-_BARE_NAME = re.compile(
-    r"(?<![\w.-])(?:[\w\u2190-\u2bff\U0001f000-\U0001faff\ufe0f\u200d-]+\.)+(?:[^\W\d_]{2}|xn--[\w-]{1,59}|biz|com|edu|gov|net|org|pro|web|xxx|aero"
-    r"|asia|coop|info|museum|name|shop)(?![\w-])(?:[:/?#][^\s<>|]*)?",
-    re.IGNORECASE,
+# Bare names some engines link by themselves (linkify): the endings they know, or any two letters.
+_ENDINGS = frozenset(
+    "biz com edu gov net org pro web xxx aero asia coop info museum name shop".split()  # noqa: SIM905
 )
+_MAX_NAME = 253  # a host name is never longer
+_NAME_WORD = re.compile(r"[^\s<>|`~]+")
 _FOLDER_PART = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
 
@@ -280,7 +298,7 @@ def _built(parts: Sequence[tuple[str, str]], folder: str, day: date, review_id: 
         for n, (_, body) in enumerate(parts)
     ]
     body = "\n\n".join(sections)
-    links = _checked(titles[0], body)
+    links, names = _checked(titles[0], body)
     # JSON's double-quoted text is YAML's too; no control character can be in it (checked above).
     header = f"---\ntitle: {json.dumps(titles[0], ensure_ascii=False)}\ndate: {day.isoformat()}\n---\n"
     return BuiltFile(
@@ -288,6 +306,7 @@ def _built(parts: Sequence[tuple[str, str]], folder: str, day: date, review_id: 
         title=titles[0],
         text=f"{header}\n{body}\n",
         links=links,
+        names=names,
     )
 
 
@@ -324,23 +343,27 @@ def _no_hidden(text: str, line: int | None) -> None:
         before = char
 
 
-def _checked(title: str, body: str) -> tuple[str, ...]:
-    """Every rule on every line of the body; its links and the title's. Raises at the first line refused."""
+def _checked(title: str, body: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Every rule on every line; the links and bare names, the title's too. Raises at the first refusal."""
     lines = body.split("\n")
     if lines[0].strip() in {"---", "+++"}:
         raise _RefusedError(FileCode.STARTS_LIKE_HEADER, 1)
-    links = dict.fromkeys(_line(title, None))
+    links, names = (dict.fromkeys(found) for found in _line(title, None))
     marked = [number for number, line in enumerate(lines, start=1) if _MARK.search(line)]
     for number, line in enumerate(lines, start=1):
-        links |= dict.fromkeys(_line(line, number))
+        more_links, more_names = _line(line, number)
+        links |= dict.fromkeys(more_links)
+        names |= dict.fromkeys(more_names)
     if len(marked) % 2:  # blocks open and close in pairs: the last one here is never closed
         raise _RefusedError(FileCode.CODE_BLOCK, marked[-1])
-    return tuple(links)
+    return tuple(links), tuple(names)
 
 
-def _line(line: str, number: int | None) -> list[str]:
-    """One line, whatever it is part of: every rule, and its links."""
+def _line(line: str, number: int | None) -> tuple[list[str], list[str]]:
+    """One line, whatever it is part of: every rule; its https links and its bare names."""
     _no_hidden(line, number)
+    before = _BEFORE_LINE.match(line)
+    begins = line if before is None else line[before.end() :]
     for code, wrong in (
         (FileCode.HTML, _TAG.search(line)),
         (FileCode.BRACES, "{" in line),
@@ -349,7 +372,8 @@ def _line(line: str, number: int | None) -> list[str]:
         (FileCode.CHARACTER_CODE, _CHARACTER_CODE.search(line)),
         (FileCode.BACKSLASH, _BACKSLASH.search(line)),
         (FileCode.REFERENCE_LINK, "][" in line or "]:" in line),
-        (FileCode.LINK, _BAD_START.search(line)),
+        (FileCode.LINK, _BAD_START.search(line) or _MAIL.search(line)),
+        (FileCode.COMMAND, begins.startswith(_LINE_COMMANDS) or _COMMAND.search(line)),
     ):
         if wrong:
             raise _RefusedError(code, number)
@@ -359,41 +383,58 @@ def _line(line: str, number: int | None) -> list[str]:
     return _links(line, number)
 
 
-def _next_link(text: str, at: int) -> int:
-    """Where the next ``](`` or ``https://`` starts, or -1."""
-    return min((i for i in (text.find("](", at), text.find("https://", at)) if i != -1), default=-1)
-
-
-def _between(text: str, number: int | None) -> list[str]:
-    """What stands between the https addresses: no ``//host``, no email; the bare names a site may link."""
-    if _HOST_ONLY.search(text) or _MAIL.search(text):
-        raise _RefusedError(FileCode.LINK, number)
-    return [name[0].rstrip(_TRAILING + "`") for name in _BARE_NAME.finditer(text)]
-
-
-def _links(text: str, number: int | None) -> list[str]:
-    """Every link in a line, each a plain https address; anything else that could be one: refused."""
+def _links(text: str, number: int | None) -> tuple[list[str], list[str]]:
+    """Every link in a line, each a plain https address (anything like one is refused), and its names."""
     if any(not text.startswith("https://", scheme.start()) for scheme in _SCHEME.finditer(text)):
         raise _RefusedError(FileCode.LINK, number)
     found: list[str] = []
+    rest: list[str] = []  # what stands between the addresses
     at = 0
-    while (start := _next_link(text, at)) != -1:
-        found += _between(text[at:start], number)
-        if text.startswith("](", start):
-            url = _URL.match(text, start + 2)
-            if url is None or not text.startswith(")", url.end()) or _TWO_IN_ONE.search(url[0], 8):
-                raise _RefusedError(FileCode.LINK, number)
-            found.append(url[0])
-            at = url.end()
-            continue
-        word = _WORD_END.split(text[start:], maxsplit=1)[0]
-        ticked = start > 0 and text[start - 1] == "`"  # `https://...`: the closing mark is not part of it
-        address = word.rstrip(_TRAILING + "`" if ticked else _TRAILING)
-        if _URL.fullmatch(address) is None or _TWO_IN_ONE.search(address, 8):
+    while (start := _LINK_START.search(text, at)) is not None:
+        rest.append(text[at : start.start()])
+        if start[0] == "](":
+            url = _URL.match(text, start.end())
+            address, at = ("", at) if url is None else (url[0], url.end())
+            whole = text.startswith(")", at)
+        else:
+            end = _WORD_END.search(text, start.start())
+            at = len(text) if end is None else end.start()
+            ticked = (
+                start.start() > 0 and text[start.start() - 1] == "`"
+            )  # `https://...`: not its closing mark
+            address = text[start.start() : at].rstrip(_TRAILING + "`" if ticked else _TRAILING)
+            whole = _URL.fullmatch(address) is not None
+        if not whole or not address or _TWO_IN_ONE.search(address, 8):
             raise _RefusedError(FileCode.LINK, number)
         found.append(address)
-        at = start + len(word)
-    return found + _between(text[at:], number)
+    rest.append(text[at:])
+    if any(_HOST_ONLY.search(piece) for piece in rest):
+        raise _RefusedError(FileCode.LINK, number)
+    return found, [name for piece in rest for name in _names(piece)]
+
+
+def _names(text: str) -> list[str]:
+    """The bare names in ``text`` some engines link, each with its path. Reads each character once."""
+    found: list[str] = []
+    for word in _NAME_WORD.findall(text):
+        start = 0
+        for at, char in enumerate(f"{word} "):
+            if char != " " and (char in "._-" or unicodedata.category(char)[0] != "P"):
+                continue
+            name = word[start:at].strip("._-")
+            if _links_itself(name):
+                whole = word[start:] if char in ":/?#" else name
+                found.append(whole.strip("._-" + _TRAILING))
+                if whole is not name:
+                    break  # the rest of the word is its path
+            start = at + 1
+    return found
+
+
+def _links_itself(name: str) -> bool:
+    ending = name.rpartition(".")[2].lower()
+    known = ending in _ENDINGS or ending.startswith("xn--") or (len(ending) == 2 and ending.isalpha())
+    return "." in name and len(name) <= _MAX_NAME and known
 
 
 __all__ = [
