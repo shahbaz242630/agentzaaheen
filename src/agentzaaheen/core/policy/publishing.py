@@ -190,7 +190,7 @@ SAYS: dict[PublishCode, str] = {
     "still become clear by itself.",
     PublishCode.CLOSE_UNCLEAR: "Not closed: GitHub did not clearly say that the repository is gone, renamed "
     "or archived, so this one may still become clear by itself. Try later. If the key no longer works, the "
-    "owner disconnects GitHub publishing first.",
+    "owner or an admin disconnects GitHub publishing first.",
     PublishCode.OPENED_LATE: "A pull request was opened on GitHub, but only after this publication had "
     "already ended here. Look at it on GitHub: close it there if you do not want it, or if "
     "there is a second one.",

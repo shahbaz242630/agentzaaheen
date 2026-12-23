@@ -74,10 +74,11 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
 
   const lookAgain = () =>
     step(async () => {
+      const known = unsure ?? publication?.id ?? "none"; // a second look finds what the first one did
       const now = await api.publishing(slug);
       onPage(now);
       setUnsure(null);
-      if ((now.publications.find((p) => p.review_id === result.id)?.id ?? "none") === unsure) {
+      if ((now.publications.find((p) => p.review_id === result.id)?.id ?? "none") === known) {
         setNote("Nothing is written down yet: no new publication of this result was found. You can publish it, or look again.");
         setLooked(true);
       }
@@ -238,7 +239,7 @@ function Status({ publication, busy, onCheck, onClose }: StatusProps) {
       {open && onClose !== undefined && (
         <div className="flex flex-col items-start gap-1.5 rounded-md border border-warn-line bg-warn-soft px-3 py-2.5 text-[13px] text-ink">
           <p>
-            Still not clear, perhaps because the repository was renamed or deleted. You have to look on GitHub first,
+            Still not clear, perhaps because the repository was renamed or deleted, or the key can no longer see it. You have to look on GitHub first,
             under pull requests and branches, for this branch:
           </p>
           <code className="text-xs break-all">{publication.branch}</code>

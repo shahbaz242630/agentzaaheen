@@ -25,7 +25,8 @@ quote, list, number or heading marks are taken off, may not begin with one of ``
 ``+++`` or ``[[``. That covers directives and containers (``::name``, ``:::``), admonitions, tabs and blocks
 (``!!!``, ``???``, ``===``, ``///``), file includes (``@import``, ``@include``, ``@[code]``, ``!!!include``,
 ``/file``, ``;--8<--``), and comments and marks of Obsidian and Pandoc (``%%``, ``^id``). Inside a line,
-``:name`` after a space or a mark, ``!!!include``, ``[[`` and ``$$`` are refused.
+``:name`` after a space or a mark, ``!!!include``, ``embed:file`` (a Gatsby add-on reads that file from the
+build machine), ``[[`` and ``$$`` are refused.
 
 **What is given back:** ``links`` is every ``https`` address in the file. ``names`` are bare names
 (``example.com``) that some engines turn into links by themselves; engines differ on those, so that list is
@@ -160,7 +161,7 @@ _BACKSLASH = re.compile(r"\\(?![*_#])")
 # What a line may stand behind: indent, quote, list, number and heading marks, as often as they come.
 _BEFORE_LINE = re.compile(r"(?:[\s>#]|[-*+](?=\s)|[0-9]{1,9}[.)](?=\s))*")
 _LINE_COMMANDS = (*":!@%=^&;/\\?", "+++", "[[")
-_COMMAND = re.compile(r"(?<![^\W_]):(?=[^\W\d_]|\[)|\[\[|\$\$|!!!\s*include", re.IGNORECASE)
+_COMMAND = re.compile(r"(?<![^\W_]):(?=[^\W\d_]|\[)|\[\[|\$\$|!!!\s*include|embed:(?=\S)", re.IGNORECASE)
 _MARK = re.compile(r"(?:`{3,}|~{3,})(.*)")  # a run of three, wherever it stands, and what follows it
 _LANGUAGES = frozenset(
     [

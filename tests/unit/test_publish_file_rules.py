@@ -256,6 +256,12 @@ COMMANDS = [
 ]  # fmt: skip
 
 
+def test_a_file_from_the_build_machine_is_never_embedded() -> None:
+    for text in ("`embed:../../.env`", "See embed:secrets.txt here.", "- `EMBED:a.md`"):
+        assert refused(text) is FileCode.COMMAND
+    assert isinstance(built("What sites embed: maps and videos."), BuiltFile)
+
+
 @pytest.mark.parametrize("command", COMMANDS)
 @pytest.mark.parametrize(
     "before",

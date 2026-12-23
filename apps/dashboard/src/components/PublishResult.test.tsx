@@ -247,6 +247,8 @@ describe("publishing an accepted result", () => {
     await userEvent.click(look);
     expect(await screen.findByText(/Nothing is written down yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Publish: Article writer" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Look again" })); // a second look says so too
+    expect(await screen.findByText(/Nothing is written down yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Look again" })).toBeInTheDocument();
   });
 
