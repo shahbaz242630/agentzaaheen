@@ -126,7 +126,7 @@ def test_big_files_are_not_read_and_long_ones_are_cut() -> None:
 
 def test_all_files_together_stay_within_the_scout_s_budget() -> None:
     world = World()
-    world.files = {f".github/workflows/w{i}.yml": "w" * MAX_FILE_CHARS for i in range(4)}
+    world.files = {f"src/billing/b{i}.ts": "w" * MAX_FILE_CHARS for i in range(6)}
     world.files |= {"README.md": "r" * MAX_FILE_CHARS, "package.json": "{}"}
     bundle = read(world)
     assert sum(len(f.text) for f in bundle.files) == MAX_TOTAL_CHARS

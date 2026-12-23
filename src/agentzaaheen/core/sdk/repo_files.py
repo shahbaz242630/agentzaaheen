@@ -36,7 +36,7 @@ _PLAIN = re.compile(r"[^\x00-\x1f\x7f\\]{1,400}")
 
 MAX_PATHS = 5000  # paths kept in a bundle; more are counted, not listed
 MAX_FILES = 20  # files read
-MAX_FILE_CHARS = 6000  # characters kept from one file
+MAX_FILE_CHARS = 3000  # characters kept from one file, so several fit
 MAX_TOTAL_CHARS = 16000  # characters kept from all files (about 4k tokens; the path list is extra)
 MAX_FILE_BYTES = 200_000  # larger files are not read at all
 
@@ -51,9 +51,11 @@ _SECRET_FOLDERS = frozenset(
     {".git", ".ssh", ".aws", ".gnupg", "secrets", "keys", "certs", "node_modules", ".venv", "venv"}
 )
 
-# The order the scout reads in: what the project says it is, what it is built from, how it ships,
-# then files whose names point to money or measuring (where the business roles are decided).
-_ABOUT = ("README", "README.*", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md")
+# The order the scout reads in: what the project says it is, what it is built from, files whose names point
+# to money or measuring (where the business roles are decided), how it ships, and last the guides for people
+# who change the code: they are long and say little about the product.
+_ABOUT = ("README", "README.*")
+_GUIDES = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md")
 _MANIFESTS = (
     "package.json", "pyproject.toml", "requirements.txt", "app.json", "app.config.*", "eas.json",
     "wrangler.toml", "wrangler.json", "wrangler.jsonc", "config.toml", "Dockerfile", "docker-compose.*",
@@ -66,6 +68,7 @@ _SIGNALS = re.compile(
 )
 _CODE_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".py", ".swift", ".kt", ".dart", ".go", ".rb"})
 _MANIFEST_DEPTH = 2  # a manifest counts up to two folders down (apps/web/package.json)
+_FIRST_MANIFESTS = 3  # read before the rest, so a project of many packages leaves room for its other files
 _MAX_WORKFLOWS = 4
 _MAX_SIGNALS = 6
 
@@ -195,15 +198,18 @@ def pick_files(paths: Sequence[str]) -> list[str]:
                 picked.append(path)
 
     take(p for p in by_depth if p.count("/") == 0 and _named(p, _ABOUT))
-    take(p for p in by_depth if p.count("/") <= _MANIFEST_DEPTH and _named(p, _MANIFESTS))
-    take(
-        (p for p in by_depth if p.startswith(".github/workflows/") and p.endswith((".yml", ".yaml"))),
-        _MAX_WORKFLOWS,
-    )
+    manifests = [p for p in by_depth if p.count("/") <= _MANIFEST_DEPTH and _named(p, _MANIFESTS)]
+    take(manifests, _FIRST_MANIFESTS)
     take(
         (p for p in by_depth if PurePosixPath(p).suffix in _CODE_SUFFIXES and _SIGNALS.search(p)),
         _MAX_SIGNALS,
     )
+    take(
+        (p for p in by_depth if p.startswith(".github/workflows/") and p.endswith((".yml", ".yaml"))),
+        _MAX_WORKFLOWS,
+    )
+    take(manifests)
+    take(p for p in by_depth if p.count("/") == 0 and _named(p, _GUIDES))
     return picked
 
 
