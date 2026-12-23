@@ -22,10 +22,12 @@ passkey (they only take power away).
 
 A connect may instead ask for the key **already saved on this server**
 (``use_saved_key``, with the key left empty): the Healthchecks read key the
-Monitoring agent uses. The guide says whether one is saved (``saved_key``,
-never the key). The server picks the key up itself (:class:`SavedKeys`), so it
-never passes through the browser; everything after is a connect's (Windows
-Hello, both probes, the sealing, the audit), and only the owner may do it.
+Monitoring agent uses, or, for GitHub, the key of another project's connection
+that covers the repository saved for this one. The guide says whether one is
+saved for this project (``saved_key``, never the key). The server picks the key
+up itself (:class:`SavedKeys`), so it never passes through the browser;
+everything after is a connect's (Windows Hello, both probes, the sealing, the
+audit), and only the owner may do it.
 ``connect.no_saved_key`` says none is saved.
 
 Every refusal is a plain code ``connect.*`` the page explains (the policy's
@@ -39,6 +41,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, Protocol
 from uuid import UUID
@@ -58,13 +61,15 @@ from agentzaaheen.core.policy import (
     ConnectOutcome,
     ConnectPlan,
     ConnectVerdict,
+    Operation,
     Principal,
+    may_on_dashboard,
 )
 from agentzaaheen.core.policy.connections import ProbeOpener, Sealer
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.email_connect import CALLBACK_PATH, RECONNECT_CODE, MailStatus, OAuthVerdict
 from agentzaaheen.core.registry.connectors import ConnectSpec
-from agentzaaheen.core.sdk import ProbeKind, ProbeResult, ProbeVerdict, get_logger, say
+from agentzaaheen.core.sdk import ProbeKind, ProbeResult, ProbeVerdict, SourceError, get_logger, say
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, WorkspaceRow
 
 if TYPE_CHECKING:
@@ -107,6 +112,7 @@ _REFUSED_STATUS: Mapping[ConnectVerdict, int] = {
 }
 NO_SAVED_KEY = "connect.no_saved_key"  # the page asked for the saved key, and none is saved for that service
 KEY_AND_SAVED = "connect.key_and_saved_key"  # both a pasted key and the saved one: which was meant is unclear
+UNANSWERED = "connect.read_failed"  # the service did not say whether a saved key fits this project
 KEYLESS_CODE = "connect.keyless"  # connected with no key: nothing to test, nothing sealed
 # The probes ran and the key was not proven read-only: an answer to show, not an error.
 _PROBED = frozenset({ConnectVerdict.DONE, ConnectVerdict.KEY_REFUSED, ConnectVerdict.WRITE_WENT_THROUGH})
@@ -569,11 +575,25 @@ class ProjectConnections(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class SavedKey:
+    """A key already saved on this server, and when it ends if that is known."""
+
+    key: SecretStr
+    expires_at: datetime | None = None
+
+
 class SavedKeys(Protocol):
     """The keys already saved on this server that a project may be connected with (the server reads them)."""
 
-    def saved(self, connector: str) -> SecretStr | None:
-        """The key saved for ``connector``, if one is (never sent to the page, logged or audited)."""
+    async def saved(
+        self, connector: str, workspace: WorkspaceRow, settings: Mapping[str, str | Sequence[str]] | None
+    ) -> SavedKey | None:
+        """The key saved for connecting ``connector`` to ``workspace`` with ``settings``, if one is.
+
+        ``settings`` ``None``: the guide only asks whether there is one for this project. Never sent
+        to the page, logged or audited. Raises ``SourceError`` or ``StoreError`` if it cannot be told now.
+        """
         ...
 
 
@@ -652,9 +672,16 @@ class ConnectionsDesk:
         """The time now."""
         return self._clock()
 
-    def saved_key(self, connector: str) -> SecretStr | None:
-        """The key already saved on this server for ``connector``, if any."""
-        return None if self.saved_keys is None else self.saved_keys.saved(connector)
+    async def saved_key(
+        self,
+        connector: str,
+        workspace: WorkspaceRow,
+        settings: Mapping[str, str | Sequence[str]] | None = None,
+    ) -> SavedKey | None:
+        """The key already saved on this server for connecting ``connector`` to ``workspace``, if any."""
+        if self.saved_keys is None:
+            return None
+        return await self.saved_keys.saved(connector, workspace, settings)
 
 
 def _detail(outcome: ConnectOutcome) -> str | dict[str, str]:
@@ -764,16 +791,32 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
         if spec is not None and spec.needs_attestation and not attest:
             raise HTTPException(status_code=422, detail="connect.needs_attestation")
 
-    def key_of(here: ConnectionsDesk, connector: str, body: ConnectIn) -> tuple[SecretStr, bool]:
-        """The key to connect with, and whether it is the one saved on this server (never from the page)."""
+    async def key_of(
+        here: ConnectionsDesk, workspace: WorkspaceRow, connector: str, body: ConnectIn
+    ) -> SavedKey | None:
+        """The key saved on this server to connect with (never from the page); ``None``: the pasted one."""
         if not body.use_saved_key:
-            return body.key, False
+            return None
         if body.key.get_secret_value():
             raise HTTPException(status_code=422, detail=KEY_AND_SAVED)
-        saved = here.saved_key(connector)
+        try:
+            saved = await guarded(lambda: here.saved_key(connector, workspace, chosen(body.settings)))
+        except SourceError as exc:
+            say(log, "connector_saved_key_unchecked", source=connector, project=workspace.slug,
+                code=exc.code.value)  # fmt: skip
+            raise HTTPException(status_code=503, detail=UNANSWERED) from None
         if saved is None:
             raise HTTPException(status_code=409, detail=NO_SAVED_KEY)
-        return saved, True
+        return saved
+
+    async def offers_saved(here: ConnectionsDesk, workspace: WorkspaceRow, connector: str) -> bool:
+        """Whether the guide offers the saved key; if that cannot be told now, a key can still be pasted."""
+        try:
+            return await here.saved_key(connector, workspace) is not None
+        except (SourceError, StoreError) as exc:
+            say(log, "connector_saved_key_unchecked", source=connector, project=workspace.slug,
+                code=exc.code.value)  # fmt: skip
+            return False
 
     def chosen(settings: Mapping[str, str | list[str]] | None) -> dict[str, str | tuple[str, ...]] | None:
         if settings is None:
@@ -816,7 +859,7 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
     async def get_guide(workspace: InWorkspace, connector: str = connector_path) -> GuideView:
         here = ready()
         spec = offered_spec(here, workspace, connector)
-        return guide_view(connector, spec, saved_key=here.saved_key(connector) is not None)
+        return guide_view(connector, spec, saved_key=await offers_saved(here, workspace, connector))
 
     @app.post("/api/connections/{slug}/{connector}/options", dependencies=[Depends(refuse_foreign)])
     async def options(
@@ -824,12 +867,13 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
     ) -> StepUpOptions:
         here = ready()
         attested(here, connector, body.attest_read_only)
-        key, saved = key_of(here, connector, body)
+        saved = await key_of(here, workspace, connector, body)
+        key = body.key if saved is None else saved.key
         control = here.control(workspace)
         settings = chosen(body.settings) or {}
         found = await guarded(
             lambda: control.connect_options(
-                connector, settings, key, attested=body.attest_read_only, saved=saved
+                connector, settings, key, attested=body.attest_read_only, saved=saved is not None
             )
         )
         return StepUpOptions(options=dict(found))
@@ -854,20 +898,25 @@ def connection_routes(  # noqa: PLR0915  # one small function per route
     ) -> ConnectResult:
         here = ready()
         attested(here, connector, body.attest_read_only)
-        key, saved = key_of(here, connector, body)
+        # The saved key is the owner's alone: for anyone else none is looked up, and the control refuses
+        # and audits the attempt.
+        owner = may_on_dashboard(acting().role, Operation.EDIT_TENANT_SETTINGS, here.now())
+        looked_up = owner or not body.use_saved_key
+        saved = await key_of(here, workspace, connector, body) if looked_up else SavedKey(SecretStr(""))
         control = here.control(workspace)
         outcome = await guarded(
             lambda: control.connect(
                 connector,
                 chosen(body.settings) or {},
-                key,
+                body.key if saved is None else saved.key,
                 body.credential,
                 principal=acting(),
                 channel=Channel.DASHBOARD,
                 now=here.now(),
-                expires_at=body.expires_at,
+                # The saved key's own known end date, so the new connection warns when the first one does.
+                expires_at=body.expires_at if saved is None else saved.expires_at or body.expires_at,
                 attested=body.attest_read_only,
-                saved=saved,
+                saved=saved is not None,
             )
         )
         return await answered(outcome)

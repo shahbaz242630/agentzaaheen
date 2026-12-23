@@ -2339,6 +2339,13 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         next="Connect GitHub for {workspace} on Customize, Connectors to load its product documents, what it "
         "is built with, the scout and its failed build logs; they are read from then on with no restart.",
     ),
+    "github_saved_key_found": LogEvent(
+        "info",
+        what="A GitHub key already on this server covers {workspace}'s repository: {source}.",
+        why="The owner is connecting GitHub for {workspace} without pasting a key; only a key that lists "
+        "the repository saved for it is used, and only after Windows Hello signs and the key proves "
+        "read-only.",
+    ),
     "github_vault_unread": LogEvent(
         "warning",
         what="Could not open the GitHub connection of {workspace} from the vault ({use}, {code}).",
@@ -2495,10 +2502,18 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     "connector_saved_key_used": LogEvent(
         "info",
         what="Connecting {source} to {project} with the key saved on this server was started by {actor}.",
-        why="The owner chose the saved key on the Customize page and confirmed with Windows Hello; the "
+        why="The owner chose the key already on this server (on the Customize page, or by adding a project "
+        "with a repository) and confirmed with Windows Hello; the "
         "server read the key itself (it never went through the browser), and it now runs the same read "
         "and write probes as a pasted key.",
         next="Nothing to do; the next lines say whether the key passed and was connected.",
+    ),
+    "connector_saved_key_unchecked": LogEvent(
+        "warning",
+        what="Could not tell whether a {source} key saved on this server fits {project} ({code}).",
+        why="The service or the database did not answer, so no saved key was offered or used; nothing was "
+        "changed.",
+        next="Try again in a few minutes, or connect {source} for {project} with a pasted key.",
     ),
     "connector_connect_started": LogEvent(
         "info",

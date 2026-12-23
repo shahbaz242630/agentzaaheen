@@ -17,8 +17,10 @@ pass ``--github-token-env``. One rule, the same for every feature:
 3. Otherwise nothing is read, and the log says to connect GitHub on Connectors.
 
 Add a project lists the repositories every working GitHub connection's key
-covers, together with the start key's. Each read looks the key up at that
-moment, so a connection made on the page is used at the next read with no
+covers, together with the start key's. A project added with one of them gets a
+connection of its own by the owner's signed connect, with the key that covers it
+(:meth:`GitHubKeys.held_by_others`, used by ``tools.dashboard_saved_keys`` only).
+Each read looks the key up at that moment, so a connection made on the page is used at the next read with no
 restart (product documents: at once, as the connection's change wakes their
 round).
 
@@ -29,8 +31,9 @@ key, never the key itself).
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -39,7 +42,15 @@ from pydantic import SecretStr
 from agentzaaheen.core.broker import BrokerError, open_credential
 from agentzaaheen.core.policy.connections import ENVIRONMENT, KEY_NAME
 from agentzaaheen.core.sdk import REPO_PATTERN, get_logger, say
-from agentzaaheen.core.store import Connections, Database, StoreError, WorkspaceRow, WorkspaceRows
+from agentzaaheen.core.store import (
+    Connections,
+    Database,
+    SealedSecrets,
+    SlotKey,
+    StoreError,
+    WorkspaceRow,
+    WorkspaceRows,
+)
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError
 
 CONNECTOR = "github"
@@ -50,7 +61,13 @@ _REPO = re.compile(REPO_PATTERN)
 type Source = Literal["vault", "start"]
 # What a read is for, as said in the log line.
 type Use = Literal[
-    "product documents", "Built with panel", "repository list", "scout", "failed build log", "agent code read"
+    "product documents",
+    "Built with panel",
+    "repository list",
+    "scout",
+    "failed build log",
+    "agent code read",
+    "saved key for a new project",
 ]
 
 _SOURCE_WORDS: dict[Source, str] = {
@@ -68,11 +85,28 @@ class GitHubRead:
     source: Source
 
 
+@dataclass(frozen=True)
+class HeldKey:
+    """One key this server holds: another project's (``workspace``), or the one given at start (``None``)."""
+
+    key: SecretStr
+    workspace: WorkspaceRow | None
+
+    @property
+    def source(self) -> str:
+        """Where it is from, as said in a log line (never the key)."""
+        return _SOURCE_WORDS["start"] if self.workspace is None else f"{self.workspace.slug}'s connection"
+
+
 class GitHubVault(Protocol):
     """Where the workspaces' GitHub connections are kept (``VaultGitHub`` in real use)."""
 
     async def connection(self, workspace_id: UUID) -> tuple[str, SecretStr] | None:
         """The workspace's repository and key, if it has a working GitHub connection."""
+        ...
+
+    async def ends(self, workspace_id: UUID) -> datetime | None:
+        """When the key of the workspace's GitHub connection ends, if that is known."""
         ...
 
     async def workspaces(self) -> list[WorkspaceRow]:
@@ -109,6 +143,12 @@ class VaultGitHub:
             environment=ENVIRONMENT,
         )
         return repo, await open_credential(scope, self._keyring, slot)
+
+    async def ends(self, workspace_id: UUID) -> datetime | None:
+        """When the key of the workspace's GitHub connection ends (a plain fact: the key is not opened)."""
+        slot = SlotKey(self._tenant, workspace_id, CONNECTOR, KEY_NAME, ENVIRONMENT)
+        found = await SealedSecrets((await self._database()).scoped(self._tenant, workspace_id)).get(slot)
+        return None if found is None else found.expires_at
 
     async def workspaces(self) -> list[WorkspaceRow]:
         """Every active workspace (for the repository list, which belongs to no workspace yet)."""
@@ -170,6 +210,28 @@ class GitHubKeys:
         if self._start is not None:
             found.append(self._start)
         return found
+
+    async def held_by_others(self, workspace: WorkspaceRow) -> AsyncIterator[HeldKey]:
+        """Each key a new project may be connected with, opened one at a time; the start key last.
+
+        The key of every other active workspace's working GitHub connection, never ``workspace``'s own.
+        For the owner's signed connect only (``tools.dashboard_saved_keys``): no read uses this.
+        Raises ``StoreError`` if the workspaces cannot be listed.
+        """
+        for other in [] if self._vault is None else await self._vault.workspaces():
+            if other.workspace_id == workspace.workspace_id:
+                continue
+            vaulted = await self._vaulted(other, "saved key for a new project")
+            if vaulted is not None:
+                yield HeldKey(vaulted[1], other)
+        if self._start is not None:
+            yield HeldKey(self._start, None)
+
+    async def ends(self, held: HeldKey) -> datetime | None:
+        """When ``held`` ends, if that is known (never for the start key)."""
+        if self._vault is None or held.workspace is None:
+            return None
+        return await self._vault.ends(held.workspace.workspace_id)
 
     async def _vaulted(self, workspace: WorkspaceRow, use: Use) -> tuple[str, SecretStr] | None:
         if self._vault is None:

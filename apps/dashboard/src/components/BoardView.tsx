@@ -2,7 +2,7 @@ import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, api, type BoardSummaries, type ProjectSummary, type RegistryPage } from "../api";
 import { useSettings } from "../settings";
-import { AddProject } from "./AddProject";
+import { type Added, AddProject } from "./AddProject";
 import { actionCount, greeting, healthSentence, type Seen, spendThisMonth, waitingSentence } from "./homeData";
 import { LastDay, NeedsYou, type ProjectTab, ProjectTiles, WeekMinutes } from "./HomeSections";
 import { ArchivedProjects } from "./RemoveProject";
@@ -29,7 +29,7 @@ export const INSTALL_WORKSPACE = "agentzaaheen";
 
 // A fresh install (white label, G4): no projects yet, so Home says what Agent Zaaheen does and leads
 // straight to adding the first one. Nothing of anyone else's is shown or made up.
-function FirstProject({ onAdded }: { onAdded: (slug: string) => void }) {
+function FirstProject({ onAdded }: { onAdded: (added: Added) => void }) {
   return (
     <section
       aria-labelledby="first-project"
@@ -60,7 +60,7 @@ interface Props {
   // A project was brought back: the workspace list must be read again.
   onChanged: () => void;
   // A project was added: read the list again and open it.
-  onAdded: (slug: string) => void;
+  onAdded: (added: Added) => void;
   // The clock, for tests; the computer's own time otherwise.
   now?: () => Date;
 }

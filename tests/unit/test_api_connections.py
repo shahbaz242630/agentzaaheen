@@ -9,7 +9,7 @@ The key must never come back in an answer or reach a log line.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
@@ -23,6 +23,7 @@ from agentzaaheen.core.api import SamplePortfolio, create_app
 from agentzaaheen.core.api.app import REQUEST_HEADER
 from agentzaaheen.core.api.connections import (
     ConnectionsDesk,
+    SavedKey,
     ServiceAbout,
     control_maker,
     key_prefix,
@@ -31,13 +32,21 @@ from agentzaaheen.core.api.connections import (
     services_view,
 )
 from agentzaaheen.core.auth import PasskeyError
-from agentzaaheen.core.policy import AttemptLimiter, ConnectPlan, ConnectVerdict
+from agentzaaheen.core.policy import AttemptLimiter, ConnectPlan, ConnectVerdict, Principal
 from agentzaaheen.core.policy.connections import MAX_ATTEMPTS, AddressCheck, connect_purpose, keyless_purpose
 from agentzaaheen.core.registry.connectors import ConnectSpec
-from agentzaaheen.core.sdk import ProbeAnswer, ProbeHttp, judge_read, judge_write, probe_failed
+from agentzaaheen.core.sdk import (
+    ProbeAnswer,
+    ProbeHttp,
+    SourceError,
+    SourceErrorCode,
+    judge_read,
+    judge_write,
+    probe_failed,
+)
 from agentzaaheen.core.sdk.connect import ProbeKind, WriteRefusal
 from agentzaaheen.core.store import ConnectionRow, Database, StoreError, StoreErrorCode, WorkspaceRow
-from tests.fixtures.principals import as_owner
+from tests.fixtures.principals import ADMIN, as_owner
 from tests.unit.test_policy_connections import (
     KEY,
     KEYLESS,
@@ -93,13 +102,20 @@ class _ListPool(_Pool):
 
 
 class _Saved:
-    """The keys this server already holds, by connector (``SavedKeys``)."""
+    """The keys this server already holds, by connector (``SavedKeys``), or the error looking raises."""
 
-    def __init__(self, keys: Mapping[str, SecretStr]) -> None:
+    def __init__(self, keys: Mapping[str, SavedKey | Exception]) -> None:
         self._keys = keys
+        self.asked: list[tuple[str, str, object]] = []
 
-    def saved(self, connector: str) -> SecretStr | None:
-        return self._keys.get(connector)
+    async def saved(
+        self, connector: str, workspace: WorkspaceRow, settings: Mapping[str, str | Sequence[str]] | None
+    ) -> SavedKey | None:
+        self.asked.append((connector, workspace.slug, settings))
+        found = self._keys.get(connector)
+        if isinstance(found, Exception):
+            raise found
+        return found
 
 
 class _World:
@@ -116,8 +132,11 @@ class _World:
         vault: bool = True,
         spec: ConnectSpec = SPEC,
         address_check: AddressCheck | None = None,
-        saved: SecretStr | None = None,
+        saved: SecretStr | SavedKey | Exception | None = None,
+        who: Callable[[], Awaitable[Principal]] = as_owner,
     ) -> None:
+        held = SavedKey(saved) if isinstance(saved, SecretStr) else saved
+        self.saved = _Saved({} if held is None else {"acme": held})
         self.pool = _ListPool(row, ends=ends)
         self.http = _Http({"GET": read or ProbeAnswer(200), "POST": write or ProbeAnswer(403)})
         self.sealer = _Sealer()
@@ -155,9 +174,9 @@ class _World:
             {"acme": spec, "zonly": ONLY_ZAAHEEN},
             recorded,
             lambda: NOW,
-            saved_keys=None if saved is None else _Saved({"acme": saved}),
+            saved_keys=None if saved is None else self.saved,
         )
-        self.app = create_app(SamplePortfolio(NOW), connections=self.desk, owner=as_owner)
+        self.app = create_app(SamplePortfolio(NOW), connections=self.desk, owner=who)
         self.client = TestClient(self.app, base_url="http://127.0.0.1")
 
     def workspace(self, slug: str) -> WorkspaceRow:
@@ -753,6 +772,49 @@ def test_asking_for_the_saved_key_when_none_is_saved_says_so(action: str) -> Non
     assert (refused.status_code, refused.json()) == (409, {"detail": "connect.no_saved_key"})
     assert world.hello.purposes == []
     assert world.pool.statements() == []
+
+
+def test_the_saved_key_is_asked_for_by_project_and_settings_and_its_end_date_is_kept() -> None:
+    ends = NOW + timedelta(days=20)
+    world = _World(saved=SavedKey(KEY, ends))
+    world.client.get("/api/connections/zaaheen/acme/guide")
+    later = (NOW + timedelta(days=80)).isoformat()
+    sent = body(key=SecretStr(""), use_saved_key=True, expires_at=later, credential=SIGNED)
+    assert world.post("/api/connections/zaaheen/acme/connect", sent).json()["accepted"] is True
+    assert world.saved.asked == [("acme", "zaaheen", None), ("acme", "zaaheen", SETTINGS)]
+    assert [when for _, when, _ in world.sealer.sealed] == [ends]  # the key's own date, not the page's
+
+
+def test_an_admin_never_connects_with_the_saved_key_and_nothing_is_looked_up() -> None:
+    async def admin() -> Principal:
+        return ADMIN
+
+    world = _World(saved=KEY, who=admin)
+    sent = body(key=SecretStr(""), use_saved_key=True)
+    for asked in (sent, {**sent, "credential": SIGNED}):
+        refused = world.post("/api/connections/zaaheen/acme/connect", asked)
+        assert (refused.status_code, refused.json()) == (403, {"detail": "connect.not_allowed"})
+    assert world.saved.asked == []
+    assert (world.http.sent, world.sealer.sealed, world.hello.purposes) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    ("failure", "said"),
+    [
+        (SourceError(SourceErrorCode.UNAVAILABLE, "down"), "connect.read_failed"),
+        (StoreError(StoreErrorCode.UNAVAILABLE, "down"), "connect.store_unavailable"),
+    ],
+)
+def test_a_saved_key_that_cannot_be_looked_up_now_is_said_and_never_guessed(
+    failure: Exception, said: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = _World(saved=failure)
+    guide = world.client.get("/api/connections/zaaheen/acme/guide")
+    assert (guide.status_code, guide.json()["saved_key"]) == (200, False)  # a key can still be pasted
+    assert "connector_saved_key_unchecked" in capsys.readouterr().err
+    refused = world.post("/api/connections/zaaheen/acme/options", body(key=SecretStr(""), use_saved_key=True))
+    assert (refused.status_code, refused.json()) == (503, {"detail": said})
+    assert world.hello.purposes == []
 
 
 def test_a_pasted_key_and_the_saved_key_together_are_refused() -> None:

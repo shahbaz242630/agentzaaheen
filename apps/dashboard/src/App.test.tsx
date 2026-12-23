@@ -163,41 +163,166 @@ describe("the dashboard", () => {
 });
 
 describe("adding a project", () => {
-  it("opens the new project on its Agents tab and asks the scout straight away", async () => {
-    const sage = { id: "sage", name: "Sage", summary: "", health: "unknown", escalations: 0, sample: false, live: false };
+  const SAGE = { id: "sage", name: "Sage", summary: "", health: "unknown", escalations: 0, sample: false, live: false };
+  const CONNECT = "/api/connections/sage/github/connect";
+  const SAVED = { settings: { repo: "acme/sage" }, key: "", expires_at: null, attest_read_only: false, use_saved_key: true };
+  const DONE = {
+    accepted: true, alarm: false, code: "connect.accepted", says: "Connected.", probes: [], key_expires_at: null,
+    page: { available: true, projects: [] },
+  };
+  const NEEDS: Answer = [409, { detail: "connect.needs_passkey" }];
+  type Answer = [status: number, body: unknown];
+  type Sent = { path: string; body: unknown };
+
+  // A server that adds Sage and answers each try at connecting its repository from the queue.
+  function sageServer(connects: Answer[], extra: Record<string, unknown> = {}): Sent[] {
     let added = false;
-    const posts: string[] = [];
+    const posts: Sent[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((path: string, init?: RequestInit) => {
         const reply = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status }));
         if (init?.method === "POST" && path.endsWith("/read")) return reply({ may_decide: false, lessons: [] }); // a read, not a step
         if (init?.method === "POST") {
-          posts.push(path);
+          posts.push({ path, body: JSON.parse(init.body as string) as unknown });
           if (path === "/api/workspaces") {
             added = true;
             return reply({ slug: "sage", name: "Sage" }, 201);
           }
+          if (path === CONNECT) {
+            const [status, body] = connects.shift() ?? [404, {}];
+            return reply(body, status);
+          }
+          if (path === "/api/connections/sage/github/options") return reply({ options: { challenge: "c" } });
           return reply({ ...scoutView, state: "running", stage: "reading", started_at: "2026-10-24T20:00:00+00:00" }, 202);
         }
-        if (path === "/api/workspaces") return reply(added ? [...sample.projects, sage] : sample.projects);
-        if (path === "/api/workspaces/sage") return reply({ project: sage, cards: [] });
+        if (path in extra) return reply(extra[path]);
+        if (path === "/api/workspaces") return reply(added ? [...sample.projects, SAGE] : sample.projects);
+        if (path === "/api/workspaces/sage") return reply({ project: SAGE, cards: [] });
         if (path === "/api/workspaces/sage/agents") return reply({ ...NO_AGENTS, switches: true });
         if (path === "/api/workspaces/sage/scout") return reply(scoutView);
         if (path === "/api/github/repos") return reply({ repos: [{ repo: "acme/sage", used_by: null }], connected: true });
         return reply(answer(path));
       }),
     );
+    return posts;
+  }
+
+  // Windows Hello, answering each touch in turn: signed, or closed by the person.
+  function windowsHello(...touches: ("signed" | "closed")[]) {
+    class FakeCredential {
+      toJSON() {
+        return { id: "signed" };
+      }
+    }
+    const get = vi.fn(() =>
+      touches.shift() === "closed"
+        ? Promise.reject(new DOMException("closed", "NotAllowedError"))
+        : Promise.resolve(new FakeCredential()),
+    );
+    vi.stubGlobal(
+      "PublicKeyCredential",
+      Object.assign(FakeCredential, {
+        parseCreationOptionsFromJSON: (o: unknown) => o,
+        parseRequestOptionsFromJSON: (o: unknown) => o,
+      }),
+    );
+    vi.stubGlobal("navigator", { credentials: { get } });
+    return get;
+  }
+
+  async function addSage({ repo = true } = {}) {
     render(<App />);
     await openHomeTab("Connected projects");
     await userEvent.click(await screen.findByRole("button", { name: "Add a project" }));
     await userEvent.type(screen.getByLabelText("Project name"), "Sage");
-    await userEvent.selectOptions(await screen.findByLabelText("GitHub repository (read-only)"), "acme/sage");
+    const select = await screen.findByLabelText("GitHub repository (read-only)");
+    if (repo) await userEvent.selectOptions(select, "acme/sage");
     await userEvent.click(screen.getByRole("button", { name: "Add project" }));
+  }
+
+  async function expectScoutReading() {
     expect(await screen.findByRole("heading", { level: 1, name: "Sage" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Agents" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText(/Reading the repository/)).toBeInTheDocument();
-    expect(posts).toEqual(["/api/workspaces", "/api/workspaces/sage/scout"]);
+  }
+
+  it("connects the repository with one Windows Hello touch, then opens the Agents tab and asks the scout", async () => {
+    const touch = windowsHello("signed");
+    const posts = sageServer([NEEDS, [200, DONE]]);
+    await addSage();
+    await expectScoutReading();
+    expect(touch).toHaveBeenCalledTimes(1);
+    expect(posts).toEqual([
+      { path: "/api/workspaces", body: { name: "Sage", repo: "acme/sage" } },
+      { path: CONNECT, body: SAVED },
+      { path: "/api/connections/sage/github/options", body: SAVED },
+      { path: CONNECT, body: { ...SAVED, credential: { id: "signed" } } },
+      { path: "/api/workspaces/sage/scout", body: {} },
+    ]);
+  });
+
+  it("without a repository opens the project at once, asking for nothing", async () => {
+    const touch = windowsHello();
+    const posts = sageServer([]);
+    await addSage({ repo: false });
+    await expectScoutReading();
+    expect(touch).not.toHaveBeenCalled();
+    expect(posts.map((p) => p.path)).toEqual(["/api/workspaces", "/api/workspaces/sage/scout"]);
+  });
+
+  it("says so when Windows Hello is closed: the project is there, and trying again connects it", async () => {
+    windowsHello("closed", "signed");
+    const posts = sageServer([NEEDS, NEEDS, [200, DONE]]);
+    await addSage();
+    expect(await screen.findByRole("heading", { name: "Sage was added, but GitHub is not connected yet" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Windows Hello was closed before confirming, so GitHub was not connected.");
+    const nav = screen.getByRole("navigation", { name: "Projects" });
+    expect(await within(nav).findByRole("button", { name: /Sage/ })).toBeInTheDocument();
+    expect(posts.some((p) => p.path.endsWith("/scout"))).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await expectScoutReading();
+  });
+
+  it.each<[string, Answer, RegExp]>([
+    ["an admin who is not the owner", [403, { detail: "connect.not_allowed" }], /Only the owner can use a GitHub key already saved/],
+    ["no key that covers it", [409, { detail: "connect.no_saved_key" }], /No GitHub key saved on this server can read this repository now/],
+    ["GitHub not answering", [503, { detail: "connect.read_failed" }], /The read test did not work/],
+    ["a key that can write", [200, { ...DONE, accepted: false, code: "connect.key_can_write" }], /allowed to change things, so it was not saved/],
+  ])("says plainly why it is not connected: %s", async (_, refused, words) => {
+    windowsHello();
+    sageServer([refused]);
+    await addSage();
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    await userEvent.click(screen.getByRole("button", { name: "Open Sage" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Sage" })).toBeInTheDocument();
+  });
+
+  it("offers the Connect screen for this project, with its repository filled in", async () => {
+    windowsHello("closed");
+    const service = {
+      connector: "github", display_name: "GitHub", status: "not_connected", connected_at: null, rotated_at: null,
+      status_at: null, last_read_at: null, last_read_code: null, last_probe_at: null, last_probe_codes: [],
+      key_expires_at: null, settings: {}, write_proof: "probe", needs_key: true,
+    };
+    const guide = {
+      connector: "github", display_name: "GitHub", steps: ["Make a token."], deep_link: null,
+      required_read_permissions: ["Metadata: Read-only"],
+      settings: [{ name: "repo", label: "Repository (owner/name)", kind: "string", required: true, pattern: null }],
+      key_label: "GitHub token", key_format: "^github_pat_", key_prefix: "github_pat_", expiry: "header",
+      default_days: null, write_proof: "probe", unverified_reason: null, saved_key: true,
+    };
+    sageServer([NEEDS], {
+      "/api/registry": { ...sample.registry, switches: true },
+      "/api/connections": { available: true, projects: [{ slug: "sage", name: "Sage", services: [service] }] },
+      "/api/connections/sage/github/guide": guide,
+    });
+    await addSage();
+    await userEvent.click(await screen.findByRole("button", { name: "Connect GitHub" }));
+    expect(await screen.findByRole("heading", { name: "Make a read-only key at GitHub" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "I have the key" }));
+    expect(screen.getByLabelText("Repository (owner/name)")).toHaveValue("acme/sage");
+    expect(screen.getByRole("radio", { name: "Use the GitHub key already saved on this server" })).toBeChecked();
   });
 });
 

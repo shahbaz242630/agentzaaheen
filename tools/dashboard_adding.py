@@ -7,6 +7,9 @@ repository none can read is refused in words before anything is saved: add
 it to the key on GitHub first (ADR-039 amended 24 Oct). With no key at all,
 the project is added without a repository and GitHub is connected for it on
 Customize, Connectors.
+
+Adding reads nothing in the repository and connects nothing: the page then runs
+the owner's signed connect with the key that covers it (``tools.dashboard_saved_keys``).
 """
 
 from __future__ import annotations

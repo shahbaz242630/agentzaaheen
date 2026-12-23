@@ -29,6 +29,7 @@ import {
   callbackAddress,
   clientProblem,
   connectSaid,
+  connectWithPasskey,
   day,
   directoryProblem,
   keyProblem,
@@ -104,7 +105,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
   const [slug, setSlug] = useState<string | null>(start.slug);
   const [connector, setConnector] = useState<string | null>(start.connector);
   const [guide, setGuide] = useState<ConnectGuide | null>(null);
-  const [texts, setTexts] = useState<Record<string, string>>({});
+  const [texts, setTexts] = useState<Record<string, string>>(start.settings ?? {});
   const [key, setKey] = useState("");
   const [ends, setEnds] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -257,11 +258,7 @@ export function ConnectWizard({ page, start, canSign, onPage, onClose, navigate 
               attest_read_only,
               ...(useSaved ? { use_saved_key: true } : {}),
             };
-            return withPasskeyIfNeeded(
-              () => api.connect(slug, connector, input),
-              () => api.connectOptions(slug, connector, input),
-              (credential) => api.connect(slug, connector, input, credential),
-            );
+            return connectWithPasskey(slug, connector, input);
           })()
         : withPasskeyIfNeeded(
             () => api.rotate(slug, connector, { key: sentKey, expires_at, attest_read_only }),

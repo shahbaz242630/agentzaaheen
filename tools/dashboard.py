@@ -256,6 +256,7 @@ from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reembed import Reembed
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_review import board_reviewer
+from tools.dashboard_saved_keys import SavedGitHub
 from tools.dashboard_scout import LaptopScout
 from tools.dashboard_search import add_search_options, caps_usable, search_chain
 from tools.dashboard_service_keys import (
@@ -1080,6 +1081,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         sender_names=name_check.seen if name_check is not None else None,
         names=switches.name_source if switches is not None else None,
         no_names=switches.no_names if switches is not None else None,
+        github=SavedGitHub(github, switches.repos_in_use, transport, clock) if switches is not None else None,
     )  # fmt: skip
     names_daily = _names_daily(name_check, switches, wiring, transport)
     email = wiring.email if wiring is not None else None

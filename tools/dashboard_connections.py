@@ -37,7 +37,9 @@ restart:
   start by ``tools.dashboard_service_keys``) may connect a project's
   Healthchecks card too, with a tag, by the owner with Windows Hello
   (:class:`ServerSavedKeys`); the server reads it from its own environment, so
-  it never passes through the browser.
+  it never passes through the browser. For GitHub the saved key is the one that
+  covers the project's own repository, from another project's connection
+  (``tools.dashboard_saved_keys``), so a repository picked in Add a project works at once.
 - **Shared accounts.** One Healthchecks project can hold the checks of every
   product: each project's card shows only its own checks (the reader works it
   out), and the checks that belong to no project are listed for the owner, who
@@ -70,7 +72,13 @@ from pydantic import SecretStr
 from agentzaaheen.core.api import Portfolio
 from agentzaaheen.core.api.assignments import AssignmentsDesk
 from agentzaaheen.core.api.connection_import import ImportOffer, OfferState
-from agentzaaheen.core.api.connections import ConnectionsDesk, ProjectConnections, ServiceAbout, control_maker
+from agentzaaheen.core.api.connections import (
+    ConnectionsDesk,
+    ProjectConnections,
+    SavedKey,
+    ServiceAbout,
+    control_maker,
+)
 from agentzaaheen.core.api.live import LivePortfolio, Offer
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
@@ -133,7 +141,9 @@ from agentzaaheen.core.store import (
 )
 from agentzaaheen.core.vault import CredentialSlot, Keyring
 from tools.dashboard_email import EmailWiring, oauth_specs
+from tools.dashboard_github_keys import CONNECTOR as GITHUB
 from tools.dashboard_retry import Sleep, when_ready
+from tools.dashboard_saved_keys import SavedGitHub
 from tools.dashboard_uptime import ntfy_topic
 
 type Held = frozenset[tuple[str, str]]  # (project slug, connector) pairs whose key is in the vault
@@ -434,18 +444,26 @@ class ServerSavedKeys:
 
     ``names`` maps a connector to the environment variable its key was filled in under at start
     (``--healthchecks-key-env``: the Healthchecks read key the Monitoring agent reads, from a server
-    credential or the vault). Read here, by the server process, each time; never sent anywhere else.
+    credential or the vault): the same key for every project. Read here, by the server process, each
+    time; never sent anywhere else. ``github`` finds the key for one project's own repository.
     """
 
-    def __init__(self, env: Mapping[str, str], names: Mapping[str, str | None]) -> None:
+    def __init__(
+        self, env: Mapping[str, str], names: Mapping[str, str | None], github: SavedGitHub | None = None
+    ) -> None:
         self._env = env
         self._names = {connector: name for connector, name in names.items() if name}
+        self._github = github
 
-    def saved(self, connector: str) -> SecretStr | None:
-        """The key saved for ``connector``, if one is there and could be a key."""
+    async def saved(
+        self, connector: str, workspace: WorkspaceRow, settings: Mapping[str, str | Sequence[str]] | None
+    ) -> SavedKey | None:
+        """The key saved for ``connector`` (for ``workspace``), if one is there and could be a key."""
+        if connector == GITHUB:
+            return None if self._github is None else await self._github.saved(workspace, settings)
         name = self._names.get(connector)
         raw = self._env.get(name, "").strip() if name is not None else ""
-        return SecretStr(raw) if usable_key(raw) else None
+        return SavedKey(SecretStr(raw)) if usable_key(raw) else None
 
 
 class LaptopImport:
@@ -928,6 +946,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
     sender_names: SenderNames | None = None,
     names: Callable[[], Awaitable[NameSource | None]] | None = None,
     no_names: NoNamesConfirmed | None = None,
+    github: SavedGitHub | None = None,
 ) -> ConnectionsWiring | None:
     """The wiring for this run: only with ``--switches`` (the laptop database); otherwise ``None``.
 
@@ -935,6 +954,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
     slice 4, ``GatedClassifier``), and with none emails are sorted by code rules alone (ADR-045 E3).
     ``sender_names`` takes the names email senders gave, for the customer-name check (G24); ``no_names`` is
     the owner's word that there are no customer names (without it an empty list holds every reply).
+    ``github`` finds the GitHub key already here that covers a new project's repository (S1a).
     """
     if laptop is None:
         return None
@@ -975,7 +995,7 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
         env=env,
         email=email,
         # The Healthchecks read key Monitoring reads, filled in at start (a credential, or the vault).
-        saved_keys=ServerSavedKeys(env, {"healthchecks": getattr(ns, "healthchecks_key_env", None)}),
+        saved_keys=ServerSavedKeys(env, {"healthchecks": getattr(ns, "healthchecks_key_env", None)}, github),
     )
 
 

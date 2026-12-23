@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -48,12 +49,18 @@ class FakeVault:
     def __init__(self, found: dict[UUID, tuple[str, SecretStr] | Exception] | None = None) -> None:
         self.found = found or {}
         self.listed: list[WorkspaceRow] | StoreError = [SHOP, CAFE]
+        self.end_dates: dict[UUID, datetime] = {}
+        self.opened: list[UUID] = []
 
     async def connection(self, workspace_id: UUID) -> tuple[str, SecretStr] | None:
+        self.opened.append(workspace_id)
         got = self.found.get(workspace_id)
         if isinstance(got, Exception):
             raise got
         return got
+
+    async def ends(self, workspace_id: UUID) -> datetime | None:
+        return self.end_dates.get(workspace_id)
 
     async def workspaces(self) -> list[WorkspaceRow]:
         if isinstance(self.listed, StoreError):
