@@ -188,7 +188,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(73, m0073_lesson_advice.NAME, m0073_lesson_advice.SQL),
     Migration(74, m0074_board_approvals.NAME, m0074_board_approvals.SQL),
     Migration(75, m0075_board_send_back.NAME, m0075_board_send_back.SQL),
-    # 76 is taken by a slice built at the same time; versions only need to rise.
+    # 76 was never used; versions only need to rise.
     Migration(77, m0077_agent_schedules.NAME, m0077_agent_schedules.SQL),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
