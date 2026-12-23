@@ -15,6 +15,7 @@ A new table without a wall, or one this file forgot to fill, fails here.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import time, timedelta
 from uuid import UUID, uuid4
 
@@ -22,7 +23,9 @@ import asyncpg
 import pytest
 
 from agentzaaheen.core.policy import Ledger, first_host, health_change
+from agentzaaheen.core.runner.chain_review import agent_schedule_actor
 from agentzaaheen.core.store import (
+    Again,
     AgentChain,
     AgentChains,
     AgentMcpToolRows,
@@ -34,6 +37,7 @@ from agentzaaheen.core.store import (
     AllSealedSecrets,
     Assigned,
     Assignments,
+    BoardFixes,
     Briefings,
     ChainLink,
     ChainReview,
@@ -77,6 +81,7 @@ from agentzaaheen.core.store import (
     RoleVersionRows,
     RunStart,
     RunStarts,
+    Scoped,
     ScoutRuns,
     SealedRow,
     SealedSecrets,
@@ -92,6 +97,7 @@ from agentzaaheen.core.store import (
     WorkspaceSettings,
     WorkspaceSources,
 )
+from agentzaaheen.core.store.board_settings import BOARD_ACTOR
 from agentzaaheen.core.store.chat_allow import AllowGrant, ChatAllowRows
 from agentzaaheen.core.store.db import _SET_SCOPE as SET_SCOPE  # the exact statement the store runs
 from agentzaaheen.core.store.email import EmailMessages, start_in
@@ -132,6 +138,26 @@ def _tables(test_db: ScratchDb) -> list[asyncpg.Record]:
             await conn.close()
 
     return run(body())
+
+
+async def _fill_board_fix(here: Scoped, agent_id: UUID) -> None:
+    """The Board's own version (0079) of a scheduled result that both fixes left not right."""
+    first = AgentTask(uuid4(), agent_id, "Daily.", agent_schedule_actor(agent_id), NOW, TaskState.QUEUED)
+    await AgentTasks(here).add(first)
+    reviews, last = ChainReviews(here), uuid4()
+    for round_no in (1, 2, 3):
+        last = uuid4()
+        await reviews.add(
+            ChainReview(
+                last, None, first.task_id, first.task_id, NOW, ReviewVerdict.NEEDS_CHANGES, "Walled.",
+                ("Walled.",), round=round_no, agent_id=agent_id,
+            )
+        )  # fmt: skip
+        if round_no < 3:
+            again = Again(first.task_id, round_no + 1)
+            task = replace(first, task_id=uuid4(), asked_by=BOARD_ACTOR, again=again)
+            await reviews.send_back(last, task, by=BOARD_ACTOR, at=NOW)
+    await BoardFixes(here).start(last, read_outside=False, at=NOW)
 
 
 async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in every table, one after another
@@ -238,6 +264,7 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
             uuid4(), chain.chain_id, uuid4(), first_step.task_id, NOW, ReviewVerdict.READY, "Walled."
         )
         await ChainReviews(here).add(reviewed)
+        await _fill_board_fix(here, agent_id)
         await WorkspaceSources(here).connect_github("owner/walled", by=CHAIRMAN, at=NOW)
         # Which project a shared account's item belongs to, as the owner said (0071).
         await Assignments(here).add("healthchecks", "f" * 40, Assigned(by=CHAIRMAN, at=NOW, step_up_at=NOW))
@@ -653,6 +680,7 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "agent_schedules" in left
     assert "project_setups" in left
     assert "chain_reviews" in left
+    assert "board_fixes" in left
     assert "connector_assignments" in left
     assert "lessons" in left
     assert "lesson_evidence" in left

@@ -420,7 +420,8 @@ export const ReviewOut = z.strictObject({
   cost_usd: z.string(),
   at: time,
   // "sent_back": the Board sent it back for fixes (ADR-051 slice 2). Only the Board does that, never a person.
-  decision: z.enum(["accepted", "set_aside", "sent_back"]).nullable(),
+  // "fixed": after both fixes the Board wrote the final version of a single agent's result itself.
+  decision: z.enum(["accepted", "set_aside", "sent_back", "fixed"]).nullable(),
   decided_by: z.string().nullable(),
   decided_at: time.nullable(),
   // ADR-051: the Board (Claude, on the owner's key) accepted it or sent it back by itself, and why. Older servers leave both out.
@@ -428,7 +429,7 @@ export const ReviewOut = z.strictObject({
   board_reason: z.string().nullable().default(null),
 });
 export type ReviewOut = z.infer<typeof ReviewOut>;
-export type ChainDecision = Exclude<NonNullable<ReviewOut["decision"]>, "sent_back">; // what a person may decide
+export type ChainDecision = Exclude<NonNullable<ReviewOut["decision"]>, "sent_back" | "fixed">; // what a person may decide
 export const ChainOut = z.strictObject({
   id: z.uuid(),
   name: z.string(),
@@ -467,9 +468,26 @@ const ChainAnswers = z.array(z.strictObject({ title: z.string(), body: z.string(
 // A result of the same run the Board sent back: its answers, and the review saying what to change.
 export const EarlierRound = z.strictObject({ round: z.int().positive(), answers: ChainAnswers, review: ReviewOut });
 export type EarlierRound = z.infer<typeof EarlierRound>;
+// The Board's own version of a single agent's result (model words: plain text only). `finished` false: it was cut
+// off and is never tried again; `reason`: why a person decides, if one does; `is_final`: accepting means this one.
+export const OwnVersion = z.strictObject({
+  title: z.string().nullable(),
+  body: z.string().nullable(),
+  finished: z.boolean(),
+  refused: z.string().nullable(),
+  reason: z.string().nullable(),
+  is_final: z.boolean(),
+  read_outside: z.boolean(), // made from outside text (web pages, tools): untrusted when reused
+});
+export type OwnVersion = z.infer<typeof OwnVersion>;
 export const ChainResult = z.strictObject({
   id: z.uuid(), // the review's id: what a decision names
-  chain_id: z.uuid(),
+  // "agent": a single agent's scheduled result (no chain; `chain_name` is the agent's name, `task` the owner's words).
+  kind: z.enum(["chain", "agent"]).default("chain"),
+  chain_id: z.uuid().nullable(),
+  agent_id: z.uuid().nullable().default(null),
+  task: z.string().nullable().default(null),
+  own_version: OwnVersion.nullable().default(null),
   chain_name: z.string(),
   chain_run: z.uuid(),
   answers: ChainAnswers,

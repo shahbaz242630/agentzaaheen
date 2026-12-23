@@ -135,6 +135,9 @@ class Claude:
         self.declined = declined
         self.asked: list[tuple[str, list[PromptPart]]] = []
 
+    async def write(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:  # pragma: no cover
+        raise AssertionError("the Board never writes a chain's result itself")
+
     async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
         self.asked.append((system, list(parts)))
         if self.refuse is not None:

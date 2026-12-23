@@ -126,11 +126,11 @@ def test_a_refusal_is_a_409_with_its_code() -> None:
 def test_a_kind_is_taken_off_alone_and_the_page_lists_every_kind_of_the_codes_list() -> None:
     board = FakeBoard()
     page = post(client(board), f"{BASE}/read").json()
-    assert page["kinds"] == [{"kind": "chain_result", "on": True}]
+    assert page["kinds"] == [{"kind": "chain_result", "on": True}, {"kind": "agent_result", "on": True}]
     rights = ("may_raise_cap", "may_lower_cap", "may_put_kind_back", "may_take_kind_off")
     assert [page[r] for r in rights] == [True, True, False, True]
     page = post(client(board), BASE, {"kinds": {"chain_result": False}}).json()
-    assert page["kinds"] == [{"kind": "chain_result", "on": False}]
+    assert page["kinds"] == [{"kind": "chain_result", "on": False}, {"kind": "agent_result", "on": True}]
     assert ("change", (None, None, {"chain_result": False}, None)) in board.calls
     board.verdict = BoardVerdict.UNKNOWN_KIND
     answer = post(client(board), BASE, {"kinds": {"email_thread": True}})

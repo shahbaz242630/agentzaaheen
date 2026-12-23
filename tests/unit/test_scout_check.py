@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -11,6 +12,7 @@ from agentzaaheen.core.llm_gateway.scout import (
     MAX_BRIEF,
     MAX_BRIEF_POINTS,
     MAX_CITED,
+    MAX_LISTING_CHARS,
     MAX_PATHS_SHOWN,
     MAX_REASON,
     MAX_SUGGESTED,
@@ -18,6 +20,7 @@ from agentzaaheen.core.llm_gateway.scout import (
     RoleBrief,
     ScoutError,
     ScoutReport,
+    answer_schema,
     check_answer,
     scout_messages,
 )
@@ -99,6 +102,28 @@ def test_only_the_shallowest_paths_are_listed_but_says_how_many_more() -> None:
     bundle = BUNDLE.model_copy(update={"paths": paths, "total_files": len(paths), "files": ()})
     _, user = scout_messages(bundle, None, ROLES)
     assert "(... 20 more paths not shown)" in user["content"]
+
+
+def test_long_paths_never_fill_the_models_memory() -> None:
+    paths = tuple(f"{i:03}{'x' * 197}" for i in range(100))
+    bundle = BUNDLE.model_copy(update={"paths": paths, "total_files": 100, "files": ()})
+    _, user = scout_messages(bundle, None, ROLES)
+    listed = MAX_LISTING_CHARS // 201
+    assert paths[listed - 1] in user["content"]
+    assert paths[listed] not in user["content"]
+    assert f"(... {100 - listed} more paths not shown)" in user["content"]
+
+
+def test_the_schema_allows_this_librarys_roles_only_and_asks_for_each() -> None:
+    schema: Any = answer_schema(ROLES)
+    roles = schema["properties"]["roles"]
+    assert (roles["minItems"], roles["maxItems"]) == (3, 3)
+    assert roles["items"]["properties"]["role"]["enum"] == ["monitoring", "marketing", "finance"]
+    # Every part the check reads, in the order the prompt shows them (the reason before the verdict).
+    assert schema["required"] == ["summary", "brief", "roles", "extra_providers"]
+    assert roles["items"]["required"] == ["role", "reason", "files", "recommend"]
+    shown = [SYSTEM_PROMPT.index(f'"{part}":') for part in roles["items"]["required"]]
+    assert shown == sorted(shown)
 
 
 # ---- the checks

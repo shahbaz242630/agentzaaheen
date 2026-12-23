@@ -128,6 +128,25 @@ def test_one_signature_sets_everything_up_and_only_in_that_project(
     run(body())
 
 
+def test_setup_puts_scheduled_results_on_the_boards_list_where_it_was_on_before(
+    test_db: ScratchDb, tmp_path: Path
+) -> None:
+    async def body() -> None:
+        async with open_db(test_db.app_url) as db:
+            desk = Desk(db, tmp_path)
+            assert await desk.approve(WANTED) is SetupVerdict.DONE
+            both_off = {"agent_result": False, "chain_result": False}
+            off = await desk.board.change(SHOP, kinds=both_off, credential=None, principal=OWNER)
+            assert off is BoardVerdict.SAVED
+
+            desk.clock.now += timedelta(minutes=5)
+            assert await desk.approve(WANTED) is SetupVerdict.DONE
+            # Only the kind this approval is about: what else the owner took off stays off.
+            assert (await desk.board.read(SHOP, OWNER)).settings.kinds_off == ("chain_result",)
+
+    run(body())
+
+
 @pytest.mark.parametrize(
     "other",
     [

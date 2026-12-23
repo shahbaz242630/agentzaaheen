@@ -50,21 +50,29 @@ def test_ordinary_files_are_not_secret(path: str) -> None:
     assert not is_secret_path(path)
 
 
-def test_the_scout_reads_about_then_manifests_then_workflows_then_money_and_measuring() -> None:
+def test_the_scout_reads_the_readme_manifests_money_workflows_and_the_guides_last() -> None:
     paths = [
         "src/lib/stripe.ts", "README.md", ".github/workflows/ci.yml", "apps/web/package.json",
         "docs/deep/a/package.json", "AGENTS.md", "src/analytics/posthog.ts", "src/pricing.png", ".env",
         "src/app.tsx", "package.json", "docs/README.md",
     ]  # fmt: skip
     assert pick_files(paths) == [
-        "AGENTS.md",
         "README.md",
         "package.json",
         "apps/web/package.json",
-        ".github/workflows/ci.yml",
         "src/analytics/posthog.ts",
         "src/lib/stripe.ts",
+        ".github/workflows/ci.yml",
+        "AGENTS.md",
     ]
+
+
+def test_a_project_of_many_packages_leaves_room_for_its_other_files() -> None:
+    packages = [f"packages/p{i}/package.json" for i in range(6)]
+    picked = pick_files(["README.md", *packages, "src/billing.ts", ".github/workflows/ci.yml"])
+    assert picked == [
+        "README.md", *packages[:3], "src/billing.ts", ".github/workflows/ci.yml", *packages[3:],
+    ]  # fmt: skip
 
 
 def test_at_most_twenty_files_and_never_a_secret() -> None:
@@ -102,7 +110,7 @@ def test_a_bundle_says_which_cited_paths_do_not_exist() -> None:
         {"total_files": 1},
         {"files": (RepoFile(path="other.md", text="", cut=False),)},
         {"paths": ("README.md", ".env"), "total_files": 2},
-        {"files": tuple(RepoFile(path="README.md", text="x" * MAX_FILE_CHARS, cut=True) for _ in range(5))},
+        {"files": tuple(RepoFile(path="README.md", text="x" * MAX_FILE_CHARS, cut=True) for _ in range(6))},
         {"files": (RepoFile.model_construct(path="README.md", text="x" * (MAX_TOTAL_CHARS + 1), cut=False),)},
         {"read_at": datetime(2026, 10, 24, 9, 0)},  # noqa: DTZ001  # a naive time on purpose
     ],

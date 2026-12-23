@@ -12,6 +12,10 @@ label with no effect outside Agent Zaaheen. **Sending it back** (slice 2) has th
 chain's last agent do its own step again with the reviewer's points, twice at
 most, inside that agent's own caps. Anything a chain would send, spend or
 publish still waits as a proposal of its own, for a person.
+
+A single agent's **scheduled result** (0079, the owner's direction of 23 Dec 2026) is a kind of its own, with
+the same two decisions and one more: after both fixes the Board may **finish it itself**, once, and its
+version, when every check in code passes, is the final result.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ class BoardKind(StrEnum):
     """Kinds of work item the Board may ever decide."""
 
     CHAIN_RESULT = "chain_result"
+    AGENT_RESULT = "agent_result"  # a single agent's, from its own schedule
 
 
 class BoardDecision(StrEnum):
@@ -32,10 +37,14 @@ class BoardDecision(StrEnum):
 
     ACCEPT = "accept"
     SEND_BACK = "send_back"  # its agent does the last step again, twice at most (slice 2)
+    FIX = "fix"  # the Board writes the final result itself, once, after both fixes
 
 
 BOARD_LIST: Mapping[BoardKind, frozenset[BoardDecision]] = MappingProxyType(
-    {BoardKind.CHAIN_RESULT: frozenset({BoardDecision.ACCEPT, BoardDecision.SEND_BACK})}
+    {
+        BoardKind.CHAIN_RESULT: frozenset({BoardDecision.ACCEPT, BoardDecision.SEND_BACK}),
+        BoardKind.AGENT_RESULT: frozenset(BoardDecision),
+    }
 )
 
 # Why the Board accepted a result, as the page shows it under "Accepted by the Board".
@@ -46,6 +55,17 @@ BOARD_REASON = (
 # Why it sent one back, as the page shows it over the reviewer's points.
 BOARD_SENT_BACK_REASON = (
     "The reviewer said it needs changes, so its agent does the last step again with the points below."
+)
+# Why the Board's own version waits when it failed the checks an agent's answer gets: it is never final then,
+# even when a person accepts the result (``ChainResult.boards_words``).
+VERSION_FAILED = "board.fix_checks"
+# The same for a single agent's scheduled result, and why the Board finished one itself.
+BOARD_AGENT_SENT_BACK_REASON = (
+    "The reviewer said it needs changes, so the agent does its task again with the points below."
+)
+BOARD_FIXED_REASON = (
+    "It still needed changes after 2 fixes by the agent, so the Board wrote the final version itself, and "
+    "every check passed: no new facts or numbers, no secrets or customer names."
 )
 
 
@@ -58,9 +78,12 @@ def board_may(kind: str, decision: str, *, kinds_off: Collection[str] = ()) -> b
 
 
 __all__ = [
+    "BOARD_AGENT_SENT_BACK_REASON",
+    "BOARD_FIXED_REASON",
     "BOARD_LIST",
     "BOARD_REASON",
     "BOARD_SENT_BACK_REASON",
+    "VERSION_FAILED",
     "BoardDecision",
     "BoardKind",
     "board_may",

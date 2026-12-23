@@ -56,6 +56,48 @@ def test_a_good_first_answer_is_one_try() -> None:
     assert model.sent == [ASK]
 
 
+class JsonNumber(Number):
+    """The same shape, with a schema a server can be held to."""
+
+    schema: Mapping[str, object] = {"type": "integer"}  # never changed
+
+
+class SchemaModel(Model):
+    """A model whose server can be held to a schema."""
+
+    def __init__(self, *replies: str) -> None:
+        super().__init__(*replies)
+        self.held_to: list[Mapping[str, object]] = []
+
+    async def chat_json(
+        self,
+        messages: Sequence[Mapping[str, str]],
+        schema: Mapping[str, object],
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> str:
+        self.held_to.append(schema)
+        return await self.chat(messages, max_tokens=max_tokens, temperature=temperature)
+
+
+@pytest.mark.parametrize(
+    ("model", "shape", "held"),
+    [
+        (SchemaModel("no", "7"), JsonNumber(), 2),  # each try, and code still checks the answer
+        (SchemaModel("no", "7"), Number(), 0),
+        (Model("no", "7"), JsonNumber(), 0),
+    ],
+)
+def test_a_server_is_held_to_a_shapes_schema_where_both_have_one(
+    model: Model, shape: Number, held: int
+) -> None:
+    door = CheckedModel(model, role="tester", run_id="run-1")
+    assert asyncio.run(door.answer(ASK, shape, max_tokens=10, temperature=0.0)) == 7
+    assert len(getattr(model, "held_to", [])) == held
+    assert door.attempts == 2
+
+
 def test_a_refused_answer_goes_back_with_its_reason_and_the_next_is_kept() -> None:
     model = Model("seven", "7")
     door = CheckedModel(model, role="tester", run_id="run-1")

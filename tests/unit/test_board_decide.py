@@ -113,6 +113,9 @@ class BoardData:
         self.stops = list(stops)
         self.audit: list[AuditDraft] = []
 
+    async def board_fixes(self, workspace_id: UUID) -> Any:  # pragma: no cover
+        raise AssertionError("the Board never writes a chain's result itself")
+
     async def board_settings(self, workspace_id: UUID) -> Any:
         return self.rows
 
@@ -163,10 +166,13 @@ def decide(
     return asyncio.run(go())
 
 
-def test_the_list_holds_one_kind_and_two_decisions_and_the_owner_may_only_shrink_it() -> None:
+def test_the_list_holds_two_kinds_and_their_decisions_and_the_owner_may_only_shrink_it() -> None:
     assert dict(BOARD_LIST) == {
-        BoardKind.CHAIN_RESULT: frozenset({BoardDecision.ACCEPT, BoardDecision.SEND_BACK})
+        BoardKind.CHAIN_RESULT: frozenset({BoardDecision.ACCEPT, BoardDecision.SEND_BACK}),
+        BoardKind.AGENT_RESULT: frozenset({BoardDecision.ACCEPT, BoardDecision.SEND_BACK, BoardDecision.FIX}),
     }
+    assert not board_may("chain_result", "fix")  # it never finishes a chain's result itself
+    assert not board_may("agent_result", "fix", kinds_off=("agent_result",))
     assert board_may("chain_result", "accept")
     assert board_may("chain_result", "send_back")
     assert not board_may("chain_result", "send_back", kinds_off=("chain_result",))

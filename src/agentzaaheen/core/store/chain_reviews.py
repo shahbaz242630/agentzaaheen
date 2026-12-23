@@ -10,6 +10,11 @@ switched the Board on, the Board accepts a ``ready`` result by itself (``system:
 most. The new result is the run's next ``round``. The run's newest round is *the* review of the run: the lists
 and counts here show one row per run; :meth:`ChainReviews.rounds` gives every round.
 
+**A single agent's result** (0079): a task the agent's own schedule gave is reviewed the same way. Its row
+has ``agent_id`` instead of ``chain_id``, and its first task's id as ``chain_run``. After both fixes, the
+Board may finish it itself (``fixed``: its own version, :mod:`~agentzaaheen.core.store.board_fixes`, is the
+final result).
+
 The reviewer's words are a model's: shown back to people with a role in the
 workspace as plain text, never written to a log. The app never deletes a row;
 deleting a workspace for good removes them.
@@ -25,7 +30,7 @@ from uuid import UUID
 
 import asyncpg
 
-from agentzaaheen.core.store.agent_tasks import AgentTask, add_step_in
+from agentzaaheen.core.store.agent_tasks import AgentTask, add_again_in, add_step_in
 from agentzaaheen.core.store.db import Scoped, require_aware
 
 MAX_LISTED = 50  # chain results listed at most per workspace
@@ -49,6 +54,7 @@ class ResultDecision(StrEnum):
     ACCEPTED = "accepted"
     SET_ASIDE = "set_aside"
     SENT_BACK = "sent_back"  # the Board's only: its agent does the last step again (0075)
+    FIXED = "fixed"  # the Board's only: its own version is the final result (0079)
 
 
 class SendBack(StrEnum):
@@ -68,8 +74,8 @@ class ChainReview:
     """One chain run's review (or why there is none) and its decision, once made."""
 
     review_id: UUID
-    chain_id: UUID
-    chain_run: UUID
+    chain_id: UUID | None  # none for a single agent's scheduled result
+    chain_run: UUID  # the chain's run; a single agent's: its first task
     last_task: UUID
     created_at: datetime
     verdict: ReviewVerdict | None = None
@@ -85,16 +91,22 @@ class ChainReview:
     # kept on the result for any later use; ``None`` on results reviewed before it was stored.
     untrusted: bool | None = None
     round: int = 1  # 2 and 3: the result made after the Board sent the round before back (0075)
+    agent_id: UUID | None = None  # whose scheduled result it is (0079), when it is not a chain's
+
+    @property
+    def about(self) -> str:
+        """What it is a result of, as the audit log names it: ``chain:<id>`` or ``agent:<id>``."""
+        return f"agent:{self.agent_id}" if self.chain_id is None else f"chain:{self.chain_id}"
 
 
 _COLUMNS = """review_id, chain_id, chain_run, last_task, created_at, verdict, summary, points, skipped, model,
-    cost_micro, decision, decided_by, decided_at, untrusted, round"""
+    cost_micro, decision, decided_by, decided_at, untrusted, round, agent_id"""
 # One review per run and round: a second one for the same round is not kept (False).
 _ADD = """
 INSERT INTO agentzaaheen.chain_reviews
     (tenant_id, project_id, review_id, chain_id, chain_run, last_task, created_at, verdict, summary, points,
-    skipped, model, cost_micro, untrusted, round)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+    skipped, model, cost_micro, untrusted, round, agent_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 ON CONFLICT (tenant_id, project_id, chain_run, round) DO NOTHING
 """
 _ONE = f"""
@@ -112,7 +124,7 @@ ORDER BY created_at DESC, review_id LIMIT $3
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _LATEST_BY_CHAIN = f"""
 SELECT DISTINCT ON (chain_id) {_COLUMNS} FROM agentzaaheen.chain_reviews
-WHERE tenant_id = $1 AND project_id = $2
+WHERE tenant_id = $1 AND project_id = $2 AND chain_id IS NOT NULL
 ORDER BY chain_id, created_at DESC, round DESC, review_id
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _ROUNDS = f"""
@@ -125,7 +137,8 @@ _STRANDED = f"""
 SELECT {_COLUMNS} FROM agentzaaheen.chain_reviews AS v
 WHERE tenant_id = $1 AND project_id = $2 AND decision = 'sent_back' AND {_LAST_ROUND}
     AND NOT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks AS t
-        WHERE t.tenant_id = v.tenant_id AND t.project_id = v.project_id AND t.chain_run = v.chain_run
+        WHERE t.tenant_id = v.tenant_id AND t.project_id = v.project_id
+            AND (t.chain_run = v.chain_run OR t.again_of = v.chain_run)
             AND t.state IN ('queued', 'running'))
 ORDER BY created_at, review_id
 """  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
@@ -182,6 +195,7 @@ class ChainReviews:
                 review.cost_micro,
                 review.untrusted,
                 review.round,
+                review.agent_id,
             )
         return done.split()[-1] == "1"
 
@@ -235,7 +249,10 @@ class ChainReviews:
         return done.split()[-1] == "1"
 
     async def send_back(self, review_id: UUID, again: AgentTask, *, by: str, at: datetime) -> SendBack:
-        """Decide the result ``sent_back`` and queue ``again`` (its last step, next round): both or none."""
+        """Decide the result ``sent_back`` and queue ``again`` (its last step, next round): both or none.
+
+        A single agent's result queues its own task again; there is no chain that could be busy.
+        """
         require_aware(at)
         try:
             async with self._scope.write("a chain result sent back") as conn:
@@ -244,7 +261,9 @@ class ChainReviews:
                 )
                 if done.split()[-1] != "1":
                     return SendBack.DECIDED
-                if not await add_step_in(conn, self._key, again):
+                if again.chain is None:
+                    await add_again_in(conn, self._key, again)
+                elif not await add_step_in(conn, self._key, again):
                     raise _ChainBusyError
         except _ChainBusyError:
             return SendBack.BUSY

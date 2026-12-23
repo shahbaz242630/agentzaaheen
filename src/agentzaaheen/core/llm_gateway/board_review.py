@@ -38,6 +38,7 @@ REVIEW_LEVEL = ModelLevel.SONNET  # the reviewer may use a level-3 model, never 
 REVIEWER = MODELS[ModelLevel.SONNET]  # Claude Sonnet, pinned, with its price
 REVIEW_EFFORT = "low"  # a short, fixed-shape answer: little thinking, so the capped output is the answer
 MAX_REVIEW_TOKENS = 800  # the answer's output cap: a verdict, a summary and up to five points
+MAX_FIX_TOKENS = 5_000  # the Board's own version of a result: at most what one review may read, written again
 
 
 class ReviewSkip:
@@ -104,13 +105,20 @@ class GatedReviewModel:
 
     async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
         """Claude's answer to ``parts`` (joined, as one user turn) under ``system``, or ``ReviewRefused``."""
+        return await self._sent(system, parts, MAX_REVIEW_TOKENS)
+
+    async def write(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
+        """The Board's own version of a result: the same gate, model and monthly cap, a longer answer."""
+        return await self._sent(system, parts, MAX_FIX_TOKENS)
+
+    async def _sent(self, system: str, parts: Sequence[PromptPart], max_tokens: int) -> ReviewReply:
         gate = await self._gate()
         cleared = await gate.clear_hosted(
             role=REVIEW_JOB,
             role_level=REVIEW_LEVEL,
             model=self._entry,
             parts=[PromptPart(system, DataClass.INTERNAL), *parts],  # our own rules, then what is reviewed
-            max_output_tokens=MAX_REVIEW_TOKENS,
+            max_output_tokens=max_tokens,
             use=Use.BOARD_REVIEW,
         )
         if cleared.refusal is not None or cleared.model is None:
@@ -124,7 +132,7 @@ class GatedReviewModel:
                     model=cleared.model.model_id,
                     system=[system],
                     messages=[{"role": "user", "content": "\n\n".join(p.text for p in parts)}],
-                    max_tokens=MAX_REVIEW_TOKENS,
+                    max_tokens=max_tokens,
                     effort=REVIEW_EFFORT,
                 )
         except SourceError as exc:  # NetError too: the key refused, a timeout, Claude down
@@ -142,6 +150,7 @@ class GatedReviewModel:
 
 
 __all__ = [
+    "MAX_FIX_TOKENS",
     "MAX_REVIEW_TOKENS",
     "REVIEWER",
     "REVIEW_JOB",

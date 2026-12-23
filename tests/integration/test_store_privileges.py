@@ -39,6 +39,10 @@ async def _app_executes(url: str, statement: str) -> None:
         "UPDATE agentzaaheen.chain_reviews SET untrusted = false",  # a chain's taint is kept as judged (0074)
         "UPDATE agentzaaheen.chain_reviews SET round = 1",  # which round a result is: fixed (0075)
         "UPDATE agentzaaheen.agent_tasks SET chain_round = 1",  # and which round a task works for (0075)
+        "UPDATE agentzaaheen.agent_tasks SET again_round = 2",  # nor which fix it is (0079)
+        "UPDATE agentzaaheen.chain_reviews SET agent_id = NULL",  # nor whose result a review is of
+        "UPDATE agentzaaheen.board_fixes SET read_outside = false",  # what the Board's version was made from
+        "DELETE FROM agentzaaheen.board_fixes",  # or it could write another
         "DELETE FROM agentzaaheen.agent_schedules",  # switched off, never deleted (0077)
         "UPDATE agentzaaheen.agent_schedules SET agent_id = gen_random_uuid()",  # nor moved to another agent
         "DELETE FROM agentzaaheen.project_setups",  # replaced by a newer approval, never deleted (0078)
@@ -149,6 +153,8 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # The Board reviewer's notes on chain results (0067, ADR-049 slice d): added and read; only the
         # decision is set, once (column grants and a trigger); never deleted by the app.
         "chain_reviews": read_add,
+        # The Board's own version of a result (0079): begun once, finished once (column grants and a trigger).
+        "board_fixes": read_add,
         # Which project a shared account's item belongs to (0071): set and cleared by the owner
         # (audited by the code), never changed in place.
         "connector_assignments": {"SELECT", "INSERT", "DELETE"},

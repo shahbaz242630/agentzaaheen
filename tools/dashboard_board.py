@@ -19,7 +19,7 @@ from agentzaaheen.core.api.board_digest import BoardDigest, read_board_digest
 from agentzaaheen.core.llm_gateway.route import NameSource
 from agentzaaheen.core.policy import AuditDraft, Principal
 from agentzaaheen.core.policy.board_approvals import BoardApprovals, BoardVerdict, BoardView
-from agentzaaheen.core.store import ChainReviews, WorkspaceRow
+from agentzaaheen.core.store import BoardFixes, ChainReviews, WorkspaceRow
 from agentzaaheen.core.store.board_settings import BoardSettingsRows
 from agentzaaheen.core.store.switches import EngagedSwitch
 from tools.dashboard_switches import LAPTOP_TENANT, LaptopSwitches
@@ -38,6 +38,10 @@ class LaptopBoardData:
     async def chain_reviews(self, workspace_id: UUID) -> ChainReviews:
         """A workspace's chain results' reviews, behind its wall."""
         return await self._switches.chain_reviews(workspace_id)
+
+    async def board_fixes(self, workspace_id: UUID) -> BoardFixes:
+        """The Board's own versions of a workspace's results (0079), behind its wall."""
+        return BoardFixes((await self._switches.database()).scoped(LAPTOP_TENANT, workspace_id))
 
     async def name_source(self) -> NameSource:
         """Our customers' names for the name check, read fresh."""

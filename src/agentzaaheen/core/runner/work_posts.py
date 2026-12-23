@@ -71,6 +71,7 @@ class WorkStep(StrEnum):
     CHAIN_SKIPPED = "chain_skipped"  # a scheduled start was refused (slice c): under the chain's first agent
     AGENT_SKIPPED = "agent_skipped"  # an agent's own scheduled task was refused (0077)
     CHAIN_REVIEWED = "chain_reviewed"  # the Board reviewer's note on the run's result (slice d), or why none
+    RESULT_REVIEWED = "result_reviewed"  # the same for a single agent's scheduled result (0079)
     BOARD_DECIDED = "board_decided"  # the Board accepted the run's result itself, or sent it back (ADR-051)
 
 

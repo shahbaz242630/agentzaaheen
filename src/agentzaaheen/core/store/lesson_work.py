@@ -95,6 +95,7 @@ WHERE v.tenant_id = $1 AND v.project_id = $2
     AND ((v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%')
         OR v.verdict IN ('needs_changes', 'do_not_use'))
     AND v.decision IS DISTINCT FROM 'sent_back'
+    AND v.chain_id IS NOT NULL  -- a single agent's scheduled result (0079) teaches nothing yet
 """
 _CHAIN_NAMES = "SELECT chain_id, name FROM agentzaaheen.agent_chains WHERE tenant_id = $1 AND project_id = $2"
 _ROLES = "SELECT DISTINCT role_id FROM agentzaaheen.agents WHERE tenant_id = $1 AND project_id = $2"
@@ -164,7 +165,7 @@ SELECT n.lesson_id, n.run_id,
         JOIN agentzaaheen.chain_reviews AS v
             ON v.tenant_id = t.tenant_id AND v.project_id = t.project_id AND v.last_task = t.task_id
         WHERE t.tenant_id = n.tenant_id AND t.project_id = n.project_id AND t.run_id = n.run_id
-            AND v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%'
+            AND v.decision IS NOT NULL AND v.decided_by NOT LIKE 'system:%' AND v.chain_id IS NOT NULL
         LIMIT 1) AS decision
 FROM agentzaaheen.lesson_runs AS n
 LEFT JOIN agentzaaheen.actions AS a

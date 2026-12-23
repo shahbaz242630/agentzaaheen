@@ -7,6 +7,7 @@ refusal is a plain code. Each chain on the Agents tab carries its last review.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -25,10 +26,16 @@ from agentzaaheen.core.api.chain_results import (
     review_out,
 )
 from agentzaaheen.core.policy import Principal
+from agentzaaheen.core.policy.board_list import (
+    BOARD_AGENT_SENT_BACK_REASON,
+    BOARD_FIXED_REASON,
+    BOARD_SENT_BACK_REASON,
+)
 from agentzaaheen.core.policy.chain_results import ChainResult, ResultVerdict
 from agentzaaheen.core.sdk import DataClass, Evidence, Finding, FindingKind, Severity, Trust
 from agentzaaheen.core.store import (
     AgentChain,
+    BoardFix,
     ChainReview,
     ChainState,
     ResultDecision,
@@ -37,6 +44,7 @@ from agentzaaheen.core.store import (
     StoreErrorCode,
     WorkspaceRow,
 )
+from agentzaaheen.core.store.board_settings import BOARD_ACTOR
 from tests.fixtures.principals import OWNER, acting_as, as_owner
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -239,3 +247,35 @@ def test_a_result_the_board_accepted_is_marked_with_its_reason_and_its_taint() -
     by_person = review_out(KEPT)
     assert (by_person.decided_by_board, by_person.board_reason) == (False, None)
     assert result_out(ChainResult(KEPT, "Morning news", (ANSWER,), tainted=False)).untrusted is None
+
+
+# ---- a single agent's scheduled result (0079)
+
+AGENTS = replace(KEPT, chain_id=None, agent_id=B, decided_by=BOARD_ACTOR, decided_at=NOW, untrusted=True)
+
+
+def test_what_the_board_did_is_said_for_a_chain_and_for_an_agent() -> None:
+    sent = replace(AGENTS, decision=ResultDecision.SENT_BACK)
+    assert review_out(sent).board_reason == BOARD_AGENT_SENT_BACK_REASON
+    assert review_out(replace(sent, chain_id=CHAIN, agent_id=None)).board_reason == BOARD_SENT_BACK_REASON
+    assert review_out(replace(AGENTS, decision=ResultDecision.FIXED)).board_reason == BOARD_FIXED_REASON
+
+
+def test_the_boards_own_version_is_shown_with_whether_it_is_final_and_its_taint() -> None:
+    own = BoardFix(REVIEW, NOW, NOW, "Final post", "Better.", read_outside=True)
+    fixed = replace(AGENTS, decision=ResultDecision.FIXED)
+    shown = result_out(ChainResult(fixed, "Writer", (ANSWER,), tainted=False, task="Write a post.", own=own))
+    assert (shown.kind, shown.agent_id, shown.chain_id, shown.untrusted) == ("agent", B, None, True)
+    version = shown.own_version
+    assert version is not None
+    assert (version.title, version.finished, version.is_final) == ("Final post", True, True)
+    assert (version.refused, version.reason, version.read_outside) == (None, None, True)
+
+
+def test_a_version_that_failed_its_checks_says_why_and_is_not_final() -> None:
+    own = BoardFix(REVIEW, NOW, NOW, "Final post", "Use 9 cans.", refused="board.fix_checks")
+    waits = replace(AGENTS, decision=None, decided_by=None, decided_at=None)
+    version = result_out(ChainResult(waits, "Writer", (ANSWER,), tainted=False, own=own)).own_version
+    assert version is not None
+    assert (version.refused, version.is_final) == ("board.fix_checks", False)
+    assert version.reason == "The Board's own version did not pass the checks an agent's answer gets."

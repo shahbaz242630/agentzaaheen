@@ -284,7 +284,7 @@ function SetupForm({ slug, name, brief, documents, agents, capMinor, busy, onApp
               {!setup.claude_key
                 ? "It needs a Claude key: save one on Customize first."
                 : setup.may_board
-                  ? "Claude reviews results on your own key. Spending, code, client emails and serious matters still come to you."
+                  ? "Claude reviews each result on your own key: it sends one back twice at most, then finishes it itself. Spending, code, client emails and serious matters still come to you."
                   : "Only the owner can switch the Board on."}
             </span>
           </span>

@@ -26,6 +26,7 @@ from agentzaaheen.core.api.email_report import (
 )
 from agentzaaheen.core.api.summary import MAX_MESSAGE_BYTES, briefing, summarise
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
+from agentzaaheen.core.runner.agent_results import CUT_OFF
 from agentzaaheen.core.runner.board_decide import BoardCode
 from agentzaaheen.core.runner.chains import FIX_STOPPED
 from agentzaaheen.core.scheduler import Plan
@@ -49,8 +50,8 @@ DIGEST = BoardDigest(
 
 
 def test_every_reason_the_board_leaves_a_result_to_a_person_has_plain_words() -> None:
-    not_passed = {BoardCode.ACCEPTED, BoardCode.SENT_BACK, BoardCode.OFF, BoardCode.DECIDED}
-    assert set(PASSED_WORDS) == {c.value for c in BoardCode if c not in not_passed} | {FIX_STOPPED}
+    not_passed = {BoardCode.ACCEPTED, BoardCode.SENT_BACK, BoardCode.FIXED, BoardCode.OFF, BoardCode.DECIDED}
+    assert set(PASSED_WORDS) == {c.value for c in BoardCode if c not in not_passed} | {FIX_STOPPED, CUT_OFF}
 
 
 def test_the_digest_in_plain_words() -> None:

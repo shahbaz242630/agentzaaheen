@@ -51,6 +51,7 @@ from agentzaaheen.core.store.agent_schedules import AgentSchedule, AgentSchedule
 from agentzaaheen.core.store.agent_tasks import (
     TASK_DECLINED,
     TASK_INTERRUPTED,
+    Again,
     AgentTask,
     AgentTasks,
     ChainLink,
@@ -84,6 +85,7 @@ from agentzaaheen.core.store.board import (
     BoardWeek,
     by_person,
 )
+from agentzaaheen.core.store.board_fixes import BoardFix, BoardFixes
 from agentzaaheen.core.store.bookmarks import MAX_BOOKMARKS, Bookmarks
 from agentzaaheen.core.store.chain_reviews import (
     MAX_SEND_BACKS,
@@ -222,6 +224,7 @@ __all__ = [
     "THREAD_CLOSED",
     "THREAD_TURNS",
     "Access",
+    "Again",
     "AgentChain",
     "AgentChains",
     "AgentChange",
@@ -244,6 +247,8 @@ __all__ = [
     "AuditRows",
     "Board",
     "BoardChannel",
+    "BoardFix",
+    "BoardFixes",
     "BoardKind",
     "BoardMessage",
     "BoardWeek",

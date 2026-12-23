@@ -300,11 +300,11 @@ describe("the Home screen", () => {
     // Rook's 2 escalated + Sage's proposal + Sage's 2 chain results = 5 items.
     const figures = screen.getByText("projects all good").closest("dl") as HTMLElement;
     expect(await within(figures).findByText("5")).toBeInTheDocument();
-    expect(await screen.findByText(/Sage has 1 proposal waiting for your approval and 2 chain results waiting for your decision/)).toBeInTheDocument();
+    expect(await screen.findByText(/Sage has 1 proposal waiting for your approval and 2 results waiting for your decision/)).toBeInTheDocument();
     await openTab("Action required");
     const needs = screen.getByRole("region", { name: "Action required" });
     expect(within(needs).getByText("5 items")).toBeInTheDocument();
-    expect(within(needs).getByText("2 chain results in Sage are waiting for your decision.")).toBeInTheDocument();
+    expect(within(needs).getByText("2 results in Sage are waiting for your decision.")).toBeInTheDocument();
     // Decided on the Proposals tab, never from Home.
     expect(within(needs).queryByRole("button", { name: /Accept/ })).not.toBeInTheDocument();
     await userEvent.click(within(needs).getByRole("button", { name: "Open Sage's Proposals" }));
@@ -315,9 +315,9 @@ describe("the Home screen", () => {
     show({ ...BASE, "/api/workspaces/sage/chain-results": new Refusal(503, { detail: "chain_result.store_unavailable" }) });
     await openTab("Action required");
     const needs = screen.getByRole("region", { name: "Action required" });
-    expect(await within(needs).findByText("Chain results could not be checked for Sage.")).toBeInTheDocument();
+    expect(await within(needs).findByText("Results could not be checked for Sage.")).toBeInTheDocument();
     expect(within(needs).getByText("3 items")).toBeInTheDocument(); // Rook's 2 escalated + Sage's proposal
-    expect(needs).not.toHaveTextContent("chain results in");
+    expect(needs).not.toHaveTextContent("results in");
   });
 
   it("shows this week's minutes as plain text and opens the project for the rest", async () => {
@@ -399,7 +399,7 @@ describe("the Home screen's figures", () => {
     const none = { sage: { waiting: 0, severe: 0 } };
     expect(waitingSentence([SAGE], { sage: [] }, 0, none, { sage: "failed" })).toBe("Nothing is waiting for you.");
     expect(waitingSentence([ROOK], {}, 1)).toBe("Rook has 2 things escalated to you; 1 Customize request waits for you.");
-    expect(waitingSentence([SAGE], {}, 0, {}, { sage: chainResults(1) })).toBe("Sage has 1 chain result waiting for your decision.");
+    expect(waitingSentence([SAGE], {}, 0, {}, { sage: chainResults(1) })).toBe("Sage has 1 result waiting for your decision.");
     expect(waitingSentence([SAGE], { sage: "failed" }, 0, { sage: "failed" }, { sage: "failed" })).toBe("Nothing is waiting for you.");
   });
 

@@ -7,8 +7,8 @@ Commands:
     status                  say whether it is running
 
 Safety, because other projects run containers on the same Docker:
-    - It only ever touches the one container named ``agentzaaheen-dev-db`` that also
-      carries our label. Anything else with that name is left alone.
+    - It only ever touches containers named ``agentzaaheen-dev-db`` (or ``-2`` to ``-4``: the ones
+      ``tools.test_shards`` starts and removes) that also carry our label. Anything else is left alone.
     - It refuses to start when Docker has less than ``MIN_FREE_MB`` free, and is
       capped at ``MEMORY_LIMIT_MB`` so it can never starve another project.
     - It listens on 127.0.0.1 only, with a random password, a read-only root
@@ -89,10 +89,15 @@ def state(run: Runner, *, name: str = NAME, label_value: str = LABEL_VALUE) -> s
     return "running" if running == "true" else "stopped"
 
 
-def _run_args(password: str) -> list[str]:
+def side_by_side(number: int) -> tuple[str, int]:
+    """Name and port of an extra database (2, 3, ...) for tests that run side by side."""
+    return f"{NAME}-{number}", PORT + number - 1
+
+
+def _run_args(password: str, name: str = NAME, port: int = PORT) -> list[str]:
     uid = "999"  # the postgres user inside the official image
     return [
-        "run", "--detach", "--name", NAME, "--label", f"{LABEL_KEY}={LABEL_VALUE}",
+        "run", "--detach", "--name", name, "--label", f"{LABEL_KEY}={LABEL_VALUE}",
         "--memory", f"{MEMORY_LIMIT_MB}m", "--memory-swap", f"{MEMORY_LIMIT_MB}m", "--cpus", "1",
         "--pids-limit", "200", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--user", f"{uid}:{uid}",
@@ -100,7 +105,7 @@ def _run_args(password: str) -> list[str]:
         "--tmpfs", f"/var/run/postgresql:rw,uid={uid},gid={uid},size=8m",
         "--tmpfs", "/tmp:rw,size=64m",  # noqa: S108  # nosec B108  # inside the container, not on this machine
         "--env", f"POSTGRES_PASSWORD={password}",
-        "--publish", f"{HOST}:{PORT}:5432",
+        "--publish", f"{HOST}:{port}:5432",
         IMAGE,
         # Throwaway data in memory: durability settings off for speed.
         "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
@@ -135,11 +140,18 @@ def enough_memory(run: Runner) -> bool:
     return True
 
 
-def up(run: Runner = run_docker, sleep: Sleeper = time.sleep, *, wait_minutes: int = 0) -> int:
+def up(
+    run: Runner = run_docker,
+    sleep: Sleeper = time.sleep,
+    *,
+    wait_minutes: int = 0,
+    name: str = NAME,
+    port: int = PORT,
+) -> int:
     """Start the dev database, waiting for memory if asked. Returns an exit code."""
-    current = state(run)
+    current = state(run, name=name)
     if current == "foreign":
-        print(f"dev-db: a container named {NAME} exists but is not ours. Leaving it alone.")
+        print(f"dev-db: a container named {name} exists but is not ours. Leaving it alone.")
         return EXIT_ERROR
     if current == "running":
         print("dev-db: already running.")
@@ -152,25 +164,25 @@ def up(run: Runner = run_docker, sleep: Sleeper = time.sleep, *, wait_minutes: i
         print(f"dev-db: checking again in {RETRY_SECONDS // 60} minutes.")
         sleep(RETRY_SECONDS)
         waited += RETRY_SECONDS
-    args = ["start", NAME] if current == "stopped" else _run_args(secrets.token_urlsafe(24))
+    args = ["start", name] if current == "stopped" else _run_args(secrets.token_urlsafe(24), name, port)
     code, _ = run(args)
-    if code != 0 or not wait_ready(run, sleep):
+    if code != 0 or not wait_ready(run, sleep, name=name):
         print("dev-db: failed to start.")
         return EXIT_ERROR
-    print(f"dev-db: running on {HOST}:{PORT}.")
+    print(f"dev-db: running on {HOST}:{port}.")
     return EXIT_OK
 
 
-def down(run: Runner = run_docker) -> int:
+def down(run: Runner = run_docker, *, name: str = NAME) -> int:
     """Remove the dev database (only if it is ours)."""
-    current = state(run)
+    current = state(run, name=name)
     if current == "foreign":
-        print(f"dev-db: a container named {NAME} exists but is not ours. Leaving it alone.")
+        print(f"dev-db: a container named {name} exists but is not ours. Leaving it alone.")
         return EXIT_ERROR
     if current == "absent":
         print("dev-db: not running.")
         return EXIT_OK
-    code, _ = run(["rm", "--force", NAME])
+    code, _ = run(["rm", "--force", name])
     return EXIT_OK if code == 0 else EXIT_ERROR
 
 

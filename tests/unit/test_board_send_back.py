@@ -246,7 +246,7 @@ def test_needs_changes_does_the_last_step_again_with_the_points_and_a_ready_one_
     assert note.step is WorkStep.BOARD_DECIDED
     assert note.body == (
         "Sent back by the Board, round 1 of 2: the result of the chain 'Morning news' needs 1 change, so "
-        "Writer does the last step again. The points to fix are under Chain results on the Proposals tab."
+        "Writer does the last step again. The points to fix are under Results on the Proposals tab."
     )
     entry = next(d for d in world.audit if d.action == "board.sent_back")
     assert (entry.actor, entry.outcome.value, entry.reason_code) == (BOARD_ACTOR, "allow", "board.sent_back")

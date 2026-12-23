@@ -33,6 +33,12 @@ transaction. Its new result is reviewed as the next round. At most
 the daily cap; past that, or when the agent may not take the task now, a person
 decides. ``do_not_use`` is always a person's.
 
+**A single agent's scheduled result** (0079) is decided by the same checks, and two more: anything always a
+person's (:func:`~agentzaaheen.core.runner.board_fix.persons_matter`) is never accepted, and a result that
+still needs changes after both fixes may be **finished by the Board itself** (``board.fixed``): claimed once,
+written once (:class:`~agentzaaheen.core.runner.board_fix.OwnVersion`), checked, then every check above again.
+A version that anything refuses is kept beside the result and a person decides.
+
 Every decision is audited (``board.accepted``, ``board.sent_back``, or ``board.skipped`` with the
 code saying why a person decides, while the switch is on), with the rules'
 hash, the model and the checks passed; the chain posts "The Board accepted ..."
@@ -54,11 +60,14 @@ from agentzaaheen.core.llm_gateway.route import NameSource
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.access import Channel, Operation, Role, authorize
 from agentzaaheen.core.policy.board_list import BoardDecision, BoardKind, board_may
+from agentzaaheen.core.runner.board_fix import FixCode, OwnVersion, Version
 from agentzaaheen.core.runner.leak import leak_check
 from agentzaaheen.core.sdk import DataClass, Finding, get_logger, say
 from agentzaaheen.core.store import (
     MAX_SEND_BACKS,
     AgentTask,
+    BoardFix,
+    BoardFixes,
     ChainReview,
     ChainReviews,
     ResultDecision,
@@ -77,6 +86,12 @@ class BoardCode(StrEnum):
 
     ACCEPTED = "board.accepted"
     SENT_BACK = "board.sent_back"  # needs changes: its agent does the last step again
+    FIXED = "board.fixed"  # its own version is the final result of a single agent's task
+    FIX_FAILED = FixCode.FAILED
+    FIX_TOO_LONG = FixCode.TOO_LONG
+    FIX_CHECKS = FixCode.CHECKS
+    FIX_USED = "board.fix_used"  # it wrote (or began) its one version before: never a second paid call
+    ALWAYS_PERSON = FixCode.PERSON  # spending, code, a client's message, or something severe
     OFF = "board.off"  # the switch is off: a person decides, as before (not audited)
     KIND_OFF = "board.kind_off"  # the owner took chain results off the Board's list here
     STOPPED = "board.stopped"  # STOP ALL, or this project frozen
@@ -114,7 +129,7 @@ def sent_back_note(chain_name: str, review: ChainReview, agent: str) -> str:
     return (
         f"Sent back by the Board, round {review.round} of {MAX_SEND_BACKS}: the result of the chain "
         f"'{chain_name}' needs {changes}, so {agent} does the last step again. The points to fix are under "
-        "Chain results on the Proposals tab."
+        "Results on the Proposals tab."
     )
 
 
@@ -141,6 +156,10 @@ class BoardData(Protocol):
         """The workspace's chain results' reviews."""
         ...
 
+    async def board_fixes(self, workspace_id: UUID) -> BoardFixes:
+        """The Board's own versions of the workspace's results."""
+        ...
+
     async def name_source(self) -> NameSource:
         """Our customers' names, for the name check (read fresh)."""
         ...
@@ -164,6 +183,18 @@ class BoardLook:
     customer_side: bool
     rules: str  # the hash of the reviewer's rules
     fix: FixStep | None = None  # how its last step is done again; none: nothing is ever sent back
+    own: OwnVersion | None = None  # how the Board writes a single agent's result itself; none: it never does
+    persons: bool = False  # always a person's to decide (spending, code, a client, something severe)
+
+    @property
+    def kind(self) -> BoardKind:
+        """Which kind of the Board's list it is."""
+        return kind_of(self.review)
+
+
+def kind_of(review: ChainReview) -> BoardKind:
+    """A chain run's result, or a single agent's scheduled one."""
+    return BoardKind.CHAIN_RESULT if review.agent_id is None else BoardKind.AGENT_RESULT
 
 
 class BoardDecider:
@@ -174,10 +205,12 @@ class BoardDecider:
         self._clock = clock
         self._log = get_logger("agentzaaheen.board")
 
-    async def before(self, workspace: WorkspaceRow) -> BoardCode | None:
+    async def before(
+        self, workspace: WorkspaceRow, kind: BoardKind = BoardKind.CHAIN_RESULT
+    ) -> BoardCode | None:
         """The code checks before the reviewer is asked: why a person decides, or ``None``."""
         settings = await (await self._data.board_settings(workspace.workspace_id)).get()
-        return await self._standing(workspace, settings)
+        return await self._standing(workspace, settings, kind)
 
     async def decide(self, look: BoardLook, *, before: BoardCode | None) -> ChainReview:
         """The review, decided by the Board when every check passes (audited while switched on)."""
@@ -188,16 +221,19 @@ class BoardDecider:
         rows = await self._data.board_settings(look.workspace.workspace_id)
         if code is None:  # the same code checks again, just before writing
             settings = await rows.get()
-            code = await self._standing(look.workspace, settings, wanted or BoardDecision.ACCEPT)
+            code = await self._standing(look.workspace, settings, look.kind, wanted or BoardDecision.ACCEPT)
             if code is BoardCode.OFF:
                 return look.review  # switched off meanwhile: a person decides, as before
             if code is None and settings is not None:  # pragma: no branch  # no settings is OFF, above
-                code = await self._same_model(look, rows, settings)
+                code = await self._same_model(look, rows, settings, look.review.model)
         now = self._clock()
         why: str | None = None  # why the last step could not be queued again, when it could not
         if code is None:
             if wanted is BoardDecision.SEND_BACK and look.fix is not None:
                 code, why = await self._send_back(look, look.fix, now)
+            elif wanted is BoardDecision.FIX and look.own is not None:
+                code = await self._finish(look, look.own, rows)
+                now = self._clock()  # it was written in between
             else:
                 code = await self._accept(look, now)
         await self._audit(look, code, why=why)
@@ -210,11 +246,12 @@ class BoardDecider:
         self,
         workspace: WorkspaceRow,
         settings: BoardSettings | None,
+        kind: BoardKind,
         wanted: BoardDecision = BoardDecision.ACCEPT,
     ) -> BoardCode | None:
         if settings is None or not settings.on:
             return BoardCode.OFF
-        if not board_may(BoardKind.CHAIN_RESULT, wanted, kinds_off=settings.kinds_off):
+        if not board_may(kind, wanted, kinds_off=settings.kinds_off):
             return BoardCode.KIND_OFF
         if _stopped(await self._data.stop_switches(), workspace.workspace_id):
             return BoardCode.STOPPED
@@ -223,7 +260,9 @@ class BoardDecider:
             return BoardCode.DAILY_CAP
         return None
 
-    async def _judged(self, look: BoardLook, wanted: BoardDecision | None) -> BoardCode | None:
+    async def _judged(  # noqa: PLR0911  # one return per rule, read top to bottom
+        self, look: BoardLook, wanted: BoardDecision | None
+    ) -> BoardCode | None:
         review = look.review
         if look.customer_side or any(f.data_class is DataClass.CUSTOMER_PII for f in look.findings):
             return BoardCode.CUSTOMER_DATA
@@ -232,6 +271,8 @@ class BoardDecider:
         spent = wanted is BoardDecision.SEND_BACK and review.round > MAX_SEND_BACKS
         if wanted is None or spent:
             return BoardCode.ROUNDS_USED if spent else BoardCode.NOT_READY
+        if look.persons and wanted is not BoardDecision.SEND_BACK:
+            return BoardCode.ALWAYS_PERSON
         names = await (await self._data.name_source()).known_names()
         if names is None:
             return BoardCode.NO_NAME_LIST
@@ -241,9 +282,8 @@ class BoardDecider:
         return None
 
     async def _same_model(
-        self, look: BoardLook, rows: BoardSettingsRows, settings: BoardSettings
+        self, look: BoardLook, rows: BoardSettingsRows, settings: BoardSettings, model: str | None
     ) -> BoardCode | None:
-        model = look.review.model
         if model is None:  # pragma: no cover  # judged before: a review with a verdict names its model
             return BoardCode.NOT_REVIEWED
         if settings.model is None:
@@ -277,6 +317,54 @@ class BoardDecider:
             return BoardCode.FIX_REFUSED, "chain.busy"
         return (BoardCode.SENT_BACK if done is SendBack.SENT else BoardCode.DECIDED), None
 
+    async def _finish(self, look: BoardLook, own: OwnVersion, rows: BoardSettingsRows) -> BoardCode:
+        """The Board's own version: claimed, written once, checked, then the final result or a person's."""
+        workspace_id, review_id = look.workspace.workspace_id, look.review.review_id
+        started = self._clock()
+        if not _authorized(started):  # pragma: no cover  # the table lets the Board decide, from the system
+            return BoardCode.NOT_ALLOWED
+        fixes = await self._data.board_fixes(workspace_id)
+        if not await fixes.start(review_id, read_outside=own.outside, at=started):
+            return BoardCode.FIX_USED
+        await self._data.record(self._draft(look, "board.fix_started", BoardCode.ROUNDS_USED, allowed=True))
+        made = await own.write(look.review.points)
+        unsafe = await self._unsafe_words(made)  # first, whatever else refused it: it is kept and shown
+        refused = unsafe or made.refused or await self._version_refused(look, rows, made)
+        now = self._clock()
+        title, body = (made.title, made.body) if unsafe is None else (None, None)  # not kept: only why
+        await fixes.finish(
+            BoardFix(review_id, started, now, title, body, refused, own.outside, made.model, made.cost_micro)
+        )
+        say(self._log, "board_fix_written", workspace=look.workspace.slug,
+            code=refused or BoardCode.FIXED.value, reason=made.fault or "none",
+            run_id=str(look.review.chain_run))  # fmt: skip
+        if refused is not None:
+            return BoardCode(refused)
+        reviews = await self._data.chain_reviews(workspace_id)
+        done = await reviews.decide(review_id, ResultDecision.FIXED, by=BOARD_ACTOR, at=now)
+        return BoardCode.FIXED if done else BoardCode.DECIDED
+
+    async def _unsafe_words(self, made: Version) -> BoardCode | None:
+        """Why the version may not even be kept: a secret or a customer's name in it, or no list to check."""
+        if made.title is None or made.body is None:
+            return None
+        names = await (await self._data.name_source()).known_names()
+        if names is None:
+            return BoardCode.NO_NAME_LIST
+        return BoardCode.LEAK if leak_check([made.title, made.body], names).hits else None
+
+    async def _version_refused(self, look: BoardLook, rows: BoardSettingsRows, made: Version) -> str | None:
+        """The switch, the kind, the stops, the cap and the model, once more: writing it took a while."""
+        settings = await rows.get()
+        code = await self._standing(look.workspace, settings, look.kind, BoardDecision.FIX)
+        if code is None and settings is not None:  # pragma: no branch  # no settings is OFF, above
+            code = await self._same_model(look, rows, settings, made.model)
+        return code
+
+    async def own_version(self, workspace_id: UUID, review_id: UUID) -> BoardFix | None:
+        """What the Board wrote for this result itself, if it did."""
+        return (await (await self._data.board_fixes(workspace_id)).of([review_id])).get(review_id)
+
     async def _audit(self, look: BoardLook, code: BoardCode, *, why: str | None = None) -> None:
         run_id, slug = str(look.review.chain_run), look.workspace.slug
         if code is BoardCode.ACCEPTED:
@@ -284,6 +372,8 @@ class BoardDecider:
         elif code is BoardCode.SENT_BACK:
             say(self._log, "board_sent_back", workspace=slug, code=code.value, run_id=run_id,
                 attempt=look.review.round, count=len(look.review.points))  # fmt: skip
+        elif code is BoardCode.FIXED:
+            say(self._log, "board_fixed", workspace=slug, code=code.value, run_id=run_id)
         else:
             say(self._log, "board_skipped", workspace=slug, code=code.value, run_id=run_id)
         done = code in _DECIDED_AS
@@ -302,10 +392,10 @@ class BoardDecider:
             reason_code=code.value,
             correlation_id=uuid4(),
             project_id=look.workspace.workspace_id,
-            target_ref=f"chain:{review.chain_id}",
+            target_ref=review.about,
             details={
                 "verdict": code.value,
-                "kind": BoardKind.CHAIN_RESULT.value,
+                "kind": look.kind.value,
                 "review_id": str(review.review_id),
                 "chain_run": str(review.chain_run),
                 "reviewer_verdict": None if review.verdict is None else review.verdict.value,
@@ -324,10 +414,15 @@ class BoardDecider:
 _DECIDED_AS: Mapping[BoardCode, ResultDecision] = {
     BoardCode.ACCEPTED: ResultDecision.ACCEPTED,
     BoardCode.SENT_BACK: ResultDecision.SENT_BACK,
+    BoardCode.FIXED: ResultDecision.FIXED,
 }
 _CHECKS: Mapping[BoardCode, str] = {  # what passed before each decision (its audit entry)
     BoardCode.ACCEPTED: "switch,kind,stop,cap,customer_data,ready,names,leak,model",
     BoardCode.SENT_BACK: "switch,kind,stop,cap,customer_data,points,rounds,names,leak,model,chain,agent",
+    BoardCode.FIXED: "switch,kind,stop,cap,customer_data,person,rounds,once,shape,sources,numbers,"
+    "names,leak,model",
+    # Before it begins its own version (``board.fix_started``).
+    BoardCode.ROUNDS_USED: "switch,kind,stop,cap,customer_data,person,points,rounds,names,leak,model",
 }
 
 
@@ -336,7 +431,10 @@ def _wanted(look: BoardLook) -> BoardDecision | None:
     review = look.review
     if review.verdict is ReviewVerdict.READY and not review.points:
         return BoardDecision.ACCEPT
-    if review.verdict is ReviewVerdict.NEEDS_CHANGES and review.points and look.fix is not None:
+    needs = review.verdict is ReviewVerdict.NEEDS_CHANGES and bool(review.points)
+    if needs and look.own is not None and review.round > MAX_SEND_BACKS:
+        return BoardDecision.FIX
+    if needs and look.fix is not None:
         return BoardDecision.SEND_BACK
     return None
 
@@ -361,6 +459,7 @@ __all__ = [
     "BoardLook",
     "FixStep",
     "board_note",
+    "kind_of",
     "rules_hash",
     "sent_back_note",
 ]

@@ -11,10 +11,14 @@ A task may be one step of a run of an agent chain (migration 0064, ADR-049
 slice b): :class:`ChainLink` names the chain, the run, the step and the task
 before it. At most one task of a chain waits or runs at a time. Its ``round`` is above 1 only for the last
 step done again after the Board sent the result back (0075, ADR-051 slice 2).
+
+A task an agent's own schedule gave may be done again too (0079): :class:`Again` names the first task and the
+round, one task per round and two at most.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -53,6 +57,14 @@ class ChainLink:
 
 
 @dataclass(frozen=True)
+class Again:
+    """A scheduled task done again after the Board sent its result back (0079): round 2 or 3 of it."""
+
+    first_task: UUID
+    round: int
+
+
+@dataclass(frozen=True)
 class AgentTask:
     """One task given to one agent, and how far it got."""
 
@@ -69,15 +81,16 @@ class AgentTask:
     code: str | None = None
     seen_at: datetime | None = None
     chain: ChainLink | None = None  # the chain run it is a step of (ADR-049 slice b), if any
+    again: Again | None = None  # a scheduled task the Board sent back, done again (0079)
 
 
 _COLUMNS = """task_id, agent_id, task, asked_by, asked_at, state, started_at, finished_at, run_id, outcome,
-    code, seen_at, chain_id, chain_run, chain_step, after_task, chain_round"""
+    code, seen_at, chain_id, chain_run, chain_step, after_task, chain_round, again_of, again_round"""
 _ADD = """
 INSERT INTO agentzaaheen.agent_tasks
     (tenant_id, project_id, task_id, agent_id, task, asked_by, asked_at, state, chain_id, chain_run,
-    chain_step, after_task, chain_round)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9, $10, $11, $12)
+    chain_step, after_task, chain_round, again_of, again_round)
+VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9, $10, $11, $12, $13, $14)
 """
 # A chain's step: kept only while none of the chain's tasks waits or runs (one run of a chain at a time).
 _ADD_STEP = (
@@ -148,6 +161,34 @@ SELECT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks AS t
     WHERE t.tenant_id = $1 AND t.project_id = $2 AND t.chain_run = $3 AND t.run_id IS NOT NULL
         AND (r.id IS NULL OR r.trust <> 'trusted'))
 """
+# A scheduled task's result (0079): the same, over the task and each time it was done again.
+_RESULT_UNTRUSTED = """
+SELECT EXISTS (SELECT 1 FROM agentzaaheen.agent_tasks AS t
+    LEFT JOIN agentzaaheen.runs AS r
+        ON r.tenant_id = t.tenant_id AND r.project_id = t.project_id AND r.id = t.run_id
+    WHERE t.tenant_id = $1 AND t.project_id = $2 AND (t.task_id = $3 OR t.again_of = $3)
+        AND t.run_id IS NOT NULL AND (r.id IS NULL OR r.trust <> 'trusted'))
+"""
+_RESULT_TASKS = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks
+WHERE tenant_id = $1 AND project_id = $2 AND (task_id = $3 OR again_of = $3)
+ORDER BY coalesce(again_round, 1)
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
+_PROPOSED = """
+SELECT EXISTS (SELECT 1 FROM agentzaaheen.actions
+    WHERE tenant_id = $1 AND project_id = $2 AND run_id = ANY($3::uuid[]))
+"""
+# Results of an agent's own schedule that no review was kept for: the app stopped while one was read.
+_UNREVIEWED = f"""
+SELECT {_COLUMNS} FROM agentzaaheen.agent_tasks AS t
+WHERE tenant_id = $1 AND project_id = $2 AND state = 'finished' AND outcome = 'ok'
+    AND asked_by = 'system:agent-schedule-' || agent_id::text
+    AND EXISTS (SELECT 1 FROM agentzaaheen.findings AS f
+        WHERE f.tenant_id = t.tenant_id AND f.project_id = t.project_id AND f.run_id = t.run_id)
+    AND NOT EXISTS (SELECT 1 FROM agentzaaheen.chain_reviews AS v
+        WHERE v.tenant_id = t.tenant_id AND v.project_id = t.project_id AND v.chain_run = t.task_id)
+ORDER BY finished_at DESC, task_id LIMIT $3
+"""  # noqa: S608  # nosec B608  # our own fixed SQL pieces joined, never a value
 _CHAINS_LATEST = f"""
 SELECT DISTINCT ON (chain_id) {_COLUMNS} FROM agentzaaheen.agent_tasks
 WHERE tenant_id = $1 AND project_id = $2 AND chain_id IS NOT NULL
@@ -171,14 +212,18 @@ def _task(row: asyncpg.Record) -> AgentTask:
         values.pop(k) for k in ("chain_id", "chain_run", "chain_step", "after_task", "chain_round")
     )
     chain = None if chain_id is None else ChainLink(chain_id, run, step, after, turn)
-    return AgentTask(**{**values, "state": TaskState(values["state"]), "chain": chain})
+    first, again_round = values.pop("again_of"), values.pop("again_round")
+    again = None if first is None else Again(first, again_round)
+    return AgentTask(**{**values, "state": TaskState(values["state"]), "chain": chain, "again": again})
 
 
-def _link(task: AgentTask) -> tuple[UUID | None, UUID | None, int | None, UUID | None, int]:
-    chain = task.chain
+def _link(task: AgentTask) -> tuple[UUID | int | None, ...]:
+    """The columns that say what a task is a part of: its chain's run, or a scheduled task done again."""
+    chain, again = task.chain, task.again
+    fix = (None, None) if again is None else (again.first_task, again.round)
     if chain is None:
-        return None, None, None, None, 1
-    return chain.chain_id, chain.chain_run, chain.step, chain.after_task, chain.round
+        return None, None, None, None, 1, *fix
+    return chain.chain_id, chain.chain_run, chain.step, chain.after_task, chain.round, *fix
 
 
 async def add_step_in(conn: Connection, key: tuple[UUID, UUID], task: AgentTask) -> bool:
@@ -190,6 +235,14 @@ async def add_step_in(conn: Connection, key: tuple[UUID, UUID], task: AgentTask)
         _ADD_STEP, *key, task.task_id, task.agent_id, task.task, task.asked_by, task.asked_at, *_link(task)
     )
     return done.split()[-1] == "1"
+
+
+async def add_again_in(conn: Connection, key: tuple[UUID, UUID], task: AgentTask) -> None:
+    """Keep a scheduled task done again in the caller's transaction (0079 refuses a third one)."""
+    require_aware(task.asked_at)
+    await conn.execute(
+        _ADD, *key, task.task_id, task.agent_id, task.task, task.asked_by, task.asked_at, *_link(task)
+    )
 
 
 class AgentTasks:
@@ -245,6 +298,26 @@ class AgentTasks:
         """Whether any step of this chain run read outside text (``runs.trust``), so its result did too."""
         async with self._scope.connection() as conn:
             return bool(await conn.fetchval(_CHAIN_UNTRUSTED, *self._key, chain_run))
+
+    async def result_untrusted(self, first_task: UUID) -> bool:
+        """Whether any try of a scheduled task ended untrusted (``runs.trust``), so its result is too."""
+        async with self._scope.connection() as conn:
+            return bool(await conn.fetchval(_RESULT_UNTRUSTED, *self._key, first_task))
+
+    async def result_tasks(self, first_task: UUID) -> list[AgentTask]:
+        """A scheduled task and each time it was done again, in round order."""
+        async with self._scope.connection() as conn:
+            return [_task(row) for row in await conn.fetch(_RESULT_TASKS, *self._key, first_task)]
+
+    async def proposed(self, run_ids: Sequence[UUID]) -> bool:
+        """Whether any of these runs proposed something that would act (an email, an outside tool)."""
+        async with self._scope.connection() as conn:
+            return bool(await conn.fetchval(_PROPOSED, *self._key, list(run_ids)))
+
+    async def unreviewed(self, *, limit: int = MAX_UNSEEN) -> list[AgentTask]:
+        """Finished scheduled tasks with a result and no review kept (the app stopped in between)."""
+        async with self._scope.connection() as conn:
+            return [_task(row) for row in await conn.fetch(_UNREVIEWED, *self._key, limit)]
 
     async def chains_latest(self) -> dict[UUID, AgentTask]:
         """Each chain's newest step task (its last run, as far as it got)."""

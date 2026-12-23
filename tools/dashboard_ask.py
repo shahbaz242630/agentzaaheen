@@ -37,7 +37,10 @@ the Proposals tab's "Chain results".
 
 An agent may also have its own schedule (migration 0077): when it is due,
 :meth:`LaptopAsk.start_scheduled` keeps its standing task here like any other,
-asked by ``system:agent-schedule-<agent id>``.
+asked by ``system:agent-schedule-<agent id>``. When that task ends its result goes
+to the Board (migration 0079, :mod:`agentzaaheen.core.runner.agent_results`): well
+done, sent back to the agent (twice at most), or finished by the Board itself;
+anything else waits for a person.
 """
 
 from __future__ import annotations
@@ -70,6 +73,8 @@ from agentzaaheen.core.runner import (
     skipped_text,
     started_text,
 )
+from agentzaaheen.core.runner.agent_results import AgentResultReviewer, AgentResults
+from agentzaaheen.core.runner.chain_review import agent_schedule_actor
 from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
 from agentzaaheen.core.runner.shape import needs_a_look_code
 from agentzaaheen.core.runner.tool_loop import MAX_TASK_CHARS, ToolLoopWork
@@ -101,11 +106,6 @@ class AskVerdict(StrEnum):
     UNKNOWN_ROLE = "ask.unknown_role"
     BUSY = "ask.busy"  # this agent already has MAX_WAITING tasks waiting
     EMPTY = "ask.empty"
-
-
-def agent_schedule_actor(agent_id: UUID) -> str:
-    """Who gives an agent its scheduled task (``agent_tasks.asked_by``, the audit's actor)."""
-    return f"system:agent-schedule-{agent_id}"
 
 
 class AgentSwitchboard(Protocol):
@@ -156,6 +156,7 @@ class LaptopAsk:
         chains: ChainData | None = None,
         reviewer: ResultReviewer | None = None,
         product: ProductName | None = None,
+        agent_reviewer: AgentResultReviewer | None = None,
     ) -> None:
         self._product = product  # what the agent is told it is part of (white label); none: "this team"
         self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
@@ -173,6 +174,10 @@ class LaptopAsk:
         # Agent chains (ADR-049 slice b): Run now, and the hand-over after each step's task ends.
         # The Board reviewer's note on a finished chain run's result (ADR-049 slice d), when there is one.
         self.chains = None if chains is None else ChainRuns(chains, self, clock=clock, reviewer=reviewer)
+        # A single agent's scheduled result, over the same data: the Board's review, its fixes (0079).
+        self.results = (
+            None if chains is None else AgentResults(chains, self, clock=clock, reviewer=agent_reviewer)
+        )
 
     # ---- giving a task
 
@@ -316,6 +321,8 @@ class LaptopAsk:
         try:
             # A chain's step reads the previous step's result: untrusted words, never orders (ADR-049).
             handed = None if self.chains is None else await self.chains.handed(workspace, task)
+            if self.results is not None and task.again is not None:  # done again: the points to fix
+                handed = await self.results.handed(workspace, task)
             product = await self._product_name(workspace)
             brief = await self._brief(workspace)
             work = ToolLoopWork(role_id, task.task, brief=brief, handed=handed, product=product)
@@ -367,7 +374,7 @@ class LaptopAsk:
         ended = StepEnd(
             task, finished, board, opened, tainted, code=None if finished else code, declined=declined
         )
-        await self._chain_after(ended, workspace)
+        await self._chain_after(ended, workspace, answers=report.findings)
         await self._tell(workspace, task, role_id, finished=finished)
 
     async def _failed(  # noqa: PLR0913  # the task, how it ended, and its notes so far
@@ -399,8 +406,13 @@ class LaptopAsk:
             say(self._log, "agent_product_name_unread", workspace=workspace.slug, code=exc.code.value)
             return ""
 
-    async def _chain_after(self, end: StepEnd, workspace: WorkspaceRow) -> None:
-        """A chain's step ended: hand the work on, stop or finish (never raises; nothing for a plain task)."""
+    async def _chain_after(self, end: StepEnd, workspace: WorkspaceRow, *, answers: int = 0) -> None:
+        """A chain's step ended: hand the work on, stop or finish; a scheduled task's result: to the Board.
+
+        Never raises; nothing for a task a person gave.
+        """
+        if self.results is not None:
+            await self.results.after(workspace, end, answers=answers)
         if self.chains is not None and end.task.chain is not None:
             await self.chains.after(workspace, end)
 
@@ -463,6 +475,8 @@ class LaptopAsk:
                 await self._interrupted(workspace, stopped)
                 if self.chains is not None:  # a result the Board sent back, lost when the app stopped
                     await self.chains.recover(workspace)
+                if self.results is not None:
+                    await self.results.recover(workspace)
             except StoreError as exc:
                 say(
                     self._log, "agent_ask_failed", workspace=workspace.slug, role="asked", code=exc.code.value

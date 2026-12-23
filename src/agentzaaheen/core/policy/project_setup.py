@@ -39,6 +39,7 @@ from agentzaaheen.core.policy.agent_schedules import (
 from agentzaaheen.core.policy.agents import AgentControl, AgentVerdict
 from agentzaaheen.core.policy.audit import AuditDraft, AuditOutcome
 from agentzaaheen.core.policy.board_approvals import BoardApprovals, BoardVerdict
+from agentzaaheen.core.policy.board_list import BoardKind
 from agentzaaheen.core.policy.custom_mcp import StepUp
 from agentzaaheen.core.policy.ledger import Ledger
 from agentzaaheen.core.policy.principal import Principal, may_on_dashboard
@@ -224,9 +225,11 @@ class SetupControl:
             if not await self._agent(workspace_id, agent, wanted.cap_minor, signed, principal, zone):
                 return False
         if wanted.board:
+            # The agents' scheduled results too: where the Board was on before 0079, that kind is still off.
             board = await self._board.change(
-                workspace_id, on=True, credential=None, principal=principal, signed_at=signed
-            )
+                workspace_id, on=True, kinds={BoardKind.AGENT_RESULT.value: True},
+                credential=None, principal=principal, signed_at=signed,
+            )  # fmt: skip
             if board not in {BoardVerdict.SAVED, BoardVerdict.UNCHANGED}:
                 return False
         on = await self._agents.set_workspace(

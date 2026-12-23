@@ -23,6 +23,7 @@ from agentzaaheen.core.llm_gateway import (
     Use,
 )
 from agentzaaheen.core.llm_gateway.board_review import (
+    MAX_FIX_TOKENS,
     MAX_REVIEW_TOKENS,
     REVIEWER,
     GatedReviewModel,
@@ -193,3 +194,19 @@ def test_a_declined_answer_says_so_and_is_still_counted() -> None:
     reply = asyncio.run(model.ask(RULES, PARTS))
     assert reply.declined
     assert asyncio.run(book.spent(Use.BOARD_REVIEW, "2026-12")) > 0
+
+
+def test_the_boards_own_version_goes_through_the_same_gate_only_with_a_longer_answer() -> None:
+    door = FakeDoor()
+    model, _ = reviewer(door)
+    assert asyncio.run(model.write(RULES, PARTS)).cost_micro > 0
+    [call] = door.calls
+    assert call["max_tokens"] == MAX_FIX_TOKENS
+    assert call["effort"] == "low"
+    secret = [*PARTS, PromptPart("A customer's words.", DataClass.CUSTOMER_PII)]
+    with pytest.raises(ReviewRefused):
+        asyncio.run(model.write(RULES, secret))
+    capped, _ = reviewer(door, caps={Use.BOARD_REVIEW: 0})
+    with pytest.raises(ReviewRefused):
+        asyncio.run(capped.write(RULES, PARTS))
+    assert len(door.calls) == 1  # neither left

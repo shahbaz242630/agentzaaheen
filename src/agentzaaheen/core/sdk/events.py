@@ -920,24 +920,23 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     # ADR-051 slice 1: the Board accepts routine chain results itself (codes and counts only)
     "board_accepted": LogEvent(
         "info",
-        what="The Board accepted the result of an agent chain run of {workspace} itself "
-        "(chain run {run_id}).",
+        what="The Board accepted a result of {workspace} itself (run {run_id}).",
         why="The owner switched Board approvals on; the reviewer said ready with no points, and every code "
         "check passed (no customer data, no secrets or customer names, within the day's limit).",
         next="Nothing to do; the result is marked Accepted by the Board on the Proposals tab.",
     ),
     "board_sent_back": LogEvent(
         "info",
-        what="Sent back by the Board, round {attempt} of 2: the result of an agent chain run of "
-        "{workspace} needs {count} changes (chain run {run_id}).",
+        what="Sent back by the Board, round {attempt} of 2: a result of {workspace} needs {count} "
+        "changes (run {run_id}).",
         why="The owner switched Board approvals on, the reviewer said it needs changes, and every code check "
-        "passed; code queued the chain's last step once more with the reviewer's points (ADR-051).",
-        next="Nothing to do; the new result is reviewed again, and after 2 rounds a person decides.",
+        "passed; code queued its agent's task once more with the reviewer's points (ADR-051).",
+        next="Nothing to do; the new result is reviewed again, and after 2 rounds a person decides "
+        "(or, for a scheduled result, the Board finishes it itself).",
     ),
     "board_skipped": LogEvent(
         "info",
-        what="The Board left the result of an agent chain run of {workspace} to a person "
-        "(chain run {run_id}).",
+        what="The Board left a result of {workspace} to a person (run {run_id}).",
         explains="code",
         next="An owner or admin accepts the result or sets it aside on the Proposals tab.",
     ),
@@ -950,10 +949,57 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
     ),
     "board_failed": LogEvent(
         "warning",
-        what="The Board's decision on an agent chain run of {workspace} was not kept (chain run {run_id}).",
+        what="The Board's decision on a result of {workspace} was not kept (run {run_id}).",
         why="The database did not answer; the result waits for a person, as without the Board.",
         next="Check that the database is running; an owner or admin decides on the result meanwhile.",
         explains="code",
+    ),
+    # 0079: a single agent's scheduled result (codes and counts only, never anyone's words)
+    "agent_result_reviewed": LogEvent(
+        "info",
+        what="The Board reviewer read the result of a scheduled agent of {workspace} (run {run_id}) and said "
+        "{verdict}, with {count} points.",
+        why="The agent finished the task its schedule gave it; each round of a result is read once.",
+        next="The Board accepts it, sends it back or finishes it itself where its checks allow; otherwise it "
+        "waits on the Proposals tab.",
+    ),
+    "agent_result_not_reviewed": LogEvent(
+        "info",
+        what="The result of a scheduled agent of {workspace} waits for a person (run {run_id}).",
+        explains="code",
+        next="An owner or admin accepts the result or sets it aside on the Proposals tab.",
+    ),
+    "agent_result_failed": LogEvent(
+        "warning",
+        what="The result of a scheduled agent of {workspace} could not be passed on (run {run_id}).",
+        why="The database did not answer; the result itself is kept on its task.",
+        next="Check that the database is running; at the next start the result is given to a person.",
+        explains="code",
+    ),
+    "agent_result_review_crashed": LogEvent(
+        "error",
+        what="The review of a scheduled agent's result of {workspace} stopped with an unexpected {kind} "
+        "error (run {run_id}).",
+        why="It is never asked again by itself, so nothing is paid for twice.",
+        next="Read the lines just before this one; the result waits for a person on the Proposals tab.",
+    ),
+    "board_fix_written": LogEvent(
+        "info",
+        what="The Board wrote its own version of a result of {workspace} (run {run_id}); the checks said "
+        "{reason}.",
+        explains="code",
+    ),
+    "board_fix_crashed": LogEvent(
+        "warning",
+        what="The Board's call for its own version of a result stopped with an unexpected {kind} error.",
+        why="A timeout or dropped connection the model client did not name; it is never asked again.",
+        next="The result waits for a person on the Proposals tab.",
+    ),
+    "board_fixed": LogEvent(
+        "info",
+        what="The Board finished a result of {workspace} itself (run {run_id}).",
+        why="It still needed changes after 2 fixes by its agent; the Board's own version passed every check.",
+        next="Nothing to do; the result is marked Finished by the Board on the Proposals tab.",
     ),
     "board_switched": LogEvent(
         "info",

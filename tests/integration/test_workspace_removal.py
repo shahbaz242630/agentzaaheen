@@ -67,7 +67,7 @@ PROJECT_TABLES = (
     "events", "runs", "findings", "actions", "sealed_secrets", "revenue_subscriptions",
     "revenue_payments", "revenue_refunds", "source_syncs", "workspace_settings", "agents",
     "workspace_sources", "scout_runs", "daily_summaries", "run_starts", "bookmarks", "chat_conversations",
-    "chat_turns", "timeline", "agent_tasks", "agent_chains", "chain_reviews",
+    "chat_turns", "timeline", "agent_tasks", "agent_chains", "chain_reviews", "board_fixes",
 )  # fmt: skip
 
 

@@ -2,7 +2,7 @@
 
 ## Each review
 1. Read the owner's task first: it is what the result must answer
-2. Read the result: the answers the chain's last step wrote, and how many steps the chain had
+2. Read the result: the answers the agent (a chain's last step) wrote, and how many steps the chain had
 3. Check, in this order:
    - Does it answer the owner's task, all of it?
    - Which claims have no source, or a source that does not back them?

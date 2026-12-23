@@ -43,7 +43,7 @@ DOORS: list[tuple[str, Path, str, set[str]]] = [
     (
         "outside calls: the model",
         SRC / "core/net/model.py",
-        "ModelClient.chat",
+        "ModelClient._chat",
         {"model_answered", "model_call_failed"},
     ),
     (
