@@ -193,6 +193,11 @@ class AgentControl:
         """The roles the workspace already has an agent for (a role is given at most once)."""
         return frozenset(agent.role_id for agent in await self._rows(workspace_id).agents())
 
+    async def agent_of(self, workspace_id: UUID, role_id: str) -> UUID | None:
+        """The workspace's agent for ``role_id``, if it has one."""
+        found = (a.agent_id for a in await self._rows(workspace_id).agents() if a.role_id == role_id)
+        return next(found, None)
+
     async def view(self, workspace_id: UUID) -> WorkspaceAgents:
         """The workspace's switch, cap and spend this month, and each agent with its own spend."""
         rows, since = self._rows(workspace_id), month_start(self._clock())

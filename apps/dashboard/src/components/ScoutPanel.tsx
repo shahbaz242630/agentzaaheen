@@ -1,9 +1,10 @@
-import { Check, CircleCheck, LoaderCircle, Plus, Search, SquareX, Telescope } from "lucide-react";
+import { Check, LoaderCircle, Plus, Search, SquareX, Telescope } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
-import { ApiError, api, type RoleAdvice, type RoleChoice, type ScoutReport, type ScoutView } from "../api";
-import { ago, centsFrom } from "../format";
+import { ApiError, api, type RoleAdvice, type RoleChoice, type ScoutReport, type ScoutView, type SetupOut } from "../api";
+import { ago } from "../format";
 import { notDone } from "../outerSignIn";
+import { ProjectSetup, ServicesFound } from "./ProjectSetup";
 import { BTN, BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
@@ -54,7 +55,7 @@ type Step = "connect" | "review" | "choose" | "done";
 const STEPS: readonly [Step, string][] = [
   ["connect", "Connect"],
   ["review", "Scout review"],
-  ["choose", "Choose agents"],
+  ["choose", "Check and approve"],
   ["done", "Done"],
 ];
 
@@ -68,9 +69,12 @@ interface Props {
   roles: readonly RoleChoice[];
   given: ReadonlySet<string>;
   busy: boolean;
-  // Make the ticked agents (switched off, no spending) and, if typed, set the workspace's cap.
-  // Says how many were made; any problem is shown by the Agents tab.
-  onCreate: (roleIds: string[], cap: number | null) => Promise<number>;
+  // The project's monthly cap now, in cents.
+  capMinor?: number | null;
+  // The setup was approved: its agents, schedules and cap changed.
+  onApproved: (setup: SetupOut) => void;
+  // Opens the Connect screen for one of this project's services.
+  onConnect?: ((connector: string) => void) | undefined;
   // A project just added: ask the scout straight away if it has never been asked.
   askNow?: boolean;
   pollMs?: number;
@@ -78,13 +82,13 @@ interface Props {
   onReport?: (report: ScoutReport | null) => void;
 }
 
-// The scout on the Agents tab (ADR-039, F17 slice 5c): ask it, watch it work, then tick agents and Create.
-// It only reads and advises; nothing runs or spends until an agent is switched on with a cap (Windows Hello).
-export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = false, pollMs = POLL_MS, onReport }: Props) {
+// The scout on the Agents tab (ADR-039, F17 slice 5c): ask it, watch it work, tick agents, then set the project up
+// with one approval (ProjectSetup). It only reads and advises; nothing runs or spends until that is signed.
+export function ScoutPanel({ slug, name, roles, given, busy, capMinor = null, onApproved, onConnect, askNow = false, pollMs = POLL_MS, onReport }: Props) {
   const [loaded, setLoaded] = useState<Load>({ state: "loading" });
   const [problem, setProblem] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
-  const [made, setMade] = useState<number | null>(null);
+  const [approved, setApproved] = useState(false);
   // A project just added is asked about once, and only if the scout has never looked at it.
   const autoAsked = useRef(false);
 
@@ -93,7 +97,7 @@ export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = 
   const ask = useCallback(() => {
     setAsking(true);
     setProblem(null);
-    setMade(null);
+    setApproved(false);
     api.askScout(slug).then(
       (view) => {
         setLoaded({ state: "ready", view });
@@ -161,7 +165,7 @@ export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = 
   }
   const scout = loaded.view;
   const step: Step =
-    made !== null ? "done" : scout.state === "done" ? "choose" : scout.state === "none" ? "connect" : "review";
+    approved ? "done" : scout.state === "done" ? "choose" : scout.state === "none" ? "connect" : "review";
 
   return (
     <Panel
@@ -238,11 +242,15 @@ export function ScoutPanel({ slug, name, roles, given, busy, onCreate, askNow = 
           roles={roles}
           given={given}
           busy={busy || asking}
-          made={made}
           canAsk={scout.connected}
           onAsk={ask}
-          onCreate={async (ids, cap) => {
-            setMade(await onCreate(ids, cap));
+          slug={slug}
+          name={name}
+          capMinor={capMinor}
+          onConnect={onConnect}
+          onApproved={(setup) => {
+            setApproved(true);
+            onApproved(setup);
           }}
         />
       )}
@@ -278,10 +286,13 @@ interface AdviceProps {
   roles: readonly RoleChoice[];
   given: ReadonlySet<string>;
   busy: boolean;
-  made: number | null;
   canAsk: boolean;
   onAsk: () => void;
-  onCreate: (roleIds: string[], cap: number | null) => Promise<void>;
+  slug: string;
+  name: string;
+  capMinor: number | null;
+  onConnect: ((connector: string) => void) | undefined;
+  onApproved: (setup: SetupOut) => void;
 }
 
 interface LibraryRole {
@@ -290,7 +301,7 @@ interface LibraryRole {
   why: string;
 }
 
-function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, onCreate }: AdviceProps) {
+function Advice({ report, finishedAt, roles, given, busy, canAsk, onAsk, slug, name, capMinor, onConnect, onApproved }: AdviceProps) {
   const ids = useId();
   const known = new Set(roles.map((r) => r.id));
   // Only roles still in the library can be made; ones this workspace has are shown as already there.
@@ -305,9 +316,6 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
   );
   const [find, setFind] = useState("");
   const [showAll, setShowAll] = useState(false);
-  const [capText, setCapText] = useState("");
-  const [creating, setCreating] = useState(false);
-  const cap = centsFrom(capText);
 
   const flip = (id: string) => {
     setPicked((now) => {
@@ -317,7 +325,7 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
       return next;
     });
   };
-  const wanted = [...picked].filter((id) => !given.has(id) && known.has(id));
+  const wanted = roles.filter((role) => picked.has(role.id) && !given.has(role.id));
   const query = find.trim().toLowerCase();
   const matching = library.filter((r) => query === "" || r.title.toLowerCase().includes(query));
   const shown = showAll || query !== "" ? matching : matching.slice(0, LIBRARY_SHOWN);
@@ -337,22 +345,14 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
         </ul>
       )}
 
-      {made !== null && (
-        <p role="status" className="flex gap-2 rounded-md border border-ok-line bg-ok-soft px-3 py-2.5 text-[13px] text-ink">
-          <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={1.8} aria-hidden="true" />
-          <span>
-          {made === 1 ? "1 agent was made" : `${String(made)} agents were made`}, switched off with no spending. Switch
-          each on below when you are ready (Windows Hello).
-          </span>
-        </p>
-      )}
+      {onConnect !== undefined && <ServicesFound slug={slug} onConnect={onConnect} />}
 
       <div className="flex flex-wrap items-start gap-4">
         <section aria-labelledby={`${ids}-rec`} className="flex min-w-0 flex-[3_1_28rem] flex-col">
           <h3 id={`${ids}-rec`} className="text-sm font-semibold text-ink">
             The scout recommends
           </h3>
-          <p className="mb-2 text-[13px] text-muted">Tick the agents you want. Nothing runs until you press Create.</p>
+          <p className="mb-2 text-[13px] text-muted">Tick the agents you want. Nothing runs until you approve below.</p>
           {recommended.length === 0 && (
             <p className="text-[13px] text-muted">Nothing yet: the scout found no evidence in the code for any role.</p>
           )}
@@ -418,7 +418,7 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
                       type="button"
                       aria-pressed={on}
                       aria-label={`${on ? "Remove" : "Add"} ${role.title}`}
-                      disabled={busy || creating}
+                      disabled={busy}
                       onClick={() => {
                         flip(role.id);
                       }}
@@ -452,46 +452,23 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
         </aside>
       </div>
 
-      <form
-        className="flex flex-wrap items-end gap-3 border-t border-line pt-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (cap === "bad" || wanted.length === 0) return;
-          setCreating(true);
-          void onCreate(wanted, cap).finally(() => {
-            setCreating(false);
-          });
-        }}
-      >
-        <label htmlFor={`${ids}-cap`} className="flex flex-col gap-1 text-sm font-medium text-ink">
-          Monthly spend cap for this workspace (USD)
-          <input
-            id={`${ids}-cap`}
-            inputMode="decimal"
-            value={capText}
-            placeholder="leave as it is"
-            aria-invalid={cap === "bad"}
-            aria-describedby={`${ids}-cap-help`}
-            onChange={(event) => {
-              setCapText(event.target.value);
-            }}
-            className={`${FIELD} figure block w-40 font-normal`}
-          />
-        </label>
-        <p id={`${ids}-cap-help`} className="min-w-60 flex-1 text-sm text-muted">
-          {cap === "bad"
-            ? "Type a number of dollars, like 20 or 12.50."
-            : "Agents are made switched off and cannot spend until a cap is set. Setting a cap uses Windows Hello."}
-        </p>
-        {canAsk && (
-          <button type="button" className={BTN} disabled={busy || creating} onClick={onAsk}>
+      <ProjectSetup
+        slug={slug}
+        name={name}
+        brief={report.brief}
+        documents={report.documents}
+        agents={wanted}
+        capMinor={capMinor}
+        busy={busy}
+        onApproved={onApproved}
+      />
+      {canAsk && (
+        <div>
+          <button type="button" className={BTN} disabled={busy} onClick={onAsk}>
             Ask the scout again
           </button>
-        )}
-        <button type="submit" className={BTN_PRIMARY} disabled={busy || creating || wanted.length === 0 || cap === "bad"}>
-          {creating ? "Creating…" : `Create ${String(wanted.length)} ${wanted.length === 1 ? "agent" : "agents"}`}
-        </button>
-      </form>
+        </div>
+      )}
     </div>
   );
 }

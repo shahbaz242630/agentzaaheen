@@ -8,7 +8,7 @@ import { BTN, BTN_PRIMARY, FIELD, LABEL } from "./ui/AgentsKit";
 // editor with a time and weekday ticks. Saving or clearing asks Windows Hello to sign exactly that time and those
 // days (the section does the asking). The time is in the tenant's time zone, the settings' one.
 
-const DAYS: readonly Weekday[] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+export const DAYS: readonly Weekday[] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 const WORKDAYS: Weekday[] = ["monday", "tuesday", "wednesday", "thursday", "friday"];
 const SHORT: Record<Weekday, string> = {
   monday: "Mon",
@@ -48,6 +48,65 @@ export function scheduleWords(schedule: ChainSchedule | null, zone: string | nul
   return `Runs at ${schedule.time} ${when}${zone === null ? "" : ` (${zone})`}`;
 }
 
+// Why a time and days can't be saved yet, in words, or null when they can (the server checks again).
+export function whenProblem(time: string, days: readonly Weekday[]): string | null {
+  if (!HHMM.test(time)) return "Pick a time of day.";
+  return days.length === 0 ? "Tick at least one day." : null;
+}
+
+// The days ticked, Monday first, as the server names and signs them.
+export const inOrder = (days: readonly Weekday[]) => DAYS.filter((d) => days.includes(d));
+
+interface WhenProps {
+  zone: string | null;
+  time: string;
+  days: Weekday[];
+  onTime: (time: string) => void;
+  onDays: (days: Weekday[]) => void;
+}
+
+// A local time and weekday ticks: the same fields for a chain's schedule and a single agent's.
+export function WhenFields({ zone, time, days, onTime, onDays }: WhenProps) {
+  const id = useId();
+  return (
+    <div className="flex flex-wrap items-end gap-3">
+      <div>
+        <label htmlFor={id} className={`${LABEL} mb-1.5`}>
+          Time{zone === null ? "" : ` (${zone})`}
+        </label>
+        <input
+          id={id}
+          type="time"
+          step={60}
+          required
+          value={time}
+          onChange={(event) => {
+            onTime(event.target.value);
+          }}
+          className={`${FIELD} block`}
+        />
+      </div>
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className={`${LABEL} mb-1.5`}>Days</legend>
+        <div className="flex flex-wrap gap-2">
+          {DAYS.map((day) => (
+            <label key={day} className="inline-flex items-center gap-1 text-[13px] text-ink">
+              <input
+                type="checkbox"
+                checked={days.includes(day)}
+                onChange={(event) => {
+                  onDays(event.target.checked ? [...days, day] : days.filter((d) => d !== day));
+                }}
+              />
+              {SHORT[day]}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    </div>
+  );
+}
+
 interface Props {
   name: string;
   schedule: ChainSchedule | null;
@@ -61,11 +120,10 @@ interface Props {
 }
 
 export function ChainScheduleControl({ name, schedule, zone, mayChange = true, busy, onSave, onClear }: Props) {
-  const ids = useId();
   const [editing, setEditing] = useState(false);
   const [time, setTime] = useState(schedule?.time ?? "06:00");
   const [days, setDays] = useState<Weekday[]>(schedule?.days ?? WORKDAYS);
-  const why = !HHMM.test(time) ? "Pick a time of day." : days.length === 0 ? "Tick at least one day." : null;
+  const why = whenProblem(time, days);
 
   const open = () => {
     setTime(schedule?.time ?? "06:00");
@@ -100,47 +158,12 @@ export function ChainScheduleControl({ name, schedule, zone, mayChange = true, b
       onSubmit={(event) => {
         event.preventDefault();
         if (why !== null) return;
-        void onSave({ time, days: DAYS.filter((d) => days.includes(d)) }).then((saved) => {
+        void onSave({ time, days: inOrder(days) }).then((saved) => {
           if (saved) setEditing(false);
         });
       }}
     >
-      <div className="flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor={`${ids}-time`} className={`${LABEL} mb-1.5`}>
-            Time{zone === null ? "" : ` (${zone})`}
-          </label>
-          <input
-            id={`${ids}-time`}
-            type="time"
-            step={60}
-            required
-            value={time}
-            onChange={(event) => {
-              setTime(event.target.value);
-            }}
-            className={`${FIELD} block`}
-          />
-        </div>
-        <fieldset className="flex flex-col gap-1.5">
-          <legend className={`${LABEL} mb-1.5`}>Days</legend>
-          <div className="flex flex-wrap gap-2">
-            {DAYS.map((day) => (
-              <label key={day} className="inline-flex items-center gap-1 text-[13px] text-ink">
-                <input
-                  type="checkbox"
-                  checked={days.includes(day)}
-                  onChange={(event) => {
-                    const on = event.target.checked;
-                    setDays((was) => (on ? [...was, day] : was.filter((d) => d !== day)));
-                  }}
-                />
-                {SHORT[day]}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      </div>
+      <WhenFields zone={zone} time={time} days={days} onTime={setTime} onDays={setDays} />
       {why !== null && <p className="text-[12.5px] text-muted">{why}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="submit" className={BTN_PRIMARY} disabled={busy || why !== null}>

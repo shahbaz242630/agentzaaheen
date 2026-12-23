@@ -82,6 +82,8 @@ function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}, st
                   ? { working: false, runs: [] }
                   : path.endsWith("/chains") // the chains section has its own tests (ChainsSection.test.tsx)
                     ? { connected: false, chains: [], zone: null, may_run: false, may_pause: false, may_change: false }
+                  : path.endsWith("/agent-schedules") // and each agent's schedule (AgentScheduleSection.test.tsx)
+                    ? { connected: false, schedules: [], zone: null, may_change: false }
                   : path.endsWith("/agent-status")
                     ? { agents: statuses }
                     : path.endsWith("/tasks") // each agent's tasks have their own tests (AgentTasks.test.tsx)
@@ -219,6 +221,32 @@ describe("the Agents tab", () => {
     expect(statusReads()).toBe(asked); // nothing runs: no more looks
   });
 
+  it("shows on the card when an agent starts by itself, only while its schedule is on", async () => {
+    serve(one);
+    const fetch = vi.mocked(globalThis.fetch);
+    const answer = fetch.getMockImplementation() as typeof fetch;
+    const days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    const starts = { agent_id: AGENT_ID, time: "20:00", days, task: "Look around.", on: true };
+    let on = true;
+    fetch.mockImplementation((path, init) =>
+      (path as string).endsWith("/agent-schedules")
+        ? Promise.resolve(
+            new Response(JSON.stringify({ connected: true, schedules: [{ ...starts, on }], zone: "Asia/Dubai", may_change: true })),
+          )
+        : answer(path, init),
+    );
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Every day at 20:00")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Monitoring" }));
+    expect(screen.getByText("Every day at 20:00 (Asia/Dubai)")).toBeInTheDocument(); // and on its own page
+    cleanup();
+    on = false;
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    await screen.findByRole("button", { name: "Monitoring" });
+    await new Promise((wait) => setTimeout(wait, 20));
+    expect(screen.queryByText("Every day at 20:00")).not.toBeInTheDocument();
+  });
+
   it("adds an agent with its + card, offering only roles the workspace does not have yet", async () => {
     const fetch = serve(one, { "/api/workspaces/eva/agents": [[200, { ...one, agents: [monitoring, sales] }]] });
     render(<AgentsPanel slug="eva" name="Eva" />);
@@ -240,7 +268,7 @@ describe("the Agents tab", () => {
     const done = {
       ...NO_SCOUT, connected: true, state: "done", stage: "finished", repo: "owner/eva", branch: "main",
       started_at: "2026-12-12T08:00:00Z", finished_at: "2026-12-12T08:01:00Z",
-      report: { summary: "A shop.", roles: [advice("sales", true), advice("monitoring", false)], not_reviewed: [], suggested_providers: [], notes: [] },
+      report: { summary: "A shop.", roles: [advice("sales", true), advice("monitoring", false)], not_reviewed: [], suggested_providers: [], notes: [], brief: "", documents: [] },
     }; // prettier-ignore
     fetch.mockImplementation((path, init) =>
       typeof path === "string" && path.endsWith("/scout") && init?.method !== "POST"

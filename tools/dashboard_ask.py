@@ -17,7 +17,8 @@ AU-2). A dashboard that stops while a task runs marks it failed
 (``task.interrupted``) at its next start, and picks up the tasks still queued.
 
 The agent first reads the brief of the workspace it was asked in, and only
-that one (``tools.dashboard_briefs``, ``--briefs``): what the project is, in our
+that one: the one a person approved in its setup (migration 0078), else its
+file's (``tools.dashboard_briefs``, ``--briefs``): what the project is, in our
 own words. Without one it works as before.
 
 Each task also leaves notes on its project's message board (ADR-049 slice a,
@@ -33,6 +34,10 @@ step's result (untrusted, never orders), and when it ends the chain hands the
 work on to the next agent, or stops, or finishes, by the owner's own setting. A
 finished run's result gets the Board reviewer's note (slice d), on the board and
 the Proposals tab's "Chain results".
+
+An agent may also have its own schedule (migration 0077): when it is due,
+:meth:`LaptopAsk.start_scheduled` keeps its standing task here like any other,
+asked by ``system:agent-schedule-<agent id>``.
 """
 
 from __future__ import annotations
@@ -62,6 +67,7 @@ from agentzaaheen.core.runner import (
     WorkStep,
     blocked_text,
     finished_text,
+    skipped_text,
     started_text,
 )
 from agentzaaheen.core.runner.chains import ChainData, ChainRuns, ResultReviewer, StepEnd
@@ -72,6 +78,7 @@ from agentzaaheen.core.store import (
     TASK_DECLINED,
     TASK_INTERRUPTED,
     AgentRun,
+    AgentSchedule,
     AgentTask,
     AgentTasks,
     StoreError,
@@ -94,6 +101,11 @@ class AskVerdict(StrEnum):
     UNKNOWN_ROLE = "ask.unknown_role"
     BUSY = "ask.busy"  # this agent already has MAX_WAITING tasks waiting
     EMPTY = "ask.empty"
+
+
+def agent_schedule_actor(agent_id: UUID) -> str:
+    """Who gives an agent its scheduled task (``agent_tasks.asked_by``, the audit's actor)."""
+    return f"system:agent-schedule-{agent_id}"
 
 
 class AgentSwitchboard(Protocol):
@@ -138,6 +150,7 @@ class LaptopAsk:
         clock: Callable[[], datetime],
         workspace_tools: WorkspaceTools | None = None,
         briefs: Callable[[str], str] | None = None,
+        approved_brief: Callable[[WorkspaceRow], Awaitable[str | None]] | None = None,
         workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
         phone: Phone | None = None,
         chains: ChainData | None = None,
@@ -147,6 +160,7 @@ class LaptopAsk:
         self._product = product  # what the agent is told it is part of (white label); none: "this team"
         self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
         self._briefs = briefs  # a workspace's brief by its slug ("" for none): ProjectBriefs in real use
+        self._approved_brief = approved_brief  # the one approved in its setup (0078), before any file
         self._switches = switches
         self._model = model
         self._library = library
@@ -177,6 +191,37 @@ class LaptopAsk:
         say(self._log, "agent_asked", workspace=workspace.slug, role=role_id, chars=len(task))
         self.wake(workspace, agent_id)
         return Asked(AskVerdict.STARTED.value, kept.task_id)
+
+    async def start_scheduled(
+        self, workspace: WorkspaceRow, schedule: AgentSchedule, board: WorkBoard | None
+    ) -> Asked:
+        """Give the agent its standing task; a refusal is audited, logged and noted on the board."""
+        agent_id, actor = schedule.agent_id, agent_schedule_actor(schedule.agent_id)
+        asked = await self.ask(workspace, agent_id, schedule.task, actor=actor)
+        role_id = await self._role_of(workspace, agent_id)
+        if asked.verdict == AskVerdict.STARTED:
+            say(self._log, "agent_schedule_started", workspace=workspace.slug, role=role_id)
+            return asked
+        await self._switches.record(
+            AuditDraft(
+                at=self._clock(),
+                actor=actor,
+                action="agent.schedule_skipped",
+                outcome=AuditOutcome.DENY,
+                reason_code=asked.verdict,
+                correlation_id=uuid4(),
+                project_id=workspace.workspace_id,
+                target_ref=f"agent:{agent_id}",
+                details={"verdict": asked.verdict},
+            )
+        )
+        say(self._log, "agent_schedule_skipped", workspace=workspace.slug, role=role_id, code=asked.verdict)
+        if board is not None:
+            # No task was queued: the note stands alone, under the agent, named by a new id.
+            words = skipped_text(self._title(role_id), asked.verdict)
+            note = WorkNote(uuid4(), agent_id, WorkStep.AGENT_SKIPPED, words)
+            await board.post(workspace.slug, workspace.workspace_id, note)
+        return asked
 
     async def step_refusal(self, workspace: WorkspaceRow, agent_id: UUID) -> str | None:
         """Why a chain's step for this agent would be refused now (as an ask would be), or ``None``."""
@@ -255,18 +300,24 @@ class LaptopAsk:
         finally:
             self._running.pop(agent_id, None)
 
+    async def _brief(self, workspace: WorkspaceRow) -> str:
+        """The brief of the workspace asked in, never another's: the approved one, else its file's."""
+        approved = None if self._approved_brief is None else await self._approved_brief(workspace)
+        if approved is not None:
+            return approved
+        return "" if self._briefs is None else self._briefs(workspace.slug)
+
     async def _work(self, workspace: WorkspaceRow, tasks: AgentTasks, task: AgentTask) -> None:
         """Work one task as one run (its notes on the board around it), and keep how it ended."""
         role_id = await self._role_of(workspace, task.agent_id)
         name = self._title(role_id)
-        # The brief of the workspace asked in, which is the one the run below works in: never another's.
-        brief = "" if self._briefs is None else self._briefs(workspace.slug)
         board: WorkBoard | None = None
         opened: UUID | None = None  # the "started" note, which the last note answers
         try:
             # A chain's step reads the previous step's result: untrusted words, never orders (ADR-049).
             handed = None if self.chains is None else await self.chains.handed(workspace, task)
             product = await self._product_name(workspace)
+            brief = await self._brief(workspace)
             work = ToolLoopWork(role_id, task.task, brief=brief, handed=handed, product=product)
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()

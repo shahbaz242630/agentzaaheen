@@ -39,6 +39,9 @@ async def _app_executes(url: str, statement: str) -> None:
         "UPDATE agentzaaheen.chain_reviews SET untrusted = false",  # a chain's taint is kept as judged (0074)
         "UPDATE agentzaaheen.chain_reviews SET round = 1",  # which round a result is: fixed (0075)
         "UPDATE agentzaaheen.agent_tasks SET chain_round = 1",  # and which round a task works for (0075)
+        "DELETE FROM agentzaaheen.agent_schedules",  # switched off, never deleted (0077)
+        "UPDATE agentzaaheen.agent_schedules SET agent_id = gen_random_uuid()",  # nor moved to another agent
+        "DELETE FROM agentzaaheen.project_setups",  # replaced by a newer approval, never deleted (0078)
         "DELETE FROM agentzaaheen.kill_switches",
         "DELETE FROM agentzaaheen.revenue_subscriptions",
         "DELETE FROM agentzaaheen.revenue_payments",
@@ -138,6 +141,11 @@ def test_app_privileges_are_exactly_what_it_needs(test_db: ScratchDb) -> None:
         # c) their schedule and the day it last started on it, only (column grants); never deleted by the
         # app, a removed one stays as history.
         "agent_chains": read_add,
+        # When a single agent starts by itself (0077): plus UPDATE on everything but whose it is (column
+        # grants); never deleted by the app, one switched off stays.
+        "agent_schedules": read_add,
+        # A project's approved setup (0078): plus UPDATE on everything but whose it is (column grants).
+        "project_setups": read_add,
         # The Board reviewer's notes on chain results (0067, ADR-049 slice d): added and read; only the
         # decision is set, once (column grants and a trigger); never deleted by the app.
         "chain_reviews": read_add,

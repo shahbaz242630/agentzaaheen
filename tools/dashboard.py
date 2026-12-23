@@ -148,6 +148,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api import ChatBackend, Portfolio, SamplePortfolio, create_app
 from agentzaaheen.core.api.agent_chains import DashboardChains
+from agentzaaheen.core.api.agent_schedules import DashboardAgentSchedules
 from agentzaaheen.core.api.chain_results import DashboardChainResults
 from agentzaaheen.core.api.code import CARD_ID as CODE_CARD
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads, History
@@ -159,6 +160,7 @@ from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.live import LivePortfolio
 from agentzaaheen.core.api.principal import current
+from agentzaaheen.core.api.project_setup import DashboardSetup
 from agentzaaheen.core.api.registry import RegistryPage, Use, registry_page, uses_from_cards
 from agentzaaheen.core.api.session import SessionGate
 from agentzaaheen.core.api.uptime import CARD_ID as UPTIME_CARD
@@ -196,6 +198,7 @@ from tools import dashboard_sources, laptop_db, name_prints, vault_key
 from tools.agent_code_reads import AgentCodeReads
 from tools.chat_tools import BuildLogs, Switched, model_chat, tools_for
 from tools.dashboard_adding import LaptopAdding
+from tools.dashboard_agent_schedules import AgentScheduleJob
 from tools.dashboard_alert_keys import LaptopAlertKeys, LiveTester, saved_at_start, with_alert_keys
 from tools.dashboard_ask import LaptopAsk, Phone, ntfy_phone
 from tools.dashboard_board import LaptopBoardApprovals
@@ -222,6 +225,7 @@ from tools.dashboard_knowledge import (
     ROOT as COMPANY_ROOT,
 )
 from tools.dashboard_knowledge import (
+    Approved,
     CompanySync,
     KnowledgeSync,
     LaptopCompanyKnowledge,
@@ -256,6 +260,7 @@ from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_reembed import Reembed
 from tools.dashboard_reread import HourlyReads, Reread
 from tools.dashboard_review import board_reviewer
+from tools.dashboard_saved_keys import SavedGitHub
 from tools.dashboard_scout import LaptopScout
 from tools.dashboard_search import add_search_options, caps_usable, search_chain
 from tools.dashboard_service_keys import (
@@ -265,6 +270,7 @@ from tools.dashboard_service_keys import (
     with_service_keys,
 )
 from tools.dashboard_settings import LaptopSettings, LaptopSiteAddress, schedule_source
+from tools.dashboard_setup import LaptopSetups
 from tools.dashboard_sources import (
     Clock,
     ListNotUsableError,
@@ -1080,6 +1086,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         sender_names=name_check.seen if name_check is not None else None,
         names=switches.name_source if switches is not None else None,
         no_names=switches.no_names if switches is not None else None,
+        github=SavedGitHub(github, switches.repos_in_use, transport, clock) if switches is not None else None,
     )  # fmt: skip
     names_daily = _names_daily(name_check, switches, wiring, transport)
     email = wiring.email if wiring is not None else None
@@ -1115,6 +1122,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None
         else None
     )
+    # What a person approved for each project (0078): its agents' brief, and the documents read for it.
+    setups = LaptopSetups(switches, library, clock=clock) if switches is not None else None
     asking = _asking(
         routes.chat,
         switches,
@@ -1128,6 +1137,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             *(() if email_reads is None else (gated_tools(gate.chat_open, email_reads.tools_for),)),
         ),
         briefs=project_briefs(ns.briefs) if switches is not None else None,
+        approved_brief=setups.brief if setups is not None else None,
         clock=clock,
         workspaces=directory.all,  # tasks left at a stop are picked up at the next start
         phone=_task_phone(env, ns.ntfy_topic_env, transport, standby.may_send),
@@ -1172,6 +1182,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     )
     # Agent chains started on their own schedule, in the settings' time zone (ADR-049 slice c).
     schedules = _chain_schedules(switches, asking, summaries, directory=directory, clock=clock)
+    # Single agents given their standing task on their own schedule, in the same time zone (0077).
+    agent_schedules = _agent_schedules(switches, asking, summaries, directory=directory, clock=clock)
     # What agents learn from Not important marks: proposed daily, decided by a person (ADR-050 slice 1).
     lessons = (
         LessonDesk(
@@ -1221,7 +1233,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # once when a connection changes, so a GitHub connected on the page is read with no restart (G25).
     docs = _product_docs(
         listed_docs, directory, switches, github, wiring, clock=clock, transport=transport, meaning=meaning,
-        allowed=documents_open,
+        allowed=documents_open, approved=setups.documents if setups is not None else None,
     )  # fmt: skip
     # Our own listed documents, read at start and every 15 minutes, for the Board's chat only (F12 slice 2).
     company = (
@@ -1300,6 +1312,17 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         scout=scout,
         asking=asking,
         chains=_chains(switches, asking, summaries),
+        agent_schedules=DashboardAgentSchedules(
+            switches.agent_schedule_control, partial(_settings_zone, summaries)
+        )
+        if switches is not None and summaries is not None
+        else None,
+        # A project set up with one approval: brief, documents, agents, schedules, cap, Board (0078)
+        setups=DashboardSetup(
+            setups.control, partial(_settings_zone, summaries), docs.wake if docs is not None else None
+        )
+        if setups is not None and summaries is not None
+        else None,
         # The Proposals tab's chain results: the Board reviewer's note, then Accept or Set aside (slice d)
         chain_results=DashboardChainResults(switches.chain_results) if switches is not None else None,
         # A project's "Board approvals" switch: the Board accepts routine chain results itself (ADR-051)
@@ -1377,8 +1400,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         folders=laptop_folders,
         session=sign_in_gate,
         owner=switches.owner if switches is not None else None,  # who acts when nobody signs in
-        knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
-        if switches is not None and listed_docs
+        knowledge=LaptopKnowledge(
+            switches.knowledge,
+            listed_docs,
+            meaning=meaning,
+            approved=setups.documents if setups is not None else None,
+        )
+        if switches is not None
         else None,
         folder_passages=folder_passages if chat is not None else None,
         company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
@@ -1405,6 +1433,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                             timeline=timeline,
                             asking=asking,
                             schedules=schedules,
+                            agent_schedules=agent_schedules,
                             lessons=lesson_rounds,
                         ),
                         wiring,
@@ -1430,6 +1459,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
                 timeline=timeline,
                 asking=asking,
                 schedules=schedules,
+                agent_schedules=agent_schedules,
                 lessons=lesson_rounds,
             ),
         ),
@@ -1480,6 +1510,7 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
     transport: httpx.AsyncBaseTransport | None,
     workspace_tools: WorkspaceTools | None = None,
     briefs: ProjectBriefs | None = None,
+    approved_brief: Callable[[WorkspaceRow], Awaitable[str | None]] | None = None,
     clock: Callable[[], datetime],
     workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
     phone: Phone | None = None,
@@ -1503,6 +1534,7 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
         clock=clock,
         workspace_tools=workspace_tools,
         briefs=briefs,
+        approved_brief=approved_brief,
         workspaces=workspaces,
         phone=phone,
         chains=switches,  # agent chains hand work on from one step's task to the next (ADR-049 slice b)
@@ -1552,17 +1584,40 @@ def _chain_schedules(
     if switches is None or summaries is None or asking is None or asking.chains is None:
         return None
 
-    async def board() -> WorkBoard:
-        return (await switches.runner(None)).work_board()  # code only: a refused start's note
-
     return ChainSchedules(
         chains=switches.agent_chains,
         starter=asking.chains,
-        board=board,
+        board=partial(_code_board, switches),
         directory=directory,
         clock=clock,
         zone=partial(_settings_zone, summaries),
     )
+
+
+def _agent_schedules(
+    switches: LaptopSwitches | None,
+    asking: LaptopAsk | None,
+    summaries: LaptopSummaries | None,
+    *,
+    directory: WorkspaceDirectory,
+    clock: Clock,
+) -> AgentScheduleJob | None:
+    """Single agents started on their own schedule (0077): the database and the task worker."""
+    if switches is None or summaries is None or asking is None:
+        return None
+    return AgentScheduleJob(
+        schedules=switches.agent_schedules,
+        starter=asking,
+        board=partial(_code_board, switches),
+        directory=directory,
+        clock=clock,
+        zone=partial(_settings_zone, summaries),
+    )
+
+
+async def _code_board(switches: LaptopSwitches) -> WorkBoard:
+    """Where a refused scheduled start's note goes: written by code only, so no model."""
+    return (await switches.runner(None)).work_board()
 
 
 def _task_phone(
@@ -1654,11 +1709,14 @@ def _product_docs(  # noqa: PLR0913  # the list, where it is kept, the keys, the
     transport: httpx.AsyncBaseTransport | None,
     meaning: Meaning | None,
     allowed: Callable[[], Awaitable[bool]],
+    approved: Approved | None = None,
 ) -> KnowledgeSync | None:
     """The product documents' job, woken by every connection change; ``None`` (said) if it cannot run."""
-    if not listed:
+    if not listed and approved is None:  # nothing to read, and no setup can be approved here
         return None
     if switches is None or not github.possible:
+        if not listed:
+            return None
         print(
             "dashboard: product documents are listed (--knowledge) but GitHub cannot be read on this run, "
             "so they were not loaded. Connect GitHub on Customize, Connectors (needs --switches and the "
@@ -1667,7 +1725,7 @@ def _product_docs(  # noqa: PLR0913  # the list, where it is kept, the keys, the
         return None
     docs = KnowledgeSync(
         listed, directory.all, switches.repos_in_use, switches.knowledge, keys=github, clock=clock,
-        transport=transport, meaning=meaning, allowed=allowed,
+        approved=approved, transport=transport, meaning=meaning, allowed=allowed,
     )  # fmt: skip
     if wiring is not None:
         wiring.on_change(docs.wake)
@@ -1744,16 +1802,17 @@ def _starter(  # noqa: PLR0913  # each job the dashboard starts
     timeline: LaptopTimeline | None = None,
     asking: LaptopAsk | None = None,
     schedules: ChainSchedules | None = None,
+    agent_schedules: AgentScheduleJob | None = None,
     lessons: LessonRounds | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to start once the server is up: the morning job, Monitoring, clean-up, documents, checks.
 
     ``asking`` picks up the agents' tasks still queued when the dashboard last stopped; ``schedules``
-    (after it) starts the agent chains whose time has come.
+    and ``agent_schedules`` (after it) start the chains and agents whose time has come.
     """
     every = (
         summaries, monitoring, sweep, docs, drift, company, folders, retest, names, reembed, timeline, asking,
-        schedules, lessons,
+        schedules, agent_schedules, lessons,
     )  # fmt: skip
     jobs = [job for job in every if job is not None]
     if not jobs:
@@ -1783,6 +1842,7 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
     timeline: LaptopTimeline | None = None,
     asking: LaptopAsk | None = None,
     schedules: ChainSchedules | None = None,
+    agent_schedules: AgentScheduleJob | None = None,
     lessons: LessonRounds | None = None,
 ) -> Callable[[], Awaitable[None]] | None:
     """What to close when the server stops: the agents' tasks, the jobs, the scout, then the database."""
@@ -1790,10 +1850,10 @@ def _closer(  # noqa: PLR0913  # the database, the scout, then each job
         return None
 
     async def close() -> None:
-        # The chain schedules (they queue tasks), the agents' tasks, ... the scout last; then the database.
+        # The schedules (they queue tasks), the agents' tasks, ... the scout last; then the database.
         jobs = (
-            lessons, schedules, asking, timeline, reembed, names, retest, folders, company, drift, docs,
-            sweep, monitoring, summaries, scout,
+            lessons, schedules, agent_schedules, asking, timeline, reembed, names, retest, folders, company,
+            drift, docs, sweep, monitoring, summaries, scout,
         )  # fmt: skip
         for job in jobs:
             if job is not None:

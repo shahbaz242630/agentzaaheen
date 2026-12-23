@@ -86,10 +86,13 @@ export function OAuthReturnNote({ back, onOpen }: { back: OAuthReturn; onOpen: (
   );
 }
 
-// Where the Connect wizard opens straight away: a chat's "Open the Connect screen" card (ADR-SEC-021).
+// Where the Connect wizard opens straight away: a chat's "Open the Connect screen" card (ADR-SEC-021), or the
+// repository of a project just added that could not be connected by itself.
 export interface ConnectAt {
   slug: string;
   connector: string;
+  // Settings already known: the repository picked in Add a project.
+  settings?: Record<string, string> | undefined;
 }
 
 export type ConnectionsLoad = Load<ConnectionsPage>;
@@ -155,7 +158,7 @@ export function ConnectorsPanel({
 }: Props) {
   const [load, setLoad] = useConnections(shared);
   const [start, setStart] = useState<Start | null>(
-    startWith === null ? null : { intent: "connect", slug: startWith.slug, connector: startWith.connector },
+    startWith === null ? null : { intent: "connect", ...startWith },
   );
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from agentzaaheen.core.scheduler import Schedule
 from tools import dashboard
+from tools.dashboard_agent_schedules import AgentScheduleJob
 from tools.dashboard_chain_schedules import ChainSchedules
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -48,6 +49,9 @@ class Switches:
         raise AssertionError("not needed")
 
     async def agent_chains(self, workspace_id: UUID) -> Any:
+        raise AssertionError("not needed")
+
+    async def agent_schedules(self, workspace_id: UUID) -> Any:
         raise AssertionError("not needed")
 
     async def runner(self, model: object) -> Runner:
@@ -96,3 +100,17 @@ def test_without_the_database_or_the_task_worker_there_is_no_schedule_job() -> N
     idle: Any = Idle()
     when = lambda: NOW  # noqa: E731
     assert dashboard._chain_schedules(switches, idle, summaries, directory=directory, clock=when) is None
+
+
+def test_single_agents_schedules_use_the_same_zone_and_board() -> None:
+    switches: Any = Switches()
+    summaries: Any = Summaries()
+    asking: Any = Asking()
+    directory: Any = Directory()
+    when = lambda: NOW  # noqa: E731
+    job = dashboard._agent_schedules(switches, asking, summaries, directory=directory, clock=when)
+    assert isinstance(job, AgentScheduleJob)
+    assert isinstance(done(job._board_source()), Board)
+    assert done(job._zone()).key == "Europe/London"
+    for parts in ((None, asking, summaries), (switches, None, summaries), (switches, asking, None)):
+        assert dashboard._agent_schedules(*parts, directory=directory, clock=when) is None

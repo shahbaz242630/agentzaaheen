@@ -1,10 +1,11 @@
-import { ArrowLeft, ChevronRight, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, CalendarClock, ChevronRight, CircleCheck, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
   ApiError,
   api,
   type AgentOut,
+  type AgentSchedulesOut,
   type AgentStatus,
   type Giving,
   type RoleChoice,
@@ -17,6 +18,7 @@ import {
 import { capWords, centsFrom, money } from "../format";
 import { notDone } from "../outerSignIn";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { AgentScheduleSection, agentScheduleWords } from "./AgentScheduleSection";
 import { AgentTaskBox } from "./AgentTasks";
 import { AgentIcon } from "./agentIcons";
 import { ChainsSection } from "./ChainsSection";
@@ -89,6 +91,8 @@ interface Props {
   // The agent whose page is open (its id), or null for the grid. Left out: the panel keeps it itself.
   agent?: string | null | undefined;
   onAgent?: ((agentId: string | null) => void) | undefined;
+  // Opens the Connect screen for one of this project's services.
+  onConnect?: ((connector: string) => void) | undefined;
   // How often the grid looks again while an agent works (tests make it short).
   pollMs?: number;
 }
@@ -99,13 +103,16 @@ const STATUS_POLL_MS = 10_000;
 // of slim cards, on agents first, then off ones, then a "+" card for each role not added yet. A card opens
 // the agent's own page in the same place (task box, tasks, settings folded away); Back returns to the grid.
 // Going riskier (on, a higher cap) asks Windows Hello to sign that exact change; going safer never does.
-export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, pollMs = STATUS_POLL_MS }: Props) {
+export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onConnect, pollMs = STATUS_POLL_MS }: Props) {
   const [loaded, setLoaded] = useState<Load<WorkspaceAgents>>({ state: "loading" });
   const [roles, setRoles] = useState<RoleChoice[]>([]);
   const [choices, setChoices] = useState<ToolChoice[]>([]);
+  // When agents start by themselves (0077): null until read.
+  const [schedules, setSchedules] = useState<AgentSchedulesOut | "failed" | null>(null);
   const [statuses, setStatuses] = useState<AgentStatus[]>([]);
   const [suggested, setSuggested] = useState<Map<string, string>>(new Map());
   const [problem, setProblem] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [own, setOwn] = useState<string | null>(null);
   // The scout's newest advice (read by its panel below) marks the roles it suggests among the "+" cards.
@@ -140,6 +147,14 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       },
       () => {
         if (live) setChoices([]);
+      },
+    );
+    api.agentSchedules(slug).then(
+      (data) => {
+        if (live) setSchedules(data);
+      },
+      () => {
+        if (live) setSchedules("failed");
       },
     );
     return () => {
@@ -232,40 +247,20 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       ),
     );
 
-  // The scout's Create: each ticked agent is made switched off with no spending (one at a time, so a
-  // failure half way says how many were made), then the workspace cap if one was typed (Windows Hello).
-  async function create(roleIds: string[], cap: number | null): Promise<number> {
-    setBusy(true);
-    setProblem(null);
-    let made = 0;
-    try {
-      let data: WorkspaceAgents | null = null;
-      for (const roleId of roleIds) {
-        data = await api.giveAgent(slug, roleId);
-        made += 1;
+  // The whole project was set up with one approval: read what it changed here.
+  function approved() {
+    setNotice(`${name} is set up. Agents with a schedule start by themselves at their times.`);
+    api.agents(slug).then(
+      (data) => {
         setLoaded({ state: "ready", data });
-      }
-      if (data !== null && cap !== null && cap !== data.cap_minor) {
-        const change = { enabled: data.enabled, cap_minor: cap };
-        setLoaded({
-          state: "ready",
-          data: await withPasskeyIfNeeded(
-            () => api.setWorkspace(slug, change),
-            () => api.workspaceOptions(slug, change),
-            (credential) => api.setWorkspace(slug, change, credential),
-          ),
-        });
-      }
-    } catch (failure) {
-      const part =
-        made === roleIds.length
-          ? `All ${String(made)} agents were made, but the cap was not set. `
-          : `${String(made)} of ${String(roleIds.length)} agents were made. `;
-      setProblem(part + said(failure));
-    } finally {
-      setBusy(false);
-    }
-    return made;
+      },
+      () => {
+        setLoaded({ state: "failed" });
+      },
+    );
+    api.agentSchedules(slug).then(setSchedules, () => {
+      setSchedules("failed");
+    });
   }
 
   if (loaded.state === "loading") return <p className="text-sm text-muted">Loading…</p>;
@@ -289,6 +284,11 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
   const given = new Set(data.agents.map((a) => a.role_id));
   const roleOf = new Map(roles.map((r) => [r.id, r]));
   const statusOf = new Map(statuses.map((s) => [s.agent_id, s]));
+  const startsOf = new Map(
+    schedules === null || schedules === "failed"
+      ? []
+      : schedules.schedules.filter((s) => s.on).map((s) => [s.agent_id, agentScheduleWords(s)]),
+  );
   const open = selected === null ? undefined : data.agents.find((a) => a.id === selected);
 
   const alert = problem !== null && (
@@ -307,6 +307,8 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
           agent={open}
           role={roleOf.get(open.role_id)}
           choices={choices}
+          schedules={schedules}
+          onSchedules={setSchedules}
           busy={busy}
           onBack={() => {
             choose(null);
@@ -329,6 +331,12 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
   return (
     <div className="@container flex flex-col gap-3">
       {alert}
+      {notice !== null && (
+        <p role="status" className="flex gap-2 rounded-md border border-ok-line bg-ok-soft px-3 py-2.5 text-[13px] text-ink">
+          <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={1.8} aria-hidden="true" />
+          {notice}
+        </p>
+      )}
       <WorkspaceLine name={name} data={data} busy={busy} onChange={(change) => void setWorkspace(change)} />
 
       <section aria-labelledby="agent-list">
@@ -347,6 +355,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
                 agent={one}
                 role={roleOf.get(one.role_id)}
                 status={statusOf.get(one.id)}
+                starts={startsOf.get(one.id)}
                 busy={busy}
                 onOpen={() => {
                   choose(one.id);
@@ -376,7 +385,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       <details open={askScout || data.agents.length === 0} className="group rounded-lg border border-line bg-panel shadow-panel">
         <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-4 text-[13.5px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-brand">
           <ChevronRight className="size-4 shrink-0 text-muted transition-transform group-open:rotate-90" aria-hidden="true" />
-          Ask the scout which agents fit {name}
+          Set up {name} with the scout
         </summary>
         <div className="border-t border-line p-3">
           <ScoutPanel
@@ -386,7 +395,9 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
             roles={roles}
             given={given}
             busy={busy}
-            onCreate={create}
+            capMinor={data.cap_minor}
+            onApproved={approved}
+            onConnect={onConnect}
             askNow={askScout}
             onReport={onReport}
           />
@@ -491,13 +502,15 @@ interface CardProps {
   agent: AgentOut;
   role: RoleChoice | undefined;
   status: AgentStatus | undefined;
+  // When it starts by itself, e.g. "Every day at 20:00"; undefined: only when asked.
+  starts: string | undefined;
   busy: boolean;
   onOpen: () => void;
   onSwitch: (change: SwitchChange) => void;
 }
 
 // One agent as a slim card: its name opens its page (the whole card is the target), its switch stays apart.
-function AgentCard({ agent, role, status, busy, onOpen, onSwitch }: CardProps) {
+function AgentCard({ agent, role, status, starts, busy, onOpen, onSwitch }: CardProps) {
   const shown = shownStatus(status);
   return (
     <article className="relative flex w-full flex-col gap-2 rounded-lg border border-line bg-panel px-4 py-3.5 shadow-panel hover:border-line-strong">
@@ -514,6 +527,12 @@ function AgentCard({ agent, role, status, busy, onOpen, onSwitch }: CardProps) {
         </h3>
       </div>
       <p className="line-clamp-2 text-[12.5px] text-muted">{role?.mission ?? "Its role is not in the library any more."}</p>
+      {starts !== undefined && (
+        <p className="flex items-center gap-1.5 text-[12px] text-body">
+          <CalendarClock className="size-3.5 shrink-0 text-muted" strokeWidth={1.8} aria-hidden="true" />
+          {starts}
+        </p>
+      )}
       <div className="mt-auto flex items-center gap-2 pt-1">
         <span className="inline-flex items-center gap-1.5 text-[12px] text-body">
           <span aria-hidden="true" className={`size-2 rounded-full ${TONE[shown.tone]}`} />
@@ -564,6 +583,8 @@ interface PageProps {
   agent: AgentOut;
   role: RoleChoice | undefined;
   choices: ToolChoice[];
+  schedules: AgentSchedulesOut | "failed" | null;
+  onSchedules: (schedules: AgentSchedulesOut) => void;
   busy: boolean;
   onBack: () => void;
   onSwitch: (change: SwitchChange) => void;
@@ -572,9 +593,9 @@ interface PageProps {
   onTake: (tool: { server_id: string; tool: string }) => void;
 }
 
-// The agent's own page, in place of the grid: who it is and its switch, the task box, its tasks, and its
+// The agent's own page, in place of the grid: who it is and its switch, its schedule, the task box, its tasks, and its
 // settings folded away (model, tools, email permission, monthly cap).
-function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onUpdateRole, onGive, onTake }: PageProps) {
+function AgentPage({ slug, agent, role, choices, schedules, onSchedules, busy, onBack, onSwitch, onUpdateRole, onGive, onTake }: PageProps) {
   const update = agent.role_update ?? null;
   // What this agent has now: until it takes the newer copy, that is its old job card's list.
   const adds = new Set(update?.adds);
@@ -614,6 +635,8 @@ function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onUpdat
       </header>
 
       {update !== null && <RoleUpdateCard title={agent.title} update={update} busy={busy} onUpdate={onUpdateRole} />}
+
+      {schedules !== null && <AgentScheduleSection slug={slug} agent={agent} schedules={schedules} onSaved={onSchedules} />}
 
       <AgentTaskBox slug={slug} agent={agent} />
 

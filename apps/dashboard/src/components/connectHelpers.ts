@@ -11,7 +11,10 @@ import {
 
 import {
   ApiError,
+  api,
   type ConnectGuide,
+  type ConnectInput,
+  type ConnectResult,
   type Level,
   type Use,
   type ConnectService,
@@ -20,7 +23,7 @@ import {
   type OAuthReturn,
 } from "../api";
 import { connectProblem } from "../format";
-import { PASSKEY_PROBLEM, PasskeyProblem } from "../passkey";
+import { PASSKEY_PROBLEM, PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
 import { reason } from "./RegistrySwitch";
 import type { ChipTone } from "./ui/controlStyles";
 
@@ -126,9 +129,20 @@ export interface Start {
   intent: Intent;
   slug: string | null;
   connector: string | null;
+  // Settings already known (the repository picked in Add a project), filled in for the person to see.
+  settings?: Record<string, string> | undefined;
 }
 
 export type Load<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "failed"; why: string };
+
+// Connect one service to one project: the server asks for Windows Hello, which signs exactly this change.
+export function connectWithPasskey(slug: string, connector: string, input: ConnectInput): Promise<ConnectResult> {
+  return withPasskeyIfNeeded(
+    () => api.connect(slug, connector, input),
+    () => api.connectOptions(slug, connector, input),
+    (credential) => api.connect(slug, connector, input, credential),
+  );
+}
 
 // What went wrong, in plain words: our `connect.*` words first, then the passkey's and the switches' own.
 export function connectSaid(failure: unknown): string {

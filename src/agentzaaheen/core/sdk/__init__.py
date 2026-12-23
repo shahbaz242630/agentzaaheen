@@ -136,6 +136,7 @@ from agentzaaheen.core.sdk.models import (
 )
 from agentzaaheen.core.sdk.pieces import PieceListener, heard, listening, pieces_to, restarted
 from agentzaaheen.core.sdk.repo_files import (
+    MAX_DOCUMENTS,
     MAX_FILE_BYTES,
     MAX_FILE_CHARS,
     MAX_PATHS,
@@ -144,6 +145,7 @@ from agentzaaheen.core.sdk.repo_files import (
     RepoFile,
     is_plain_path,
     is_secret_path,
+    pick_documents,
     pick_files,
 )
 from agentzaaheen.core.sdk.repo_profile import (
@@ -218,6 +220,7 @@ __all__ = [
     "KNOWN_CODES",
     "LOG_EVENTS",
     "MAX_CODE_BYTES",
+    "MAX_DOCUMENTS",
     "MAX_FILE_BYTES",
     "MAX_FILE_CHARS",
     "MAX_LANGUAGES",
@@ -366,6 +369,7 @@ __all__ = [
     "owned_by",
     "owner_of",
     "pick_code",
+    "pick_documents",
     "pick_files",
     "pick_manifests",
     "pieces_to",

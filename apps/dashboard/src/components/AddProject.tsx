@@ -26,13 +26,20 @@ function said(failure: unknown): string {
   return (code && REASON[code]) ?? notDone(code);
 }
 
+export interface Added {
+  slug: string;
+  name: string;
+  repo: string | null;
+}
+
 interface Props {
-  // The project was added: read the workspace list again and open it.
-  onAdded: (slug: string) => void;
+  // The project was added, with the repository it reads (null: none): connect that, then open it.
+  onAdded: (added: Added) => void;
 }
 
 // "+ Add a project" on the Board (F17 slice 5a): a name and, if wanted, one repository the token covers.
-// Nothing in a new project runs or spends, so no Windows Hello here; the scout and agents come next.
+// Nothing in a new project runs or spends, so no Windows Hello here. With a repository, connecting GitHub for it
+// comes next (ConnectRepository, signed by the owner), then the scout and agents.
 export function AddProject({ onAdded }: Props) {
   const [open, setOpen] = useState(false);
   if (!open) {
@@ -85,9 +92,10 @@ function AddProjectForm({ onClose, onAdded }: Props & { onClose: () => void }) {
   function submit() {
     setBusy(true);
     setProblem(null);
-    api.addProject(name, repo === "" ? null : repo).then(
+    const picked = repo === "" ? null : repo;
+    api.addProject(name, picked).then(
       (added) => {
-        onAdded(added.slug);
+        onAdded({ ...added, repo: picked });
       },
       (failure: unknown) => {
         setProblem(said(failure));

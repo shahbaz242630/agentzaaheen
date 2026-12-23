@@ -51,7 +51,7 @@ describe("adding a project", () => {
     await userEvent.type(screen.getByLabelText("Project name"), "Shop");
     await userEvent.selectOptions(await screen.findByLabelText("GitHub repository (read-only)"), "owner/shop");
     await userEvent.click(screen.getByRole("button", { name: "Add project" }));
-    expect(onAdded).toHaveBeenCalledWith("shop");
+    expect(onAdded).toHaveBeenCalledWith({ slug: "shop", name: "Shop", repo: "owner/shop" });
     expect(posted(fetch)).toEqual([{ path: "/api/workspaces", body: { name: "Shop", repo: "owner/shop" } }]);
   });
 
@@ -73,7 +73,7 @@ describe("adding a project", () => {
     expect(screen.queryByLabelText("GitHub repository (read-only)")).toBeNull();
     await userEvent.type(screen.getByLabelText("Project name"), "Notes");
     await userEvent.click(screen.getByRole("button", { name: "Add project" }));
-    expect(onAdded).toHaveBeenCalledWith("notes");
+    expect(onAdded).toHaveBeenCalledWith({ slug: "notes", name: "Notes", repo: null });
     expect(posted(fetch)[0]?.body).toEqual({ name: "Notes", repo: null });
   });
 

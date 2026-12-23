@@ -57,7 +57,8 @@ DOORS = {
     "tools/dashboard_names.py",
     # GitHub keys (G25): the workspace's own GitHub connection, for the one workspace a read is for (from
     # the server's own list for product documents and the repository list, or the API door's address for
-    # "Built with").
+    # "Built with"). Also each other active workspace's, one at a time from the server's own list, to find the
+    # key that covers a new project's repository: only for the owner's signed connect (S1a).
     "tools/dashboard_github_keys.py",
     # The runner: the workspace comes from the job's own saved record (with may_run), never from the run.
     "src/agentzaaheen/core/runner/run.py",
@@ -88,6 +89,13 @@ DOORS = {
     # Agent chains (ADR-049 slice b): the workspace comes from the API door's address; a chain, its steps'
     # agents and its runs' tasks are read and kept only behind that workspace's wall.
     "src/agentzaaheen/core/policy/chains.py",
+    # A single agent's own schedule (0077): the workspace comes from the API door's address; a schedule
+    # and the agent it is for are read and kept only behind that workspace's wall.
+    "src/agentzaaheen/core/policy/agent_schedules.py",
+    # A project's approved setup (0078): the workspace comes from the API door's address; the approved brief
+    # and documents are kept, and read for that same workspace's agents and knowledge, behind its wall.
+    "src/agentzaaheen/core/policy/project_setup.py",
+    "tools/dashboard_setup.py",
     # Chain results and their Board reviews (ADR-049 slice d): the workspace comes from the API door's
     # address; a review, its chain, task and answers are read, and a decision kept, only behind that wall.
     "src/agentzaaheen/core/policy/chain_results.py",

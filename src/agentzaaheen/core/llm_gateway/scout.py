@@ -23,6 +23,13 @@ and says what it changed:
 - extra providers the model suggests must cite a real file, and are dropped if
   code already found them; they are shown as suggestions, never as found.
 
+It also writes the project's **brief** (what it is, who it is for, what it
+does), which its agents will read once a person has approved the setup: until
+then it is a draft from untrusted files. Code cleans and caps it, drops one
+that holds anything like a key, and adds what code itself found (languages,
+services). Which documents tell about the product is code's own choice
+(:func:`~agentzaaheen.core.sdk.pick_documents`), never the model's.
+
 An answer that is not a JSON object of that shape is refused with a reason,
 never repaired or guessed (:class:`ScoutError`).
 """
@@ -38,14 +45,19 @@ from pathlib import PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agentzaaheen.core.sdk import Language, RepoBundle, RepoProfile
+from agentzaaheen.core.sdk import Language, RepoBundle, RepoProfile, contains_secret, pick_documents
+from agentzaaheen.core.sdk.repo_files import MAX_DOCUMENTS
 
 MAX_PATHS_SHOWN = 300  # paths listed in the prompt (shallowest first); every path counts for checking
 MAX_REASON = 400
 MAX_SUMMARY = 600
 MAX_CITED = 5  # files kept per role
 MAX_SUGGESTED = 5  # extra providers kept
-SCOUT_TOKENS = 1800  # the longest answer the model may write
+MAX_BRIEF_PART = 500  # characters of "what it is" and of "who it is for"
+MAX_BRIEF_POINTS = 6  # things the product does
+MAX_BRIEF_POINT = 160
+MAX_BRIEF = 2_500  # the whole brief, code's facts included
+SCOUT_TOKENS = 2200  # the longest answer the model may write
 SCOUT_TEMPERATURE = 0.1
 _PROVIDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .&()+/-]{0,59}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -65,10 +77,15 @@ If you are not sure, do not recommend the role and say what is missing.
 Cite only paths that appear in the repository listing, exactly as written.
 Answer with ONE JSON object and nothing else, in this shape:
 {"summary": "two or three sentences on what the project is",
+ "brief": {"what": "what the product is, in plain words, two or three sentences",
+           "who": "who it is for, one or two sentences",
+           "does": ["one thing it does for its users", "..."]},
  "roles": [{"role": "<role id from the list>", "recommend": true or false,
             "reason": "one or two sentences", "files": ["<path>", "..."]}],
  "extra_providers": [{"name": "<outside service not in the facts>", "files": ["<path>"]}]}
-Give one entry in "roles" for every role in the list."""
+Give one entry in "roles" for every role in the list.
+The brief is read by the people and agents who work on this product: describe the product, never
+the code, and leave out ("") anything the repository does not say."""
 
 ANSWER_FORMAT = SYSTEM_PROMPT.split("Answer with ONE JSON object", 1)[1]
 # What the scout runs, as one fingerprint: a run record names exactly these instructions (F11).
@@ -128,6 +145,9 @@ class ScoutReport(_Shape):
     not_reviewed: tuple[str, ...]  # library roles the model gave no answer for
     suggested_providers: tuple[ProviderHint, ...] = Field(max_length=MAX_SUGGESTED)
     notes: tuple[str, ...]  # plain English, written by code
+    # Both empty in advice saved before 23 Dec 2026. A draft until a person approves the setup.
+    brief: str = Field(default="", max_length=MAX_BRIEF)
+    documents: tuple[str, ...] = Field(default=(), max_length=MAX_DOCUMENTS)  # picked by code
 
 
 def scout_messages(
@@ -185,13 +205,40 @@ def check_answer(
             advice[role_id] = checked
     ordered = tuple(advice[r.id] for r in roles if r.id in advice)
     suggested = _providers(data.get("extra_providers"), listed, profile)
+    brief, brief_notes = _brief(data.get("brief"), summary, profile)
     return ScoutReport(
         summary=_text(summary, MAX_SUMMARY),
         roles=ordered,
         not_reviewed=tuple(r.id for r in roles if r.id not in advice),
         suggested_providers=suggested,
-        notes=_notes(ordered, unknown, broken),
+        notes=(*_notes(ordered, unknown, broken), *brief_notes),
+        brief=brief,
+        documents=pick_documents(bundle.paths),
     )
+
+
+def _brief(given: object, summary: str, profile: RepoProfile | None) -> tuple[str, tuple[str, ...]]:
+    """The project's draft brief and what code changed: the model's words cleaned, then code's facts."""
+    parts = given if isinstance(given, dict) else {}
+    what, who, does = parts.get("what"), parts.get("who"), parts.get("does")
+    notes: list[str] = []
+    if not isinstance(what, str) or not what.strip():
+        what = summary
+        notes.append("The scout did not write what the product is, so the brief uses its summary.")
+    lines = [f"What it is: {_text(what, MAX_BRIEF_PART)}"]
+    if isinstance(who, str) and who.strip():
+        lines.append(f"Who it is for: {_text(who, MAX_BRIEF_PART)}")
+    points = [p for p in does if isinstance(p, str) and p.strip()] if isinstance(does, list) else []
+    if points:
+        lines.append("What it does:")
+        lines += [f"- {_text(p, MAX_BRIEF_POINT)}" for p in points[:MAX_BRIEF_POINTS]]
+    if contains_secret("\n".join(lines)):
+        return "", ("The brief held something that looks like a key or password, so it was dropped.",)
+    if profile is not None and profile.languages:
+        lines.append(f"Built with: {', '.join(lang.name for lang in profile.languages[:5])}.")
+    if profile is not None and profile.providers:
+        lines.append(f"Services it uses: {', '.join(p.name for p in profile.providers[:20])}.")
+    return "\n".join(lines)[:MAX_BRIEF], tuple(notes)
 
 
 def _object(answer: str) -> dict[str, object]:

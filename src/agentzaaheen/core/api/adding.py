@@ -5,7 +5,9 @@ cover (each GitHub connection's in the vault, and the key given at start;
 G25), each marked if a workspace already reads it, so the Board offers only
 repositories Agent Zaaheen can read. ``POST /api/workspaces`` adds a workspace from a
 name and (optionally) one of those repositories. No Windows Hello: a new
-workspace has no agents, is switched off and has no cap. After adding, the
+workspace has no agents, is switched off and has no cap. Its repository is only
+saved here: reading it needs a GitHub connection of its own, which the page asks
+for next (``use_saved_key``, signed by the owner). After adding, the
 workspace directory is read again, so the new address answers at once.
 """
 
