@@ -158,7 +158,7 @@ def test_connections_that_could_not_be_checked_are_not_called_missing() -> None:
         assert "No payment service" not in text
     text = ask(card("paddle"), statuses=broken)
     assert "MRR: USD 100.00" in text
-    assert "Whether Stripe is connected could not be checked" in text
+    assert "Whether Stripe or RevenueCat is connected could not be checked" in text
 
 
 @pytest.mark.parametrize(
