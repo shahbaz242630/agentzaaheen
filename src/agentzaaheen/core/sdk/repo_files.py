@@ -37,7 +37,7 @@ _PLAIN = re.compile(r"[^\x00-\x1f\x7f\\]{1,400}")
 MAX_PATHS = 5000  # paths kept in a bundle; more are counted, not listed
 MAX_FILES = 20  # files read
 MAX_FILE_CHARS = 6000  # characters kept from one file
-MAX_TOTAL_CHARS = 24000  # characters kept from all files (about 6k tokens; the path list is extra)
+MAX_TOTAL_CHARS = 16000  # characters kept from all files (about 4k tokens; the path list is extra)
 MAX_FILE_BYTES = 200_000  # larger files are not read at all
 
 # ADR-040: secrets are refused by default, not just hidden. Matched against the file name.

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from agentzaaheen.core.llm_gateway import ChatModel
 from agentzaaheen.core.sdk import ModelUsage, get_logger, say, usage_to
@@ -116,6 +116,32 @@ class Shape[T](Protocol):
         ...
 
 
+@runtime_checkable
+class JsonShape(Protocol):
+    """A shape that is one JSON object: ``schema`` says which, so a server that can is held to it."""
+
+    @property
+    def schema(self) -> Mapping[str, object]:
+        """The JSON Schema of the answer. The shape's own check is still what decides."""
+        ...
+
+
+@runtime_checkable
+class JsonModel(Protocol):
+    """A model whose server can be held to a JSON Schema (``core.net.ModelClient``)."""
+
+    async def chat_json(
+        self,
+        messages: Sequence[Mapping[str, str]],
+        schema: Mapping[str, object],
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> str:
+        """The assistant's reply text, in the shape of ``schema``."""
+        ...
+
+
 class CheckedModel:
     """The model as an agent sees it: it can only ask for an answer in a shape."""
 
@@ -144,7 +170,12 @@ class CheckedModel:
         for attempt in range(1, MAX_RETRIES + 2):
             self.attempts += 1
             with usage_to(self):
-                text = await self._model.chat(talk, max_tokens=max_tokens, temperature=temperature)
+                if isinstance(shape, JsonShape) and isinstance(self._model, JsonModel):
+                    text = await self._model.chat_json(
+                        talk, shape.schema, max_tokens=max_tokens, temperature=temperature
+                    )
+                else:
+                    text = await self._model.chat(talk, max_tokens=max_tokens, temperature=temperature)
             try:
                 return shape.check(text)
             except ShapeRefusal as refusal:
