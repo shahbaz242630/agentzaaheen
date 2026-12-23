@@ -337,6 +337,28 @@ function Advice({ report, finishedAt, roles, given, busy, made, canAsk, onAsk, o
         </ul>
       )}
 
+      {report.brief !== "" && (
+        <section aria-labelledby={`${ids}-brief`} className="rounded-md border border-line bg-raised p-3">
+          <h3 id={`${ids}-brief`} className="text-sm font-semibold text-ink">
+            Draft project brief
+          </h3>
+          <p className="mb-2 text-xs text-muted">Written by the scout from the repository. Agents do not use it yet.</p>
+          <p className="text-[13px] whitespace-pre-line text-ink">{report.brief}</p>
+        </section>
+      )}
+      {report.documents.length > 0 && (
+        <section aria-labelledby={`${ids}-docs`}>
+          <h3 id={`${ids}-docs`} className="text-sm font-semibold text-ink">
+            Product documents found
+          </h3>
+          <ul className="mt-1 flex flex-col gap-0.5 text-[13px] break-all text-muted">
+            {report.documents.map((path) => (
+              <li key={path}>{path}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {made !== null && (
         <p role="status" className="flex gap-2 rounded-md border border-ok-line bg-ok-soft px-3 py-2.5 text-[13px] text-ink">
           <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={1.8} aria-hidden="true" />

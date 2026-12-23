@@ -13,8 +13,10 @@ from agentzaaheen.core.sdk import (
     RepoBundle,
     RepoFile,
     is_secret_path,
+    pick_documents,
     pick_files,
 )
+from agentzaaheen.core.sdk.repo_files import MAX_DOCUMENTS
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
 
@@ -114,3 +116,33 @@ def test_a_bundle_that_breaks_a_rule_is_refused(change: dict[str, object]) -> No
 def test_a_file_path_must_be_plain(path: str) -> None:
     with pytest.raises(ValidationError):
         RepoFile(path=path, text="", cut=False)
+
+
+# ---- the product documents code picks for a project's knowledge
+
+
+def test_the_product_documents_are_picked_most_telling_first() -> None:
+    paths = [
+        "src/app.ts", "site/src/pages/security.astro", "docs/pricing.md", "Shop_BRD_v1.0.md", "README.md",
+        "site/src/pages/index.astro", "docs/notes.md",
+    ]  # fmt: skip
+    assert pick_documents(paths) == (
+        "README.md", "Shop_BRD_v1.0.md", "docs/pricing.md",
+        "site/src/pages/index.astro", "site/src/pages/security.astro",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/handoffs/product.md", "docs/internal/overview.md", "docs/security-guide.md", "CHANGELOG.md",
+        "requirements.txt", "secrets/product.md", "node_modules/x/README.md", "../product.md",
+        "tests/pages/index.md", "docs/product.pdf",
+    ],
+)  # fmt: skip
+def test_working_notes_secrets_and_other_files_are_never_picked(path: str) -> None:
+    assert pick_documents([path]) == ()
+
+
+def test_only_so_many_documents_are_picked() -> None:
+    assert len(pick_documents([f"docs/guide-{i}.md" for i in range(40)])) == MAX_DOCUMENTS

@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 import pytest
 
 from agentzaaheen.core.llm_gateway.scout import (
+    MAX_BRIEF,
+    MAX_BRIEF_POINTS,
     MAX_CITED,
     MAX_PATHS_SHOWN,
     MAX_REASON,
@@ -52,7 +54,8 @@ PROFILE = RepoProfile(
 
 
 def answer(*roles: object, **extra: object) -> str:
-    return json.dumps({"summary": "A small shop.", "roles": list(roles), **extra})
+    given = {"summary": "A small shop.", "brief": {"what": "A small shop."}, "roles": list(roles)}
+    return json.dumps(given | extra)
 
 
 def role(role_id: str, recommend: bool, *files: object, reason: str = "Because.") -> dict[str, object]:
@@ -209,3 +212,45 @@ def test_an_unusable_answer_is_refused_with_a_reason_never_guessed(text: str, co
         check(text)
     assert caught.value.code == code
     assert text not in str(caught.value)
+
+
+# ---- the draft brief, and the documents code picks
+
+
+def test_the_brief_is_cleaned_and_ends_with_what_code_found() -> None:
+    report = check(
+        answer(brief={"what": "An online\x07 shop.", "who": "Small sellers.", "does": ["Takes orders", 3]})
+    )
+    assert report.brief == (
+        "What it is: An online shop.\nWho it is for: Small sellers.\nWhat it does:\n- Takes orders\n"
+        "Built with: TypeScript, CSS.\nServices it uses: Stripe."
+    )
+    assert report.notes == ()
+    assert report.documents == ("README.md",)
+
+
+@pytest.mark.parametrize("given", [None, "a shop", {}, {"what": " ", "who": 4, "does": "x"}])
+def test_without_a_usable_brief_the_summary_is_used_and_said(given: object) -> None:
+    report = check(answer(brief=given))
+    assert report.brief.startswith("What it is: A small shop.\nBuilt with:")
+    assert report.notes == ("The scout did not write what the product is, so the brief uses its summary.",)
+
+
+def test_a_brief_that_holds_a_key_is_dropped() -> None:
+    report = check(answer(brief={"what": "Use ghp_" + "a1B2" * 9 + " to sign in."}))
+    assert report.brief == ""
+    assert "looks like a key" in report.notes[-1]
+
+
+def test_a_long_brief_is_capped_and_needs_no_profile() -> None:
+    long = {"what": "a " * 900, "who": "b " * 900, "does": ["c " * 300] * 20}
+    report = check_answer(answer(brief=long), BUNDLE, None, ROLES)
+    assert len(report.brief) <= MAX_BRIEF
+    assert report.brief.count("\n- ") == MAX_BRIEF_POINTS
+    assert "Built with" not in report.brief
+
+
+def test_advice_saved_before_briefs_still_reads() -> None:
+    old = check(answer()).model_dump(mode="json")
+    del old["brief"], old["documents"]
+    assert ScoutReport.model_validate(old).brief == ""

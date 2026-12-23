@@ -14,6 +14,8 @@ through the Folder Bridge later, ADR-040):
   ``.env`` files, databases, backups, vendored folders).
 - :func:`pick_files`: which files the scout reads, in order, within
   :data:`MAX_FILES`.
+- :func:`pick_documents`: which files say what the product is, for the
+  project's knowledge (code picks them; nobody writes a list by hand).
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from typing import Annotated
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from agentzaaheen.core.sdk.code import REPO_PATTERN
+from agentzaaheen.core.sdk.docs import is_doc
 
 _BRANCH = r"^[A-Za-z0-9._/-]{1,255}$"  # as in RepoHealth
 _PLAIN = re.compile(r"[^\x00-\x1f\x7f\\]{1,400}")
@@ -65,6 +68,23 @@ _CODE_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".py", ".swift", ".kt"
 _MANIFEST_DEPTH = 2  # a manifest counts up to two folders down (apps/web/package.json)
 _MAX_WORKFLOWS = 4
 _MAX_SIGNALS = 6
+
+MAX_DOCUMENTS = 12  # product documents picked for a project's knowledge
+# Files whose names say they describe the product, wherever they are.
+_PRODUCT_DOC = re.compile(
+    r"(?:^|[^a-z])(?:brd|prd|product|overview|about|features?|pricing|faq|guide|vision|brief)(?:[^a-z]|$)",
+    re.IGNORECASE,
+)
+# A website's own pages: what the customers read.
+_SITE_PAGES = re.compile(r"(?:^|/)(?:src/)?(?:pages|content)/", re.IGNORECASE)
+# Working notes, never customer-facing: a folder with one of these words is not looked in, and a document
+# outside the website's pages is not picked by such a name (a public "security" page is for customers).
+_INTERNAL_DOC = re.compile(
+    r"(?:^|[^a-z])(?:hand-?offs?|internal|security|threat|incidents?|archive|changelog|contributing|licen[cs]e"
+    r"|todo|adr|decisions?|runbooks?|tests?|fixtures?|templates?|vendor|third[-_ ]?party"
+    r"|code[-_ ]of[-_ ]conduct)(?:[^a-z]|$)",
+    re.IGNORECASE,
+)
 
 
 def is_plain_path(path: str) -> bool:
@@ -162,6 +182,27 @@ def pick_files(paths: Sequence[str]) -> list[str]:
         _MAX_SIGNALS,
     )
     return picked
+
+
+def pick_documents(paths: Sequence[str]) -> tuple[str, ...]:
+    """The files that say what the product is, most telling first, at most :data:`MAX_DOCUMENTS`.
+
+    The main README, then documents named for the product (a brief, pricing, an FAQ), then the
+    website's own pages. Secret files and working notes (handoffs, security, decisions) never.
+    """
+    usable = [
+        p for p in paths
+        if is_plain_path(p) and is_doc(p) and not is_secret_path(p)
+        and not _INTERNAL_DOC.search(p.rpartition("/")[0])
+    ]  # fmt: skip
+    by_depth = sorted(usable, key=lambda p: (p.count("/"), p.lower()))
+    readme = [p for p in by_depth if p.count("/") == 0 and _named(p.upper(), ("README.*",))]
+    product = [
+        p for p in by_depth
+        if _PRODUCT_DOC.search(PurePosixPath(p).stem) and not _INTERNAL_DOC.search(PurePosixPath(p).stem)
+    ]  # fmt: skip
+    pages = [p for p in by_depth if _SITE_PAGES.search(p)]
+    return tuple(dict.fromkeys([*readme, *product, *pages]))[:MAX_DOCUMENTS]
 
 
 def _named(path: str, patterns: Sequence[str]) -> bool:
