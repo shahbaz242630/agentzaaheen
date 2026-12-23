@@ -1097,7 +1097,7 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         "List only links a claim uses, at most "
         f"{MAX_SOURCES}. Never write a link in the answer text: links go only on the sources line.\n"
         "Numbers from your own tools have no link: end each line that has them with the place they came "
-        "from, in brackets, like (GitHub) for github.read; for revenue.read, the payment service it named. "
+        "from, in brackets, like (GitHub); for revenue, name the payment service itself, like (Stripe). "
         "When something changed, give the number it started from and the number it is now, "
         "each with its date, not only a percentage.\n"
         "When you list plans, prices or options from a page, include every one it shows, or say which you "
