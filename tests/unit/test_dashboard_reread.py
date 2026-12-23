@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -209,3 +210,17 @@ def test_the_dashboard_says_what_it_reads_again(
     assert card(apps[0], "zaaheen", "github")["freshness"] == "alert"
     asyncio.run(started[0].round())
     assert card(apps[0], "zaaheen", "github")["freshness"] == "fresh"
+
+
+_LEFT_RUNNING: list[threading.Thread] = []
+
+
+def test_a_reader_left_running_by_a_test() -> None:
+    _LEFT_RUNNING.append(HourlyReads([]).start())  # never stopped here, as the dashboard's own tests leave it
+    assert _LEFT_RUNNING[0].is_alive()
+
+
+def test_is_stopped_when_that_test_ends() -> None:
+    for thread in _LEFT_RUNNING:
+        thread.join(5)
+        assert not thread.is_alive()
