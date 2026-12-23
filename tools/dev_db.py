@@ -7,8 +7,8 @@ Commands:
     status                  say whether it is running
 
 Safety, because other projects run containers on the same Docker:
-    - It only ever touches containers named ``agentzaaheen-dev-db`` (or ``-2``, ``-3``: the extra
-      ones ``tools.test_shards`` uses) that also carry our label. Anything else is left alone.
+    - It only ever touches containers named ``agentzaaheen-dev-db`` (or ``-2`` to ``-4``: the ones
+      ``tools.test_shards`` starts and removes) that also carry our label. Anything else is left alone.
     - It refuses to start when Docker has less than ``MIN_FREE_MB`` free, and is
       capped at ``MEMORY_LIMIT_MB`` so it can never starve another project.
     - It listens on 127.0.0.1 only, with a random password, a read-only root

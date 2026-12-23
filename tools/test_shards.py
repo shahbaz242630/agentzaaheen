@@ -2,10 +2,11 @@
 
     uv run python -m tools.test_shards
 
-Part 1 is every test that needs no database. The database tests are split over up to ``DB_PARTS`` parts, and
-each has a throwaway Postgres of its own: their set-up drops server-wide roles, so two parts can never share
-one. When Docker is short of memory there are fewer database parts, never fewer tests. Each part's output is
-kept in ``.pytest_cache/shards/``; the coverage of all parts is joined into ``coverage.json``.
+The database tests are split over up to ``DB_PARTS`` parts, each with a throwaway Postgres of its own: their
+set-up drops server-wide roles, so two parts can never share one. When Docker is short of memory there are
+fewer database parts, never fewer tests. The other tests are ``PLAIN_PARTS`` parts, and at most ``AT_ONCE``
+parts run at a time, so the laptop keeps memory for other work. Each part's output is kept in
+``.pytest_cache/shards/``; the coverage of all parts is joined into ``coverage.json``.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from tools import dev_db
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PARTS = 3
+PLAIN_PARTS = 8
+AT_ONCE = 7
 OUTPUT = Path(".pytest_cache") / "shards"
 _SKIP = ("tests/gate_proofs/fixtures/",)
 _TAIL_LINES = 60
@@ -57,33 +60,33 @@ def split(files: Sequence[tuple[str, int]], parts: int) -> list[tuple[str, ...]]
 
 
 def plan(files: Sequence[tuple[str, int]], databases: Sequence[str | None]) -> list[Part]:
-    """One part without a database, then one part per database."""
+    """One part per database first (they take longest), then the parts that need none."""
     with_db = [item for item in files if item[0].startswith("tests/integration/")]
-    without = tuple(name for name, _ in files if not name.startswith("tests/integration/"))
-    parts = [Part("no-database", without)] if without else []
-    shares = split(with_db, len(databases))
-    return parts + [
-        Part(f"database-{number}", share, url)
-        for number, (share, url) in enumerate(zip(shares, databases, strict=False), start=1)
+    without = [item for item in files if not item[0].startswith("tests/integration/")]
+    shares = zip(split(with_db, len(databases)), databases, strict=False)
+    return [
+        *(Part(f"database-{number}", share, url) for number, (share, url) in enumerate(shares, start=1)),
+        *(
+            Part(f"plain-{number}", share)
+            for number, share in enumerate(split(without, PLAIN_PARTS), start=1)
+        ),
     ]
 
 
 def start_databases(wanted: int) -> list[str | None]:
-    """The usual dev database, plus extra ones while there is memory. Without the usual one: no extras."""
-    urls: list[str | None] = [dev_db.admin_url()]
-    if urls[0] is None:
-        return urls
-    for number in range(2, wanted + 1):
+    """Databases only this run uses, while there is memory; with none, the usual dev database if it is up."""
+    urls: list[str | None] = []
+    for number in range(2, wanted + 2):
         name, port = dev_db.side_by_side(number)
         if dev_db.up(name=name, port=port) != dev_db.EXIT_OK:
             break
         urls.append(dev_db.admin_url(name=name, port=port))
-    return urls
+    return urls or [dev_db.admin_url()]
 
 
-def stop_extra_databases(wanted: int) -> None:
-    """Remove the extra databases this tool may have started; the usual one stays."""
-    for number in range(2, wanted + 1):
+def stop_databases(wanted: int) -> None:
+    """Remove the databases this tool may have started; the usual one stays."""
+    for number in range(2, wanted + 2):
         dev_db.down(name=dev_db.side_by_side(number)[0])
 
 
@@ -100,12 +103,16 @@ def start(part: Part) -> subprocess.Popen[bytes]:
 
 
 def run_parts(parts: Sequence[Part]) -> bool:
-    """Run every part at the same time and say how each one ended. True when all passed."""
+    """Run the parts, at most ``AT_ONCE`` at a time, and say how each one ended. True when all passed."""
     began = time.monotonic()
-    running = {part.name: start(part) for part in parts}
+    waiting = list(parts)
+    running: dict[str, subprocess.Popen[bytes]] = {}
     passed = True
     try:
-        while running:
+        while waiting or running:
+            while waiting and len(running) < AT_ONCE:
+                part = waiting.pop(0)
+                running[part.name] = start(part)
             for name, process in list(running.items()):
                 code = process.poll()
                 if code is None:
@@ -152,7 +159,7 @@ def main() -> int:
             print(f"tests: {part.name}: {len(part.files)} files", flush=True)
         passed = run_parts(parts)
     finally:
-        stop_extra_databases(DB_PARTS)
+        stop_databases(DB_PARTS)
     return 0 if passed and join_coverage(parts) else 1
 
 
