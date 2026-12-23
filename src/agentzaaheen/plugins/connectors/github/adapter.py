@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from agentzaaheen.core.sdk import REPO_PATTERN, JsonGetter, RepoHealth, SourceError, SourceErrorCode
 from agentzaaheen.plugins.connectors.github import mapping
+from agentzaaheen.plugins.connectors.github.jobs import unstarted
 from agentzaaheen.plugins.connectors.github.mapping import Json
 
 BASE_URL = "https://api.github.com"
@@ -26,9 +27,6 @@ API_HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": 
 
 # Enough to hold the latest run of every workflow on the main branch.
 RUNS_PER_PAGE = "50"
-JOBS_PER_PAGE = "100"
-# Failed runs whose jobs are looked at in one read; any beyond these simply count as failed.
-MAX_FAILED_LOOKS = 5
 
 
 class GitHubSource:
@@ -61,7 +59,8 @@ class GitHubSource:
                 f"/repos/{self._repo}/actions/runs", {"branch": branch, "per_page": RUNS_PER_PAGE}
             )
             runs = mapping.objects(page.get("workflow_runs"), "workflow_runs")
-            built = mapping.build(runs, self._repo, await self._unstarted(runs))
+            stuck = await unstarted(self._http, self._repo, mapping.our_newest(runs, self._repo))
+            built = mapping.build(runs, self._repo, stuck)
             return RepoHealth(
                 source=mapping.SOURCE,
                 repo=self._repo,
@@ -82,21 +81,6 @@ class GitHubSource:
         except SourceError as exc:
             exc.at("read github data")
             raise
-
-    async def _unstarted(self, runs: list[Json]) -> set[int]:
-        """The failed runs whose checks never got a machine. Jobs we cannot read leave a run failed."""
-        found: set[int] = set()
-        for run_id in mapping.failed_runs(runs, self._repo)[:MAX_FAILED_LOOKS]:
-            try:
-                page = await self._get(
-                    f"/repos/{self._repo}/actions/runs/{run_id}/jobs",
-                    {"filter": "latest", "per_page": JOBS_PER_PAGE},
-                )
-                if mapping.never_started(page):
-                    found.add(run_id)
-            except SourceError:
-                continue
-        return found
 
     async def _search(self, kind: str) -> Json:
         query = {"q": f"repo:{self._repo} {kind} is:open", "per_page": "1"}

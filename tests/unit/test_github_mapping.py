@@ -224,7 +224,6 @@ def test_a_run_that_never_started_is_neither_a_failure_nor_a_pass() -> None:
     stuck = run(1, 101, HEAD_SHA, created=at(11), updated=at(11, 5), conclusion="failure")
     passed = run(2, 102, HEAD_SHA, created=at(11), updated=at(11, 6))
     broken = run(3, 103, HEAD_SHA, created=at(11), updated=at(11, 7), conclusion="failure")
-    assert mapping.failed_runs([stuck, passed, broken], REPO) == [1, 3]
     assert mapping.build([stuck, passed], REPO, {1}) == mapping.Build(
         BuildState.INCONCLUSIVE, HEAD_SHA, 0, when(11, 6), 1
     )

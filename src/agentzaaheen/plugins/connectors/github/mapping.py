@@ -162,10 +162,9 @@ def result(run: Json) -> CheckResult:
     raise SourceError(SourceErrorCode.UNKNOWN_VALUE, "github sent a run conclusion we do not know")
 
 
-def failed_runs(runs: Iterable[Json], repo: str) -> list[int]:
-    """The ids of our newest runs GitHub calls a failure: their jobs say whether a check really failed."""
-    latest = newest_runs(run for run in runs if _ours(run, repo))
-    return [count(run, "id") for run in latest if run.get("conclusion") == "failure"]
+def our_newest(runs: Iterable[Json], repo: str) -> list[Json]:
+    """Each workflow's newest run of ours: the runs that decide the main branch's build."""
+    return newest_runs(run for run in runs if _ours(run, repo))
 
 
 def never_started(page: Json) -> bool:
@@ -193,7 +192,7 @@ def build(runs: Sequence[Json], repo: str, unstarted: Collection[int] = ()) -> B
     ``unstarted`` are runs whose checks never got a machine (:func:`never_started`): not a
     failure, but not a pass either, so one of them leaves the build inconclusive.
     """
-    latest = newest_runs(run for run in runs if _ours(run, repo))
+    latest = our_newest(runs, repo)
     if not latest:
         return Build(BuildState.NONE, None, 0, None)
     head = commit(max(latest, key=_order), "head_sha")

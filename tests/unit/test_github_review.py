@@ -84,6 +84,7 @@ class World:
         }
         self.runs: list[Any] = [_run(1)]
         self.runs_answer: httpx.Response | None = None  # instead of the runs
+        self.jobs: dict[int, list[Any]] = {}
         self.seen: list[str] = []
 
     def serve(self, request: httpx.Request) -> httpx.Response:
@@ -96,6 +97,9 @@ class World:
         if path == f"/repos/{REPO}/actions/runs":
             total = {"total_count": len(self.runs), "workflow_runs": self.runs}
             return self.runs_answer or httpx.Response(200, json=total)
+        for run_id, jobs in self.jobs.items():
+            if path == f"/repos/{REPO}/actions/runs/{run_id}/jobs":
+                return httpx.Response(200, json={"total_count": len(jobs), "jobs": jobs})
         prefix = f"/repos/{REPO}/contents/"
         if path.startswith(prefix) and path.removeprefix(prefix) in self.contents:
             return httpx.Response(200, json=self.contents[path.removeprefix(prefix)])
@@ -387,3 +391,19 @@ def test_the_shapes_keep_their_own_rules() -> None:
             repo=REPO, number=1, title="t", body="", body_cut=False, state="open", base="main", head="x",
             changed_files=len(many), files=many, checks=None,
         )  # fmt: skip
+
+
+def test_a_check_no_machine_was_free_for_is_not_called_failed() -> None:
+    world = World()
+    world.runs = [_run(1, "Stuck", "failure"), _run(2, "Broken", "failure"), _run(3, "Unreadable", "failure")]
+    world.jobs = {
+        1: [{"conclusion": "success"}, {"conclusion": "cancelled", "runner_id": 0, "steps": []}],
+        2: [{"conclusion": "failure", "runner_id": 4, "steps": [{}]}],
+    }
+    checks = pull(world).checks
+    assert checks is not None
+    assert {check.name: check.result for check in checks.listed} == {
+        "Stuck": "no_verdict",
+        "Broken": "failed",
+        "Unreadable": "failed",
+    }

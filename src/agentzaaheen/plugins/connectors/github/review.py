@@ -55,6 +55,7 @@ from agentzaaheen.core.sdk.code_review import (
 )
 from agentzaaheen.plugins.connectors.github import mapping
 from agentzaaheen.plugins.connectors.github.files import decoded
+from agentzaaheen.plugins.connectors.github.jobs import unstarted
 from agentzaaheen.plugins.connectors.github.mapping import Json
 
 _CHANGES = frozenset({"added", "removed", "modified", "renamed", "copied", "changed", "unchanged"})
@@ -139,9 +140,15 @@ class GitHubCode:
             if any(mapping.commit(run, "head_sha") != sha for run in runs):
                 raise _bad("list of workflow runs")  # another commit's results are never this one's
             # Per event: a pass on the push must not hide a failure on the pull request's own run.
+            newest = mapping.newest_runs(runs, per_event=True)
+            # A check that never got a machine did not fail, and did not pass either.
+            stuck = await unstarted(self._http, self._repo, newest)
             found = [
-                WorkflowCheck(name=_workflow_name(run), result=mapping.result(run))
-                for run in mapping.newest_runs(runs, per_event=True)
+                WorkflowCheck(
+                    name=_workflow_name(run),
+                    result="no_verdict" if mapping.count(run, "id") in stuck else mapping.result(run),
+                )
+                for run in newest
             ]
             found.sort(key=lambda check: (_RESULTS.index(check.result), check.name))
             return PullRequestChecks(

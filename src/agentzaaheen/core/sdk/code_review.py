@@ -41,7 +41,8 @@ _REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 
 FileChange = Literal["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"]
 PullState = Literal["open", "closed", "merged"]
-# How a workflow's newest run ended. "no_verdict": it finished without judging the code (neutral, stale).
+# How a workflow's newest run ended. "no_verdict": it ended without judging the code (neutral, stale,
+# or no machine was ever free to run it).
 CheckResult = Literal["passed", "failed", "cancelled", "skipped", "no_verdict", "running"]
 
 
