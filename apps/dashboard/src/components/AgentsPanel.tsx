@@ -1,4 +1,4 @@
-import { ArrowLeft, CalendarClock, ChevronRight, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, CalendarClock, ChevronRight, CircleCheck, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
@@ -91,6 +91,8 @@ interface Props {
   // The agent whose page is open (its id), or null for the grid. Left out: the panel keeps it itself.
   agent?: string | null | undefined;
   onAgent?: ((agentId: string | null) => void) | undefined;
+  // Opens the Connect screen for one of this project's services.
+  onConnect?: ((connector: string) => void) | undefined;
   // How often the grid looks again while an agent works (tests make it short).
   pollMs?: number;
 }
@@ -101,7 +103,7 @@ const STATUS_POLL_MS = 10_000;
 // of slim cards, on agents first, then off ones, then a "+" card for each role not added yet. A card opens
 // the agent's own page in the same place (task box, tasks, settings folded away); Back returns to the grid.
 // Going riskier (on, a higher cap) asks Windows Hello to sign that exact change; going safer never does.
-export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, pollMs = STATUS_POLL_MS }: Props) {
+export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, onConnect, pollMs = STATUS_POLL_MS }: Props) {
   const [loaded, setLoaded] = useState<Load<WorkspaceAgents>>({ state: "loading" });
   const [roles, setRoles] = useState<RoleChoice[]>([]);
   const [choices, setChoices] = useState<ToolChoice[]>([]);
@@ -110,6 +112,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
   const [statuses, setStatuses] = useState<AgentStatus[]>([]);
   const [suggested, setSuggested] = useState<Map<string, string>>(new Map());
   const [problem, setProblem] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [own, setOwn] = useState<string | null>(null);
   // The scout's newest advice (read by its panel below) marks the roles it suggests among the "+" cards.
@@ -244,40 +247,20 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       ),
     );
 
-  // The scout's Create: each ticked agent is made switched off with no spending (one at a time, so a
-  // failure half way says how many were made), then the workspace cap if one was typed (Windows Hello).
-  async function create(roleIds: string[], cap: number | null): Promise<number> {
-    setBusy(true);
-    setProblem(null);
-    let made = 0;
-    try {
-      let data: WorkspaceAgents | null = null;
-      for (const roleId of roleIds) {
-        data = await api.giveAgent(slug, roleId);
-        made += 1;
+  // The whole project was set up with one approval: read what it changed here.
+  function approved() {
+    setNotice(`${name} is set up. Agents with a schedule start by themselves at their times.`);
+    api.agents(slug).then(
+      (data) => {
         setLoaded({ state: "ready", data });
-      }
-      if (data !== null && cap !== null && cap !== data.cap_minor) {
-        const change = { enabled: data.enabled, cap_minor: cap };
-        setLoaded({
-          state: "ready",
-          data: await withPasskeyIfNeeded(
-            () => api.setWorkspace(slug, change),
-            () => api.workspaceOptions(slug, change),
-            (credential) => api.setWorkspace(slug, change, credential),
-          ),
-        });
-      }
-    } catch (failure) {
-      const part =
-        made === roleIds.length
-          ? `All ${String(made)} agents were made, but the cap was not set. `
-          : `${String(made)} of ${String(roleIds.length)} agents were made. `;
-      setProblem(part + said(failure));
-    } finally {
-      setBusy(false);
-    }
-    return made;
+      },
+      () => {
+        setLoaded({ state: "failed" });
+      },
+    );
+    api.agentSchedules(slug).then(setSchedules, () => {
+      setSchedules("failed");
+    });
   }
 
   if (loaded.state === "loading") return <p className="text-sm text-muted">Loading…</p>;
@@ -348,6 +331,12 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
   return (
     <div className="@container flex flex-col gap-3">
       {alert}
+      {notice !== null && (
+        <p role="status" className="flex gap-2 rounded-md border border-ok-line bg-ok-soft px-3 py-2.5 text-[13px] text-ink">
+          <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" strokeWidth={1.8} aria-hidden="true" />
+          {notice}
+        </p>
+      )}
       <WorkspaceLine name={name} data={data} busy={busy} onChange={(change) => void setWorkspace(change)} />
 
       <section aria-labelledby="agent-list">
@@ -396,7 +385,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       <details open={askScout || data.agents.length === 0} className="group rounded-lg border border-line bg-panel shadow-panel">
         <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-4 text-[13.5px] font-medium text-ink focus-visible:outline-2 focus-visible:outline-brand">
           <ChevronRight className="size-4 shrink-0 text-muted transition-transform group-open:rotate-90" aria-hidden="true" />
-          Ask the scout which agents fit {name}
+          Set up {name} with the scout
         </summary>
         <div className="border-t border-line p-3">
           <ScoutPanel
@@ -406,7 +395,9 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
             roles={roles}
             given={given}
             busy={busy}
-            onCreate={create}
+            capMinor={data.cap_minor}
+            onApproved={approved}
+            onConnect={onConnect}
             askNow={askScout}
             onReport={onReport}
           />

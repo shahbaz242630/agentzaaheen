@@ -105,16 +105,18 @@ class AgentScheduleControl:
         *,
         principal: Principal,
         zone: ZoneInfo,
+        signed_at: datetime | None = None,
     ) -> ScheduleVerdict:
         """Set the agent's schedule, once signed.
 
         ``zone`` is the tenant's time zone: a schedule saved after its time today first runs on its next day.
+        ``signed_at``: when the person signed a change that names exactly this schedule (a project's setup).
         """
         wanted = wanted.cleaned()
         outcome = (
-            _malformed(wanted)
+            malformed(wanted)
             or await self._missing(workspace_id, agent_id)
-            or await self._signed(agent_schedule_purpose(agent_id, wanted), credential, principal)
+            or await self._signed(agent_schedule_purpose(agent_id, wanted), credential, principal, signed_at)
         )
         if isinstance(outcome, datetime):
             now = self._clock()
@@ -134,12 +136,19 @@ class AgentScheduleControl:
         return ScheduleVerdict.UNKNOWN_AGENT if found is None else None
 
     async def _signed(
-        self, purpose: str, credential: dict[str, object] | None, principal: Principal
+        self,
+        purpose: str,
+        credential: dict[str, object] | None,
+        principal: Principal,
+        signed_at: datetime | None,
     ) -> ScheduleVerdict | datetime:
         """When the person signed exactly ``purpose`` with their own passkey, or why not."""
         # Would a fresh signature let this person do it from the dashboard? If not, nothing is signed.
         if self._passkeys is None or not may_set_chain(principal, self._clock()):
             return ScheduleVerdict.NOT_ALLOWED
+        if signed_at is not None:
+            may = may_set_chain(principal, self._clock(), signed_at)
+            return signed_at if may else ScheduleVerdict.NOT_ALLOWED
         if credential is None:
             return ScheduleVerdict.NEEDS_PASSKEY
         signed = await self._passkeys.step_up(purpose, credential, by=principal)
@@ -179,7 +188,8 @@ class AgentScheduleControl:
         )
 
 
-def _malformed(wanted: WantedSchedule) -> ScheduleVerdict | None:
+def malformed(wanted: WantedSchedule) -> ScheduleVerdict | None:
+    """What is not usable in a schedule (its task already cleaned), or ``None``."""
     if not wanted.when.well_formed():
         return ScheduleVerdict.BAD_TIME
     if not 1 <= len(wanted.task) <= MAX_TASK:
@@ -193,4 +203,5 @@ __all__ = [
     "ScheduleVerdict",
     "WantedSchedule",
     "agent_schedule_purpose",
+    "malformed",
 ]

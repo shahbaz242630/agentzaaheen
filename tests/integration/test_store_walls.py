@@ -644,6 +644,7 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "agent_tool_grants" in left
     assert "agent_chains" in left
     assert "agent_schedules" in left
+    assert "project_setups" in left
     assert "chain_reviews" in left
     assert "connector_assignments" in left
     assert "lessons" in left

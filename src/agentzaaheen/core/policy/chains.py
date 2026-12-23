@@ -405,10 +405,13 @@ class ChainControl:
         )
 
 
-def may_set_chain(principal: Principal, signed_at: datetime) -> bool:
-    """Whether ``principal`` may change a chain or a schedule on the dashboard with a passkey signed then."""
+def may_set_chain(principal: Principal, now: datetime, signed_at: datetime | None = None) -> bool:
+    """Whether ``principal`` may change a chain or a schedule on the dashboard with a passkey signed then.
+
+    ``signed_at``: when it was signed, if not just ``now`` (a signature gone stale is refused).
+    """
     return authorize(
-        principal.role, Operation.SET_CHAIN, Channel.DASHBOARD, step_up_at=signed_at, now=signed_at
+        principal.role, Operation.SET_CHAIN, Channel.DASHBOARD, step_up_at=signed_at or now, now=now
     ).allowed
 
 

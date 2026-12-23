@@ -1031,6 +1031,19 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="It stopped with an unexpected {kind} error.",
         next=f"It checks again in a minute. {_SEE_DASHBOARD}",
     ),
+    # A project set up with one approval (0078; codes and counts only, never the brief's words)
+    "project_setup_decided": LogEvent(
+        "info",
+        what="Setting up {workspace} with {count} agents ended as {verdict}.",
+        why="One Windows Hello approval sets the project's brief, documents, agents, schedules, cap and the "
+        "Board. The audit log keeps the same decision, and each part's own.",
+    ),
+    "project_setup_unread": LogEvent(
+        "warning",
+        what="Could not read the approved setup of {workspace}: {said}",
+        explains="code",
+        next="Check that the database is running; it is read again next time.",
+    ),
     "proposal_decided": LogEvent(
         "info",
         what="A decision on a proposal ({action}) ended as {verdict}.",

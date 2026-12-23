@@ -468,6 +468,9 @@ function Dashboard({ onSignOut }: { onSignOut: (() => void) | null }) {
               onConnect={() => {
                 open({ kind: "customize" });
               }}
+              onConnectService={(connector) => {
+                openConnect({ slug: view.slug, connector });
+              }}
               onSetUpNames={() => {
                 open({ kind: "customize", names: true });
               }}

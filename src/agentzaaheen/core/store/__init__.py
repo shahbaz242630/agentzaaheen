@@ -141,6 +141,7 @@ from agentzaaheen.core.store.name_prints import AllNamePrints, NamePrints
 from agentzaaheen.core.store.no_customer_names import NoNamesRow, NoNamesRows
 from agentzaaheen.core.store.passkeys import MAX_ACTIVE as MAX_PASSKEYS
 from agentzaaheen.core.store.passkeys import PasskeyRow, PasskeyRows, Recovered
+from agentzaaheen.core.store.project_setups import ProjectSetup, ProjectSetups
 from agentzaaheen.core.store.records import MAX_PAGE, AgentRun, Records
 from agentzaaheen.core.store.registry_switches import (
     ItemKind,
@@ -317,6 +318,8 @@ __all__ = [
     "PasskeyRows",
     "Permission",
     "PluginApproval",
+    "ProjectSetup",
+    "ProjectSetups",
     "Records",
     "Recovered",
     "RegistrySwitchRows",
