@@ -7,6 +7,7 @@ export const SET_UP_PLACE = "Customize, Project connections, GitHub publishing";
 
 const REASON: Record<string, string> = {
   "publishing.not_available": "Publishing needs the database. Start the dashboard with --switches.",
+  "publishing.not_allowed": "Only an owner or admin of this project can do that.",
   "publishing.store_unavailable": "The database did not answer. Is it running?",
 };
 

@@ -51,16 +51,20 @@ export const PUBLICATION: Publication = {
   pull_url: "https://github.com/corner-shop/website/pull/7",
   approved_at: AT,
   finished_at: AT,
+  branch: "agentzaaheen/publish-99999999-2222-4333-8444-555555555555",
+  may_close: false,
 };
 
-export type Answer = [status: number, body: unknown];
+export type Answer = [status: number, body: unknown] | "no answer";
 
 // "path" answers its queued replies in turn (the last one again when it runs out).
 export function serve(routes: Record<string, Answer[]>) {
   const queues = new Map(Object.entries(routes).map(([k, v]) => [k, [...v]]));
   const fetch = vi.fn<(path: string, init?: RequestInit) => Promise<Response>>((path) => {
     const queue = queues.get(path) ?? [];
-    const [status, body] = (queue.length > 1 ? queue.shift() : queue[0]) ?? [404, { detail: "missing" }];
+    const answer = (queue.length > 1 ? queue.shift() : queue[0]) ?? ([404, { detail: "missing" }] as const);
+    if (answer === "no answer") return Promise.reject(new TypeError("made up: the connection was lost"));
+    const [status, body] = answer;
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   });
   vi.stubGlobal("fetch", fetch);

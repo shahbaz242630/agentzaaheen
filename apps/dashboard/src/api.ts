@@ -536,6 +536,8 @@ export const Publication = z.strictObject({
   pull_url: z.string().regex(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+\/pull\/\d+$/).nullable(),
   approved_at: time,
   finished_at: time.nullable(),
+  branch: z.string(), // our own branch: what to look for on GitHub
+  may_close: z.boolean(), // not clear for long enough that an owner or admin may close it
 });
 export type Publication = z.infer<typeof Publication>;
 export const PublishingPage = z.strictObject({
@@ -582,6 +584,7 @@ export const Published = z.strictObject({
   publishing: PublishingPage,
 });
 export type Published = z.infer<typeof Published>;
+const PublicationsChecked = z.strictObject({ says: z.string(), publishing: PublishingPage });
 export interface PublisherInput {
   repo: string;
   folder: string;
@@ -2454,7 +2457,12 @@ export const api = {
     postJson(`${publishingPath(slug)}/results/${encodeURIComponent(id)}/options`, { digest }, PublishOptions),
   publishResult: (slug: string, id: string, digest: string, credential: unknown) =>
     postJson(`${publishingPath(slug)}/results/${encodeURIComponent(id)}/publish`, { digest, credential }, Published),
-  checkPublications: (slug: string) => postJson(`${publishingPath(slug)}/check`, {}, PublishingPage),
+  // Look on GitHub now for unclear ones: `says` is always what came of it, even "too early to tell".
+  checkPublications: (slug: string) => postJson(`${publishingPath(slug)}/check`, {}, PublicationsChecked),
+  closePublicationOptions: (slug: string, id: string) =>
+    postJson(`${publishingPath(slug)}/publications/${encodeURIComponent(id)}/close/options`, {}, PublishOptions),
+  closePublication: (slug: string, id: string, credential: unknown) =>
+    postJson(`${publishingPath(slug)}/publications/${encodeURIComponent(id)}/close`, { credential }, Published),
   notifications: () => getJson("/api/notifications", Notifications),
   // Marks ended tasks seen: these, or every one of the workspace (no ids).
   tasksSeen: async (slug: string, taskIds?: string[]) =>

@@ -168,14 +168,92 @@ describe("publishing an accepted result", () => {
     const maybe = { ...PUBLICATION, state: "maybe" as const, says: "GitHub gave no clear answer.", pull_url: null, finished_at: null };
     const failed = { ...maybe, state: "failed" as const, says: "It never reached GitHub.", finished_at: AT };
     const fetch = show({ ...PAGE, publications: [maybe] }, result(), {
-      [`${HERE}/check`]: [[200, { ...PAGE, publications: [failed] }]],
+      [`${HERE}/check`]: [
+        [200, { says: "It is too early to tell.", publishing: { ...PAGE, publications: [maybe] } }],
+        [200, { says: "Looked on GitHub.", publishing: { ...PAGE, publications: [failed] } }],
+      ],
     });
     expect(await screen.findByText("Checking on GitHub")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Publish: Article writer" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Check on GitHub now" }));
+    expect(await screen.findByText("It is too early to tell.")).toBeInTheDocument(); // it always says something
+    expect(screen.queryByRole("button", { name: /close this one/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Check on GitHub now" }));
     expect(await screen.findByText("It never reached GitHub.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Publish: Article writer" })).toBeInTheDocument();
     expect(sent(fetch).at(-1)?.path).toBe(`${HERE}/check`);
+  });
+
+  it("closes one that stayed unclear with a passkey, naming our branch to look for first", async () => {
+    const maybe = { ...PUBLICATION, state: "maybe" as const, pull_url: null, finished_at: null, may_close: true };
+    const closed = { ...maybe, state: "failed" as const, code: "publish.closed_by_a_person", says: "Closed by a person.", may_close: false };
+    const one = `${HERE}/publications/${PUBLICATION.id}/close`;
+    const fetch = show({ ...PAGE, publications: [maybe] }, result(), {
+      [`${one}/options`]: [
+        [200, { ready: false, options: null, code: "publish.too_soon_to_close", says: "Wait a little." }],
+        [200, { ready: true, options: {}, code: null, says: null }],
+      ],
+      [one]: [[200, { code: closed.code, says: closed.says, pull_url: null, publishing: { ...PAGE, publications: [closed] } }]],
+    });
+    expect(await screen.findByText(PUBLICATION.branch)).toBeInTheDocument();
+    expect(screen.getByText(/Look on GitHub first/)).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "I checked GitHub: close this one" });
+    await userEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wait a little.");
+    await userEvent.click(button);
+    expect(await screen.findByText("Closed by a person.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish: Article writer" })).toBeInTheDocument();
+    expect(sent(fetch).at(-1)).toEqual({ path: one, body: { credential: SIGNED } });
+  });
+
+  it.each<[string, Answer]>([
+    ["the connection was lost", "no answer"],
+    ["the server failed", [502, {}]],
+    ["the answer made no sense", [200, { odd: true }]],
+  ])("says it does not know yet when %s after signing, and never says try again", async (_, answer) => {
+    const fetch = show(PAGE, result(), {
+      [`${HERE}/read`]: [[200, PAGE], [200, PAGE], [200, { ...PAGE, publications: [PUBLICATION] }]],
+      [`${RESULT}/preview`]: [ready()],
+      [`${RESULT}/options`]: [[200, { ready: true, options: {}, code: null, says: null }]],
+      [`${RESULT}/publish`]: [answer],
+    });
+    await openPreview();
+    await userEvent.click(await screen.findByRole("button", { name: "Approve and open the pull request" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("we do not know yet whether this was published");
+    expect(alert).not.toHaveTextContent(/try again/i);
+    expect(sent(fetch).filter((s) => s.path === `${HERE}/read`)).toHaveLength(2); // read again by itself
+    expect(screen.queryByRole("button", { name: "Publish: Article writer" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Look again" }));
+    expect(await screen.findByRole("link", { name: /Open the pull request/ })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers Publish again only once a later look found nothing written down", async () => {
+    show(PAGE, result(), {
+      [`${HERE}/read`]: [[200, PAGE], "no answer", [200, PAGE]],
+      [`${RESULT}/preview`]: [ready()],
+      [`${RESULT}/options`]: [[200, { ready: true, options: {}, code: null, says: null }]],
+      [`${RESULT}/publish`]: ["no answer"],
+    });
+    await openPreview();
+    await userEvent.click(await screen.findByRole("button", { name: "Approve and open the pull request" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Look again" }));
+    expect(await screen.findByText(/Nothing was published/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish: Article writer" })).toBeInTheDocument();
+  });
+
+  it("knows nothing was published when the server refused the request itself", async () => {
+    show(PAGE, result(), {
+      [`${RESULT}/preview`]: [ready({ links: ["example.com"] })],
+      [`${RESULT}/options`]: [[200, { ready: true, options: {}, code: null, says: null }]],
+      [`${RESULT}/publish`]: [[403, {}]],
+    });
+    await openPreview();
+    expect(await screen.findByText(/turn a bare name such as example.com into a link/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Approve and open the pull request" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That did not work");
+    expect(screen.queryByRole("button", { name: "Look again" })).toBeNull();
   });
 
   it("points to the set-up instead of the button when the project has no publisher", async () => {

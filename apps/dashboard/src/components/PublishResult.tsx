@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { type ChainResult, type Publication, type PublishFile, type PublishingPage, api } from "../api";
 import { ago } from "../format";
-import { publishWithPasskey } from "../passkey";
+import { PublishUnknown, closePublicationWithPasskey, publishWithPasskey } from "../passkey";
 import { SetUpPointer } from "./PublishingSetup";
 import { protectionWords, publicWords, publishSaid } from "./publishWords";
 import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
@@ -30,7 +30,10 @@ interface Props {
 export function PublishResult({ slug, result, page, onPage }: Props) {
   const [file, setFile] = useState<PublishFile | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The answer to a signed publish was lost: until a later look says otherwise, it may have been published.
+  const [unsure, setUnsure] = useState(false);
   const publication = page.publications.find((p) => p.review_id === result.id) ?? null; // newest first
   const again = publication === null || publication.state === "failed";
   const connected = page.publisher?.connected === true;
@@ -38,14 +41,51 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
   async function step(work: () => Promise<void>) {
     setBusy(true);
     setProblem(null);
+    setNote(null);
     try {
       await work();
     } catch (failure) {
-      setProblem(publishSaid(failure));
+      if (failure instanceof PublishUnknown) await lost();
+      else setProblem(publishSaid(failure));
     } finally {
       setBusy(false);
     }
   }
+
+  // Never "try again" here: say that it is not known, and show what the server has written down.
+  async function lost() {
+    setFile(null);
+    setUnsure(true);
+    setProblem(
+      "No answer came back, so we do not know yet whether this was published. Do not publish it again: look here first.",
+    );
+    try {
+      onPage(await api.publishing(slug));
+    } catch {
+      // Look again, below, reads it once the server answers.
+    }
+  }
+
+  const lookAgain = () =>
+    step(async () => {
+      const now = await api.publishing(slug);
+      onPage(now);
+      setUnsure(false);
+      if (!now.publications.some((p) => p.review_id === result.id)) {
+        setNote("Nothing was published: no publication of this result is written down.");
+      }
+    });
+
+  const close = (one: Publication) =>
+    step(async () => {
+      const done = await closePublicationWithPasskey(slug, one.id);
+      if ("refused" in done) {
+        setProblem(done.refused);
+        return;
+      }
+      onPage(done.publishing);
+      if (done.publishing.publications.find((p) => p.id === one.id)?.code !== done.code) setNote(done.says);
+    });
 
   const preview = () =>
     step(async () => {
@@ -82,10 +122,13 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
             page.may_publish
               ? () =>
                   void step(async () => {
-                    onPage(await api.checkPublications(slug));
+                    const looked = await api.checkPublications(slug);
+                    onPage(looked.publishing);
+                    setNote(looked.says);
                   })
               : undefined
           }
+          onClose={page.may_publish && publication.may_close ? () => void close(publication) : undefined}
         />
       )}
       {problem !== null && (
@@ -94,7 +137,20 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
           {problem}
         </p>
       )}
-      {page.may_publish && again && (
+      {note !== null && (
+        <p role="status" className="rounded-md border border-line bg-raised px-3 py-2 text-[13px] text-ink">
+          {note}
+        </p>
+      )}
+      {unsure && publication === null && (
+        <div>
+          <button type="button" className={BTN} disabled={busy} onClick={() => void lookAgain()}>
+            <RefreshCw className="size-4" strokeWidth={1.8} aria-hidden="true" />
+            Look again
+          </button>
+        </div>
+      )}
+      {page.may_publish && again && !(unsure && publication === null) && (
         <>
           {result.tainted ? (
             <p className="text-xs text-muted">This result may hold customer data, so it can never be published.</p>
@@ -129,7 +185,14 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
   );
 }
 
-function Status({ publication, busy, onCheck }: { publication: Publication; busy: boolean; onCheck: (() => void) | undefined }) {
+interface StatusProps {
+  publication: Publication;
+  busy: boolean;
+  onCheck: (() => void) | undefined;
+  onClose: (() => void) | undefined;
+}
+
+function Status({ publication, busy, onCheck, onClose }: StatusProps) {
   const state = STATE[publication.state];
   const open = publication.state !== "opened" && publication.state !== "failed";
   return (
@@ -155,6 +218,20 @@ function Status({ publication, busy, onCheck }: { publication: Publication; busy
           <RefreshCw className="size-4" strokeWidth={1.8} aria-hidden="true" />
           Check on GitHub now
         </button>
+      )}
+      {open && onClose !== undefined && (
+        <div className="flex flex-col items-start gap-1.5 rounded-md border border-warn-line bg-warn-soft px-3 py-2.5 text-[13px] text-ink">
+          <p>
+            Still not clear, perhaps because the repository was renamed or deleted. Look on GitHub first, under pull
+            requests and branches, for this branch:
+          </p>
+          <code className="text-xs break-all">{publication.branch}</code>
+          <p>If there is no pull request from it, you can close this one here. Nothing is sent, and the result can then be published again.</p>
+          <button type="button" className={BTN} disabled={busy} onClick={onClose}>
+            <Fingerprint className="size-4" aria-hidden="true" />
+            I checked GitHub: close this one
+          </button>
+        </div>
       )}
     </div>
   );
@@ -218,6 +295,9 @@ function FileCard({ file, busy, onPublish, onCancel }: { file: PublishFile; busy
               </li>
             ))}
           </ul>
+        )}
+        {file.links.some((link) => !link.startsWith("https://")) && (
+          <p className="text-xs text-muted">Some websites turn a bare name such as example.com into a link by themselves.</p>
         )}
       </div>
       <div className="flex flex-col gap-1">
