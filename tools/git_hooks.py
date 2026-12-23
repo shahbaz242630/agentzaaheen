@@ -7,7 +7,7 @@ Install once per clone:
     uv run python -m tools.git_hooks install
 
 pre-commit: path guard on staged files, secret scan of staged changes, ruff.
-pre-push:   full test suite with coverage floors.
+pre-push:   full test suite (in parallel parts) with coverage floors.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ def pre_commit() -> int:
 
 def pre_push() -> int:
     """Block the push if the tests or coverage floors fail."""
-    for step in ([sys.executable, "-m", "pytest", "-q"], [sys.executable, "-m", "tools.coverage_gate"]):
+    for step in ([sys.executable, "-m", "tools.test_shards"], [sys.executable, "-m", "tools.coverage_gate"]):
         if _run(step) != 0:
             print("pre-push: blocked. Fix the problem above and push again.")
             return 1
