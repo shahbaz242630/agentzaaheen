@@ -6,7 +6,7 @@ import pytest
 
 from agentzaaheen.core.sdk import BuildState, SourceError, SourceErrorCode
 from agentzaaheen.plugins.connectors.github import mapping
-from tests.fixtures.github_world import HEAD_SHA, OLD_SHA, REPO, at, run, when
+from tests.fixtures.github_world import HEAD_SHA, OLD_SHA, REPO, at, job, run, when
 
 
 def test_no_runs_means_no_build() -> None:
@@ -194,3 +194,40 @@ def test_an_unusable_search_count_is_refused(page: dict[str, object], code: Sour
 def test_objects_must_be_json_objects(value: object) -> None:
     with pytest.raises(SourceError):
         mapping.objects([value], "workflow_runs")
+
+
+NO_MACHINE = job("cancelled", runner_id=0, steps=0)
+
+
+@pytest.mark.parametrize(
+    ("jobs", "expected"),
+    [
+        ([job("success"), NO_MACHINE, job("skipped", runner_id=None, steps=0)], True),
+        ([NO_MACHINE, job("failure")], False),
+        ([NO_MACHINE, job("timed_out")], False),
+        ([NO_MACHINE, job("cancelled")], False),  # that one did start
+        ([job("success")], False),
+        ([], False),
+    ],
+)
+def test_only_checks_that_never_got_a_machine_are_not_a_failure(
+    jobs: list[dict[str, object]], expected: bool
+) -> None:
+    assert mapping.never_started({"total_count": len(jobs), "jobs": jobs}) is expected
+
+
+def test_a_job_list_with_more_pages_is_not_trusted() -> None:
+    assert mapping.never_started({"total_count": 2, "jobs": [NO_MACHINE]}) is False
+
+
+def test_a_run_that_never_started_is_neither_a_failure_nor_a_pass() -> None:
+    stuck = run(1, 101, HEAD_SHA, created=at(11), updated=at(11, 5), conclusion="failure")
+    passed = run(2, 102, HEAD_SHA, created=at(11), updated=at(11, 6))
+    broken = run(3, 103, HEAD_SHA, created=at(11), updated=at(11, 7), conclusion="failure")
+    assert mapping.failed_runs([stuck, passed, broken], REPO) == [1, 3]
+    assert mapping.build([stuck, passed], REPO, {1}) == mapping.Build(
+        BuildState.INCONCLUSIVE, HEAD_SHA, 0, when(11, 6), 1
+    )
+    assert mapping.build([stuck, passed, broken], REPO, {1}) == mapping.Build(
+        BuildState.FAILED, HEAD_SHA, 1, when(11, 7), 1
+    )

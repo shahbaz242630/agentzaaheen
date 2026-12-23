@@ -64,6 +64,12 @@ def run(
     }
 
 
+def job(conclusion: str, *, runner_id: int | None = 7, steps: int = 3) -> dict[str, object]:
+    """One job of a run. A job GitHub found no machine for is cancelled, with runner 0 and no steps."""
+    done = [{"name": NEVER_READ, "conclusion": conclusion}] * steps
+    return {"id": 1, "name": NEVER_READ, "conclusion": conclusion, "runner_id": runner_id, "steps": done}
+
+
 # The newest commit passed both of its workflows; the commit before it had failed.
 RUNS: list[dict[str, object]] = [
     run(13, 101, HEAD_SHA, created=at(11, 0), updated=at(11, 6)),
@@ -101,6 +107,7 @@ class GitHubWorld:
     """A pretend api.github.com. Records every request so tests can check what was asked."""
 
     def __init__(self, runs: list[dict[str, object]] | None = None, *, incomplete: bool = False) -> None:
+        self.jobs: dict[int, list[dict[str, object]]] = {}
         self.runs = RUNS if runs is None else runs
         self.incomplete = incomplete
         self.requests: list[httpx.Request] = []
@@ -120,6 +127,9 @@ class GitHubWorld:
             return self._search(request.url.params.get("q", ""))
         if path == f"/repos/{REPO}/actions/runs" and request.url.params.get("branch") == "main":
             return httpx.Response(200, json={"total_count": len(self.runs), "workflow_runs": self.runs})
+        for run_id, jobs in self.jobs.items():
+            if path == f"/repos/{REPO}/actions/runs/{run_id}/jobs":
+                return httpx.Response(200, json={"total_count": len(jobs), "jobs": jobs})
         return httpx.Response(404, json={"message": "Not Found"})
 
     def _search(self, query: str) -> httpx.Response:

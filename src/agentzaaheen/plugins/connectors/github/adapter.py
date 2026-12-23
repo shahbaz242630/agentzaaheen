@@ -3,7 +3,9 @@
 It calls the repository itself (for its main branch), two searches (open
 issues, open pull requests: their counts only, never their items) and the
 main branch's recent workflow runs, through the ``JsonGetter`` the core hands
-it, so it holds no token and opens no socket itself.
+it, so it holds no token and opens no socket itself. Only when a newest run
+failed does it also read that run's jobs, to tell a check that failed from one
+GitHub never found a machine for.
 """
 
 from __future__ import annotations
@@ -24,6 +26,9 @@ API_HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": 
 
 # Enough to hold the latest run of every workflow on the main branch.
 RUNS_PER_PAGE = "50"
+JOBS_PER_PAGE = "100"
+# Failed runs whose jobs are looked at in one read; any beyond these simply count as failed.
+MAX_FAILED_LOOKS = 5
 
 
 class GitHubSource:
@@ -55,7 +60,8 @@ class GitHubSource:
             page = await self._get(
                 f"/repos/{self._repo}/actions/runs", {"branch": branch, "per_page": RUNS_PER_PAGE}
             )
-            built = mapping.build(mapping.objects(page.get("workflow_runs"), "workflow_runs"), self._repo)
+            runs = mapping.objects(page.get("workflow_runs"), "workflow_runs")
+            built = mapping.build(runs, self._repo, await self._unstarted(runs))
             return RepoHealth(
                 source=mapping.SOURCE,
                 repo=self._repo,
@@ -65,6 +71,7 @@ class GitHubSource:
                 build=built.state,
                 build_commit=built.commit,
                 failing_workflows=built.failing,
+                unstarted_workflows=built.never_started,
                 build_finished_at=built.finished_at,
                 fetched_at=now,
             )
@@ -75,6 +82,21 @@ class GitHubSource:
         except SourceError as exc:
             exc.at("read github data")
             raise
+
+    async def _unstarted(self, runs: list[Json]) -> set[int]:
+        """The failed runs whose checks never got a machine. Jobs we cannot read leave a run failed."""
+        found: set[int] = set()
+        for run_id in mapping.failed_runs(runs, self._repo)[:MAX_FAILED_LOOKS]:
+            try:
+                page = await self._get(
+                    f"/repos/{self._repo}/actions/runs/{run_id}/jobs",
+                    {"filter": "latest", "per_page": JOBS_PER_PAGE},
+                )
+                if mapping.never_started(page):
+                    found.add(run_id)
+            except SourceError:
+                continue
+        return found
 
     async def _search(self, kind: str) -> Json:
         query = {"q": f"repo:{self._repo} {kind} is:open", "per_page": "1"}

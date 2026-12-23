@@ -58,6 +58,13 @@ def _build_line(health: RepoHealth) -> Entry:
         many = "workflow" if health.failing_workflows == 1 else "workflows"
         text = f"Newest build on {branch} failed: {health.failing_workflows} {many} ({short})"
         return Entry(text=text, tone=Tone.ALERT, at=health.build_finished_at)
+    if health.build is BuildState.INCONCLUSIVE and health.unstarted_workflows:
+        many = "workflow" if health.unstarted_workflows == 1 else "workflows"
+        text = (
+            f"No machine was free to finish {health.unstarted_workflows} {many} on {branch} ({short}): "
+            "no check failed, run it again"
+        )
+        return Entry(text=text, tone=Tone.WARN, at=health.build_finished_at)
     if health.build is BuildState.INCONCLUSIVE:
         text = f"Latest builds on {branch} were cancelled or skipped: none passed ({short})"
         return Entry(text=text, tone=Tone.WARN, at=health.build_finished_at)
