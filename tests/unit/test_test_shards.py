@@ -31,8 +31,8 @@ def test_every_file_is_in_exactly_one_part(root: Path) -> None:
     _write(root, "tests/gate_proofs/fixtures/test_bad.py", "")
     parts = test_shards.plan(test_shards.test_files(root), ["one", "two", "three"])
     assert sorted(file for part in parts for file in part.files) == sorted(names)
-    assert [part.database_url for part in parts] == [None, "one", "two", "three"]
-    assert all("integration" not in file for file in parts[0].files)
+    assert [part.database_url for part in parts] == ["one", "two", "three", None, None]
+    assert all("integration" not in file for part in parts[3:] for file in part.files)
 
 
 def test_more_databases_than_files_leaves_no_empty_part() -> None:
@@ -40,19 +40,23 @@ def test_more_databases_than_files_leaves_no_empty_part() -> None:
     assert parts == [Part("database-1", ("tests/integration/test_a.py",), "one")]
 
 
-def test_extra_databases_only_while_there_is_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_databases_only_while_there_is_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     codes = {"agentzaaheen-dev-db-2": dev_db.EXIT_OK, "agentzaaheen-dev-db-3": dev_db.EXIT_LOW_MEMORY}
     monkeypatch.setattr(dev_db, "admin_url", lambda name=dev_db.NAME, port=dev_db.PORT: f"{name}:{port}")
     monkeypatch.setattr(dev_db, "up", lambda name, port: codes[name])
-    assert test_shards.start_databases(3) == ["agentzaaheen-dev-db:55439", "agentzaaheen-dev-db-2:55440"]
+    assert test_shards.start_databases(3) == ["agentzaaheen-dev-db-2:55440"]
 
 
-def test_no_usual_database_means_no_extra_ones(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dev_db, "admin_url", lambda: None)
-    assert test_shards.start_databases(3) == [None]
+def test_no_room_for_databases_falls_back_to_the_usual_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dev_db, "admin_url", lambda: "the usual one")
+    monkeypatch.setattr(dev_db, "up", lambda name, port: dev_db.EXIT_LOW_MEMORY)
+    assert test_shards.start_databases(3) == ["the usual one"]
 
 
-def test_a_failing_part_fails_the_run_and_shows_why(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_failing_part_fails_the_run_and_shows_why(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(test_shards, "AT_ONCE", 1)
     _write(root, "test_good.py", "def test_good() -> None:\n    pass\n")
     _write(root, "test_bad.py", "def test_bad() -> None:\n    raise ValueError('the reason')\n")
     good = Part("good", ("test_good.py",))
@@ -100,7 +104,7 @@ def test_coverage_is_joined_or_the_run_fails(
 
 
 @pytest.mark.parametrize(("passed", "joined", "code"), [(True, True, 0), (False, True, 1), (True, False, 1)])
-def test_main_drops_the_old_report_and_the_extra_databases(
+def test_main_drops_the_old_report_and_its_databases(
     root: Path, monkeypatch: pytest.MonkeyPatch, passed: bool, joined: bool, code: int
 ) -> None:
     _write(root, "coverage.json", "old")
@@ -117,4 +121,4 @@ def test_main_drops_the_old_report_and_the_extra_databases(
     monkeypatch.setattr(dev_db, "down", down)
     assert test_shards.main() == code
     assert not (root / "coverage.json").exists()
-    assert removed == ["agentzaaheen-dev-db-2", "agentzaaheen-dev-db-3"]
+    assert removed == [f"agentzaaheen-dev-db-{number}" for number in (2, 3, 4)]
