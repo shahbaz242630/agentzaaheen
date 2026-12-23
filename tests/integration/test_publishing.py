@@ -425,7 +425,7 @@ def test_an_accepted_result_becomes_one_pull_request_with_exactly_the_file_shown
         assert (view.pull_url, view.says, view.path) == (done.pull_url, done.says, PATH)
         assert await w.publishing.listed(CAFE) == ()
         assert await w.audited() == [
-            ("publish.approved", "publish.opened"),
+            ("publish.approved", "publish.approved"),
             ("publish.opened", "publish.opened"),
         ]
         entries = [
@@ -700,7 +700,7 @@ def test_each_write_is_tried_once_and_the_first_not_done_ends_it(
         assert await w.states() == [(state, code)]
         assert len(w.github.wrote()) == writes
         ended = {"failed": "publish.failed", "maybe": "publish.unclear"}[state]
-        assert await w.audited() == [("publish.approved", "publish.opened"), (ended, code)]
+        assert await w.audited() == [("publish.approved", "publish.approved"), (ended, code)]
         # A failed one may be tried again, as a new publication; a maybe never is.
         del w.github.instead[where]
         if state == "maybe":

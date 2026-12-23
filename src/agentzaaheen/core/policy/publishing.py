@@ -452,7 +452,7 @@ class Publishing:
             approved_by=user_id, approved_at=now,
         )  # fmt: skip
         approved = self._draft(
-            workspace_id, "publish.approved", PublishCode.OPENED.value, principal.actor,
+            workspace_id, "publish.approved", "publish.approved", principal.actor,
             new.publication_id, now,
             allow=True, review_id=str(plan.review_id), file_hash=plan.file_hash, plan_hash=plan.digest,
             signed=signed.isoformat(), public=plan.public, outside_text=ready.outside_text,
