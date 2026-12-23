@@ -43,6 +43,7 @@ def test_a_consistent_health_is_accepted() -> None:
         {"build": "none", "build_commit": None},
         {"build_commit": None},
         {"failing_workflows": 1},
+        {"unstarted_workflows": 1},
         {"build": "failed"},
         {"build": "running"},
         {"build_finished_at": None},

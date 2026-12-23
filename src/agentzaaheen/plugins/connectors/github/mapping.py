@@ -3,7 +3,8 @@
 Only these fields are ever read: a repository's ``default_branch``, a search's
 ``total_count`` and ``incomplete_results``, and each workflow run's
 ``workflow_id``, ``head_sha``, ``status``, ``conclusion``, ``created_at`` and
-``updated_at``, ``id``, ``event`` and ``head_repository.full_name``. (A pull
+``updated_at``, ``id``, ``event`` and ``head_repository.full_name``; and of a
+failed run's jobs, ``conclusion``, ``runner_id`` and how many ``steps``. (A pull
 request's own read, ``review.py``, also uses the title and names.) Titles,
 bodies, people's names and commit messages are never touched.
 """
@@ -11,7 +12,7 @@ bodies, people's names and commit messages are never touched.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -114,6 +115,7 @@ class Build:
     commit: str | None
     failing: int
     finished_at: datetime | None
+    never_started: int = 0
 
 
 def _order(run: Json) -> tuple[datetime, int]:
@@ -160,18 +162,42 @@ def result(run: Json) -> CheckResult:
     raise SourceError(SourceErrorCode.UNKNOWN_VALUE, "github sent a run conclusion we do not know")
 
 
-def build(runs: Sequence[Json], repo: str) -> Build:
+def our_newest(runs: Iterable[Json], repo: str) -> list[Json]:
+    """Each workflow's newest run of ours: the runs that decide the main branch's build."""
+    return newest_runs(run for run in runs if _ours(run, repo))
+
+
+def never_started(page: Json) -> bool:
+    """Whether a "failed" run failed only because GitHub found no machine for some of its jobs.
+
+    GitHub then marks the job cancelled, with no runner and no steps, and the run a failure. Every
+    other job must have passed or been skipped, and every job must be on this page; any doubt is a no.
+    """
+    jobs = objects(page.get("jobs"), "jobs")
+    if count(page, "total_count") != len(jobs):
+        return False
+    rest = [job for job in jobs if job.get("conclusion") not in {_PASSING, "skipped", "neutral"}]
+    return bool(rest) and all(
+        job.get("conclusion") == "cancelled" and job.get("runner_id") in {0, None} and job.get("steps") == []
+        for job in rest
+    )
+
+
+def build(runs: Sequence[Json], repo: str, unstarted: Collection[int] = ()) -> Build:
     """How the main branch builds: each workflow's latest run of ours there decides.
 
     One failed workflow fails the build, even while others still run. Otherwise
     any unfinished workflow means it is still running. A pass needs at least one
     workflow that succeeded; all cancelled or skipped is "inconclusive", never a pass.
+    ``unstarted`` are runs whose checks never got a machine (:func:`never_started`): not a
+    failure, but not a pass either, so one of them leaves the build inconclusive.
     """
-    latest = newest_runs(run for run in runs if _ours(run, repo))
+    latest = our_newest(runs, repo)
     if not latest:
         return Build(BuildState.NONE, None, 0, None)
     head = commit(max(latest, key=_order), "head_sha")
     failing = 0
+    waiting = 0
     running = False
     passed = False
     finished: list[datetime] = []
@@ -180,11 +206,15 @@ def build(runs: Sequence[Json], repo: str) -> Build:
         if ended == "running":
             running = True
             continue
-        failing += ended == "failed"
+        if ended == "failed" and count(run, "id") in unstarted:
+            waiting += 1
+        else:
+            failing += ended == "failed"
         passed = passed or ended == "passed"
         finished.append(time(run, "updated_at"))
     if failing:
-        return Build(BuildState.FAILED, head, failing, max(finished))
+        return Build(BuildState.FAILED, head, failing, max(finished), waiting)
     if running:
-        return Build(BuildState.RUNNING, head, 0, None)
-    return Build(BuildState.PASSED if passed else BuildState.INCONCLUSIVE, head, 0, max(finished))
+        return Build(BuildState.RUNNING, head, 0, None, waiting)
+    state = BuildState.PASSED if passed and not waiting else BuildState.INCONCLUSIVE
+    return Build(state, head, 0, max(finished), waiting)

@@ -48,6 +48,11 @@ def test_a_fresh_card_shows_the_counts_and_the_build() -> None:
             Tone.ALERT,
         ),
         (
+            {"build": BuildState.INCONCLUSIVE, "unstarted_workflows": 1},
+            "No machine was free to finish 1 workflow on main (bbbbbbb): no check failed, run it again",
+            Tone.WARN,
+        ),
+        (
             {"build": BuildState.INCONCLUSIVE},
             "Latest builds on main were cancelled or skipped: none passed (bbbbbbb)",
             Tone.WARN,

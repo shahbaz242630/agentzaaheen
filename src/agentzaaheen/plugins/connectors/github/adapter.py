@@ -3,7 +3,9 @@
 It calls the repository itself (for its main branch), two searches (open
 issues, open pull requests: their counts only, never their items) and the
 main branch's recent workflow runs, through the ``JsonGetter`` the core hands
-it, so it holds no token and opens no socket itself.
+it, so it holds no token and opens no socket itself. Only when a newest run
+failed does it also read that run's jobs, to tell a check that failed from one
+GitHub never found a machine for.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from pydantic import ValidationError
 
 from agentzaaheen.core.sdk import REPO_PATTERN, JsonGetter, RepoHealth, SourceError, SourceErrorCode
 from agentzaaheen.plugins.connectors.github import mapping
+from agentzaaheen.plugins.connectors.github.jobs import unstarted
 from agentzaaheen.plugins.connectors.github.mapping import Json
 
 BASE_URL = "https://api.github.com"
@@ -55,7 +58,9 @@ class GitHubSource:
             page = await self._get(
                 f"/repos/{self._repo}/actions/runs", {"branch": branch, "per_page": RUNS_PER_PAGE}
             )
-            built = mapping.build(mapping.objects(page.get("workflow_runs"), "workflow_runs"), self._repo)
+            runs = mapping.objects(page.get("workflow_runs"), "workflow_runs")
+            stuck = await unstarted(self._http, self._repo, mapping.our_newest(runs, self._repo))
+            built = mapping.build(runs, self._repo, stuck)
             return RepoHealth(
                 source=mapping.SOURCE,
                 repo=self._repo,
@@ -65,6 +70,7 @@ class GitHubSource:
                 build=built.state,
                 build_commit=built.commit,
                 failing_workflows=built.failing,
+                unstarted_workflows=built.never_started,
                 build_finished_at=built.finished_at,
                 fetched_at=now,
             )

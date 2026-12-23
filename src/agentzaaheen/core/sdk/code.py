@@ -31,14 +31,15 @@ class BuildState(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
     RUNNING = "running"
-    INCONCLUSIVE = "inconclusive"  # every latest run was cancelled or skipped: nothing passed
+    INCONCLUSIVE = "inconclusive"  # nothing passed, or a check never got a machine to run on
     NONE = "none"  # no build has ever run on the main branch
 
 
 class RepoHealth(_Shape):
     """One repository right now. ``failing_workflows`` counts workflows whose latest run on main failed.
 
-    ``build_commit`` is the commit of the newest of those runs.
+    ``build_commit`` is the commit of the newest of those runs. ``unstarted_workflows`` counts those
+    the code host never found a machine for: not a failure, and never a pass.
     """
 
     source: str = Field(pattern=_SOURCE)
@@ -49,6 +50,7 @@ class RepoHealth(_Shape):
     build: BuildState
     build_commit: str | None = Field(default=None, pattern=_COMMIT)
     failing_workflows: int = Field(default=0, ge=0)
+    unstarted_workflows: int = Field(default=0, ge=0)
     build_finished_at: AwareDatetime | None = None
     fetched_at: AwareDatetime
 
@@ -61,6 +63,8 @@ class RepoHealth(_Shape):
             raise ValueError(f"a {self.build} build names the commit it built")
         if (self.build is BuildState.FAILED) != (self.failing_workflows > 0):
             raise ValueError("a failed build has failing workflows, and only a failed build does")
+        if self.unstarted_workflows and self.build in {BuildState.PASSED, BuildState.NONE}:
+            raise ValueError("a build with a check that never started has not passed")
         finished = {BuildState.PASSED, BuildState.FAILED, BuildState.INCONCLUSIVE}
         if (self.build in finished) != (self.build_finished_at is not None):
             raise ValueError("a finished build has a finish time, and only a finished build does")

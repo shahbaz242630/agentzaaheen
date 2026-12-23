@@ -185,3 +185,26 @@ def test_the_fake_can_be_told_to_fail() -> None:
         asyncio.run(fake.fetch(now=world.NOW))
     assert caught.value.code is SourceErrorCode.UNAVAILABLE
     assert fake.calls == 1
+
+
+def _stuck_world(jobs: list[dict[str, object]] | None) -> world.GitHubWorld:
+    failed = world.run(
+        21, 101, world.HEAD_SHA, created=world.at(11), updated=world.at(11, 5), conclusion="failure"
+    )
+    github = world.GitHubWorld(runs=[failed])
+    if jobs is not None:
+        github.jobs[21] = jobs
+    return github
+
+
+def test_a_check_github_found_no_machine_for_is_not_a_failed_build() -> None:
+    github = _stuck_world([world.job("success"), world.job("cancelled", runner_id=0, steps=0)])
+    health = read(github.serve)
+    assert (health.build, health.failing_workflows, health.unstarted_workflows) == ("inconclusive", 0, 1)
+    assert github.requests[-1].url.path == f"/repos/{world.REPO}/actions/runs/21/jobs"
+
+
+@pytest.mark.parametrize("jobs", [None, [world.job("failure")]])
+def test_a_real_failure_or_unreadable_jobs_stay_a_failed_build(jobs: list[dict[str, object]] | None) -> None:
+    health = read(_stuck_world(jobs).serve)
+    assert (health.build, health.failing_workflows, health.unstarted_workflows) == ("failed", 1, 0)
