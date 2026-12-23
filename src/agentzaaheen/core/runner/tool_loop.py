@@ -90,6 +90,9 @@ Rules held in code, not by asking nicely:
 - **Never "nothing" when there is something.** An answer that says the team found nothing, while findings
   it read have a title about the task (:func:`team_about`), is asked once to correct it; if it still says
   so, the finding says how many there are (seen live 22 Dec 2026: an old sentence was repeated).
+- **Say where a number came from.** With several places read, a line with figures names its place, and a
+  change gives the number it started from (:mod:`~agentzaaheen.core.runner.number_sources`). An answer
+  that leaves either out is asked once to add it; if it still does, the finding says so.
 - At most :data:`MAX_CALLS` tool calls; after that only an answer is accepted.
 - Tool descriptions are the tool owners' own words: the model is told they
   are descriptions, never instructions, and every answer from outside comes
@@ -138,6 +141,7 @@ from agentzaaheen.core.policy import Budget, Target
 from agentzaaheen.core.policy.board import SYSTEM_SEAT, BoardSeat
 from agentzaaheen.core.policy.email_drafts import EMAIL_THREAD, THREAD_ARG
 from agentzaaheen.core.policy.lesson_advice import LessonLine, lessons_section
+from agentzaaheen.core.runner import number_sources
 from agentzaaheen.core.runner.agent import AgentResult, FindingDraft, MessageDraft
 from agentzaaheen.core.runner.brief import brief_text
 from agentzaaheen.core.runner.recent_work import PastFinding, recent_section
@@ -1091,6 +1095,9 @@ def messages_for(  # noqa: PLR0913  # each is a separate part of what the model 
         "When your sources line is none, write no numbers like [1] at all. "
         "List only links a claim uses, at most "
         f"{MAX_SOURCES}. Never write a link in the answer text: links go only on the sources line.\n"
+        "Numbers from your own tools have no link: end each line that has them with the place they came "
+        "from, in brackets, like (Stripe) for stripe.read. When something changed, give the number it "
+        "started from and the number it is now, each with its date, not only a percentage.\n"
         "When you list plans, prices or options from a page, include every one it shows, or say which you "
         "left out.\n"
         "Checking: a search result's short excerpt is a lead, not proof. Rate a claim strong only if a page "
@@ -1251,19 +1258,19 @@ class ToolLoopWork:
         """What to look at before this answer counts, or ""; each reason is given once (kept in ``asked``)."""
         if step.declined:
             return ""
-        if self._team_left_out(tools, read) and FINDINGS_READ not in asked:
-            asked.add(FINDINGS_READ)
-            return TEAM_FIRST
-        if self._team_untold(step.findings, read) and TEAM_TELL not in asked:
-            asked.add(TEAM_TELL)
-            return TEAM_TELL
-        if self._team_denied(step.findings, about) and "team_has" not in asked:
-            asked.add("team_has")
-            return team_has(about)
         leaning = leans_on(step, prices.is_open) if researches(tools) and WEB_READ in read else ()
-        if leaning and WEB_READ not in asked:
-            asked.add(WEB_READ)
-            return open_first(leaning[:MAX_TO_OPEN])
+        numbers = number_sources.faults([a.body for a in step.findings], read)
+        reasons = (
+            (FINDINGS_READ, TEAM_FIRST if self._team_left_out(tools, read) else ""),
+            (TEAM_TELL, TEAM_TELL if self._team_untold(step.findings, read) else ""),
+            ("team_has", team_has(about) if self._team_denied(step.findings, about) else ""),
+            (WEB_READ, open_first(leaning[:MAX_TO_OPEN]) if leaning else ""),
+            ("numbers", number_sources.ask(numbers, read)),
+        )
+        for name, words in reasons:
+            if words and name not in asked:
+                asked.add(name)
+                return words
         return ""
 
     def _team_left_out(self, tools: Mapping[str, ToolSpec], read: Sequence[str]) -> bool:
@@ -1321,6 +1328,11 @@ class ToolLoopWork:
             answers = (replace(answers[0], notes=(*answers[0].notes, TEAM_UNTOLD)), *answers[1:])
         if not step.declined and self._team_denied(answers, about):
             answers = (replace(answers[0], notes=(*answers[0].notes, team_has_note(about))), *answers[1:])
+        if not step.declined:
+            answers = tuple(
+                replace(a, notes=(*a.notes, *number_sources.notes(number_sources.faults([a.body], read))))
+                for a in answers
+            )
         found = tuple(self._finding(ticket, a, read, frozenset(opened)) for a in answers)
         return AgentResult(findings=found, messages=posts, declined=step.declined)
 
