@@ -99,6 +99,13 @@ DOORS = {
     # Chain results and their Board reviews (ADR-049 slice d): the workspace comes from the API door's
     # address; a review, its chain, task and answers are read, and a decision kept, only behind that wall.
     "src/agentzaaheen/core/policy/chain_results.py",
+    # A project's GitHub publisher and what it published (ADR-SEC-024): the workspace comes from the API
+    # door's address, or, for a look at an unclear publication, from the server's own list; each row, key and
+    # result is read and kept only behind that workspace's wall.
+    "src/agentzaaheen/core/policy/publisher.py",
+    "src/agentzaaheen/core/policy/publishing.py",
+    # Its key opened for one call: the workspace of the vault slot the policy above names.
+    "tools/dashboard_publishing.py",
     # The Claude key's slot: always the fixed Agent Zaaheen workspace (Chairman, 25 Oct 2026), never chosen.
     "tools/vault_key.py",
     # Our model's key, sealed by the server's one-time import (--model-key): that same fixed Agent Zaaheen

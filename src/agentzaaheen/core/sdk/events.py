@@ -2910,6 +2910,68 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="The mailbox reader looks for our reply in the conversation after a send that got no clear "
         "answer; found means sent, not found means failed.",
     ),
+    # ---- publishing an accepted result as a GitHub pull request (ADR-SEC-024): ids and codes, never a title
+    "publisher_connected": LogEvent(
+        "info",
+        what="GitHub publishing was connected for workspace {workspace} by {actor} (default branch: "
+        "{verdict}).",
+        why="The owner signed exactly this repository, folder and key with their passkey, and GitHub "
+        "showed the key can write contents and pull requests there and nothing else we could test.",
+    ),
+    "publisher_changed": LogEvent(
+        "info",
+        what="GitHub publishing for workspace {workspace} was changed by {actor} ({action}).",
+        why="Changing the folder needs the owner's passkey; disconnecting needs none, as it deletes the key.",
+    ),
+    "publisher_refused": LogEvent(
+        "info",
+        what="A change to GitHub publishing for workspace {workspace} by {actor} was refused ({action}, "
+        "{code}).",
+        why="Only the owner connects it, with their passkey, and only a key GitHub shows to be right for it.",
+        next="Read the reason under Customize, Project connections, GitHub publishing.",
+    ),
+    "publish_refused": LogEvent(
+        "info",
+        what="A result of workspace {workspace} was not published ({code}); the step was {actor}'s.",
+        why="Every rule runs again before anything leaves (who may, what, the brakes, the file, the leak "
+        "check with today's names, the repository, the passkey); the first that fails is the answer.",
+        next="Read the reason beside the result on the Proposals tab.",
+    ),
+    "publish_approved": LogEvent(
+        "info",
+        what="A result of workspace {workspace} was approved for publishing by {actor} with a passkey; it "
+        "is sent once.",
+        why="One passkey touch signs exactly one file in one repository; it becomes one pull request and "
+        "is never merged by Agent Zaaheen.",
+    ),
+    "publish_ended": LogEvent(
+        "info",
+        what="An approved publication of workspace {workspace} ended as {outcome} ({code}).",
+        why="It is sent once: opened, failed (GitHub refused it or it never left), or maybe (it left and "
+        "no clear answer came back), which is settled by looking for our own branch and pull request.",
+    ),
+    "publish_settled": LogEvent(
+        "info",
+        what="A publication of workspace {workspace} that was not clear was settled as {outcome} ({code}).",
+        why="Agent Zaaheen looked at GitHub for its own branch and pull request; nothing was sent again.",
+    ),
+    "publish_opened_late": LogEvent(
+        "warning",
+        what="A pull request of workspace {workspace} was opened after {actor}'s publication had ended.",
+        why="The send was held up, and meanwhile the publication was closed or settled.",
+        next="Look at the pull request on GitHub, and close it there if it is not wanted.",
+    ),
+    "publish_closed": LogEvent(
+        "info",
+        what="An unclear publication of workspace {workspace} was closed by {actor} with a passkey.",
+        why="GitHub could not tell how it ended, so a person looked there and closed it. Nothing was sent.",
+    ),
+    "publish_look_failed": LogEvent(
+        "warning",
+        what="The look for unclear publications failed for workspace {workspace} this time ({code}).",
+        why="The database or the vault did not answer.",
+        next="Nothing to do: it looks again within minutes. If it repeats, check the database is running.",
+    ),
     "email_polled": LogEvent(
         "info",
         what="Polled the {source} mailbox of {project} in {duration_ms} ms: {count} new email(s); {skipped} "

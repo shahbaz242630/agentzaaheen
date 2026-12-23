@@ -98,15 +98,20 @@ class ChainResult:
         """The final result as (title, text) parts, once it is one; ``None`` while it waits or was set aside.
 
         The Board's own version counts when the Board finished the result, or a person accepted it with that
-        version beside it (:attr:`boards_words`). **Publishing (a later slice) starts from here and nowhere
-        else**: it needs its own connector, its own rules and ``review.untrusted``, which stays with the
-        result.
+        version beside it (:attr:`boards_words`). **Publishing starts from here and nowhere
+        else** (ADR-SEC-024, ``core.policy.publishing``): with its own connector, its own rules and
+        :attr:`outside_text`, which stays with the result.
         """
         if self.review.decision not in {ResultDecision.ACCEPTED, ResultDecision.FIXED}:
             return None
         if self.boards_words is not None:
             return (self.boards_words,)
         return tuple((f.title, f.body) for f in self.answers)
+
+    @property
+    def outside_text(self) -> bool:
+        """Whether the final result was made from outside text, or that is not known (which counts as yes)."""
+        return self.review.untrusted is not False or (self.own is not None and self.own.read_outside)
 
 
 class ChainResults:
@@ -125,7 +130,16 @@ class ChainResults:
     async def listed(self, workspace_id: UUID, *, limit: int = LISTED) -> list[ChainResult]:
         """The workspace's chain results, newest first, each with its last step's answers."""
         scope = self._db.scoped(self._tenant, workspace_id)
-        reviews = await ChainReviews(scope).newest(limit=limit)
+        return await self._results(scope, await ChainReviews(scope).newest(limit=limit))
+
+    async def one(self, workspace_id: UUID, review_id: UUID) -> ChainResult | None:
+        """One chain result by its review's id, however old, read fresh; ``None`` if it is not here."""
+        scope = self._db.scoped(self._tenant, workspace_id)
+        review = await ChainReviews(scope).get(review_id)
+        return None if review is None else (await self._results(scope, [review]))[0]
+
+    async def _results(self, scope: Scoped, reviews: list[ChainReview]) -> list[ChainResult]:
+        """Each review with its name, its answers, its earlier rounds and the Board's own version."""
         chains = AgentChains(scope)
         rounds = await ChainReviews(scope).rounds([r.chain_run for r in reviews if r.round > 1])
         names: dict[UUID, str] = {}

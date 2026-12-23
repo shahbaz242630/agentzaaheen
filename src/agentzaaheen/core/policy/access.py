@@ -236,6 +236,17 @@ class Operation(StrEnum):
     LOWER_BOARD_CAP = "lower_board_cap"
     TAKE_BOARD_KIND_OFF = "take_board_kind_off"
     PUT_BOARD_KIND_BACK = "put_board_kind_back"
+    # ADR-SEC-024 (F23): a project's GitHub publisher holds a key that can write to one repository. Connecting
+    # it (or giving it a new key) and changing the folder it adds files to are the owner's alone, with their
+    # passkey; disconnecting deletes the key at once. Publishing one accepted result (one new file in one pull
+    # request, never merged) is an admin's or the owner's, with their passkey on exactly that file.
+    CONNECT_PUBLISHER = "connect_publisher"
+    CHANGE_PUBLISHER_FOLDER = "change_publisher_folder"
+    DISCONNECT_PUBLISHER = "disconnect_publisher"
+    PUBLISH_RESULT = "publish_result"
+    # One whose answer was lost and can no longer be looked up is closed by a person who looked on GitHub: it
+    # lets that result be published again, so it is an admin's or the owner's, with their passkey.
+    CLOSE_PUBLICATION = "close_publication"
 
 
 REDUCES_RISK = frozenset(
@@ -319,6 +330,8 @@ REDUCES_RISK = frozenset(
         Operation.BOARD_OFF,
         Operation.LOWER_BOARD_CAP,
         Operation.TAKE_BOARD_KIND_OFF,  # that kind of work waits for a person again
+        # The publisher disconnected: its key is deleted and nothing more is published (ADR-SEC-024).
+        Operation.DISCONNECT_PUBLISHER,
     }
 )
 INCREASES_RISK = frozenset(set(Operation) - REDUCES_RISK)
@@ -386,6 +399,8 @@ def _rules() -> dict[Operation, Rule]:
         Operation.BOARD_ON,  # a model may decide for the owner (ADR-051)
         Operation.RAISE_BOARD_CAP,  # more decisions a day by the Board (ADR-051)
         Operation.PUT_BOARD_KIND_BACK,  # the Board decides a kind of work again (ADR-051)
+        Operation.CONNECT_PUBLISHER,  # a key that can write to a repository (ADR-SEC-024)
+        Operation.CHANGE_PUBLISHER_FOLDER,  # where published files go (ADR-SEC-024)
     ):
         rules[op] = Rule(Role.OWNER, step_up=True)
     # Who is an admin or owner is the owner's to say (ADR-042 §2), with their passkey either way.

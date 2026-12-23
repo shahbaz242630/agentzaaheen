@@ -507,6 +507,90 @@ export const ChainResults = z.strictObject({
   results: z.array(ChainResult),
 });
 export type ChainResults = z.infer<typeof ChainResults>;
+// Publishing an accepted result as a GitHub pull request (ADR-SEC-024): the project's publisher (never its key), what
+// this person may do, and the newest publications. `protection` "unknown" means it could not be checked, never "yes".
+export const Protection = z.enum(["pull_request", "some_rules", "none", "unknown"]);
+export type Protection = z.infer<typeof Protection>;
+export const Publisher = z.strictObject({
+  connected: z.boolean(), // false: disconnected, its key deleted
+  repo: z.string(),
+  folder: z.string(),
+  public: z.boolean(),
+  base: z.string(),
+  protection: Protection,
+  checked_at: time,
+  connected_at: time,
+  key_ends: time.nullable(),
+});
+export type Publisher = z.infer<typeof Publisher>;
+export const Publication = z.strictObject({
+  id: z.uuid(),
+  review_id: z.uuid(),
+  state: z.enum(["approved", "sending", "opened", "failed", "maybe"]),
+  code: code.nullable(),
+  says: z.string(),
+  repo: z.string(),
+  public: z.boolean(),
+  path: z.string(),
+  // Built by the server from its own row; the page follows a link to GitHub and nowhere else.
+  pull_url: z.string().regex(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+\/pull\/\d+$/).nullable(),
+  approved_at: time,
+  finished_at: time.nullable(),
+  branch: z.string(), // our own branch: what to look for on GitHub
+  may_close: z.boolean(), // not clear for long enough that an owner or admin may close it
+});
+export type Publication = z.infer<typeof Publication>;
+export const PublishingPage = z.strictObject({
+  available: z.boolean(),
+  publisher: Publisher.nullable(),
+  may_connect: z.boolean(),
+  may_disconnect: z.boolean(),
+  may_publish: z.boolean(),
+  publications: z.array(Publication),
+});
+export type PublishingPage = z.infer<typeof PublishingPage>;
+// Exactly the file one result would become, where it would go and every link in it. Its text is a model's: plain
+// text only. `digest` names all of it: the passkey signs exactly that, and the server refuses if anything changed.
+export const PublishFile = z.strictObject({
+  title: z.string(),
+  text: z.string(),
+  path: z.string(),
+  repo: z.string(),
+  public: z.boolean(),
+  base: z.string(),
+  protection: Protection,
+  links: z.array(z.string()), // every https link
+  names: z.array(z.string()), // bare names some sites link by themselves: a help, not a complete list
+  outside_text: z.boolean(),
+  digest: z.string(),
+});
+export type PublishFile = z.infer<typeof PublishFile>;
+const PublishPreview = z.strictObject({
+  ready: z.boolean(),
+  file: PublishFile.nullable(),
+  code: code.nullable(),
+  says: z.string().nullable(),
+});
+export type PublishPreview = z.infer<typeof PublishPreview>;
+const PublishOptions = z.strictObject({
+  ready: z.boolean(),
+  options: z.record(z.string(), z.unknown()).nullable(),
+  code: code.nullable(),
+  says: z.string().nullable(),
+});
+export const Published = z.strictObject({
+  code,
+  says: z.string(),
+  pull_url: z.string().nullable(),
+  publishing: PublishingPage,
+});
+export type Published = z.infer<typeof Published>;
+const PublicationsChecked = z.strictObject({ says: z.string(), publishing: PublishingPage });
+export interface PublisherInput {
+  repo: string;
+  folder: string;
+  key: string;
+}
 // A project's "Board approvals" switch (ADR-051 slice 1): when on, the Board accepts a chain result by itself
 // only when code says it may (reviewer Ready with no points, no customer data, every check passed), or sends one
 // that needs changes back to its agent (twice at most), at most `daily_cap` decisions a day (`accepted_today`
@@ -2255,6 +2339,7 @@ const alertKeyPath = (setting: AlertSetting) => `/api/alert-keys/${encodeURIComp
 const serviceKeyPath = (setting: ServiceSetting) => `/api/service-keys/${encodeURIComponent(setting)}`;
 const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/proposals/${encodeURIComponent(id)}`;
 const lessonPath = (slug: string, id: string) => `${workspacePath(slug)}/lessons/${encodeURIComponent(id)}`;
+const publishingPath = (slug: string) => `${workspacePath(slug)}/publishing`;
 const draftPath = (slug: string, id: string) => `${workspacePath(slug)}/email-drafts/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
 const agentSchedulePath = (slug: string, id: string) =>
@@ -2355,6 +2440,30 @@ export const api = {
   chainResults: (slug: string) => getJson(`${workspacePath(slug)}/chain-results`, ChainResults),
   decideChainResult: (slug: string, id: string, decision: ChainDecision) =>
     postJson(`${workspacePath(slug)}/chain-results/${encodeURIComponent(id)}/decide`, { decision }, ChainResults),
+  // Publishing (ADR-SEC-024): the set-up is the owner's with their passkey (`publisher.needs_passkey` until it is
+  // signed); a preview says why not, or gives the exact file whose digest the passkey then signs.
+  publishing: (slug: string) => postJson(`${publishingPath(slug)}/read`, {}, PublishingPage),
+  connectPublisher: (slug: string, input: PublisherInput, credential?: unknown) =>
+    postJson(`${publishingPath(slug)}/connect`, { ...input, credential }, PublishingPage),
+  connectPublisherOptions: async (slug: string, input: PublisherInput) =>
+    (await postJson(`${publishingPath(slug)}/connect/options`, input, PasskeyOptions)).options,
+  setPublisherFolder: (slug: string, folder: string, credential?: unknown) =>
+    postJson(`${publishingPath(slug)}/folder`, { folder, credential }, PublishingPage),
+  publisherFolderOptions: async (slug: string, folder: string) =>
+    (await postJson(`${publishingPath(slug)}/folder/options`, { folder }, PasskeyOptions)).options,
+  disconnectPublisher: (slug: string) => postJson(`${publishingPath(slug)}/disconnect`, {}, PublishingPage),
+  publishPreview: (slug: string, id: string) =>
+    postJson(`${publishingPath(slug)}/results/${encodeURIComponent(id)}/preview`, {}, PublishPreview),
+  publishOptions: (slug: string, id: string, digest: string) =>
+    postJson(`${publishingPath(slug)}/results/${encodeURIComponent(id)}/options`, { digest }, PublishOptions),
+  publishResult: (slug: string, id: string, digest: string, credential: unknown) =>
+    postJson(`${publishingPath(slug)}/results/${encodeURIComponent(id)}/publish`, { digest, credential }, Published),
+  // Look on GitHub now for unclear ones: `says` is always what came of it, even "too early to tell".
+  checkPublications: (slug: string) => postJson(`${publishingPath(slug)}/check`, {}, PublicationsChecked),
+  closePublicationOptions: (slug: string, id: string) =>
+    postJson(`${publishingPath(slug)}/publications/${encodeURIComponent(id)}/close/options`, {}, PublishOptions),
+  closePublication: (slug: string, id: string, credential: unknown) =>
+    postJson(`${publishingPath(slug)}/publications/${encodeURIComponent(id)}/close`, { credential }, Published),
   notifications: () => getJson("/api/notifications", Notifications),
   // Marks ended tasks seen: these, or every one of the workspace (no ids).
   tasksSeen: async (slug: string, taskIds?: string[]) =>

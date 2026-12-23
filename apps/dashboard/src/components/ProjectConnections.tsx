@@ -42,6 +42,7 @@ import {
   keyEnding,
   needsKey,
 } from "./connectHelpers";
+import { PublishingCard, PublishingView } from "./PublishingSetup";
 import { BUTTON, BUTTON_GHOST } from "./ui/controlStyles";
 import { ManageMenu, type ManageItem } from "./ui/ManageMenu";
 import { CardGrid, DetailPage, SlickCard, TechDetails } from "./ui/SlickCard";
@@ -461,7 +462,7 @@ function ToolsView({ project, use, onBack }: { project: ProjectConnections; use:
   );
 }
 
-type Opened = { slug: string; kind: "connection" | "registry" | "tools"; id: string };
+type Opened = { slug: string; kind: "connection" | "registry" | "tools" | "publishing"; id: string };
 
 interface SectionProps {
   project: ProjectConnections;
@@ -578,6 +579,14 @@ function ProjectSection({ project, read, tools, busy, canSign, adding, onAdding,
           ))}
         </CardGrid>
       )}
+      {/* Not one of the services it reads: a second key that can open pull requests (ADR-SEC-024). */}
+      <PublishingCard
+        slug={project.slug}
+        name={project.name}
+        onOpen={() => {
+          onOpen({ slug: project.slug, kind: "publishing", id: "github-publish" });
+        }}
+      />
     </section>
   );
 }
@@ -644,6 +653,9 @@ export function ProjectConnectionsView({
   };
   const project = opened === null ? undefined : projects.find((one) => one.slug === opened.slug);
   if (opened !== null && project !== undefined) {
+    if (opened.kind === "publishing") {
+      return <PublishingView slug={project.slug} name={project.name} canSign={canSign} onBack={back} />;
+    }
     if (opened.kind === "connection") {
       const service = project.services.find((one) => one.connector === opened.id);
       if (service !== undefined && inUse(service)) {

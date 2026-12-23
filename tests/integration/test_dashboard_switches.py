@@ -175,6 +175,7 @@ def test_a_switch_turned_off_stays_off_after_a_restart(ui: Path, laptop_url: Sec
             "availability": "on",
             "expiry": "on",
             "github": "on",
+            "github-publish": "on",
             "gmail": "on",
             "healthchecks": "on",
             "outlook": "on",

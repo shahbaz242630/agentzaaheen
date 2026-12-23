@@ -52,8 +52,9 @@ How to test:
 Must never:
     Send anything but GET (the certificate handshake, which sends nothing
     after it; the model chat POST, the Claude POST, the ntfy alert, the
-    telemetry POST, the MCP test's handshake and tool list, and a key's
-    declared write probe aside); follow
+    telemetry POST, the MCP test's handshake and tool list, a key's
+    declared write probe, an approved email reply, and the closed list of
+    ``core.net.github_publish``, an approved publication, aside); follow
     a redirect (the one signed download aside, with no credentials); talk to
     a host not on the
     allowlist; put a key in a url, an error or a log line. No other module

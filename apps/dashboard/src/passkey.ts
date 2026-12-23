@@ -9,10 +9,12 @@ import {
   type MarkedAll,
   type NameCheck,
   type PasskeysPage,
+  type Published,
   type RegistryPage,
   type RemovedNames,
   type SendResult,
 } from "./api";
+import { OUTER_SIGN_IN_ENDED } from "./outerSignIn";
 
 export class PasskeyProblem extends Error {
   constructor(readonly reason: "unsupported" | "wrong_address" | "cancelled") {
@@ -179,6 +181,43 @@ export async function sendDraftWithPasskey(slug: string, id: string): Promise<Se
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
   return api.sendDraft(slug, id, asJson(credential));
+}
+
+// The signed publish left and no answer that says how it ended came back: it may have been published.
+export class PublishUnknown extends Error {}
+
+// Publish one accepted result (ADR-SEC-024): the server first says whether exactly the file shown may be published now
+// (if not, why, and nothing is signed); then the passkey signs that file and the server opens one pull request.
+export async function publishWithPasskey(slug: string, id: string, digest: string): Promise<Published | { refused: string }> {
+  const ask = await api.publishOptions(slug, id, digest);
+  if (!ask.ready || ask.options === null) return { refused: ask.says ?? "It cannot be published right now." };
+  ready();
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(
+    ask.options as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
+  const signed = asJson(credential);
+  try {
+    return await api.publishResult(slug, id, digest, signed);
+  } catch (failure) {
+    // Refused before it was tried (4xx, or an outer sign-in in the way): nothing was published. Else: not known.
+    const code = failure instanceof ApiError ? failure.status : null;
+    const refused = code !== null && code >= 400 && code < 500;
+    if (refused || (failure instanceof ApiError && failure.code === OUTER_SIGN_IN_ENDED)) throw failure;
+    throw new PublishUnknown();
+  }
+}
+
+// Close one publication GitHub can no longer tell about, after looking there: the passkey signs exactly that one.
+export async function closePublicationWithPasskey(slug: string, id: string): Promise<Published | { refused: string }> {
+  const ask = await api.closePublicationOptions(slug, id);
+  if (!ask.ready || ask.options === null) return { refused: ask.says ?? "It cannot be closed right now." };
+  ready();
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(
+    ask.options as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
+  return api.closePublication(slug, id, asJson(credential));
 }
 
 // The owner confirms there are no customer names (8 Dec 2026): the server first says whether they may (the owner,

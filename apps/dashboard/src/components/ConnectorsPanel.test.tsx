@@ -124,9 +124,10 @@ function serve(routes: Record<string, Answer[]>) {
   return fetch;
 }
 
+// Every change the page asked for (each project's publishing is only read, though that read is a POST).
 function sent(fetch: ReturnType<typeof serve>) {
   return fetch.mock.calls
-    .filter(([, init]) => init?.method === "POST")
+    .filter(([path, init]) => init?.method === "POST" && !path.endsWith("/publishing/read"))
     .map(([path, init]) => ({ path, body: JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, unknown> }));
 }
 

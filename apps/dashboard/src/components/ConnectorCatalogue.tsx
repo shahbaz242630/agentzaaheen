@@ -96,7 +96,11 @@ function ConnectorPage({
           <StatePill state={item.state} />
         </div>
         <p className="text-[13px] text-body">{item.description}</p>
-        {item.hosts.length > 0 && <p className="text-xs text-muted">Reads from {item.hosts.join(", ")}</p>}
+        {item.hosts.length > 0 && (
+          <p className="text-xs text-muted">
+            {item.level === "act" ? "Talks only to" : "Reads from"} {item.hosts.join(", ")}
+          </p>
+        )}
         <p className="text-xs text-muted">{LEVEL_WORDS[item.level]}</p>
       </section>
       <section
@@ -105,7 +109,11 @@ function ConnectorPage({
       >
         <h3 className="text-[13.5px] font-semibold text-ink">Projects that use it</h3>
         {uses.length === 0 ? (
-          <p className="text-[13px] text-muted">No project uses it yet.</p>
+          <p className="text-[13px] text-muted">
+            {item.level === "act"
+              ? "Set it up for a project on the Project connections tab. It is never an agent's tool."
+              : "No project uses it yet."}
+          </p>
         ) : (
           <ul className="flex flex-col gap-1.5 text-[13px]">
             {uses.map((use) => (

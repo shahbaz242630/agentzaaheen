@@ -47,7 +47,19 @@ OWNER_ONLY = {
     Operation.BOARD_ON,  # a model may decide for the owner (ADR-051)
     Operation.RAISE_BOARD_CAP,  # more Board decisions a day (ADR-051)
     Operation.PUT_BOARD_KIND_BACK,  # the Board decides a kind of work again (ADR-051)
+    Operation.CONNECT_PUBLISHER,  # a key that can write to a repository (ADR-SEC-024)
+    Operation.CHANGE_PUBLISHER_FOLDER,  # where published files go (ADR-SEC-024)
 }
+
+
+def test_publishing_is_a_persons_passkey_and_only_the_owner_connects_the_publisher() -> None:
+    assert ACCESS[Operation.PUBLISH_RESULT] == Rule(Role.ADMIN, step_up=True)
+    assert ACCESS[Operation.CONNECT_PUBLISHER] == Rule(Role.OWNER, step_up=True)
+    assert ACCESS[Operation.CHANGE_PUBLISHER_FOLDER] == Rule(Role.OWNER, step_up=True)
+    assert ACCESS[Operation.DISCONNECT_PUBLISHER] == Rule(Role.ADMIN, step_up=False)
+    for system in (Role.BOARD, Role.AI_OPERATOR, Role.AGENT_AUDITOR):  # never a model, from anywhere
+        for channel in Channel:
+            assert not authorize(system, Operation.PUBLISH_RESULT, channel, step_up_at=FRESH, now=NOW).allowed
 
 
 def test_shared_mailboxes_are_the_owners_alone_with_a_passkey_both_ways() -> None:

@@ -62,6 +62,11 @@ UPDATE agentzaaheen.workspace_connectors SET status = 'disconnected', status_by 
     updated_at = now()
 WHERE tenant_id = $1 AND project_id = $2 AND status NOT IN ('disconnected', 'removed')
 """
+# Its publishing key went with the others: the GitHub publisher (0080) says so too.
+_PUBLISHER_OFF = """
+UPDATE agentzaaheen.publishers SET status = 'disconnected', changed_by = $3, changed_at = $4
+WHERE tenant_id = $1 AND project_id = $2 AND status = 'live'
+"""
 _MOVE = """
 UPDATE agentzaaheen.workspaces SET state = $4, state_changed_by = $5, state_changed_at = $6, step_up_at = $7
 WHERE tenant_id = $1 AND workspace_id = $2 AND state = $3
@@ -205,6 +210,7 @@ class WorkspaceLifecycle:
             await conn.execute(_WORKSPACE_OFF, *self._key, change.by, change.at)
             forgotten = await conn.execute(_FORGET_KEYS, *self._key)
             disconnected = await conn.execute(_CONNECTIONS_OFF, *self._key, change.by, change.at)
+            await conn.execute(_PUBLISHER_OFF, *self._key, change.by, change.at)
             await conn.execute(_MOVE, *self._key, "active", "archived", *_fields(change))
         return Archived(
             agents_stopped=_count(stopped),

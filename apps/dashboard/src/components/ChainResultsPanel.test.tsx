@@ -87,7 +87,8 @@ function serve(start: ChainResults, replies: Record<string, Route[]> = {}) {
 
 function posts(fetch: ReturnType<typeof serve>) {
   return (fetch.mock.calls as unknown as [string, RequestInit | undefined][])
-    .filter(([, init]) => init?.method === "POST")
+    // Reading what may be published is a POST too, but changes nothing.
+    .filter(([path, init]) => init?.method === "POST" && !path.endsWith("/publishing/read"))
     .map(([path, init]) => ({ path, body: JSON.parse(init?.body as string) as Record<string, unknown> }));
 }
 
