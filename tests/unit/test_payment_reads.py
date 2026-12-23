@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import pytest
+import yaml
 
 from agentzaaheen.core.api.live import LivePortfolio, Offer
 from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads, Statuses, no_payment_service
@@ -152,7 +154,7 @@ def test_a_connection_with_no_card_is_never_called_not_connected(status: str, sa
 def test_connections_that_could_not_be_checked_are_not_called_missing() -> None:
     for args in ({}, {"since": "7d"}):
         text = ask(statuses=broken, args=dict(args), kept=[])
-        assert "Whether Paddle or Stripe is connected could not be checked" in text
+        assert "Whether Paddle or Stripe or RevenueCat is connected could not be checked" in text
         assert "No payment service" not in text
     text = ask(card("paddle"), statuses=broken)
     assert "MRR: USD 100.00" in text
@@ -259,3 +261,14 @@ def test_a_connected_service_with_a_failed_read_says_so_above_its_days() -> None
 
 def test_without_kept_summaries_only_the_newest_totals_work() -> None:
     assert "Day-by-day numbers cannot be read here" in ask(card("paddle"), args=SINCE)
+
+
+def test_every_payment_connector_we_ship_is_one_the_tool_answers_from() -> None:
+    """A new payment connector left out of the list would leave its projects without revenue numbers."""
+    folder = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins" / "connectors"
+    shipped = {
+        found["id"]
+        for file in folder.glob("*/plugin.yaml")
+        if (found := yaml.safe_load(file.read_text(encoding="utf-8")))["interface"]["category"] == "Revenue"
+    }
+    assert shipped == {service.connector for service in PAYMENT_SERVICES}

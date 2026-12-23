@@ -193,6 +193,7 @@ def test_gpt_is_priced_so_its_spend_is_counted() -> None:
         "sk-" + "a1" * 10,
         "token ghp_" + "b" * 36,
         "AKIA" + "A" * 16,
+        "RevenueCat's sk" + "_" + "z" * 24,
         "-----BEGIN PRIVATE KEY-----",
     ],
 )
@@ -207,6 +208,7 @@ def test_keys_in_a_question_are_found(text: str) -> None:
         "risk-assessment-for-the-quarter",
         "ask-me-anything",
         "sk-short",
+        "the task_id_of_a_long_running_job",
         "Give me a basic overview of this week",
         "Bearer bonds and other instruments",
     ],

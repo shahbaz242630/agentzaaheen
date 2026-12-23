@@ -179,6 +179,7 @@ def test_a_switch_turned_off_stays_off_after_a_restart(ui: Path, laptop_url: Sec
             "healthchecks": "on",
             "outlook": "on",
             "paddle": "on",
+            "revenuecat": "on",
             "stripe": "on",
             "supabase": "on",
             "uptime": "on",

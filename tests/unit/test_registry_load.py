@@ -33,6 +33,7 @@ def test_the_real_plugins_folder_loads_without_problems() -> None:
         "healthchecks",
         "outlook",
         "paddle",
+        "revenuecat",
         "stripe",
         "supabase",
         "uptime",

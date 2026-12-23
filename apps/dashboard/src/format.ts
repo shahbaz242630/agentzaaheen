@@ -38,6 +38,7 @@ const UNKNOWN_REASONS: Record<string, string> = {
   "revenue.no_payments_yet": "No payments yet",
   "revenue.last_payment_not_known": "None of the newest payments succeeded, so the last one is not known",
   "revenue.disputes_not_known": "Disputes could not be read or have a status we do not know",
+  "revenue.not_given": "The payment service does not give this number",
 };
 
 export function explainUnknown(reason: string): string {

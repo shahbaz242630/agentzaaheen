@@ -1,4 +1,4 @@
-"""Paddle, GitHub and Supabase read again every hour, so the 05:00 summaries never see a stale card.
+"""GitHub and Supabase read again every hour, so the 05:00 summaries never see a stale card.
 
 Found 27 Oct 2026: each was read only at start, so 6 hours later every card was
 "unknown" and the server's briefing said "Could not read Revenue, Code, Backend".
@@ -21,13 +21,11 @@ from fastapi.testclient import TestClient
 from agentzaaheen.core.api import SamplePortfolio
 from agentzaaheen.core.sdk import SourceError, SourceErrorCode
 from tests.fixtures import github_world as github
-from tests.fixtures import paddle_world as paddle
 from tools import dashboard, dashboard_sources
 from tools.dashboard_reread import REREAD, HourlyReads, Reread
-from tools.dashboard_sources import github_portfolio, live_portfolio
+from tools.dashboard_sources import github_portfolio
 
 FAKE_TOKEN = "github_pat_" + "q" * 30  # built here, never a real token
-FAKE_KEY = "pdl_live_apikey_" + "q" * 20
 REPOS = {"zaaheen": github.REPO, "eva": "acme-labs/missing"}
 
 
@@ -91,47 +89,41 @@ def test_the_github_card_is_fresh_again_after_a_reread(capsys: pytest.CaptureFix
     assert FAKE_TOKEN not in json.dumps(done)
 
 
-def test_a_paddle_reread_that_fails_keeps_the_last_read(capsys: pytest.CaptureFixture[str]) -> None:
-    clock = Clock(paddle.NOW)
-    world = paddle.PaddleWorld()
+def test_a_reread_with_a_refused_token_shows_no_old_number_as_new(capsys: pytest.CaptureFixture[str]) -> None:
+    clock = Clock(github.NOW)
+    world = github.GitHubWorld()
     up = {"ok": True}
 
     def serve(request: httpx.Request) -> httpx.Response:
-        if up["ok"]:
-            return world.serve(request)
-        return httpx.Response(401, json={"error": {"code": "forbidden"}})
+        return world.serve(request) if up["ok"] else httpx.Response(401, json={"message": FAKE_TOKEN})
 
     reads: list[Reread] = []
-    portfolio = live_portfolio(
-        "K", {"K": FAKE_KEY}, clock=clock, transport=httpx.MockTransport(serve), reads=reads
+    portfolio = github_portfolio(
+        SamplePortfolio(clock()),
+        "T",
+        {"T": FAKE_TOKEN},
+        clock=clock,
+        transport=httpx.MockTransport(serve),
+        repos={"zaaheen": github.REPO},
+        reads=reads,
     )
     assert portfolio is not None
-    capsys.readouterr()
+
+    def code() -> str:
+        detail = portfolio.project("zaaheen")
+        assert detail is not None
+        return next(c for c in detail.cards if c.id == "github").freshness.value
+
     up["ok"] = False
-    clock.now += timedelta(minutes=30)
-
+    capsys.readouterr()
     asyncio.run(HourlyReads(reads).round())
-
-    (failed,) = lines(capsys, "reread_failed")
-    assert failed["source"] == "Paddle"
-    assert failed["level"] == "warning"
-    assert "keep the last read" in failed["what"]
-    assert FAKE_KEY not in json.dumps(failed)
-    zaaheen = portfolio.project("zaaheen")
-    assert zaaheen is not None
-    revenue = next(c for c in zaaheen.cards if c.id == "paddle")
-    assert revenue.freshness.value == "fresh"  # still the read from 30 minutes ago, honestly dated
-    clock.now += timedelta(hours=3)
-    zaaheen = portfolio.project("zaaheen")
-    assert zaaheen is not None
-    stale = next(c for c in zaaheen.cards if c.id == "paddle")
-    assert stale.freshness.value != "fresh"  # never an old number shown as new
-
+    (done,) = lines(capsys, "reread_done")
+    assert (done["source"], done["failing"]) == ("GitHub", 1)
+    assert FAKE_TOKEN not in json.dumps(done)
+    assert code() == "never"
     up["ok"] = True
     asyncio.run(HourlyReads(reads).round())
-    zaaheen = portfolio.project("zaaheen")
-    assert zaaheen is not None
-    assert next(c for c in zaaheen.cards if c.id == "paddle").freshness.value == "fresh"
+    assert code() == "fresh"
 
 
 def test_one_source_that_breaks_never_stops_the_others(capsys: pytest.CaptureFixture[str]) -> None:
@@ -177,7 +169,6 @@ def test_the_background_thread_rereads_and_stops() -> None:
 
 def test_the_reread_matches_the_cards_promise() -> None:
     # Every card turns "stale" after two schedules; one read an hour keeps them fresh.
-    assert dashboard_sources.PADDLE_SCHEDULE == REREAD
     assert dashboard_sources.GITHUB_SCHEDULE == REREAD
 
 
@@ -188,23 +179,18 @@ def test_the_dashboard_says_what_it_reads_again(
     started: list[HourlyReads] = []
     monkeypatch.setattr(HourlyReads, "start", lambda self: started.append(self))  # noqa: PLW0108  # gets self
     (tmp_path / "index.html").write_text("<!doctype html>", encoding="utf-8")
-    gh, pd = github.GitHubWorld(), paddle.PaddleWorld()
-
-    def serve(request: httpx.Request) -> httpx.Response:
-        return gh.serve(request) if request.url.host == "api.github.com" else pd.serve(request)
-
     apps: list[FastAPI] = []
     clock = Clock(github.NOW + timedelta(minutes=1))
     code = dashboard.main(
-        ["--paddle-key-env", "K", "--github-token-env", "T"],
+        ["--github-token-env", "T"],
         static_dir=tmp_path,
         serve=lambda app, _h, _p: apps.append(app),
-        environ={"K": FAKE_KEY, "T": FAKE_TOKEN},
-        transport=httpx.MockTransport(serve),
+        environ={"T": FAKE_TOKEN},
+        transport=httpx.MockTransport(github.GitHubWorld().serve),
         clock=clock,
     )
     assert code == 0
-    assert "dashboard: Paddle, GitHub will be read again every hour." in capsys.readouterr().out
+    assert "dashboard: GitHub will be read again every hour." in capsys.readouterr().out
     assert len(started) == 1
     clock.now += timedelta(hours=7)
     assert card(apps[0], "zaaheen", "github")["freshness"] == "alert"

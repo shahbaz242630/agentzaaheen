@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from agentzaaheen.core.api import SamplePortfolio
 from tests.fixtures import github_world as github
-from tests.fixtures import paddle_world as paddle
 from tools import dashboard, dashboard_sources
 
 FAKE_TOKEN = "github_pat_" + "q" * 30  # built here, never a real token
@@ -110,26 +109,6 @@ def test_the_code_card_turns_unknown_once_the_read_is_old(ui: Path) -> None:
     card = code_card(apps[0], "zaaheen")
     assert card["freshness"] == "stale"
     assert all(m["value"]["kind"] == "unknown" for m in card["metrics"])  # type: ignore[attr-defined]
-
-
-def test_paddle_and_github_together(ui: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    gh, pd = github.GitHubWorld(), paddle.PaddleWorld()
-
-    def serve(request: httpx.Request) -> httpx.Response:
-        return gh.serve(request) if request.url.host == "api.github.com" else pd.serve(request)
-
-    code, apps = start(
-        ui,
-        ["--paddle-key-env", "K", "--github-token-env", "T"],
-        httpx.MockTransport(serve),
-        {"K": FAKE_KEY, "T": FAKE_TOKEN},
-        Clock(),
-    )
-    assert code == 0
-    assert "real numbers from Paddle for Zaaheen and GitHub for every project" in capsys.readouterr().out
-    detail = TestClient(apps[0], base_url="http://127.0.0.1").get("/api/workspaces/zaaheen").json()
-    real = {card["id"] for card in detail["cards"] if card["sample"] is False}
-    assert real == {"paddle", "clients", "github"}  # Clients is built from the same Paddle read
 
 
 @pytest.mark.parametrize(

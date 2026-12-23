@@ -22,9 +22,8 @@
   Write anywhere; the verdict and the audit say which was proven and which attested.
 - **Reader:** the existing :class:`StripeSource`, payments from the start of
   this month, with the last payment of any date and the open disputes.
-- **Card:** the same Revenue card the dashboard's ``--stripe-key-env`` shows
-  today (``core.api.revenue_read``): the usual one with subscriptions, this
-  month's sales without.
+- **Card:** the Revenue card that fits the business (``core.api.revenue_read``):
+  the usual one with subscriptions, this month's sales without.
 
 The key travels as ``Authorization: Bearer ...`` (:func:`key_headers`) with the
 pinned :data:`API_VERSION_HEADER`; this module never sees it.

@@ -1,0 +1,54 @@
+id: revenuecat
+type: connector
+version: 0.1.0
+sdk: ">=1.21,<2"
+permissions: [read]
+egress: [api.revenuecat.com]
+endpoints:
+  - GET /v2/projects/{project}/metrics/overview
+  - GET /v2/projects/{project}/metrics/revenue
+credentials:
+  - name: api_key
+    scope_hint: "V2 secret API key with one permission only, charts_metrics:overview:read (read)"
+    verify: true
+data_class: internal
+interface:
+  display_name: RevenueCat
+  category: Revenue
+  description: "App subscriptions, read-only and totals only: MRR, active subscribers, trials and this month's revenue."
+connect:
+  display_name: RevenueCat
+  applies_to: any
+  # Secret API keys (sk_), made as version V2. RevenueCat publishes no length, so only the prefix is certain.
+  key_format: "^sk_[A-Za-z0-9_]{10,200}$"
+  key_label: RevenueCat secret API key (V2, read-only)
+  key_refusals:
+    - pattern: "^dk_[A-Za-z0-9_]{1,250}$"
+      says: "this is a developer key (it starts dk_), which acts as you in all your RevenueCat projects: make a secret API key (sk_) in this one project"
+    - pattern: "^[spr]k_(live|test)_[A-Za-z0-9_]{1,240}$"
+      says: "this looks like a Stripe key, not a RevenueCat one: copy the key from RevenueCat, under API keys"
+  settings:
+    - name: project
+      label: RevenueCat project ID (starts with proj)
+      pattern: "^proj[A-Za-z0-9]{1,60}$"
+  guide:
+    steps:
+      - "In RevenueCat, open this app's project. Copy its Project ID (it starts proj) from Project settings, General."
+      - "Open API keys, choose New secret API key, name it Agent Zaaheen, and pick version V2."
+      - "Set only the permission listed here, to read. Leave every other permission off."
+      - "Generate the key and copy it (it starts sk_). Paste it here."
+      - "The key must be read-only. RevenueCat does not tell us what a key may change, so confirm you gave it only this."
+      - "If the test answers http 404, check the Project ID."
+    deep_link: "https://app.revenuecat.com/"
+  required_read_permissions:
+    - "Charts & Metrics, overview: read (charts_metrics:overview:read)"
+  read_probe: GET /v2/projects/{project}/metrics/overview
+  # No GET says what a key may write, and RevenueCat does not document whether a create with a missing field
+  # is refused for its permission (403) or its content (400) first. Nothing is sent until a real read-only
+  # key has shown which; then this can become write_probes, as for Stripe.
+  write_probe: unavailable
+  unverified_reason: "RevenueCat does not say what a key may change, so make sure yours is read-only"
+  cards: [revenuecat]
+  reread: 1h
+  recheck: 1d
+  expiry: default:90d

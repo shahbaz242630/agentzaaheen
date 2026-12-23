@@ -1,4 +1,4 @@
-"""Open the dashboard on this laptop (F04): sample data, optionally with real Paddle numbers.
+"""Open the dashboard on this laptop (F04): sample data, optionally with real numbers.
 
 Serves the built web UI and its read-only API on http://127.0.0.1:8765 only.
 It refuses any other address: the dashboard has no login yet, so it must
@@ -9,23 +9,13 @@ the bundle publishes on the host's 127.0.0.1, and ``--local-peer`` names the
 container network's gateway (the host's end of that port) so the host's own
 browser still counts as this computer for the first passkey (ADR-SEC-015).
 
-With ``--paddle-key-env NAME`` it first reads Zaaheen's live Paddle account
-(GET only, through the core's one HTTP client) and shows those numbers on
-the Revenue card; every other card stays sample. The key comes from the named
-environment variable and is never printed. The numbers are held in memory
-only, read again every hour (``tools.dashboard_reread``, as GitHub and
-Supabase are), and turn to "unknown" once they are older than the freshness
-rule allows.
+A payment service (Paddle, Stripe, RevenueCat) has no option here: each project connects its own on
+the Customize page (``tools.dashboard_connections``), and its cards come from that connection.
 
-With ``--stripe-key-env NAME`` it reads Zaaheen's coaching Stripe account the
-same way (a restricted, read-only key; ``tools.dashboard_stripe``) for the
-Stripe Revenue card. Unlike Paddle, a missing key or a failed read never stops
-the start: the card stays "not connected". ``--stripe-currency`` labels that
-card only while the account has no subscriptions or payments (default AED).
-
-With ``--github-token-env NAME`` it also reads each project's GitHub
+With ``--github-token-env NAME`` it reads each project's GitHub
 repository (GET only: open issues, open pull requests and the newest
-build on the main branch, counts only) and shows them on its Code card. The
+build on the main branch, counts only), again every hour (``tools.dashboard_reread``), and shows
+them on its Code card. The
 token comes from the named environment variable and is never printed. A
 repository that cannot be read shows why on its card; the others still show.
 Each workspace page's "Built with" panel also reads the repository's languages
@@ -111,8 +101,6 @@ read, nothing is sent and no timed job runs until the owner presses Go live with
 Usage:
     cd apps/dashboard && npm ci && npm run build     # once, and after UI changes
     uv run python -m tools.dashboard [--port 8765]
-    uv run python -m tools.dashboard --paddle-key-env PADDLE_LIVE_API_KEY_ZAAHEEN
-    uv run python -m tools.dashboard --stripe-key-env STRIPE_READ_KEY_ZAAHEEN_COACHING
     uv run python -m tools.dashboard --github-token-env GITHUB_READ_TOKEN_AGENTZAAHEEN
     uv run python -m tools.dashboard --model-url http://127.0.0.1:8766
     uv run python -m tools.dashboard --bundles ~/.claude/plugins
@@ -277,12 +265,10 @@ from tools.dashboard_sources import (
     Clock,
     ListNotUsableError,
     github_portfolio,
-    live_portfolio,
     usable_secret,
     utc_now,
 )
 from tools.dashboard_standby import LaptopStandby, Standby, StandbySends
-from tools.dashboard_stripe import DEFAULT_CURRENCY, stripe_portfolio
 from tools.dashboard_summaries import AlertLog, EmailMorning, Inbox, LaptopSummaries
 from tools.dashboard_supabase import SupabaseProject, supabase_list, supabase_portfolio
 from tools.dashboard_switches import (
@@ -337,15 +323,6 @@ ASK_TIMEOUT_S = 900.0  # one step of an asked agent: 1,200 tokens at ~4 a second
 TRIAGE_TIMEOUT_S = MODEL_TIMEOUT_S  # one email's class from the private model (a background job; ADR-045 E3)
 MEANING_TIMEOUT_S = 30.0  # 16 passages take about 4 s on the server; a question well under 1 s
 DEFAULT_PORT = 8765
-# Which card each connector feeds, on which projects (handoffs/CONNECTORS-CHECKLIST): the flags'
-# Paddle and Stripe keys feed one project's cards. GitHub is added per run, for the projects that
-# read a repository, and uptime and Supabase for the projects on their local lists. A service
-# connected on the Customize page is added for whichever workspace it is connected on (``wiring_now``).
-CONNECTOR_CARDS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "paddle": ("paddle", ("zaaheen",)),
-    "stripe": ("stripe", ("zaaheen",)),
-}
-
 type UptimeRules = dict[str, tuple[SiteRule, ...]]
 
 
@@ -355,9 +332,13 @@ type SupabaseList = dict[str, SupabaseProject]
 def wiring_for(
     uptime: UptimeRules, backends: SupabaseList | None = None, repos: Mapping[str, str] | None = None
 ) -> dict[str, tuple[str, tuple[str, ...]]]:
-    """Which card each connector feeds on this run (GitHub, uptime and Supabase: only the projects listed)."""
-    wiring = dict(CONNECTOR_CARDS)
-    wiring["github"] = (CODE_CARD, tuple(dashboard_sources.GITHUB_REPOS if repos is None else repos))
+    """Which card each connector feeds, on which projects, from this start's flags and local lists only.
+
+    GitHub for the projects that read a repository, uptime and Supabase for those on their lists. Every
+    other service (Paddle, Stripe...) is connected on the Customize page and is added for whichever
+    workspace it is connected on (:func:`wiring_now`).
+    """
+    wiring = {"github": (CODE_CARD, tuple(dashboard_sources.GITHUB_REPOS if repos is None else repos))}
     if uptime:
         wiring["uptime"] = (UPTIME_CARD, tuple(uptime))
     if backends:
@@ -450,7 +431,7 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     A connector in ``off`` (switched off on the Customize page) is not read at all, nor a flag's
     key already in the vault (``vaulted``: its connection serves the card, F21). GitHub reads
     ``repos`` (each project's saved repository; without it, ``GITHUB_REPOS``: none).
-    Paddle, GitHub and Supabase are read again every hour (uptime has its own 5-minute watch).
+    GitHub and Supabase are read again every hour (uptime has its own 5-minute watch).
     ``may_send`` is asked before an uptime alert goes to the phone (none in standby, ADR-047).
     """
     vaulted = vaulted or Vaulted()
@@ -460,8 +441,6 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     live: list[str] = []
     reads: list[Reread] = []
     asked_for = (
-        ("paddle", ns.paddle_key_env),
-        ("stripe", ns.stripe_key_env),
         ("github", ns.github_token_env),
         ("uptime", uptime),
         ("supabase", backends),
@@ -469,14 +448,6 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
     for connector, asked in asked_for:
         if asked and connector in off:
             print(f"dashboard: {connector} is switched off on the Customize page, so it was not read.")
-    if ns.paddle_key_env and "paddle" not in off and vaulted.paddle(ns.paddle_key_env):
-        portfolio = live_portfolio(ns.paddle_key_env, env, clock=clock, transport=transport, reads=reads)
-        if portfolio is None:
-            raise _NotStartedError
-        live.append("Paddle for Zaaheen")
-    portfolio = _with_stripe(
-        portfolio, ns, env, off=off, clock=clock, transport=transport, reads=reads, live=live, vaulted=vaulted
-    )
     if ns.github_token_env and "github" not in off and repos:
         base = portfolio or SamplePortfolio(clock())
         portfolio = github_portfolio(
@@ -518,41 +489,6 @@ def _real_data(  # noqa: PLR0913  # the options, the outside world, and what is 
         HourlyReads(reads).start()
         print(f"dashboard: {', '.join(r.source for r in reads)} will be read again every hour.")
     return portfolio, live
-
-
-def _with_stripe(  # noqa: PLR0913  # the portfolio so far, the options, the outside world, what it adds to
-    portfolio: Portfolio | None,
-    ns: argparse.Namespace,
-    env: Mapping[str, str],
-    *,
-    off: frozenset[str],
-    clock: Clock,
-    transport: httpx.AsyncBaseTransport | None,
-    reads: list[Reread],
-    live: list[str],
-    vaulted: Vaulted | None = None,
-) -> Portfolio | None:
-    """``portfolio`` with Zaaheen's Stripe card, if asked. Unlike Paddle, a failed read never stops start.
-
-    Not once Stripe for Zaaheen is connected on the Customize page (``vaulted``): the connection serves
-    the same card, so the flag's read would only duplicate it.
-    """
-    if not ns.stripe_key_env or "stripe" in off or not (vaulted or Vaulted()).stripe(ns.stripe_key_env):
-        return portfolio
-    base = portfolio or SamplePortfolio(clock())
-    found = stripe_portfolio(
-        base,
-        ns.stripe_key_env,
-        env,
-        currency=ns.stripe_currency,
-        clock=clock,
-        transport=transport,
-        reads=reads,
-    )
-    if found is base:
-        return portfolio  # not read: the card stays not connected
-    live.append("Stripe for Zaaheen")
-    return found
 
 
 def main(  # noqa: PLR0913  # the real world (files, server, env, network, clock) is injectable for tests
@@ -629,14 +565,6 @@ def _log_file(folder: Path | None) -> LogFile | Literal[False] | None:
     return log_file
 
 
-def _currency(raw: str) -> str:
-    """A three-letter ISO currency code, upper-cased (``aed`` → ``AED``)."""
-    code = raw.strip().upper()
-    if len(code) != 3 or not (code.isascii() and code.isalpha()):  # ISO 4217: three letters
-        raise argparse.ArgumentTypeError("give a three-letter currency code, such as AED")
-    return code
-
-
 def _local_peer(raw: str) -> str:
     """One private address that may count as this computer (the bundle's container gateway)."""
     try:
@@ -653,17 +581,6 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--export-contract", action="store_true", help="rewrite the UI's contract fixture")
-    parser.add_argument("--paddle-key-env", help="env var holding the live READ-ONLY Zaaheen Paddle key")
-    parser.add_argument(
-        "--stripe-key-env", help="env var holding the restricted READ-ONLY Zaaheen coaching Stripe key"
-    )
-    parser.add_argument(
-        "--stripe-currency",
-        type=_currency,
-        default=DEFAULT_CURRENCY,
-        help="the Stripe card's currency only while the account has no subscriptions or payments"
-        f" (default {DEFAULT_CURRENCY}; otherwise the data's own currency is used)",
-    )
     parser.add_argument("--github-token-env", help="env var holding the READ-ONLY GitHub token")
     parser.add_argument(
         "--model-url",
