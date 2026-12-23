@@ -5,7 +5,7 @@ hands it to the exam's own runs through the places the dashboard already passes 
 (:class:`~agentzaaheen.core.api.connector_reads.ConnectorReads` takes the numbers, the daily summaries and
 the code reads as arguments), so no product code knows about the exam and the dashboard never sees it.
 
-- :class:`FixedSources`: a month of made-up daily totals (``paddle.read``) and two made-up pull requests
+- :class:`FixedSources`: a month of made-up daily totals (``revenue.read``) and two made-up pull requests
   (``github.read``): number 7 has two planted problems, number 8 is clean.
 - :class:`SeedFindings`: four made-up findings (one of them twice) for the head of operations to sum up.
   A built-in job of the runner (``run_system``), so its stop switches, leak check and audit apply.

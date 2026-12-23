@@ -55,6 +55,30 @@ def test_a_custom_server_is_named_by_its_own_name() -> None:
 @pytest.mark.parametrize(
     ("body", "missing"),
     [
+        ("Recurring revenue is USD 40.00 (Stripe).", 0),
+        ("### Paddle\n- Recurring revenue: 40", 0),
+        ("Recurring revenue is USD 40.00.", 1),  # an everyday word, not a source
+        ("Recurring revenue is USD 40.00 (revenue).", 1),
+        ("Recurring revenue is USD 40.00 (payment service).", 1),
+        ("No payment service is connected.", 0),
+    ],
+)
+def test_revenue_names_the_payment_service_it_came_from(body: str, missing: int) -> None:
+    read = ("revenue.read", "shop.read")
+    assert number_sources.unplaced(body, read) == missing
+    asked = number_sources.ask((True, False), read)
+    assert "(the payment service revenue.read named, like Paddle), (shop)" in asked
+
+
+def test_a_custom_server_called_revenue_is_not_the_payment_services() -> None:
+    read = ("mcp.revenue.count", "shop.read")
+    assert number_sources.places(read) == ("revenue", "shop")
+    assert number_sources.unplaced("There are 9 (revenue).", read) == 0
+
+
+@pytest.mark.parametrize(
+    ("body", "missing"),
+    [
         ("Stable at USD 40.00, a 100% increase from the start of the period on 2026-12-01.", 1),
         ("A 100% increase from 2026-12-01, when sales were USD 20.00.", 0),
         ("Sales went from USD 20.00 to USD 40.00. That is a 100% increase.", 0),

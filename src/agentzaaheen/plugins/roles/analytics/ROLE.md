@@ -9,7 +9,7 @@
 | **Reports to** | Head of Operations |
 | **Manages** | Nobody |
 | **Highest permission** | Read |
-| **Tools** | paddle.read, supabase.read, github.read, findings.read |
+| **Tools** | revenue.read, supabase.read, github.read, findings.read |
 | **Wakes on** | Daily |
 
 ## Mission

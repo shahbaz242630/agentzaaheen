@@ -80,6 +80,7 @@ from agentzaaheen.core.api.connections import (
     control_maker,
 )
 from agentzaaheen.core.api.live import LivePortfolio, Offer
+from agentzaaheen.core.api.payment_reads import Statuses
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.broker import KeySealer, open_credential
@@ -367,6 +368,16 @@ async def held_keys(db: Database, tenant: UUID) -> Held:
         rows = await Connections(db.scoped(tenant, workspace.workspace_id)).list_for_workspace()
         held.update((workspace.slug, row.connector) for row in rows if row.status in WORKING)
     return frozenset(held)
+
+
+def connection_statuses(database: Callable[[], Awaitable[Database]], tenant: UUID) -> Statuses:
+    """How each connection of one workspace stands now, for that workspace's own agents (``revenue.read``)."""
+
+    async def statuses(workspace: WorkspaceRow) -> dict[str, str]:
+        scope = (await database()).scoped(tenant, workspace.workspace_id)
+        return {row.connector: row.status for row in await Connections(scope).list_for_workspace()}
+
+    return statuses
 
 
 def in_vault(url: SecretStr | None, tenant: UUID) -> Vaulted:

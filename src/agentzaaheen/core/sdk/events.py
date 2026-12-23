@@ -651,6 +651,18 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Its role's job card names {tool}; the numbers are the totals the daily summary kept each day, "
         "never a customer.",
     ),
+    "revenue_tool_read": LogEvent(
+        "info",
+        what="An agent asked {tool} for {project} and was answered from {source} (its data: {status}).",
+        why="Its role's job card names {tool}, which answers from each payment service this project "
+        "connected; the numbers are the ones already read by the dashboard, so no key or network is touched.",
+    ),
+    "revenue_tool_not_checked": LogEvent(
+        "warning",
+        what="An agent asked {tool} for {project}, but which payment services it connected could not be "
+        "read. The agent was told so, never that nothing is connected.",
+        explains="code",
+    ),
     "github_tool_read": LogEvent(
         "info",
         what="An agent read a {kind} of {project}'s repository with {tool}.",

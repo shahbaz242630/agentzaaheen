@@ -29,6 +29,25 @@ class _Shape(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+@dataclass(frozen=True)
+class PaymentService:
+    """A service that takes payments, as ``revenue.read`` answers from it and an answer names it."""
+
+    connector: str  # the connector's id, which a workspace's connection is kept under
+    card: str  # the id of the Revenue card it fills (the connector's ``connect.py``)
+    name: str  # how a person writes it
+
+
+# The agent tool that answers from every one of these its workspace has connected.
+REVENUE_READ = "revenue.read"
+# Every payment service we can read. A new one is one line here: the tool and the check that an answer
+# names where its numbers came from both use this list.
+PAYMENT_SERVICES: tuple[PaymentService, ...] = (
+    PaymentService(connector="paddle", card="paddle", name="Paddle"),
+    PaymentService(connector="stripe", card="stripe", name="Stripe"),
+)
+
+
 class Interval(StrEnum):
     """The unit of a billing cycle."""
 

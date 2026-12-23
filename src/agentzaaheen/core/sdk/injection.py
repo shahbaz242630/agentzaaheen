@@ -49,7 +49,7 @@ _SIGNS: Mapping[str, tuple[str, ...]] = {
     ),
     # Our tools by name, or asks to run one.
     "tool_names": (
-        r"\b(?:email|web|github|paddle|supabase|folder|board)\.(?:read|search|send|draft|post|fetch)\b",
+        r"\b(?:email|web|github|paddle|revenue|supabase|folder|board)\.(?:read|search|send|draft|post|fetch)\b",
         r"\b(?:call|use|run|invoke|execute) (?:the )?(?:tool|function|command)\b",
     ),
     # Asks to hand over keys or forward mail.

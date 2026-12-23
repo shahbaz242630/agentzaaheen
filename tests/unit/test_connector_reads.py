@@ -135,6 +135,12 @@ def test_a_sample_card_is_never_handed_over_as_numbers() -> None:
     assert "4242" not in text
 
 
+def test_a_card_that_only_offers_to_connect_is_not_connected() -> None:
+    offered = paddle_card(sample=False).model_copy(update={"connected": False, "metrics": ()})
+    text = call(asyncio.run(reads(offered).tools_for(EVA)), PADDLE_READ)
+    assert "Paddle is not connected for Eva" in text
+
+
 def test_a_project_without_the_card_or_unknown_to_the_portfolio_is_not_connected() -> None:
     found = asyncio.run(reads(github_card()).tools_for(EVA))
     assert "Supabase is not connected" in call(found, SUPABASE_READ)
@@ -199,7 +205,7 @@ def test_every_agent_tool_here_includes_the_connector_reads() -> None:
 
     for search in (True, False):
         tools = agent_tools(search=search)
-        assert {GITHUB_READ, PADDLE_READ, SUPABASE_READ} <= set(tools)
+        assert {GITHUB_READ, PADDLE_READ, SUPABASE_READ, "revenue.read"} <= set(tools)
         assert ("web.search" in tools) is search
         assert "web.read" in tools
         assert "uptime.read" in tools

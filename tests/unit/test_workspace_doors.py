@@ -133,7 +133,8 @@ DOORS = {
     "src/agentzaaheen/core/runner/connections.py",
     # Connected services on the dashboard (F21 slice 7): which keys are in the vault is a tenant-wide read,
     # one workspace of the database's own list at a time; a key is opened only for the workspace of the
-    # connection row the manager read.
+    # connection row the manager read. An agent's revenue.read asks how the connections of its own workspace
+    # stand: the workspace is the run's own (the job's saved record), and only their status is read.
     "tools/dashboard_connections.py",
     # Connecting a mailbox (ADR-045 E1): the workspace comes from the API door's address, or (on the way back
     # from Google) from the sign-in this server keeps, which the policy checks again against its own.

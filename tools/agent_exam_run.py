@@ -29,6 +29,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.api.connector_reads import ConnectorReads
 from agentzaaheen.core.api.findings_reads import FindingsReads
+from agentzaaheen.core.api.payment_reads import PaymentReads
 from agentzaaheen.core.auth import Site
 from agentzaaheen.core.llm_gateway.board_review import ReviewSkip
 from agentzaaheen.core.policy import AuditDraft, AuditOutcome, Principal, Role
@@ -172,13 +173,16 @@ def wire(  # noqa: PLR0913  # the options, the database, whose project, and the 
     connectors = ConnectorReads(
         sources.portfolio, only_this, code=sources, history=sources.history, clock=clock
     )
+    payments = PaymentReads(sources.portfolio, only_this, history=sources.history, clock=clock)
     findings = FindingsReads(switches.database, LAPTOP_TENANT, only_this, clock)
     asking = dashboard._asking(
         routes.chat,
         switches,
         library=library,
         transport=transport,
-        workspace_tools=dashboard._workspace_tools(connectors.tools_for, findings.tools_for),
+        workspace_tools=dashboard._workspace_tools(
+            connectors.tools_for, payments.tools_for, findings.tools_for
+        ),
         briefs=project_briefs(ns.briefs),
         clock=clock,
     )

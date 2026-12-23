@@ -159,6 +159,7 @@ from agentzaaheen.core.api.findings_reads import FINDINGS_TOOLS, FindingsReads
 from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.live import LivePortfolio
+from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads
 from agentzaaheen.core.api.principal import current
 from agentzaaheen.core.api.project_setup import DashboardSetup
 from agentzaaheen.core.api.registry import RegistryPage, Use, registry_page, uses_from_cards
@@ -211,6 +212,7 @@ from tools.dashboard_connections import (
     ConnectionsWiring,
     Vaulted,
     add_connection_options,
+    connection_statuses,
     connections_for,
     in_vault,
     joined_close,
@@ -1116,6 +1118,16 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         history=_summary_history(switches) if switches is not None else None,
         clock=clock,
     )
+    # ... its revenue, from whichever payment services its project connected
+    payment_reads = PaymentReads(
+        lambda: chosen,
+        directory.by_id,
+        statuses=connection_statuses(switches.database, laptop_db.LAPTOP_TENANT)
+        if switches is not None
+        else None,
+        history=_summary_history(switches) if switches is not None else None,
+        clock=clock,
+    )
     # ... and what its team found lately (agent quality #4).
     findings_reads = (
         FindingsReads(switches.database, laptop_db.LAPTOP_TENANT, directory.by_id, clock)
@@ -1131,6 +1143,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         transport=transport,
         workspace_tools=_workspace_tools(
             connector_reads.tools_for,
+            payment_reads.tools_for,
             *(() if findings_reads is None else (findings_reads.tools_for,)),
             *(() if folder_passages is None else (folder_passages.tools_for,)),
             # email.read (ADR-045 E3), only while customer data may go to the chat's host
@@ -2162,6 +2175,7 @@ def agent_tools(*, search: bool) -> dict[str, ToolSpec]:
         **MONITORING_TOOLS,
         **web_tools(search=search),
         **CONNECTOR_TOOLS,
+        **REVENUE_TOOLS,
         **FINDINGS_TOOLS,
         **EMAIL_TOOLS,
     }
