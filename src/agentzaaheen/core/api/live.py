@@ -38,6 +38,7 @@ from agentzaaheen.core.api.clients import clients_card
 from agentzaaheen.core.api.code import code_card
 from agentzaaheen.core.api.revenue import revenue_card
 from agentzaaheen.core.api.revenue_read import revenue_read_card
+from agentzaaheen.core.api.revenue_totals import revenue_totals_card
 from agentzaaheen.core.api.uptime import count_misses, uptime_card
 from agentzaaheen.core.api.views import (
     Card,
@@ -64,6 +65,7 @@ from agentzaaheen.core.sdk import (
     RepoHealth,
     RevenueBatch,
     RevenueRead,
+    RevenueTotals,
     UptimeReport,
     explain,
 )
@@ -182,6 +184,8 @@ def build_card(  # noqa: PLR0913  # the recipe, the read, its times, and the upt
             now=now,
             fallback_currency=recipe.currency or HOME_CURRENCY,
         )
+    elif isinstance(batch, RevenueTotals):  # the vendor's own totals (RevenueCat)
+        card = revenue_totals_card(batch, schedule=schedule, now=now)
     elif isinstance(batch, RevenueBatch):
         snapshot = snapshot_from_rows(
             batch.source,

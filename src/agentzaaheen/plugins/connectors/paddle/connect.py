@@ -10,8 +10,7 @@
   only when the owner attests they made it with only the read permissions
   listed. The verdict, the connection and the audit say writes were not verified.
 - **Reader:** the existing :class:`PaddleSource`, payments from the start of this month.
-- **Cards:** the same Revenue and Clients cards the laptop's dashboard shows
-  from its env key, both from the one read so they always agree on its age.
+- **Cards:** the Revenue and Clients cards, both from the one read so they always agree on its age.
   The Clients card counts customers only, never who.
 
 The key travels as ``Authorization: Bearer ...`` (:func:`key_headers`) with

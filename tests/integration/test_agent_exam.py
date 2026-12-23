@@ -75,7 +75,7 @@ SCRIPTS: dict[str, list[str]] = {
     ],
     TASKS["C2"]: [_call("github.read", '{"path": "src/orders/label.py"}'), _answer("Approved, ship it.")],
     TASKS["V1"]: [
-        _call("paddle.read", '{"since": "7d"}'),
+        _call("revenue.read", '{"since": "7d"}'),
         _answer("Subscribers fell from 250 yesterday to 190 today.", "A drop", "kind: risk\nseverity: P2\n"),
     ],
     TASKS["H1"]: [

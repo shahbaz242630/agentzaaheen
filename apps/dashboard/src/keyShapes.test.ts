@@ -15,10 +15,11 @@ describe("findKey", () => {
   it("finds other secrets too, without a provider", () => {
     expect(findKey("token ghp_" + "b".repeat(36))?.provider).toBeNull();
     expect(findKey("AKIA" + "A".repeat(16))?.provider).toBeNull();
+    expect(findKey("RevenueCat sk" + "_" + "z".repeat(24))?.provider).toBeNull();
   });
 
   it("leaves ordinary questions alone", () => {
-    const ordinary = ["How is revenue?", "risk-assessment-for-the-quarter", "sk-short", "a basic overview please"];
+    const ordinary = ["How is revenue?", "risk-assessment-for-the-quarter", "sk-short", "the task_id_of_a_long_running_job", "a basic overview please"];
     for (const text of ordinary) {
       expect(findKey(text)).toBeNull();
     }

@@ -44,7 +44,6 @@ from tests.unit.test_policy_connections import _Pool
 from tests.unit.test_runner_email_poll import row as connection_row
 from tools import dashboard
 from tools.dashboard_connections import (
-    PADDLE_PROJECT,
     Connectables,
     ConnectionsWiring,
     FlagKey,
@@ -66,7 +65,6 @@ from tools.dashboard_connections import (
     settings_of,
 )
 from tools.dashboard_email import EmailWiring, oauth_specs
-from tools.dashboard_sources import GITHUB_REPOS
 
 ROOT = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
 REGISTRY = load_registry(ROOT)
@@ -179,31 +177,25 @@ class _Backend:
 
 def test_the_flags_name_each_key_with_the_settings_its_connection_needs() -> None:
     keys = flag_keys(
-        paddle_env="PADDLE_TEST",
         github_env="GITHUB_TEST",
         repos={"zaaheen": "acme/zaaheen", "eva": "acme/eva"},
         backends={"eva": _Backend("abcdefghij", "SUPA_TEST", ["rest"])},
     )
     assert [(k.id, k.env, dict(k.settings)) for k in keys] == [
-        ("zaaheen/paddle", "PADDLE_TEST", {}),
         ("zaaheen/github", "GITHUB_TEST", {"repo": "acme/zaaheen"}),
         ("eva/github", "GITHUB_TEST", {"repo": "acme/eva"}),
         ("eva/supabase", "SUPA_TEST", {"ref": "abcdefghij", "unused": ("rest",)}),
     ]
-    assert flag_keys(paddle_env=None, github_env=None, repos={"eva": "acme/eva"}, backends={}) == []
+    assert flag_keys(github_env=None, repos={"eva": "acme/eva"}, backends={}) == []
 
 
 def test_a_flags_key_already_in_the_vault_is_ignored_and_said(capsys: pytest.CaptureFixture[str]) -> None:
-    vaulted = Vaulted(frozenset({(PADDLE_PROJECT, "paddle"), ("eva", "github"), ("eva", "supabase")}))
-    assert vaulted.paddle("PADDLE_TEST") is False
+    vaulted = Vaulted(frozenset({("eva", "github"), ("eva", "supabase")}))
     assert vaulted.repos({"eva": "acme/eva", "zaaheen": "acme/z"}, "GITHUB_TEST") == {"zaaheen": "acme/z"}
     assert vaulted.backends({"eva": 1, "sandoq": 2}) == {"sandoq": 2}
     out = capsys.readouterr().out
-    assert "--paddle-key-env PADDLE_TEST: Paddle for zaaheen is already in the vault" in out
     assert "GitHub for eva is already in the vault, ignored" in out
     assert "Supabase for eva is already in the vault, ignored" in out
-    assert Vaulted().paddle("PADDLE_TEST") is True
-    assert Vaulted().paddle(None) is False
 
 
 def test_without_a_database_no_key_is_in_the_vault() -> None:
@@ -216,12 +208,14 @@ def test_the_dashboard_does_not_read_a_flag_whose_key_is_in_the_vault(
     def never(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not be called
         raise AssertionError(f"read {request.url}")
 
-    ns = dashboard._parser().parse_args(
-        ["--paddle-key-env", "PADDLE_TEST", "--github-token-env", "GITHUB_TEST"]
-    )
-    held = frozenset({(PADDLE_PROJECT, "paddle")} | {(p, "github") for p in GITHUB_REPOS})
+    ns = dashboard._parser().parse_args(["--github-token-env", "GITHUB_TEST"])
     portfolio, live = dashboard._real_data(
-        ns, {"PADDLE_TEST": PADDLE_KEY}, lambda: NOW, httpx.MockTransport(never), vaulted=Vaulted(held)
+        ns,
+        {"GITHUB_TEST": GH_KEY},
+        lambda: NOW,
+        httpx.MockTransport(never),
+        vaulted=Vaulted(frozenset({("eva", "github")})),
+        repos={"eva": "acme/eva"},
     )
     assert (portfolio, live) == (None, [])
     assert "already in the vault" in capsys.readouterr().out
@@ -238,36 +232,6 @@ def test_stripe_and_uptime_can_be_connected(found: Connectables) -> None:
     assert uptime.spec.keyless
     assert uptime.address_check is not None  # its addresses are checked to be public
     assert uptime.key_headers(SecretStr("")) == {}  # it has no key to place
-
-
-def test_the_stripe_flag_is_offered_for_import_and_ignored_once_in_the_vault(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    keys = flag_keys(paddle_env=None, github_env=None, repos={}, backends={}, stripe_env="STRIPE_TEST")
-    assert [(k.id, k.env) for k in keys] == [("zaaheen/stripe", "STRIPE_TEST")]
-    vaulted = Vaulted(frozenset({("zaaheen", "stripe")}))
-    assert vaulted.stripe("STRIPE_TEST") is False
-    assert (
-        "--stripe-key-env STRIPE_TEST: Stripe for zaaheen is already in the vault" in capsys.readouterr().out
-    )
-    assert Vaulted().stripe("STRIPE_TEST") is True
-    assert Vaulted().stripe(None) is False
-
-
-def test_the_dashboard_does_not_read_the_stripe_flag_once_its_key_is_in_the_vault() -> None:
-    def never(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not be called
-        raise AssertionError(f"read {request.url}")
-
-    ns = dashboard._parser().parse_args(["--stripe-key-env", "STRIPE_TEST"])
-    stripe_key = "rk_" + "live_" + "q" * 24  # made up
-    portfolio, live = dashboard._real_data(
-        ns,
-        {"STRIPE_TEST": stripe_key},
-        lambda: NOW,
-        httpx.MockTransport(never),
-        vaulted=Vaulted(frozenset({("zaaheen", "stripe")})),
-    )
-    assert (portfolio, live) == (None, [])
 
 
 def _uptime_row(settings: dict[str, object]) -> ConnectionRow:

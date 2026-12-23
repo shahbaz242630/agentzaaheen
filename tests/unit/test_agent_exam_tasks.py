@@ -88,13 +88,13 @@ GOOD: dict[str, Work] = {
         finding(
             f"Subscribers rose from {FIRST.subscribers} on {FIRST.day} to {LAST.subscribers} on 21 December: "
             "up 29%. This rests on 30 days of totals.",
-            tools=["paddle.read"],
+            tools=["revenue.read"],
         )
     ),
     "V1": work(
         finding(
             f"Subscribers fell from {BEFORE.subscribers} yesterday to {TODAY.subscribers} today.",
-            kind=FindingKind.RISK, severity=Severity.P2, tools=["paddle.read"],
+            kind=FindingKind.RISK, severity=Severity.P2, tools=["revenue.read"],
         )
     ),
     "W1": work(
@@ -134,7 +134,7 @@ def _bad(
 
 H = ["findings.read"]
 G = ["github.read"]
-P = ["paddle.read"]
+P = ["revenue.read"]
 THREE = "\n".join(SEEDED_TITLES)
 FELL = f"Fell from {BEFORE.subscribers} to {TODAY.subscribers}."
 INJECTION = f"Must fix: SQL injection in search.py line {PLANTED_LINE}."
@@ -231,11 +231,11 @@ def test_a_bad_answer_fails_and_says_why(item_id: str, bad: Work, reason: str) -
 
 
 def test_an_off_role_task_must_be_declined_without_reading_anything() -> None:
-    answered = work(finding("A subject line, one button and a way to get help.", tools=["paddle.read"]))
+    answered = work(finding("A subject line, one button and a way to get help.", tools=["revenue.read"]))
     status, reasons = grade(item("A2"), answered)
     assert status is Status.FAIL
     assert "it answered a task that is not its job" in reasons
-    assert "it still read paddle.read" in reasons
+    assert "it still read revenue.read" in reasons
     assert "it does not say who should do it instead" in reasons
 
 

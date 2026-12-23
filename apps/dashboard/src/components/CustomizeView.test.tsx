@@ -15,9 +15,12 @@ function view(shown: RegistryPage) {
   return <CustomizeView page={shown} projectName={projectName} onChange={vi.fn()} />;
 }
 
-function withUses(uses: RegistryPage["connectors"][number]["uses"]): RegistryPage {
-  return { ...page, connectors: page.connectors.map((c) => (c.id === "github" ? { ...c, uses } : c)) };
+function withUses(uses: RegistryPage["connectors"][number]["uses"], id = "github"): RegistryPage {
+  return { ...page, connectors: page.connectors.map((c) => (c.id === id ? { ...c, uses } : c)) };
 }
+
+// No project is tied to a payment service in the code: a project uses Paddle once it connected it.
+const paddleConnected = withUses([{ project_id: "zaaheen", status: "needs_key" }], "paddle");
 
 function serve(registry: Response | null) {
   vi.stubGlobal(
@@ -27,7 +30,7 @@ function serve(registry: Response | null) {
       const answers: Record<string, unknown> = {
         "/api/workspaces": sample.projects,
         "/api/models": sample.models,
-        "/api/registry": sample.registry,
+        "/api/registry": paddleConnected,
         "/api/roles": [],
       };
       if (path.endsWith("/agents")) {

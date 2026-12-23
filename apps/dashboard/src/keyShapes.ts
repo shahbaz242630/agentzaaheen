@@ -13,6 +13,7 @@ const PROVIDER_KEY = /(?<![A-Za-z0-9])sk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0
 const OTHER_SECRETS: readonly RegExp[] = [
   /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/,
   /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/,
+  /\b[sd]k_[A-Za-z0-9]{16,}/, // RevenueCat
   /\bwhsec_[A-Za-z0-9+/=]{10,}/,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
   /\bxox[abposr]-[A-Za-z0-9-]{10,}/,

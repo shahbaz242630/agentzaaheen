@@ -53,7 +53,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from agentzaaheen.core.sdk.backend import BackendHealth, JsonReader
 from agentzaaheen.core.sdk.code import RepoHealth
 from agentzaaheen.core.sdk.heartbeats import HeartbeatReport
-from agentzaaheen.core.sdk.revenue import RevenueBatch, RevenueRead
+from agentzaaheen.core.sdk.revenue import RevenueBatch, RevenueRead, RevenueTotals
 from agentzaaheen.core.sdk.uptime import UptimeReport
 
 # A vendor's error code ("parameter_missing", "forbidden") or one of our reason codes ("net.timeout").
@@ -76,7 +76,9 @@ VALIDATION_STATUSES = frozenset({400, 409, 422})
 type ProbeMethod = Literal["GET", "POST"]
 type CardKind = Literal["main", "clients"]
 type ConnectSettings = Mapping[str, str | tuple[str, ...]]
-type ConnectorBatch = RevenueBatch | RevenueRead | BackendHealth | RepoHealth | HeartbeatReport | UptimeReport
+type ConnectorBatch = (
+    RevenueBatch | RevenueRead | RevenueTotals | BackendHealth | RepoHealth | HeartbeatReport | UptimeReport
+)
 
 
 class _Shape(BaseModel):

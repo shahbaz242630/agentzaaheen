@@ -8,6 +8,8 @@ line naming all four, and "a 100% increase" could leave out the number it grew f
 - **Which tool.** With two or more places read, a line with a figure names the place it came from
   (``(Paddle)`` for ``paddle.read``, "the team" for the team's findings), or stands under a heading
   that does. With one place read there is nothing to mix up, so nothing is asked.
+  ``revenue.read`` answers from the payment services a project connected, so there the place is the
+  service's own name (``(Stripe)``), never just "revenue".
 - **From what.** A sentence that gives a change ("up 20%", "doubled") gives the number it started
   from, there or in the sentence before.
 
@@ -22,6 +24,7 @@ import re
 from collections.abc import Iterable, Sequence
 
 from agentzaaheen.core.runner.source_prices import MARKER
+from agentzaaheen.core.sdk.revenue import PAYMENT_SERVICES, REVENUE_READ
 
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _NOT_FIGURES = re.compile(
@@ -54,10 +57,15 @@ _START = re.compile(
 )
 # Places whose name in an answer is another word than the tool's own.
 _WORDS = {"findings": "team"}
+# What ``revenue.read`` read. An answer names the service itself; no custom server can have this name.
+_PAYMENTS = "payment service"
+_SERVICES = tuple(service.name.lower() for service in PAYMENT_SERVICES)
 
 
 def place(tool: str) -> str:
     """The word an answer names ``tool`` by: ``paddle`` for ``paddle.read``, the server for a custom one."""
+    if tool == REVENUE_READ:
+        return _PAYMENTS
     parts = tool.split(".")
     name = parts[1] if parts[0] == "mcp" and len(parts) > 1 else parts[0]
     return _WORDS.get(name, name)
@@ -70,7 +78,15 @@ def places(read: Iterable[str]) -> tuple[str, ...]:
 
 def _names(line: str, known: Sequence[str]) -> bool:
     said = line.lower().replace("_", " ")
-    return any(re.search(rf"\b{re.escape(word.replace('_', ' '))}\b", said) for word in known)
+    words = [w for word in known for w in (_SERVICES if word == _PAYMENTS else (word,))]
+    return any(re.search(rf"\b{re.escape(word.replace('_', ' '))}\b", said) for word in words)
+
+
+def _asked(place_read: str) -> str:
+    """How the run is told to write a place, in brackets."""
+    if place_read == _PAYMENTS:
+        return f"(the payment service {REVENUE_READ} named, like {PAYMENT_SERVICES[0].name})"
+    return f"({'the team' if place_read == 'team' else place_read})"
 
 
 def _beside_team(line: str, known: Sequence[str]) -> str:
@@ -137,7 +153,7 @@ def ask(found: tuple[bool, bool], read: Sequence[str]) -> str:
     no_place, no_start = found
     words = []
     if no_place:
-        named = ", ".join(f"({'the team' if p == 'team' else p})" for p in places(read))
+        named = ", ".join(_asked(p) for p in places(read))
         words.append(
             "Some numbers do not say where they came from. End each line that has numbers with the place "
             f"they came from, in brackets: {named}."

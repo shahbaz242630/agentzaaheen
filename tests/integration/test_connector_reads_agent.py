@@ -12,29 +12,33 @@ place of a run we already have for every workspace.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import asyncpg
 import pytest
 
 from agentzaaheen.core.api.connector_reads import CONNECTOR_TOOLS, ConnectorReads
+from agentzaaheen.core.api.payment_reads import REVENUE_TOOLS, PaymentReads
 from agentzaaheen.core.llm_gateway import FixedNames
 from agentzaaheen.core.net.web_read import Page
 from agentzaaheen.core.policy import AgentControl, RunTools, Target
 from agentzaaheen.core.registry.roles import RoleLibrary, load_roles
 from agentzaaheen.core.runner import Runner, WorkspaceTools
 from agentzaaheen.core.runner.tool_loop import ToolLoopWork
-from agentzaaheen.core.store import WorkspaceRow
+from agentzaaheen.core.store import Connections, Database, WorkspaceRow
 from tests.integration.conftest import ScratchDb, add_workspaces, run
 from tests.integration.test_agent_mcp_tools import NAMES, Rig, rig
 from tests.integration.test_runner import EVA, TENANT, ZAAHEEN
 from tests.integration.test_tool_loop import ScriptedModel, answer
 from tests.unit.test_connector_reads import Cards, github_card, paddle_card
+from tools.dashboard_connections import connection_statuses
 from tools.dashboard_web import web_runs, web_tools
 
 SLUG = f"w-{EVA.hex}"  # the slug the test workspaces get
 GITHUB = "```tool\nname: github.read\nargs: {}\n```"
 PADDLE = "```tool\nname: paddle.read\nargs: {}\n```"
+REVENUE = "```tool\nname: revenue.read\nargs: {}\n```"
 READ = '```tool\nname: web.read\nargs: {"url": "https://status.example/compare"}\n```'
 CARD = """# {title}
 
@@ -66,6 +70,8 @@ def _card(root: Path, name: str, tools: str) -> None:
 @pytest.fixture
 def library(tmp_path: Path) -> RoleLibrary:
     _card(tmp_path, "developer", "github.read, web.read")
+    _card(tmp_path, "revenue", "revenue.read")
+    _card(tmp_path, "older", "paddle.read")
     _card(tmp_path, "research", "web.read, web.search")
     return load_roles(tmp_path)
 
@@ -85,7 +91,7 @@ def _runner(r: Rig, model: ScriptedModel, workspace_tools: WorkspaceTools | None
         r.db,
         TENANT,
         AgentControl(r.db, TENANT, r.library, r.clock),
-        {**web_tools(search=False), **CONNECTOR_TOOLS},
+        {**web_tools(search=False), **CONNECTOR_TOOLS, **REVENUE_TOOLS},
         r.clock,
         model=model,
         names=FixedNames(NAMES),
@@ -184,3 +190,64 @@ def test_a_workspace_never_replaces_our_run_nor_runs_a_tool_the_agent_does_not_h
     rig(test_db, library, use)
     assert "Two status pages." in model.seen[1][-1]["content"]  # our web.read ran, not the workspace's
     assert "SNEAKY ANSWER" not in model.seen[2][-1]["content"]  # paddle.read is not on its card
+
+
+def test_an_agent_reads_its_own_projects_revenue_from_the_service_it_connected(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([REVENUE, answer("none", "Recurring revenue is USD 4242.00 (Paddle).")])
+    portfolio = Cards(SLUG, github_card(), paddle_card(sample=False))
+    payments = PaymentReads(lambda: portfolio, {EVA: WorkspaceRow(EVA, SLUG, "Eva")}.get)  # type: ignore[arg-type,return-value]
+
+    async def use(r: Rig) -> list[asyncpg.Record]:
+        agent = await r.agent("revenue", switched_on=True)
+        report = await _runner(r, model, payments.tools_for).run(EVA, agent, ToolLoopWork("revenue", "MRR?"))
+        assert report.code is None
+        return await _findings(r)
+
+    (finding,) = rig(test_db, library, use)
+    shown = model.seen[1][-1]["content"]
+    assert shown.startswith('<untrusted source="tool:revenue.read">')
+    assert "From Paddle:" in shown
+    assert "MRR: USD 4242.00" in shown
+    assert finding["data_class"] == "internal"
+    assert "tool:revenue.read" in str(finding["evidence"])
+
+
+def test_an_agent_whose_frozen_card_names_paddle_read_keeps_working(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    model = ScriptedModel([PADDLE, answer("none", "Recurring revenue is USD 4242.00.")])
+
+    async def use(r: Rig) -> None:
+        agent = await r.agent("older", switched_on=True)
+        await _runner(r, model, _connectors().tools_for).run(EVA, agent, ToolLoopWork("older", "MRR?"))
+
+    rig(test_db, library, use)
+    assert "MRR: USD 4242.00" in model.seen[1][-1]["content"]
+
+
+def test_each_workspaces_connections_are_read_behind_its_own_wall(
+    test_db: ScratchDb, library: RoleLibrary
+) -> None:
+    now = datetime(2026, 1, 5, tzinfo=UTC)
+    rows = {
+        EVA: WorkspaceRow(EVA, SLUG, "Eva"),
+        ZAAHEEN: WorkspaceRow(ZAAHEEN, f"w-{ZAAHEEN.hex}", "Other"),
+    }
+
+    async def use(r: Rig) -> tuple[str, str]:
+        await Connections(r.db.scoped(TENANT, ZAAHEEN)).upsert(
+            "stripe", settings={}, probe_codes=["probe.read_ok"], probed_at=now, by="user:tester", at=now
+        )
+
+        async def database() -> Database:
+            return r.db
+
+        statuses = connection_statuses(database, TENANT)
+        reads = PaymentReads(lambda: Cards("nobody"), rows.get, statuses=statuses)  # type: ignore[arg-type,return-value]
+        return await reads.newest(rows[EVA]), await reads.newest(rows[ZAAHEEN])
+
+    mine, theirs = rig(test_db, library, use)
+    assert "No payment service is connected for Eva" in mine
+    assert "Stripe is connected, but there are no numbers from it now" in theirs

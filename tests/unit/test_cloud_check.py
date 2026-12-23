@@ -43,6 +43,10 @@ CUSTOMERS = KnownNames.of(
     PRINTER,
 )
 
+# A pattern that backtracks takes many minutes on these texts; a good one 2 to 6 seconds when coverage is
+# measured on a busy laptop.
+SLOW_S = 20
+
 
 def test_our_own_ops_text_with_dates_amounts_and_ids_may_go() -> None:
     timestamp = PromptPart("Run started 1761375600, took 1234 ms, cost 0.0412 USD.", DataClass.PUBLIC)
@@ -158,7 +162,7 @@ def test_a_long_name_list_still_checks_quickly() -> None:
     started = time.thread_time()  # this thread's CPU only: no other program or test thread counts
     assert not names.found_in(text)
     assert names.found_in("We heard from customer number19999 example today.")
-    assert time.thread_time() - started < 5
+    assert time.thread_time() - started < SLOW_S
 
 
 # ---- tagged at the source (slice 2a)
@@ -214,7 +218,7 @@ def test_a_hostile_part_cannot_make_the_check_slow() -> None:
     hostile = PromptPart(("a." * 200_000) + ("1 " * 200_000) + ("+" * 200_000), DataClass.PUBLIC)
     started = time.thread_time()  # this thread's CPU only: no other program or test thread counts
     assert customer_data_in([hostile], CUSTOMERS) is None
-    assert time.thread_time() - started < 5
+    assert time.thread_time() - started < SLOW_S
 
 
 def _subscription() -> Subscription:

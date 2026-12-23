@@ -651,6 +651,18 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="Its role's job card names {tool}; the numbers are the totals the daily summary kept each day, "
         "never a customer.",
     ),
+    "revenue_tool_read": LogEvent(
+        "info",
+        what="An agent asked {tool} for {project} and was answered from {source} (its data: {status}).",
+        why="Its role's job card names {tool}, which answers from each payment service this project "
+        "connected; the numbers are the ones already read by the dashboard, so no key or network is touched.",
+    ),
+    "revenue_tool_not_checked": LogEvent(
+        "warning",
+        what="An agent asked {tool} for {project}, but which payment services it connected could not be "
+        "read. The agent was told so, never that nothing is connected.",
+        explains="code",
+    ),
     "github_tool_read": LogEvent(
         "info",
         what="An agent read a {kind} of {project}'s repository with {tool}.",
@@ -2269,27 +2281,6 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="The revenue sync stopped while trying to {stage}: {said}",
         explains="reason_code",
         vendor="source",
-    ),
-    "stripe_read_done": LogEvent(
-        "info",
-        what="Read Zaaheen's coaching {source} account: {subscriptions} subscriptions, {payments} payment "
-        "attempts and {refunds} refunds (totals only).",
-        why="The dashboard reads Stripe at start (read-only) and again every hour for its Revenue card.",
-    ),
-    "stripe_read_failed": LogEvent(
-        "warning",
-        what="Could not read Zaaheen's coaching {source} account, so its Revenue card stays not connected: "
-        "{said}",
-        explains="code",
-        vendor="source",
-    ),
-    "stripe_not_read": LogEvent(
-        "warning",
-        what="Did not read {source}, so Zaaheen's coaching Revenue card stays not connected.",
-        why="The environment variable named by --stripe-key-env is not set, or its key has spaces or "
-        "control characters.",
-        next="Set the restricted read-only Stripe key in that variable (copy it again if it was pasted "
-        "badly), then restart the dashboard.",
     ),
     "revenue_sync_crashed": LogEvent(
         "error",

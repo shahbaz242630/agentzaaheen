@@ -34,7 +34,6 @@ from agentzaaheen.plugins.connectors.stripe.connect import (
 )
 from tests.fixtures import connect_answers as answers
 from tests.fixtures import stripe_world as world
-from tools import dashboard_stripe
 
 # Built here from parts, never a real key.
 KEY = "rk_" + "live_" + "x" * 24
@@ -223,14 +222,13 @@ def _read(stripe: world.StripeWorld) -> RevenueRead:
 @pytest.mark.parametrize(
     "stripe", [world.StripeWorld(), world.bookings_world()], ids=["subscriptions", "sessions"]
 )
-def test_the_connected_card_is_the_same_card_the_flag_shows(stripe: world.StripeWorld) -> None:
+def test_the_connected_card_is_a_live_revenue_card(stripe: world.StripeWorld) -> None:
     batch = _read(stripe)
     assert {r.method for r in stripe.requests} == {"GET"}
     assert all(r.headers["Authorization"] == f"Bearer {KEY}" for r in stripe.requests)
     assert all(r.headers["Stripe-Version"] == HEADERS["Stripe-Version"] for r in stripe.requests)
     live = build_card(CONNECTABLE.card(batch), batch, read_at=world.NOW, schedule=SPEC.reread, now=LATER)
-    flag = dashboard_stripe.stripe_card(batch, world.NOW, lambda: LATER)()
-    assert live == flag
+    assert (live.sample, live.freshness.value, live.last_success_at) == (False, "fresh", world.NOW)
     assert (live.id, live.title, live.source) == ("stripe", "Revenue", "Stripe (live)")
 
 

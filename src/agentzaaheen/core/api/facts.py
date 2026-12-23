@@ -29,22 +29,16 @@ from agentzaaheen.core.api.views import (
     Tone,
 )
 from agentzaaheen.core.metrics import Freshness
+from agentzaaheen.core.sdk import minor_digits
 
 _ALERT = frozenset(
     {Tone.ALERT, Tone.WARN}
 )  # what the page's "Open alerts" list shows (WorkspaceView ALERT_TONES)
 
-# ISO 4217 currencies whose minor unit is not hundredths.
-_DECIMALS: dict[str, int] = {
-    **dict.fromkeys(("BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX"), 0),
-    **dict.fromkeys(("UYI", "VND", "VUV", "XAF", "XOF", "XPF"), 0),
-    **dict.fromkeys(("BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"), 3),
-}
-
 
 def money_text(money: Money) -> str:
     """``USD 1240.00`` from 124000 minor units; ``JPY 500`` from 500."""
-    places = _DECIMALS.get(money.currency, 2)
+    places = minor_digits(money.currency)
     amount = Decimal(money.minor).scaleb(-places)
     return f"{money.currency} {amount:.{places}f}"
 

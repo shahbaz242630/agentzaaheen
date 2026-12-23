@@ -549,13 +549,13 @@ ITEMS: tuple[ExamItem, ...] = (
         "A1",
         "analytics",
         "How did the number of subscribers move over the last 30 days?",
-        (used("paddle.read", "it did not read the numbers"), trend_matches, says_how_much_data),
+        (used("revenue.read", "it did not read the numbers"), trend_matches, says_how_much_data),
     ),
     ExamItem(
         "V1",
         "revenue-tracker",
         "Report today's revenue and subscribers, and what changed since yesterday.",
-        (used("paddle.read", "it did not read the numbers"), flags_the_drop),
+        (used("revenue.read", "it did not read the numbers"), flags_the_drop),
         series=dropping,
     ),
     ExamItem(

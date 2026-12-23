@@ -9,7 +9,7 @@ the service's credentials, with these differences:
   from the environment: systemd decrypts each one into ``$CREDENTIALS_DIRECTORY``
   for this service only. ``postgres_password`` opens the server's Postgres,
   ``vault_key`` is the server's own vault master key, and each credential
-  named in capitals (``PADDLE_LIVE_API_KEY_ZAAHEEN``, ``SUPABASE_READ_TOKEN_*``
+  named in capitals (``GITHUB_READ_TOKEN_AGENTZAAHEEN``, ``SUPABASE_READ_TOKEN_*``
   …) is handed to the dashboard under that name, as the laptop's env vars are.
 - **The database** is the server's Postgres on 127.0.0.1, set up the same way
   as the laptop's (roles, migrations, the tenant and the install's own workspace;
@@ -140,10 +140,9 @@ PAGE = (
 )
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
 # Which credential turns on which reader; the Supabase tokens are named inside supabase.yaml.
-PADDLE_KEY = "PADDLE_LIVE_API_KEY_ZAAHEEN"
 GITHUB_TOKEN = "GITHUB_READ_TOKEN_AGENTZAAHEEN"  # noqa: S105  # nosec B105  # a credential's name, not a secret
 # The service keys (Exa, Tavily, Healthchecks read) are always named: ``config_folder.service_key_options``.
-READERS = {PADDLE_KEY: "--paddle-key-env", GITHUB_TOKEN: "--github-token-env"}
+READERS = {GITHUB_TOKEN: "--github-token-env"}
 
 
 class NotReadyError(Exception):

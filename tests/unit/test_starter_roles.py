@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from agentzaaheen.core.api.agents import DashboardAgents
-from agentzaaheen.core.api.connector_reads import GITHUB_READ, PADDLE_READ, SUPABASE_READ
+from agentzaaheen.core.api.connector_reads import GITHUB_READ, SUPABASE_READ
 from agentzaaheen.core.api.email_reads import EMAIL_READ
 from agentzaaheen.core.api.findings_reads import FINDINGS_READ
 from agentzaaheen.core.api.folder_passages import FOLDER_SEARCH
@@ -24,6 +24,7 @@ from agentzaaheen.core.runner import door, tool_loop
 from agentzaaheen.core.runner.chain_review import BOARD_REVIEWER
 from agentzaaheen.core.runner.tool_loop import messages_for
 from agentzaaheen.core.sdk import ModelLevel
+from agentzaaheen.core.sdk.revenue import PAYMENT_SERVICES, REVENUE_READ
 from agentzaaheen.plugins.roles import STARTER_ROLES
 from tools import dashboard, dashboard_web, path_guard
 from tools.dashboard_monitoring import MONITORING_TOOLS
@@ -46,7 +47,7 @@ KNOWN_TOOLS = {
     WEB_READ,
     WEB_SEARCH,
     GITHUB_READ,
-    PADDLE_READ,
+    REVENUE_READ,
     SUPABASE_READ,
     FOLDER_SEARCH,
     FINDINGS_READ,
@@ -60,9 +61,9 @@ FORBIDDEN = re.compile(
 )
 # Code whose words a model or a customer is shown: the runner's prompt and refusals, and the tools' own
 # descriptions and answers.
-from agentzaaheen.core.api import connector_reads, folder_passages  # noqa: E402  # after FORBIDDEN, which it is checked by
+from agentzaaheen.core.api import connector_reads, folder_passages, payment_reads  # noqa: E402  # after FORBIDDEN, which it is checked by
 
-SHOWN = (tool_loop, door, dashboard_web, folder_passages, connector_reads)
+SHOWN = (tool_loop, door, dashboard_web, folder_passages, connector_reads, payment_reads)
 _IDENTIFIER = re.compile(r"^[a-z0-9_.:-]*$")  # a logger, module or code name: never shown as words
 # A tool's name as a card writes it (web.search, github.read, email.draft ...).
 TOOL_NAME = re.compile(r"\b[a-z]+\.(?:read|search|draft)\b")
@@ -230,6 +231,14 @@ def test_the_team_readers_have_findings_read() -> None:
     head = library.get("head-of-operations")
     assert head is not None
     assert "findings.read" in each_run(head.files["instructions.md"])[0]
+
+
+def test_the_revenue_readers_read_any_payment_service_and_name_none() -> None:
+    library = load_roles(STARTER_ROLES)
+    assert {p.id for p in library.packs if REVENUE_READ in p.tools} == {"analytics", "revenue-tracker"}
+    for role in library.packs:
+        words = " ".join(role.files.values()).lower()
+        assert [s.name for s in PAYMENT_SERVICES if s.name.lower() in words] == [], role.id
 
 
 def test_the_web_comes_before_our_own_files_where_a_pack_has_both() -> None:

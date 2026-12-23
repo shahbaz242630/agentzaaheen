@@ -17,7 +17,6 @@ ODD = "a@b/c:1"  # made up here: characters a database address must quote
 KEYS = {
     "postgres_password": ODD + "\n",
     "vault_key": "vault-1:" + "a" * 44,
-    "PADDLE_LIVE_API_KEY_ZAAHEEN": "pdl_live_x",
     "GITHUB_READ_TOKEN_AGENTZAAHEEN": "github_pat_x",
     "SUPABASE_READ_TOKEN_SANDOQ": "sbp_x",
     "AGENTZAAHEEN_NTFY_TOPIC": "topic-x",
@@ -72,7 +71,6 @@ def test_without_send_nothing_reaches_the_phone(creds: Path, config: Path) -> No
     options = options_of(argv)
     assert "--ntfy-topic-env" not in options
     assert "--briefing-ping-env" not in options
-    assert options["--paddle-key-env"] == "PADDLE_LIVE_API_KEY_ZAAHEEN"
     assert options["--github-token-env"] == "GITHUB_READ_TOKEN_AGENTZAAHEEN"
     assert options["--uptime"] == str(config / "uptime.yaml")
     assert options["--supabase"] == str(config / "supabase.yaml")
@@ -96,9 +94,9 @@ def test_with_send_the_topic_and_the_ping_are_used(creds: Path, config: Path) ->
 
 
 def test_a_reader_without_its_key_or_file_is_left_out(creds: Path, tmp_path: Path) -> None:
-    (creds / "PADDLE_LIVE_API_KEY_ZAAHEEN").unlink()
+    (creds / "GITHUB_READ_TOKEN_AGENTZAAHEEN").unlink()
     options = options_of(plan(credentials(creds), creds / "vault_key", tmp_path / "no-config", send=True)[0])
-    assert "--paddle-key-env" not in options
+    assert "--github-token-env" not in options
     assert "--uptime" not in options
     assert "--supabase" not in options
     assert "--keys" not in options
@@ -183,7 +181,7 @@ def test_main_starts_the_dashboard_with_the_server_database_and_a_page(
     out = capsys.readouterr().out
     assert code == 0
     assert "--ntfy-topic-env" in seen["argv"]
-    assert seen["environ"]["PADDLE_LIVE_API_KEY_ZAAHEEN"] == "pdl_live_x"
+    assert seen["environ"]["GITHUB_READ_TOKEN_AGENTZAAHEEN"] == "github_pat_x"
     assert "Agent Zaaheen is running on the server" in seen["page"]
     assert seen["vault"] == KEYS["vault_key"]  # a private copy, not systemd's root-owned file
     assert str(creds) not in " ".join(seen["argv"])

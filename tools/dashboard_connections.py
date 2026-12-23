@@ -16,7 +16,7 @@ restart:
 - **The board.** A :class:`~agentzaaheen.core.api.live.LivePortfolio` laid over
   today's portfolio (the flags' live cards stay), adding each connected
   service's cards (Paddle fills Revenue and Clients from one read; a card it
-  fills replaces the flag's card with the same id, so none is shown twice) and
+  fills replaces a flag's card with the same id, so none is shown twice) and
   "Not connected" cards where nothing is connected. Sample
   cards are shown only with ``--demo``.
 - **The reader.** A :class:`~agentzaaheen.core.runner.connections.ConnectorManager`
@@ -27,10 +27,10 @@ restart:
 - **No key.** A connector with ``key_format: none`` (uptime) is connected with
   its settings alone; each read goes through a status-only probe limited to the
   connection's own addresses, every one checked public and pinned.
-- **The import banner.** The keys the flags name (``--paddle-key-env``,
-  ``--stripe-key-env``, ``--github-token-env``, the Supabase list's token variables) can be moved into
-  the vault with one Windows Hello touch (``core.policy.connection_import``); the
-  server process reads each variable itself. Once a key is in the vault its flag
+- **The import banner.** The keys the flags name (``--github-token-env``, the
+  Supabase list's token variables) can be moved into the vault with one
+  Windows Hello touch (``core.policy.connection_import``); the server process
+  reads each variable itself. Once a key is in the vault its flag
   is ignored for that card (said at start), and the connection serves it.
 - **The saved key.** The Healthchecks read key the Monitoring agent uses (a
   server credential, or the service key saved on Customize and filled in at
@@ -80,6 +80,7 @@ from agentzaaheen.core.api.connections import (
     control_maker,
 )
 from agentzaaheen.core.api.live import LivePortfolio, Offer
+from agentzaaheen.core.api.payment_reads import Statuses
 from agentzaaheen.core.api.principal import acting
 from agentzaaheen.core.api.workspaces import WorkspaceDirectory
 from agentzaaheen.core.broker import KeySealer, open_credential
@@ -150,10 +151,6 @@ type Held = frozenset[tuple[str, str]]  # (project slug, connector) pairs whose 
 type SettingValue = str | tuple[str, ...]
 Clock = Callable[[], datetime]
 
-# The project ``--paddle-key-env`` reads (``tools.dashboard_sources.live_portfolio``: Zaaheen's Revenue card).
-PADDLE_PROJECT = "zaaheen"
-# The project ``--stripe-key-env`` reads (``tools.dashboard_stripe``: Zaaheen's coaching Stripe card).
-STRIPE_PROJECT = "zaaheen"
 WORKING = frozenset({"live", "failing", "refused_now_writes"})  # a connection whose key is in the vault
 _CONNECT_MODULE = "agentzaaheen.plugins.connectors.{id}.connect"
 
@@ -338,18 +335,12 @@ class SupabaseEntry(Protocol):
 
 def flag_keys(
     *,
-    paddle_env: str | None,
     github_env: str | None,
     repos: Mapping[str, str],
     backends: Mapping[str, SupabaseEntry],
-    stripe_env: str | None = None,
 ) -> list[FlagKey]:
     """Every key the flags name, with the settings a connection would need."""
     keys: list[FlagKey] = []
-    if paddle_env:
-        keys.append(FlagKey(PADDLE_PROJECT, "paddle", paddle_env))
-    if stripe_env:
-        keys.append(FlagKey(STRIPE_PROJECT, "stripe", stripe_env))
     if github_env:
         keys += [FlagKey(project, "github", github_env, {"repo": repo}) for project, repo in repos.items()]
     for project, entry in backends.items():
@@ -367,6 +358,16 @@ async def held_keys(db: Database, tenant: UUID) -> Held:
         rows = await Connections(db.scoped(tenant, workspace.workspace_id)).list_for_workspace()
         held.update((workspace.slug, row.connector) for row in rows if row.status in WORKING)
     return frozenset(held)
+
+
+def connection_statuses(database: Callable[[], Awaitable[Database]], tenant: UUID) -> Statuses:
+    """How each connection of one workspace stands now, for that workspace's own agents (``revenue.read``)."""
+
+    async def statuses(workspace: WorkspaceRow) -> dict[str, str]:
+        scope = (await database()).scoped(tenant, workspace.workspace_id)
+        return {row.connector: row.status for row in await Connections(scope).list_for_workspace()}
+
+    return statuses
 
 
 def in_vault(url: SecretStr | None, tenant: UUID) -> Vaulted:
@@ -393,22 +394,6 @@ class Vaulted:
     """The flags' keys already in the vault: their cards come from the connection, so the flag is ignored."""
 
     held: Held = frozenset()
-
-    def paddle(self, key_env: str | None) -> bool:
-        """Whether ``--paddle-key-env`` should still be read."""
-        if not key_env or (PADDLE_PROJECT, "paddle") not in self.held:
-            return bool(key_env)
-        print(f"dashboard: --paddle-key-env {key_env}: Paddle for {PADDLE_PROJECT} is already in the vault,")
-        print("dashboard: ignored (its Revenue and Clients cards are read with the key in the vault).")
-        return False
-
-    def stripe(self, key_env: str | None) -> bool:
-        """Whether ``--stripe-key-env`` should still be read (not once its Stripe is in the vault)."""
-        if not key_env or (STRIPE_PROJECT, "stripe") not in self.held:
-            return bool(key_env)
-        print(f"dashboard: --stripe-key-env {key_env}: Stripe for {STRIPE_PROJECT} is already in the vault,")
-        print("dashboard: ignored (its Stripe card is read with the key in the vault).")
-        return False
 
     def repos(self, repos: Mapping[str, str], token_env: str | None) -> dict[str, str]:
         """The repositories ``--github-token-env`` should still read for their Code cards."""
@@ -961,11 +946,9 @@ def connections_for(  # noqa: PLR0913  # the options, what exists, the laptop, a
     topic = ntfy_topic(env, ns.ntfy_topic_env) if ns.ntfy_topic_env else None
     found = connect_plans(registry, plugins_root, off=off)
     keys = flag_keys(
-        paddle_env=ns.paddle_key_env,
         github_env=ns.github_token_env,
         repos=repos,
         backends=backends,
-        stripe_env=getattr(ns, "stripe_key_env", None),
     )
     email = EmailWiring(
         oauth_specs(registry, plugins_root, off=off),

@@ -1,8 +1,12 @@
 """The revenue shapes: Subscription, Payment and Refund (METRICS §5).
 
-Every payment connector (Paddle, Stripe, later RevenueCat) maps its vendor
+A payment connector whose vendor lists every sale (Paddle, Stripe) maps its
 objects to these shapes; ``core/metrics`` computes every number from them.
 They were drawn from Paddle and Stripe together (Rulebook §2.4, ADR-019).
+
+A vendor that gives only its own finished totals (RevenueCat) maps them to
+:class:`RevenueTotals` instead: nothing is recomputed, and a total the vendor
+does not give is ``None`` ("not known"), never 0.
 
 Money is always integer minor units plus an ISO currency, never a float. The
 shapes hold vendor ids and amounts only: no names, emails or addresses, so a
@@ -24,9 +28,41 @@ _VENDOR_ID = r"^[A-Za-z0-9_\-]{1,128}$"
 _SOURCE = r"^[a-z][a-z0-9_]{0,63}$"
 _VENDOR_CODE = r"^[a-z0-9_]{1,64}$"
 
+# ISO 4217 currencies whose minor unit is not hundredths.
+_MINOR_DIGITS: Mapping[str, int] = {
+    **dict.fromkeys(("BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX"), 0),
+    **dict.fromkeys(("UYI", "VND", "VUV", "XAF", "XOF", "XPF"), 0),
+    **dict.fromkeys(("BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"), 3),
+}
+
+
+def minor_digits(currency: str) -> int:
+    """How many decimals ``currency`` has: 2 for USD, 0 for JPY, 3 for KWD."""
+    return _MINOR_DIGITS.get(currency, 2)
+
 
 class _Shape(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+@dataclass(frozen=True)
+class PaymentService:
+    """A service that takes payments, as ``revenue.read`` answers from it and an answer names it."""
+
+    connector: str  # the connector's id, which a workspace's connection is kept under
+    card: str  # the id of the Revenue card it fills (the connector's ``connect.py``)
+    name: str  # how a person writes it
+
+
+# The agent tool that answers from every one of these its workspace has connected.
+REVENUE_READ = "revenue.read"
+# Every payment service we can read. A new one is one line here: the tool and the check that an answer
+# names where its numbers came from both use this list.
+PAYMENT_SERVICES: tuple[PaymentService, ...] = (
+    PaymentService(connector="paddle", card="paddle", name="Paddle"),
+    PaymentService(connector="stripe", card="stripe", name="Stripe"),
+    PaymentService(connector="revenuecat", card="revenuecat", name="RevenueCat"),
+)
 
 
 class Interval(StrEnum):
@@ -196,6 +232,42 @@ class RevenueRead:
     open_disputes: int | None = None
 
 
+class MoneyTotal(_Shape):
+    """An amount a vendor added up itself, in integer minor units of one currency.
+
+    May be negative: more was refunded in the period than was sold.
+    """
+
+    minor: int
+    currency: str = Field(pattern=_CURRENCY)
+
+
+class RevenueTotals(_Shape):
+    """The finished totals of a vendor that does not list its sales (RevenueCat; SDK 1.21.0).
+
+    Every number is the vendor's own, by the vendor's own definition. ``None``
+    means the vendor did not give it, so it is shown as "not known", never as 0.
+    ``revenue`` is what was sold from ``period_start`` until ``fetched_at``: tax
+    and store fees included, after refunds; ``revenue_ex_tax`` is the same with
+    tax taken off. Totals only: never a customer, a subscription or a payment.
+    """
+
+    source: str = Field(pattern=_SOURCE)
+    mrr: MoneyTotal | None = None
+    active_subscribers: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, ge=0)
+    revenue: MoneyTotal | None = None
+    revenue_ex_tax: MoneyTotal | None = None
+    period_start: AwareDatetime
+    fetched_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _period_has_started(self) -> RevenueTotals:
+        if self.period_start > self.fetched_at:
+            raise ValueError("the period starts after the totals were read")
+        return self
+
+
 class SourceErrorCode(StrEnum):
     """Why a source could not deliver. Safe to log, store and show."""
 
@@ -260,6 +332,19 @@ class RevenueSource(Protocol):
 
         ``None`` means fetch the whole history. Raises :class:`SourceError` only.
         """
+        ...
+
+
+class RevenueTotalsSource(Protocol):
+    """What a connector offers when its vendor gives totals only: one read-only fetch."""
+
+    @property
+    def source(self) -> str:
+        """The connector id, e.g. ``revenuecat``."""
+        ...
+
+    async def fetch(self, *, now: datetime) -> RevenueTotals:
+        """This month's totals (from midnight UTC on the 1st). Raises :class:`SourceError` only."""
         ...
 
 
