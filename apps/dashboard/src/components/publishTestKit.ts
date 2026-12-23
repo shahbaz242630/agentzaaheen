@@ -36,6 +36,7 @@ export const FILE: PublishFile = {
   base: "main",
   protection: "pull_request",
   links: ["https://example.com/water"],
+  names: [],
   outside_text: false,
   digest: "d".repeat(64),
 };

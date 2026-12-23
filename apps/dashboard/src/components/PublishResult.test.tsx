@@ -196,7 +196,7 @@ describe("publishing an accepted result", () => {
       [one]: [[200, { code: closed.code, says: closed.says, pull_url: null, publishing: { ...PAGE, publications: [closed] } }]],
     });
     expect(await screen.findByText(PUBLICATION.branch)).toBeInTheDocument();
-    expect(screen.getByText(/Look on GitHub first/)).toBeInTheDocument();
+    expect(screen.getByText(/You have to look on GitHub first/)).toBeInTheDocument();
     const button = screen.getByRole("button", { name: "I checked GitHub: close this one" });
     await userEvent.click(button);
     expect(await screen.findByRole("alert")).toHaveTextContent("Wait a little.");
@@ -229,28 +229,61 @@ describe("publishing an accepted result", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("offers Publish again only once a later look found nothing written down", async () => {
-    show(PAGE, result(), {
-      [`${HERE}/read`]: [[200, PAGE], "no answer", [200, PAGE]],
+  it.each([
+    ["never published before", PAGE],
+    ["failed before", { ...PAGE, publications: [{ ...PUBLICATION, state: "failed" as const, pull_url: null }] }],
+  ])("offers Publish again only once a later look found nothing written down (%s)", async (_, page) => {
+    show(page, result(), {
+      [`${HERE}/read`]: [[200, page], [200, page], [200, page]],
       [`${RESULT}/preview`]: [ready()],
       [`${RESULT}/options`]: [[200, { ready: true, options: {}, code: null, says: null }]],
       [`${RESULT}/publish`]: ["no answer"],
     });
     await openPreview();
     await userEvent.click(await screen.findByRole("button", { name: "Approve and open the pull request" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Look again" }));
-    expect(await screen.findByText(/Nothing was published/)).toBeInTheDocument();
+    const look = await screen.findByRole("button", { name: "Look again" });
+    expect(await screen.findByText(/we do not know yet/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Publish: Article writer" })).toBeNull();
+    await userEvent.click(look);
+    expect(await screen.findByText(/Nothing is written down yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Publish: Article writer" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Look again" })).toBeInTheDocument();
+  });
+
+  it("tells of a pull request opened after its publication had ended, with its link", async () => {
+    const closed = { ...PUBLICATION, state: "failed" as const, code: "publish.closed_by_a_person", says: "Closed.", pull_url: null };
+    show(PAGE, result(), {
+      [`${RESULT}/preview`]: [ready()],
+      [`${RESULT}/options`]: [[200, { ready: true, options: {}, code: null, says: null }]],
+      [`${RESULT}/publish`]: [
+        [
+          200,
+          {
+            code: "publish.opened_late",
+            says: "A pull request was opened on GitHub, but only after it ended.",
+            pull_url: PUBLICATION.pull_url,
+            publishing: { ...PAGE, publications: [closed] },
+          },
+        ],
+      ],
+    });
+    await openPreview();
+    await userEvent.click(await screen.findByRole("button", { name: "Approve and open the pull request" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("only after it ended");
+    expect(screen.getByRole("link", { name: /Look at that pull request/ })).toHaveAttribute("href", PUBLICATION.pull_url);
   });
 
   it("knows nothing was published when the server refused the request itself", async () => {
     show(PAGE, result(), {
-      [`${RESULT}/preview`]: [ready({ links: ["example.com"] })],
+      [`${RESULT}/preview`]: [ready({ names: ["example.com", "Node.js"] })],
       [`${RESULT}/options`]: [[200, { ready: true, options: {}, code: null, says: null }]],
       [`${RESULT}/publish`]: [[403, {}]],
     });
     await openPreview();
-    expect(await screen.findByText(/turn a bare name such as example.com into a link/)).toBeInTheDocument();
+    const names = await screen.findByRole("list", { name: "Names some sites turn into links" });
+    expect(names).toHaveTextContent("example.comNode.js");
+    expect(screen.getByRole("list", { name: "Every link in the text (1)" })).not.toHaveTextContent("Node.js");
+    expect(screen.getByText(/there may be others in the text/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Approve and open the pull request" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("That did not work");
     expect(screen.queryByRole("button", { name: "Look again" })).toBeNull();

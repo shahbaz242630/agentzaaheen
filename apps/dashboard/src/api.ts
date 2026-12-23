@@ -559,7 +559,8 @@ export const PublishFile = z.strictObject({
   public: z.boolean(),
   base: z.string(),
   protection: Protection,
-  links: z.array(z.string()),
+  links: z.array(z.string()), // every https link
+  names: z.array(z.string()), // bare names some sites link by themselves: a help, not a complete list
   outside_text: z.boolean(),
   digest: z.string(),
 });

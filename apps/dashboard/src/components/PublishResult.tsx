@@ -33,10 +33,16 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // The answer to a signed publish was lost: until a later look says otherwise, it may have been published.
-  const [unsure, setUnsure] = useState(false);
+  // Holds the newest publication known before it (or "none"), so an older failed one never answers for it.
+  const [unsure, setUnsure] = useState<string | null>(null);
+  // After a look that found nothing: Publish is offered again, and so is another look.
+  const [looked, setLooked] = useState(false);
+  // A pull request that was opened though its publication had already ended here: told with its link.
+  const [late, setLate] = useState<string | null>(null);
   const publication = page.publications.find((p) => p.review_id === result.id) ?? null; // newest first
   const again = publication === null || publication.state === "failed";
   const connected = page.publisher?.connected === true;
+  const waitingForNews = unsure !== null && (publication?.id ?? "none") === unsure;
 
   async function step(work: () => Promise<void>) {
     setBusy(true);
@@ -55,7 +61,7 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
   // Never "try again" here: say that it is not known, and show what the server has written down.
   async function lost() {
     setFile(null);
-    setUnsure(true);
+    setUnsure(publication?.id ?? "none");
     setProblem(
       "No answer came back, so we do not know yet whether this was published. Do not publish it again: look here first.",
     );
@@ -70,9 +76,10 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
     step(async () => {
       const now = await api.publishing(slug);
       onPage(now);
-      setUnsure(false);
-      if (!now.publications.some((p) => p.review_id === result.id)) {
-        setNote("Nothing was published: no publication of this result is written down.");
+      setUnsure(null);
+      if ((now.publications.find((p) => p.review_id === result.id)?.id ?? "none") === unsure) {
+        setNote("Nothing is written down yet: no new publication of this result was found. You can publish it, or look again.");
+        setLooked(true);
       }
     });
 
@@ -103,7 +110,9 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
         return;
       }
       setFile(null);
+      setLooked(false);
       onPage(done.publishing);
+      if (done.code === "publish.opened_late") setLate(done.pull_url);
       // A publication that began says how it ended in its own row; one refused before that says why here.
       if (done.publishing.publications.find((p) => p.review_id === result.id)?.code !== done.code) setProblem(done.says);
     });
@@ -142,7 +151,14 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
           {note}
         </p>
       )}
-      {unsure && publication === null && (
+      {late !== null && (
+        <a href={late} target="_blank" rel="noopener noreferrer" className={BTN}>
+          <GitPullRequest className="size-4" strokeWidth={1.8} aria-hidden="true" />
+          Look at that pull request
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      )}
+      {(waitingForNews || looked) && (
         <div>
           <button type="button" className={BTN} disabled={busy} onClick={() => void lookAgain()}>
             <RefreshCw className="size-4" strokeWidth={1.8} aria-hidden="true" />
@@ -150,7 +166,7 @@ export function PublishResult({ slug, result, page, onPage }: Props) {
           </button>
         </div>
       )}
-      {page.may_publish && again && !(unsure && publication === null) && (
+      {page.may_publish && again && !waitingForNews && (
         <>
           {result.tainted ? (
             <p className="text-xs text-muted">This result may hold customer data, so it can never be published.</p>
@@ -222,8 +238,8 @@ function Status({ publication, busy, onCheck, onClose }: StatusProps) {
       {open && onClose !== undefined && (
         <div className="flex flex-col items-start gap-1.5 rounded-md border border-warn-line bg-warn-soft px-3 py-2.5 text-[13px] text-ink">
           <p>
-            Still not clear, perhaps because the repository was renamed or deleted. Look on GitHub first, under pull
-            requests and branches, for this branch:
+            Still not clear, perhaps because the repository was renamed or deleted. You have to look on GitHub first,
+            under pull requests and branches, for this branch:
           </p>
           <code className="text-xs break-all">{publication.branch}</code>
           <p>If there is no pull request from it, you can close this one here. Nothing is sent, and the result can then be published again.</p>
@@ -296,8 +312,20 @@ function FileCard({ file, busy, onPublish, onCancel }: { file: PublishFile; busy
             ))}
           </ul>
         )}
-        {file.links.some((link) => !link.startsWith("https://")) && (
-          <p className="text-xs text-muted">Some websites turn a bare name such as example.com into a link by themselves.</p>
+        {file.names.length > 0 && (
+          <>
+            <p id={`${ids}-names`} className="mt-1.5 font-medium text-ink">
+              Names some sites turn into links
+            </p>
+            <ul aria-labelledby={`${ids}-names`} className="flex list-disc flex-col gap-0.5 pl-5">
+              {file.names.map((name) => (
+                <li key={name} className="font-mono text-xs break-all text-body">
+                  {name}
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-muted">Websites differ on this, so there may be others in the text.</p>
+          </>
         )}
       </div>
       <div className="flex flex-col gap-1">
