@@ -86,6 +86,7 @@ class ChainResult:
         """The Board's own (title, text) when accepting this result means it; ``None`` means the agent's.
 
         A version that failed the checks an agent's answer gets is shown, but is never the final result.
+        ``store.lesson_work`` follows the same rule: accepting the Board's words grades no lesson.
         """
         own = self.own
         if own is None or own.title is None or own.body is None or own.refused == VERSION_FAILED:

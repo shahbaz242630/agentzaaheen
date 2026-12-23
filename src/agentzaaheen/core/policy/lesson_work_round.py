@@ -7,12 +7,13 @@
   (``lesson.back_to_candidate``), and asks to retire one contradicted too often or unused for 90 days
   (``lesson.retire_suggested``, once; a person's own lesson too);
 - counts, once per lesson and run, whether a run that was given lessons helped (its drafts approved without
-  an edit, its chain result accepted) or contradicted them (edited, turned down, set aside):
+  an edit, its result accepted by a person) or contradicted them (edited, turned down, set aside):
   ``lesson.helped`` / ``lesson.contradicted``;
 - writes new **candidates** in the room the weekly cap leaves (counted with the email lessons), the most
-  corrected first: a draft group worded by a fixed template (``trusted``); a chain group by the newest
-  reviewer point that passes the text filter, word for word (``untrusted``), or else a fixed template naming
-  the chain (``trusted``). A group that has a lesson (a set-aside one too) is never proposed again.
+  corrected first: a draft group worded by a fixed template (``trusted``); a group of results sent back
+  (a chain's, or a single agent's scheduled ones) by the newest reviewer point that passes the text filter,
+  word for word (``untrusted``), or else a fixed template, naming the chain if it is one (``trusted``).
+  A group that has a lesson (a set-aside one too) is never proposed again.
 
 Every change is audited in the same transaction (``entry`` words it, as the system actor).
 """

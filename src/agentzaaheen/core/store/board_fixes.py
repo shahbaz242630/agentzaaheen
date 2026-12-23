@@ -19,6 +19,10 @@ from uuid import UUID
 
 from agentzaaheen.core.store.db import Scoped, require_aware
 
+# Why the Board's own version waits when it failed the checks an agent's answer gets: it is never final then,
+# even when a person accepts the result (``ChainResult.boards_words``, and the grading of lessons).
+VERSION_FAILED = "board.fix_checks"
+
 
 @dataclass(frozen=True)
 class BoardFix:
@@ -85,4 +89,4 @@ class BoardFixes:
         return {row["review_id"]: BoardFix(**dict(row)) for row in rows}
 
 
-__all__ = ["BoardFix", "BoardFixes"]
+__all__ = ["VERSION_FAILED", "BoardFix", "BoardFixes"]

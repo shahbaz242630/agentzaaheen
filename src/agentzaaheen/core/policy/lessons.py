@@ -4,7 +4,7 @@ Nothing becomes active on its own. :class:`LessonDesk`:
 
 - :meth:`~LessonDesk.round` (the daily job, one workspace): proposes new **candidates** from "Not important"
   marks (:func:`~agentzaaheen.core.policy.lesson_round.daily_round`) and from corrected work: edited and
-  turned-down drafts, chain results sent back
+  turned-down drafts, chains' and single agents' scheduled results sent back
   (:func:`~agentzaaheen.core.policy.lesson_work_round.work_round`),
   at most :data:`NEW_PER_WEEK` a week together, and re-checks the active ones;
 - owners and admins read the lessons and their evidence (``READ_EMAIL_DRAFT``: the cards show sender domains,

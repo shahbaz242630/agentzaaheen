@@ -424,6 +424,23 @@ const WORK_ITEMS = {
         verdict: "needs_changes",
       },
     },
+    {
+      message_id: null,
+      received_at: null,
+      sender: null,
+      subject: null,
+      marked_at: null,
+      body_gone: false,
+      work: {
+        kind: "review",
+        at: "2026-12-20T10:00:00Z",
+        by: "Sam Example",
+        before: null,
+        after: null,
+        points: [],
+        verdict: "set_aside",
+      },
+    },
   ],
 };
 
@@ -494,6 +511,8 @@ describe("work lessons in the Proposals tab", () => {
     const points = within(list).getByRole("list", { name: "The reviewer's points" });
     expect(within(points).getByText("The <em>totals</em> do not add up.")).toBeInTheDocument();
     expect(within(list).getByText(/Verdict: Needs changes/)).toBeInTheDocument();
+    // A person set this one aside: never said to be the reviewer's doing.
+    expect(within(list).getByText(/^Set aside by Sam Example ·/)).not.toHaveTextContent(/Board reviewer|Verdict/);
     // Nothing became markup or a link.
     expect(document.querySelector("b, em, script, a")).toBeNull();
   });

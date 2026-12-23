@@ -170,10 +170,11 @@ def test_a_scheduled_result_is_fixed_twice_at_most_and_only_after_the_board_sent
             assert await shop.reviews.add(third)
             with pytest.raises(StoreError):  # no third fix, whatever the code says
                 await shop.reviews.send_back(third.review_id, shop.again(3), by=BOARD_ACTOR, at=NOW)
-            # One result everywhere, never a chain's, and it teaches no lesson.
+            # One result everywhere, never a chain's, and one correction towards a suggested lesson.
             assert await shop.reviews.undecided() == 1
             assert await shop.reviews.latest_by_chain() == {}
-            assert [f for f in await LessonWork(shop.scope).facts() if f.review_id is not None] == []
+            facts = [f for f in await LessonWork(shop.scope).facts() if f.review_id is not None]
+            assert [(f.review_id, f.target) for f in facts] == [(third.review_id, f"agent:{shop.agent}")]
             cafe = db.scoped(TENANT, CAFE)
             assert await ChainReviews(cafe).rounds([shop.first]) == {}
             assert await AgentTasks(cafe).result_tasks(shop.first) == []
