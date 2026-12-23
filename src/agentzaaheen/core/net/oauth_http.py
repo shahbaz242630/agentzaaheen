@@ -47,6 +47,8 @@ class HttpAnswer:
 
     status: int
     body: Mapping[str, object] = field(default_factory=dict, repr=False)
+    # Only the headers a client asked to keep (``FixedHttp.KEPT_HEADERS``), names in lowercase.
+    headers: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,8 @@ class _ConnectFailedError(Exception):
 
 class FixedHttp:
     """Pinned https to one provider's fixed hosts only: one attempt, no redirects, a size cap."""
+
+    KEPT_HEADERS: frozenset[str] = frozenset()  # answer headers handed on (none, unless a client names some)
 
     def __init__(  # noqa: PLR0913  # the provider's facts, then the outside world handed in for tests
         self,
@@ -213,7 +217,8 @@ class FixedHttp:
                         raise NetError(
                             NetErrorCode.BAD_RESPONSE, f"{vendor} answered with a redirect", status=status
                         )
-                    return HttpAnswer(status=status, body=await self._json(response, limit))
+                    kept = {n: response.headers[n] for n in self.KEPT_HEADERS if n in response.headers}
+                    return HttpAnswer(status=status, body=await self._json(response, limit), headers=kept)
             except httpx.ConnectTimeout:
                 raise _ConnectFailedError(NetError(NetErrorCode.TIMEOUT, f"{vendor} took too long")) from None
             except httpx.ConnectError:
@@ -242,6 +247,10 @@ class FixedHttp:
             value = json.loads(b"".join(chunks))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return {}
+        return self._object(value)
+
+    def _object(self, value: object) -> dict[str, object]:
+        """The decoded answer as an object: empty when it is not one."""
         return value if isinstance(value, dict) else {}
 
 

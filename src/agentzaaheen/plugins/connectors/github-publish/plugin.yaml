@@ -1,0 +1,33 @@
+id: github-publish
+type: connector
+version: 0.1.0
+sdk: ">=1.20,<2"
+# It writes, so it is never a card, an agent's tool or something the read-only Connect wizard offers: only an
+# owner's or admin's own passkey on one exact file uses it (ADR-SEC-024). The core's one client refuses to start
+# unless this list is exactly its own.
+permissions: [act]
+egress: [api.github.com]
+endpoints:
+  - GET /repos/{owner}/{repo}
+  - GET /repos/{owner}/{repo}/branches/{branch}
+  - GET /repos/{owner}/{repo}/rules/branches/{branch}
+  - GET /repos/{owner}/{repo}/contents/{path}
+  - GET /repos/{owner}/{repo}/pulls
+  # One new branch, one new file on it, one pull request. Nothing here merges, updates or deletes.
+  - POST /repos/{owner}/{repo}/git/refs
+  - PUT /repos/{owner}/{repo}/contents/{path}
+  - POST /repos/{owner}/{repo}/pulls
+  # Asked only when a key is connected, always with {}: each needs a field, so none can act.
+  - POST /repos/{owner}/{repo}/git/blobs
+  - POST /repos/{owner}/{repo}/deployments
+  - POST /repos/{owner}/{repo}/actions/variables
+  - POST /repos/{owner}/{repo}/keys
+credentials:
+  - name: token
+    scope_hint: "a second fine-grained token for one repository: contents and pull requests read and write, metadata read; never the reader's token"
+    verify: true
+data_class: internal
+interface:
+  display_name: GitHub publishing
+  category: Code
+  description: "Opens one pull request with one new Markdown file, after a person approves it with their passkey. It never merges."

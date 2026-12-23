@@ -1181,6 +1181,37 @@
         "state": "on"
       },
       {
+        "id": "github-publish",
+        "name": "GitHub publishing",
+        "category": "Code",
+        "description": "Opens one pull request with one new Markdown file, after a person approves it with their passkey. It never merges.",
+        "version": "0.1.0",
+        "level": "act",
+        "hosts": [
+          "api.github.com"
+        ],
+        "endpoints": [
+          "GET /repos/{owner}/{repo}",
+          "GET /repos/{owner}/{repo}/branches/{branch}",
+          "GET /repos/{owner}/{repo}/rules/branches/{branch}",
+          "GET /repos/{owner}/{repo}/contents/{path}",
+          "GET /repos/{owner}/{repo}/pulls",
+          "POST /repos/{owner}/{repo}/git/refs",
+          "PUT /repos/{owner}/{repo}/contents/{path}",
+          "POST /repos/{owner}/{repo}/pulls",
+          "POST /repos/{owner}/{repo}/git/blobs",
+          "POST /repos/{owner}/{repo}/deployments",
+          "POST /repos/{owner}/{repo}/actions/variables",
+          "POST /repos/{owner}/{repo}/keys"
+        ],
+        "key_slots": [
+          "token"
+        ],
+        "fingerprint": "bc3a00a9dad5938d6c88d873e18db2dc0be364e06c1c6ee051cee3d915402d69",
+        "uses": [],
+        "state": "on"
+      },
+      {
         "id": "gmail",
         "name": "Gmail",
         "category": "Email",
