@@ -1,10 +1,11 @@
 import { Archive, Check, Gavel, SquareX, TriangleAlert, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type EarlierRound, type OwnVersion, type ReviewOut } from "../api";
+import { ApiError, api, type ChainDecision, type ChainResult, type ChainResults, type EarlierRound, type OwnVersion, type PublishingPage, type ReviewOut } from "../api";
 import { ago } from "../format";
 import { notDone } from "../outerSignIn";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { PublishResult } from "./PublishResult";
 import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
@@ -48,6 +49,11 @@ export const DECISION: Record<NonNullable<ReviewOut["decision"]>, string> = {
   fixed: "Finished",
 };
 
+// Accepted by a person or the Board, or finished by the Board: the only results that can be published.
+function isFinal(review: ReviewOut): boolean {
+  return review.decision === "accepted" || review.decision === "fixed";
+}
+
 // Who decided, in words: only an owner or admin may, and the server names them by an id, not a name.
 function byWhom(decidedBy: string | null): string {
   if (decidedBy === null) return "";
@@ -74,6 +80,8 @@ export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Publishing (ADR-SEC-024), asked only once a result is accepted; null: not available, so nothing is shown.
+  const [publishing, setPublishing] = useState<PublishingPage | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -92,6 +100,23 @@ export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
       live = false;
     };
   }, [slug]);
+
+  const publishable = found?.results.some((r) => isFinal(r.review)) ?? false;
+  useEffect(() => {
+    if (!publishable) return;
+    let live = true;
+    api.publishing(slug).then(
+      (page) => {
+        if (live) setPublishing(page.available ? page : null);
+      },
+      () => {
+        // The results are still worth reading; publishing is simply not offered now.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [slug, publishable]);
 
   const waitingNow = found?.undecided ?? null;
   useEffect(() => {
@@ -140,7 +165,8 @@ export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
       <div className="flex flex-col gap-3 border-b border-line px-4 py-3">
         <p className="text-[13px] text-body">
           What {name}'s chains and scheduled agents made, with the Board reviewer's note. You decide whether to use
-          each result, unless Board approvals are on and the Board decided it. Nothing is sent anywhere either way.
+          each result, unless Board approvals are on and the Board decided it. Deciding sends nothing anywhere; publishing an accepted
+          result is a separate step, with a passkey.
         </p>
         {problem !== null && (
           <p role="alert" className="flex gap-2 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">
@@ -163,6 +189,9 @@ export function ChainResultsPanel({ slug, name, onWaiting }: Props) {
           {found.results.map((r) => (
             <li key={r.id} className="flex flex-col gap-2 px-4 py-3.5">
               <ResultItem result={r} busy={busy} onDecide={(decision) => void decide(r, decision)} />
+              {publishing !== null && isFinal(r.review) && (
+                <PublishResult slug={slug} result={r} page={publishing} onPage={setPublishing} />
+              )}
             </li>
           ))}
         </ul>

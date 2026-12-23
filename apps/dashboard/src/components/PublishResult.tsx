@@ -1,0 +1,247 @@
+import { ExternalLink, FileUp, Fingerprint, GitPullRequest, RefreshCw, SquareX, TriangleAlert } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+
+import { type ChainResult, type Publication, type PublishFile, type PublishingPage, api } from "../api";
+import { ago } from "../format";
+import { publishWithPasskey } from "../passkey";
+import { SetUpPointer } from "./PublishingSetup";
+import { protectionWords, publicWords, publishSaid } from "./publishWords";
+import { BTN, BTN_PRIMARY } from "./ui/AgentsKit";
+
+// Publishing one accepted result (ADR-SEC-024): Publish shows exactly the file, where it goes and every link in it;
+// an owner or admin signs exactly that with their passkey; then one pull request opens on GitHub, which a person
+// merges there. The text is a model's words: shown as plain text only, and its links are never clickable here.
+
+const STATE: Record<Publication["state"], { label: string; tone: string }> = {
+  approved: { label: "Publishing", tone: "border-line-strong bg-well text-body" },
+  sending: { label: "Publishing", tone: "border-line-strong bg-well text-body" },
+  opened: { label: "Pull request opened", tone: "border-ok-line bg-ok-soft text-ink" },
+  failed: { label: "Not published", tone: "border-alert-line bg-alert-soft text-ink" },
+  maybe: { label: "Checking on GitHub", tone: "border-warn-line bg-warn-soft text-ink" },
+};
+
+interface Props {
+  slug: string;
+  result: ChainResult;
+  page: PublishingPage;
+  onPage: (page: PublishingPage) => void;
+}
+
+export function PublishResult({ slug, result, page, onPage }: Props) {
+  const [file, setFile] = useState<PublishFile | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const publication = page.publications.find((p) => p.review_id === result.id) ?? null; // newest first
+  const again = publication === null || publication.state === "failed";
+  const connected = page.publisher?.connected === true;
+
+  async function step(work: () => Promise<void>) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await work();
+    } catch (failure) {
+      setProblem(publishSaid(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const preview = () =>
+    step(async () => {
+      const found = await api.publishPreview(slug, result.id);
+      setFile(found.file);
+      if (found.file === null) setProblem(found.says ?? "It cannot be published right now.");
+    });
+
+  const publish = (shown: PublishFile) =>
+    step(async () => {
+      const done = await publishWithPasskey(slug, result.id, shown.digest);
+      if ("refused" in done) {
+        setFile(null);
+        setProblem(done.refused);
+        return;
+      }
+      setFile(null);
+      onPage(done.publishing);
+      // A publication that began says how it ended in its own row; one refused before that says why here.
+      if (done.publishing.publications.find((p) => p.review_id === result.id)?.code !== done.code) setProblem(done.says);
+    });
+
+  if (publication === null && !page.may_publish) return null;
+  return (
+    <section
+      aria-label={`Publishing: ${result.chain_name}`}
+      className="flex flex-col gap-2 rounded-md border border-line px-3 py-2.5"
+    >
+      {publication !== null && (
+        <Status
+          publication={publication}
+          busy={busy}
+          onCheck={
+            page.may_publish
+              ? () =>
+                  void step(async () => {
+                    onPage(await api.checkPublications(slug));
+                  })
+              : undefined
+          }
+        />
+      )}
+      {problem !== null && (
+        <p role="alert" className="flex gap-2 rounded-md border border-alert-line bg-alert-soft px-3 py-2 text-[13px] text-ink">
+          <SquareX className="mt-0.5 size-4 shrink-0 text-alert" strokeWidth={1.8} aria-hidden="true" />
+          {problem}
+        </p>
+      )}
+      {page.may_publish && again && (
+        <>
+          {result.tainted ? (
+            <p className="text-xs text-muted">This result may hold customer data, so it can never be published.</p>
+          ) : !connected ? (
+            <SetUpPointer />
+          ) : file === null ? (
+            <div>
+              <button
+                type="button"
+                className={BTN}
+                disabled={busy}
+                aria-label={`Publish: ${result.chain_name}`}
+                onClick={() => void preview()}
+              >
+                <FileUp className="size-4" strokeWidth={1.8} aria-hidden="true" />
+                {busy ? "Preparing…" : "Publish"}
+              </button>
+            </div>
+          ) : (
+            <FileCard
+              file={file}
+              busy={busy}
+              onPublish={() => void publish(file)}
+              onCancel={() => {
+                setFile(null);
+              }}
+            />
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function Status({ publication, busy, onCheck }: { publication: Publication; busy: boolean; onCheck: (() => void) | undefined }) {
+  const state = STATE[publication.state];
+  const open = publication.state !== "opened" && publication.state !== "failed";
+  return (
+    <div role="status" className="flex flex-col items-start gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`rounded border px-2 py-px text-xs ${state.tone}`}>{state.label}</span>
+        <span className="text-xs text-muted">{ago(publication.finished_at ?? publication.approved_at)}</span>
+      </div>
+      <p className="text-[13px] text-body">{publication.says}</p>
+      <p className="text-xs wrap-anywhere text-muted">
+        {publication.path} in {publication.repo}
+      </p>
+      {publication.pull_url !== null && (
+        <a href={publication.pull_url} target="_blank" rel="noopener noreferrer" className={BTN}>
+          <GitPullRequest className="size-4" strokeWidth={1.8} aria-hidden="true" />
+          Open the pull request
+          <ExternalLink className="size-3.5" aria-hidden="true" />
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      )}
+      {open && onCheck !== undefined && (
+        <button type="button" className={BTN} disabled={busy} onClick={onCheck}>
+          <RefreshCw className="size-4" strokeWidth={1.8} aria-hidden="true" />
+          Check on GitHub now
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Warning({ children }: { children: string }) {
+  return (
+    <li className="flex gap-2">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" strokeWidth={1.8} aria-hidden="true" />
+      {children}
+    </li>
+  );
+}
+
+// Exactly what the passkey signs. Focus moves to its heading when it opens.
+function FileCard({ file, busy, onPublish, onCancel }: { file: PublishFile; busy: boolean; onPublish: () => void; onCancel: () => void }) {
+  const ids = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
+  const guard = protectionWords(file.protection, file.base);
+  return (
+    <div className="flex flex-col gap-3">
+      <h4 ref={heading} tabIndex={-1} className="text-[14px] font-semibold text-ink outline-none">
+        Check exactly what will be published
+      </h4>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
+        <dt className="text-muted">New file</dt>
+        <dd className="font-mono text-xs wrap-anywhere text-ink">{file.path}</dd>
+        <dt className="text-muted">Repository</dt>
+        <dd className="wrap-anywhere text-ink">
+          {file.repo} ({publicWords(file.public)})
+        </dd>
+        <dt className="text-muted">Asks to merge into</dt>
+        <dd className="wrap-anywhere text-ink">{file.base}, on GitHub, by a person</dd>
+      </dl>
+      <ul
+        aria-label="Before you approve"
+        className="flex flex-col gap-1.5 rounded-md border border-warn-line bg-warn-soft px-3 py-2.5 text-[13px] text-ink"
+      >
+        {file.outside_text && (
+          <Warning>
+            This text was made from outside text (web pages or tools), or we do not know that it was not. Someone else's
+            words may be in it: read all of it, and every link, before you approve.
+          </Warning>
+        )}
+        {file.public && <Warning>The repository is public: anyone can read this as soon as the pull request opens.</Warning>}
+        <Warning>Opening a pull request may start the website's own preview build, before anyone merges it.</Warning>
+        {!guard.ok && <Warning>{guard.words}</Warning>}
+      </ul>
+      <div className="flex flex-col gap-1 text-[13px]">
+        <p id={`${ids}-links`} className="font-medium text-ink">
+          {file.links.length === 0 ? "No links in the text" : `Every link in the text (${String(file.links.length)})`}
+        </p>
+        {file.links.length > 0 && (
+          <ul aria-labelledby={`${ids}-links`} className="flex list-disc flex-col gap-0.5 pl-5">
+            {file.links.map((link) => (
+              <li key={link} className="font-mono text-xs break-all text-body">
+                {link}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div className="flex flex-col gap-1">
+        <p id={`${ids}-text`} className="text-[13px] font-medium text-ink">
+          The whole file
+        </p>
+        <pre
+          aria-labelledby={`${ids}-text`}
+          tabIndex={0}
+          role="region"
+          className="max-h-96 overflow-auto rounded-md border border-line bg-well px-3 py-2.5 text-[12.5px] wrap-anywhere whitespace-pre-wrap text-body"
+        >
+          {file.text}
+        </pre>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={BTN_PRIMARY} disabled={busy} onClick={onPublish}>
+          <Fingerprint className="size-4" aria-hidden="true" />
+          Approve and open the pull request
+        </button>
+        <button type="button" className={BTN} disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}

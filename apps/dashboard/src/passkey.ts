@@ -9,6 +9,7 @@ import {
   type MarkedAll,
   type NameCheck,
   type PasskeysPage,
+  type Published,
   type RegistryPage,
   type RemovedNames,
   type SendResult,
@@ -179,6 +180,19 @@ export async function sendDraftWithPasskey(slug: string, id: string): Promise<Se
   );
   const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
   return api.sendDraft(slug, id, asJson(credential));
+}
+
+// Publish one accepted result (ADR-SEC-024): the server first says whether exactly the file shown may be published now
+// (if not, why, and nothing is signed); then the passkey signs that file and the server opens one pull request.
+export async function publishWithPasskey(slug: string, id: string, digest: string): Promise<Published | { refused: string }> {
+  const ask = await api.publishOptions(slug, id, digest);
+  if (!ask.ready || ask.options === null) return { refused: ask.says ?? "It cannot be published right now." };
+  ready();
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(
+    ask.options as unknown as PublicKeyCredentialRequestOptionsJSON,
+  );
+  const credential = await windowsHello(() => navigator.credentials.get({ publicKey }));
+  return api.publishResult(slug, id, digest, asJson(credential));
 }
 
 // The owner confirms there are no customer names (8 Dec 2026): the server first says whether they may (the owner,
