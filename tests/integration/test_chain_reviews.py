@@ -196,6 +196,9 @@ class Claude:
         self.answers = list(answers)
         self.asked: list[list[PromptPart]] = []
 
+    async def write(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:  # pragma: no cover
+        raise AssertionError("the Board never writes a chain's result itself")
+
     async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
         self.asked.append(list(parts))
         return ReviewReply(self.answers.pop(0), "claude-sonnet-5-5", 2_000)

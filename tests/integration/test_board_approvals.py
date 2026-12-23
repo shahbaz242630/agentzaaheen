@@ -26,6 +26,7 @@ from agentzaaheen.core.store import (
     AgentChains,
     AgentTasks,
     AuditRows,
+    BoardFixes,
     ChainLink,
     ChainReview,
     ChainReviews,
@@ -182,6 +183,9 @@ class _Data:
     def __init__(self, db: Database, names: KnownNames | None) -> None:
         self.db = db
         self.names = names
+
+    async def board_fixes(self, workspace_id: UUID) -> BoardFixes:  # pragma: no cover
+        raise AssertionError("the Board never writes a chain's result itself")
 
     async def board_settings(self, workspace_id: UUID) -> BoardSettingsRows:
         return BoardSettingsRows(self.db.scoped(TENANT, workspace_id))

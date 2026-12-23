@@ -113,6 +113,9 @@ class BoardData:
         self.stops = list(stops)
         self.audit: list[AuditDraft] = []
 
+    async def board_fixes(self, workspace_id: UUID) -> Any:  # pragma: no cover
+        raise AssertionError("the Board never writes a chain's result itself")
+
     async def board_settings(self, workspace_id: UUID) -> Any:
         return self.rows
 

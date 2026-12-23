@@ -30,6 +30,7 @@ from agentzaaheen.core.store import (
     AgentTask,
     AgentTasks,
     AuditRows,
+    BoardFixes,
     ChainLink,
     ChainReview,
     ChainReviews,
@@ -339,12 +340,18 @@ class Claude:
     def __init__(self, *answers: str) -> None:
         self.answers = list(answers)
 
+    async def write(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:  # pragma: no cover
+        raise AssertionError("the Board never writes a chain's result itself")
+
     async def ask(self, system: str, parts: Sequence[PromptPart]) -> ReviewReply:
         return ReviewReply(self.answers.pop(0), MODEL, 2_000)
 
 
 class BoardSwitches(ChainSwitches):
     """The laptop switches as the Board sees them too."""
+
+    async def board_fixes(self, workspace_id: UUID) -> BoardFixes:  # pragma: no cover
+        raise AssertionError("the Board never writes a chain's result itself")
 
     async def board_settings(self, workspace_id: UUID) -> BoardSettingsRows:
         return BoardSettingsRows(self._r.db.scoped(RIG_TENANT, workspace_id))
