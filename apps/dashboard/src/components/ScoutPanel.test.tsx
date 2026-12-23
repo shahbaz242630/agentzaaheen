@@ -65,6 +65,8 @@ const DONE: ScoutView = {
     not_reviewed: ["legal"],
     suggested_providers: [{ name: "Plausible", files: ["src/analytics.ts"] }],
     notes: ["1 cited file(s) do not exist in the repository and were removed."],
+    brief: "What it is: Sage helps people plan meals.",
+    documents: ["README.md", "docs/pricing.md"],
   },
 };
 
@@ -143,6 +145,25 @@ describe("the scout on the Agents tab", () => {
     await screen.findByText(DONE.report?.summary ?? "");
     await new Promise((done) => setTimeout(done, 300));
     expect(calls(fetch, "GET").filter((c) => c.path === SCOUT)).toHaveLength(3);
+  });
+
+  it("shows the draft brief and the documents found, and says agents do not use it yet", async () => {
+    serve({ [`GET ${SCOUT}`]: [[200, DONE]] });
+    render(<ScoutPanel slug="sage" name="Sage" roles={ROLES} given={new Set()} busy={false} onCreate={vi.fn()} />);
+    const brief = await screen.findByRole("region", { name: "Draft project brief" });
+    expect(within(brief).getByText("What it is: Sage helps people plan meals.")).toBeInTheDocument();
+    expect(within(brief).getByText(/Agents do not use it yet/)).toBeInTheDocument();
+    const docs = screen.getByRole("region", { name: "Product documents found" });
+    expect(within(docs).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["README.md", "docs/pricing.md"]);
+  });
+
+  it("shows neither for advice saved before briefs existed", async () => {
+    const report = DONE.report === null ? null : { ...DONE.report, brief: "", documents: [] };
+    serve({ [`GET ${SCOUT}`]: [[200, { ...DONE, report }]] });
+    render(<ScoutPanel slug="sage" name="Sage" roles={ROLES} given={new Set()} busy={false} onCreate={vi.fn()} />);
+    await screen.findByText(DONE.report?.summary ?? "");
+    expect(screen.queryByRole("region", { name: "Draft project brief" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Product documents found" })).not.toBeInTheDocument();
   });
 
   it("ticks what it recommends, with the reason and the files code checked", async () => {

@@ -1130,6 +1130,9 @@ export const ScoutReport = z.strictObject({
     .array(z.strictObject({ name: z.string().max(60), files: z.array(repoPath).min(1).max(5) }))
     .max(5),
   notes: z.array(z.string()),
+  // The draft brief and the product documents code picked; empty in advice saved before 23 Dec 2026.
+  brief: z.string().max(2500),
+  documents: z.array(repoPath).max(12),
 });
 export type ScoutReport = z.infer<typeof ScoutReport>;
 export const ScoutView = z

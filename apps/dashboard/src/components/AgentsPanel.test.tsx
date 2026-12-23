@@ -268,7 +268,7 @@ describe("the Agents tab", () => {
     const done = {
       ...NO_SCOUT, connected: true, state: "done", stage: "finished", repo: "owner/eva", branch: "main",
       started_at: "2026-12-12T08:00:00Z", finished_at: "2026-12-12T08:01:00Z",
-      report: { summary: "A shop.", roles: [advice("sales", true), advice("monitoring", false)], not_reviewed: [], suggested_providers: [], notes: [] },
+      report: { summary: "A shop.", roles: [advice("sales", true), advice("monitoring", false)], not_reviewed: [], suggested_providers: [], notes: [], brief: "", documents: [] },
     }; // prettier-ignore
     fetch.mockImplementation((path, init) =>
       typeof path === "string" && path.endsWith("/scout") && init?.method !== "POST"

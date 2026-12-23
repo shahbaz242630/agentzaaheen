@@ -144,6 +144,7 @@ from agentzaaheen.core.sdk.repo_files import (
     RepoFile,
     is_plain_path,
     is_secret_path,
+    pick_documents,
     pick_files,
 )
 from agentzaaheen.core.sdk.repo_profile import (
@@ -366,6 +367,7 @@ __all__ = [
     "owned_by",
     "owner_of",
     "pick_code",
+    "pick_documents",
     "pick_files",
     "pick_manifests",
     "pieces_to",
