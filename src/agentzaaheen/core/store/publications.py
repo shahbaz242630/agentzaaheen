@@ -171,7 +171,7 @@ _RECENT = _COLUMNS + " ORDER BY approved_at DESC, publication_id LIMIT $3"
 # The one looked at longest ago first, so rows that never become clear cannot keep the others waiting.
 _OPEN = (
     _COLUMNS
-    + " AND state IN ('maybe', 'sending')"
+    + " AND state IN ('maybe', 'sending') AND ($3::text IS NULL OR repo = $3)"
     + " ORDER BY looked_at NULLS FIRST, approved_at, publication_id LIMIT 20"
 )
 _ONE = _COLUMNS + " AND publication_id = $3"
@@ -365,10 +365,13 @@ class Publications:
             record = await conn.fetchrow(_ONE, *self._key, publication_id)
         return None if record is None else _publication(record)
 
-    async def unsettled(self) -> list[PublicationRow]:
-        """The ones still open (maybe, or still sending), the one looked at longest ago first."""
+    async def unsettled(self, repo: str | None) -> list[PublicationRow]:
+        """The ones still open (maybe, or still sending), the one looked at longest ago first.
+
+        ``repo``: only that repository's, so ones nobody can look up never stand in front (``None``: all).
+        """
         async with self._scope.connection() as conn:
-            return [_publication(r) for r in await conn.fetch(_OPEN, *self._key)]
+            return [_publication(r) for r in await conn.fetch(_OPEN, *self._key, repo)]
 
     async def looked(self, publication_id: UUID, *, at: datetime) -> bool:
         """Write down that GitHub was asked about one that is not clear. False if it is settled."""

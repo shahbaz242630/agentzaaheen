@@ -309,6 +309,12 @@ def test_not_found_counts_only_when_the_key_can_still_see(where: str, status: in
     assert run(world.client().trace(KEY, REPO, BRANCH)) is None
 
 
+def test_an_archived_repository_can_still_tell() -> None:
+    world = GitHubWorld(archived=True)
+    world.pulls = [world.pull(BRANCH, "main", 9)]
+    assert run(world.client().trace(KEY, REPO, BRANCH)) == Trace(False, 9)
+
+
 def test_the_key_is_never_in_an_error_or_a_log_line(capsys: pytest.CaptureFixture[str]) -> None:
     key = SecretStr("github_pat_" + "S" * 70)
     with pytest.raises(NetError) as caught:

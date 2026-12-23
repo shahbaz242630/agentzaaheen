@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -1012,16 +1012,228 @@ def test_what_github_shows_wins_over_a_person_closing_it(test_db: ScratchDb, tmp
     scenario(test_db, tmp_path, use)
 
 
-def test_rows_that_never_become_clear_do_not_keep_a_newer_one_waiting(
+async def _close(w: World, row: PublicationRow, who: Principal = ADMIN) -> str:
+    return (await w.publishing.close(SHOP, row.publication_id, SIGNED, principal=who)).code
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"instead": {"GET": answers(500)}}, "publish.close_not_clear"),
+        ({"instead": {"GET": lost}}, "publish.close_not_clear"),
+        ({"instead": {"GET": answers(401)}}, "publish.close_not_clear"),  # the key, not the repository
+        ({"instead": {"GET pulls": answers(502)}}, "publish.close_not_clear"),
+        ({"instead": {"GET": answers(404)}}, "publish.closed_by_a_person"),
+        ({"full_name": "corner-shop/new-name"}, "publish.closed_by_a_person"),
+        ({"archived": True, "instead": {"GET pulls": answers(502)}}, "publish.closed_by_a_person"),
+        ({"archived": True}, "publish.not_waiting"),  # it can still be read: settled as what it is
+    ],
+)
+def test_while_connected_it_closes_only_when_github_clearly_says_the_repository_is_gone(
+    test_db: ScratchDb, tmp_path: Path, change: dict[str, Any], code: str
+) -> None:
+    async def use(w: World) -> None:
+        _, row = await _maybe(w)
+        w.now = w.hello.signed = NOW + timedelta(minutes=11)
+        for name, value in change.items():
+            setattr(w.github, name, value)
+        assert await _close(w, row) == code
+        ended = {
+            "publish.close_not_clear": ("maybe", "publish.no_answer"),
+            "publish.closed_by_a_person": ("failed", "publish.closed_by_a_person"),
+            "publish.not_waiting": ("failed", "publish.not_found"),
+        }
+        assert await w.states() == [ended[code]]
+
+    scenario(test_db, tmp_path, use)
+
+
+@pytest.mark.parametrize("how", ["disconnected", "another repository"])
+def test_a_persons_word_is_enough_when_nothing_can_be_looked_up(
+    test_db: ScratchDb, tmp_path: Path, how: str
+) -> None:
+    async def use(w: World) -> None:
+        _, row = await _maybe(w)
+        await w.control.disconnect(SHOP, principal=OWNER)
+        if how == "another repository":
+            async with w.db.scoped(TENANT, SHOP).connection() as conn:
+                await conn.execute(
+                    "UPDATE agentzaaheen.publishers SET repo = 'corner-shop/other', status = 'live'"
+                )
+        w.now = w.hello.signed = NOW + timedelta(minutes=11)
+        w.github.seen.clear()
+        assert await _close(w, row) == "publish.closed_by_a_person"
+        assert w.github.seen == []
+
+    scenario(test_db, tmp_path, use)
+
+
+def test_a_connected_publisher_whose_key_cannot_be_opened_closes_nothing(
     test_db: ScratchDb, tmp_path: Path
 ) -> None:
     async def use(w: World) -> None:
+        _, row = await _maybe(w)
+        w.now = w.hello.signed = NOW + timedelta(minutes=11)
+
+        async def shut(_: SlotKey) -> SecretStr | None:
+            return None
+
+        w.publishing = w.make(opener=shut)
+        assert await _close(w, row) == "publish.close_not_clear"
+
+    scenario(test_db, tmp_path, use)
+
+
+def test_no_brake_lets_one_be_closed_before_or_while_signing(test_db: ScratchDb, tmp_path: Path) -> None:
+    async def use(w: World) -> None:
+        _, row = await _maybe(w)
+        w.github.full_name = "corner-shop/new-name"
+        w.now = w.hello.signed = NOW + timedelta(minutes=11)
+        switches = KillSwitchRows(w.db.scoped(TENANT))
+
+        async def engage(scope: SwitchScope, ref: str, *, engaged: bool) -> None:
+            await switches.set(scope, ref, engaged=engaged, changed_by=OWNER.actor, changed_at=NOW)
+
+        async def refused(code: str) -> None:
+            assert await _close(w, row) == code
+            found = await w.publishing.close_options(SHOP, row.publication_id, ADMIN)
+            assert isinstance(found, NotNow)
+            assert found.code == code
+
+        w.standby = True
+        await refused("publish.standby")
+        w.standby = False
+        w.on = False
+        await refused("publish.switched_off")
+        w.on = True
+        for scope, ref, code in (
+            (SwitchScope.ALL, "", "publish.stop_all"),
+            (SwitchScope.PROJECT, str(SHOP), "publish.workspace_frozen"),
+        ):
+            await engage(scope, ref, engaged=True)
+            await refused(code)
+            await engage(scope, ref, engaged=False)
+        real = w.hello.step_up
+
+        async def slow(purpose: str, answer: dict[str, object], *, by: object) -> datetime | None:
+            w.standby = True
+            return await real(purpose, answer, by=by)
+
+        w.hello.step_up = slow  # type: ignore[method-assign]
+        assert await _close(w, row) == "publish.standby"
+        assert await w.states() == [("maybe", "publish.no_answer")]
+
+        async def settled_meanwhile(
+            purpose: str, answer: dict[str, object], *, by: object
+        ) -> datetime | None:
+            w.github.full_name = REPO
+            assert await w.publishing.settle(SHOP) == 1
+            return await real(purpose, answer, by=by)
+
+        w.standby, w.hello.step_up = False, settled_meanwhile  # type: ignore[method-assign]
+        assert await _close(w, row) == "publish.not_waiting"
+
+    scenario(test_db, tmp_path, use)
+
+
+async def _end(w: World, state: Literal["opened", "failed"], number: int | None = None) -> None:
+    """The one row being sent ends elsewhere, while its send is still held up."""
+    rows = Publications(w.db.scoped(TENANT, SHOP))
+    [row] = await rows.recent()
+    code = "publish.found" if state == "opened" else "publish.closed_by_a_person"
+    assert await rows.settle(row.publication_id, state, code=code, pull_number=number, at=NOW,
+                             audit=Ledger(w.db, TENANT).chained(draft(0)))  # fmt: skip
+
+
+@pytest.mark.parametrize("held_up", ["make_branch", "add_file"])
+def test_a_send_that_wakes_up_after_its_row_ended_writes_nothing_more(
+    test_db: ScratchDb, tmp_path: Path, held_up: str
+) -> None:
+    async def use(w: World) -> None:
+        review = await w.result()
+        digest = (await w.shown(review)).plan.digest
+        client = w.github.client()
+        real: Any = getattr(client, held_up)
+
+        async def slow(*given: Any) -> Any:
+            step = await real(*given)
+            await _end(w, "failed")
+            return step
+
+        setattr(client, held_up, slow)
+        w.publishing = w.make(host=client)
+        done = await w.publishing.publish(SHOP, review, digest, SIGNED, principal=ADMIN)
+        assert (done.code, done.pull_url) == ("publish.closed_by_a_person", None)  # what the row says
+        assert w.github.pulls == []
+        assert len(w.github.wrote()) == {"make_branch": 1, "add_file": 2}[held_up]
+
+    scenario(test_db, tmp_path, use)
+
+
+@pytest.mark.parametrize(
+    ("ended", "number", "code"),
+    [
+        ("failed", None, "publish.opened_late"),
+        ("opened", 7, "publish.found"),
+        ("opened", 3, "publish.opened_late"),
+    ],
+)
+def test_a_pull_request_opened_after_the_row_ended_is_audited_and_told(
+    test_db: ScratchDb, tmp_path: Path, ended: Literal["opened", "failed"], number: int | None, code: str
+) -> None:
+    async def use(w: World) -> None:
+        review = await w.result()
+        digest = (await w.shown(review)).plan.digest
+        client = w.github.client()
+        real: Any = client.open_pull
+
+        async def slow(*given: Any) -> Any:
+            step = await real(*given)
+            await _end(w, ended, number)
+            return step
+
+        client.open_pull = slow  # type: ignore[method-assign,assignment]
+        w.publishing = w.make(host=client)
+        done = await w.publishing.publish(SHOP, review, digest, SIGNED, principal=ADMIN)
+        assert (done.code, done.pull_url) == (code, f"https://github.com/{REPO}/pull/7")
+        late = [
+            r for r in await AuditRows(w.db.scoped(TENANT)).all_rows() if r.action == "publish.opened_late"
+        ]
+        assert [r.details["pull_number"] for r in late] == ([7] if code == "publish.opened_late" else [])
+        assert [s for s, _ in await w.states()] == [ended]
+
+    scenario(test_db, tmp_path, use)
+
+
+def test_a_row_already_ended_before_the_first_write_sends_nothing(test_db: ScratchDb, tmp_path: Path) -> None:
+    async def use(w: World) -> None:
+        review = await w.result()
+        digest = (await w.shown(review)).plan.digest
+        answered = iter([True] * 2 + [False] * 9)  # on until the row is written, then off
+
+        async def flips() -> bool:
+            return next(answered)
+
+        w.publishing = w.make(switched_on=flips)
+        done = await w.publishing.publish(SHOP, review, digest, SIGNED, principal=ADMIN)
+        assert done.code == "publish.stopped"
+        assert w.github.wrote() == []
+
+    scenario(test_db, tmp_path, use)
+
+
+@pytest.mark.parametrize("repo", [REPO, "corner-shop/gone", "both"])
+def test_rows_that_never_become_clear_do_not_keep_a_newer_one_waiting(
+    test_db: ScratchDb, tmp_path: Path, repo: str
+) -> None:
+    async def use(w: World) -> None:
         _, first = await _maybe(w)
-        long_ago = _INSERT.replace("now()", "'2026-12-01T09:00:00Z'")
         async with w.db.scoped(TENANT, SHOP).connection() as conn:
-            for n in range(25):  # older ones, of a repository that is gone
+            for n in range(45):  # older ones, more than two looks take
                 review, one = await w.result(), uuid4()
-                await conn.execute(long_ago, TENANT, SHOP, one, review, "main", branch_name(one), f"a/{n}.md",
+                where = [REPO, "corner-shop/gone"][n % 2] if repo == "both" else repo
+                sql = _INSERT.replace("now()", "'2026-12-01T09:00:00Z'").replace(REPO, where)
+                await conn.execute(sql, TENANT, SHOP, one, review, "main", branch_name(one), f"a/{n}.md",
                                    "a" * 64, uuid4(), "approved")  # fmt: skip
                 await conn.execute(
                     "UPDATE agentzaaheen.publications SET state = 'sending', sending_at = $2"
@@ -1034,20 +1246,22 @@ def test_rows_that_never_become_clear_do_not_keep_a_newer_one_waiting(
         client = w.github.client()
         real, asked = client.trace, []
 
-        async def trace(token: SecretStr, repo: str, branch: str) -> Trace | None:
+        async def trace(token: SecretStr, where: str, branch: str) -> Trace | None:
+            assert where == REPO  # another repository's are never even asked about
             asked.append(branch)
-            return await real(token, repo, branch) if branch == first.branch else None
+            return await real(token, where, branch) if branch == first.branch else None
 
-        client.trace = trace  # type: ignore[method-assign]
+        client.trace = trace  # type: ignore[method-assign,assignment]
         w.publishing = w.make(host=client)
         w.now = NOW + timedelta(minutes=4)
         looks = 0
         while first.branch not in asked:
             looks += 1
-            assert looks <= 2, "the newer one is starved"
+            assert looks <= {REPO: 3, "both": 2}.get(repo, 1), "the newer one is starved"
             await w.publishing.settle(SHOP)
-        states = {r.publication_id: r.state for r in await Publications(w.db.scoped(TENANT, SHOP)).recent()}
-        assert states[first.publication_id] == "failed"
+        row = await Publications(w.db.scoped(TENANT, SHOP)).one(first.publication_id)
+        assert row is not None
+        assert row.state == "failed"
 
     scenario(test_db, tmp_path, use)
 

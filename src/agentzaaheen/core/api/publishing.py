@@ -134,6 +134,7 @@ class FileOut(_View):
     base: str
     protection: ProtectionWord
     links: tuple[str, ...]
+    names: tuple[str, ...]  # bare names some sites turn into links: a help, not a complete list
     outside_text: bool  # made from outside text, or not known
     digest: str
 
@@ -352,6 +353,7 @@ def _file_out(found: Preview) -> FileOut:
         base=plan.base,
         protection=found.protection.value,
         links=found.links,
+        names=found.names,
         outside_text=found.outside_text,
         digest=plan.digest,
     )

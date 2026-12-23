@@ -26,7 +26,9 @@ the answer (audited, in plain words, nothing sent):
 A ``maybe`` is settled by :meth:`Publishing.settle`, which only looks for our own branch and its pull request
 (:meth:`PublishHost.trace`); nothing is ever sent again. When GitHub can no longer tell (the repository was
 renamed or deleted), a person who looked there closes it with their passkey (:meth:`Publishing.close`). A
-branch left behind by a failure stays at GitHub: the publisher holds no call that deletes.
+send that wakes up after its row ended writes nothing more; a pull request that was opened all the same is
+audited (``publish.opened_late``) and told to the person. A branch left behind by a failure stays at GitHub:
+the publisher holds no call that deletes.
 
 A result made from outside text, or where that is not known, is not refused: the page says so first.
 
@@ -35,6 +37,7 @@ Audit entries (``publish.*``) and log lines carry ids, hashes and codes: never a
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -116,6 +119,7 @@ class PublishCode(StrEnum):
     BRANCH_REFUSED = "publish.branch_refused"
     FILE_REFUSED = "publish.file_refused"
     PULL_REFUSED = "publish.pull_refused"
+    STOPPED = "publish.stopped"
     STOPPED_HALFWAY = "publish.stopped_halfway"
     NO_ANSWER = "publish.no_answer"
     # How a maybe was settled
@@ -127,6 +131,9 @@ class PublishCode(StrEnum):
     NOT_OPEN = "publish.not_waiting"
     TOO_SOON = "publish.too_soon_to_close"
     CLOSE_FAILED = "publish.close_not_signed"
+    CLOSE_UNCLEAR = "publish.close_not_clear"
+    # The pull request was opened after its row had ended (a send that woke up late)
+    OPENED_LATE = "publish.opened_late"
 
 
 _NOTHING = "Nothing was published."
@@ -169,6 +176,7 @@ SAYS: dict[PublishCode, str] = {
     "may limit new branches.",
     PublishCode.FILE_REFUSED: f"GitHub refused the new file, so no pull request was opened. {_LEFT}",
     PublishCode.PULL_REFUSED: f"GitHub refused the pull request. {_LEFT}",
+    PublishCode.STOPPED: f"It was stopped before anything was sent. {_NOTHING}",
     PublishCode.STOPPED_HALFWAY: f"It was stopped halfway, so no pull request was opened. {_LEFT}",
     PublishCode.NO_ANSWER: "GitHub gave no clear answer, so the pull request may or may not be open. Agent "
     "Zaaheen looks for it within minutes and says here what it found; it never sends it twice.",
@@ -180,6 +188,12 @@ SAYS: dict[PublishCode, str] = {
     PublishCode.NOT_OPEN: "This one is already settled, or is not in this project. Nothing was changed.",
     PublishCode.TOO_SOON: f"Wait until it has been unclear for {CLOSE_AFTER.seconds // 60} minutes: it may "
     "still become clear by itself.",
+    PublishCode.CLOSE_UNCLEAR: "Not closed: GitHub did not clearly say that the repository is gone, renamed "
+    "or archived, so this one may still become clear by itself. Try later. If the key no longer works, the "
+    "owner disconnects GitHub publishing first.",
+    PublishCode.OPENED_LATE: "A pull request was opened on GitHub, but only after this publication had "
+    "already ended here. Look at it on GitHub: close it there if you do not want it, or if "
+    "there is a second one.",
     PublishCode.CLOSE_FAILED: "Your passkey did not confirm closing this one. Nothing was changed.",
     PublishCode.NOT_FOUND: "It never reached GitHub: no branch and no pull request were found. You can "
     "publish the result again.",
@@ -213,6 +227,7 @@ class Preview:
     plan: FilePlan
     title: str
     links: tuple[str, ...]
+    names: tuple[str, ...]  # bare names some sites turn into links; not a complete list
     outside_text: bool  # made from outside text, or not known: the page says so plainly
     protection: Protection
 
@@ -252,6 +267,7 @@ class _Ready:
     plan: FilePlan
     title: str
     links: tuple[str, ...]
+    names: tuple[str, ...]
     outside_text: bool
     publisher: PublisherRow
     facts: RepoFacts
@@ -326,7 +342,7 @@ class Publishing:
         await Publishers(self._db.scoped(self._tenant, workspace_id)).seen(
             facts.repo, base=facts.base, public=facts.public, protection=protection, at=now
         )
-        return Preview(ready.plan, ready.title, ready.links, ready.outside_text, protection)
+        return Preview(ready.plan, ready.title, ready.links, ready.names, ready.outside_text, protection)
 
     # ---- approve and publish
 
@@ -415,8 +431,8 @@ class Publishing:
             return _not_now(PublishCode.ALREADY)
         if today >= DAILY_CAP:
             return _not_now(PublishCode.DAILY_CAP)
-        built = build_file(
-            parts, folder=publisher.folder, day=now.astimezone(UTC).date(), review_id=review_id
+        built = await asyncio.to_thread(  # a long text takes a moment: the rest of the page goes on
+            build_file, parts, folder=publisher.folder, day=now.astimezone(UTC).date(), review_id=review_id
         )
         if isinstance(built, Refusal):
             return NotNow(built.code.value, built.says)
@@ -432,7 +448,9 @@ class Publishing:
         plan = FilePlan(review_id, facts.repo, facts.public, facts.base, built.path, built.text)
         if shown is not None and (not is_digest(shown) or shown != plan.digest):
             return _not_now(PublishCode.CHANGED)
-        return _Ready(plan, built.title, built.links, result.outside_text, publisher, facts, token)
+        return _Ready(
+            plan, built.title, built.links, built.names, result.outside_text, publisher, facts, token
+        )
 
     async def _at_github(
         self, workspace_id: UUID, publisher: PublisherRow, path: str
@@ -505,10 +523,36 @@ class Publishing:
         action = {"opened": "publish.opened", "failed": "publish.failed", "maybe": "publish.unclear"}[state]
         ended = self._draft(workspace_id, action, code.value, principal.actor, new.publication_id, at,
                             allow=state == "opened", state=state, pull_number=number)  # fmt: skip
-        await rows.finish(new.publication_id, state, code=code.value, pull_number=number, at=at,
-                          audit=self._ledger.chained(ended))  # fmt: skip
+        if not await rows.finish(new.publication_id, state, code=code.value, pull_number=number, at=at,
+                                 audit=self._ledger.chained(ended)):  # fmt: skip
+            return await self._ended_already(workspace_id, new, number, principal, at)
         say(self._log, "publish_ended", workspace=str(workspace_id), outcome=state, code=code.value)
         return PublishOutcome(code.value, SAYS[code], None if number is None else pull_url(plan.repo, number))
+
+    async def _ended_already(
+        self,
+        workspace_id: UUID,
+        new: NewPublication,
+        number: int | None,
+        principal: Principal,
+        at: datetime,
+    ) -> PublishOutcome:
+        """The row ended (closed or settled) while this was still sending: what the row says is what counts.
+
+        A pull request opened all the same is written down in the audit log, and told with its link.
+        """
+        row = await self._rows(workspace_id).one(new.publication_id)
+        if number is not None and (row is None or row.pull_number != number):
+            late = self._draft(workspace_id, "publish.opened_late", PublishCode.OPENED_LATE.value,
+                               principal.actor, new.publication_id, at, allow=True,
+                               pull_number=number)  # fmt: skip
+            await self._ledger.record(late)
+            say(self._log, "publish_opened_late", workspace=str(workspace_id), actor=principal.actor)
+            link = pull_url(new.repo, number)
+            return PublishOutcome(PublishCode.OPENED_LATE.value, SAYS[PublishCode.OPENED_LATE], link)
+        code = PublishCode.NO_ANSWER.value if row is None or row.code is None else row.code
+        found = None if row is None or row.pull_number is None else pull_url(row.repo, row.pull_number)
+        return PublishOutcome(code, _says(code), found)
 
     async def _send(
         self, workspace_id: UUID, ready: _Ready, publication_id: UUID
@@ -534,8 +578,9 @@ class Publishing:
         number: int | None = None
         for refused, write in writes:
             first = refused is PublishCode.BRANCH_REFUSED
-            if not first and await self._halted(workspace_id, ready.publisher):
-                return "failed", PublishCode.STOPPED_HALFWAY, None
+            row = await self._rows(workspace_id).one(publication_id)  # closed or settled meanwhile: no more
+            if row is None or row.state != "sending" or await self._halted(workspace_id, ready.publisher):
+                return "failed", PublishCode.STOPPED if first else PublishCode.STOPPED_HALFWAY, None
             try:
                 step = await write()
             except SourceError:  # refused here, before anything left
@@ -565,23 +610,23 @@ class Publishing:
         """How many were settled, and what to tell a person who asked."""
         now = self._clock()
         rows = self._rows(workspace_id)
-        waiting = await rows.unsettled()
-        if not waiting:
+        repo, token = await self._connected(workspace_id)
+        waiting = [] if token is None else await rows.unsettled(repo)
+        elsewhere = [] if waiting else await rows.unsettled(None)
+        if not waiting and not elsewhere:
             return 0, "Nothing is waiting: every publication here is settled."
-        due = [r for r in waiting if _wait(r, now) <= timedelta(0)]
-        if not due:
-            minutes = -(-min(_wait(r, now) for r in waiting) // timedelta(minutes=1))
-            return 0, (
-                "It is too early to tell: GitHub may still be working on it. Agent Zaaheen looks by "
-                f"itself; look again in about {minutes} minute{'' if minutes == 1 else 's'}."
-            )
+        ours = [r for r in waiting if _wait(r, now) <= timedelta(0)]
+        if not ours:
+            soonest = min(_wait(r, now) for r in waiting or elsewhere)
+            minutes = -(-soonest // timedelta(minutes=1))
+            if minutes > 0:
+                return 0, (
+                    "It is too early to tell: GitHub may still be working on it. Agent Zaaheen looks by "
+                    f"itself; look again in about {minutes} minute{'' if minutes == 1 else 's'}."
+                )
         stopped = await self._stopped(workspace_id)
         if stopped is not None:
             return 0, f"Not looked for now. {SAYS[stopped]}"
-        publisher = await Publishers(self._db.scoped(self._tenant, workspace_id)).get()
-        token = await self._opener(key_slot(self._tenant, workspace_id))
-        connected = publisher is not None and publisher.status == "live" and token is not None
-        ours = [r for r in due if connected and publisher is not None and r.repo == publisher.repo]
         if token is None or not ours:
             return 0, (
                 "It cannot be looked up: GitHub publishing is no longer connected to that repository. Look "
@@ -596,6 +641,13 @@ class Publishing:
                 "or deleted, or GitHub is busy. Agent Zaaheen looks again by itself."
             )
         return settled, "Looked on GitHub. What was found is shown here."
+
+    async def _connected(self, workspace_id: UUID) -> tuple[str | None, SecretStr | None]:
+        """The repository the publisher is connected to now, and its key (each None when there is none)."""
+        publisher = await Publishers(self._db.scoped(self._tenant, workspace_id)).get()
+        if publisher is None or publisher.status != "live":
+            return None, None
+        return publisher.repo, await self._opener(key_slot(self._tenant, workspace_id))
 
     async def _settled(
         self, workspace_id: UUID, rows: Publications, row: PublicationRow, token: SecretStr, now: datetime
@@ -647,7 +699,9 @@ class Publishing:
     ) -> PublishOutcome:
         """End one that stayed unclear as failed, on the word of a person who looked on GitHub. Sends nothing.
 
-        It is looked for once more first: what GitHub does show wins over the person's word.
+        While the publisher is connected to that repository, exactly this one is looked for once more: what
+        GitHub shows wins, and it is closed only when GitHub clearly says the repository is gone, renamed or
+        archived. When it is not, nothing can be looked up, and the person's word is enough.
         """
         now = self._clock()
 
@@ -670,7 +724,9 @@ class Publishing:
         )
         if signed is None or not self._fresh(principal, signed, Operation.CLOSE_PUBLICATION):
             return await refused(PublishCode.CLOSE_FAILED)
-        await self._look(workspace_id)
+        unclear = await self._why_not_close(workspace_id, publication_id, now)
+        if unclear is not None:
+            return await refused(unclear)
         closed = self._draft(workspace_id, "publish.closed", PublishCode.CLOSED.value, principal.actor,
                              publication_id, now, allow=True, state="failed",
                              signed=signed.isoformat())  # fmt: skip
@@ -693,7 +749,31 @@ class Publishing:
         row = await self._rows(workspace_id).one(publication_id)
         if row is None or row.state not in _UNCLEAR:
             return PublishCode.NOT_OPEN
-        return None if _closable(row, now) else PublishCode.TOO_SOON
+        return await self._stopped(workspace_id) if _closable(row, now) else PublishCode.TOO_SOON
+
+    async def _why_not_close(  # noqa: PLR0911  # one return per answer
+        self, workspace_id: UUID, publication_id: UUID, now: datetime
+    ) -> PublishCode | None:
+        """Look for exactly this one, if it can be looked for: why it may not be closed, or None."""
+        stopped = await self._stopped(workspace_id)  # again: signing took a while
+        if stopped is not None:
+            return stopped
+        rows = self._rows(workspace_id)
+        row = await rows.one(publication_id)
+        if row is None or row.state not in _UNCLEAR:
+            return PublishCode.NOT_OPEN
+        repo, token = await self._connected(workspace_id)
+        if repo != row.repo:
+            return None  # nothing here can look it up any more
+        if token is None:
+            return PublishCode.CLOSE_UNCLEAR
+        if await self._settled(workspace_id, rows, row, token, now):
+            return PublishCode.NOT_OPEN
+        try:
+            seen = await self._host.look(token, row.repo)
+        except SourceError:
+            return PublishCode.CLOSE_UNCLEAR
+        return None if seen in _GONE else PublishCode.CLOSE_UNCLEAR
 
     # ---- what is written down
 
@@ -741,6 +821,8 @@ def _why(step: Step, refused: PublishCode) -> PublishCode:
 
 
 _UNCLEAR = frozenset({"sending", "maybe"})
+# What GitHub answers when a repository can no longer tell how a publication ended.
+_GONE = frozenset({"publisher.repo_not_found", "publisher.repo_moved", "publisher.repo_archived"})
 
 
 def _wait(row: PublicationRow, now: datetime) -> timedelta:

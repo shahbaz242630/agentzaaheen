@@ -120,7 +120,9 @@ class FakePublishing:
         return (VIEW,)
 
     async def preview(self, workspace_id: UUID, review_id: UUID, principal: Principal) -> Preview | NotNow:
-        return self.not_now or Preview(PLAN, "Tips", ("https://example.com/a",), True, Protection.NONE)
+        return self.not_now or Preview(
+            PLAN, "Tips", ("https://example.com/a",), ("a.com",), True, Protection.NONE
+        )
 
     async def options(
         self, workspace_id: UUID, review_id: UUID, digest: str, principal: Principal
@@ -264,8 +266,8 @@ def test_a_preview_is_the_exact_file_with_its_digest_or_why_not() -> None:
     assert (shown["ready"], shown["code"]) == (True, None)
     assert shown["file"] == {
         "title": "Tips", "text": PLAN.text, "path": PLAN.path, "repo": PLAN.repo, "public": True,
-        "base": "main", "protection": "none", "links": ["https://example.com/a"], "outside_text": True,
-        "digest": PLAN.digest,
+        "base": "main", "protection": "none", "links": ["https://example.com/a"], "names": ["a.com"],
+        "outside_text": True, "digest": PLAN.digest,
     }  # fmt: skip
     desk.results.not_now = NotNow("publish.html", "No tags.")
     assert post(c, f"{RESULT}/preview").json() == {

@@ -2955,6 +2955,12 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         what="A publication of workspace {workspace} that was not clear was settled as {outcome} ({code}).",
         why="Agent Zaaheen looked at GitHub for its own branch and pull request; nothing was sent again.",
     ),
+    "publish_opened_late": LogEvent(
+        "warning",
+        what="A pull request of workspace {workspace} was opened after {actor}'s publication had ended.",
+        why="The send was held up, and meanwhile the publication was closed or settled.",
+        next="Look at the pull request on GitHub, and close it there if it is not wanted.",
+    ),
     "publish_closed": LogEvent(
         "info",
         what="An unclear publication of workspace {workspace} was closed by {actor} with a passkey.",

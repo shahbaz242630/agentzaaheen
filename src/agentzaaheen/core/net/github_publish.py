@@ -226,9 +226,10 @@ class GitHubPublish:
         "Not there" counts only when the key still reads the repository, its default branch and its pull
         requests: GitHub answers 404 for what a key may not see, too. The branch is ours alone, so a pull
         request from it is ours whatever it now asks to merge into (a person may change that, or the default
-        branch be renamed).
+        branch be renamed). An archived repository can still be read.
         """
-        if not isinstance(await self.look(token, repo), RepoFacts):
+        seen = await self.look(token, repo)
+        if not isinstance(seen, RepoFacts) and seen != "publisher.repo_archived":
             return None
         ours = await self._call(BRANCH, token, repo, place=_own(branch))
         owner = repo.partition("/")[0]
