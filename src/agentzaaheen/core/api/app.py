@@ -69,6 +69,7 @@ from fastapi.staticfiles import StaticFiles
 from agentzaaheen.core.api.adding import WorkspaceAdding, adding_routes
 from agentzaaheen.core.api.agent_ask import AgentAsk, ask_routes
 from agentzaaheen.core.api.agent_chains import AgentChainsApi, chain_routes
+from agentzaaheen.core.api.agent_schedules import AgentSchedulesApi, agent_schedule_routes
 from agentzaaheen.core.api.agents import AgentSwitches, agent_routes
 from agentzaaheen.core.api.alert_keys import AlertKeysApi, alert_key_routes
 from agentzaaheen.core.api.board import WorkspaceBoard, board_routes
@@ -676,6 +677,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folders: LaptopFolders | None = None,
     asking: AgentAsk | None = None,
     chains: AgentChainsApi | None = None,
+    agent_schedules: AgentSchedulesApi | None = None,
     chain_results: ChainResultsApi | None = None,
     lessons: LessonsApi | None = None,
     session: SessionGate | None = None,
@@ -878,6 +880,9 @@ def create_app(  # noqa: PLR0913, PLR0915  # the portfolio, then each optional p
     folder_routes(app, folders, _refuse_foreign)
     ask_routes(app, asking, _refuse_foreign)
     chain_routes(app, chains, _refuse_foreign)  # agent chains on the Agents tab (ADR-049 slice b)
+    agent_schedule_routes(
+        app, agent_schedules, _refuse_foreign
+    )  # when a single agent starts by itself (0077)
     chain_result_routes(app, chain_results, _refuse_foreign)  # chain results on the Proposals tab (slice d)
     board_approval_routes(app, board_approvals, _refuse_foreign)  # the Board accepts routine work (ADR-051)
     lesson_routes(app, lessons, _refuse_foreign)  # what agents learned from marks (ADR-050 slice 1)

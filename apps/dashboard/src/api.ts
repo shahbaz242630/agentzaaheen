@@ -371,6 +371,24 @@ export type ChainRun = z.infer<typeof ChainRun>;
 const ChainDay = z.enum(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]);
 export const ChainSchedule = z.strictObject({ time: z.string(), days: z.array(ChainDay) });
 export type ChainSchedule = z.infer<typeof ChainSchedule>;
+// When a single agent starts by itself (migration 0077): at most one per agent, with its standing task in the owner's
+// words (plain text only). Off, it is kept but does not start. Mirrors core/api/agent_schedules.py.
+export const AgentSchedule = z.strictObject({
+  agent_id: z.uuid(),
+  time: z.string(),
+  days: z.array(ChainDay),
+  task: z.string(),
+  on: z.boolean(),
+});
+export type AgentSchedule = z.infer<typeof AgentSchedule>;
+export type AgentScheduleIn = Omit<AgentSchedule, "agent_id">;
+export const AgentSchedulesOut = z.strictObject({
+  connected: z.boolean(),
+  schedules: z.array(AgentSchedule),
+  zone: z.string().nullable(),
+  may_change: z.boolean(), // an admin's or the owner's
+});
+export type AgentSchedulesOut = z.infer<typeof AgentSchedulesOut>;
 // The Board reviewer's note on a chain run's last step (ADR-049 slice d). It advises only: the owner or an admin
 // accepts the result or sets it aside. `summary` and `points` are a model's words: plain text only. `reason` is
 // our own plain words for `skipped` (a "review.*" code), set exactly when there is no verdict.
@@ -2200,6 +2218,8 @@ const proposalPath = (slug: string, id: string) => `${workspacePath(slug)}/propo
 const lessonPath = (slug: string, id: string) => `${workspacePath(slug)}/lessons/${encodeURIComponent(id)}`;
 const draftPath = (slug: string, id: string) => `${workspacePath(slug)}/email-drafts/${encodeURIComponent(id)}`;
 const agentPath = (slug: string, agentId: string) => `${workspacePath(slug)}/agents/${encodeURIComponent(agentId)}`;
+const agentSchedulePath = (slug: string, id: string) =>
+  `${workspacePath(slug)}/agents/${encodeURIComponent(id)}/schedule`;
 const chainPath = (slug: string, id?: string) =>
   `${workspacePath(slug)}/chains${id === undefined ? "" : `/${encodeURIComponent(id)}`}`;
 const folderPath = (slug: string, id?: string) =>
@@ -2273,6 +2293,12 @@ export const api = {
   runChain: async (slug: string, id: string) => (await postJson(`${chainPath(slug, id)}/run`, {}, ChainStarted)).verdict,
   chainOptions: async (slug: string, change: ChainChange, chainId?: string, chain?: ChainIn) =>
     (await postJson(`${chainPath(slug)}/options`, { change, chain_id: chainId, chain }, PasskeyOptions)).options,
+  // A single agent's schedule: signed like a chain's, for exactly that time, those days, on or off, and the task.
+  agentSchedules: (slug: string) => getJson(`${workspacePath(slug)}/agent-schedules`, AgentSchedulesOut),
+  setAgentSchedule: (slug: string, id: string, schedule: AgentScheduleIn, credential?: unknown) =>
+    sendJson("PUT", agentSchedulePath(slug, id), { schedule, credential }, AgentSchedulesOut),
+  agentScheduleOptions: async (slug: string, id: string, schedule: AgentScheduleIn) =>
+    (await postJson(`${agentSchedulePath(slug, id)}/options`, { schedule }, PasskeyOptions)).options,
   // A chain's schedule (null clears it): signed like an edit, for exactly that time and those days.
   setChainSchedule: (slug: string, id: string, schedule: ChainSchedule | null, credential?: unknown) =>
     sendJson("PUT", `${chainPath(slug, id)}/schedule`, { schedule, credential }, ChainsOut),

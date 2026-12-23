@@ -3,7 +3,8 @@
 Pure clock rules, no database or network, like :func:`~agentzaaheen.core.scheduler.briefing.plan`.
 A chain's schedule is a local time of day and a set of weekdays, both in the
 tenant's own time zone (the settings' zone, the one the morning briefing uses;
-a workspace has no zone of its own). The weekdays are a bitmask: Monday is 1,
+a workspace has no zone of its own). A single agent's schedule
+(migration 0077) follows the same rules. The weekdays are a bitmask: Monday is 1,
 Tuesday 2, ... Sunday 64 (``1 << date.weekday()``), so 1 to 127.
 
 A chain is **due** (:func:`due_day`) when today (local) is one of its days,

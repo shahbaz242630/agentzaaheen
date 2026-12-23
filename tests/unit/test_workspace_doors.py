@@ -88,6 +88,9 @@ DOORS = {
     # Agent chains (ADR-049 slice b): the workspace comes from the API door's address; a chain, its steps'
     # agents and its runs' tasks are read and kept only behind that workspace's wall.
     "src/agentzaaheen/core/policy/chains.py",
+    # A single agent's own schedule (0077): the workspace comes from the API door's address; a schedule
+    # and the agent it is for are read and kept only behind that workspace's wall.
+    "src/agentzaaheen/core/policy/agent_schedules.py",
     # Chain results and their Board reviews (ADR-049 slice d): the workspace comes from the API door's
     # address; a review, its chain, task and answers are read, and a decision kept, only behind that wall.
     "src/agentzaaheen/core/policy/chain_results.py",

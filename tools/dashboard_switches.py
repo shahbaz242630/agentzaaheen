@@ -109,6 +109,7 @@ from agentzaaheen.core.policy import (
     owner_made,
     owner_of,
 )
+from agentzaaheen.core.policy.agent_schedules import AgentScheduleControl
 from agentzaaheen.core.policy.chain_results import ChainResults
 from agentzaaheen.core.policy.chains import ChainControl
 from agentzaaheen.core.policy.chat_allow import (
@@ -140,6 +141,7 @@ from agentzaaheen.core.store import (
     AgentChains,
     AgentRow,
     AgentRun,
+    AgentSchedules,
     AgentTasks,
     AllNamePrints,
     Board,
@@ -506,6 +508,13 @@ class LaptopSwitches:
             raise RuntimeError("the laptop database is not open")
         return ChainControl(self._db, LAPTOP_TENANT, passkeys=self._passkeys, clock=self._clock)
 
+    async def agent_schedule_control(self) -> AgentScheduleControl:
+        """When single agents start by themselves (0077): set with a passkey."""
+        await self._open()
+        if self._db is None or self._passkeys is None:  # pragma: no cover  # _open always sets them
+            raise RuntimeError("the laptop database is not open")
+        return AgentScheduleControl(self._db, LAPTOP_TENANT, passkeys=self._passkeys, clock=self._clock)
+
     async def chain_results(self) -> ChainResults:
         """Chain results and their Board reviews (ADR-049 slice d): listed, and accepted or set aside."""
         await self._open()
@@ -587,6 +596,13 @@ class LaptopSwitches:
         if self._db is None:  # pragma: no cover  # _open always sets it
             raise RuntimeError("the laptop database is not open")
         return AgentChains(self._db.scoped(LAPTOP_TENANT, workspace_id))
+
+    async def agent_schedules(self, workspace_id: UUID) -> AgentSchedules:
+        """A workspace's agents' own schedules (0077), behind its wall; the workspace from a door."""
+        await self._open()
+        if self._db is None:  # pragma: no cover  # _open always sets it
+            raise RuntimeError("the laptop database is not open")
+        return AgentSchedules(self._db.scoped(LAPTOP_TENANT, workspace_id))
 
     async def chain_reviews(self, workspace_id: UUID) -> ChainReviews:
         """A workspace's chain results' Board reviews (0067), behind its wall; the workspace from a task."""

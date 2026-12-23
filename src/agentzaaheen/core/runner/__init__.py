@@ -62,6 +62,7 @@ from agentzaaheen.core.runner.work_posts import (
     WorkStep,
     blocked_text,
     finished_text,
+    skipped_text,
     started_text,
 )
 
@@ -98,6 +99,7 @@ __all__ = [
     "checked_action",
     "finished_text",
     "leak_check",
+    "skipped_text",
     "started_text",
     "system_agent_id",
 ]

@@ -217,6 +217,7 @@ class Operation(StrEnum):
     # ADR-049 slice b, agent chains: making, changing, resuming or removing a chain decides which agents
     # start one another's work, so it is an admin's, with their passkey (like ASSIGN_AGENT + RESUME). Pausing
     # one is the brake (PAUSE_AGENT); Run now is GIVE_TASK: every step still meets the switches and caps.
+    # Setting when a chain, or a single agent (0077), starts by itself is this same row.
     SET_CHAIN = "set_chain"
     # ADR-049 slice d: accepting a chain run's result or setting it aside. Nothing leaves Agent Zaaheen and
     # nothing is switched on (anything that would send still waits as a proposal), so no passkey; it is still

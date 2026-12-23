@@ -1,10 +1,11 @@
-import { ArrowLeft, ChevronRight, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, CalendarClock, ChevronRight, Fingerprint, Plus, SquareX, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import {
   ApiError,
   api,
   type AgentOut,
+  type AgentSchedulesOut,
   type AgentStatus,
   type Giving,
   type RoleChoice,
@@ -17,6 +18,7 @@ import {
 import { capWords, centsFrom, money } from "../format";
 import { notDone } from "../outerSignIn";
 import { PasskeyProblem, withPasskeyIfNeeded } from "../passkey";
+import { AgentScheduleSection, agentScheduleWords } from "./AgentScheduleSection";
 import { AgentTaskBox } from "./AgentTasks";
 import { AgentIcon } from "./agentIcons";
 import { ChainsSection } from "./ChainsSection";
@@ -103,6 +105,8 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
   const [loaded, setLoaded] = useState<Load<WorkspaceAgents>>({ state: "loading" });
   const [roles, setRoles] = useState<RoleChoice[]>([]);
   const [choices, setChoices] = useState<ToolChoice[]>([]);
+  // When agents start by themselves (0077): null until read.
+  const [schedules, setSchedules] = useState<AgentSchedulesOut | "failed" | null>(null);
   const [statuses, setStatuses] = useState<AgentStatus[]>([]);
   const [suggested, setSuggested] = useState<Map<string, string>>(new Map());
   const [problem, setProblem] = useState<string | null>(null);
@@ -140,6 +144,14 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
       },
       () => {
         if (live) setChoices([]);
+      },
+    );
+    api.agentSchedules(slug).then(
+      (data) => {
+        if (live) setSchedules(data);
+      },
+      () => {
+        if (live) setSchedules("failed");
       },
     );
     return () => {
@@ -289,6 +301,11 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
   const given = new Set(data.agents.map((a) => a.role_id));
   const roleOf = new Map(roles.map((r) => [r.id, r]));
   const statusOf = new Map(statuses.map((s) => [s.agent_id, s]));
+  const startsOf = new Map(
+    schedules === null || schedules === "failed"
+      ? []
+      : schedules.schedules.filter((s) => s.on).map((s) => [s.agent_id, agentScheduleWords(s)]),
+  );
   const open = selected === null ? undefined : data.agents.find((a) => a.id === selected);
 
   const alert = problem !== null && (
@@ -307,6 +324,8 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
           agent={open}
           role={roleOf.get(open.role_id)}
           choices={choices}
+          schedules={schedules}
+          onSchedules={setSchedules}
           busy={busy}
           onBack={() => {
             choose(null);
@@ -347,6 +366,7 @@ export function AgentsPanel({ slug, name, askScout = false, agent, onAgent, poll
                 agent={one}
                 role={roleOf.get(one.role_id)}
                 status={statusOf.get(one.id)}
+                starts={startsOf.get(one.id)}
                 busy={busy}
                 onOpen={() => {
                   choose(one.id);
@@ -491,13 +511,15 @@ interface CardProps {
   agent: AgentOut;
   role: RoleChoice | undefined;
   status: AgentStatus | undefined;
+  // When it starts by itself, e.g. "Every day at 20:00"; undefined: only when asked.
+  starts: string | undefined;
   busy: boolean;
   onOpen: () => void;
   onSwitch: (change: SwitchChange) => void;
 }
 
 // One agent as a slim card: its name opens its page (the whole card is the target), its switch stays apart.
-function AgentCard({ agent, role, status, busy, onOpen, onSwitch }: CardProps) {
+function AgentCard({ agent, role, status, starts, busy, onOpen, onSwitch }: CardProps) {
   const shown = shownStatus(status);
   return (
     <article className="relative flex w-full flex-col gap-2 rounded-lg border border-line bg-panel px-4 py-3.5 shadow-panel hover:border-line-strong">
@@ -514,6 +536,12 @@ function AgentCard({ agent, role, status, busy, onOpen, onSwitch }: CardProps) {
         </h3>
       </div>
       <p className="line-clamp-2 text-[12.5px] text-muted">{role?.mission ?? "Its role is not in the library any more."}</p>
+      {starts !== undefined && (
+        <p className="flex items-center gap-1.5 text-[12px] text-body">
+          <CalendarClock className="size-3.5 shrink-0 text-muted" strokeWidth={1.8} aria-hidden="true" />
+          {starts}
+        </p>
+      )}
       <div className="mt-auto flex items-center gap-2 pt-1">
         <span className="inline-flex items-center gap-1.5 text-[12px] text-body">
           <span aria-hidden="true" className={`size-2 rounded-full ${TONE[shown.tone]}`} />
@@ -564,6 +592,8 @@ interface PageProps {
   agent: AgentOut;
   role: RoleChoice | undefined;
   choices: ToolChoice[];
+  schedules: AgentSchedulesOut | "failed" | null;
+  onSchedules: (schedules: AgentSchedulesOut) => void;
   busy: boolean;
   onBack: () => void;
   onSwitch: (change: SwitchChange) => void;
@@ -572,9 +602,9 @@ interface PageProps {
   onTake: (tool: { server_id: string; tool: string }) => void;
 }
 
-// The agent's own page, in place of the grid: who it is and its switch, the task box, its tasks, and its
+// The agent's own page, in place of the grid: who it is and its switch, its schedule, the task box, its tasks, and its
 // settings folded away (model, tools, email permission, monthly cap).
-function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onUpdateRole, onGive, onTake }: PageProps) {
+function AgentPage({ slug, agent, role, choices, schedules, onSchedules, busy, onBack, onSwitch, onUpdateRole, onGive, onTake }: PageProps) {
   const update = agent.role_update ?? null;
   // What this agent has now: until it takes the newer copy, that is its old job card's list.
   const adds = new Set(update?.adds);
@@ -614,6 +644,8 @@ function AgentPage({ slug, agent, role, choices, busy, onBack, onSwitch, onUpdat
       </header>
 
       {update !== null && <RoleUpdateCard title={agent.title} update={update} busy={busy} onUpdate={onUpdateRole} />}
+
+      {schedules !== null && <AgentScheduleSection slug={slug} agent={agent} schedules={schedules} onSaved={onSchedules} />}
 
       <AgentTaskBox slug={slug} agent={agent} />
 

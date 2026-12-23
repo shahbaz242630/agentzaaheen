@@ -69,6 +69,7 @@ class WorkStep(StrEnum):
     CHAIN_STOPPED = "chain_stopped"
     CHAIN_FINISHED = "chain_finished"
     CHAIN_SKIPPED = "chain_skipped"  # a scheduled start was refused (slice c): under the chain's first agent
+    AGENT_SKIPPED = "agent_skipped"  # an agent's own scheduled task was refused (0077)
     CHAIN_REVIEWED = "chain_reviewed"  # the Board reviewer's note on the run's result (slice d), or why none
     BOARD_DECIDED = "board_decided"  # the Board accepted the run's result itself, or sent it back (ADR-051)
 
@@ -131,6 +132,12 @@ def blocked_text(name: str, code: str | None) -> str:
     said = explain(code)
     named = "" if code in KNOWN_CODES else f" (code {code})"
     return f"{name} is blocked: {said.what} {said.fix}{named}"
+
+
+def skipped_text(name: str, code: str) -> str:
+    """'Research did not start its scheduled task: It did not run: this agent is switched off. ...'."""
+    said = explain(code)
+    return f"{name} did not start its scheduled task: {said.what} {said.fix}"
 
 
 # What each verdict says: its log event, its audit action and reason code (those of every agent post).

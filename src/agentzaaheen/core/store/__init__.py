@@ -47,6 +47,7 @@ from agentzaaheen.core.store.agent_mcp_tools import (
     McpCallRecord,
     McpCallRows,
 )
+from agentzaaheen.core.store.agent_schedules import AgentSchedule, AgentSchedules
 from agentzaaheen.core.store.agent_tasks import (
     TASK_DECLINED,
     TASK_INTERRUPTED,
@@ -227,6 +228,8 @@ __all__ = [
     "AgentRow",
     "AgentRows",
     "AgentRun",
+    "AgentSchedule",
+    "AgentSchedules",
     "AgentTask",
     "AgentTasks",
     "AllAssignments",

@@ -994,6 +994,43 @@ LOG_EVENTS: Mapping[str, LogEvent] = {
         why="It stopped with an unexpected {kind} error.",
         next=f"It checks again in a minute. {_SEE_DASHBOARD}",
     ),
+    # A single agent started on its own schedule (0077; codes only, never the task's words)
+    "agent_schedule_decided": LogEvent(
+        "info",
+        what="A change to when an agent of {workspace} starts by itself ended as {verdict}.",
+        why="Setting an agent's schedule, or switching it on or off, needs an admin's passkey, as a chain's "
+        "does. The audit log keeps the same decision.",
+    ),
+    "agent_schedule_started": LogEvent(
+        "info",
+        what="The {role} agent of {workspace} was given its scheduled task.",
+        why="Its time today has come in the owner's time zone, and it had not started on its schedule today.",
+    ),
+    "agent_schedule_skipped": LogEvent(
+        "info",
+        what="The {role} agent of {workspace} did not start its scheduled task today.",
+        explains="code",
+        next="It is not tried again today; it starts on its next scheduled day. The board says why.",
+    ),
+    "agent_schedule_failed": LogEvent(
+        "warning",
+        what="A scheduled task of an agent of {workspace} may not have started today.",
+        explains="code",
+        next="Check that the database is running. It is not tried again today: give the agent the task by "
+        "hand if it is still needed.",
+    ),
+    "agent_schedules_unread": LogEvent(
+        "warning",
+        what="Could not check the agents' schedules of {workspace}: {said}",
+        explains="code",
+        next="It checks again in a minute; an agent whose time has come still starts once today.",
+    ),
+    "agent_schedule_job_failed": LogEvent(
+        "warning",
+        what="The agent schedule job could not finish this check.",
+        why="It stopped with an unexpected {kind} error.",
+        next=f"It checks again in a minute. {_SEE_DASHBOARD}",
+    ),
     "proposal_decided": LogEvent(
         "info",
         what="A decision on a proposal ({action}) ended as {verdict}.",

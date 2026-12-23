@@ -1,9 +1,9 @@
 """Agent chains started on their own schedule (ADR-049 slice c, F22).
 
 Split from ``tools.dashboard``. While the dashboard runs (and is live, not in
-standby), :class:`ChainSchedules` checks once a minute, whether or not anyone
-has the page open. For each active workspace, each chain that is on and has a
-schedule is due (:func:`~agentzaaheen.core.scheduler.chain_schedule.due_day`)
+standby), :class:`ChainSchedules` checks once a minute
+(:mod:`tools.dashboard_schedule_job`). For each active workspace, each chain
+that is on and has a schedule is due (:func:`~agentzaaheen.core.scheduler.chain_schedule.due_day`)
 when today, in the tenant's time zone (the settings' zone, the same one the
 morning briefing uses), is one of its days, the local time has reached its
 time, and it has not started on its schedule today. Then:
@@ -25,10 +25,8 @@ and the others still go on; nothing ends the job but the dashboard stopping.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-from collections.abc import Awaitable, Callable, Sequence
-from datetime import date, datetime
+from collections.abc import Awaitable, Callable
+from datetime import date
 from typing import Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -37,12 +35,8 @@ from agentzaaheen.core.runner import WorkBoard
 from agentzaaheen.core.runner.chains import ChainCode, RunStarted
 from agentzaaheen.core.scheduler.chain_schedule import due_day
 from agentzaaheen.core.sdk import get_logger, say
-from agentzaaheen.core.store import AgentChain, StoreError, WorkspaceRow
-
-CHECK_EVERY_S = 60.0
-
-Clock = Callable[[], datetime]
-Zone = Callable[[], Awaitable[ZoneInfo]]
+from agentzaaheen.core.store import AgentChain, WorkspaceRow
+from tools.dashboard_schedule_job import CHECK_EVERY_S, Clock, ScheduleJob, Workspaces, Zone
 
 
 class ScheduledChains(Protocol):
@@ -67,15 +61,7 @@ class ScheduledStarter(Protocol):
         ...
 
 
-class Workspaces(Protocol):
-    """The active workspaces (``WorkspaceDirectory`` in real use)."""
-
-    def all(self) -> Sequence[WorkspaceRow]:
-        """Every active workspace."""
-        ...
-
-
-class ChainSchedules:
+class ChainSchedules(ScheduleJob):
     """Starts each workspace's scheduled chains when their time comes, once a day each."""
 
     def __init__(  # noqa: PLR0913  # the chains, who starts them, where notes go, the workspaces, clock, zone
@@ -89,47 +75,12 @@ class ChainSchedules:
         zone: Zone,
         check_every_s: float = CHECK_EVERY_S,
     ) -> None:
+        super().__init__(
+            board=board, directory=directory, clock=clock, zone=zone, check_every_s=check_every_s
+        )
         self._chains = chains
         self._starter = starter
-        self._board_source = board
-        self._board: WorkBoard | None = None  # made on the first refusal that needs a note
-        self._directory = directory
-        self._clock = clock
-        self._zone = zone
-        self._check_every_s = check_every_s
-        self._task: asyncio.Task[None] | None = None
         self._log = get_logger("agentzaaheen.chains")
-
-    async def start(self) -> None:
-        """Start checking once a minute (inside the web server's event loop)."""
-        self._task = asyncio.create_task(self._run())
-
-    async def close(self) -> None:
-        """Stop checking (the dashboard is stopping)."""
-        if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
-
-    async def _run(self) -> None:
-        while True:
-            try:
-                await self.tick()
-            except Exception as exc:  # noqa: BLE001  # a failed check must never end the job
-                say(self._log, "chain_schedule_job_failed", kind=type(exc).__name__)
-            await asyncio.sleep(self._check_every_s)
-
-    async def tick(self) -> int:
-        """One check of every active workspace; how many chains started on their schedule."""
-        zone = await self._zone()
-        started = 0
-        for workspace in self._directory.all():
-            try:
-                started += await self._workspace(workspace, zone)
-            except StoreError as exc:  # this workspace waits for the next check; the others go on
-                say(self._log, "chain_schedules_unread", workspace=workspace.slug, code=exc.code.value)
-        return started
 
     async def _workspace(self, workspace: WorkspaceRow, zone: ZoneInfo) -> int:
         chains = await self._chains(workspace.workspace_id)
@@ -146,11 +97,8 @@ class ChainSchedules:
             started += int(run.code == ChainCode.STARTED)
         return started
 
-    async def _note_board(self) -> WorkBoard | None:
-        """Where a refusal's note goes (the runner's board); ``None`` when it cannot be made now."""
-        if self._board is None:
-            try:
-                self._board = await self._board_source()
-            except StoreError:
-                return None  # the refusal is still audited and logged; only its note is missing
-        return self._board
+    def _unread(self, workspace: WorkspaceRow, code: str) -> None:
+        say(self._log, "chain_schedules_unread", workspace=workspace.slug, code=code)
+
+    def _failed(self, kind: str) -> None:
+        say(self._log, "chain_schedule_job_failed", kind=kind)

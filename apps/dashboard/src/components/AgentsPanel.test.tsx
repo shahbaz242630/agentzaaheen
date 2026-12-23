@@ -82,6 +82,8 @@ function serve(start: WorkspaceAgents, replies: Record<string, Route[]> = {}, st
                   ? { working: false, runs: [] }
                   : path.endsWith("/chains") // the chains section has its own tests (ChainsSection.test.tsx)
                     ? { connected: false, chains: [], zone: null, may_run: false, may_pause: false, may_change: false }
+                  : path.endsWith("/agent-schedules") // and each agent's schedule (AgentScheduleSection.test.tsx)
+                    ? { connected: false, schedules: [], zone: null, may_change: false }
                   : path.endsWith("/agent-status")
                     ? { agents: statuses }
                     : path.endsWith("/tasks") // each agent's tasks have their own tests (AgentTasks.test.tsx)
@@ -217,6 +219,32 @@ describe("the Agents tab", () => {
     const asked = statusReads();
     await new Promise((wait) => setTimeout(wait, 100));
     expect(statusReads()).toBe(asked); // nothing runs: no more looks
+  });
+
+  it("shows on the card when an agent starts by itself, only while its schedule is on", async () => {
+    serve(one);
+    const fetch = vi.mocked(globalThis.fetch);
+    const answer = fetch.getMockImplementation() as typeof fetch;
+    const days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    const starts = { agent_id: AGENT_ID, time: "20:00", days, task: "Look around.", on: true };
+    let on = true;
+    fetch.mockImplementation((path, init) =>
+      (path as string).endsWith("/agent-schedules")
+        ? Promise.resolve(
+            new Response(JSON.stringify({ connected: true, schedules: [{ ...starts, on }], zone: "Asia/Dubai", may_change: true })),
+          )
+        : answer(path, init),
+    );
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    expect(await screen.findByText("Every day at 20:00")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Monitoring" }));
+    expect(screen.getByText("Every day at 20:00 (Asia/Dubai)")).toBeInTheDocument(); // and on its own page
+    cleanup();
+    on = false;
+    render(<AgentsPanel slug="eva" name="Eva" />);
+    await screen.findByRole("button", { name: "Monitoring" });
+    await new Promise((wait) => setTimeout(wait, 20));
+    expect(screen.queryByText("Every day at 20:00")).not.toBeInTheDocument();
   });
 
   it("adds an agent with its + card, offering only roles the workspace does not have yet", async () => {

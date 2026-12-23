@@ -81,7 +81,7 @@ class ChainChange(StrEnum):
 
 @dataclass(frozen=True)
 class ChainSchedule:
-    """When a chain starts on its own: a local time of day and a weekday mask (Monday 1 ... Sunday 64)."""
+    """When a chain (or a single agent) starts on its own: a local time and a weekday mask (Monday 1 ...)."""
 
     at: time
     days: int
@@ -89,6 +89,11 @@ class ChainSchedule:
     def exact(self) -> str:
         """The words a passkey signs for it, e.g. "06:00|31" (Monday to Friday)."""
         return f"{time_text(self.at)}|{self.days}"
+
+    def well_formed(self) -> bool:
+        """Whether it is a whole minute of a local day, on 1 to 7 weekdays."""
+        at = self.at
+        return at.tzinfo is None and not at.second and not at.microsecond and 1 <= self.days <= EVERY_DAY
 
 
 def schedule_purpose(chain_id: UUID, schedule: ChainSchedule | None) -> str:
@@ -99,12 +104,7 @@ def schedule_purpose(chain_id: UUID, schedule: ChainSchedule | None) -> str:
 
 
 def _bad_schedule(schedule: ChainSchedule | None) -> ChainVerdict | None:
-    if schedule is None:
-        return None
-    at = schedule.at
-    if at.tzinfo is not None or at.second or at.microsecond or not 1 <= schedule.days <= EVERY_DAY:
-        return ChainVerdict.BAD_SCHEDULE
-    return None
+    return None if schedule is None or schedule.well_formed() else ChainVerdict.BAD_SCHEDULE
 
 
 @dataclass(frozen=True)
@@ -362,14 +362,14 @@ class ChainControl:
     ) -> ChainVerdict | datetime:
         """When the person signed exactly ``purpose`` with their own passkey, or why not."""
         # Would a fresh signature let this person do it from the dashboard? If not, nothing is signed.
-        if self._passkeys is None or not _may_set(principal, self._clock()):
+        if self._passkeys is None or not may_set_chain(principal, self._clock()):
             return ChainVerdict.NOT_ALLOWED
         if credential is None:
             return ChainVerdict.NEEDS_PASSKEY
         signed = await self._passkeys.step_up(purpose, credential, by=principal)
         if signed is None:
             return ChainVerdict.PASSKEY_FAILED
-        if not _may_set(principal, signed):  # pragma: no cover  # judged again when signed: same role
+        if not may_set_chain(principal, signed):  # pragma: no cover  # judged again when signed: same role
             return ChainVerdict.NOT_ALLOWED
         return signed
 
@@ -405,8 +405,8 @@ class ChainControl:
         )
 
 
-def _may_set(principal: Principal, signed_at: datetime) -> bool:
-    """Whether ``principal`` may make or change a chain on the dashboard with a passkey signed then."""
+def may_set_chain(principal: Principal, signed_at: datetime) -> bool:
+    """Whether ``principal`` may change a chain or a schedule on the dashboard with a passkey signed then."""
     return authorize(
         principal.role, Operation.SET_CHAIN, Channel.DASHBOARD, step_up_at=signed_at, now=signed_at
     ).allowed
@@ -419,5 +419,6 @@ __all__ = [
     "ChainVerdict",
     "ChainWords",
     "chain_purpose",
+    "may_set_chain",
     "schedule_purpose",
 ]
