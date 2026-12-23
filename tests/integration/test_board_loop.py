@@ -214,6 +214,8 @@ def test_the_boards_own_version_is_written_once_and_final_only_when_nothing_refu
             assert not await shop.fixes.start(third.review_id, read_outside=False, at=NOW)  # once, ever
             with pytest.raises(StoreError):  # begun, not finished
                 await finish_it()
+            with pytest.raises(ValueError, match="says when"):
+                await shop.fixes.finish(fix(third, finished_at=None))
             assert await shop.fixes.finish(fix(third))
             assert not await _again(shop, third)
             assert await shop.fixes.of([third.review_id]) == {third.review_id: fix(third)}

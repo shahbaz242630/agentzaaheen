@@ -552,3 +552,23 @@ def test_no_board_to_write_on_is_fine() -> None:
     world.board = None  # type: ignore[assignment]
     world.end(world.first())
     assert world.decisions() == ["accepted"]
+
+
+def test_a_round_closed_already_is_neither_kept_nor_said_twice() -> None:
+    world = World(Claude(NEEDS))
+    world.end(world.first())
+    fix = world.again()
+    world.end(fix, finished=False)
+    kept, notes = list(world.store.kept), world.notes()
+    world.end(fix, finished=False)  # the same end told again, as after a restart
+    assert (world.store.kept, world.notes()) == (kept, notes)
+
+
+def test_a_chains_lost_round_is_not_an_agents_to_recover() -> None:
+    world = World(Claude(NEEDS))
+    world.end(world.first())
+    (sent,) = world.store.kept
+    assert sent.decision is ResultDecision.SENT_BACK
+    world.store.kept = [replace(sent, chain_id=UUID(int=9), agent_id=None)]  # a chain's own recovery takes it
+    assert asyncio.run(world.results.recover(SPACE)) == 0
+    assert len(world.store.kept) == 1
