@@ -65,7 +65,7 @@ PLAN = FilePlan(
 )
 VIEW = PublicationView(
     UUID(int=9), REVIEW, "opened", "publish.opened", SAYS[PublishCode.OPENED], PLAN.repo, True, PLAN.path,
-    "https://github.com/corner-shop/website/pull/7", NOW, NOW,
+    "https://github.com/corner-shop/website/pull/7", NOW, NOW, "agentzaaheen/publish-x", False,
 )  # fmt: skip
 
 
@@ -143,6 +143,26 @@ class FakePublishing:
     async def settle(self, workspace_id: UUID) -> int:
         self.calls.append(("settle", None))
         return 1
+
+    async def check(self, workspace_id: UUID) -> str:
+        self.calls.append(("check", None))
+        return "It is too early to tell."
+
+    async def close_options(
+        self, workspace_id: UUID, publication_id: UUID, principal: Principal
+    ) -> dict[str, object] | NotNow:
+        return self.not_now or {"challenge": str(publication_id)}
+
+    async def close(
+        self,
+        workspace_id: UUID,
+        publication_id: UUID,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+    ) -> PublishOutcome:
+        self.calls.append(("close", (publication_id, credential)))
+        return PublishOutcome("publish.closed_by_a_person", SAYS[PublishCode.CLOSED])
 
 
 class Desk:
@@ -268,13 +288,27 @@ def test_publishing_hands_on_the_digest_and_the_signature_and_says_how_it_ended(
     assert (refused["ready"], refused["options"], refused["says"]) == (False, None, "Look again.")
 
 
-def test_looking_again_is_for_those_who_may_publish() -> None:
+def test_looking_now_says_what_came_of_it_to_those_who_may_publish() -> None:
     desk = Desk()
     c = client(desk)
-    assert post(c, f"{HERE}/check").json()["available"] is True
+    looked = post(c, f"{HERE}/check").json()
+    assert (looked["says"], looked["publishing"]["available"]) == ("It is too early to tell.", True)
     desk.results.may = False
-    assert post(c, f"{HERE}/check").json()["may_publish"] is False
-    assert desk.results.calls == [("settle", None)]
+    refused = post(c, f"{HERE}/check")
+    assert (refused.status_code, refused.json()["detail"]) == (403, "publishing.not_allowed")
+    assert desk.results.calls == [("check", None)]
+
+
+def test_closing_one_that_stayed_unclear_hands_on_the_signature() -> None:
+    desk = Desk()
+    c = client(desk)
+    one = f"{HERE}/publications/{REVIEW}/close"
+    assert post(c, f"{one}/options").json()["options"] == {"challenge": str(REVIEW)}
+    done = post(c, one, {"credential": {"id": "c"}}).json()
+    assert (done["code"], done["pull_url"]) == ("publish.closed_by_a_person", None)
+    assert desk.results.calls == [("close", (REVIEW, {"id": "c"}))]
+    desk.results.not_now = NotNow("publish.too_soon_to_close", "Wait.")
+    assert post(c, f"{one}/options").json()["says"] == "Wait."
 
 
 def test_a_database_that_does_not_answer_is_said() -> None:
@@ -294,6 +328,7 @@ def test_a_database_that_does_not_answer_is_said() -> None:
         "disconnect",
         "read",
         "check",
+        f"publications/{REVIEW}/close",
         f"results/{REVIEW}/publish",
     ],
 )

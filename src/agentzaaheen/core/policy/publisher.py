@@ -154,7 +154,7 @@ class PublishHost(Protocol):
         """Whether a file is already there; None when that is not clear."""
         ...
 
-    async def trace(self, token: SecretStr, repo: str, branch: str, base: str) -> Trace | None:
+    async def trace(self, token: SecretStr, repo: str, branch: str) -> Trace | None:
         """Our own branch and its pull request; None when that cannot be told now."""
         ...
 

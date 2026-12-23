@@ -13,7 +13,9 @@ Every route sits behind the workspace door (``/api/workspaces/{slug}/publishing.
 - ``.../results/{id}/options`` and ``.../results/{id}/publish``, both with that ``digest``: passkey options
   that sign exactly it, then every rule again and at most one pull request. A digest that no longer fits is
   refused.
-- ``.../check``: look now for publications that got no clear answer (nothing is ever sent again).
+- ``.../check``: look now for publications that got no clear answer (nothing is ever sent again), and say what
+  came of it. ``.../publications/{id}/close/options`` and ``.../close``: a person who looked on GitHub closes
+  one that stayed unclear, with their passkey on exactly that one.
 
 A refusal about one result comes back as 200 with its code and plain words (``ready`` false, or no
 ``pull_url``), as approving an email reply does; a refused change of the set-up is a 409 with its
@@ -79,6 +81,8 @@ class PublicationOut(_View):
     pull_url: str | None
     approved_at: datetime
     finished_at: datetime | None
+    branch: str  # our own branch: what to look for on GitHub
+    may_close: bool  # not clear for long enough that an owner or admin may close it
 
 
 class PublishingOut(_View):
@@ -173,6 +177,19 @@ class PublishedOut(_View):
     publishing: PublishingOut
 
 
+class CheckedOut(_View):
+    """What a look at GitHub came to, in plain words, and the publications after it."""
+
+    says: str
+    publishing: PublishingOut
+
+
+class SignedCloseIn(_View):
+    """The passkey's signed answer for closing exactly one publication."""
+
+    credential: dict[str, Any] | None = None
+
+
 class PublisherApi(Protocol):
     """The set-up's rules (``core.policy.publisher.PublisherControl`` in real use)."""
 
@@ -253,6 +270,27 @@ class PublishApi(Protocol):
         """Look for publications that got no clear answer."""
         ...
 
+    async def check(self, workspace_id: UUID) -> str:
+        """The same look, now, with what came of it in plain words."""
+        ...
+
+    async def close_options(
+        self, workspace_id: UUID, publication_id: UUID, principal: Principal
+    ) -> dict[str, object] | NotNow:
+        """Options to sign closing exactly one that stayed unclear."""
+        ...
+
+    async def close(
+        self,
+        workspace_id: UUID,
+        publication_id: UUID,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+    ) -> PublishOutcome:
+        """Close it, on the word of a person who looked on GitHub."""
+        ...
+
 
 class PublishingDesk(Protocol):
     """Both parts, made once the database is open (``tools.dashboard_publishing`` in real use)."""
@@ -297,6 +335,8 @@ def _publication_out(view: PublicationView) -> PublicationOut:
             "pull_url": view.pull_url,
             "approved_at": view.approved_at,
             "finished_at": view.finished_at,
+            "branch": view.branch,
+            "may_close": view.may_close,
         }
     )
 
@@ -490,11 +530,41 @@ def _result_routes(app: FastAPI, door: _Door, refuse_foreign: Callable[..., Any]
         )
 
     @app.post(_BASE + "/check", dependencies=[Depends(refuse_foreign)])
-    async def check_publications(workspace: InWorkspace) -> PublishingOut:
+    async def check_publications(workspace: InWorkspace) -> CheckedOut:
         publishing = await door.publishing()
-        if publishing.may_publish(acting()):
-            await door.stored(publishing.settle(workspace.workspace_id))
-        return await door.page(workspace.workspace_id)
+        if not publishing.may_publish(acting()):
+            raise HTTPException(status_code=403, detail="publishing.not_allowed")
+        says = await door.stored(publishing.check(workspace.workspace_id))
+        return CheckedOut(says=says, publishing=await door.page(workspace.workspace_id))
+
+    _close_routes(app, door, refuse_foreign)
+
+
+def _close_routes(app: FastAPI, door: _Door, refuse_foreign: Callable[..., Any]) -> None:
+    """Close one publication GitHub can no longer tell about."""
+
+    @app.post(_BASE + "/publications/{publication_id}/close/options", dependencies=[Depends(refuse_foreign)])
+    async def close_options(workspace: InWorkspace, publication_id: UUID) -> PublishOptionsOut:
+        publishing = await door.publishing()
+        found = await door.stored(publishing.close_options(workspace.workspace_id, publication_id, acting()))
+        if isinstance(found, NotNow):
+            return PublishOptionsOut(ready=False, code=found.code, says=found.says)
+        return PublishOptionsOut(ready=True, options=dict(found))
+
+    @app.post(_BASE + "/publications/{publication_id}/close", dependencies=[Depends(refuse_foreign)])
+    async def close_publication(
+        workspace: InWorkspace, publication_id: UUID, body: SignedCloseIn
+    ) -> PublishedOut:
+        publishing = await door.publishing()
+        outcome = await door.stored(
+            publishing.close(workspace.workspace_id, publication_id, body.credential, principal=acting())
+        )
+        return PublishedOut(
+            code=outcome.code,
+            says=outcome.says,
+            pull_url=None,
+            publishing=await door.page(workspace.workspace_id),
+        )
 
 
 __all__ = ["PublishingDesk", "PublishingOut", "publishing_routes"]

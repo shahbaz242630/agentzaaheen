@@ -12,7 +12,7 @@ Two tables, both behind the workspace wall:
   branch, our own branch, path, the SHA-256 of the exact file) and never the text. The database holds the moves:
   born ``approved``, and only for a result that is final (accepted, or finished by the Board);
   ``approved -> sending``; ``sending -> opened | failed | maybe``; ``maybe -> opened | failed`` (settled by looking
-  at GitHub); nothing else, so nothing is ever sent twice. Our branch's name comes from the row's own id.
+  at GitHub, or ``failed`` when a person closed it); nothing else, so nothing is ever sent twice. Our branch's name comes from the row's own id.
 
 ``erase_workspace`` learns both tables (copied from 0078, unchanged otherwise): ``publications`` before
 ``chain_reviews``, which it points at.
@@ -65,6 +65,7 @@ CREATE TABLE agentzaaheen.publications (
     state          text NOT NULL CHECK (state IN ('approved', 'sending', 'opened', 'failed', 'maybe')),
     sending_at     timestamptz,
     finished_at    timestamptz,
+    looked_at      timestamptz,  -- when GitHub was last asked about one that is not clear
     code           text CHECK (code ~ '^publish\.[a-z_]{1,40}$'),
     pull_number    integer CHECK (pull_number > 0),
     PRIMARY KEY (tenant_id, project_id, publication_id),
@@ -107,6 +108,11 @@ CREATE TRIGGER publication_born_approved BEFORE INSERT ON agentzaaheen.publicati
 CREATE FUNCTION agentzaaheen.publication_moves() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
+    -- Writing down a look changes nothing else, and only while it is not clear how it ended.
+    IF NEW.state = OLD.state AND OLD.state IN ('sending', 'maybe')
+        AND to_jsonb(NEW) - 'looked_at' = to_jsonb(OLD) - 'looked_at' THEN
+        RETURN NEW;
+    END IF;
     IF NOT ((OLD.state = 'approved' AND NEW.state = 'sending')
             OR (OLD.state = 'sending' AND NEW.state IN ('opened', 'failed', 'maybe'))
             OR (OLD.state = 'maybe' AND NEW.state IN ('opened', 'failed'))) THEN
@@ -151,7 +157,7 @@ GRANT UPDATE (repo, folder, status, base, public, protection, checked_at, connec
     changed_by, changed_at, step_up_at) ON agentzaaheen.publishers TO agentzaaheen_app;
 -- A publication is added once, then only its state moves; never deleted by the app.
 GRANT SELECT, INSERT ON agentzaaheen.publications TO agentzaaheen_app;
-GRANT UPDATE (state, sending_at, finished_at, code, pull_number) ON agentzaaheen.publications TO agentzaaheen_app;
+GRANT UPDATE (state, sending_at, finished_at, looked_at, code, pull_number) ON agentzaaheen.publications TO agentzaaheen_app;
 
 -- Deleting for good: every workspace table, children before what they point at.
 CREATE OR REPLACE FUNCTION agentzaaheen.erase_workspace(

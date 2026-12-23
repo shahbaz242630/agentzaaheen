@@ -1,59 +1,25 @@
-"""Publishing on the dashboard: held in standby, looked at every two minutes, wired by the manifest."""
+"""Publishing on the dashboard: looked at every two minutes, wired by the manifest."""
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 
 from agentzaaheen.core.net.github_publish import ROUTES
-from agentzaaheen.core.policy.publishing import NotNow
 from agentzaaheen.core.registry import Registry, load_registry
 from agentzaaheen.core.store import StoreError, StoreErrorCode, WorkspaceRow
-from tests.fixtures.principals import ADMIN
 from tests.unit.test_api_publishing import Desk
-from tools.dashboard_publishing import PublishLooks, StandbyPublishing, publish_endpoints
-from tools.dashboard_standby import Standby
+from tools.dashboard_publishing import PublishLooks, publish_endpoints
 
 PLUGINS = Path(__file__).resolve().parents[2] / "src" / "agentzaaheen" / "plugins"
-HERE, REVIEW = uuid4(), uuid4()
 
 
 def test_the_manifest_gives_the_closed_list_and_without_it_there_is_none() -> None:
     assert frozenset(publish_endpoints(load_registry(PLUGINS)) or ()) == ROUTES
     assert publish_endpoints(Registry()) is None
-
-
-@pytest.mark.parametrize("held", [True, False])
-def test_in_standby_nothing_is_signed_published_or_looked_for(tmp_path: Path, held: bool) -> None:
-    file = tmp_path / "standby"
-    if held:
-        file.write_text("", encoding="utf-8")
-    desk = Desk()
-
-    async def body() -> tuple[Any, ...]:
-        both = StandbyPublishing(desk, Standby(file))
-        assert await both.publisher() is desk.control  # the set-up is never held: it publishes nothing
-        publishing = await both.publishing()
-        assert publishing.may_publish(ADMIN)
-        assert len(await publishing.listed(HERE)) == 1
-        assert not isinstance(await publishing.preview(HERE, REVIEW, ADMIN), NotNow)
-        return (
-            await publishing.options(HERE, REVIEW, "d", ADMIN),
-            (await publishing.publish(HERE, REVIEW, "d", {}, principal=ADMIN)).code,
-            await publishing.settle(HERE),
-        )
-
-    options, code, settled = asyncio.run(body())
-    if held:
-        assert isinstance(options, NotNow)
-        assert (options.code, code, settled) == ("publish.standby", "publish.standby", 0)
-        assert desk.results.calls == []
-    else:
-        assert (options, code, settled) == ({"challenge": "x"}, "publish.opened", 1)
 
 
 class _Directory:

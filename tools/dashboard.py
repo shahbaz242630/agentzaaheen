@@ -250,7 +250,6 @@ from tools.dashboard_profile import LaptopProfiles, Repos
 from tools.dashboard_publishing import (
     LaptopPublishing,
     PublishLooks,
-    StandbyPublishing,
     publish_endpoints,
 )
 from tools.dashboard_reembed import Reembed
@@ -1143,6 +1142,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             endpoints,
             keyring,
             names=switches.name_source,
+            standby=lambda: standby.on,
             clock=clock,
             transport=transport,
         )
@@ -1277,8 +1277,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         else None,
         # The Proposals tab's chain results: the Board reviewer's note, then Accept or Set aside (slice d)
         chain_results=DashboardChainResults(switches.chain_results) if switches is not None else None,
-        # ... and an accepted one published with a passkey; held while this copy is in standby (ADR-047)
-        publishing=StandbyPublishing(publishing, standby) if publishing is not None else None,
+        # ... and an accepted one published with a passkey; standby is one of its brakes (ADR-047)
+        publishing=publishing,
         # A project's "Board approvals" switch: the Board accepts routine chain results itself (ADR-051)
         board_approvals=LaptopBoardApprovals(switches, clock=clock) if switches is not None else None,
         lessons=lessons,

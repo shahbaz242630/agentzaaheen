@@ -220,11 +220,13 @@ class GitHubPublish:
             raise
         return {_OK: True, _NOT_FOUND: False}.get(answer.status)
 
-    async def trace(self, token: SecretStr, repo: str, branch: str, base: str) -> Trace | None:
+    async def trace(self, token: SecretStr, repo: str, branch: str) -> Trace | None:
         """Our own branch and its pull request, if they are there; ``None`` when that cannot be told now.
 
         "Not there" counts only when the key still reads the repository, its default branch and its pull
-        requests: GitHub answers 404 for what a key may not see, too.
+        requests: GitHub answers 404 for what a key may not see, too. The branch is ours alone, so a pull
+        request from it is ours whatever it now asks to merge into (a person may change that, or the default
+        branch be renamed).
         """
         if not isinstance(await self.look(token, repo), RepoFacts):
             return None
@@ -236,7 +238,7 @@ class GitHubPublish:
         items = found.body.get("items")
         if ours.status not in {_OK, _NOT_FOUND} or found.status != _OK or not isinstance(items, list):
             return None
-        numbers = [n for item in items if (n := _pull_of(item, repo, branch, base)) is not None]
+        numbers = [n for item in items if (n := _pull_of(item, repo, branch)) is not None]
         return Trace(ours.status == _OK, min(numbers, default=None))
 
     # ---- the key's proof
@@ -316,17 +318,17 @@ def _file(path: str) -> str:
     return path
 
 
-def _pull_of(item: object, repo: str, branch: str, base: str) -> int | None:
-    """The number of a listed pull request that is exactly ours: our branch, this repository, that base."""
+def _pull_of(item: object, repo: str, branch: str) -> int | None:
+    """The number of a listed pull request that is exactly ours: our branch, in this repository."""
     if not isinstance(item, dict):
         return None
-    head, into, number = item.get("head"), item.get("base"), item.get("number")
-    if not isinstance(head, dict) or not isinstance(into, dict) or type(number) is not int:
+    head, number = item.get("head"), item.get("number")
+    if not isinstance(head, dict) or type(number) is not int:
         return None
     source = head.get("repo")
     name = source.get("full_name") if isinstance(source, dict) else None
     same = isinstance(name, str) and name.casefold() == repo.casefold()
-    return number if same and head.get("ref") == branch and into.get("ref") == base else None
+    return number if same and head.get("ref") == branch else None
 
 
 def _ends(value: str | None) -> datetime | None:

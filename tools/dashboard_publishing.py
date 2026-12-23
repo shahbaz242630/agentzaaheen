@@ -6,8 +6,8 @@
   (:class:`~agentzaaheen.core.net.github_publish.GitHubPublish`). The client is built with the ``endpoints``
   of the ``github-publish`` manifest: without it there is no publishing, and with other endpoints in
   it the dashboard does not start. The manifest's switch on Customize switches publishing off.
-- :class:`StandbyPublishing`: while this copy is in standby (ADR-047) nothing is signed or published; looking
-  and the set-up keep working.
+  Standby (ADR-047) is one of publishing's own brakes, so a copy in standby shows no preview, signs nothing
+  and publishes nothing; the set-up keeps working.
 - :class:`PublishLooks`: every two minutes, in each active workspace, looks for publications that got no clear
   answer. It starts with the other timed jobs, so standby holds it.
 
@@ -21,34 +21,24 @@ import contextlib
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Protocol
-from uuid import UUID
 
 import httpx
 from pydantic import SecretStr
 
-from agentzaaheen.core.api.publishing import PublishApi, PublisherApi, PublishingDesk
+from agentzaaheen.core.api.publishing import PublishApi
 from agentzaaheen.core.broker import BrokerError, KeySealer, open_credential
 from agentzaaheen.core.llm_gateway import NameSource
 from agentzaaheen.core.net.github_publish import GitHubPublish, GitHubPublishHttp
 from agentzaaheen.core.net.public import Resolver, resolve
-from agentzaaheen.core.policy import Principal, RegistryControl
+from agentzaaheen.core.policy import RegistryControl
 from agentzaaheen.core.policy.chain_results import ChainResults
 from agentzaaheen.core.policy.publisher import PublisherControl
-from agentzaaheen.core.policy.publishing import (
-    SAYS,
-    NotNow,
-    Preview,
-    PublicationView,
-    PublishCode,
-    Publishing,
-    PublishOutcome,
-)
+from agentzaaheen.core.policy.publishing import Publishing
 from agentzaaheen.core.registry import Kind, Registry
 from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.sdk.publish import CONNECTOR
 from agentzaaheen.core.store import SlotKey, StoreError, WorkspaceRow
 from agentzaaheen.core.vault import CredentialSlot, Keyring, VaultError
-from tools.dashboard_standby import Standby
 from tools.dashboard_switches import LAPTOP_TENANT, LaptopSwitches
 
 LOOK_EVERY_S = 120.0
@@ -70,6 +60,7 @@ class LaptopPublishing:
         keyring: Keyring | None,
         *,
         names: Callable[[], Awaitable[NameSource | None]],
+        standby: Callable[[], bool],
         clock: Callable[[], datetime],
         transport: httpx.AsyncBaseTransport | None = None,
         resolver: Resolver = resolve,
@@ -81,6 +72,7 @@ class LaptopPublishing:
         )
         self._keyring = keyring
         self._names = names
+        self._standby = standby
         self._clock = clock
         self._control: PublisherControl | None = None  # kept: it counts the tries to connect
         self._publishing: Publishing | None = None
@@ -112,6 +104,7 @@ class LaptopPublishing:
                 no_names=self._switches.no_names,
                 opener=self._open_key,
                 switched_on=self._switched_on,
+                standby=self._standby,
                 clock=self._clock,
             )
         return self._publishing
@@ -140,63 +133,6 @@ class LaptopPublishing:
         db = await self._switches.database()
         standing = await RegistryControl(db, LAPTOP_TENANT, self._registry).standing()
         return CONNECTOR in standing.on(Kind.CONNECTOR)
-
-
-class _HeldPublishing:
-    """Publishing while this copy may be in standby: looking works, nothing is signed or sent."""
-
-    def __init__(self, inner: PublishApi, standby: Standby) -> None:
-        self._inner = inner
-        self._standby = standby
-
-    def may_publish(self, principal: Principal) -> bool:
-        return self._inner.may_publish(principal)
-
-    async def listed(self, workspace_id: UUID) -> tuple[PublicationView, ...]:
-        return await self._inner.listed(workspace_id)
-
-    async def preview(self, workspace_id: UUID, review_id: UUID, principal: Principal) -> Preview | NotNow:
-        return await self._inner.preview(workspace_id, review_id, principal)
-
-    async def options(
-        self, workspace_id: UUID, review_id: UUID, digest: str, principal: Principal
-    ) -> dict[str, object] | NotNow:
-        if self._standby.on:
-            return NotNow(PublishCode.STANDBY.value, SAYS[PublishCode.STANDBY])
-        return await self._inner.options(workspace_id, review_id, digest, principal)
-
-    async def publish(
-        self,
-        workspace_id: UUID,
-        review_id: UUID,
-        digest: str,
-        credential: dict[str, object] | None,
-        *,
-        principal: Principal,
-    ) -> PublishOutcome:
-        if self._standby.on:
-            self._standby.held("publication")
-            return PublishOutcome(PublishCode.STANDBY.value, SAYS[PublishCode.STANDBY])
-        return await self._inner.publish(workspace_id, review_id, digest, credential, principal=principal)
-
-    async def settle(self, workspace_id: UUID) -> int:
-        return 0 if self._standby.on else await self._inner.settle(workspace_id)
-
-
-class StandbyPublishing:
-    """The routes' two parts, with publishing held while this copy is in standby (ADR-047)."""
-
-    def __init__(self, desk: PublishingDesk, standby: Standby) -> None:
-        self._desk = desk
-        self._standby = standby
-
-    async def publisher(self) -> PublisherApi:
-        """The set-up: never held (it publishes nothing)."""
-        return await self._desk.publisher()
-
-    async def publishing(self) -> PublishApi:
-        """Publishing, held in standby."""
-        return _HeldPublishing(await self._desk.publishing(), self._standby)
 
 
 class ActiveWorkspaces(Protocol):
@@ -256,6 +192,5 @@ class PublishLooks:
 __all__ = [
     "LaptopPublishing",
     "PublishLooks",
-    "StandbyPublishing",
     "publish_endpoints",
 ]

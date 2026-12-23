@@ -244,6 +244,9 @@ class Operation(StrEnum):
     CHANGE_PUBLISHER_FOLDER = "change_publisher_folder"
     DISCONNECT_PUBLISHER = "disconnect_publisher"
     PUBLISH_RESULT = "publish_result"
+    # One whose answer was lost and can no longer be looked up is closed by a person who looked on GitHub: it
+    # lets that result be published again, so it is an admin's or the owner's, with their passkey.
+    CLOSE_PUBLICATION = "close_publication"
 
 
 REDUCES_RISK = frozenset(

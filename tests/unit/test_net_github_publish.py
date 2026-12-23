@@ -284,19 +284,19 @@ def test_only_our_own_branch_one_plain_file_and_a_full_commit_are_ever_written()
 def test_our_branch_and_pull_request_are_found_by_our_own_name_only() -> None:
     world = GitHubWorld()
     client = world.client()
-    assert run(client.trace(KEY, REPO, BRANCH, "main")) == Trace(False, None)
+    assert run(client.trace(KEY, REPO, BRANCH)) == Trace(False, None)
     world.branches[BRANCH] = {}
-    assert run(client.trace(KEY, REPO, BRANCH, "main")) == Trace(True, None)
+    assert run(client.trace(KEY, REPO, BRANCH)) == Trace(True, None)
     world.pulls = [
         world.pull(BRANCH, "main", 3, repo="stranger/website"),  # a fork's branch of the same name
-        world.pull(BRANCH, "other", 4),
+        world.pull(BRANCH, "other", 4),  # ours, though a person changed what it merges into
         {"number": 5, "head": {"ref": BRANCH, "repo": None}, "base": {"ref": "main"}},
         {"number": "6", "head": {"ref": BRANCH}, "base": {"ref": "main"}},
         world.pull(BRANCH, "main", 9),
     ]
-    assert run(client.trace(KEY, REPO, BRANCH, "main")) == Trace(True, 9)
+    assert run(client.trace(KEY, REPO, BRANCH)) == Trace(True, 4)
     world.instead["GET pulls"] = answers(200, ["odd"])
-    assert run(client.trace(KEY, REPO, BRANCH, "main")) == Trace(True, None)
+    assert run(client.trace(KEY, REPO, BRANCH)) == Trace(True, None)
     assert world.wrote() == []
 
 
@@ -306,7 +306,7 @@ def test_our_branch_and_pull_request_are_found_by_our_own_name_only() -> None:
 )
 def test_not_found_counts_only_when_the_key_can_still_see(where: str, status: int) -> None:
     world = GitHubWorld(instead={where: answers(status)})
-    assert run(world.client().trace(KEY, REPO, BRANCH, "main")) is None
+    assert run(world.client().trace(KEY, REPO, BRANCH)) is None
 
 
 def test_the_key_is_never_in_an_error_or_a_log_line(capsys: pytest.CaptureFixture[str]) -> None:

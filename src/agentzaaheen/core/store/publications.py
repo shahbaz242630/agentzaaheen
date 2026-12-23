@@ -82,6 +82,7 @@ class PublicationRow:
     finished_at: datetime | None
     code: str | None
     pull_number: int | None
+    looked_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -141,8 +142,9 @@ WHERE tenant_id = $1 AND project_id = $2 AND review_id = $3 AND state <> 'failed
 """
 # Held until the end, so a disconnect waits its turn and never lands half way through a beginning.
 _STILL_CONNECTED = """
-SELECT folder FROM agentzaaheen.publishers
-WHERE tenant_id = $1 AND project_id = $2 AND repo = $3 AND status = 'live' FOR UPDATE
+SELECT 1 FROM agentzaaheen.publishers
+WHERE tenant_id = $1 AND project_id = $2 AND repo = $3 AND folder = $4 AND changed_at = $5
+    AND status = 'live' FOR UPDATE
 """
 _INSERT = """
 INSERT INTO agentzaaheen.publications (tenant_id, project_id, publication_id, review_id, repo, public, base,
@@ -162,11 +164,22 @@ RETURNING publication_id
 """
 _COLUMNS = """
 SELECT publication_id, review_id, repo, public, base, branch, path, file_hash, untrusted, approved_by,
-    approved_at, state, sending_at, finished_at, code, pull_number
+    approved_at, state, sending_at, finished_at, code, pull_number, looked_at
 FROM agentzaaheen.publications WHERE tenant_id = $1 AND project_id = $2
 """
 _RECENT = _COLUMNS + " ORDER BY approved_at DESC, publication_id LIMIT $3"
-_OPEN = _COLUMNS + " AND state IN ('maybe', 'sending') AND sending_at < $3 ORDER BY approved_at LIMIT 20"
+# The one looked at longest ago first, so rows that never become clear cannot keep the others waiting.
+_OPEN = (
+    _COLUMNS
+    + " AND state IN ('maybe', 'sending')"
+    + " ORDER BY looked_at NULLS FIRST, approved_at, publication_id LIMIT 20"
+)
+_ONE = _COLUMNS + " AND publication_id = $3"
+_LOOKED = """
+UPDATE agentzaaheen.publications SET looked_at = $4
+WHERE tenant_id = $1 AND project_id = $2 AND publication_id = $3 AND state IN ('maybe', 'sending')
+RETURNING publication_id
+"""
 
 
 def _publisher(record: asyncpg.Record) -> PublisherRow:
@@ -259,10 +272,12 @@ class Publications:
         self._scope = scope
         self._key = (scope.tenant_id, scope.require_workspace())
 
-    async def begin(self, new: NewPublication, *, folder: str, audit: AuditBuild) -> BeginPublication:
+    async def begin(
+        self, new: NewPublication, *, publisher: PublisherRow, audit: AuditBuild
+    ) -> BeginPublication:
         """The cap, the row (approved, then sending) and its audit entry: one transaction, or nothing.
 
-        ``folder``: the one the plan was made with; a publisher changed since then begins nothing.
+        ``publisher``: the one the plan was made with; one changed since then begins nothing.
         """
         require_aware(new.approved_at)
         key = self._key
@@ -272,7 +287,8 @@ class Publications:
                 return "already_live"
             if int(await conn.fetchval(_TODAY, *key, new.approved_at - DAY)) >= DAILY_CAP:
                 return "daily_cap"
-            if await conn.fetchval(_STILL_CONNECTED, *key, new.repo) != folder:
+            same = (publisher.repo, publisher.folder, publisher.changed_at)
+            if await conn.fetchval(_STILL_CONNECTED, *key, *same) is None:
                 return "not_connected"
             await conn.execute(
                 _INSERT, *key, new.publication_id, new.review_id, new.repo, new.public, new.base,
@@ -343,11 +359,22 @@ class Publications:
         async with self._scope.connection() as conn:
             return [_publication(r) for r in await conn.fetch(_RECENT, *self._key, limit)]
 
-    async def unsettled(self, *, started_before: datetime) -> list[PublicationRow]:
-        """The ones still open (maybe, or left sending) that were sent before a time."""
-        require_aware(started_before)
+    async def one(self, publication_id: UUID) -> PublicationRow | None:
+        """One publication here, or None."""
         async with self._scope.connection() as conn:
-            return [_publication(r) for r in await conn.fetch(_OPEN, *self._key, started_before)]
+            record = await conn.fetchrow(_ONE, *self._key, publication_id)
+        return None if record is None else _publication(record)
+
+    async def unsettled(self) -> list[PublicationRow]:
+        """The ones still open (maybe, or still sending), the one looked at longest ago first."""
+        async with self._scope.connection() as conn:
+            return [_publication(r) for r in await conn.fetch(_OPEN, *self._key)]
+
+    async def looked(self, publication_id: UUID, *, at: datetime) -> bool:
+        """Write down that GitHub was asked about one that is not clear. False if it is settled."""
+        require_aware(at)
+        async with self._scope.write("a look for a publication") as conn:
+            return written(await conn.fetchval(_LOOKED, *self._key, publication_id, at))
 
 
 __all__ = [

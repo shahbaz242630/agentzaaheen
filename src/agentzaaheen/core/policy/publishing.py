@@ -7,8 +7,9 @@ the answer (audited, in plain words, nothing sent):
 1. **Who.** An owner or admin of that workspace (:data:`Operation.PUBLISH_RESULT`).
 2. **What.** Only :attr:`~agentzaaheen.core.policy.chain_results.ChainResult.final`. Never a result that may
    hold customer words (a run on the customer side, or an answer tagged as customer data).
-3. **The brakes.** STOP ALL, the workspace's freeze, the publisher switched off on Customize (and standby,
-   held by the dashboard's wrapper). Asked again just before the first write and between the writes.
+3. **The brakes.** Standby, STOP ALL, the workspace's freeze, the publisher switched off on Customize. Asked
+   again just before the first write and between the writes, together with whether the publisher is still the
+   one the file was made for (disconnected, or given another key or folder: it stops there).
 4. **Once, and not too often.** One live publication per result; :data:`DAILY_CAP` a day per workspace.
 5. **The file**, built by code (:mod:`~agentzaaheen.core.policy.publish_file`): refused, never rewritten.
 6. **The leak check** with today's customer names, on the whole file; no list, or an empty one nobody
@@ -23,8 +24,9 @@ the answer (audited, in plain words, nothing sent):
     no clear answer ends it ``maybe``.
 
 A ``maybe`` is settled by :meth:`Publishing.settle`, which only looks for our own branch and its pull request
-(:meth:`PublishHost.trace`); nothing is ever sent again. A branch left behind by a failure stays at GitHub:
-the publisher holds no call that deletes.
+(:meth:`PublishHost.trace`); nothing is ever sent again. When GitHub can no longer tell (the repository was
+renamed or deleted), a person who looked there closes it with their passkey (:meth:`Publishing.close`). A
+branch left behind by a failure stays at GitHub: the publisher holds no call that deletes.
 
 A result made from outside text, or where that is not known, is not refused: the page says so first.
 
@@ -62,6 +64,7 @@ from agentzaaheen.core.sdk.publish import (
     RepoFacts,
     Step,
     branch_name,
+    close_purpose,
     commit_message,
     is_digest,
     publish_purpose,
@@ -81,6 +84,7 @@ from agentzaaheen.core.store.publications import (
 PUBLISHER = "system:publisher"  # the actor of a settlement
 SETTLE_AFTER = timedelta(minutes=3)  # longer than the three writes can take together
 LEFT_BEHIND = timedelta(minutes=10)  # one still "sending" this long after it began was cut off by a stop
+CLOSE_AFTER = timedelta(minutes=10)  # one not clear for this long may be closed by a person
 
 
 class PublishCode(StrEnum):
@@ -118,6 +122,11 @@ class PublishCode(StrEnum):
     FOUND = "publish.found"
     BRANCH_ONLY = "publish.branch_only"
     NOT_FOUND = "publish.not_found"
+    CLOSED = "publish.closed_by_a_person"
+    # Closing one that cannot be settled
+    NOT_OPEN = "publish.not_waiting"
+    TOO_SOON = "publish.too_soon_to_close"
+    CLOSE_FAILED = "publish.close_not_signed"
 
 
 _NOTHING = "Nothing was published."
@@ -166,6 +175,12 @@ SAYS: dict[PublishCode, str] = {
     PublishCode.FOUND: "The pull request is open: it was found on GitHub. Read it there, and merge it when "
     "you are happy with it.",
     PublishCode.BRANCH_ONLY: f"No pull request was opened. {_LEFT} You can publish the result again.",
+    PublishCode.CLOSED: "Closed by a person who looked on GitHub. If a pull request does turn up there, "
+    "close it or merge it on GitHub. You can publish the result again.",
+    PublishCode.NOT_OPEN: "This one is already settled, or is not in this project. Nothing was changed.",
+    PublishCode.TOO_SOON: f"Wait until it has been unclear for {CLOSE_AFTER.seconds // 60} minutes: it may "
+    "still become clear by itself.",
+    PublishCode.CLOSE_FAILED: "Your passkey did not confirm closing this one. Nothing was changed.",
     PublishCode.NOT_FOUND: "It never reached GitHub: no branch and no pull request were found. You can "
     "publish the result again.",
 }
@@ -226,6 +241,8 @@ class PublicationView:
     pull_url: str | None
     approved_at: datetime
     finished_at: datetime | None
+    branch: str  # our own branch: what a person looks for on GitHub
+    may_close: bool  # not clear for long enough that a person may close it
 
 
 @dataclass(frozen=True)
@@ -236,7 +253,7 @@ class _Ready:
     title: str
     links: tuple[str, ...]
     outside_text: bool
-    folder: str
+    publisher: PublisherRow
     facts: RepoFacts
     token: SecretStr = field(repr=False)
 
@@ -267,6 +284,7 @@ class Publishing:
         no_names: NoNamesConfirmed | None,
         opener: KeyOpener,
         switched_on: Callable[[], Awaitable[bool]],
+        standby: Callable[[], bool],
         clock: Callable[[], datetime],
     ) -> None:
         self._db = db
@@ -278,6 +296,7 @@ class Publishing:
         self._no_names = no_names
         self._opener = opener
         self._switched_on = switched_on
+        self._standby = standby  # whether this copy is in standby now (ADR-047)
         self._clock = clock
         self._ledger = Ledger(db, tenant_id)
         self._log = get_logger("agentzaaheen.publishing")
@@ -293,7 +312,8 @@ class Publishing:
 
     async def listed(self, workspace_id: UUID) -> tuple[PublicationView, ...]:
         """The newest publications of the project."""
-        return tuple(_view(row) for row in await self._rows(workspace_id).recent())
+        now = self._clock()
+        return tuple(_view(row, now) for row in await self._rows(workspace_id).recent())
 
     async def preview(self, workspace_id: UUID, review_id: UUID, principal: Principal) -> Preview | NotNow:
         """Exactly what publishing this result would add, and where; or why it cannot be published now."""
@@ -354,10 +374,12 @@ class Publishing:
             return await self._refused(workspace_id, review_id, _not_now(stopped), principal, now)
         return await self._approved_and_sent(workspace_id, ready, principal, principal.user_id, signed)
 
-    def _fresh(self, principal: Principal, signed: datetime) -> bool:
+    def _fresh(
+        self, principal: Principal, signed: datetime, operation: Operation = Operation.PUBLISH_RESULT
+    ) -> bool:
         return authorize(
             principal.role,
-            Operation.PUBLISH_RESULT,
+            operation,
             Channel.DASHBOARD,
             step_up_at=signed,
             now=max(self._clock(), signed),
@@ -410,7 +432,7 @@ class Publishing:
         plan = FilePlan(review_id, facts.repo, facts.public, facts.base, built.path, built.text)
         if shown is not None and (not is_digest(shown) or shown != plan.digest):
             return _not_now(PublishCode.CHANGED)
-        return _Ready(plan, built.title, built.links, result.outside_text, publisher.folder, facts, token)
+        return _Ready(plan, built.title, built.links, result.outside_text, publisher, facts, token)
 
     async def _at_github(
         self, workspace_id: UUID, publisher: PublisherRow, path: str
@@ -431,13 +453,24 @@ class Publishing:
         return _not_now(PublishCode.PATH_TAKEN) if taken else (token, facts)
 
     async def _stopped(self, workspace_id: UUID) -> PublishCode | None:
-        """STOP ALL, the workspace's freeze, or the publisher switched off (unreadable switches: STOP ALL)."""
+        """Standby, STOP ALL, the freeze, or the publisher switched off (unreadable switches: STOP ALL)."""
+        if self._standby():
+            return PublishCode.STANDBY
         switches = await load_kill_switches(self._db, self._tenant)
         if switches.stop_all:
             return PublishCode.STOP_ALL
         if workspace_id in switches.frozen_projects:
             return PublishCode.WORKSPACE_FROZEN
         return None if await self._switched_on() else PublishCode.SWITCHED_OFF
+
+    async def _halted(self, workspace_id: UUID, begun_with: PublisherRow) -> bool:
+        """Whether to stop between two writes: a brake, or a publisher other than the one it began with."""
+        if await self._stopped(workspace_id) is not None:
+            return True
+        now = await Publishers(self._db.scoped(self._tenant, workspace_id)).get()
+        return now is None or (now.status, now.repo, now.changed_at) != (
+            "live", begun_with.repo, begun_with.changed_at,
+        )  # fmt: skip
 
     # ---- at most once
 
@@ -458,7 +491,7 @@ class Publishing:
             signed=signed.isoformat(), public=plan.public, outside_text=ready.outside_text,
         )  # fmt: skip
         rows = self._rows(workspace_id)
-        begun = await rows.begin(new, folder=ready.folder, audit=self._ledger.chained(approved))
+        begun = await rows.begin(new, publisher=ready.publisher, audit=self._ledger.chained(approved))
         if begun != "begun":
             code = {
                 "already_live": PublishCode.ALREADY,
@@ -501,7 +534,7 @@ class Publishing:
         number: int | None = None
         for refused, write in writes:
             first = refused is PublishCode.BRANCH_REFUSED
-            if not first and await self._stopped(workspace_id) is not None:
+            if not first and await self._halted(workspace_id, ready.publisher):
                 return "failed", PublishCode.STOPPED_HALFWAY, None
             try:
                 step = await write()
@@ -522,26 +555,54 @@ class Publishing:
         Nothing is sent. While the brakes are on, the publisher is not connected to that repository, or GitHub
         does not show enough to be sure, it waits for the next look.
         """
+        return (await self._look(workspace_id))[0]
+
+    async def check(self, workspace_id: UUID) -> str:
+        """The same look, now, for a person who asked: what came of it, in plain words."""
+        return (await self._look(workspace_id))[1]
+
+    async def _look(self, workspace_id: UUID) -> tuple[int, str]:
+        """How many were settled, and what to tell a person who asked."""
         now = self._clock()
         rows = self._rows(workspace_id)
-        waiting = [r for r in await rows.unsettled(started_before=now - SETTLE_AFTER) if _due(r, now)]
-        if not waiting or await self._stopped(workspace_id) is not None:
-            return 0
+        waiting = await rows.unsettled()
+        if not waiting:
+            return 0, "Nothing is waiting: every publication here is settled."
+        due = [r for r in waiting if _wait(r, now) <= timedelta(0)]
+        if not due:
+            minutes = -(-min(_wait(r, now) for r in waiting) // timedelta(minutes=1))
+            return 0, (
+                "It is too early to tell: GitHub may still be working on it. Agent Zaaheen looks by "
+                f"itself; look again in about {minutes} minute{'' if minutes == 1 else 's'}."
+            )
+        stopped = await self._stopped(workspace_id)
+        if stopped is not None:
+            return 0, f"Not looked for now. {SAYS[stopped]}"
         publisher = await Publishers(self._db.scoped(self._tenant, workspace_id)).get()
         token = await self._opener(key_slot(self._tenant, workspace_id))
-        if publisher is None or publisher.status != "live" or token is None:
-            return 0
+        connected = publisher is not None and publisher.status == "live" and token is not None
+        ours = [r for r in due if connected and publisher is not None and r.repo == publisher.repo]
+        if token is None or not ours:
+            return 0, (
+                "It cannot be looked up: GitHub publishing is no longer connected to that repository. Look "
+                "on GitHub yourself."
+            )
         settled = 0
-        for row in waiting:
-            if row.repo == publisher.repo and await self._settled(workspace_id, rows, row, token, now):
-                settled += 1
-        return settled
+        for row in ours:
+            settled += await self._settled(workspace_id, rows, row, token, now)
+        if settled == 0:
+            return 0, (
+                "Looked, but GitHub did not show enough to be sure. The repository may have been renamed "
+                "or deleted, or GitHub is busy. Agent Zaaheen looks again by itself."
+            )
+        return settled, "Looked on GitHub. What was found is shown here."
 
     async def _settled(
         self, workspace_id: UUID, rows: Publications, row: PublicationRow, token: SecretStr, now: datetime
     ) -> bool:
+        await rows.looked(row.publication_id, at=now)  # first, so one that always fails goes to the back
         try:
-            trace = await self._host.trace(token, row.repo, row.branch, row.base)
+            trace = await self._host.trace(token, row.repo, row.branch)
         except SourceError:
             return False
         if trace is None:
@@ -559,6 +620,80 @@ class Publishing:
             return False
         say(self._log, "publish_settled", workspace=str(workspace_id), outcome=state, code=code.value)
         return True
+
+    # ---- closing one that GitHub can no longer tell about
+
+    async def close_options(
+        self, workspace_id: UUID, publication_id: UUID, principal: Principal
+    ) -> dict[str, object] | NotNow:
+        """Passkey options that sign closing exactly this one, if it may be closed now."""
+        why = await self._not_closable(workspace_id, publication_id, principal, self._clock())
+        if why is not None:
+            return _not_now(why)
+        if self._passkeys is None:
+            return _not_now(PublishCode.NO_VAULT)
+        try:
+            return await self._passkeys.step_up_options(close_purpose(workspace_id, publication_id))
+        except PasskeyError:
+            return _not_now(PublishCode.NO_VAULT)
+
+    async def close(
+        self,
+        workspace_id: UUID,
+        publication_id: UUID,
+        credential: dict[str, object] | None,
+        *,
+        principal: Principal,
+    ) -> PublishOutcome:
+        """End one that stayed unclear as failed, on the word of a person who looked on GitHub. Sends nothing.
+
+        It is looked for once more first: what GitHub does show wins over the person's word.
+        """
+        now = self._clock()
+
+        async def refused(code: PublishCode) -> PublishOutcome:
+            draft = self._draft(workspace_id, "publish.close_refused", code.value, principal.actor,
+                                publication_id, now, allow=False)  # fmt: skip
+            await self._ledger.record(draft)
+            say(self._log, "publish_refused", workspace=str(workspace_id), actor=principal.actor,
+                code=code.value)  # fmt: skip
+            return PublishOutcome(code.value, SAYS[code])
+
+        why = await self._not_closable(workspace_id, publication_id, principal, now)
+        if why is not None:
+            return await refused(why)
+        if self._passkeys is None:
+            return await refused(PublishCode.NO_VAULT)
+        purpose = close_purpose(workspace_id, publication_id)
+        signed = (
+            None if credential is None else await self._passkeys.step_up(purpose, credential, by=principal)
+        )
+        if signed is None or not self._fresh(principal, signed, Operation.CLOSE_PUBLICATION):
+            return await refused(PublishCode.CLOSE_FAILED)
+        await self._look(workspace_id)
+        closed = self._draft(workspace_id, "publish.closed", PublishCode.CLOSED.value, principal.actor,
+                             publication_id, now, allow=True, state="failed",
+                             signed=signed.isoformat())  # fmt: skip
+        if not await self._rows(workspace_id).settle(
+            publication_id, "failed", code=PublishCode.CLOSED.value, pull_number=None, at=now,
+            audit=self._ledger.chained(closed),
+        ):  # fmt: skip
+            return await refused(PublishCode.NOT_OPEN)
+        say(self._log, "publish_closed", workspace=str(workspace_id), actor=principal.actor)
+        return PublishOutcome(PublishCode.CLOSED.value, SAYS[PublishCode.CLOSED])
+
+    async def _not_closable(
+        self, workspace_id: UUID, publication_id: UUID, principal: Principal, now: datetime
+    ) -> PublishCode | None:
+        if (
+            not may_on_dashboard(principal.role, Operation.CLOSE_PUBLICATION, now)
+            or principal.user_id is None
+        ):
+            return PublishCode.NOT_ALLOWED
+        row = await self._rows(workspace_id).one(publication_id)
+        if row is None or row.state not in _UNCLEAR:
+            return PublishCode.NOT_OPEN
+        return None if _closable(row, now) else PublishCode.TOO_SOON
 
     # ---- what is written down
 
@@ -605,12 +740,20 @@ def _why(step: Step, refused: PublishCode) -> PublishCode:
     return PublishCode.KEY_REFUSED if step.status in {401, 403, 429} else refused
 
 
-def _due(row: PublicationRow, now: datetime) -> bool:
-    """A maybe is looked for at once; one still "sending" only once a stop must have cut it off."""
-    return row.state == "maybe" or (row.sending_at is not None and now - row.sending_at >= LEFT_BEHIND)
+_UNCLEAR = frozenset({"sending", "maybe"})
 
 
-def _view(row: PublicationRow) -> PublicationView:
+def _wait(row: PublicationRow, now: datetime) -> timedelta:
+    """How long until GitHub is asked: a maybe soon; one still "sending" once a stop must have cut it off."""
+    after = SETTLE_AFTER if row.state == "maybe" else LEFT_BEHIND
+    return (row.sending_at or row.approved_at) + after - now
+
+
+def _closable(row: PublicationRow, now: datetime) -> bool:
+    return row.state in _UNCLEAR and now - (row.sending_at or row.approved_at) >= CLOSE_AFTER
+
+
+def _view(row: PublicationRow, now: datetime) -> PublicationView:
     return PublicationView(
         publication_id=row.publication_id,
         review_id=row.review_id,
@@ -623,6 +766,8 @@ def _view(row: PublicationRow) -> PublicationView:
         pull_url=None if row.pull_number is None else pull_url(row.repo, row.pull_number),
         approved_at=row.approved_at,
         finished_at=row.finished_at,
+        branch=row.branch,
+        may_close=_closable(row, now),
     )
 
 

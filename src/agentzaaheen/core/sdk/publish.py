@@ -101,6 +101,11 @@ def publish_purpose(workspace_id: UUID, plan: FilePlan) -> str:
     return f"step:publish:{workspace_id}:{plan.review_id}:{plan.digest}"
 
 
+def close_purpose(workspace_id: UUID, publication_id: UUID) -> str:
+    """What one person's passkey signs to close exactly one publication that GitHub cannot tell about."""
+    return f"step:publish:{workspace_id}:close:{publication_id}"
+
+
 def is_digest(value: str) -> bool:
     """Whether ``value`` is a digest as :attr:`FilePlan.digest` gives it."""
     return _HASH.fullmatch(value) is not None
@@ -180,6 +185,7 @@ __all__ = [
     "Step",
     "Trace",
     "branch_name",
+    "close_purpose",
     "commit_message",
     "is_digest",
     "publish_purpose",
