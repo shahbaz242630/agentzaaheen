@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from agentzaaheen.core.sdk import SDK_VERSION, RevenueBatch, SourceError, SourceErrorCode, SubscriptionStatus
+from agentzaaheen.core.sdk import (
+    SDK_VERSION,
+    MoneyTotal,
+    RevenueBatch,
+    RevenueTotals,
+    SourceError,
+    SourceErrorCode,
+    SubscriptionStatus,
+    minor_digits,
+)
 from tests.fixtures import paddle_world as world
 
 PAYMENT = world.EXPECTED_PAYMENTS[0]
@@ -16,7 +26,7 @@ SUB = world.EXPECTED_SUBSCRIPTIONS[0]
 
 
 def test_sdk_version_is_bumped_for_the_new_shapes() -> None:
-    assert SDK_VERSION == "1.20.0"
+    assert SDK_VERSION == "1.21.0"
 
 
 @pytest.mark.parametrize(
@@ -77,3 +87,20 @@ def test_source_error_message_carries_the_code() -> None:
     error = SourceError(SourceErrorCode.AUTH, "refused")
     assert str(error) == "source.auth: refused"
     assert error.code is SourceErrorCode.AUTH
+
+
+def test_a_total_nobody_gave_is_none_and_the_period_has_started() -> None:
+    totals = RevenueTotals(source="revenuecat", period_start=world.NOW, fetched_at=world.NOW)
+    assert (totals.mrr, totals.active_subscribers, totals.trials) == (None, None, None)
+    assert (totals.revenue, totals.revenue_ex_tax) == (None, None)
+    with pytest.raises(ValidationError, match="starts after"):
+        RevenueTotals(source="revenuecat", period_start=world.NOW + timedelta(days=1), fetched_at=world.NOW)
+    for change in ({"trials": -1}, {"active_subscribers": 1.5}, {"mrr": 5}, {"customers": ["x"]}):
+        with pytest.raises(ValidationError):
+            RevenueTotals.model_validate({**totals.model_dump(), **change})
+    with pytest.raises(ValidationError):
+        MoneyTotal(minor=1, currency="usd")
+
+
+def test_each_currency_has_its_own_number_of_decimals() -> None:
+    assert [minor_digits(code) for code in ("USD", "JPY", "KWD")] == [2, 0, 3]

@@ -1279,6 +1279,27 @@
         "state": "on"
       },
       {
+        "id": "revenuecat",
+        "name": "RevenueCat",
+        "category": "Revenue",
+        "description": "App subscriptions, read-only and totals only: MRR, active subscribers, trials and this month's revenue.",
+        "version": "0.1.0",
+        "level": "read",
+        "hosts": [
+          "api.revenuecat.com"
+        ],
+        "endpoints": [
+          "GET /v2/projects/{project}/metrics/overview",
+          "GET /v2/projects/{project}/metrics/revenue"
+        ],
+        "key_slots": [
+          "api_key"
+        ],
+        "fingerprint": "7190accd2b4223006fffc8f79122e5d99783cd30360add41327f4d338b6983a4",
+        "uses": [],
+        "state": "on"
+      },
+      {
         "id": "stripe",
         "name": "Stripe",
         "category": "Revenue",

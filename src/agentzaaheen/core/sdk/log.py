@@ -78,6 +78,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (_AUTH_PATTERN, r"\1 " + REDACTED),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"), REDACTED),
     (re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}"), REDACTED),
+    (re.compile(r"\b[sd]k_[A-Za-z0-9]{16,}"), REDACTED),  # RevenueCat: sk_ (secret), dk_ (developer)
     (re.compile(r"\bwhsec_[A-Za-z0-9+/=]{10,}"), REDACTED),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), REDACTED),
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), REDACTED),

@@ -59,6 +59,7 @@ _KEY_SHAPES: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<![A-Za-z0-9])sk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{12,}"),
     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"),
     re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}"),
+    re.compile(r"\b[sd]k_[A-Za-z0-9]{16,}"),  # RevenueCat
     re.compile(r"\bwhsec_[A-Za-z0-9+/=]{10,}"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
