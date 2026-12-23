@@ -151,6 +151,10 @@ class BoardApprovals:
     def _rows(self, workspace_id: UUID) -> BoardSettingsRows:
         return BoardSettingsRows(self._db.scoped(self._tenant, workspace_id))
 
+    async def key_saved(self) -> bool:
+        """Whether a Claude key is saved now: without one the Board cannot be switched on."""
+        return await self._key_saved()
+
     async def read(self, workspace_id: UUID, principal: Principal) -> BoardView:
         """The switch, whether this person may change it, today's Board decisions and this week's measure."""
         now = self._clock()
@@ -204,10 +208,12 @@ class BoardApprovals:
         kinds: Mapping[str, bool] | None = None,
         credential: dict[str, object] | None,
         principal: Principal,
+        signed_at: datetime | None = None,
     ) -> BoardVerdict:
         """Keep this change here, if ``principal`` may make it (see the module text).
 
         ``kinds``: whether the Board may decide each kind named; what is left out stays as it is.
+        ``signed_at``: when the person signed a change that names this one (a project's setup).
         """
         now = self._clock()
         rows = self._rows(workspace_id)
@@ -218,7 +224,7 @@ class BoardApprovals:
         ops = riskier_ops(before, after)
         if not ops:
             return BoardVerdict.UNCHANGED
-        judged = await self._judged(workspace_id, ops, after, credential, principal, now)
+        judged = await self._judged(workspace_id, ops, after, credential, principal, now, signed_at)
         if judged is BoardVerdict.NEEDS_PASSKEY:
             return judged  # a prompt for Windows Hello, not a decision: nothing is audited yet
         if isinstance(judged, BoardVerdict):
@@ -241,6 +247,7 @@ class BoardApprovals:
         credential: dict[str, object] | None,
         principal: Principal,
         now: datetime,
+        signed_at: datetime | None,
     ) -> BoardVerdict | datetime | None:
         """Why ``principal`` may not make this change, or when their passkey signed it (``None``: no need)."""
         risky = [op for op in ops if op in _RISKY]
@@ -255,6 +262,12 @@ class BoardApprovals:
             return BoardVerdict.NOT_ALLOWED
         if Operation.BOARD_ON in ops and not await self._key_saved():
             return BoardVerdict.NO_CLAUDE_KEY
+        if signed_at is not None:
+            fresh = all(
+                authorize(principal.role, op, Channel.DASHBOARD, step_up_at=signed_at, now=now).allowed
+                for op in risky
+            )
+            return signed_at if fresh else BoardVerdict.NOT_ALLOWED
         if credential is None:
             return BoardVerdict.NEEDS_PASSKEY
         signed = await self._passkeys.step_up(_purpose(workspace_id, after), credential, by=principal)

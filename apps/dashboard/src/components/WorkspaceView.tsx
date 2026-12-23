@@ -54,6 +54,8 @@ interface Props {
   onSetUpNames?: (() => void) | undefined;
   // Opens Customize -> Connectors (Tech stack's Connect button).
   onConnect?: (() => void) | undefined;
+  // Opens the Connect screen for one of this project's services (its setup's Connect buttons).
+  onConnectService?: ((connector: string) => void) | undefined;
 }
 
 // One workspace (ADR-039): everything on this page belongs to it only.
@@ -69,6 +71,7 @@ export function WorkspaceView({
   onOpenAgent,
   onSetUpNames,
   onConnect,
+  onConnectService,
 }: Props) {
   const { project } = detail;
   const ids = useId();
@@ -201,6 +204,7 @@ export function WorkspaceView({
             askScout={askScout}
             agent={agent}
             onAgent={onAgent}
+            onConnect={onConnectService}
           />
         )}
         {tab === "email" && (

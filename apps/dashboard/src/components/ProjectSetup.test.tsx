@@ -1,0 +1,214 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { SetupOut } from "../api";
+import { ProjectSetup, ServicesFound, usualTask } from "./ProjectSetup";
+
+const SETUP = "/api/workspaces/sage/setup";
+const OPEN: SetupOut = {
+  connected: true,
+  approved: null,
+  may_approve: true,
+  may_board: true,
+  claude_key: true,
+  zone: "Asia/Dubai",
+};
+const WRITER = { id: "writer", title: "Content Writer", mission: "Write one good article." };
+const RESEARCH = { id: "research", title: "Research", mission: "Find what matters." };
+const EVERY_DAY = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+const APPROVE = { name: "Approve with Windows Hello" };
+
+function serve(routes: Record<string, [number, unknown]>) {
+  const fetch = vi.fn((path: string, init?: RequestInit) => {
+    const [status, body] = routes[`${init?.method ?? "GET"} ${path}`] ?? [404, { detail: "nope" }];
+    return Promise.resolve(new Response(JSON.stringify(body), { status }));
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function sent(fetch: ReturnType<typeof serve>): unknown {
+  const put = (fetch.mock.calls as unknown as [string, RequestInit | undefined][]).find(([, init]) => init?.method === "PUT");
+  return put === undefined ? null : JSON.parse(put[1]?.body as string);
+}
+
+function show(extra: Partial<Parameters<typeof ProjectSetup>[0]> = {}) {
+  const onApproved = vi.fn();
+  render(
+    <ProjectSetup
+      slug="sage"
+      name="Sage"
+      brief="Sage helps people plan meals."
+      documents={["README.md", "docs/pricing.md"]}
+      agents={[WRITER, RESEARCH]}
+      capMinor={null}
+      busy={false}
+      onApproved={onApproved}
+      {...extra}
+    />,
+  );
+  return onApproved;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("setting a project up with one approval", () => {
+  it("sends exactly what the person left on the page", async () => {
+    const fetch = serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [200, OPEN] });
+    const onApproved = show();
+    const brief = await screen.findByRole("textbox", { name: "Project brief" });
+    expect(brief).toHaveValue("Sage helps people plan meals.");
+    await userEvent.clear(brief);
+    await userEvent.type(brief, "Meal plans for families.");
+    await userEvent.click(screen.getByRole("checkbox", { name: "docs/pricing.md" }));
+    const research = screen.getByRole("group", { name: "Research" });
+    await userEvent.click(within(research).getByRole("checkbox", { name: "Starts by itself" }));
+    expect(within(research).getByText("It works only when you or a chain asks it.")).toBeInTheDocument();
+    const cap = screen.getByLabelText("Most it may spend a month (USD)");
+    await userEvent.clear(cap);
+    await userEvent.type(cap, "12.50");
+    await userEvent.click(screen.getByRole("button", APPROVE));
+    await waitFor(() => {
+      expect(onApproved).toHaveBeenCalledWith(OPEN);
+    });
+    expect(sent(fetch)).toEqual({
+      setup: {
+        brief: "Meal plans for families.",
+        documents: ["README.md"],
+        agents: [
+          { role_id: "writer", schedule: { time: "20:00", days: EVERY_DAY, task: usualTask(WRITER.mission), on: true } },
+          { role_id: "research", schedule: null },
+        ],
+        cap_minor: 1250,
+        board: true,
+      },
+    });
+  });
+
+  it("starts from what was approved before, and offers the scout's newer draft", async () => {
+    const approved = { brief: "The approved words.", documents: ["README.md"], set_at: "2026-12-23T08:00:00Z" };
+    serve({ [`GET ${SETUP}`]: [200, { ...OPEN, approved }] });
+    show({ agents: [], capMinor: 2000 });
+    const brief = await screen.findByRole("textbox", { name: "Project brief" });
+    expect(brief).toHaveValue("The approved words.");
+    expect(screen.getByRole("checkbox", { name: "docs/pricing.md" })).not.toBeChecked();
+    expect(screen.getByLabelText("Most it may spend a month (USD)")).toHaveValue("20");
+    expect(screen.getByText(/The agents Sage already has stay as they are/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Use the scout's new draft" }));
+    expect(brief).toHaveValue("Sage helps people plan meals.");
+  });
+
+  it("says what is missing before it can be approved", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN] });
+    show();
+    const cap = await screen.findByLabelText("Most it may spend a month (USD)");
+    await userEvent.clear(cap);
+    await userEvent.type(cap, "lots");
+    expect(screen.getByText("Type a monthly cap in dollars, like 20 or 12.50.")).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("What should Research do each time?"));
+    expect(screen.getByText("Research needs a time, a day and a task.")).toBeInTheDocument();
+    await userEvent.clear(screen.getByRole("textbox", { name: "Project brief" }));
+    expect(screen.getByText("Write what the project is, in a few sentences.")).toBeInTheDocument();
+    expect(screen.getByRole("button", APPROVE)).toBeDisabled();
+  });
+
+  it("the Board is off without a Claude key, and only the owner's to switch on", async () => {
+    serve({ [`GET ${SETUP}`]: [200, { ...OPEN, claude_key: false }] });
+    show();
+    const board = await screen.findByRole("checkbox", { name: /The Board checks the agents' work/ });
+    expect(board).not.toBeChecked();
+    expect(board).toBeDisabled();
+    expect(screen.getByText(/It needs a Claude key/)).toBeInTheDocument();
+    cleanup();
+    serve({ [`GET ${SETUP}`]: [200, { ...OPEN, may_board: false }] });
+    show();
+    expect(await screen.findByText("Only the owner can switch the Board on.")).toBeInTheDocument();
+  });
+
+  it("someone who may not approve is told who can", async () => {
+    serve({ [`GET ${SETUP}`]: [200, { ...OPEN, may_approve: false }] });
+    show();
+    expect(await screen.findByText("Only an owner or admin can approve a project's setup.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", APPROVE)).not.toBeInTheDocument();
+  });
+
+  it("a refusal says why and keeps what was typed", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN], [`PUT ${SETUP}`]: [409, { detail: "setup.part_done" }] });
+    const onApproved = show();
+    await userEvent.click(await screen.findByRole("button", APPROVE));
+    expect(await screen.findByText(/Only part of the setup was saved/)).toBeInTheDocument();
+    expect(onApproved).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Project brief" })).toHaveValue("Sage helps people plan meals.");
+  });
+
+  it("says when the setup cannot be read or kept here", async () => {
+    serve({});
+    show();
+    expect(await screen.findByText("Could not load the setup.")).toBeInTheDocument();
+    cleanup();
+    serve({ [`GET ${SETUP}`]: [200, { ...OPEN, connected: false }] });
+    show();
+    expect(await screen.findByText(/Setting a project up needs the database/)).toBeInTheDocument();
+  });
+
+  it("shows the draft as plain text, never as markup", async () => {
+    serve({ [`GET ${SETUP}`]: [200, OPEN] });
+    show({ brief: '<img src=x onerror="alert(1)">' });
+    expect(await screen.findByRole("textbox", { name: "Project brief" })).toHaveValue('<img src=x onerror="alert(1)">');
+    expect(document.querySelector("img")).toBeNull();
+  });
+});
+
+describe("the services a project uses", () => {
+  const service = (connector: string, display_name: string, status: string) => ({
+    connector,
+    display_name,
+    status,
+    connected_at: null,
+    rotated_at: null,
+    status_at: null,
+    last_read_at: null,
+    last_read_code: null,
+    last_probe_at: null,
+    last_probe_codes: [],
+    key_expires_at: null,
+    settings: {},
+    write_proof: "probe",
+  });
+  const provider = (id: string, name: string) => ({ id, name, category: "sign_in", evidence: ["package.json"] });
+
+  it("offers Connect for each one found that is not connected yet", async () => {
+    serve({
+      "GET /api/workspaces/sage/profile": [
+        200,
+        {
+          state: "ready", repo: "acme/sage", branch: "main", languages: [], changed_at: null, checked_at: null,
+          reason: null, providers: [provider("stripe", "Stripe"), provider("github", "GitHub")],
+        },
+      ],
+      "GET /api/connections": [
+        200,
+        {
+          available: true,
+          projects: [
+            {
+              slug: "sage",
+              name: "Sage",
+              services: [service("stripe", "Stripe", "not_connected"), service("github", "GitHub", "live"), service("paddle", "Paddle", "not_connected")],
+            },
+          ],
+        },
+      ],
+    });
+    const onConnect = vi.fn();
+    render(<ServicesFound slug="sage" onConnect={onConnect} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect Stripe" }));
+    expect(onConnect).toHaveBeenCalledWith("stripe");
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.queryByText("Paddle")).not.toBeInTheDocument();
+  });
+});

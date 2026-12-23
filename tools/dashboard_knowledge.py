@@ -19,6 +19,9 @@ when its git blob id changed; a file no longer listed (or gone) loses its
 passages. :class:`LaptopKnowledge` is the chat's search, behind the walls of
 the workspace asked in.
 
+A project set up on its page (migration 0078) needs no entry there: the documents a person
+approved in its setup are read instead of the list's.
+
 Example ``projects/knowledge.yaml``::
 
     zaaheen: [README.md, site/src/pages/products.astro]
@@ -100,6 +103,10 @@ Rows = Callable[[WorkspaceRow], Awaitable[KnowledgeRows]]
 # Our own documents, for the Board only (``LaptopSwitches.company_knowledge``).
 BoardRows = Callable[[], Awaitable[CompanyRows]]
 
+
+# The documents approved in a workspace's setup (0078), ``None`` when none is approved: they come before
+# the local list, so a new project needs no entry in it.
+Approved = Callable[[WorkspaceRow], Awaitable[tuple[str, ...] | None]]
 
 # Whether documents may go to the meaning host right now (``LiveGate`` in real use; ADR-046).
 Gate = Callable[[], Awaitable[bool]]
@@ -189,6 +196,7 @@ class KnowledgeSync:
         *,
         keys: GitHubKeys,
         clock: Callable[[], datetime],
+        approved: Approved | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         every: timedelta = EVERY,
         meaning: Meaning | None = None,
@@ -197,6 +205,7 @@ class KnowledgeSync:
         self._meaning = meaning
         self._allowed = allowed
         self._listed = dict(listed)
+        self._approved = approved
         self._workspaces = workspaces
         self._repos = repos
         self._rows = rows
@@ -217,10 +226,10 @@ class KnowledgeSync:
             return
         meanings = RoundMeanings(self._meaning, self._allowed)
         for workspace in self._workspaces():
-            wanted = self._listed.get(workspace.slug)
-            if wanted is None:
-                continue
             try:
+                wanted = await _wanted(workspace, self._listed, self._approved)
+                if wanted is None:
+                    continue
                 read = await self._keys.for_workspace(
                     workspace, repos.get(workspace.slug), use="product documents"
                 )
@@ -303,6 +312,14 @@ class KnowledgeSync:
                 await asyncio.wait_for(self._woken.wait(), self._every_s)
 
 
+async def _wanted(
+    workspace: WorkspaceRow, listed: Mapping[str, tuple[str, ...]], approved: Approved | None
+) -> tuple[str, ...] | None:
+    """The documents to read for a workspace: those approved in its setup, else the local list's."""
+    chosen = None if approved is None else await approved(workspace)
+    return listed.get(workspace.slug) if chosen is None else chosen
+
+
 class LaptopKnowledge:
     """The chat's search: the passages of the one workspace asked in that best match the question.
 
@@ -316,22 +333,22 @@ class LaptopKnowledge:
         listed: Mapping[str, tuple[str, ...]] | None = None,
         *,
         meaning: Meaning | None = None,
+        approved: Approved | None = None,
     ) -> None:
         self._rows = rows
         self._meaning = meaning
-        self._overview = {
-            slug: entries[0] for slug, entries in (listed or {}).items() if not entries[0].endswith("/")
-        }
+        self._listed = dict(listed or {})
+        self._approved = approved
         self._log = get_logger("agentzaaheen.knowledge")
 
     async def search(self, workspace: WorkspaceRow, question: str) -> list[Passage]:
         """Up to 3 matching passages; none (logged) if the database can't be read: the chat still answers."""
         meaning, by = await _question_meaning(self._meaning, question)
         try:
+            documents = await _wanted(workspace, self._listed, self._approved)
+            overview = documents[0] if documents and not documents[0].endswith("/") else None
             rows = await self._rows(workspace)
-            return await rows.search(
-                question, overview=self._overview.get(workspace.slug), meaning=meaning, meant_by=by
-            )
+            return await rows.search(question, overview=overview, meaning=meaning, meant_by=by)
         except StoreError as exc:
             say(self._log, "knowledge_search_failed", workspace=workspace.slug, code=exc.code.value)
             return []

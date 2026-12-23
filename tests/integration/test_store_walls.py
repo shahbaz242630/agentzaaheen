@@ -71,6 +71,8 @@ from agentzaaheen.core.store import (
     NoNamesRows,
     PasskeyRow,
     PasskeyRows,
+    ProjectSetup,
+    ProjectSetups,
     Records,
     RegistrySwitchRows,
     RevenueRows,
@@ -246,6 +248,11 @@ async def _fill_every_table(url: str) -> None:  # noqa: PLR0915  # one row in ev
         )
         await AgentChains(here).add(chain)
         # When a single agent starts by itself (0077): goes with its agent when the workspace is erased.
+        await ProjectSetups(here).put(
+            ProjectSetup(
+                brief="A shop.", documents=("README.md",), set_by=CHAIRMAN, set_at=NOW, step_up_at=NOW
+            )
+        )
         await AgentSchedules(here).put(
             AgentSchedule(agent_id, "A standing task.", time(20, 0), 127, True, CHAIRMAN, NOW, NOW)
         )
@@ -671,6 +678,7 @@ def test_deleting_a_workspace_for_good_empties_every_workspace_table(test_db: Sc
     assert "agent_tool_grants" in left
     assert "agent_chains" in left
     assert "agent_schedules" in left
+    assert "project_setups" in left
     assert "chain_reviews" in left
     assert "board_fixes" in left
     assert "connector_assignments" in left

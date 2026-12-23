@@ -66,7 +66,8 @@ class LaptopBoardApprovals:
     async def _key_saved(self) -> bool:
         return (await (await self._switches.claude_key_control()).status()).saved
 
-    async def _control(self) -> BoardApprovals:
+    async def control(self) -> BoardApprovals:
+        """The rules of the switch (opens the database on first use)."""
         db = await self._switches.database()
         return BoardApprovals(
             db, LAPTOP_TENANT, passkeys=self._switches, key_saved=self._key_saved, clock=self._clock
@@ -79,7 +80,7 @@ class LaptopBoardApprovals:
 
     async def read(self, workspace_id: UUID, principal: Principal) -> BoardView:
         """The switch and the measure."""
-        return await (await self._control()).read(workspace_id, principal)
+        return await (await self.control()).read(workspace_id, principal)
 
     async def options(
         self,
@@ -90,7 +91,7 @@ class LaptopBoardApprovals:
         kinds: Mapping[str, bool] | None,
     ) -> dict[str, object]:
         """Windows Hello options for exactly this change."""
-        control = await self._control()
+        control = await self.control()
         return await control.options(workspace_id, on=on, daily_cap=daily_cap, kinds=kinds)
 
     async def change(  # noqa: PLR0913  # the workspace, each part of the change, the signature and who
@@ -104,7 +105,7 @@ class LaptopBoardApprovals:
         principal: Principal,
     ) -> BoardVerdict:
         """Keep this change, if this person may."""
-        control = await self._control()
+        control = await self.control()
         return await control.change(
             workspace_id, on=on, daily_cap=daily_cap, kinds=kinds, credential=credential, principal=principal
         )

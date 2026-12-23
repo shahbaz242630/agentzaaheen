@@ -160,6 +160,7 @@ from agentzaaheen.core.api.folder_passages import FolderPassages
 from agentzaaheen.core.api.folders import LaptopFolders
 from agentzaaheen.core.api.live import LivePortfolio
 from agentzaaheen.core.api.principal import current
+from agentzaaheen.core.api.project_setup import DashboardSetup
 from agentzaaheen.core.api.registry import RegistryPage, Use, registry_page, uses_from_cards
 from agentzaaheen.core.api.session import SessionGate
 from agentzaaheen.core.api.uptime import CARD_ID as UPTIME_CARD
@@ -224,6 +225,7 @@ from tools.dashboard_knowledge import (
     ROOT as COMPANY_ROOT,
 )
 from tools.dashboard_knowledge import (
+    Approved,
     CompanySync,
     KnowledgeSync,
     LaptopCompanyKnowledge,
@@ -268,6 +270,7 @@ from tools.dashboard_service_keys import (
     with_service_keys,
 )
 from tools.dashboard_settings import LaptopSettings, LaptopSiteAddress, schedule_source
+from tools.dashboard_setup import LaptopSetups
 from tools.dashboard_sources import (
     Clock,
     ListNotUsableError,
@@ -1119,6 +1122,8 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         if switches is not None
         else None
     )
+    # What a person approved for each project (0078): its agents' brief, and the documents read for it.
+    setups = LaptopSetups(switches, library, clock=clock) if switches is not None else None
     asking = _asking(
         routes.chat,
         switches,
@@ -1132,6 +1137,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
             *(() if email_reads is None else (gated_tools(gate.chat_open, email_reads.tools_for),)),
         ),
         briefs=project_briefs(ns.briefs) if switches is not None else None,
+        approved_brief=setups.brief if setups is not None else None,
         clock=clock,
         workspaces=directory.all,  # tasks left at a stop are picked up at the next start
         phone=_task_phone(env, ns.ntfy_topic_env, transport, standby.may_send),
@@ -1227,7 +1233,7 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
     # once when a connection changes, so a GitHub connected on the page is read with no restart (G25).
     docs = _product_docs(
         listed_docs, directory, switches, github, wiring, clock=clock, transport=transport, meaning=meaning,
-        allowed=documents_open,
+        allowed=documents_open, approved=setups.documents if setups is not None else None,
     )  # fmt: skip
     # Our own listed documents, read at start and every 15 minutes, for the Board's chat only (F12 slice 2).
     company = (
@@ -1311,6 +1317,12 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         )
         if switches is not None and summaries is not None
         else None,
+        # A project set up with one approval: brief, documents, agents, schedules, cap, Board (0078)
+        setups=DashboardSetup(
+            setups.control, partial(_settings_zone, summaries), docs.wake if docs is not None else None
+        )
+        if setups is not None and summaries is not None
+        else None,
         # The Proposals tab's chain results: the Board reviewer's note, then Accept or Set aside (slice d)
         chain_results=DashboardChainResults(switches.chain_results) if switches is not None else None,
         # A project's "Board approvals" switch: the Board accepts routine chain results itself (ADR-051)
@@ -1388,8 +1400,13 @@ def _start(  # noqa: PLR0913, PLR0915  # the parsed options and the outside worl
         folders=laptop_folders,
         session=sign_in_gate,
         owner=switches.owner if switches is not None else None,  # who acts when nobody signs in
-        knowledge=LaptopKnowledge(switches.knowledge, listed_docs, meaning=meaning)
-        if switches is not None and listed_docs
+        knowledge=LaptopKnowledge(
+            switches.knowledge,
+            listed_docs,
+            meaning=meaning,
+            approved=setups.documents if setups is not None else None,
+        )
+        if switches is not None
         else None,
         folder_passages=folder_passages if chat is not None else None,
         company=LaptopCompanyKnowledge(switches.company_knowledge, meaning=meaning)
@@ -1493,6 +1510,7 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
     transport: httpx.AsyncBaseTransport | None,
     workspace_tools: WorkspaceTools | None = None,
     briefs: ProjectBriefs | None = None,
+    approved_brief: Callable[[WorkspaceRow], Awaitable[str | None]] | None = None,
     clock: Callable[[], datetime],
     workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
     phone: Phone | None = None,
@@ -1517,6 +1535,7 @@ def _asking(  # noqa: PLR0913  # the model, the database, the roles and what eac
         clock=clock,
         workspace_tools=workspace_tools,
         briefs=briefs,
+        approved_brief=approved_brief,
         workspaces=workspaces,
         phone=phone,
         chains=switches,  # agent chains hand work on from one step's task to the next (ADR-049 slice b)
@@ -1692,11 +1711,14 @@ def _product_docs(  # noqa: PLR0913  # the list, where it is kept, the keys, the
     transport: httpx.AsyncBaseTransport | None,
     meaning: Meaning | None,
     allowed: Callable[[], Awaitable[bool]],
+    approved: Approved | None = None,
 ) -> KnowledgeSync | None:
     """The product documents' job, woken by every connection change; ``None`` (said) if it cannot run."""
-    if not listed:
+    if not listed and approved is None:  # nothing to read, and no setup can be approved here
         return None
     if switches is None or not github.possible:
+        if not listed:
+            return None
         print(
             "dashboard: product documents are listed (--knowledge) but GitHub cannot be read on this run, "
             "so they were not loaded. Connect GitHub on Customize, Connectors (needs --switches and the "
@@ -1705,7 +1727,7 @@ def _product_docs(  # noqa: PLR0913  # the list, where it is kept, the keys, the
         return None
     docs = KnowledgeSync(
         listed, directory.all, switches.repos_in_use, switches.knowledge, keys=github, clock=clock,
-        transport=transport, meaning=meaning, allowed=allowed,
+        approved=approved, transport=transport, meaning=meaning, allowed=allowed,
     )  # fmt: skip
     if wiring is not None:
         wiring.on_change(docs.wake)

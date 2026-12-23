@@ -389,6 +389,24 @@ export const AgentSchedulesOut = z.strictObject({
   may_change: z.boolean(), // an admin's or the owner's
 });
 export type AgentSchedulesOut = z.infer<typeof AgentSchedulesOut>;
+// A project set up with one approval (migration 0078): the brief and documents a person approved, or null, and what
+// the person asking may do. Mirrors core/api/project_setup.py.
+export const SetupOut = z.strictObject({
+  connected: z.boolean(),
+  approved: z.strictObject({ brief: z.string(), documents: z.array(z.string()), set_at: time }).nullable(),
+  may_approve: z.boolean(),
+  may_board: z.boolean(), // the owner's alone
+  claude_key: z.boolean(), // the Board works with one
+  zone: z.string().nullable(),
+});
+export type SetupOut = z.infer<typeof SetupOut>;
+export interface ProjectSetupIn {
+  brief: string;
+  documents: string[];
+  agents: { role_id: string; schedule: AgentScheduleIn | null }[];
+  cap_minor: number;
+  board: boolean;
+}
 // The Board reviewer's note on a chain run's last step (ADR-049 slice d). It advises only: the owner or an admin
 // accepts the result or sets it aside. `summary` and `points` are a model's words: plain text only. `reason` is
 // our own plain words for `skipped` (a "review.*" code), set exactly when there is no verdict.
@@ -2320,6 +2338,12 @@ export const api = {
     sendJson("PUT", agentSchedulePath(slug, id), { schedule, credential }, AgentSchedulesOut),
   agentScheduleOptions: async (slug: string, id: string, schedule: AgentScheduleIn) =>
     (await postJson(`${agentSchedulePath(slug, id)}/options`, { schedule }, PasskeyOptions)).options,
+  // A project's whole setup, signed once: exactly this brief, these documents, agents, schedules, cap and the Board.
+  projectSetup: (slug: string) => getJson(`${workspacePath(slug)}/setup`, SetupOut),
+  approveSetup: (slug: string, setup: ProjectSetupIn, credential?: unknown) =>
+    sendJson("PUT", `${workspacePath(slug)}/setup`, { setup, credential }, SetupOut),
+  setupOptions: async (slug: string, setup: ProjectSetupIn) =>
+    (await postJson(`${workspacePath(slug)}/setup/options`, { setup }, PasskeyOptions)).options,
   // A chain's schedule (null clears it): signed like an edit, for exactly that time and those days.
   setChainSchedule: (slug: string, id: string, schedule: ChainSchedule | null, credential?: unknown) =>
     sendJson("PUT", `${chainPath(slug, id)}/schedule`, { schedule, credential }, ChainsOut),

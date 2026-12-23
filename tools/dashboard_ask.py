@@ -17,7 +17,8 @@ AU-2). A dashboard that stops while a task runs marks it failed
 (``task.interrupted``) at its next start, and picks up the tasks still queued.
 
 The agent first reads the brief of the workspace it was asked in, and only
-that one (``tools.dashboard_briefs``, ``--briefs``): what the project is, in our
+that one: the one a person approved in its setup (migration 0078), else its
+file's (``tools.dashboard_briefs``, ``--briefs``): what the project is, in our
 own words. Without one it works as before.
 
 Each task also leaves notes on its project's message board (ADR-049 slice a,
@@ -149,6 +150,7 @@ class LaptopAsk:
         clock: Callable[[], datetime],
         workspace_tools: WorkspaceTools | None = None,
         briefs: Callable[[str], str] | None = None,
+        approved_brief: Callable[[WorkspaceRow], Awaitable[str | None]] | None = None,
         workspaces: Callable[[], Sequence[WorkspaceRow]] | None = None,
         phone: Phone | None = None,
         chains: ChainData | None = None,
@@ -159,6 +161,7 @@ class LaptopAsk:
         self._product = product  # what the agent is told it is part of (white label); none: "this team"
         self._workspace_tools = workspace_tools  # a workspace's Our server folders (F18 slice 3b)
         self._briefs = briefs  # a workspace's brief by its slug ("" for none): ProjectBriefs in real use
+        self._approved_brief = approved_brief  # the one approved in its setup (0078), before any file
         self._switches = switches
         self._model = model
         self._library = library
@@ -302,12 +305,17 @@ class LaptopAsk:
         finally:
             self._running.pop(agent_id, None)
 
+    async def _brief(self, workspace: WorkspaceRow) -> str:
+        """The brief of the workspace asked in, never another's: the approved one, else its file's."""
+        approved = None if self._approved_brief is None else await self._approved_brief(workspace)
+        if approved is not None:
+            return approved
+        return "" if self._briefs is None else self._briefs(workspace.slug)
+
     async def _work(self, workspace: WorkspaceRow, tasks: AgentTasks, task: AgentTask) -> None:
         """Work one task as one run (its notes on the board around it), and keep how it ended."""
         role_id = await self._role_of(workspace, task.agent_id)
         name = self._title(role_id)
-        # The brief of the workspace asked in, which is the one the run below works in: never another's.
-        brief = "" if self._briefs is None else self._briefs(workspace.slug)
         board: WorkBoard | None = None
         opened: UUID | None = None  # the "started" note, which the last note answers
         try:
@@ -316,6 +324,7 @@ class LaptopAsk:
             if self.results is not None and task.again is not None:  # done again: the points to fix
                 handed = await self.results.handed(workspace, task)
             product = await self._product_name(workspace)
+            brief = await self._brief(workspace)
             work = ToolLoopWork(role_id, task.task, brief=brief, handed=handed, product=product)
             runner = await self._switches.runner(self._model, workspace_tools=self._workspace_tools)
             board = runner.work_board()

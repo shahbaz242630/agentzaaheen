@@ -136,6 +136,7 @@ from agentzaaheen.core.sdk.models import (
 )
 from agentzaaheen.core.sdk.pieces import PieceListener, heard, listening, pieces_to, restarted
 from agentzaaheen.core.sdk.repo_files import (
+    MAX_DOCUMENTS,
     MAX_FILE_BYTES,
     MAX_FILE_CHARS,
     MAX_PATHS,
@@ -219,6 +220,7 @@ __all__ = [
     "KNOWN_CODES",
     "LOG_EVENTS",
     "MAX_CODE_BYTES",
+    "MAX_DOCUMENTS",
     "MAX_FILE_BYTES",
     "MAX_FILE_CHARS",
     "MAX_LANGUAGES",
