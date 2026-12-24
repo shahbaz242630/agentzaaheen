@@ -66,9 +66,9 @@ _PIECES = (
 @pytest.mark.parametrize("start", ["", "<", "##", "system", "ignore "])
 def test_a_long_run_of_anything_is_read_quickly(start: str, piece: str) -> None:
     text = start + piece * MAX_SCANNED
-    began = time.perf_counter()
+    began = time.process_time()
     injection_signs(text)
-    assert time.perf_counter() - began < 1.0  # the slow patterns took 10 seconds and more
+    assert time.process_time() - began < 1.0  # the slow patterns took 10 seconds and more
 
 
 @pytest.mark.parametrize(
