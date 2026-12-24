@@ -34,7 +34,7 @@ const message = (s, one) =>
     one.state === "thinking" ? h("p.muted", null, h("span.pip", { "aria-hidden": "true" }), "Thinking") : h("p.words", { dir: "auto" }, plain(one.text) || (one.state === "failed" ? "No answer came. Ask again." : "")),
     one.state !== "thinking" && actionPart(s, one),
     one.sources?.length > 0 && h("p.sources", null, "From: ", one.sources.map((source, i) => [i > 0 && ", ", source.link ? button("link", "follow-link", plain(source.text), { id: `${source.link.kind}:${source.link.id ?? ""}` }) : plain(source.text)])),
-    one.by === "agent" && one.model && one.state !== "thinking" && h("p.sources", null, [plain(one.model), typeof one.seconds === "number" && seconds(one.seconds), typeof one.cost_usd === "number" && money(one.cost_usd)].filter(Boolean).join(", ")),
+    one.by === "agent" && one.model && one.state !== "thinking" && h("p.sources", null, [s.desk.fake_model ? "Scripted answer, not a real AI" : plain(one.model), typeof one.seconds === "number" && seconds(one.seconds), typeof one.cost_usd === "number" && money(one.cost_usd)].filter(Boolean).join(", ")),
   );
 
 function modelChoice(s) {
