@@ -56,7 +56,7 @@ class Settings(BaseModel):
     day_usd: float = Field(default=40.0, gt=0)  # days and months are counted in UTC
     month_usd: float = Field(default=150.0, gt=0)
     desk_calls: int = Field(default=200, ge=1)
-    visitor_usd: float = Field(default=10.0, gt=0)  # one address a day; an office may share one
+    visitor_usd: float = Field(default=4.0, gt=0)  # one address a day; an office may share one
     # Kept for the organisers' own login, inside the caps above. Only when the login file holds a second one.
     organiser_day_usd: float = Field(default=30.0, ge=0)
     organiser_month_usd: float = Field(default=110.0, ge=0)

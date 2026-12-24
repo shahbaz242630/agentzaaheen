@@ -84,7 +84,7 @@ configs:
       month_usd: 150
       desk_calls: 200
       typed_emails: 30
-      visitor_usd: 10
+      visitor_usd: 4
       visitor_desks: 8
       organiser_day_usd: 30
       organiser_month_usd: 110
