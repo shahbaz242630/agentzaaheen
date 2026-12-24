@@ -132,6 +132,7 @@ CONNECTIONS: tuple[Item, ...] = (
 
 WORKING_AREAS = tuple(item.id for item in AREAS if item.label == "works_now")
 WORKING_CONNECTIONS = tuple(item.id for item in CONNECTIONS if item.label == "works_now")
+LATER_AREAS = {item.id: item.label for item in AREAS if item.label != "works_now"}  # may be named, never run
 AREA_OF_JOB = {item.job: item.id for item in AREAS if item.job is not None}
 
 

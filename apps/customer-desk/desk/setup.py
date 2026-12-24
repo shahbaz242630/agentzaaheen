@@ -14,7 +14,7 @@ from typing import Any
 from desk import files
 from desk.config import MICRO, Settings
 from desk.limits import usage_of
-from desk.platform import AREA_OF_JOB, CONNECTIONS, WORKING_AREAS, WORKING_CONNECTIONS
+from desk.platform import AREA_OF_JOB, CONNECTIONS, LATER_AREAS, WORKING_AREAS, WORKING_CONNECTIONS
 from desk.store import Row, Tx, stamp
 
 PRICE_LIST = "price_list"  # on exactly when a file with prices is on the desk
@@ -97,7 +97,10 @@ def again(tx: Tx, desk_id: str) -> None:
 def scouted(
     tx: Tx, desk_id: str, result: dict[str, Any], areas: list[dict[str, str]], links: list[dict[str, str]]
 ) -> None:
-    """Keep what the scout found: it proposes the team and the connections; the owner decides on both."""
+    """Keep what the scout found: it proposes the team and the connections; the owner decides on both.
+
+    Areas that do not work here yet come inside ``result`` as ``suggested``: they are never in the team.
+    """
     _set_all(tx, desk_id, 0)
     tx.run("UPDATE team SET reason = ? WHERE desk_id = ?", NOTHING_FOUND, desk_id)
     for one in areas:
@@ -202,15 +205,27 @@ def shown(tx: Tx, desk_id: str, settings: Settings, scout: dict[str, Any]) -> di
     row, used = _row(tx, desk_id), usage_of(tx, desk_id)
     team = {r["area"]: r for r in tx.all("SELECT * FROM team WHERE desk_id = ?", desk_id)}
     links = {r["id"]: r for r in tx.all("SELECT * FROM connections WHERE desk_id = ?", desk_id)}
+    result = None if row["result"] is None else json.loads(row["result"])
+    suggested = [] if result is None else result.pop("suggested", [])
     has_prices = any(file["prices"] for file in files.all_of(tx, desk_id))
     why = ("reason", "quote", "file")
     return {
         "stage": row["stage"],
         "source": row["source"],
-        "scout": {**scout, "result": None if row["result"] is None else json.loads(row["result"])},
+        "scout": {**scout, "result": result},
         "team": [
             {"area": area, "on": bool(team[area]["is_on"]), **{key: team[area][key] for key in why}}
             for area in WORKING_AREAS
+        ],
+        "suggested": [
+            {
+                "area": one["id"],
+                "label": LATER_AREAS[one["id"]],
+                "reason": one["text"],
+                "quote": one["quote"],
+                "file": one["file"],
+            }
+            for one in suggested
         ],
         "team_approved_at": row["approved_at"],
         "connections": [

@@ -6,7 +6,9 @@ them there: what is not found is dropped and counted. So the page can show where
 statement comes from, and a guess cannot pass for a finding.
 
 What stands decides what comes next: which areas start switched on, and which connections are
-offered with a reason. If nothing says what the business is, it says so and asks for more.
+offered with a reason. An area that does not work in this demo yet may be named too, with its
+quote; it is kept apart from the team and can never be switched on. If nothing says what the
+business is, it says so and asks for more.
 """
 
 from __future__ import annotations
@@ -27,13 +29,17 @@ from desk.config import Settings
 from desk.limits import LimitError
 from desk.log import note
 from desk.model import Model, ModelError
-from desk.platform import WORKING_AREAS, WORKING_CONNECTIONS
+from desk.platform import LATER_AREAS, WORKING_AREAS, WORKING_CONNECTIONS
 from desk.store import Store, Tx
 from desk.words import cleaned, last_object, links_named, numbers_named, plain_text
 
 JOB = "scout"
 MAX_DOCUMENT, MAX_ALL = 4_000, 14_000  # characters shown to the model
 MIN_QUOTE = 8
+NO_WORKING_AREA = (
+    "Nothing you brought is work for the parts that run in this demo. "
+    "You can go on with the sample business to see them work."
+)
 _SHORT = 240
 
 ABOUT = """# Desert Rose Trading (made up for this demo)
@@ -62,7 +68,10 @@ class Statement(BaseModel):
 class AreaFound(Statement):
     """Why an area has work to do."""
 
-    area: Literal["customers", "website", "marketing", "analytics"]
+    area: Literal[
+        "customers", "website", "marketing", "analytics",
+        "code", "uptime", "social", "tenders", "live_pricing", "product_planning",
+    ]  # fmt: skip
 
 
 class ConnectionFound(Statement):
@@ -80,7 +89,7 @@ class Look(BaseModel):
     business: Statement | None
     runs_on: Annotated[list[Statement], Field(max_length=6)]
     needs: Annotated[list[Statement], Field(max_length=6)]
-    areas: Annotated[list[AreaFound], Field(max_length=4)]
+    areas: Annotated[list[AreaFound], Field(max_length=10)]
     connections: Annotated[list[ConnectionFound], Field(max_length=4)]
     missing: Annotated[list[Annotated[str, Field(max_length=400)]], Field(max_length=4)]
 
@@ -102,8 +111,12 @@ whose words are not there is thrown away, so state only what the documents show.
 to the owner. At most 5 "runs_on" and 5 "needs", the most important first.
 
 Areas: "customers" (emails from customers), "website" (links and prices on a website), "marketing" (news and
-posts), "analytics" (knowing what happened and what waits). Name an area only when a document shows work for
-it. Connections: "mailbox", "website", "orders", "price_list". Name one only when a document shows that the
+posts), "analytics" (knowing what happened and what waits), "code" (reviewing changes, builds, tests and
+releases of software), "uptime" (watching that a website, app or server answers, and its upkeep), "social"
+(social media and ads), "tenders" (quotations and tenders with a deadline), "live_pricing" (prices that change
+often, such as weekly or supplier prices), "product_planning" (wishes, plans and what to build next). Name an
+area only when a document shows work for it, each once. Say what the document shows, never what you will do.
+Connections: "mailbox", "website", "orders", "price_list". Name one only when a document shows that the
 business has it. "missing": what the owner could bring so that you could help more, in a few words each.
 If the documents do not show what the business is, answer "clear": false with "business": null, and say in
 "missing" what you need."""
@@ -201,6 +214,7 @@ class Findings:
 
     result: dict[str, Any]
     areas: list[dict[str, str]] = field(default_factory=list)
+    suggested: list[dict[str, str]] = field(default_factory=list)  # areas that do not work here yet
     connections: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -234,21 +248,25 @@ def checked(look: Look, documents: Sequence[Document]) -> Findings:
     stood = len(business) + len(runs_on) + len(needs) + len(areas) + len(links)
     clear = look.clear and bool(business)
     asked = [_short(one) for one in look.missing if not links_named(one)]
-    result = {
+    result: dict[str, Any] = {
         "clear": clear,
         "business": business[0][1] if clear else None,
         "runs_on": [plain for _, plain in runs_on] if clear else [],
         "needs": [plain for _, plain in needs] if clear else [],
         "missing": _help(documents, clear=clear, some=stood > 0) + asked,
         "dropped": said - stood,
+        "no_working_area": None,
     }
     if not clear:
         return Findings(result)
     by_area = {one.area: plain for one, plain in reversed(areas)}  # the first one said wins
+    if not any(name in by_area for name in WORKING_AREAS):
+        result["no_working_area"] = NO_WORKING_AREA
     by_link = {one.connection: plain for one, plain in reversed(links)}
     return Findings(
         result,
         [{"id": name, **by_area[name]} for name in WORKING_AREAS if name in by_area],
+        [{"id": name, **by_area[name]} for name in LATER_AREAS if name in by_area],
         [{"id": name, **by_link[name]} for name in WORKING_CONNECTIONS if name in by_link],
     )
 
@@ -342,5 +360,9 @@ class Scout:
             text = "I cannot tell what the business is from this. Bring me a little more."
             if clear:
                 text = f"I know what the business is. Areas with work to do: {len(found.areas)}."
+                if found.suggested:
+                    text += f" Areas that fit but do not work in this demo yet: {len(found.suggested)}."
             tx.job_step(desk_id, JOB, now, "decide", text, by="agent")
-            setup.scouted(tx, desk_id, found.result, found.areas, found.connections)
+            setup.scouted(
+                tx, desk_id, {**found.result, "suggested": found.suggested}, found.areas, found.connections
+            )
