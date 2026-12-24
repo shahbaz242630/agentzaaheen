@@ -32,6 +32,16 @@ EVENTS: Mapping[str, tuple[str, str, str]] = {
         "The agent stopped on the website, content or report job; the owner sees why on the page.",
         "Look up the code. limit.* means a spending cap was reached.",
     ),
+    "chat_stopped": (
+        "warning",
+        "The AI gave the chat no usable answer; the page says so.",
+        "Look up the code. Nothing to do unless it keeps happening.",
+    ),
+    "chat_crashed": (
+        "error",
+        "The chat met an error it did not expect. The page says that there is no answer.",
+        "This is a fault in the code: look up the error's type.",
+    ),
     "job_crashed": (
         "error",
         "The agent met an error it did not expect on a job. The job was marked failed.",

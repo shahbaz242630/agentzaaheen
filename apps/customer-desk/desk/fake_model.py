@@ -17,6 +17,7 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
+from desk.chat import SYSTEM as CHAT_SYSTEM
 from desk.content import SYSTEM as CONTENT_SYSTEM
 from desk.scout import SYSTEM as SCOUT_SYSTEM
 from desk.seed import SHOP
@@ -67,7 +68,9 @@ class FakeClaude(httpx.AsyncBaseTransport):
         messages = body["messages"]
         sorting = body["system"][0]["text"] == SORT_SYSTEM
         system = body["system"][0]["text"]
-        if system == SCOUT_SYSTEM:
+        if system == CHAT_SYSTEM:
+            answer = _chatted(messages[0]["content"])
+        elif system == SCOUT_SYSTEM:
             answer = _looked(messages[0]["content"])
         elif system == CONTENT_SYSTEM:
             answer = _POST
@@ -78,6 +81,31 @@ class FakeClaude(httpx.AsyncBaseTransport):
         usage = {"input_tokens": sent // 4, "output_tokens": len(text) // 4}
         reply = {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
         return httpx.Response(200, json=reply)
+
+
+def _chatted(asked: str) -> Mapping[str, object]:
+    """Three questions the scripted chat knows, and one wish."""
+    wish = plain_text(asked.rpartition("The owner says now:")[2])
+    cost = re.search(r"cost (USD [\d.]+|less than USD [\d.]+)", asked)
+    if "cost" in wish and cost:
+        return {"do": "answer", "text": f"The work so far cost {cost[1]}.", "used": ["cost"]}
+    if "bank" in wish:
+        text = (
+            "It speaks of money and of a new bank account. Such an email always goes to you, without a draft."
+        )
+        return {"do": "answer", "text": text, "used": ["email:1"]}
+    if "first" in wish:
+        text = "The email at the top was left to you. Look at that one first."
+        return {
+            "do": "open",
+            "screen": "customers",
+            "item": "email:1",
+            "text": text,
+            "used": ["email:1", "inbox"],
+        }
+    if "run" in wish or "start" in wish:
+        return {"do": "start", "job": "everything", "text": "I am starting the work now.", "used": []}
+    return {"do": "answer", "text": "This is a scripted answer: I only know a few questions.", "used": []}
 
 
 def _looked(documents: str) -> Mapping[str, object]:
