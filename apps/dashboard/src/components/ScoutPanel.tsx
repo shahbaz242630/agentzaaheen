@@ -441,7 +441,11 @@ function Advice({ report, finishedAt, roles, given, busy, canAsk, onAsk, slug, n
               );
             })}
           </ul>
-          {matching.length === 0 && <p className="text-[13px] text-muted">No role matches "{find.trim()}".</p>}
+          {matching.length === 0 && (
+            <p className="text-[13px] text-muted">
+              {query === "" ? "The scout already recommends every role in the library." : `No role matches "${find.trim()}".`}
+            </p>
+          )}
           {!showAll && query === "" && matching.length > LIBRARY_SHOWN && (
             <button
               type="button"

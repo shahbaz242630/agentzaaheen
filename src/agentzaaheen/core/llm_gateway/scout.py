@@ -166,11 +166,14 @@ Answer with ONE JSON object and nothing else, in this shape:
 Give one entry in "roles" for every role in the list.
 Name files only under "extra_providers", exactly as written in the repository listing.
 The brief is read by the people and agents who work on this product, and they may know nothing else about it.
-"problem" is the reason the product exists: the situation somebody is in when they need it, as the product
-documents tell it. "what" says how the product answers that. Someone who reads only the brief must be able
-to tell it from every similar product. Product documents say this best,
-better than the README or the file names. Name the first market or group it is for, if it says so, and what it
-says it is NOT. "does" holds four to six things its users can do, the most important first.
+"problem" is the reason the product exists: the situation somebody is in when they need it, as the
+product documents or its own website tell it. It is about the product's customers, never about the
+people who build it: notes on how to install, test, deploy or watch the code say nothing about it. If
+the repository does not say it, write "". "what" says how the product answers that. Someone who reads
+only the brief must be able to tell it from every similar product. Product documents and the website's
+own words say this best, better than the README or the file names. Name the first market or group it is
+for, if it says so, and what it says it is NOT. "does" holds four to six things its users can do, the
+most important first.
 Describe the product, never the code, and leave out ("") anything the repository does not say.
 Keep the whole answer short."""
 

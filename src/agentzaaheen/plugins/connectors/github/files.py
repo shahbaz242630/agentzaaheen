@@ -114,7 +114,9 @@ class GitHubFiles:
             text = await _text(self._http, self._repo, path, branch)
             if text is None:
                 continue  # not text (an image, a binary): skipped, not guessed
-            files.append(room.take(path, text))
+            kept = room.take(path, text)
+            if kept.text:  # a page that only puts other parts together has no words of its own
+                files.append(kept)
         return files
 
 

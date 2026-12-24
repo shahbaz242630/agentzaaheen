@@ -32,6 +32,7 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
 from agentzaaheen.core.sdk.code import REPO_PATTERN
 from agentzaaheen.core.sdk.docs import doc_words, is_doc
+from agentzaaheen.core.sdk.site_words import is_site_file, pick_site_files, site_words
 
 _BRANCH = r"^[A-Za-z0-9._/-]{1,255}$"  # as in RepoHealth
 _PLAIN = re.compile(r"[^\x00-\x1f\x7f\\]{1,400}")
@@ -56,7 +57,8 @@ _SECRET_FOLDERS = frozenset(
 )
 
 # The order the scout reads in: what the project says it is (the README, then its product documents: a README
-# is often only how to start the code), what it is built from, files whose names point
+# is often only how to start the code; then its website's own words), what it is built from, files whose
+# names point
 # to money or measuring (where the business roles are decided), how it ships, and last the guides for people
 # who change the code: they are long and say little about the product.
 _ABOUT = ("README", "README.*")
@@ -114,7 +116,8 @@ _BLOG = re.compile(r"(?:^|/)(?:blogs?|posts?|news|articles?)(?:/|$)", re.IGNOREC
 _INTERNAL_DOC = re.compile(
     r"(?:^|[^a-z])(?:hand-?offs?|internal|security|threat|incidents?|archive|changelog|contributing|licen[cs]e"
     r"|todo|adr|decisions?|runbooks?|tests?|fixtures?|templates?|vendor|third[-_ ]?party"
-    r"|code[-_ ]of[-_ ]conduct|audits?|plans?|skills?|layouts?|components?|crates|packages)(?:[^a-z]|$)",
+    r"|code[-_ ]of[-_ ]conduct|audits?|plans?|rules|skills?|layouts?|components?|crates"
+    r"|packages)(?:[^a-z]|$)",
     re.IGNORECASE,
 )
 
@@ -198,7 +201,7 @@ class ReadingRoom:
 
     def take(self, path: str, text: str) -> RepoFile:
         """The start of the file, as much as there is room for (a website page: its words only)."""
-        words = doc_words(path, text)
+        words = site_words(text) if is_site_file(path) else doc_words(path, text)
         keep = self.left(path)
         kept = words[:keep]
         self._room -= len(kept)
@@ -233,6 +236,7 @@ def pick_files(paths: Sequence[str]) -> list[str]:
 
     take(p for p in by_depth if p.count("/") == 0 and _named(p, _ABOUT))
     take((p for p in pick_documents(paths) if p not in picked), _MAX_PRODUCT_DOCS)
+    take(pick_site_files(usable))  # often the only place a product says what it is
     manifests = [p for p in by_depth if p.count("/") <= _MANIFEST_DEPTH and _named(p, _MANIFESTS)]
     take(manifests, _FIRST_MANIFESTS)
     take(
