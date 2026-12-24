@@ -6,6 +6,7 @@ the facts and in the customer's own email.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -202,3 +203,15 @@ def links_named(text: str) -> set[str]:
 def cleaned(text: str) -> str:
     """Typed text without control characters (new lines and tabs stay)."""
     return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Co"})
+
+
+def last_object(text: str) -> str:
+    """The last JSON object in ``text`` (the model sometimes writes a line before it), or ``text`` itself."""
+    decoder, place, found = json.JSONDecoder(), 0, text
+    while (start := text.find("{", place)) >= 0:
+        try:
+            _, place = decoder.raw_decode(text, start)
+            found = text[start:place]
+        except (ValueError, RecursionError):
+            place = start + 1
+    return found

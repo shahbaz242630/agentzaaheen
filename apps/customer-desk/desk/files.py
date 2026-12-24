@@ -260,3 +260,14 @@ def search(tx: Tx, desk_id: str, query: str) -> list[Found]:
             if score:
                 scored.append((score, Found(f"file:{number}:{place}", text, offer)))
     return [found for _, found in sorted(scored, key=lambda pair: -pair[0])[:MAX_FOUND]]
+
+
+def first_lines(tx: Tx, desk_id: str, most: int) -> list[Found]:
+    """The first lines of this desk's files, a fair share of each, with the same ids as a search gives."""
+    kept = all_of(tx, desk_id)
+    share = most // max(1, len(kept))
+    return [
+        Found(f"file:{number}:{place}", text, offer)
+        for number, row in enumerate(kept, start=1)
+        for place, text, offer in _lines(row)[:share]
+    ]

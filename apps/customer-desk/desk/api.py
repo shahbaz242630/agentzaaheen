@@ -17,19 +17,21 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from starlette.types import ASGIApp
 
-from desk import approvals, files, lessons, rules, seed, view
+from agentzaaheen.core.sdk.injection import injection_signs
+from desk import approvals, files, lessons, rules, seed, site, view
 from desk.agent import Agent
 from desk.config import SecretMissingError, Settings, read_login
+from desk.content import Writer
 from desk.guard import VISITOR_KEY, Guard
 from desk.host import ModelHost, host_for
 from desk.limits import LIMIT_UNAVAILABLE, Budget, Counter, LimitError, total_micro
@@ -37,6 +39,7 @@ from desk.log import note
 from desk.model import Model
 from desk.runner import BusyError, Runner
 from desk.sessions import COOKIE, Desks, DesksFullError, Login, login_ok
+from desk.shift import ALL_JOBS, Job, Plan, Shift
 from desk.store import Store
 from desk.words import cleaned
 
@@ -63,9 +66,19 @@ class LoginBody(_Body):
 
 
 class RunBody(_Body):
-    """One email, or all new ones."""
+    """The whole shift, one job, or one email."""
 
     email_id: str | None = Field(default=None, max_length=64)
+    job: Job | None = None
+    topic: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _one_wish(self) -> Self:
+        if self.email_id is not None and self.job is not None:
+            raise ValueError("a job or an email, not both")
+        if self.topic is not None and (self.job != "content" or injection_signs(self.topic)):
+            raise ValueError("a topic is for the content job, in plain words")
+        return self
 
 
 class EditBody(_Body):
@@ -184,6 +197,7 @@ def _desk_routes(app: FastAPI) -> None:
                 world.settings,
                 model=_model_of(world),
                 running=world.runner.running(mine),
+                job=world.runner.job(mine),
                 fake_model=world.fake_model,
             )
 
@@ -204,27 +218,55 @@ def _desk_routes(app: FastAPI) -> None:
         )
 
     @app.post("/api/run", status_code=202)
-    async def run(mine: Mine, world: W, body: RunBody | None = None) -> dict[str, int]:
+    async def run(mine: Mine, world: W, body: RunBody | None = None) -> dict[str, Any]:
+        wish = body or RunBody()
         if world.runner.running(mine):
             raise HTTPException(409, BusyError.code)
-        wanted = None if body is None else body.email_id
+        jobs: tuple[Job, ...] = ALL_JOBS
+        if wish.email_id is not None:
+            jobs = ("inbox",)
+        elif wish.job is not None:
+            jobs = (wish.job,)
+        ids = _emails_to_do(world, mine, wish.email_id) if "inbox" in jobs else []
+        if {"inbox", "content"} & set(jobs):  # the website and the report need no model
+            world.model.check(mine)
+        if jobs == ("inbox",) and not ids:
+            return {"emails": 0, "jobs": []}
+        topic = cleaned(wish.topic or "").strip() or None
+        world.runner.start(mine, Plan(jobs, ids, topic=topic))
+        _touch(world, mine)
+        return {"emails": len(ids), "jobs": list(jobs)}
+
+
+def _emails_to_do(world: World, desk_id: str, wanted: str | None) -> list[str]:
+    with world.store.tx() as tx:
+        if wanted is None:
+            rows = tx.all(
+                "SELECT id FROM emails WHERE desk_id = ? AND state IN ('new', 'failed') ORDER BY place DESC",
+                desk_id,
+            )
+        else:
+            rows = tx.all("SELECT id FROM emails WHERE desk_id = ? AND id = ?", desk_id, wanted)
+            if not rows:
+                raise HTTPException(404, lessons.EMAIL_UNKNOWN)
+    return [row["id"] for row in rows]
+
+
+def _shop_routes(app: FastAPI) -> None:
+    """The made-up website of the caller's own desk (``site``)."""
+
+    @app.get(site.STYLE_PATH)
+    async def style() -> Response:
+        return Response(site.STYLE, media_type="text/css")
+
+    @app.get("/shop/{path:path}")
+    async def page(path: str, request: Request, world: W) -> HTMLResponse:
+        desk_id = world.desks.find(request.cookies.get(COOKIE))
+        if desk_id is None:
+            return HTMLResponse(site.signed_out(), status_code=401)
         with world.store.tx() as tx:
-            if wanted is None:
-                rows = tx.all(
-                    "SELECT id FROM emails WHERE desk_id = ? AND state IN ('new', 'failed') "
-                    "ORDER BY place DESC",
-                    mine,
-                )
-            else:
-                rows = tx.all("SELECT id FROM emails WHERE desk_id = ? AND id = ?", mine, wanted)
-                if not rows:
-                    raise HTTPException(404, lessons.EMAIL_UNKNOWN)
-        world.model.check(mine)
-        ids = [row["id"] for row in rows]
-        if ids:
-            world.runner.start(mine, ids)
-            _touch(world, mine)
-        return {"emails": len(ids)}
+            status, html = site.answer(tx, desk_id, site.ROOT + path)
+        return HTMLResponse(html, status_code=status)
 
 
 def _work_routes(app: FastAPI) -> None:
@@ -279,7 +321,7 @@ def _work_routes(app: FastAPI) -> None:
         if not rules.may_prepare(email):
             raise HTTPException(409, "email.not_preparable")
         world.model.check(mine)
-        world.runner.start(mine, [email_id], prepare=True)
+        world.runner.start(mine, Plan(("inbox",), [email_id], prepare=True))
         _touch(world, mine)
 
     @app.post("/api/emails/{email_id}/not-important", status_code=204)
@@ -435,12 +477,17 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
         model = Model(settings, budget, host or host_for(settings, key=key, transport=transport))
         agent = Agent(store, model, settings, clock, monotonic)
 
+        shift = Shift(
+            agent, Writer(store, model, settings, clock), store,
+            emails_at_once=settings.at_once(settings.emails_at_once), clock=clock, monotonic=monotonic,
+        )  # fmt: skip
+
         def ended(desk_id: str) -> None:
             with store.tx() as tx:
                 tx.touch(desk_id)
 
         world = World(
-            settings, store, model, Runner(agent, settings.at_once(settings.emails_at_once), ended),
+            settings, store, model, Runner(shift, ended),
             Desks(store, settings, clock), login or partial(read_login, settings),
             Counter(settings.login_tries, settings.login_minutes * 60, monotonic),
             clock, fake_model, {},
@@ -469,6 +516,7 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
     _desk_routes(app)
     _work_routes(app)
     _file_routes(app)
+    _shop_routes(app)
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST"], include_in_schema=False)
     async def unknown(rest: str) -> None:

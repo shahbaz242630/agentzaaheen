@@ -27,6 +27,16 @@ EVENTS: Mapping[str, tuple[str, str, str]] = {
         "The agent stopped on one email; the owner sees why on the card.",
         "Look up the code. limit.* means a spending cap was reached.",
     ),
+    "job_stopped": (
+        "warning",
+        "The agent stopped on the website, content or report job; the owner sees why on the page.",
+        "Look up the code. limit.* means a spending cap was reached.",
+    ),
+    "job_crashed": (
+        "error",
+        "The agent met an error it did not expect on a job. The job was marked failed.",
+        "This is a fault in the code: look up the error's type.",
+    ),
     "email_crashed": (
         "error",
         "The agent met an error it did not expect on one email. The email was marked failed.",

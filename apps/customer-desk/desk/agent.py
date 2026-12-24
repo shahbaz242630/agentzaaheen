@@ -45,7 +45,7 @@ from desk.limits import LimitError
 from desk.log import note
 from desk.model import Model, ModelError
 from desk.store import Row, Store, Tx
-from desk.words import amounts_named, cleaned, day_text, prices_named
+from desk.words import amounts_named, cleaned, day_text, last_object, prices_named
 
 MAX_LOOKUPS = 3
 MAX_TURNS = MAX_LOOKUPS + 2  # each lookup its own turn, the draft, and one retry
@@ -191,18 +191,6 @@ class _Work:
     facts: list[Fact] = field(default_factory=list)
     orders: list[Order] = field(default_factory=list)
     lookups: int = 0
-
-
-def last_object(text: str) -> str:
-    """The last JSON object in ``text`` (the model sometimes writes a line before it), or ``text`` itself."""
-    decoder, place, found = json.JSONDecoder(), 0, text
-    while (start := text.find("{", place)) >= 0:
-        try:
-            _, place = decoder.raw_decode(text, start)
-            found = text[start:place]
-        except (ValueError, RecursionError):
-            place = start + 1
-    return found
 
 
 def _why(rules: RuleVerdict, model: ModelVerdict | None) -> list[str]:

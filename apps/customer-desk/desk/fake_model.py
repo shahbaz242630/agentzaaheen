@@ -17,6 +17,7 @@ import httpx
 from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
+from desk.content import SYSTEM as CONTENT_SYSTEM
 from desk.seed import SHOP
 from desk.words import plain_text
 
@@ -32,6 +33,18 @@ _TOPICS = {
     "open on": "opening hours",
     "return": "returns",
     "deliver": "delivery",
+}
+
+
+_POST: Mapping[str, object] = {
+    "title": "A present, wrapped for you",
+    "text": (
+        "Looking for a present? We have incense burners, candles, lamps, ceramics and gift boxes of dates. "
+        "Gift wrap and a handwritten card are free on request. Come and see us from Monday to "
+        "Saturday, 9:00 to "
+        "18:00, or order and we bring it to you."
+    ),
+    "facts_used": ["policy:gifts", "policy:products", "policy:opening hours"],
 }
 
 
@@ -52,7 +65,11 @@ class FakeClaude(httpx.AsyncBaseTransport):
         await asyncio.sleep(self._pause)
         messages = body["messages"]
         sorting = body["system"][0]["text"] == SORT_SYSTEM
-        answer = _sorted(messages[0]["content"]) if sorting else _next(messages)
+        system = body["system"][0]["text"]
+        if system == CONTENT_SYSTEM:
+            answer = _POST
+        else:
+            answer = _sorted(messages[0]["content"]) if sorting else _next(messages)
         text = json.dumps(answer)
         sent = sum(len(m["content"]) for m in messages) + len(body["system"][0]["text"])
         usage = {"input_tokens": sent // 4, "output_tokens": len(text) // 4}
