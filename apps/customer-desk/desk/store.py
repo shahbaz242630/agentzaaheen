@@ -1,0 +1,218 @@
+"""The SQLite file: every desk's data and the spend totals.
+
+Rules kept here, below every route:
+
+- **One desk only.** Every read and write of a desk's data takes the desk's id and
+  puts it in the SQL. An id of another desk's row finds nothing.
+- **Nothing leaves without approval.** Two triggers refuse a row in ``outbox``, or a
+  change to an order, that does not point at an approved proposal of the same desk
+  with the same digest; one proposal can be sent once (``UNIQUE``).
+- **Spend outlives desks.** ``spend`` has no link to ``desks``: deleting a desk gives
+  no money back.
+
+One process uses the file; a lock keeps its threads apart, and each change is one
+``BEGIN IMMEDIATE`` transaction, so a second process could not break the totals either.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+type Row = sqlite3.Row
+type Value = str | int | float | None
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS desks (
+    id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, ends_at TEXT NOT NULL,
+    typed INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE TABLE IF NOT EXISTS emails (
+    id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, place INTEGER NOT NULL,
+    from_name TEXT NOT NULL, sender TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+    headers TEXT NOT NULL DEFAULT '{}', received_at TEXT NOT NULL, source TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new', level TEXT, category TEXT NOT NULL DEFAULT '',
+    why TEXT NOT NULL DEFAULT '[]', seconds REAL, cost_micro INTEGER NOT NULL DEFAULT 0,
+    not_important INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS emails_desk ON emails (desk_id, place);
+CREATE TABLE IF NOT EXISTS steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
+    email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE, at TEXT NOT NULL, kind TEXT NOT NULL,
+    text TEXT NOT NULL, by TEXT NOT NULL, detail TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS steps_desk ON steps (desk_id, id);
+CREATE TABLE IF NOT EXISTS orders (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, number TEXT NOT NULL, owner TEXT NOT NULL,
+    customer TEXT NOT NULL, item TEXT NOT NULL, size TEXT NOT NULL, sizes TEXT NOT NULL,
+    delivery_day TEXT NOT NULL, status TEXT NOT NULL, returns TEXT NOT NULL, proposal_id TEXT,
+    PRIMARY KEY (desk_id, number)
+) STRICT;
+CREATE TABLE IF NOT EXISTS proposals (
+    id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
+    email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
+    recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, action TEXT, action_order TEXT,
+    facts TEXT NOT NULL, digest TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'approved', 'turned_down'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS proposals_email ON proposals (desk_id, email_id);
+CREATE TABLE IF NOT EXISTS outbox (
+    id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
+    email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
+    proposal_id TEXT NOT NULL UNIQUE REFERENCES proposals(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL, recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+    sent_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS lessons (
+    id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, sender TEXT NOT NULL,
+    text TEXT NOT NULL, evidence TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'proposed'
+    CHECK (state IN ('proposed', 'active', 'off')), used INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (desk_id, sender)
+) STRICT;
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
+    at TEXT NOT NULL, by TEXT NOT NULL, text TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS history_desk ON history (desk_id, id);
+CREATE TABLE IF NOT EXISTS spend (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL, day TEXT NOT NULL,
+    reserved_micro INTEGER NOT NULL CHECK (reserved_micro > 0 OR note = 'own server'),
+    settled_micro INTEGER CHECK (settled_micro >= 0), note TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX IF NOT EXISTS spend_desk ON spend (desk_id);
+CREATE INDEX IF NOT EXISTS spend_day ON spend (day);
+CREATE TABLE IF NOT EXISTS spend_warned (
+    period TEXT NOT NULL, percent INTEGER NOT NULL, PRIMARY KEY (period, percent)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS outbox_needs_approval BEFORE INSERT ON outbox
+WHEN NOT EXISTS (
+    SELECT 1 FROM proposals p WHERE p.id = NEW.proposal_id AND p.desk_id = NEW.desk_id
+    AND p.email_id = NEW.email_id AND p.state = 'approved' AND p.digest = NEW.digest
+    AND p.recipient = NEW.recipient AND p.subject = NEW.subject AND p.body = NEW.body)
+BEGIN SELECT RAISE(ABORT, 'send.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS outbox_is_final BEFORE UPDATE ON outbox
+BEGIN SELECT RAISE(ABORT, 'send.final'); END;
+CREATE TRIGGER IF NOT EXISTS orders_need_approval BEFORE UPDATE ON orders
+WHEN NEW.proposal_id IS NULL OR NEW.proposal_id IS OLD.proposal_id OR NOT EXISTS (
+    SELECT 1 FROM proposals p WHERE p.id = NEW.proposal_id AND p.desk_id = NEW.desk_id
+    AND p.state = 'approved' AND p.action_order = NEW.number
+    AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.proposal_id = p.id))
+BEGIN SELECT RAISE(ABORT, 'act.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS proposals_closed_stay_closed BEFORE UPDATE ON proposals
+WHEN OLD.state != 'open'
+BEGIN SELECT RAISE(ABORT, 'proposal.used'); END;
+"""
+
+
+class Tx:
+    """One open transaction: run SQL, read rows. Only :meth:`Store.tx` makes one."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+
+    def run(self, sql: str, *values: Value) -> int:
+        """Run one statement; how many rows it changed."""
+        return self._connection.execute(sql, values).rowcount
+
+    def one(self, sql: str, *values: Value) -> Row | None:
+        """The first row, or ``None``."""
+        row: Row | None = self._connection.execute(sql, values).fetchone()
+        return row
+
+    def all(self, sql: str, *values: Value) -> Sequence[Row]:
+        """Every row."""
+        return self._connection.execute(sql, values).fetchall()
+
+    def number(self, sql: str, *values: Value) -> int:
+        """The one whole number a query gives."""
+        row = self.one(sql, *values)
+        return 0 if row is None or row[0] is None else int(row[0])
+
+    def history(self, desk_id: str, at: datetime, by: str, text: str) -> None:
+        """Add one line to a desk's history and tell its page that something changed."""
+        self.run(
+            "INSERT INTO history (desk_id, at, by, text) VALUES (?, ?, ?, ?)", desk_id, stamp(at), by, text
+        )
+        self.touch(desk_id)
+
+    def step(  # noqa: PLR0913  # one field each
+        self,
+        desk_id: str,
+        email_id: str,
+        at: datetime,
+        kind: str,
+        text: str,
+        *,
+        by: str,
+        detail: str | None = None,
+    ) -> None:
+        """Add one visible step to an email, and the same line to the history."""
+        found = self.one("SELECT subject FROM emails WHERE id = ? AND desk_id = ?", email_id, desk_id)
+        if found is None:  # the desk was started again meanwhile
+            return
+        self.run(
+            "INSERT INTO steps (desk_id, email_id, at, kind, text, by, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            desk_id, email_id, stamp(at), kind, text, by, detail,
+        )  # fmt: skip
+        self.history(desk_id, at, by, f"{found['subject'][:80]}: {text}")
+
+    def touch(self, desk_id: str) -> None:
+        """Move the desk's version on, so its page reads it again."""
+        self.run("UPDATE desks SET version = version + 1 WHERE id = ?", desk_id)
+
+
+class Store:
+    """The open file. ``:memory:`` works too (tests, the evaluation)."""
+
+    def __init__(self, path: Path | str) -> None:
+        self._lock = threading.RLock()
+        self._open = False
+        self._connection = sqlite3.connect(path, timeout=2.0, isolation_level=None, check_same_thread=False)
+        self._connection.row_factory = sqlite3.Row
+        for pragma in ("journal_mode = WAL", "synchronous = FULL", "foreign_keys = ON", "secure_delete = ON"):
+            self._connection.execute(f"PRAGMA {pragma}")
+        self._connection.executescript(_SCHEMA)
+
+    @contextmanager
+    def tx(self) -> Iterator[Tx]:
+        """One transaction: all of it is kept, or none of it. Never open one inside another."""
+        with self._lock:
+            if self._open:
+                raise RuntimeError("a transaction is already open")
+            self._connection.execute("BEGIN IMMEDIATE")
+            self._open = True
+            try:
+                yield Tx(self._connection)
+            except BaseException:
+                self._connection.execute("ROLLBACK")
+                raise
+            else:
+                self._connection.execute("COMMIT")
+            finally:
+                self._open = False
+
+    def recover(self) -> None:
+        """After a restart no agent is at work: emails left half done go back to "new"."""
+        with self.tx() as tx:
+            tx.run("UPDATE emails SET state = 'new' WHERE state = 'working'")
+
+    def close(self) -> None:
+        """Close the file."""
+        with self._lock:
+            self._connection.close()
+
+
+def stamp(at: datetime) -> str:
+    """A time as stored and shown: ISO 8601 with its zone."""
+    return at.isoformat(timespec="milliseconds")
+
+
+def strings(text: str) -> list[str]:
+    """A stored JSON list of strings."""
+    return [str(item) for item in json.loads(text)]

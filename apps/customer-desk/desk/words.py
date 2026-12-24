@@ -1,0 +1,176 @@
+"""Finding days, numbers, prices, links and order numbers in a text, in English and Arabic.
+
+Pure functions. The checks compare what they find in a draft with what they find in
+the facts and in the customer's own email.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable
+from datetime import date, timedelta, timezone
+
+SHOP_ZONE = timezone(timedelta(hours=4))  # Dubai: no clock changes
+
+_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_DAYS_AR = ("الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد")
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")  # fmt: skip
+_MONTHS_AR = ("يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر",
+              "نوفمبر", "ديسمبر")  # fmt: skip
+_NUMBER_WORDS = {
+    word: number
+    for number, word in enumerate(
+        ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+         "thirteen",
+         "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"),
+        start=2,
+    )
+} | {"thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+     "hundred": 100, "thousand": 1000}  # fmt: skip
+
+
+def plain_text(text: str) -> str:
+    """One spelling for the same text: compatibility forms joined, invisible marks out, lower case."""
+    joined = unicodedata.normalize("NFKC", text)
+    return "".join(c for c in joined if unicodedata.category(c) != "Cf").lower()
+
+
+def _names(english: Iterable[str], arabic: Iterable[str]) -> dict[str, int]:
+    names: dict[str, int] = {}
+    for place, name in enumerate(english):
+        names[name] = names[name[:3]] = place
+    names |= {plain_text(name): place for place, name in enumerate(arabic)}
+    return names
+
+
+_DAY_OF = _names(_DAYS, _DAYS_AR) | {"tues": 1, "weds": 2, "thur": 3, "thurs": 3, "الاحد": 6, "الاربعاء": 2}
+_MONTH_OF = _names(_MONTHS, _MONTHS_AR) | {"sept": 8, "ابريل": 3, "اغسطس": 7, "اكتوبر": 9}
+_ANY_DAY = "|".join(sorted(map(re.escape, _DAY_OF), key=len, reverse=True))
+_ANY_MONTH = "|".join(sorted(map(re.escape, _MONTH_OF), key=len, reverse=True))
+_ISO = re.compile(r"\b(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})\b")
+_SLASHED = re.compile(
+    r"\b(?P<a>\d{1,2})[/.](?P<b>\d{1,2})[/.](?P<y>\d{4}|\d{2})\b|\b(?P<c>\d{1,2})/(?P<e>\d{1,2})\b"
+)
+_DAY_MONTH = re.compile(rf"\b(?P<d>\d{{1,2}})(?:st|nd|rd|th)?(?: of)? (?P<m>{_ANY_MONTH})\b")
+_MONTH_DAY = re.compile(rf"\b(?P<m>{_ANY_MONTH})\.? (?P<d>\d{{1,2}})(?:st|nd|rd|th)?\b(?!:)")
+_WEEKDAY = re.compile(rf"\b(?P<w>{_ANY_DAY})s?\b")
+_WEEKDAY_DATE = re.compile(
+    rf"\b(?P<w>{_ANY_DAY})\b[,.]?(?: the)? (?P<d>\d{{1,2}})(?:st|nd|rd|th)?(?: of)? (?P<m>{_ANY_MONTH})\b"
+)
+_TOMORROW = re.compile(r"\btomorrow\b|غدا")
+_LOOSE_DAY = re.compile(r"\b(tomorrow|tonight|next week|this week|this weekend|next month)\b|(غدا|بكرة)")
+_ORDER = re.compile(r"\bdr[- ]?(\d+)\b")
+_TIME = re.compile(r"\b(\d{1,2}):(\d{2})\b")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_NUMBER_WORD = re.compile(rf"\b({'|'.join(sorted(_NUMBER_WORDS, key=len, reverse=True))})\b")
+_CURRENCY = r"(?:aed|usd|eur|gbp|dhs?|dirhams?|dollars?|euros?|pounds?|دراهم|درهم|[$€£])"
+_PRICE = re.compile(rf"{_CURRENCY}\s?(\d+(?:[.,]\d+)*)|(\d+(?:[.,]\d+)*)\s?{_CURRENCY}(?!\w)")
+_LINK = re.compile(
+    r"(?:https?://|www\.)[^\s<>()]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|"
+    r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|ae|io|co|shop|store|info|biz|example|me|ly|link|app)\b(?:/\S*)?"
+)
+
+
+def day_text(day: date) -> str:
+    """A day for people: ``Thursday 31 December 2026``."""
+    return f"{_DAYS[day.weekday()].capitalize()} {day.day} {_MONTHS[day.month - 1].capitalize()} {day.year}"
+
+
+def days_named(text: str) -> set[tuple[int, int]]:
+    """Every (month, day) written in ``text``. ``3/4`` counts both ways round."""
+    return _take_days(plain_text(text))[0]
+
+
+def _take_days(text: str) -> tuple[set[tuple[int, int]], str]:
+    """The days in a plain text, and the text without them (a year stays, to be checked as a number)."""
+    found: set[tuple[int, int]] = set()
+
+    def iso(m: re.Match[str]) -> str:
+        found.add((int(m["m"]), int(m["d"])))
+        return f" {m['y']} "
+
+    def slashed(m: re.Match[str]) -> str:
+        first, second = int(m["a"] or m["c"]), int(m["b"] or m["e"])
+        found.update({(first, second), (second, first)})
+        return f" {m['y'] or ''} "
+
+    def named(m: re.Match[str]) -> str:
+        found.add((_MONTH_OF[m["m"]] + 1, int(m["d"])))
+        return " "
+
+    text = _SLASHED.sub(slashed, _ISO.sub(iso, text))
+    return found, _MONTH_DAY.sub(named, _DAY_MONTH.sub(named, text))
+
+
+def weekdays_named(text: str) -> set[int]:
+    """Every weekday named in ``text`` (Monday is 0). "sat", "sun" and "wed" count only as "on sat"."""
+    plain = plain_text(text)
+    return {
+        _DAY_OF[m["w"]]
+        for m in _WEEKDAY.finditer(plain)
+        if m["w"] not in {"sat", "sun", "wed"} or re.search(r"\b(?:on|this|next|by)\s$", plain[: m.start()])
+    }
+
+
+def wrong_weekday(text: str, today: date) -> bool:
+    """Whether ``text`` joins a weekday to a date that is another weekday ("Monday 31 December")."""
+    for m in _WEEKDAY_DATE.finditer(plain_text(text)):
+        options = []
+        for year in (today.year - 1, today.year, today.year + 1):
+            try:
+                options.append(date(year, _MONTH_OF[m["m"]] + 1, int(m["d"])))
+            except ValueError:
+                continue
+        nearest = min(options, key=lambda d: abs(d - today), default=None)
+        if nearest is None or nearest.weekday() != _DAY_OF[m["w"]]:
+            return True
+    return False
+
+
+def tomorrow_named(text: str) -> bool:
+    """Whether ``text`` says "tomorrow"."""
+    return bool(_TOMORROW.search(plain_text(text)))
+
+
+def loose_days(text: str) -> set[str]:
+    """Words such as "tomorrow" and "next week"."""
+    return {m.group() for m in _LOOSE_DAY.finditer(plain_text(text))}
+
+
+def orders_named(text: str) -> set[str]:
+    """Order numbers, as ``DR-1042``."""
+    return {f"DR-{int(m[1])}" for m in _ORDER.finditer(plain_text(text))}
+
+
+def _value(number: str) -> str:
+    """One spelling for a number: ``1,200.50`` and ``1200.5`` are the same."""
+    whole, _, rest = re.sub(r",(?=\d{3}(?!\d))", "", number).replace(",", ".").partition(".")
+    digits = "".join(str(int(c)) for c in rest if c.isdigit()).rstrip("0")
+    return f"{int(whole)}.{digits}" if digits else str(int(whole))
+
+
+def numbers_named(text: str) -> set[str]:
+    """Every other number: digits, clock times and English number words. Days and order numbers are out."""
+    rest = _ORDER.sub(" ", _LINK.sub(" ", plain_text(text)))
+    _, rest = _take_days(rest)
+    found = {f"{int(m[1])}:{m[2]}" for m in _TIME.finditer(rest)}
+    rest = _TIME.sub(" ", rest)
+    found |= {_value(m.group()) for m in _NUMBER.finditer(rest)}
+    return found | {str(_NUMBER_WORDS[m[1]]) for m in _NUMBER_WORD.finditer(rest)}
+
+
+def prices_named(text: str) -> set[str]:
+    """Every amount written with a currency."""
+    return {_value(m[1] or m[2]) for m in _PRICE.finditer(plain_text(text))}
+
+
+def links_named(text: str) -> set[str]:
+    """Every web address, domain and email address."""
+    return {m.group().rstrip(".,;:!?/") for m in _LINK.finditer(plain_text(text))}
+
+
+def cleaned(text: str) -> str:
+    """Typed text without control characters (new lines and tabs stay)."""
+    return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Co"})

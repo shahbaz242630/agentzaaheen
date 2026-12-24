@@ -1,0 +1,136 @@
+"""The settings, from one YAML file; every limit has its default here.
+
+Change the file and restart to change a limit; nothing is rebuilt.
+
+An unknown name or a wrong value stops the app at the start instead of being
+ignored. Secrets are never settings: they are files named here and read when needed.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal, Self
+from urllib.parse import urlsplit
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+
+MICRO = 1_000_000
+
+
+class SecretMissingError(RuntimeError):
+    """A secret file is missing, empty or not in the expected shape. Never says what it held."""
+
+    code = "secret.missing"
+
+
+class Settings(BaseModel):
+    """Every setting of the app. The defaults are the design's own limits."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Where it is served. ``site`` is the exact address in the browser: other origins are refused.
+    site: str = "http://localhost:8770"
+    behind_tunnel: bool = False  # only then is CF-Connecting-IP believed
+    port: int = Field(default=8770, ge=1, le=65535)
+    database: Path = Path("customer-desk.sqlite3")
+    web_folder: Path = Path(__file__).resolve().parent.parent / "web"
+
+    # Secret files: the Claude key alone in one; the name and the password on two lines in the other.
+    key_file: Path = Path("/run/secrets/desk_claude_key")
+    login_file: Path = Path("/run/secrets/desk_login")
+
+    # The model: Claude, or the owner's own server with an OpenAI-compatible API (llama.cpp, vLLM, Ollama).
+    # The own server costs no API money, so only a private address is accepted (see ``host``).
+    model: Literal["claude", "private"] = "claude"
+    private_url: str | None = None  # scheme, host and port only, such as http://ollama:11434
+    private_model: str = "local"  # the model's name on that server
+    private_label: str | None = None  # what the page calls it
+    private_key_file: Path | None = None  # when that server wants a key
+    private_timeout_seconds: float = Field(default=300.0, gt=0)
+    private_at_once: int = Field(default=1, ge=1, le=10)  # one small server does one thing at a time
+
+    # Money, in USD. The worst case of a call is reserved before it is made.
+    desk_usd: float = Field(default=3.0, gt=0)
+    day_usd: float = Field(default=40.0, gt=0)  # days and months are counted in UTC
+    month_usd: float = Field(default=150.0, gt=0)
+    desk_calls: int = Field(default=200, ge=1)
+    sort_max_tokens: int = Field(default=1_500, ge=256, le=8_000)
+    answer_max_tokens: int = Field(default=3_000, ge=256, le=8_000)
+    sort_effort: str = "low"
+    answer_effort: str = "medium"
+    call_timeout_seconds: float = Field(default=90.0, gt=0)
+
+    # Work at once.
+    emails_at_once: int = Field(default=3, ge=1, le=10)
+    calls_at_once: int = Field(default=8, ge=1, le=50)
+
+    # Desks and typed text.
+    desks_open: int = Field(default=200, ge=1)
+    desk_hours: float = Field(default=24.0, gt=0)
+    typed_emails: int = Field(default=30, ge=0)
+    typed_chars: int = Field(default=2_000, ge=1)
+
+    # Per visitor's address.
+    login_tries: int = Field(default=10, ge=1)
+    login_minutes: float = Field(default=10.0, gt=0)
+    requests_per_minute: int = Field(default=900, ge=1)  # several judges may share one address
+
+    def at_once(self, most: int) -> int:
+        """How many things may run side by side, given the model's host."""
+        return most if self.model == "claude" else min(most, self.private_at_once)
+
+    @model_validator(mode="after")
+    def _a_private_model_has_an_address(self) -> Self:
+        if self.model == "private" and not self.private_url:
+            raise ValueError("model: private also needs private_url")
+        return self
+
+    @field_validator("site")
+    @classmethod
+    def _an_origin(cls, value: str) -> str:
+        parts = urlsplit(value)
+        plain = value == f"{parts.scheme}://{parts.netloc}"
+        if parts.scheme not in {"http", "https"} or not parts.hostname or not plain:
+            raise ValueError("site is an address such as https://desk.example.com, with nothing after it")
+        if parts.scheme == "http" and parts.hostname not in {"localhost", "127.0.0.1"}:
+            raise ValueError("only this computer's own address may be plain http")
+        return value
+
+
+def load_settings(path: Path | None) -> Settings:
+    """The settings in the YAML file at ``path``; the defaults when there is none."""
+    if path is None:
+        return Settings()
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return Settings.model_validate(data or {})
+
+
+def _read(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        raise SecretMissingError(SecretMissingError.code) from None
+    if not text:
+        raise SecretMissingError(SecretMissingError.code)
+    return text
+
+
+def read_key(settings: Settings) -> SecretStr:
+    """The Claude key, read from its file for one call and kept nowhere."""
+    return SecretStr(_read(settings.key_file))
+
+
+def read_host_key(settings: Settings) -> SecretStr:
+    """The own server's key, read the same way."""
+    if settings.private_key_file is None:
+        raise SecretMissingError(SecretMissingError.code)
+    return SecretStr(_read(settings.private_key_file))
+
+
+def read_login(settings: Settings) -> tuple[SecretStr, SecretStr]:
+    """The shared user name and password: the first and second line of their file."""
+    lines = [line.strip() for line in _read(settings.login_file).splitlines() if line.strip()]
+    if len(lines) != 2:
+        raise SecretMissingError(SecretMissingError.code)
+    return SecretStr(lines[0]), SecretStr(lines[1])

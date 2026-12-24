@@ -1,0 +1,436 @@
+"""The web side: the routes under ``/api`` and the page's own files.
+
+Every route but the sign-in and the health check gets its desk from the caller's
+cookie (:data:`Mine`), never from the request, so no route can name another desk.
+Refusals are codes: ``{"detail": "login.wrong"}``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+import sqlite3
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import partial
+from typing import Annotated, Any, Literal
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from starlette.types import ASGIApp
+
+from desk import approvals, lessons, seed, view
+from desk.agent import Agent
+from desk.config import SecretMissingError, Settings, read_login
+from desk.guard import VISITOR_KEY, Guard
+from desk.host import ModelHost, host_for
+from desk.limits import LIMIT_UNAVAILABLE, Budget, Counter, LimitError, total_micro
+from desk.log import note
+from desk.model import Model
+from desk.runner import BusyError, Runner
+from desk.sessions import COOKIE, Desks, DesksFullError, Login, login_ok
+from desk.store import Store
+from desk.words import cleaned
+
+SWEEP_SECONDS = 300.0
+EVENT_POLL_SECONDS = 0.4
+EVENT_BEAT_SECONDS = 15.0
+EVENT_STREAM_SECONDS = 600.0  # then the page's EventSource connects again
+STREAMS_PER_DESK = 6
+
+# Windows may give .js as text/plain, which browsers refuse together with "nosniff".
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LoginBody(_Body):
+    """The sign-in form."""
+
+    username: str = Field(max_length=200)
+    password: SecretStr = Field(max_length=400)
+
+
+class RunBody(_Body):
+    """One email, or all new ones."""
+
+    email_id: str | None = Field(default=None, max_length=64)
+
+
+class EditBody(_Body):
+    """The reply in the owner's own words."""
+
+    body: str = Field(min_length=1, max_length=4_000)
+
+
+class ApproveBody(_Body):
+    """The digest of the text the person saw."""
+
+    digest: str = Field(max_length=128)
+
+
+class TurnDownBody(_Body):
+    """Why not, if they want to say."""
+
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class EmailBody(_Body):
+    """An email the visitor types as a customer."""
+
+    from_name: str = Field(max_length=80)
+    subject: str = Field(max_length=200)
+    body: str = Field(max_length=20_000)
+
+
+class LessonBody(_Body):
+    """Accept a lesson, or switch it off."""
+
+    state: Literal["active", "off"]
+
+
+@dataclass(frozen=True)
+class World:
+    """Everything a route needs, made once per app."""
+
+    settings: Settings
+    store: Store
+    model: Model
+    runner: Runner
+    desks: Desks
+    login: Login
+    wrong: Counter
+    clock: Callable[[], datetime]
+    fake_model: bool
+    streams: dict[str, int]
+
+
+def _world(request: Request) -> World:
+    world: World = request.app.state.world
+    return world
+
+
+W = Annotated[World, Depends(_world)]
+
+
+def _mine(request: Request, world: W) -> str:
+    desk_id = world.desks.find(request.cookies.get(COOKIE))
+    if desk_id is None:
+        raise HTTPException(401, "login.needed")
+    return desk_id
+
+
+Mine = Annotated[str, Depends(_mine)]
+
+
+def _session_routes(app: FastAPI) -> None:
+    @app.get("/api/health", status_code=204)
+    async def health(world: W) -> None:
+        total_micro(world.store)
+
+    @app.get("/api/session")
+    async def session(request: Request, world: W) -> dict[str, bool]:
+        signed_in = world.desks.find(request.cookies.get(COOKIE)) is not None
+        return {"signed_in": signed_in, "fake_model": world.fake_model}
+
+    @app.post("/api/session", status_code=204)
+    async def sign_in(body: LoginBody, request: Request, response: Response, world: W) -> None:
+        who = request.scope[VISITOR_KEY]
+        if wait := world.wrong.wait(who):
+            raise HTTPException(429, "login.wait", headers={"Retry-After": str(wait)})
+        if not login_ok(world.login, body.username, body.password.get_secret_value()):
+            world.wrong.add(who)
+            note("login_refused")
+            raise HTTPException(401, "login.wrong")
+        await sweep(world)
+        before = world.desks.find(request.cookies.get(COOKIE))
+        if before is not None:
+            await _end_desk(world, before)
+        try:
+            token = world.desks.open()
+        except DesksFullError as exc:
+            raise HTTPException(503, exc.code) from None
+        seconds = int(world.settings.desk_hours * 3600)
+        response.set_cookie(
+            COOKIE, token, max_age=seconds, path="/", secure=True, httponly=True, samesite="strict"
+        )
+
+    @app.post("/api/session/end", status_code=204)
+    async def sign_out(request: Request, response: Response, world: W) -> None:
+        desk_id = world.desks.find(request.cookies.get(COOKIE))
+        if desk_id is not None:
+            await _end_desk(world, desk_id)
+        response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+
+
+def _desk_routes(app: FastAPI) -> None:
+    @app.get("/api/desk")
+    async def desk(mine: Mine, world: W) -> dict[str, Any]:
+        with world.store.tx() as tx:
+            return view.desk(
+                tx,
+                mine,
+                world.settings,
+                model=_model_of(world),
+                running=world.runner.running(mine),
+                fake_model=world.fake_model,
+            )
+
+    @app.post("/api/desk/reset", status_code=204)
+    async def reset(mine: Mine, world: W) -> None:
+        await world.runner.stop(mine)
+        world.desks.reset(mine)
+
+    @app.get("/api/events")
+    async def events(mine: Mine, request: Request, world: W) -> StreamingResponse:
+        if world.streams.get(mine, 0) >= STREAMS_PER_DESK:
+            raise HTTPException(429, "request.too_many")
+        token = request.cookies.get(COOKIE)
+        return StreamingResponse(
+            versions(world, mine, token),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/run", status_code=202)
+    async def run(mine: Mine, world: W, body: RunBody | None = None) -> dict[str, int]:
+        if world.runner.running(mine):
+            raise HTTPException(409, BusyError.code)
+        wanted = None if body is None else body.email_id
+        with world.store.tx() as tx:
+            if wanted is None:
+                rows = tx.all(
+                    "SELECT id FROM emails WHERE desk_id = ? AND state IN ('new', 'failed') "
+                    "ORDER BY place DESC",
+                    mine,
+                )
+            else:
+                rows = tx.all("SELECT id FROM emails WHERE desk_id = ? AND id = ?", mine, wanted)
+                if not rows:
+                    raise HTTPException(404, lessons.EMAIL_UNKNOWN)
+        world.model.check(mine)
+        ids = [row["id"] for row in rows]
+        if ids:
+            world.runner.start(mine, ids)
+            _touch(world, mine)
+        return {"emails": len(ids)}
+
+
+def _work_routes(app: FastAPI) -> None:
+    @app.post("/api/proposals/{proposal_id}/edit")
+    async def edit(proposal_id: str, body: EditBody, mine: Mine, world: W) -> dict[str, Any]:
+        text = cleaned(body.body).strip()
+        if not text:
+            raise HTTPException(422, "request.invalid")
+        with world.store.tx() as tx:
+            return view.proposal(approvals.edit(tx, mine, proposal_id, text, world.clock()))
+
+    @app.post("/api/proposals/{proposal_id}/approve", status_code=204)
+    async def approve(proposal_id: str, body: ApproveBody, mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            approvals.approve(tx, mine, proposal_id, body.digest, world.clock())
+
+    @app.post("/api/proposals/{proposal_id}/turn-down", status_code=204)
+    async def turn_down(proposal_id: str, mine: Mine, world: W, body: TurnDownBody | None = None) -> None:
+        reason = cleaned(body.reason or "").strip() if body else ""
+        with world.store.tx() as tx:
+            approvals.turn_down(tx, mine, proposal_id, reason or None, world.clock())
+
+    @app.post("/api/emails")
+    async def write_in(body: EmailBody, mine: Mine, world: W) -> dict[str, Any]:
+        name = " ".join(cleaned(body.from_name).translate({ord(c): " " for c in '<>"'}).split())
+        subject, text = " ".join(cleaned(body.subject).split()), cleaned(body.body).strip()
+        if not subject or not text:
+            raise HTTPException(422, "request.invalid")
+        if len(text) > world.settings.typed_chars:
+            raise HTTPException(413, "email.too_long")
+        mail = seed.Mail(name or "Visitor", seed.VISITOR, subject, text, headers={})
+        with world.store.tx() as tx:
+            counted = tx.run(
+                "UPDATE desks SET typed = typed + 1 WHERE id = ? AND typed < ?",
+                mine,
+                world.settings.typed_emails,
+            )
+            if counted != 1:
+                raise HTTPException(429, "limit.desk")
+            email_id = seed.add_email(tx, mine, mail, world.clock(), "you")
+            tx.history(mine, world.clock(), "you", f"You wrote in as a customer: {subject[:80]}")
+            return view.one_email(tx, mine, email_id)
+
+    @app.post("/api/emails/{email_id}/not-important", status_code=204)
+    async def not_important(email_id: str, mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            lessons.mark(tx, mine, email_id, world.clock())
+
+    @app.post("/api/lessons/{lesson_id}", status_code=204)
+    async def lesson(lesson_id: str, body: LessonBody, mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            lessons.set_state(tx, mine, lesson_id, body.state, world.clock())
+
+
+def _model_of(world: World) -> dict[str, str]:
+    """Which model answers and where the text is processed, for the page to say."""
+    if world.fake_model:
+        return {"label": "Scripted answers, not a real AI", "where": "own_server"}
+    return {"label": world.model.label, "where": world.model.where}
+
+
+def _touch(world: World, desk_id: str) -> None:
+    with world.store.tx() as tx:
+        tx.touch(desk_id)
+
+
+async def _end_desk(world: World, desk_id: str) -> None:
+    await world.runner.stop(desk_id)
+    world.desks.end(desk_id)
+
+
+async def sweep(world: World) -> None:
+    """Delete every desk past its time, its running agent first."""
+    ended = world.desks.ended()
+    for desk_id in ended:
+        await _end_desk(world, desk_id)
+    if ended:
+        note("desks_ended", desks=len(ended))
+
+
+async def versions(
+    world: World, desk_id: str, token: str | None, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+) -> AsyncIterator[str]:
+    """The live events: the desk's version now and at each change, until the session or the stream ends."""
+    world.streams[desk_id] = world.streams.get(desk_id, 0) + 1
+    try:
+        last, quiet, lived = -1, 0.0, 0.0
+        while lived < EVENT_STREAM_SECONDS and world.desks.find(token) == desk_id:
+            with world.store.tx() as tx:
+                version = tx.number("SELECT version FROM desks WHERE id = ?", desk_id)
+            if version != last:
+                last, quiet = version, 0.0
+                yield f"event: desk\ndata: {json.dumps({'version': version})}\n\n"
+            elif quiet >= EVENT_BEAT_SECONDS:
+                quiet = 0.0
+                yield ": still here\n\n"
+            await sleep(EVENT_POLL_SECONDS)
+            quiet += EVENT_POLL_SECONDS
+            lived += EVENT_POLL_SECONDS
+    finally:
+        world.streams[desk_id] -= 1
+        if not world.streams[desk_id]:
+            del world.streams[desk_id]
+
+
+_PROPOSAL_STATUS = {approvals.UNKNOWN: 404}
+_LESSON_STATUS = {lessons.EMAIL_BUSY: 409}
+
+
+def _refusals(app: FastAPI) -> None:
+    """Every known error as a code. Nothing a visitor typed, and nothing of an error, is ever echoed."""
+
+    def answer(status: int, code: str) -> JSONResponse:
+        return JSONResponse({"detail": code}, status_code=status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_: Request, __: RequestValidationError) -> JSONResponse:
+        return answer(422, "request.invalid")
+
+    @app.exception_handler(LimitError)
+    async def limit(_: Request, exc: LimitError) -> JSONResponse:
+        return answer(503 if exc.code == LIMIT_UNAVAILABLE else 429, exc.code)
+
+    @app.exception_handler(approvals.ProposalError)
+    async def not_sent(_: Request, exc: approvals.ProposalError) -> JSONResponse:
+        return answer(_PROPOSAL_STATUS.get(exc.code, 409), exc.code)
+
+    @app.exception_handler(lessons.LessonError)
+    async def not_taught(_: Request, exc: lessons.LessonError) -> JSONResponse:
+        return answer(_LESSON_STATUS.get(exc.code, 404), exc.code)
+
+    @app.exception_handler(SecretMissingError)
+    async def no_secret(_: Request, exc: SecretMissingError) -> JSONResponse:
+        note("secret_missing")
+        return answer(503, exc.code)
+
+    @app.exception_handler(sqlite3.Error)
+    async def no_store(_: Request, exc: sqlite3.Error) -> JSONResponse:
+        note("request_failed", error=type(exc).__name__)
+        return answer(503, "desk.unavailable")
+
+    @app.exception_handler(Exception)
+    async def fault(_: Request, __: Exception) -> JSONResponse:
+        return answer(500, "server.error")  # the guard writes the log line
+
+
+def create_app(  # noqa: PLR0913  # each is a separate, explicit part
+    settings: Settings,
+    store: Store,
+    *,
+    login: Login | None = None,
+    key: Callable[[], SecretStr] | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    host: ModelHost | None = None,
+    fake_model: bool = False,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    monotonic: Callable[[], float] = time.monotonic,
+) -> ASGIApp:
+    """The whole app over an open store. The clock, the login, the key and the network can be stand-ins."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        store.recover()
+        budget = Budget(store, settings, clock)
+        model = Model(settings, budget, host or host_for(settings, key=key, transport=transport))
+        agent = Agent(store, model, settings, clock, monotonic)
+
+        def ended(desk_id: str) -> None:
+            with store.tx() as tx:
+                tx.touch(desk_id)
+
+        world = World(
+            settings, store, model, Runner(agent, settings.at_once(settings.emails_at_once), ended),
+            Desks(store, settings, clock), login or partial(read_login, settings),
+            Counter(settings.login_tries, settings.login_minutes * 60, monotonic),
+            clock, fake_model, {},
+        )  # fmt: skip
+        app.state.world = world
+
+        async def sweeping() -> None:
+            while True:
+                await asyncio.sleep(SWEEP_SECONDS)
+                with suppress(sqlite3.Error):  # tried again next time
+                    await sweep(world)
+
+        await sweep(world)
+        sweeper = asyncio.create_task(sweeping())
+        note("desk_started", fake_model=fake_model)
+        try:
+            yield
+        finally:
+            sweeper.cancel()
+            await world.runner.aclose()
+            await model.aclose()
+
+    app = FastAPI(title="Customer Desk", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    _refusals(app)
+    _session_routes(app)
+    _desk_routes(app)
+    _work_routes(app)
+
+    @app.api_route("/api/{rest:path}", methods=["GET", "POST"], include_in_schema=False)
+    async def unknown(rest: str) -> None:
+        del rest
+        raise HTTPException(404, "request.unknown")
+
+    if settings.web_folder.is_dir():
+        app.mount("/", StaticFiles(directory=settings.web_folder, html=True))
+    return Guard(app, settings, monotonic)

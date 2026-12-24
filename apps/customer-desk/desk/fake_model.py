@@ -1,0 +1,122 @@
+"""A scripted stand-in for Claude, for trying the page without a key or any cost (``--fake-model``).
+
+It answers the same HTTP requests through the same client, so everything around it is
+real: the budget, the checks, the approvals. It only knows the sample emails and a few
+simple questions, and leaves everything else to the owner. The page is told
+(``fake_model: true``), so nobody can take it for the real agent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import Mapping, Sequence
+
+import httpx
+from pydantic import SecretStr
+
+from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
+from desk.seed import SHOP
+from desk.words import plain_text
+
+_DAY = re.compile(r"on (\w+ \d{1,2} \w+ \d{4}) instead")
+_CALENDAR = re.compile(r"(\w+ \d{1,2} \w+ \d{4}) = (\d{4}-\d{2}-\d{2})")
+_NUMBER = re.compile(r"\bDR-\d+\b", re.IGNORECASE)
+_SIGNED = f"\n\nBest wishes,\n{SHOP}"
+_CLOSES = re.compile(r"closes at (\d{1,2}:\d{2} on \w+ \d{1,2} \w+ \d{4})")
+_TOPICS = {
+    "quotation": "wholesale",
+    "wrap": "gifts",
+    "open on": "opening hours",
+    "return": "returns",
+    "deliver": "delivery",
+}
+
+
+def fake_key() -> SecretStr:
+    """What stands where the key would be."""
+    return SecretStr("no-key-fake-model")
+
+
+class FakeClaude(httpx.AsyncBaseTransport):
+    """Answers like the Messages API, after a short pause so the steps can be watched."""
+
+    def __init__(self, pause: float = 0.7) -> None:
+        self._pause = pause
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        """One scripted answer."""
+        body = json.loads(await request.aread())
+        await asyncio.sleep(self._pause)
+        messages = body["messages"]
+        sorting = body["system"][0]["text"] == SORT_SYSTEM
+        answer = _sorted(messages[0]["content"]) if sorting else _next(messages)
+        text = json.dumps(answer)
+        sent = sum(len(m["content"]) for m in messages) + len(body["system"][0]["text"])
+        usage = {"input_tokens": sent // 4, "output_tokens": len(text) // 4}
+        reply = {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
+        return httpx.Response(200, json=reply)
+
+
+def _sorted(email: str) -> Mapping[str, object]:
+    text = plain_text(email)
+    if closes := _CLOSES.search(email):
+        level, category, reason = "L3", "sales", f"A large enquiry that needs an answer by {closes[1]}."
+    elif "catalogue" in text:
+        level, category, reason = "L0", "sales", "An offer nobody needs to answer."
+    elif "thank" in text and "?" not in text:
+        level, category, reason = "L1", "thanks", "A thank-you note."
+    else:
+        level, category, reason = "L2", "other", "A normal question."
+    return {"class": level, "category": category, "confidence": 0.9, "reasons": [reason]}
+
+
+def _next(messages: Sequence[Mapping[str, str]]) -> Mapping[str, object]:
+    email = messages[0]["content"]
+    if len(messages) == 1:
+        numbers = list(dict.fromkeys(n.upper() for n in _NUMBER.findall(email)))
+        words = plain_text(email.partition("<untrusted")[2])
+        topics = [topic for word, topic in _TOPICS.items() if word in words]
+        asked = [{"tool": "order", "value": n} for n in numbers] + [
+            {"tool": "policy", "value": t} for t in topics
+        ]
+        if asked:
+            return {"next": "look_up", "lookups": asked[:3]}
+        return {"next": "owner", "reason": "The scripted model does not know this question."}
+    return _drafted(email, messages[-1]["content"])
+
+
+def _drafted(email: str, found: str) -> Mapping[str, object]:
+    facts = re.findall(r"^\[([^\]]+)\]", found, re.MULTILINE)
+    order = next((f.removeprefix("order:") for f in facts if f.startswith("order:")), None)
+    wanted, words = _DAY.search(email), plain_text(email)
+    action: Mapping[str, str] | None = None
+    if order and wanted:
+        value = dict(_CALENDAR.findall(email)).get(wanted[1], "")
+        action = {"kind": "change_delivery_day", "order": order, "value": value}
+        text = f"Order {order} will come on {wanted[1]} instead."
+    elif order and "the large one" in words:
+        action = {"kind": "change_size", "order": order, "value": "large"}
+        text = f"Order {order} will be sent in size large."
+    elif order and "return" in words:
+        action = {"kind": "open_return", "order": order, "value": "open"}
+        text = f"We are opening a return for order {order}. Please keep it unused and in its box."
+    elif order:
+        return {"next": "owner", "reason": "The scripted model does not know this question."}
+    elif "policy:wholesale" in facts:
+        text = (
+            "We have your request for 200 ceramic bowls in size large. Wholesale starts at 50 pieces of one "
+            "item, and we can deliver to the new hotel. The owner decides trade prices and will send you the "
+            "price."
+        )
+    elif "policy:gifts" in facts:
+        text = "Gift wrap and a handwritten card are free. We are open on Saturday from 9:00 to 18:00."
+    elif "No order" in found:
+        text = (
+            "We can only speak about an order with the person who placed it. Please ask them to write to us."
+        )
+    else:
+        return {"next": "owner", "reason": "The scripted model does not know this question."}
+    reply = f"Hello,\n\nThank you for writing to us. {text}{_SIGNED}"
+    return {"next": "reply", "reply": reply, "action": action, "facts_used": facts}

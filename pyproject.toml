@@ -59,7 +59,7 @@ exclude-newer-package = { certifi = "2026-10-20T12:00:00Z", filelock = "2026-11-
 [tool.ruff]
 line-length = 110
 target-version = "py312"
-src = ["src", "tests", "tools"]
+src = ["src", "tests", "tools", "apps/customer-desk"]
 extend-exclude = ["tests/gate_proofs/fixtures"]
 
 [tool.ruff.lint]
@@ -88,8 +88,8 @@ convention = "google"
 [tool.mypy]
 strict = true
 python_version = "3.12"
-mypy_path = "src"
-files = ["src", "tools", "tests"]
+mypy_path = "src:apps/customer-desk"
+files = ["src", "tools", "tests", "apps/customer-desk/desk"]
 explicit_package_bases = true
 plugins = ["pydantic.mypy"]
 exclude = ["tests/gate_proofs/fixtures/"]
@@ -97,8 +97,8 @@ exclude = ["tests/gate_proofs/fixtures/"]
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
-addopts = "-q --strict-markers --cov=agentzaaheen --cov=tools --cov-branch --cov-report=term-missing --cov-report=json"
+pythonpath = [".", "apps/customer-desk"]
+addopts = "-q --strict-markers --cov=agentzaaheen --cov=tools --cov=desk --cov-branch --cov-report=term-missing --cov-report=json"
 markers = [
     "windows: needs a real Windows file system (junctions, 8.3 names, data streams); runs on the laptop",
 ]
@@ -351,4 +351,4 @@ forbidden_modules = [
 exclude_dirs = ["tests", ".venv"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["agentzaaheen", "tools"]
+known-first-party = ["agentzaaheen", "desk", "tools"]

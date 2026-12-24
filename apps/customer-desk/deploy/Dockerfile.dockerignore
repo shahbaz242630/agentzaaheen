@@ -1,0 +1,17 @@
+# What Customer Desk's image build may see: nothing, except the files listed below.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+!apps/customer-desk/desk/
+!apps/customer-desk/web/
+# ... and within those, never these. The measuring tool is not part of the demo.
+apps/customer-desk/desk/evaluate.py
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/.env.*
+**/*.key
+**/secrets
+**/*.sqlite3*
