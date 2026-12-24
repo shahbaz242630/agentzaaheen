@@ -83,13 +83,13 @@ class FakeClaude(httpx.AsyncBaseTransport):
 def _looked(documents: str) -> Mapping[str, object]:
     """What the scripted scout says: it knows the sample business and nothing else."""
     file = "about-the-business.md"
-    if f"Document {file}:" not in documents:
+    if f"Document D1 ({file}):" not in documents:
         need = "The scripted model only knows the sample business."
         return {"clear": False, "business": None, "runs_on": [], "needs": [], "areas": [], "connections": [],
                 "missing": [need]}  # fmt: skip
 
     def said(text: str, quote: str, **more: str) -> dict[str, str]:
-        return {**more, "text": text, "quote": quote, "file": file}
+        return {**more, "text": text, "quote": quote, "file": "D1"}
 
     night = said("Emails that come at night wait until the morning.", "nobody answers until the morning")
     old = said("Prices on the website are sometimes old.", "prices on it are sometimes old")
