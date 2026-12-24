@@ -12,8 +12,8 @@ import json
 import mimetypes
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from starlette.types import ASGIApp
 
 from agentzaaheen.core.sdk.injection import injection_signs
-from desk import approvals, files, lessons, platform, rules, seed, setup, site, view
+from desk import approvals, chat, files, lessons, platform, rules, seed, setup, site, view
 from desk.agent import Agent
 from desk.config import SecretMissingError, Settings, read_login
 from desk.content import Writer
@@ -127,6 +127,13 @@ class EmailBody(_Body):
     body: str = Field(max_length=20_000)
 
 
+class ChatBody(_Body):
+    """A question or a wish, and which AI should answer."""
+
+    message: str = Field(max_length=4_000)
+    model: str | None = Field(default=None, max_length=20)
+
+
 class LessonBody(_Body):
     """Accept a lesson, or switch it off."""
 
@@ -141,6 +148,7 @@ class World:
     store: Store
     model: Model
     runner: Runner
+    chat: chat.Chat
     desks: Desks
     login: Login
     wrong: Counter
@@ -149,9 +157,13 @@ class World:
     streams: dict[str, int]
 
 
-def _world(request: Request) -> World:
-    world: World = request.app.state.world
+def _of(app: FastAPI) -> World:
+    world: World = app.state.world
     return world
+
+
+def _world(request: Request) -> World:
+    return _of(request.app)
 
 
 W = Annotated[World, Depends(_world)]
@@ -211,7 +223,7 @@ def _desk_routes(app: FastAPI) -> None:
     @app.get("/api/desk")
     async def desk(mine: Mine, world: W) -> dict[str, Any]:
         with world.store.tx() as tx:
-            return view.desk(
+            whole = view.desk(
                 tx,
                 mine,
                 world.settings,
@@ -220,9 +232,11 @@ def _desk_routes(app: FastAPI) -> None:
                 job=world.runner.job(mine),
                 fake_model=world.fake_model,
             )
+            return {**whole, "chat": chat.shown(tx, mine, world.chat)}
 
     @app.post("/api/desk/reset", status_code=204)
     async def reset(mine: Mine, world: W) -> None:
+        await world.chat.stop(mine)
         await world.runner.stop(mine)
         world.desks.reset(mine)
 
@@ -239,24 +253,44 @@ def _desk_routes(app: FastAPI) -> None:
 
     @app.post("/api/run", status_code=202)
     async def run(mine: Mine, world: W, body: RunBody | None = None) -> dict[str, Any]:
-        wish = body or RunBody()
-        if world.runner.running(mine):
-            raise HTTPException(409, BusyError.code)
-        jobs: tuple[Job, ...] = ALL_JOBS
-        if wish.email_id is not None:
-            jobs = ("inbox",)
-        elif wish.job is not None:
-            jobs = (wish.job,)
-        _allowed(world, mine, jobs)
-        ids = _emails_to_do(world, mine, wish.email_id) if "inbox" in jobs else []
-        if {"inbox", "content"} & set(jobs):  # the website and the report need no model
-            world.model.check(mine)
-        if jobs == ("inbox",) and not ids:
-            return {"emails": 0, "jobs": []}
-        topic = cleaned(wish.topic or "").strip() or None
-        world.runner.start(mine, Plan(jobs, ids, topic=topic))
-        _touch(world, mine)
-        return {"emails": len(ids), "jobs": list(jobs)}
+        return start_run(world, mine, body or RunBody())
+
+
+def start_run(world: World, desk_id: str, wish: RunBody) -> dict[str, Any]:
+    """Start the whole shift, one job or one email: for the button and for the chat alike."""
+    if world.runner.running(desk_id):
+        raise HTTPException(409, BusyError.code)
+    jobs: tuple[Job, ...] = ALL_JOBS
+    if wish.email_id is not None:
+        jobs = ("inbox",)
+    elif wish.job is not None:
+        jobs = (wish.job,)
+    _allowed(world, desk_id, jobs)
+    ids = _emails_to_do(world, desk_id, wish.email_id) if "inbox" in jobs else []
+    if {"inbox", "content"} & set(jobs):  # the website and the report need no model
+        world.model.check(desk_id)
+    if jobs == ("inbox",) and not ids:
+        return {"emails": 0, "jobs": []}
+    topic = cleaned(wish.topic or "").strip() or None
+    world.runner.start(desk_id, Plan(jobs, ids, topic=topic))
+    _touch(world, desk_id)
+    return {"emails": len(ids), "jobs": list(jobs)}
+
+
+def start_prepare(world: World, desk_id: str, email_id: str) -> None:
+    """Have a reply written that the owner asked for: for the button and for the chat alike."""
+    if world.runner.running(desk_id):
+        raise HTTPException(409, BusyError.code)
+    with world.store.tx() as tx:
+        email = tx.one("SELECT * FROM emails WHERE id = ? AND desk_id = ?", email_id, desk_id)
+    if email is None:
+        raise HTTPException(404, lessons.EMAIL_UNKNOWN)
+    if not rules.may_prepare(email):
+        raise HTTPException(409, "email.not_preparable")
+    _allowed(world, desk_id, ("inbox",))
+    world.model.check(desk_id)
+    world.runner.start(desk_id, Plan(("inbox",), [email_id], prepare=True))
+    _touch(world, desk_id)
 
 
 def _allowed(world: World, desk_id: str, jobs: tuple[Job, ...]) -> None:
@@ -400,18 +434,7 @@ def _work_routes(app: FastAPI) -> None:
 
     @app.post("/api/emails/{email_id}/prepare", status_code=202)
     async def prepare(email_id: str, mine: Mine, world: W) -> None:
-        if world.runner.running(mine):
-            raise HTTPException(409, BusyError.code)
-        with world.store.tx() as tx:
-            email = tx.one("SELECT * FROM emails WHERE id = ? AND desk_id = ?", email_id, mine)
-        if email is None:
-            raise HTTPException(404, lessons.EMAIL_UNKNOWN)
-        if not rules.may_prepare(email):
-            raise HTTPException(409, "email.not_preparable")
-        _allowed(world, mine, ("inbox",))
-        world.model.check(mine)
-        world.runner.start(mine, Plan(("inbox",), [email_id], prepare=True))
-        _touch(world, mine)
+        start_prepare(world, mine, email_id)
 
     @app.post("/api/emails/{email_id}/not-important", status_code=204)
     async def not_important(email_id: str, mine: Mine, world: W) -> None:
@@ -449,6 +472,71 @@ def _file_routes(app: FastAPI) -> None:
             files.remove(tx, mine, file_id, world.clock())
 
 
+class _ChatDoors:
+    """What the chat can set going: exactly these two, with the refusals a button gets."""
+
+    def __init__(self, world: Callable[[], World]) -> None:
+        self._world = world
+
+    def start(self, desk_id: str, job: str | None, topic: str | None) -> list[str]:
+        """The whole shift, or one job."""
+        with _refused():
+            started = start_run(self._world(), desk_id, RunBody.model_validate({"job": job, "topic": topic}))
+        return [str(name) for name in started["jobs"]]
+
+    def prepare(self, desk_id: str, email_id: str) -> None:
+        """A reply for the owner's yes."""
+        with _refused():
+            start_prepare(self._world(), desk_id, email_id)
+
+
+@contextmanager
+def _refused() -> Iterator[None]:
+    try:
+        yield
+    except HTTPException as exc:
+        raise chat.Refused(str(exc.detail)) from None
+    except LimitError as exc:
+        raise chat.Refused(exc.code) from None
+
+
+def _chat_routes(app: FastAPI) -> None:
+    @app.post("/api/chat", status_code=202)
+    async def ask(body: ChatBody, mine: Mine, world: W) -> dict[str, str]:
+        message = cleaned(body.message).strip()
+        if not message:
+            raise HTTPException(422, "request.invalid")
+        if len(message) > chat.MAX_CHARS:
+            raise HTTPException(413, "chat.too_long")
+        if world.chat.busy(mine):
+            raise HTTPException(409, "chat.busy")
+        model = world.chat.model(body.model)
+        if model is None:
+            raise HTTPException(409, "chat.model")
+        model.check(mine)
+        return {"id": world.chat.ask(mine, message, model)}
+
+    @app.post("/api/chat/clear", status_code=204)
+    async def clear(mine: Mine, world: W) -> None:
+        await world.chat.clear(mine)
+
+
+def _chat_choices(
+    settings: Settings, model: Model, private: Model | None, *, fake: bool
+) -> list[chat.Choice]:
+    """The AIs by the chat box, each only as far as it is really there."""
+    note = "The same agent runs on your own server by a setting. It is not connected in this public demo."
+    claude = model if settings.model == "claude" else None
+    own = private if claude else model
+    name = "Scripted answers, not a real AI" if fake else "Claude"
+    return [
+        chat.Choice("claude", name, "works_now", None if claude else "Not used on this server.", claude),
+        chat.Choice("private", "Private AI on your own server", "works_now" if own else "being_built",
+                    None if own else note, own),
+        chat.Choice("other", "Other AI models", "planned", "More to choose from, by the same setting."),
+    ]  # fmt: skip
+
+
 def _model_of(world: World) -> dict[str, str]:
     """Which model answers and where the text is processed, for the page to say."""
     if world.fake_model:
@@ -462,6 +550,7 @@ def _touch(world: World, desk_id: str) -> None:
 
 
 async def _end_desk(world: World, desk_id: str) -> None:
+    await world.chat.stop(desk_id)
     await world.runner.stop(desk_id)
     world.desks.end(desk_id)
 
@@ -580,8 +669,18 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
             with store.tx() as tx:
                 tx.touch(desk_id)
 
+        private = None
+        if settings.model == "claude" and settings.private_url is not None:
+            own = settings.model_copy(update={"model": "private"})
+            private = Model(own, budget, host_for(own))
+        doors = _ChatDoors(lambda: _of(app))
+        talk = chat.Chat(
+            store, settings, _chat_choices(settings, model, private, fake=fake_model), doors,
+            clock=clock, monotonic=monotonic,
+        )  # fmt: skip
+
         world = World(
-            settings, store, model, Runner(shift, ended),
+            settings, store, model, Runner(shift, ended), talk,
             Desks(store, settings, clock), login or partial(read_login, settings),
             Counter(settings.login_tries, settings.login_minutes * 60, monotonic),
             clock, fake_model, {},
@@ -601,8 +700,11 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
             yield
         finally:
             sweeper.cancel()
+            await world.chat.aclose()
             await world.runner.aclose()
             await model.aclose()
+            if private is not None:
+                await private.aclose()
 
     app = FastAPI(title="Agent Zaaheen", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     _refusals(app)
@@ -612,6 +714,7 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
     _file_routes(app)
     _shop_routes(app)
     _setup_routes(app)
+    _chat_routes(app)
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST"], include_in_schema=False)
     async def unknown(rest: str) -> None:
