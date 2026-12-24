@@ -72,7 +72,7 @@ def healthy(port: int) -> bool:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Read the settings and serve until stopped."""
-    parser = argparse.ArgumentParser(prog="desk", description="Customer Desk, the judges' demo.")
+    parser = argparse.ArgumentParser(prog="desk", description="Agent Zaaheen, the judges' demo.")
     parser.add_argument("--config", type=Path, help="the settings file (YAML)")
     parser.add_argument("--host", default="127.0.0.1", help="the address to listen on")
     parser.add_argument("--fake-model", action="store_true", help="SCRIPTED answers, not Claude; local only")

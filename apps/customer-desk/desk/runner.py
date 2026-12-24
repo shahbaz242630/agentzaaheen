@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
-from desk.agent import Agent
+from desk.agent import Agent, Result
 from desk.log import note
 
 
@@ -26,11 +26,16 @@ class Runner:
         """Whether this desk's agent is at work."""
         return desk_id in self._tasks
 
-    def start(self, desk_id: str, email_ids: Sequence[str]) -> None:
-        """Start on these emails and return at once. Raises :class:`BusyError`."""
+    def start(self, desk_id: str, email_ids: Sequence[str], *, prepare: bool = False) -> None:
+        """Start on these emails and return at once. Raises :class:`BusyError`.
+
+        ``prepare``: the owner asked for a reply to them.
+        """
         if desk_id in self._tasks:
             raise BusyError(BusyError.code)
-        self._tasks[desk_id] = asyncio.create_task(self._run(desk_id, email_ids))
+        self._tasks[desk_id] = asyncio.create_task(
+            self._run(desk_id, email_ids, self._agent.prepare if prepare else self._agent.handle)
+        )
 
     async def stop(self, desk_id: str) -> None:
         """Stop a desk's run and wait until it no longer writes."""
@@ -45,7 +50,9 @@ class Runner:
         for desk_id in list(self._tasks):
             await self.stop(desk_id)
 
-    async def _run(self, desk_id: str, email_ids: Sequence[str]) -> None:
+    async def _run(
+        self, desk_id: str, email_ids: Sequence[str], work: Callable[[str, str], Awaitable[Result]]
+    ) -> None:
         slots = asyncio.Semaphore(self._at_once)
         limit_reached = False
 
@@ -55,7 +62,7 @@ class Runner:
                 if limit_reached:  # the rest stay "new"
                     return
                 try:
-                    result = await self._agent.handle(desk_id, email_id)
+                    result = await work(desk_id, email_id)
                 except Exception as exc:  # noqa: BLE001 - one email's fault must not stop the others; it is logged and shown
                     note("email_crashed", error=type(exc).__name__)
                     self._agent.crashed(desk_id, email_id)

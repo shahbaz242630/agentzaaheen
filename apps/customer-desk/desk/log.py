@@ -12,7 +12,7 @@ from agentzaaheen.core.sdk import get_logger
 
 # event: (level, what happened and why, what to do next)
 EVENTS: Mapping[str, tuple[str, str, str]] = {
-    "desk_started": ("info", "Customer Desk started.", "Nothing to do."),
+    "desk_started": ("info", "Agent Zaaheen's demo started.", "Nothing to do."),
     "desk_opened": ("info", "A visitor signed in and got a fresh desk.", "Nothing to do."),
     "desk_full": (
         "warning",

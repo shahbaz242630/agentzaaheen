@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.types import ASGIApp
 
-from desk import approvals, lessons, seed, view
+from desk import approvals, lessons, rules, seed, view
 from desk.agent import Agent
 from desk.config import SecretMissingError, Settings, read_login
 from desk.guard import VISITOR_KEY, Guard
@@ -255,7 +255,7 @@ def _work_routes(app: FastAPI) -> None:
             raise HTTPException(422, "request.invalid")
         if len(text) > world.settings.typed_chars:
             raise HTTPException(413, "email.too_long")
-        mail = seed.Mail(name or "Visitor", seed.VISITOR, subject, text, headers={})
+        mail = seed.Mail(name or "Visitor", seed.VISITOR, subject, text)  # its address is ours, so proven
         with world.store.tx() as tx:
             counted = tx.run(
                 "UPDATE desks SET typed = typed + 1 WHERE id = ? AND typed < ?",
@@ -267,6 +267,20 @@ def _work_routes(app: FastAPI) -> None:
             email_id = seed.add_email(tx, mine, mail, world.clock(), "you")
             tx.history(mine, world.clock(), "you", f"You wrote in as a customer: {subject[:80]}")
             return view.one_email(tx, mine, email_id)
+
+    @app.post("/api/emails/{email_id}/prepare", status_code=202)
+    async def prepare(email_id: str, mine: Mine, world: W) -> None:
+        if world.runner.running(mine):
+            raise HTTPException(409, BusyError.code)
+        with world.store.tx() as tx:
+            email = tx.one("SELECT * FROM emails WHERE id = ? AND desk_id = ?", email_id, mine)
+        if email is None:
+            raise HTTPException(404, lessons.EMAIL_UNKNOWN)
+        if not rules.may_prepare(email):
+            raise HTTPException(409, "email.not_preparable")
+        world.model.check(mine)
+        world.runner.start(mine, [email_id], prepare=True)
+        _touch(world, mine)
 
     @app.post("/api/emails/{email_id}/not-important", status_code=204)
     async def not_important(email_id: str, mine: Mine, world: W) -> None:
@@ -420,7 +434,7 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
             await world.runner.aclose()
             await model.aclose()
 
-    app = FastAPI(title="Customer Desk", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Agent Zaaheen", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     _refusals(app)
     _session_routes(app)
     _desk_routes(app)

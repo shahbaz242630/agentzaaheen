@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from desk import lessons, seed
+from desk import lessons, rules, seed
 from desk.config import MICRO, Settings
 from desk.limits import usage_of
 from desk.store import Row, Tx, strings
@@ -50,6 +50,7 @@ def email(row: Row, steps: list[dict[str, Any]], offer: Row | None) -> dict[str,
         "seconds": row["seconds"],
         "cost_usd": row["cost_micro"] / MICRO,
         "not_important": bool(row["not_important"]),
+        "can_prepare": rules.may_prepare(row),
     }
 
 

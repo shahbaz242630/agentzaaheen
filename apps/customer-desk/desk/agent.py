@@ -5,8 +5,10 @@ The model decides what to look up and what to write. Code decides everything els
 1. **Sort.** The platform's rules, then the model's class, then the platform's final class,
    which only goes up. Where the rules alone settle it (list mail, or severe) the model
    is not asked: its answer could not change the class, and such an email never reaches it.
+   One exception: a lone money word gets a second look, and may come down to L3 (``rules``).
 2. **Stop early.** L0: nothing to do. L4, or no usable answer from the model: the owner, with
-   no draft. An accepted lesson may close L0 to L2, never L3 or L4.
+   no draft, unless the owner asks for one (:meth:`Agent.prepare`). An accepted lesson may
+   close L0 to L2, never L3 or L4.
 3. **Look up.** The model names orders and policy topics; code runs at most three lookups, on
    this desk only, and shows an order only to the address that owns it.
 4. **Draft and check.** Every draft passes ``checks``; one retry with the reason, then the
@@ -18,7 +20,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
@@ -29,15 +31,13 @@ from agentzaaheen.core.llm_gateway.email_triage import checked_answer, fenced, t
 from agentzaaheen.core.sdk.email_triage import (
     CATEGORY_WORDS,
     MailClass,
-    MailFacts,
     ModelOutcome,
     ModelVerdict,
     RuleVerdict,
     Triage,
     final_class,
-    rule_verdict,
 )
-from desk import approvals, lessons, seed
+from desk import approvals, lessons, rules, seed
 from desk.actions import Action, Order, label, order_of, shop_today
 from desk.checks import Fact, Grounds, draft_problem
 from desk.config import Settings
@@ -132,6 +132,12 @@ Use only numbers, dates, prices and links that are in the facts or in the custom
 way (18:00, not 6 pm). No numbered lists and no formatting. Never speak of refunds, discounts, compensation or
 paying money: choose "owner" for those. If the customer should send an order number, ask for it."""
 
+_ASKED = (
+    "The owner read this email and asks you for a reply to it. Write one unless you truly cannot: say what "
+    "you understood and that the owner is looking into it. Admit no fault, promise nothing, and agree to no "
+    "payment and to no change of bank details.\n\n"
+)
+
 _RULE_WORDS: Mapping[str, str] = {
     "loop.list_id": "Rule: it was sent to a mailing list.",
     "loop.precedence": "Rule: it is marked as bulk mail.",
@@ -164,6 +170,8 @@ class _Work:
     email: Row
     started: float
     micro: int = 0
+    earlier: float = 0.0  # seconds spent on it in an earlier try
+    asked: bool = False  # the owner asked for this reply
     facts: list[Fact] = field(default_factory=list)
     orders: list[Order] = field(default_factory=list)
     lookups: int = 0
@@ -179,13 +187,6 @@ def last_object(text: str) -> str:
         except (ValueError, RecursionError):
             place = start + 1
     return found
-
-
-def mail_facts(email: Row) -> MailFacts:
-    """What the platform's rules read about a stored email."""
-    return MailFacts(
-        sender=email["sender"], subject=email["subject"], body=email["body"], **json.loads(email["headers"])
-    )
 
 
 def _why(rules: RuleVerdict, model: ModelVerdict | None) -> list[str]:
@@ -225,10 +226,10 @@ class Agent:
             if taken != 1 or email is None:
                 return Result("skipped")
             tx.step(desk_id, email_id, self._clock(), "read", "Read the email.", by="agent")
-        work = _Work(desk_id, email, self._monotonic(), email["cost_micro"])
+        work = _Work(desk_id, email, self._monotonic(), email["cost_micro"], email["seconds"] or 0.0)
         try:
             triage, usable = await self._sort(work)
-            return self._early_end(work, triage, usable) or await self._answer(work, triage)
+            return self._early_end(work, triage, usable) or await self._answer(work, urgent=triage.escalated)
         except LimitError as exc:
             note("email_stopped", code=exc.code)
             return self._end(
@@ -246,6 +247,35 @@ class Agent:
                 exc.code,
             )
 
+    async def prepare(self, desk_id: str, email_id: str) -> Result:
+        """Write a reply because the owner asked for one, or a new one in place of the last.
+
+        The same lookups, checks and approval as any other. The email keeps its level.
+        """
+        with self._store.tx() as tx:
+            email = tx.one("SELECT * FROM emails WHERE id = ? AND desk_id = ?", email_id, desk_id)
+            if email is None or not rules.may_prepare(email):
+                return Result("skipped")
+            tx.run("UPDATE emails SET state = 'working' WHERE id = ? AND desk_id = ?", email_id, desk_id)
+            tx.run(
+                "UPDATE proposals SET state = 'turned_down' WHERE email_id = ? AND desk_id = ? "
+                "AND state = 'open'",
+                email_id,
+                desk_id,
+            )
+            tx.step(desk_id, email_id, self._clock(), "read", "You asked for a reply to this one.", by="you")
+        work = _Work(
+            desk_id, email, self._monotonic(), email["cost_micro"], email["seconds"] or 0.0, asked=True
+        )
+        try:
+            return await self._answer(work, urgent=True)
+        except (LimitError, ModelError) as exc:
+            work.micro += exc.micro if isinstance(exc, ModelError) else 0
+            note("email_stopped", code=exc.code)
+            money = isinstance(exc, LimitError)
+            said = "the demo's spending limit was reached" if money else "the AI gave no usable answer"
+            return self._end(work, "needs_owner", "stop", f"No reply: {said}.", "code", exc.code)
+
     def crashed(self, desk_id: str, email_id: str) -> None:
         """Mark an email failed after an error nobody expected."""
         with self._store.tx() as tx:
@@ -261,10 +291,11 @@ class Agent:
     async def _sort(self, work: _Work) -> tuple[Triage, bool]:
         """The final class, and whether the agent may go on from it (not after a failed answer)."""
         email = work.email
-        rules = rule_verdict(mail_facts(email), seed.TRIAGE)
+        found = rules.verdict_of(email)
         verdict: ModelVerdict | None = None
         outcome, code = ModelOutcome.NO_MODEL, None
-        settled = rules.no_reply_needed or rules.mail_class is MailClass.L4
+        second = rules.second_look(email, found)
+        settled = not second and (found.no_reply_needed or found.mail_class is MailClass.L4)
         if not settled:
             system, question = triage_messages(UUID(email["id"]), email["subject"], email["body"])
             try:
@@ -279,13 +310,24 @@ class Agent:
             except ModelError as exc:
                 work.micro += exc.micro
                 checked = exc.code
+            except LimitError as exc:
+                if not second:
+                    raise
+                checked = exc.code  # it simply stays severe
             if isinstance(checked, ModelVerdict):
                 verdict, outcome = checked, ModelOutcome.ANSWERED
             else:
                 outcome, code = ModelOutcome.FAILED, checked
                 note("email_stopped", code=code)
-        triage = final_class(rules, verdict, outcome=outcome, label=self._model.label, settings=seed.TRIAGE)
-        why = _why(rules, verdict)
+        triage = final_class(found, verdict, outcome=outcome, label=self._model.label, settings=seed.TRIAGE)
+        why = _why(found, verdict)
+        how = "fixed rules alone settled it" if settled else "fixed rules and the AI"
+        if second:
+            how = "a fixed rule saw a money word, and the AI did not clear it"
+            if verdict is not None and rules.ordinary(verdict):
+                triage = replace(triage, mail_class=MailClass.L3, category=verdict.category)
+                how = "a fixed rule saw a money word, but the AI is sure it is an ordinary question"
+                why.append("So it is high priority instead of severe, and may get a draft for your yes.")
         if code is not None:
             why.append("The AI gave no usable answer, so it was sorted up to be safe.")
         with self._store.tx() as tx:
@@ -293,7 +335,6 @@ class Agent:
                 "UPDATE emails SET level = ?, category = ?, why = ? WHERE id = ? AND desk_id = ?",
                 triage.mail_class.value, triage.category, json.dumps(why), email["id"], work.desk_id,
             )  # fmt: skip
-            how = "fixed rules alone settled it" if settled else "fixed rules and the AI"
             tx.step(
                 work.desk_id, email["id"], self._clock(), "sort",
                 f"Sorted as {triage.mail_class.value}: {how}.",
@@ -330,7 +371,7 @@ class Agent:
 
     # ---- answering
 
-    async def _answer(self, work: _Work, triage: Triage) -> Result:
+    async def _answer(self, work: _Work, *, urgent: bool) -> Result:
         email = work.email
         today = shop_today(self._clock())
         days = "; ".join(f"{day_text(d)} = {d}" for d in (today + timedelta(days=n) for n in range(15)))
@@ -339,6 +380,7 @@ class Agent:
             {
                 "role": "user",
                 "content": f"Today is {day_text(today)}. Calendar, only for working out a date: {days}.\n\n"
+                + (_ASKED if work.asked else "")
                 + fenced("email", UUID(email["id"]), words),
             }
         ]
@@ -369,7 +411,7 @@ class Agent:
                         return result
                     refused = result
                 else:
-                    return self._leave(work, turn, triage)
+                    return self._leave(work, turn, urgent=urgent)
             if corrected:
                 return self._end(
                     work,
@@ -388,9 +430,9 @@ class Agent:
             ]
         return self._end(work, "needs_owner", "stop", "It took too many steps, so it is yours.", "code")
 
-    def _leave(self, work: _Work, turn: Nothing | Owner, triage: Triage) -> Result:
+    def _leave(self, work: _Work, turn: Nothing | Owner, *, urgent: bool) -> Result:
         reason = cleaned(turn.reason)[:_SHORT]
-        if isinstance(turn, Nothing) and not triage.escalated:
+        if isinstance(turn, Nothing) and not urgent:
             return self._end(work, "no_reply", "decide", "Nobody needs to answer this.", "agent", reason)
         return self._end(work, "needs_owner", "decide", "This needs you.", "agent", reason)
 
@@ -495,7 +537,8 @@ class Agent:
             tx.run(
                 "UPDATE emails SET state = ?, seconds = ?, cost_micro = ? WHERE id = ? AND desk_id = ? "
                 "AND state = 'working'",
-                state, round(self._monotonic() - work.started, 3), work.micro, work.email["id"], work.desk_id,
+                state, round(work.earlier + self._monotonic() - work.started, 3), work.micro,
+                work.email["id"], work.desk_id,
             )  # fmt: skip
             tx.step(work.desk_id, work.email["id"], self._clock(), kind, text, by=by, detail=detail)
         return Result(state, detail if kind == "stop" else None)

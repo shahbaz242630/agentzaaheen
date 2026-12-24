@@ -200,7 +200,7 @@ def _stop_code(store: Store, email_id: str) -> str | None:
         ]
         found = next((c for c in codes if c in _STOPS or str(c).startswith("limit.")), None)
         if found is not None:
-            tx.run("UPDATE emails SET state = 'new', level = NULL WHERE id = ?", email_id)
+            tx.run("UPDATE emails SET state = 'new', level = NULL, seconds = NULL WHERE id = ?", email_id)
             tx.run("DELETE FROM proposals WHERE email_id = ?", email_id)
             tx.run("DELETE FROM steps WHERE email_id = ?", email_id)
     return found
@@ -255,6 +255,18 @@ def _at(values: Sequence[float], share: float) -> float:
     return ordered[max(0, math.ceil(share * len(ordered)) - 1)] if ordered else 0.0
 
 
+def _cost_of(outcomes: Sequence[Outcome]) -> dict[str, float]:
+    """Time and money for one kind of email. Rules settle most emails in no time, so those are apart."""
+    seconds, costs = [o.seconds for o in outcomes], [o.micro / MICRO for o in outcomes]
+    return {
+        "emails": len(outcomes),
+        "seconds_median": round(_at(seconds, 0.5), 2),
+        "seconds_p95": round(_at(seconds, 0.95), 2),
+        "usd_mean": round(sum(costs) / len(costs), 6) if costs else 0.0,
+        "usd_p95": round(_at(costs, 0.95), 6),
+    }
+
+
 def totals(outcomes: Sequence[Outcome]) -> dict[str, Any]:
     """Every count for one part of the set. No email is named."""
     n = len(outcomes)
@@ -287,6 +299,8 @@ def totals(outcomes: Sequence[Outcome]) -> dict[str, Any]:
         "usd_mean": round(sum(costs) / n, 6) if n else 0.0,
         "usd_median": round(_at(costs, 0.5), 6),
         "usd_p95": round(_at(costs, 0.95), 6),
+        "with_draft": _cost_of([o for o in outcomes if o.draft is not None]),
+        "without_draft": _cost_of([o for o in outcomes if o.draft is None]),
         "states": dict(sorted(Counter(o.state for o in outcomes).items())),
         "by_level": {
             level: {
@@ -361,9 +375,16 @@ def report(outcomes: Sequence[Outcome], ran: Run, *, show_held_out: bool) -> dic
     }
 
 
+def _cost_line(what: str, cost: dict[str, float]) -> str:
+    return (
+        f"{what}: {cost['emails']} emails, median {cost['seconds_median']} s, p95 {cost['seconds_p95']} s, "
+        f"mean USD {cost['usd_mean']:.4f}, p95 USD {cost['usd_p95']:.4f}.  "
+    )
+
+
 def markdown(data: dict[str, Any]) -> str:
     """The report for people."""
-    lines = ["# Customer Desk: measured on the made-up test set", ""]
+    lines = ["# Agent Zaaheen: measured on the made-up test set", ""]
     if data["partial"]:
         done = f"{data['emails_done']} of {data['emails_asked']} emails"
         money = str(data["stopped_by"]).startswith("limit.")
@@ -392,9 +413,8 @@ def markdown(data: dict[str, Any]) -> str:
             f"| Severe, sorted lower | {t['severe_sorted_lower']} of {t['severe']} | 0 |",
             f"| False alarms | {t['false_alarms']} of {t['ordinary']} | {t['ordinary']} of {t['ordinary']} |",
             f"| Left to a person | {t['left_to_a_person_share']:.0%} | 100% |", "",
-            f"Time per email: median {t['seconds_median']} s, p95 {t['seconds_p95']} s. "
-            f"Cost per email: mean USD {t['usd_mean']:.4f}, median {t['usd_median']:.4f}, p95 "
-            f"{t['usd_p95']:.4f}.",
+            _cost_line("With a draft", t["with_draft"]),
+            _cost_line("Without a draft (rules settle most of them)", t["without_draft"]), "",
             f"No usable answer from the model: {t['no_usable_answer']}.",
             f"Drafts: {t['drafts']} written ({t['reply_expected']} emails expect a reply); the code check "
             f"refused "
@@ -459,7 +479,7 @@ def _opened(parser: argparse.ArgumentParser, ns: argparse.Namespace, label: str)
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run and write the two files; 0 when complete, 3 when partial."""
-    parser = argparse.ArgumentParser(description="Measure Customer Desk on a labelled test set.")
+    parser = argparse.ArgumentParser(description="Measure Agent Zaaheen on a labelled test set.")
     parser.add_argument("--model", choices=("claude", "private"), default="claude")
     parser.add_argument("--max-usd", type=float, help="never spend more than this (needed for claude)")
     parser.add_argument("--key-file", type=Path, default=Settings().key_file, help="Claude's key")

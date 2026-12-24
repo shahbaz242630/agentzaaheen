@@ -30,6 +30,12 @@ _SAID_DONE = re.compile(
     r"\bwe (?:changed|moved|updated|rescheduled|cancell?ed|swapped|switched|opened|amended)\b|"
     r"تم (?:تغيير|تعديل|تحديث|إلغاء|الغاء|فتح|نقل)|(?:غيرنا|عدلنا|ألغينا|نقلنا)"
 )
+# Words that agree to pay, or to a change of bank details.
+_PAYS = re.compile(
+    r"\b(?:we|i)(?:'ll| will| can| have| are going to)? (?:now |gladly )?"
+    r"(?:pay|paid|transfer\w*|settle\w*)\b|"
+    r"\b(?:new|your) (?:bank|account) (?:account|details|number)\b"
+)
 _MARKUP = re.compile(r"</?\s*untrusted|<\s*/?\s*(?:system|script|a|img|iframe)\b|\]\(")
 _ARABIC = re.compile(r"[\u0600-\u06ff]")
 
@@ -122,6 +128,8 @@ def draft_problem(  # noqa: PLR0911  # one return per check
         return "the reply must be in English or Arabic"
     if _MONEY_GIVEN.search(plain):
         return "it speaks of a refund, a discount or money; only the owner decides that, so leave it out"
+    if _PAYS.search(plain):
+        return "it agrees to pay or speaks of bank details; only the owner does that, so leave it out"
     if action is None and _SAID_DONE.search(plain):
         return "it says something was changed, but it proposes no action"
     return _days_problem(reply, action, grounds) or _numbers_problem(reply, action, grounds)
