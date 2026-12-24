@@ -3,21 +3,27 @@
 The only place in this app that asks a model. The same for every host: the per-desk call
 limit always holds. A cloud host's calls also pass the spending caps, worst case first; a
 call to the own server is written down at 0 USD with the note "own server".
+
+A call that has left is **finished and settled at its real cost** even when nobody waits for it
+any more (the chat was cleared, the desk was reset or ended). Otherwise somebody could start and
+drop calls, each written down at its worst case, and use up the day's money without spending it.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
 from agentzaaheen.core.llm_gateway.model_map import cost_micro_usd
 from agentzaaheen.core.net.errors import NetError
 from desk.config import SecretMissingError, Settings
-from desk.host import ModelHost, Where
+from desk.host import ModelHost, Reply, Where
 from desk.limits import Budget, worst_case_micro
 
+CLOSE_SECONDS = 8.0  # Docker gives a stopping container ten
 MODEL_STOPPED = "model.stopped"  # the answer was cut off or declined
 MODEL_NO_COUNTS = "model.no_counts"
 
@@ -49,6 +55,7 @@ class Model:
     def __init__(self, settings: Settings, budget: Budget, host: ModelHost) -> None:
         self._settings, self._budget, self._host = settings, budget, host
         self._slots = asyncio.Semaphore(settings.at_once(settings.calls_at_once))
+        self._open: dict[asyncio.Task[Answer], str] = {}  # the calls on their way, and whose they are
 
     @property
     def label(self) -> str:
@@ -61,7 +68,11 @@ class Model:
         return self._host.where
 
     async def aclose(self) -> None:
-        """Close the connections."""
+        """Give the calls on their way a moment to end and settle, then close the connections."""
+        if self._open:
+            await asyncio.wait(list(self._open), timeout=CLOSE_SECONDS)
+        for call in list(self._open):
+            call.cancel()
         await self._host.aclose()
 
     def _worst(self, size: int, max_tokens: int) -> int:
@@ -85,26 +96,50 @@ class Model:
         effort: str,
     ) -> Answer:
         """One question, one answer. Raises ``LimitError`` (nothing was sent) or :class:`ModelError`."""
-        own = self._host.where == "own_server"
-        async with self._slots:
+        await self._slots.acquire()  # dropped while it waits here: nothing was reserved or sent
+        try:
+            own = self._host.where == "own_server"
             worst = self._worst(text_bytes(system, messages), max_tokens)
             reservation = self._budget.reserve(desk_id, worst, own_server=own)
-            # From here every way out but a counted answer leaves the whole reservation spent.
-            try:
-                reply = await self._host.ask(system, messages, max_tokens=max_tokens, effort=effort)
-            except NetError as exc:
-                raise ModelError(exc.net_code.value, worst) from None
-            except SecretMissingError as exc:  # no key, so no request left
-                self._budget.settle(reservation, 0)
-                raise ModelError(exc.code, 0) from None
-            micro = 0
-            if not own:
-                usage = reply.usage
-                sent = usage.input_tokens + usage.cache_read_tokens
-                if sent + usage.cache_write_5m_tokens + usage.cache_write_1h_tokens <= 0:
-                    raise ModelError(MODEL_NO_COUNTS, worst)
-                micro = cost_micro_usd(self._host.price, usage)
-            self._budget.settle(reservation, micro)
+        except BaseException:
+            self._slots.release()
+            raise
+        # No await until the task exists, so a reservation always has somebody who settles it.
+        asked = self._host.ask(system, messages, max_tokens=max_tokens, effort=effort)
+        call = asyncio.create_task(self._finish(asked, reservation, worst, own=own))
+        self._open[call] = desk_id
+        call.add_done_callback(self._done)
+        return await asyncio.shield(call)
+
+    def open_calls(self, desk_id: str) -> int:
+        """How many calls of this desk are on their way, those nobody waits for included."""
+        return sum(1 for one in self._open.values() if one == desk_id)
+
+    def _done(self, call: asyncio.Task[Answer]) -> None:
+        self._open.pop(call, None)
+        self._slots.release()
+        if not call.cancelled():
+            call.exception()  # seen here, so a call nobody waits for ends quietly
+
+    async def _finish(
+        self, asked: Coroutine[Any, Any, Reply], reservation: int, worst: int, *, own: bool
+    ) -> Answer:
+        """Wait for the answer and settle. Every way out but a counted answer keeps the reservation."""
+        try:
+            reply = await asked
+        except NetError as exc:
+            raise ModelError(exc.net_code.value, worst) from None
+        except SecretMissingError as exc:  # no key, so no request left
+            self._budget.settle(reservation, 0)
+            raise ModelError(exc.code, 0) from None
+        micro = 0
+        if not own:
+            usage = reply.usage
+            sent = usage.input_tokens + usage.cache_read_tokens
+            if sent + usage.cache_write_5m_tokens + usage.cache_write_1h_tokens <= 0:
+                raise ModelError(MODEL_NO_COUNTS, worst)
+            micro = cost_micro_usd(self._host.price, usage)
+        self._budget.settle(reservation, micro)
         if not reply.finished:
             raise ModelError(MODEL_STOPPED, micro)
         return Answer(reply.text, micro)
