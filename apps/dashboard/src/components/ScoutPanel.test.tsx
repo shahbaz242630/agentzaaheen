@@ -302,6 +302,13 @@ describe("how far a running scout is", () => {
     expect(await screen.findByText(/This is try 2 of 3/)).toBeInTheDocument();
   });
 
+  it("says so when it recommends every role there is", async () => {
+    const all = ROLES.map((r) => advice(r.id, r.title, true));
+    serve({ [`GET ${SCOUT}`]: [[200, { ...DONE, report: DONE.report && { ...DONE.report, roles: all, not_reviewed: [] } }]] });
+    render(<ScoutPanel slug="sage" name="Sage" roles={ROLES} given={new Set<string>()} busy={false} onApproved={vi.fn()} />);
+    expect(await screen.findByText("The scout already recommends every role in the library.")).toBeInTheDocument();
+  });
+
   it("comes before the agents on the page: it is a project's first step", async () => {
     serve({ [`GET ${AGENTS}`]: [[200, withAgents(agent("monitoring", "Monitoring"))]], [`GET ${SCOUT}`]: [[200, NONE]] });
     render(<AgentsPanel slug="sage" name="Sage" />);
