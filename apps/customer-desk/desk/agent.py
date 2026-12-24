@@ -47,6 +47,8 @@ from desk.store import Row, Store, Tx
 from desk.words import amounts_named, cleaned, day_text, last_object, prices_named
 
 MAX_LOOKUPS = 3
+MAX_VALUE = 60  # characters of one lookup
+MAX_REASONS, MAX_REASON = 5, 300  # what the shape of a sorting answer allows
 MAX_TURNS = MAX_LOOKUPS + 2  # each lookup its own turn, the draft, and one retry
 _SHORT = 240
 
@@ -59,28 +61,28 @@ class Lookup(_Turn):
     """One lookup the model asks for."""
 
     tool: Literal["order", "policy", "files"]
-    value: str = Field(min_length=1, max_length=60)
+    value: str = Field(min_length=1, max_length=1_000)  # cut to MAX_VALUE
 
 
 class LookUp(_Turn):
     """The model wants facts first."""
 
     next: Literal["look_up"]
-    lookups: Annotated[list[Lookup], Field(min_length=1, max_length=MAX_LOOKUPS)]
+    lookups: Annotated[list[Lookup], Field(min_length=1, max_length=50)]  # cut to what is left
 
 
 class Nothing(_Turn):
     """Nobody needs to answer."""
 
     next: Literal["nothing"]
-    reason: str = Field(max_length=600)
+    reason: str = Field(max_length=4_000)  # cut when it is shown
 
 
 class Owner(_Turn):
     """A person must decide."""
 
     next: Literal["owner"]
-    reason: str = Field(max_length=600)
+    reason: str = Field(max_length=4_000)  # cut when it is shown
 
 
 class Draft(_Turn):
@@ -89,7 +91,7 @@ class Draft(_Turn):
     next: Literal["reply"]
     reply: str = Field(min_length=1, max_length=4_000)
     action: Action | None
-    facts_used: Annotated[list[str], Field(max_length=10)]
+    facts_used: Annotated[list[str], Field(max_length=50)]  # each one is checked
 
 
 _TURN: TypeAdapter[LookUp | Nothing | Owner | Draft] = TypeAdapter(
@@ -177,6 +179,21 @@ class _Work:
     facts: list[Fact] = field(default_factory=list)
     orders: list[Order] = field(default_factory=list)
     lookups: int = 0
+
+
+def _trimmed(answer: str) -> str:
+    """A sorting answer without the reasons that are too long or too many: they are no cause to refuse it.
+
+    Everything else stays as the model wrote it, so class, category and confidence are still checked.
+    """
+    try:
+        data = json.loads(answer)
+    except (ValueError, RecursionError):
+        return answer
+    if not isinstance(data, dict) or not isinstance(data.get("reasons"), list):
+        return answer
+    fits_in = [one for one in data["reasons"] if not isinstance(one, str) or len(one) <= MAX_REASON]
+    return json.dumps({**data, "reasons": fits_in[:MAX_REASONS]})
 
 
 def _said(email: Row) -> str:
@@ -302,7 +319,7 @@ class Agent:
                     self._settings.sort_max_tokens,
                     self._settings.sort_effort,
                 )
-                checked = checked_answer(last_object(text))
+                checked = checked_answer(_trimmed(last_object(text)))
             except ModelError as exc:
                 work.micro += exc.micro
                 checked = exc.code
@@ -404,8 +421,11 @@ class Agent:
             except ValueError:  # pydantic's own error is one too
                 refused = "that is not one JSON object in one of the four shapes"
             else:
-                if isinstance(turn, LookUp) and work.lookups + len(turn.lookups) <= MAX_LOOKUPS:
-                    found = self._look_up(work, turn.lookups)
+                left = MAX_LOOKUPS - work.lookups
+                if isinstance(turn, LookUp) and left > 0:
+                    found = self._look_up(work, turn.lookups[:left])
+                    if len(turn.lookups) > left:
+                        found += f"\nOnly {MAX_LOOKUPS} lookups are allowed, so the others were not made."
                     talk += [
                         {"role": "assistant", "content": turn.model_dump_json()},
                         {"role": "user", "content": f"Found:\n{found}\n\nGo on with one JSON object."},
@@ -452,7 +472,7 @@ class Agent:
         with self._store.tx() as tx:
             for one in asked:
                 work.lookups += 1
-                name = cleaned(" ".join(one.value.split()))
+                name = cleaned(" ".join(one.value.split()))[:MAX_VALUE]
                 found = self._found(tx, work, one.tool, name)
                 work.facts += [fact for fact in found if fact not in work.facts]
                 line = "\n".join(f"[{fact.id}] {fact.text}" for fact in found)
