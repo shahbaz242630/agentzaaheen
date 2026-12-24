@@ -57,7 +57,7 @@ class Post(BaseModel):
 
     title: str = Field(min_length=1, max_length=400)
     text: str = Field(min_length=1, max_length=4_000)
-    facts_used: Annotated[list[str], Field(max_length=20)]
+    facts_used: Annotated[list[str], Field(max_length=50)]  # each one is checked
 
 
 def post_problem(title: str, text: str, facts_used: list[str], grounds: Grounds) -> str | None:

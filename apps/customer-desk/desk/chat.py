@@ -37,7 +37,8 @@ from desk.model import Model, ModelError
 from desk.store import Row, Store, Tx, stamp
 
 MAX_CHARS, MAX_ANSWER = 1_000, 1_500
-MAX_SHOWN, MAX_CONTEXT = 60, 10
+MAX_SHOWN, MAX_CONTEXT, MAX_SOURCES = 60, 10, 12
+MAX_TOPIC = 200
 BEFORE = ("What is waiting tonight?", "What will you do tonight?", "Start the night's work")
 AFTER = ("What needs me first?", "Why did you hold the bank email?", "What did tonight cost?")
 _HELD = "Our new bank details"  # the sample email the second question is about
@@ -56,7 +57,7 @@ class _Said(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     text: str = Field(min_length=1, max_length=4_000)
-    used: Annotated[list[Annotated[str, Field(max_length=60)]], Field(max_length=12)]
+    used: Annotated[list[Annotated[str, Field(max_length=1_000)]], Field(max_length=100)]  # MAX_SOURCES shown
 
 
 class Answer(_Said):
@@ -76,14 +77,14 @@ class Prepare(_Said):
     """Write a reply to one email, for the owner's yes."""
 
     do: Literal["prepare"]
-    email: str = Field(max_length=20)
+    email: str = Field(max_length=1_000)
 
 
 class WritePost(_Said):
     """Write a post, for the owner's yes."""
 
     do: Literal["write_post"]
-    topic: str = Field(max_length=200)
+    topic: str = Field(max_length=1_000)  # one over MAX_TOPIC is left out
 
 
 class Open(_Said):
@@ -91,7 +92,7 @@ class Open(_Said):
 
     do: Literal["open"]
     screen: Screen
-    item: str | None = Field(default=None, max_length=60)
+    item: str | None = Field(default=None, max_length=1_000)
 
 
 type Said = Answer | Start | Prepare | WritePost | Open
@@ -359,7 +360,7 @@ class Chat:
                 )
                 if refused is None:
                     sources = [one.source for name in dict.fromkeys(said.used) if (one := facts.one(name))]
-                    return text, sources, self._act(desk_id, said, facts, message), micro
+                    return text, sources[:MAX_SOURCES], self._act(desk_id, said, facts, message), micro
             held.append(str(refused))
             self._hold(desk_id, answer_id, held)
             talk += [
@@ -433,7 +434,12 @@ def _offer(
 def _topic(topic: str, message: str) -> str | None:
     """The topic, only as far as the person named it: a text on the desk cannot choose one."""
     plain = " ".join(words.cleaned(topic).split())
-    if not plain or injection_signs(plain) or not words.item_words(plain) <= words.item_words(message):
+    if (
+        not plain
+        or len(plain) > MAX_TOPIC
+        or injection_signs(plain)
+        or not words.item_words(plain) <= words.item_words(message)
+    ):
         return None
     return plain
 

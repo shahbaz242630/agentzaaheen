@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
-from desk import checks
+from desk import agent, checks
 from tests.customer_desk.world import OWNER, Claude, look_up, message, reply, running, sort_as
 
 LAYLA = "Can my delivery come on another day?"
@@ -149,6 +149,57 @@ def test_only_three_lookups_are_run() -> None:
         assert kinds(me.email(SAM)).count("lookup") == 3
         assert me.email(SAM)["state"] == "needs_owner"
         assert len(world.claude.talks) == 5
+
+
+def test_more_lookups_than_allowed_are_cut_and_the_model_is_told() -> None:
+    five = look_up(*[("policy", topic) for topic in ("delivery", "gifts", "returns", "products", "x" * 80)])
+    with running(Claude(turns=[five, reply("Thank you for writing to us.")])) as world:
+        me = world.visitor()
+        me.run(SAM)
+        assert kinds(me.email(SAM)).count("lookup") == 3
+        assert me.email(SAM)["state"] == "needs_approval"
+        assert (
+            "Only 3 lookups are allowed, so the others were not made."
+            in (world.claude.talks[-1][-1]["content"])
+        )
+
+
+def test_a_long_lookup_is_cut_and_not_refused() -> None:
+    with running(Claude(turns=[look_up(("policy", "y" * 80)), OWNER])) as world:
+        me = world.visitor()
+        me.run(SAM)
+        assert [s["text"] for s in me.email(SAM)["steps"] if s["kind"] == "lookup"] == [
+            f"Looked up policy {'y' * 60}."
+        ]
+
+
+def test_many_facts_used_are_all_checked() -> None:
+    good = {**reply("Thank you for writing to us."), "facts_used": ["policy:delivery"] * 15}
+    bad = {**good, "facts_used": [*good["facts_used"], "policy:secrets"]}
+    with running(Claude(turns=[look_up(("policy", "delivery")), bad, good])) as world:
+        me = world.visitor()
+        me.run(SAM)
+        assert me.email(SAM)["state"] == "needs_approval"
+        assert "not looked up" in world.claude.talks[-1][-1]["content"]
+
+
+def test_long_or_many_reasons_do_not_spoil_the_sorting() -> None:
+    sort = {**sort_as("L4", "complaint"), "reasons": ["r" * 301, *[f"reason {n}" for n in range(7)]]}
+    with running(Claude(sort=sort)) as world:
+        me = world.visitor()
+        me.run(SAM)
+        email = me.email(SAM)
+        assert email["level"] == "L4"  # the model's own class, not the L3 of a failed answer
+        assert [why for why in email["why"] if why.startswith("AI:")] == [
+            "AI: reason 0", "AI: reason 1", "AI: reason 2"
+        ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "answer", ["no json", "[1]", '{"class": "L1"}', '{"reasons": "x"}', '{"reasons": [1, 2]}']
+)
+def test_trimming_leaves_everything_else_to_the_check(answer: str) -> None:
+    assert agent._trimmed(answer) == answer
 
 
 def test_an_unknown_policy_topic_is_said_to_be_unknown() -> None:

@@ -185,7 +185,7 @@ def test_a_long_document_is_cut_and_the_step_says_so() -> None:
         assert world.claude.talks[0][0]["content"].count("bread and rolls") <= scout.MAX_ALL // 16 + 5
 
 
-@pytest.mark.parametrize("bad", ["no json", look(extra=1), look(areas=[said("x", "y", area="payroll")])])
+@pytest.mark.parametrize("bad", ["no json", look(extra=1), look(needs="none")])
 def test_a_wrong_shape_gets_one_retry_and_then_the_visitor_may_try_again(bad: Any) -> None:
     claude = Claude(turns=[bad, bad, look()])
     with running(claude) as world:
@@ -385,10 +385,76 @@ def test_nothing_is_suggested_when_the_business_is_not_clear_and_a_new_start_for
         assert (now["suggested"], now["scout"]["result"]["no_working_area"]) == ([], None)
 
 
-def test_the_scout_may_name_exactly_the_areas_of_the_table() -> None:
-    named = scout.AreaFound.model_json_schema()["properties"]["area"]["enum"]
-    assert named == [item.id for item in platform.AREAS]
-    assert all(f'"{name}"' in scout.SYSTEM for name in named)
+def test_the_scout_is_told_every_area_the_working_ones_first() -> None:
+    told = scout.SYSTEM[scout.SYSTEM.index("\nAreas.") :]
+    places = [told.index(f'"{item.id}"') for item in platform.AREAS]
+    assert places == sorted(places)
+    assert [item.id for item in platform.AREAS][:4] == list(platform.WORKING_AREAS)
+    assert places[3] < told.index("the ones that come later") < places[4]
+    assert 'always "customers"' in told
+    assert f"at most {scout.MAX_MISSING}" in told
+
+
+def test_a_buyers_question_brings_customers_and_tenders() -> None:
+    asks = "asking for a quotation"
+    notes = f"We trade in electronics.\nBuyers email us day and night {asks}.\n"
+    answer = software(
+        said("Buyers want quotations.", asks, area="tenders"), said("Buyers write.", asks, area="customers")
+    )
+    answer["business"] = said("You trade in electronics.", "We trade in electronics")
+    with running(Claude(turns=[answer])) as world:
+        now = bring(world.visitor(), notes)
+        assert on(now["team"], "area") == ["customers"]
+        assert [one["area"] for one in now["suggested"]] == ["tenders"]
+
+
+# ---- one item too many, or too long, does not cost the whole answer
+
+
+def test_lists_with_too_much_are_cut_and_the_answer_is_kept() -> None:
+    need = said("New Python versions need a test.", "test it against new Python versions")
+    lost = said("You need a bank.", "we have no bank at all")
+    answer = {
+        **software(TESTS, TESTS, *[PRICES] * 10),
+        "runs_on": [need] * 9,
+        "needs": [lost, *[need] * 7],  # one that does not stand takes no place
+        "connections": [said("There is mail.", "new prices every Sunday", connection="mailbox")] * 6,
+        "missing": ["x" * 401, "See www.evil.example", "", "One", "Two", "Three", "Four", "Five"],
+    }
+    claude = Claude(turns=[answer])
+    with running(claude) as world:
+        now = bring(world.visitor())
+        result = now["scout"]["result"]
+        assert (now["scout"]["state"], len(claude.talks)) == ("done", 1)
+        assert (len(result["runs_on"]), len(result["needs"])) == (5, 5)
+        assert (result["missing"], result["dropped"]) == (["One", "Two", "Three", "Four"], 1)
+        assert [one["area"] for one in now["suggested"]] == ["code", "live_pricing"]
+
+
+def test_an_item_that_is_too_long_or_unknown_is_dropped_alone() -> None:
+    quote = "test it against new Python versions"
+    long = f"{NOTES}{'word ' * 100}\n"
+    answer = {
+        **software(TESTS, said("Pay is late.", quote, area="payroll"), said("", quote, area="social")),
+        "needs": [said("x" * 601, quote), said("Many words.", "word " * 90), said("Tests are due.", quote)],
+        "connections": [said("There is code.", quote, connection="github")],
+    }
+    answer["business"] = said("You make a library. " * 40, "a library for reading log files")
+    claude = Claude(turns=[answer])
+    with running(claude) as world:
+        now = bring(world.visitor(), long)
+        result = now["scout"]["result"]
+        assert (now["scout"]["state"], len(claude.talks), result["clear"]) == ("done", 1, True)
+        assert [one["text"] for one in result["needs"]] == ["Tests are due."]
+        assert ([one["area"] for one in now["suggested"]], result["dropped"]) == (["code"], 5)
+
+
+@pytest.mark.parametrize("bad", [{"missing": ["x"] * 51}, {"missing": [1]}, {"needs": None}, {"more": 1}])
+def test_an_absurd_list_a_wrong_type_or_an_unknown_key_still_refuses(bad: dict[str, Any]) -> None:
+    claude = Claude(turns=[{**software(TESTS), **bad}, software(TESTS)])
+    with running(claude) as world:
+        assert bring(world.visitor())["scout"]["state"] == "done"
+        assert len(claude.talks) == 2
 
 
 # ---- the labels

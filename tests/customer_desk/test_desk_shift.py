@@ -433,6 +433,14 @@ def test_a_post_the_facts_do_not_carry_is_refused_twice_and_dropped(bad: Any) ->
         assert len(world.claude.requests) == 2
 
 
+def test_naming_many_facts_does_not_cost_the_post() -> None:
+    many = post(text="Gift wrap is free on request.", facts_used=["policy:gifts"] * 30)
+    with running(Claude(turns=[many])) as world:
+        me = world.visitor()
+        assert me.work("content")["content"]["state"] == "needs_approval"
+        assert len(world.claude.requests) == 1
+
+
 def test_a_refused_post_gets_one_retry() -> None:
     with running(
         Claude(turns=[post(text="The best lamps for you."), post(text="Gift wrap is free on request.")])

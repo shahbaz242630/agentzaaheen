@@ -224,6 +224,19 @@ def test_a_post_gets_only_a_topic_the_person_named() -> None:
             assert ('source="topic"' in claude.talks[1][0]["content"]) is topic
 
 
+def test_many_or_long_sources_and_a_long_topic_do_not_cost_the_answer() -> None:
+    used = (*["made-up"] * 20, "z" * 90, *[f"email:{n}" for n in range(1, 11)], "inbox", "website", "cost")
+    with running(Claude(turns=[say("This is what I see.", used)])) as world:
+        found = talk(world.visitor(), "What is there?")
+        assert (found["state"], found["held_back"]) == ("done", [])
+        assert len(found["sources"]) == chat.MAX_SOURCES
+    wish = say("I can do that.", do="write_post", topic="gift wrap " * 30)
+    with running(Claude(turns=[wish])) as world:
+        found = talk(world.visitor(), "What about gift wrap?")
+        assert found["action"] == {"kind": "offer", "job": "content", "email_id": None, "topic": None}
+        assert found["held_back"] == []
+
+
 @pytest.mark.parametrize(
     ("said", "offer"),
     [
