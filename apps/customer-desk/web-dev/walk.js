@@ -106,6 +106,7 @@ async (shared) => {
       await page.locator('main .btn[data-act="item"]').click();
       await page.waitForSelector(".letter .btn");
       await shot("approval", false);
+      if (phone) expect(await page.evaluate(() => { const [text, yes] = [".turn.last .text", ".turn.last .choices"].map((one) => document.querySelector(one).getBoundingClientRect()); return yes.top >= text.bottom - 1; }), `${width}: on a phone the yes stands under the whole letter`);
       expect((await page.locator("main .btn:visible").count()) === 1, `${width}: one main button beside an open approval`);
       await page.click('[data-act="edit"]');
       await page.locator("textarea").first().press("End");

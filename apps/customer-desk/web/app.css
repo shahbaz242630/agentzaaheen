@@ -305,7 +305,8 @@ section > h2 + .card { margin-top: 0.75rem; }
   .row { grid-template-columns: minmax(0, 1fr) auto; gap: 0.1rem 1rem; padding: 0.9rem 1.1rem; }
   .row span { grid-column: 1 / -1; grid-row: 2; }
   .titles .row { grid-template-columns: minmax(0, 1fr); }
-  .letter .choices { bottom: 6.5rem; }
+  /* On a phone the letter would hide behind them: the yes comes after the text. */
+  .letter .choices { position: static; }
   .letter > * { padding-inline: 1.2rem; }
   .letter .why { margin-inline: 1.2rem; }
   .letter .btn, .thread > .act > .btn { width: 100%; }

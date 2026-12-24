@@ -105,7 +105,7 @@ const how = (s, email) => fold(s, `how-${email.id}`, "How I decided this", becau
 function emailBody(s, email) {
   const { name, address } = person(email.from);
   const time = when(email.received_at);
-  const wrote = (...more) => say(`wrote-${email.id}`, h("p", null, h("bdi", null, name), address && address !== name && [" (", h("bdi.address", null, address), ")"], ` wrote ${/^\d\d:/.test(time) ? "at " : ""}${/^Y/.test(time) ? "y" + time.slice(1) : time}.`, email.state === "needs_approval" && " My answer is below."), quoted(s, email), more);
+  const wrote = (...more) => say(`wrote-${email.id}`, h("p", null, h("bdi", null, name), address && address !== name && [" (", h("bdi.address", null, address), ")"], ` wrote ${/^\d\d:/.test(time) ? "at " : ""}${/^Y/.test(time) ? "y" + time.slice(1) : time}.`), quoted(s, email), more);
   const trouble = problem(s, email.id);
   if (email.state === "needs_approval" && email.proposal)
     return [
