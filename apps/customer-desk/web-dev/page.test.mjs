@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 
 import { PREVIEWS } from "../web/js/previews.js";
-import { PROBLEM, canTeach, explain, fact, gist, isLong, jobs, modelWords, money, person, plain, seconds, stepDetail, typingNotice, unCode, waitingItems, when } from "../web/js/words.js";
+import { PROBLEM, canTeach, explain, fact, gist, greeting, howMany, isLong, jobs, modelWords, money, person, plain, reasonsOf, seconds, stepDetail, typingNotice, unCode, waitingItems, when } from "../web/js/words.js";
 import { createMock } from "./mock_server.mjs";
 
 const WEB = new URL("../web/", import.meta.url);
@@ -82,6 +82,12 @@ test("senders, sums and open-ended fields read well", () => {
   assert.equal(isLong("Hello"), false);
   assert.equal(gist("Hello,\n\nWe buy\nbowls.\n\nAnna"), "We buy bowls. Anna");
   assert.equal(gist("Hi"), "Hi");
+  assert.match(gist(`${"bowls and lamps, ".repeat(20)}`), /(bowls|and|lamps)…$/);
+  assert.equal(gist("x".repeat(400)).length, 131);
+  assert.deepEqual([4, 8, 13, 20].map((hour) => greeting(new Date(2026, 11, 24, hour))), ["Good evening", "Good morning", "Good afternoon", "Good evening"]);
+  assert.deepEqual(reasonsOf({ why: ["Rule: words about money.", "It asks you to pay into a new account."] }), ["It asks you to pay into a new account."]);
+  assert.equal(howMany([{ yes: true }, { yes: true }, {}]), "Two things wait for your yes, and one I left to you.");
+  assert.equal(howMany([{}]), "Nothing needs your yes, and one I left to you.");
   assert.equal(isLong("x".repeat(900)), true);
   assert.equal(when("not a date"), "");
 });

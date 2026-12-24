@@ -71,11 +71,11 @@ export function approval(s, proposal, { title, to, how, again }) {
       h("input.line", { domId: `reason-${id}`, dir: "auto", maxlength: "300", value: turning, act: "typed", id: `turning.${id}` }),
       h("div.act", null, button("btn", "turn-down-yes", busy ? "One moment…" : "Turn it down", { id, off: busy }), button("quiet", "turn-down-no", "Go back", { id })),
     );
-  else if (editing !== undefined) choices = h("div.act.choices", { key: "saving" }, button("btn", "edit-save", busy ? "Saving…" : "Save my words", { id, off: busy || !editing.trim() }), button("quiet", "edit-cancel", "Go back", { id }));
+  else if (editing !== undefined) choices = h("div.act", { key: "saving" }, button("btn", "edit-save", busy ? "Saving…" : "Save my words", { id, off: busy || !editing.trim() }), button("quiet", "edit-cancel", "Go back", { id }));
   else
     choices = h(
-      "div.act.choices",
-      { key: "choices" },
+      "div.act",
+      { key: "buttons" },
       button("btn", "approve", busy ? words[kind].yes[1] : words[kind].yes[0], { id, off: busy }),
       (proposal.can_edit ?? kind !== "site_change") && button("quiet", "edit", "Change it", { id, off: busy }),
       button("quiet", "turn-down", "Turn it down", { id, off: busy }),
@@ -96,8 +96,7 @@ export function approval(s, proposal, { title, to, how, again }) {
       fold(s, `how-${id}`, "How I wrote this", proposal.facts?.length > 0 && [h("p", null, "I used these facts:"), h("ul", null, proposal.facts.map((one) => h("li", { dir: "auto" }, fact(one))))], how, again),
     ),
     problem(s, id),
-    choices,
-    h("p.passkey", null, PASSKEY),
+    h("div.choices", { key: "choices" }, choices, h("p.passkey", null, PASSKEY)),
   );
 }
 

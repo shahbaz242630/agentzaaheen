@@ -143,7 +143,32 @@ export const isLong = (body) => body.split("\n").reduce((lines, line) => lines +
 export function gist(body) {
   const parts = body.split(/\n\s*\n/).map((one) => one.replace(/\s+/g, " ").trim()).filter(Boolean);
   if (parts.length > 1 && parts[0].length < 30) parts.shift();
-  return parts.join(" ");
+  const text = parts.join(" ");
+  if (text.length <= 130) return text;
+  const cut = text.slice(0, 130);
+  const end = cut.lastIndexOf(" ");
+  return `${(end > 60 ? cut.slice(0, end) : cut).replace(/[\s,.;:،]+$/, "")}…`;
+}
+
+// The greeting fits the clock of whoever looks.
+export function greeting(now = new Date()) {
+  const hour = now.getHours();
+  return hour >= 5 && hour < 12 ? "Good morning" : hour >= 12 && hour < 18 ? "Good afternoon" : "Good evening";
+}
+
+// Why an email was left to the owner. A bare rule name ("Rule: words about money.") tells them nothing.
+export const reasonsOf = (email) => email.why.map(unCode).filter((why) => why && !/^rule:/i.test(why));
+
+const NUMBERS = ["nothing", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+export const spelled = (n) => NUMBERS[n] ?? String(n);
+export const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+// The one sentence that counts what waits. It always adds up to the number in the menu.
+export function howMany(items) {
+  const yes = items.filter((item) => item.yes).length;
+  const left = items.length - yes;
+  if (!yes) return left ? `Nothing needs your yes, and ${spelled(left)} I left to you.` : "Nothing waits for you.";
+  return `${capital(spelled(yes))} ${yes === 1 ? "thing waits" : "things wait"} for your yes${left ? `, and ${spelled(left)} I left to you` : ""}.`;
 }
 
 export const shopName = (shop) => (shop && typeof shop === "object" ? plain(shop.name) : plain(shop)) || "Demo shop";

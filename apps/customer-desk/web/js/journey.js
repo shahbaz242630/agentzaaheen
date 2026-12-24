@@ -49,7 +49,7 @@ const SCREENS = {
   welcome: (s) => ({
     title: "Hello. I am Agent Zaaheen.",
     line: "I look after your business while you sleep: one person, a team or a whole company. First I look at what you do, then I suggest a team, and I start when you say yes. It takes about a minute.",
-    main: main(s, "way", "Let us begin", "bring"),
+    main: main(s, "way", "Start", "bring"),
   }),
   bring: (s) => ({
     title: "Which business shall I look after?",

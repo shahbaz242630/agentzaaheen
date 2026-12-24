@@ -2,7 +2,7 @@
 // the things the owner opened, each as a card where it was opened. The chat's own text never says yes.
 import { h, icon } from "./dom.js";
 import { approval, beforeAfter, button, fold, problem, row, say, steps, tag } from "./parts.js";
-import { canTeach, count, explain, gist, isLong, jobs, modelWords, money, person, plain, seconds, shopName, stateOf, tally, typingNotice, unCode, waitingItems, when } from "./words.js";
+import { canTeach, capital, count, explain, gist, greeting, howMany, isLong, jobs, modelWords, money, person, plain, reasonsOf, seconds, shopName, spelled, stateOf, tally, typingNotice, unCode, waitingItems, when } from "./words.js";
 
 export const TYPED_MAX = 2000;
 
@@ -27,8 +27,6 @@ export const EXAMPLES = {
   },
 };
 
-const NUMBERS = ["Nothing", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
-const spelled = (n) => NUMBERS[n] ?? String(n);
 export const askFor = (item) => ({ Reply: `Show me the reply to ${item.who}`, "Website fix": "Show me the website fix", Post: "Show me the post", Lesson: "What do you want to learn?" })[item.kind] ?? (item.type === "email" ? `Show me the email from ${item.who}` : "Show me what you found");
 const label = (item) => (item.type === "email" ? `${item.who}: "${item.title}"` : item.title);
 
@@ -51,17 +49,16 @@ function opening(s) {
     line = "You can close your eyes. Nothing is sent or changed without your yes.";
     after = fold(s, "live", "Watch every step", liveSteps(desk));
   } else if (!started) {
-    title = "Good evening.\nShall I look after your business tonight?";
+    title = `${greeting()}.\nShall I look after your business tonight?`;
     line = `${count(t.total, "email")} wait at ${shopName(desk.shop).replace(/\s*\(demo\)$/, "")}. I do the work while you sleep, and nothing is sent or changed without your yes.`;
     act = h("div.act", { key: "act" }, start("Start tonight's work"));
   } else {
-    title = "Good morning.\nThe night's work is finished.";
-    line = yes.length ? `${spelled(yes.length)} ${yes.length === 1 ? "thing waits" : "things wait"} for your yes. Nothing was sent or changed without you.` : "Nothing waits for your yes.";
+    title = `${greeting()}.\nThe night's work is finished.`;
+    line = `${howMany(items)} Nothing was sent or changed without you.`;
     const first = yes[0] ?? left[0];
     const told = [
       yes[0] && `Start with ${label(yes[0])}.`,
-      left.length === 1 && `I left one to you: ${label(left[0])}.`,
-      left.length > 1 && `I left ${left.length} to you, the first is ${label(left[0])}.`,
+      left[0] && `${left.length === 1 ? "The one I left to you is" : "The first I left to you is"} ${label(left[0])}.`,
       t.fresh > 0 && `${count(t.fresh, "new email")} came in.`,
     ].filter(Boolean);
     after = told.length > 0 && h("p", { dir: "auto" }, told.join(" "));
@@ -96,12 +93,12 @@ function quoted(s, email) {
   const long = isLong(email.body);
   const open = s.open[`mail-${email.id}`];
   return [
-    h("blockquote", { dir: "auto", class: long && !open ? "short" : "", key: open ? "all" : "part" }, long && !open ? gist(email.body) : email.body),
+    h("blockquote", { dir: "auto", key: open ? "all" : "part" }, long && !open ? gist(email.body) : email.body),
     long && h("button.more", { type: "button", act: "fold", id: `mail-${email.id}`, "aria-expanded": String(Boolean(open)) }, open ? "Show less" : "Read the whole email"),
   ];
 }
 
-const because = (email) => email.why?.length > 0 && h("ul", null, email.why.map((why) => h("li", null, unCode(why))));
+const because = (email) => reasonsOf(email).length > 0 && h("ul", null, reasonsOf(email).map((why) => h("li", null, why)));
 const prepare = (s, email, words, kind) => button(kind, "prepare", s.busy[email.id] ? "One moment…" : words, { id: email.id, off: s.busy[email.id] || s.desk.running });
 const how = (s, email) => fold(s, `how-${email.id}`, "How I decided this", because(email), steps(email));
 
@@ -126,6 +123,10 @@ function emailBody(s, email) {
   }
   if (email.state === "needs_owner") {
     const severe = email.level === "L4";
+    const waiting = waitingItems(s.desk);
+    const here = waiting.findIndex((one) => one.type === "email" && one.id === email.id);
+    const after = waiting.find((one) => one.yes) ?? waiting[(here + 1) % waiting.length];
+    const other = after?.id === email.id ? null : after;
     const asked = email.steps.some((step) => step.by === "you") && email.steps.at(-1);
     return [
       wrote(),
@@ -133,11 +134,14 @@ function emailBody(s, email) {
         "article.card.letter",
         { key: "left" },
         h("header", null, h("h2", { tabindex: "-1" }, severe ? "I held this one back for you" : "I left this one to you")),
-        h("div.text", null, h("p", null, severe ? "It could cost you money if I am wrong. So I wrote no answer, changed nothing and sent nothing." : "This is for you to decide. I sent nothing."), because(email), asked && h("p", null, [unCode(asked.text), plain(asked.detail)].filter(Boolean).join(" "))),
+        h("div.text", null, reasonsOf(email).map((why) => h("p.reason", null, why)), h("p", null, severe ? `${reasonsOf(email).length ? "So I" : "I"} wrote no answer, changed nothing and sent nothing.` : "This is for you to decide. I sent nothing."), asked && h("p", null, [unCode(asked.text), plain(asked.detail)].filter(Boolean).join(" "))),
         h("div.why", null, fold(s, `how-${email.id}`, "How I decided this", steps(email))),
         trouble,
-        email.can_prepare && h("div.act", null, prepare(s, email, "Prepare a reply for me", "btn")),
-        email.can_prepare && h("p.passkey", null, "It will wait for your yes, like every other reply."),
+        // It may be a trap: answering it is never the big button. The way on is.
+        severe
+          ? h("div.act", null, other && button("btn", "item", "Next", { id: `${other.type}:${other.id}` }), email.can_prepare && prepare(s, email, "Prepare a reply for me", "more"))
+          : email.can_prepare && h("div.act", null, prepare(s, email, "Prepare a reply for me", "btn")),
+        !severe && email.can_prepare && h("p.passkey", null, "It will wait for your yes, like every other reply."),
       ),
     ];
   }
@@ -244,7 +248,7 @@ function onward(s, item) {
   const lesson = email?.not_important && items.find((one) => one.type === "lesson");
   const next = lesson || yes[0] || items[0];
   if (!next) return say("all", h("p", null, "That was the last one. Your business is looked after."));
-  const left = lesson ? "Now I would like to learn something." : yes.length ? `${spelled(yes.length)} left.` : "Nothing else needs a yes.";
+  const left = lesson ? "Now I would like to learn something." : yes.length ? `${capital(spelled(yes.length))} left.` : "Nothing else needs a yes.";
   return [say("next", h("p", { dir: "auto" }, lesson ? left : `${left} Next is ${label(next)}.`)), h("div.act", { key: "next-act" }, button("btn", "item", askFor(next), { id: `${next.type}:${next.id}` }))];
 }
 

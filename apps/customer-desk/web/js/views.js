@@ -68,7 +68,7 @@ function side(s) {
       { domId: "menu", "aria-label": "Pages" },
       h("ul", null, MENU.map(([id, words, inside]) => h("li", { key: `menu-${id}` }, h("button", { type: "button", act: "page", id, "aria-current": inside.includes(s.page) ? "page" : null }, words, id === "waiting" && waiting > 0 && h("b", null, waiting))))),
     ),
-    h("div.foot", null, h("p", null, "Sample data. Desert Rose Trading is made up, and replies go to a simulated inbox."), themeButton(s), button("mode", "reset", "Start again"), button("mode", "signout", "Sign out")),
+    h("div.foot", null, h("p", null, "Sample data, nothing is really sent"), themeButton(s), button("mode", "reset", "Start again"), button("mode", "signout", "Sign out")),
   );
 }
 

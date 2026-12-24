@@ -26,7 +26,7 @@ async (shared) => {
     await page.fill("#user", "judge");
     await page.fill("#pass", "desk");
     await page.keyboard.press("Enter");
-    await title("Good evening");
+    await title("Shall I look after");
   };
   const menu = async (id) => {
     if (await page.locator(".menu").isVisible()) await page.click('[data-act="menu"]');
@@ -40,7 +40,7 @@ async (shared) => {
   };
   const ran = async () => {
     await page.click('[data-act="shift"]');
-    await title("Good morning");
+    await title("work is finished");
   };
   const mail = async (words) => {
     await open("emails");
@@ -92,7 +92,7 @@ async (shared) => {
     await page.waitForTimeout(900);
     const kept = await page.evaluate(() => [document.activeElement.id, document.activeElement.value, document.activeElement.selectionStart]);
     check(kept[0] === "ask" && kept[1].endsWith("you work") && kept[2] === 5, "typing, focus and cursor kept during a run");
-    await title("Good morning");
+    await title("work is finished");
 
     // A refusal beside an approval; then turning down with the keyboard alone.
     await mail("Wrong size");
@@ -177,7 +177,7 @@ async (shared) => {
     await page.waitForSelector("main .trouble");
     check((await text("main .trouble")).includes("owner/name"), "repository.address in words");
     await page.click('[data-act="setup-skip"]');
-    await title("Good evening");
+    await title("Shall I look after");
     check(true, "skip leads to Today");
 
     // No live events; then the connection is lost and comes back, with typed text kept.
@@ -199,7 +199,7 @@ async (shared) => {
     await page.keyboard.press("Escape");
     await page.click('[data-act="reset"]');
     await page.click('[data-act="reset-yes"]');
-    await title("Good evening");
+    await title("Shall I look after");
     check(true, "start again gives a fresh business");
 
     // The demo ends; wrong names.

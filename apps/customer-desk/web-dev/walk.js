@@ -66,14 +66,14 @@ async (shared) => {
       await shot("last-word");
       await page.click('[data-act="setup-finish"]');
       // The night.
-      await title("Good evening");
+      await title("Shall I look after");
       await shot("today");
       await page.click('[data-act="shift"]');
       await title("I am at work");
       await page.click('[data-act="fold"][data-id="live"]');
       await page.waitForTimeout(300);
       await shot("at-work");
-      await title("Good morning");
+      await title("work is finished");
       await shot("today-after");
       expect((await page.locator("main .btn:visible").count()) === 1, `${width}: one main button on Today`);
       // Approving, in the conversation.

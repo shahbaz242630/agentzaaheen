@@ -3,7 +3,7 @@
 import { h } from "./dom.js";
 import { button, fold, outside, problem, row, say, steps } from "./parts.js";
 import { emailRow, linkButton } from "./talk.js";
-import { BY, count, dayWords, kilobytes, money, person, plain, seconds, shopName, unCode, waitingItems, when } from "./words.js";
+import { BY, count, dayWords, howMany, kilobytes, money, person, plain, seconds, shopName, unCode, waitingItems, when } from "./words.js";
 
 const page = (title, line, ...more) => [say("title", h("h1", { tabindex: "-1" }, title), line && h("p", { dir: "auto" }, line)), more];
 const rows = (...inside) => h("ul.card.rows", { key: "rows" }, inside);
@@ -12,10 +12,9 @@ const run = (s, job, words, kind = "btn") => [problem(s, "run"), h("div.act", { 
 
 export function waitingPage(s) {
   const items = waitingItems(s.desk);
-  const yes = items.filter((item) => item.yes).length;
   return page(
     "Waiting for you",
-    items.length === 0 ? "Nothing waits for you." : yes ? `${count(yes, "thing needs", "things need")} your yes. Open one, and we settle it together.` : "Nothing needs a yes. These were left to you.",
+    items.length ? `${howMany(items)} Open one, and we settle it together.` : howMany(items),
     items.length > 0 && rows(items.map((item) => row("item", `${item.type}:${item.id}`, item.who, item.title, item.kind))),
     items.length === 0 && s.desk.emails.some((email) => email.state === "new") && h("div.act", null, button("btn", "shift", "Start tonight's work", { off: s.desk.running || s.busy.run })),
   );
