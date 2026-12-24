@@ -17,14 +17,15 @@ import csv
 import io
 import json
 import re
+import time
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from functools import cache
 from uuid import uuid4
 
-from agentzaaheen.core.sdk.injection import injection_signs
+from agentzaaheen.core.sdk.injection import MAX_SCANNED, injection_signs
 from desk.store import Row, Tx, stamp
 from desk.words import amount, item_words, plain_text
 
@@ -33,8 +34,10 @@ MAX_LINES = 2_000
 MAX_FILES = 5
 MAX_FOUND = 5  # lines one lookup gives
 _MAX_LINE = 300
+_TOGETHER, _PAUSE = 40, 0.001  # lines worked on in one go, and the seconds the app gets after them
 _KINDS = ("txt", "md", "csv")
 _NAME = re.compile(r"\w[\w .()-]{0,58}\.(txt|md|csv)", re.IGNORECASE)
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # all of them but the new line and the tab
 _CURRENCIES = (
     (re.compile(r"aed|dirham|dhs?\b|درهم"), "dirhams"),
     (re.compile(r"usd|dollar|\$"), "dollars"),
@@ -121,7 +124,7 @@ def checked_text(raw: bytes, kind: str) -> str:
     except UnicodeDecodeError:
         raise FileError("file.not_text", 415) from None
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if any(unicodedata.category(c) == "Cc" and c not in "\n\t" for c in text) or text.startswith("%PDF"):
+    if _CONTROL.search(text) or text.startswith("%PDF"):
         raise FileError("file.not_text", 415)
     if not text.strip():
         raise FileError("file.empty", 422)
@@ -142,6 +145,7 @@ class Parsed:
     size: int
     usable: list[tuple[int, str, Offer | None]]  # the lines the model may be shown
     withheld: int
+    kept: str  # ``usable`` as it is stored
     words: str  # what a search looks in: the words of each usable line, a line each
 
     @property
@@ -159,10 +163,34 @@ def parsed(name: str, raw: bytes) -> Parsed:
     """Check a file and work out everything that is ever asked about it. Slow: call it on a thread."""
     name, kind = checked_name(name)
     text = checked_text(raw, kind)
-    withheld = sum(1 for line in text.split("\n") if injection_signs(line))
-    usable = _usable(name, kind, text)
-    words = "\n".join(" ".join(sorted(item_words(line.partition(": ")[2]))) for _, line, _ in usable)
-    return Parsed(name, kind, text, len(raw), usable, withheld, words)
+    signed = lines_with_signs(text.split("\n"))
+    usable = _usable(name, kind, text, signed)
+    words = "\n".join(" ".join(sorted(item_words(line.partition(": ")[2]))) for _, line, _ in _gently(usable))
+    rows = [(place, line, None if offer is None else asdict(offer)) for place, line, offer in _gently(usable)]
+    return Parsed(name, kind, text, len(raw), usable, len(signed), json.dumps(rows), words)
+
+
+def _gently[T](items: Sequence[T]) -> Iterator[T]:
+    """The same items, with a pause now and then for the app beside this thread."""
+    for start in range(0, len(items), _TOGETHER):
+        yield from items[start : start + _TOGETHER]
+        time.sleep(_PAUSE)
+
+
+def lines_with_signs(lines: Sequence[str]) -> set[int]:
+    """The places of the lines that give orders to an AI, as if each were looked at alone.
+
+    Clean lines are looked at many together: a sign in one line is there in the joined text too. The
+    app gets the processor back in between, because this runs on a thread beside it.
+    """
+    found: set[int] = set()
+    for start in range(0, len(lines), _TOGETHER):
+        some = lines[start : start + _TOGETHER]
+        joined = "\n".join(some)
+        if len(joined) > MAX_SCANNED or injection_signs(joined):
+            found.update(place for place, line in enumerate(some, start) if injection_signs(line))
+        time.sleep(_PAUSE)
+    return found
 
 
 @cache
@@ -178,12 +206,11 @@ def keep(tx: Tx, desk_id: str, file: Parsed, *, source: str, now: datetime) -> s
     if len(all_of(tx, desk_id)) >= MAX_FILES:
         raise FileError("file.too_many", 409)
     file_id = str(uuid4())
-    usable = [(place, text, None if offer is None else asdict(offer)) for place, text, offer in file.usable]
     tx.run(
         "INSERT INTO files (id, desk_id, name, kind, text, size, added_at, source, lines, prices, withheld, "
         "usable, words) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         file_id, desk_id, file.name, file.kind, file.text, file.size, stamp(now), source, file.lines,
-        file.prices, file.withheld, json.dumps(usable), file.words,
+        file.prices, file.withheld, file.kept, file.words,
     )  # fmt: skip
     tx.history(desk_id, now, "you", f"You gave the agent a file: {file.name}.")
     return file_id
@@ -289,10 +316,12 @@ def _offers(name: str, kind: str, text: str) -> list[Offer]:
     size, wholesale = _column(names, "size"), _column(names, "wholesale price")
     least = _column(names, "wholesale from", "minimum")
     found = []
-    for line, cells in table[1:]:
+    rows = [" ".join(cells) for _, cells in table[1:]]
+    hidden = lines_with_signs(rows)
+    for place, (line, cells) in enumerate(_gently(table[1:])):
         one_price, bulk = amount(_cell(cells, price)), amount(_cell(cells, wholesale))
         start = amount(_cell(cells, least)) or ""
-        if not _cell(cells, item) or one_price is None or injection_signs(" ".join(cells)):
+        if not _cell(cells, item) or one_price is None or place in hidden:
             continue
         both = bulk is not None and start.isdigit()
         found.append(
@@ -305,13 +334,13 @@ def _offers(name: str, kind: str, text: str) -> list[Offer]:
     return found
 
 
-def _usable(name: str, kind: str, text: str) -> list[tuple[int, str, Offer | None]]:
+def _usable(name: str, kind: str, text: str, signed: set[int]) -> list[tuple[int, str, Offer | None]]:
     if priced := _offers(name, kind, text):
         return [(offer.line, offer.text, offer) for offer in priced]
     return [
         (place, f"{name}, line {place}: {' '.join(line.split())[:_MAX_LINE]}", None)
         for place, line in enumerate(text.split("\n"), start=1)
-        if line.strip() and not injection_signs(line)
+        if line.strip() and place - 1 not in signed
     ]
 
 

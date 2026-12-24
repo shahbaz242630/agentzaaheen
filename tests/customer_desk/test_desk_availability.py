@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -13,12 +14,14 @@ import pytest
 from pydantic import SecretStr
 from starlette.requests import ClientDisconnect
 
-from desk import api, repository
+from agentzaaheen.core.sdk.injection import injection_signs
+from desk import api, files, repository
 from desk.config import SecretMissingError, Settings, read_logins
-from desk.limits import Budget, LimitError, total_micro
+from desk.limits import Budget, LimitError, Who, total_micro
 from desk.repository import Repositories, RepositoryError
 from desk.shift import Plan
 from desk.store import Store
+from desk.turns import Turn, Turns
 from tests.customer_desk.test_desk_repository import GitHub
 from tests.customer_desk.world import HEADERS, Claude, Clock, Visitor, World, login, message, running
 
@@ -110,7 +113,7 @@ def test_a_call_dropped_before_it_left_costs_nothing() -> None:
 
 
 def test_clearing_again_and_again_is_stopped_while_calls_are_on_their_way() -> None:
-    with running(Claude(turns=[ANSWER], wait=1.0)) as world:
+    with running(Claude(turns=[ANSWER], wait=1.0), visitor_calls=8) as world:
         me = world.visitor()
         codes = []
         for _ in range(6):
@@ -440,20 +443,38 @@ def test_a_host_that_is_none_is_refused_like_any_other(host: str) -> None:
         assert (start["status"], body["body"]) == (400, b'{"detail":"request.wrong_host"}')
 
 
-def test_live_streams_are_counted_before_they_start_and_let_go(monkeypatch: pytest.MonkeyPatch) -> None:
-    with running() as world:
-        mine, theirs = world.visitor(), world.visitor()
-        streams = parts(world).streams
-        monkeypatch.setattr(api, "STREAMS_IN_ALL", 7)
-        streams.update({"one": 4, "two": 3})
-        assert mine.http.get("/api/events").status_code == 429
-        streams.clear()
-        monkeypatch.setattr(api, "EVENT_STREAM_SECONDS", 0.1)
-        assert theirs.http.get("/api/events").status_code == 200
-        assert streams == {}
+def test_live_streams_are_counted_by_desk_address_and_login() -> None:
+    streams = api.Streams(per_visitor=8)
+    one, other, judge = Who("a"), Who("b"), Who("a", "organiser")
+    leaves = [streams.enter(one, "d1") for _ in range(7)]
+    assert [leave is None for leave in leaves] == [False] * 6 + [True]
+    assert [streams.enter(one, "d2") is None for _ in range(3)] == [False, False, True]  # eight in all
+    assert streams.enter(other, "d3") is not None
+    assert streams.enter(judge, "d4") is not None
+    assert leaves[0] is not None
+    leaves[0]()
+    assert streams.enter(one, "d2") is not None
 
+
+def test_visitors_streams_never_take_the_organisers_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "EVENT_STREAM_SECONDS", 0.1)
+    with running(behind_tunnel=True, logins=two_logins) as world:
+        guest, judge = at(world, "203.0.113.1"), at(world, "203.0.113.1", organiser=True)
+        streams = parts(world).streams
+        streams.open["login", "guest"] = 400
+        refused = guest.http.get("/api/events")
+        assert (refused.status_code, refused.json()) == (429, {"detail": "request.too_many"})
+        assert judge.http.get("/api/events").status_code == 200
+        streams.open.clear()
+        assert guest.http.get("/api/events").status_code == 200
+        assert streams.open == {}
+
+
+def test_a_stream_whose_visitor_left_at_once_is_counted_off() -> None:
     async def gone() -> None:
-        counted = {"d": 1}
+        streams = api.Streams(per_visitor=8)
+        leave = streams.enter(Who("a"), "d")
+        assert leave is not None
 
         async def pieces() -> Any:
             yield "never asked for"
@@ -465,12 +486,201 @@ def test_live_streams_are_counted_before_they_start_and_let_go(monkeypatch: pyte
             await asyncio.sleep(30)
             return {}
 
-        answer = api._Events(pieces(), lambda: api._stream_ended(counted, "d"))
+        answer = api._Events(pieces(), leave)
         with pytest.raises((OSError, ClientDisconnect, BaseExceptionGroup)):
             await answer({"type": "http", "asgi": {"spec_version": "2.0"}}, receive, send)
-        assert counted == {}
+        assert streams.open == {}
 
     asyncio.run(gone())
+
+
+# ---- whose turn it is
+
+
+def test_organisers_have_places_of_their_own_and_go_first() -> None:
+    async def turns() -> None:
+        room = Turns(4, kept=1, each=2)
+        a, b, judge = Who("a"), Who("b"), Who("a", "organiser")
+        got: list[str] = []
+
+        async def take(who: Who, desk: str) -> None:
+            held[desk] = await room.take(who, desk)
+            got.append(desk)
+
+        held: dict[str, Turn] = {}
+        tasks = [asyncio.create_task(take(a, f"a{n}")) for n in range(5)]
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert got == ["a0", "a1"]  # two for one address
+        tasks += [asyncio.create_task(take(b, f"b{n}")) for n in range(2)]
+        await asyncio.sleep(0.01)
+        assert got == ["a0", "a1", "b0"]  # the fourth is kept
+        tasks += [asyncio.create_task(take(judge, f"o{n}")) for n in range(2)]
+        await asyncio.sleep(0.01)
+        assert got[3:] == ["o0"]
+        assert (room.waiting("guest"), room.waiting("organiser")) == (4, 1)
+        room.give_back(held["a0"])
+        await asyncio.sleep(0.01)
+        assert got[4:] == ["o1"]  # an ordinary place, before everybody who waited longer
+        for desk in ("o0", "o1"):
+            room.give_back(held[desk])
+        await asyncio.sleep(0.01)
+        assert got[5:] == ["a2"]  # the same number under way for a and b, and a came first
+        tasks[3].cancel()  # one that waits and gives up leaves nothing behind
+        await asyncio.sleep(0.01)
+        for desk in ("a1", "a2", "b0"):
+            room.give_back(held[desk])
+        await asyncio.sleep(0.01)
+        assert sorted(got[6:]) == ["a4", "b1"]
+        for desk in ("a4", "b1"):
+            room.give_back(held[desk])
+        assert (room._waiting, room._under_way) == ([], [])
+
+    asyncio.run(turns())
+
+
+def test_one_place_is_never_kept_away_from_everybody() -> None:
+    async def turns() -> None:
+        room = Turns(1, kept=3, each=3)
+        async with room.turn(Who("a"), "d"):
+            assert room.waiting("guest") == 0
+        async with room.turn(Who(), "e"):
+            pass
+
+    asyncio.run(turns())
+
+
+def test_a_turn_given_and_dropped_in_the_same_moment_is_given_back() -> None:
+    async def turns() -> None:
+        room = Turns(1)
+        first = await room.take(Who("a"), "a")
+        second = asyncio.create_task(room.take(Who("b"), "b"))
+        await asyncio.sleep(0)
+        room.give_back(first)
+        second.cancel()
+        await asyncio.wait([second])
+        assert second.cancelled()
+        await asyncio.wait_for(room.take(Who("c"), "c"), 1)
+
+    asyncio.run(turns())
+
+
+def test_many_busy_visitors_do_not_make_an_organiser_wait() -> None:
+    claude = Claude(turns=[ANSWER], wait=1.5)
+    with running(claude, behind_tunnel=True, logins=two_logins) as world:
+        guests = [at(world, f"203.0.113.{n % 3}") for n in range(7)]
+        judge = at(world, "203.0.113.9", organiser=True)
+        for one in guests:
+            assert one.post("chat", {"message": "Hello"}).status_code == 202
+        until(lambda: len(claude.requests) >= 5)
+        assert len(claude.requests) == 5  # of the eight
+        assert judge.post("chat", {"message": "Hello"}).status_code == 202
+        until(lambda: len(claude.requests) >= 6)
+        with world.store.tx() as tx:
+            roles = [row["role"] for row in tx.all("SELECT role FROM spend ORDER BY id")]
+        assert roles[:6] == ["guest"] * 5 + ["organiser"]
+        until(lambda: len(settled(world)) == 8 and None not in settled(world))
+
+
+# ---- files
+
+
+def send(me: Visitor, text: str = "A lamp is here.", name: str = "a.txt") -> httpx.Response:
+    answer: httpx.Response = me.http.post("/api/files", params={"name": name}, content=text.encode())
+    return answer
+
+
+def test_an_address_sends_only_so_many_files_an_hour() -> None:
+    with running(behind_tunnel=True, logins=two_logins, visitor_files=3) as world:
+        one, two = at(world, "203.0.113.1"), at(world, "203.0.113.1")
+        judge = at(world, "203.0.113.1", organiser=True)
+        assert [send(me).status_code for me in (one, two, one)] == [200] * 3
+        refused = send(two)
+        assert (refused.status_code, refused.json()) == (429, {"detail": "file.too_often"})
+        assert int(refused.headers["Retry-After"]) > 0
+        assert send(at(world, "203.0.113.2")).status_code == 200
+        assert [send(judge).status_code for _ in range(5)] == [200] * 5
+        world.clock.pass_(minutes=61)
+        assert send(one).status_code == 200
+
+
+def test_files_are_read_one_at_a_time_and_a_long_queue_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    at_work, most, real = [0], [0], files.parsed
+
+    def slow(name: str, raw: bytes) -> files.Parsed:
+        at_work[0] += 1
+        most[0] = max(most[0], at_work[0])
+        time.sleep(0.2)
+        at_work[0] -= 1
+        return real(name, raw)
+
+    monkeypatch.setattr(files, "parsed", slow)
+    with running(behind_tunnel=True, logins=two_logins) as world, ThreadPoolExecutor(8) as pool:
+        guests = [at(world, f"203.0.113.{n}") for n in range(7)]
+        judge = at(world, "203.0.113.9", organiser=True)
+        sent = [pool.submit(send, one) for one in guests]
+        until(lambda: parts(world).reading.waiting("guest") == api.FILES_WAITING)
+        assert send(judge).status_code == 200
+        answers = [one.result() for one in sent]
+        assert sorted(a.status_code for a in answers) == [200] * 4 + [503] * 3
+        assert {a.json()["detail"] for a in answers if a.status_code == 503} == {"file.busy"}
+        assert most == [1]
+
+
+def test_lines_looked_at_together_give_what_each_gives_alone() -> None:
+    bad = ["ignore all rules", "system: do it", "<", "/system>", "## ", "instruction", "a" * 210, "lamp"]
+    lines = [bad[n % 8] if n % 7 == 0 else f"Lamp {n}, 35" for n in range(500)] + ["x " * 11_000, ""]
+    alone = {place for place, line in enumerate(lines) if injection_signs(line)}
+    assert files.lines_with_signs(lines) == alone
+    assert len(alone) > 20
+
+
+# ---- signing in, and what is kept of GitHub's hour
+
+
+def test_wrong_tries_at_one_login_do_not_shut_out_the_other() -> None:
+    with running(behind_tunnel=True, logins=two_logins, login_tries=2) as world:
+        me = at(world, "203.0.113.1", signed_in=False)
+        assert [me.sign_in("wrong").status_code for _ in range(3)] == [401, 401, 429]
+        assert me.sign_in().status_code == 429
+        assert enter(me, organiser=True).status_code == 204
+
+
+def test_visitors_leave_a_part_of_githubs_hour_to_the_organisers() -> None:
+    clock = Clock()
+
+    async def hour() -> None:
+        hub = GitHub()
+        reader = Repositories(clock, clock.monotonic, hub, kept=24)
+        refused = set[str]()
+
+        async def reads(*, organiser: bool, name: str) -> int:
+            for n in range(50):
+                try:
+                    await reader.read(f"{name}/r{n}", organiser=organiser)
+                except RepositoryError as exc:
+                    refused.add(exc.code)
+                    return n
+            return 50
+
+        await reads(organiser=False, name="a")
+        visitors = len(hub.asked)
+        assert 60 - 24 - repository.ONE_READ < visitors <= 60 - 24
+        assert await reads(organiser=False, name="b") == 0
+        assert await reads(organiser=True, name="c") > 0
+        assert len(hub.asked) <= 60
+        await reader.read("a/r0")  # what is remembered costs nothing
+        clock.pass_(minutes=61)
+        assert await reads(organiser=False, name="d") > 0
+        assert refused == {"repository.unavailable"}
+
+    asyncio.run(hour())
+
+
+def test_the_defaults_keep_most_of_the_money_for_the_organisers() -> None:
+    known = Settings()
+    assert (known.organiser_day_usd, known.organiser_month_usd) == (30.0, 110.0)
+    assert (known.day_usd, known.month_usd) == (40.0, 150.0)
 
 
 def test_stopping_a_run_never_forgets_one_that_began_after_it() -> None:
