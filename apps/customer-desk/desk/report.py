@@ -33,6 +33,8 @@ def _done(tx: Tx, desk_id: str, emails: list[Row]) -> list[dict[str, Any]]:
         lines.append(_line(f"Read {_many(len(read), 'email', 'emails')}; {quiet} needed no answer.", "email"))
     if sent := tx.number("SELECT COUNT(*) FROM outbox WHERE desk_id = ?", desk_id):
         lines.append(_line(f"Sent {_many(sent, 'reply', 'replies')} you approved.", "email"))
+    if own := sum(e["state"] == "handled" for e in emails):
+        lines.append(_line(f"You handled {_many(own, 'email', 'emails')} yourself.", "email"))
     if pages := tx.number("SELECT COUNT(*) FROM site_pages WHERE desk_id = ? AND status = 200", desk_id):
         lines.append(_line(f"Read {_many(pages, 'page', 'pages')} of your website.", "website"))
     if fixed := tx.number("SELECT COUNT(*) FROM findings WHERE desk_id = ? AND state = 'fixed'", desk_id):

@@ -419,3 +419,11 @@ def test_the_sweeper_deletes_ended_desks_by_itself(monkeypatch: pytest.MonkeyPat
         while left:
             with world.store.tx() as tx:
                 left = tx.number("SELECT COUNT(*) FROM desks")
+
+
+@pytest.mark.parametrize("content", [b"[" * 60_000, b"\xff", b'{"a":'], ids=["deep", "bytes", "cut"])
+def test_a_body_that_is_no_json_gets_a_code_like_any_other(content: bytes) -> None:
+    with running() as world:
+        me = world.visitor()
+        answer = me.http.post("/api/emails", content=content, headers={"Content-Type": "application/json"})
+        assert (answer.status_code, answer.json()) == (422, {"detail": "request.invalid"})

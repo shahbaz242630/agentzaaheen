@@ -331,6 +331,8 @@ def _trimmed(body: str) -> str:
 
 
 def _no_hidden(text: str, line: int | None) -> None:
+    if text.isascii() and text.replace("\t", " ").isprintable():
+        return  # plain letters, digits and signs, none of them hidden: most lines, and the long ones quickly
     before = " "
     for char in text:
         if char in _JOINERS or char == _EMOJI_MARK:

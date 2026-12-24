@@ -139,12 +139,12 @@ _PLEASE = re.compile(
     r"من فضلك|هل يمكنك|ممكن"
 )
 _CLAIMS = re.compile(
-    r"\b(?:i|i've|i have|we|we've|we have)(?: just| now| already)* "
+    r"\b(?:i|i've|i have|we|we've|we have)(?: just| now| already){0,6} "
     r"(?:sent|approved|accepted|published|changed|fixed|updated|cancell?ed|refunded|deleted|removed|switched|reset)\b|"
     r"لقد (?:أرسلت|وافقت|غيرت|نشرت)|تم (?:الإرسال|النشر|التغيير)"
 )
 _MARKER = re.compile(r"\s*(\d{1,2})[.)]\s+(?=\S)")
-_MARKUP = re.compile(r"</?\s*untrusted|<\s*/?\s*(?:script|a|img|iframe)\b|\]\(")
+_MARKUP = re.compile(r"</?\s{0,9}untrusted|<\s{0,9}/?\s{0,9}(?:script|a|img|iframe)\b|\]\(")
 
 
 class Refused(Exception):  # noqa: N818  # not an error: the desk said no
@@ -277,6 +277,11 @@ class Chat:
         if task is not None:
             task.cancel()
             await asyncio.wait([task])
+            self._forget(desk_id, task)
+
+    def _forget(self, desk_id: str, task: asyncio.Task[None] | None) -> None:
+        """Take this task off the list, and never one that was started after it."""
+        if self._tasks.get(desk_id) is task:
             self._tasks.pop(desk_id, None)
 
     async def clear(self, desk_id: str) -> None:
@@ -312,7 +317,7 @@ class Chat:
                 state = "failed"
                 note("chat_crashed", error=type(exc).__name__)
         finally:
-            self._tasks.pop(desk_id, None)
+            self._forget(desk_id, asyncio.current_task())
         with self._store.tx() as tx:
             tx.run(
                 "UPDATE chat SET state = ?, text = ?, sources = ?, action = ?, seconds = ?, cost_micro = ? "

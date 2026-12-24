@@ -32,6 +32,7 @@ STATES = {
     "needs_owner": "left to you, no reply written",
     "done": "answered after your yes",
     "turned_down": "you turned the reply down",
+    "handled": "you handled it yourself",
     "failed": "stopped before it was finished",
 }
 

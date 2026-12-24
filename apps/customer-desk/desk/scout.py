@@ -11,6 +11,7 @@ offered with a reason. If nothing says what the business is, it says so and asks
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -129,7 +130,7 @@ def sample_documents(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
 
 def own_documents(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
     """The visitor's own files, as they are."""
-    return [(row["name"], row["text"]) for row in files.all_of(tx, desk_id)]
+    return files.texts(tx, desk_id)
 
 
 @dataclass(frozen=True)
@@ -262,7 +263,7 @@ class Scout:
         with self._store.tx() as tx:
             tx.job_step(desk_id, JOB, self._clock(), kind, text, by=by, detail=detail)
 
-    def _documents(self, desk_id: str) -> list[Document]:
+    async def _documents(self, desk_id: str) -> list[Document]:
         """What was brought, with one step for each."""
         with self._store.tx() as tx:
             chosen = tx.one("SELECT source FROM setup WHERE desk_id = ?", desk_id)
@@ -270,7 +271,9 @@ class Scout:
             read = {"files": own_documents, "repository": repository.documents_of}.get(
                 source, sample_documents
             )
-            documents = prepared(read(tx, desk_id))
+            brought = read(tx, desk_id)
+        documents = await asyncio.to_thread(prepared, brought)  # files can be long
+        with self._store.tx() as tx:
             for doc in documents:
                 part = " (the first part of it)" if doc.cut else ""
                 hidden = None
@@ -282,7 +285,7 @@ class Scout:
 
     async def look(self, desk_id: str) -> tuple[str, int]:
         """Read, ask, check, and keep what stands; the job's state, and what it cost."""
-        documents = self._documents(desk_id)
+        documents = await self._documents(desk_id)
         filled = [doc for doc in documents if doc.text.strip()]
         if not filled:  # nothing left to ask about, so nothing is asked
             empty = Look(
@@ -327,7 +330,7 @@ class Scout:
         clear, dropped, now = found.result["clear"], found.result["dropped"], self._clock()
         with self._store.tx() as tx:
             for row in files.all_of(tx, desk_id):  # a price list is seen by code, whatever the model said
-                prices = len(files.offers(row))
+                prices = row["prices"]
                 if prices and clear:
                     text = f"The program read {prices} prices in it."
                     found.connections = [one for one in found.connections if one["id"] != setup.PRICE_LIST]

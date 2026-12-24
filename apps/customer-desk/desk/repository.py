@@ -6,8 +6,10 @@ module keeps it small and shut in:
 - only ``api.github.com``, through the platform's checked client: no redirect, no sign-in, no
   token, so a private repository cannot be read at all;
 - the visitor types a repository's name, never an address elsewhere;
-- at most :data:`MAX_FILES` files and 15 seconds, and what was read is kept for an hour, because
-  GitHub allows an address without a sign-in only 60 requests an hour.
+- at most :data:`MAX_FILES` files, 500 KB an answer and 15 seconds; one repository at a time, on a
+  thread of its own, so that a large list never holds up the app;
+- what was read is kept for an hour, because GitHub allows an address without a sign-in only 60
+  requests an hour.
 
 What it says is untrusted text like any file: fenced, and without lines that give orders to an
 AI (``scout``).
@@ -43,7 +45,7 @@ _POLICY = NetPolicy(
     allowed_hosts=frozenset({HOST}),
     read_timeout_s=10.0,
     total_timeout_s=12.0,
-    max_response_bytes=3 * 1024 * 1024,
+    max_response_bytes=500 * 1024,
     max_attempts=1,
 )
 type Documents = list[tuple[str, str]]
@@ -111,12 +113,10 @@ class Repositories:
     ) -> None:
         self._clock, self._monotonic, self._transport = clock, monotonic, transport
         self._kept: dict[str, tuple[float, Documents]] = {}
+        self._one = asyncio.Lock()
 
-    async def read(self, name: str) -> Documents:
-        """The list of its files and the text of the most telling ones."""
-        key, now = name.lower(), self._monotonic()
-        if key in self._kept and now - self._kept[key][0] < _KEPT_SECONDS:
-            return self._kept[key][1]
+    async def _fetch(self, name: str) -> Documents:
+        """Ask GitHub and pick what is shown. Runs in an event loop of its own, on a thread."""
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "customer-desk-demo"}
         try:
             async with (
@@ -128,11 +128,20 @@ class Repositories:
                 bundle = await GitHubFiles(_Few(http), name).bundle(now=self._clock())
         except SourceError as exc:
             raise _refusal(exc) from None
-        except TimeoutError:
-            raise RepositoryError("repository.unavailable", 503) from None
         paths = [path for path in bundle.paths if _PATH.fullmatch(path) and not injection_signs(path)]
         documents = [("list-of-files.txt", "\n".join(paths[:MAX_PATHS_SHOWN]))]
-        documents += [(file.path, file.text) for file in bundle.files if file.path in paths]
+        return documents + [(file.path, file.text) for file in bundle.files if file.path in paths]
+
+    async def read(self, name: str) -> Documents:
+        """The list of its files and the text of the most telling ones."""
+        key, now = name.lower(), self._monotonic()
+        if key in self._kept and now - self._kept[key][0] < _KEPT_SECONDS:
+            return self._kept[key][1]
+        try:
+            async with asyncio.timeout(_SECONDS), self._one:
+                documents = await asyncio.to_thread(asyncio.run, self._fetch(name))
+        except TimeoutError:
+            raise RepositoryError("repository.unavailable", 503) from None
         self._kept.pop(key, None)
         self._kept[key] = (now, documents)
         while len(self._kept) > _KEPT:

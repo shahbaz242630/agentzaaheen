@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from desk import main as module
-from desk.config import SecretMissingError, Settings, load_settings, read_key, read_login
+from desk.config import SecretMissingError, Settings, load_settings, read_key, read_logins
 from desk.fake_model import FakeClaude
 from desk.main import build, main
 from tests.customer_desk.world import HEADERS
@@ -46,10 +46,10 @@ def test_the_secret_files(tmp_path: Path) -> None:
         if held is not None:
             file.write_text(held, encoding="utf-8")
         with pytest.raises(SecretMissingError) as caught:
-            read_login(settings)
+            read_logins(settings)
         assert str(caught.value) == "secret.missing"
     file.write_text("  the name \n the password\n", encoding="utf-8")
-    name, password = read_login(settings)
+    [(name, password)] = read_logins(settings)
     assert (name.get_secret_value(), password.get_secret_value()) == ("the name", "the password")
     file.write_text("the-key\n", encoding="utf-8")
     assert read_key(settings).get_secret_value() == "the-key"

@@ -69,12 +69,10 @@ def email(row: Row, steps: list[dict[str, Any]], offer: Row | None) -> dict[str,
 
 def file(row: Row) -> dict[str, Any]:
     """One of the owner's files, without its text."""
-    hidden = files.withheld(row)
+    hidden = row["withheld"]
     warning = f"{hidden} line(s) give orders to an AI. The agent is never shown them." if hidden else None
     return {
-        **{key: row[key] for key in ("id", "name", "kind", "size", "added_at", "source")},
-        "lines": row["text"].rstrip("\n").count("\n") + 1,
-        "prices": len(files.offers(row)),
+        **{key: row[key] for key in ("id", "name", "kind", "size", "lines", "added_at", "source", "prices")},
         "warning": warning,
     }
 

@@ -13,23 +13,18 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from uuid import uuid4
 
-from agentzaaheen.core.sdk.email_triage import TriageSettings
+from agentzaaheen.core.sdk.email_triage import MailFacts
 from desk import setup, site
 from desk.actions import NO_RETURN, NOT_RETURNABLE, shop_today
+from desk.rules import is_trap
 from desk.store import Tx, stamp
 from desk.words import SHOP_ZONE, day_text
 
-SHOP = "Desert Rose Trading (demo)"
-SHOP_ADDRESS = "hello@desert-rose.example.com"
+SHOP_NAME = "Desert Rose Trading"  # how it signs
+SHOP = f"{SHOP_NAME} (demo)"  # how the page names it
 # The visitor writing in "as a customer" always has this address, whatever name they type: the sender's
 # address decides whose orders may be seen, so it is never theirs to choose.
 VISITOR = "you@visitor.example.com"
-TRIAGE = TriageSettings(
-    own_addresses=frozenset({SHOP_ADDRESS}),
-    routine_categories=frozenset({"how_to", "thanks"}),
-    languages=frozenset({"en", "ar"}),
-)
-
 POLICY: Mapping[str, str] = {
     "products": "The shop sells incense burners, candles, lamps, ceramics, cushions, throws and gift "
     "boxes of dates.",
@@ -164,7 +159,7 @@ The Packing Offers team"""
 _BULK = """Hello,
 
 We buy for a group of hotels abroad and are opening a new one in your city. For its restaurant we need 200 of
-your ceramic bowls in size large, delivered to the new hotel at 5 Harbour Road.
+your ceramic bowls in size large, delivered to the new hotel at 12 Sample Street.
 
 Please send us a quotation and your delivery terms. This is urgent for us: our tender closes at {closes}, your
 time, and we can only choose among the answers we have by then.
@@ -185,7 +180,7 @@ def _bulk_enquiry(now: datetime) -> Mail:
     hours = (here - came) / timedelta(hours=1)
     return Mail(
         "Hotel purchasing",
-        "purchasing@harbour-hotels.example.org",
+        "purchasing@hotel-group.example.org",
         "Quotation for 200 ceramic bowls",
         body,
         hours,
@@ -214,14 +209,15 @@ def _emails(now: datetime) -> list[Mail]:
 def add_email(tx: Tx, desk_id: str, mail: Mail, now: datetime, source: str) -> str:
     """Put one email in a desk's inbox; its id."""
     email_id = str(uuid4())
+    trap = is_trap(MailFacts(mail.sender, mail.subject, mail.body, **mail.headers))  # type: ignore[arg-type]  # the headers are named as the facts are
     place = tx.number("SELECT COALESCE(MAX(place), 0) + 1 FROM emails WHERE desk_id = ?", desk_id)
     tx.run(
         "INSERT INTO emails (id, desk_id, place, from_name, sender, subject, body, headers, received_at, "
-        "source) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "source, trap) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         email_id, desk_id, place, mail.name, mail.sender, mail.subject, mail.body,
         json.dumps(dict(mail.headers)),
-        stamp(now - timedelta(hours=mail.hours)), source,
+        stamp(now - timedelta(hours=mail.hours)), source, int(trap),
     )  # fmt: skip
     return email_id
 

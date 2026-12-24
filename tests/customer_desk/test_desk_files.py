@@ -25,7 +25,7 @@ def upload(me: Visitor, text: str | bytes, name: str = "prices.csv") -> Any:
 def test_the_words_the_score_was_measured_with_are_frozen() -> None:
     assert (
         hashlib.sha256(agent.SYSTEM.encode()).hexdigest()
-        == "488ac45b9c220f8f0e35df2aabc67b90c33776a4934c4897999c1b912e80707a"
+        == "d45a12fa68d314724f8c8d01494441662443b74462547e220da4ec3178412193"
     )
     assert agent.FILES_SYSTEM.startswith(agent.SYSTEM)
 
@@ -79,6 +79,9 @@ def test_the_sample_list_is_added_once() -> None:
         (b"\xff\xfeh\x00i\x00", "a.txt", 415, "file.not_text"),
         ("naïve".encode("latin-1"), "a.txt", 415, "file.not_text"),
         (b"just one column", "a.csv", 415, "file.not_csv"),
+        (b'" "\n', "a.csv", 415, "file.not_csv"),
+        (b",,\n, ,\n", "a.csv", 415, "file.not_csv"),
+        (b"x\n" * 2_001, "a.txt", 413, "file.too_many_lines"),
         (b"", "a.txt", 422, "file.empty"),
         (b"\xef\xbb\xbf \n", "a.txt", 422, "file.empty"),
         (b"hi", "a.pdf", 415, "file.type"),
@@ -212,7 +215,8 @@ def table(text: str) -> list[files.Offer]:
         me = world.visitor()
         assert upload(me, text).status_code == 200
         with world.store.tx() as tx:
-            return files.offers(files.all_of(tx, str(tx.all("SELECT id FROM desks")[0]["id"]))[0])
+            lists = files.price_lists(tx, str(tx.all("SELECT id FROM desks")[0]["id"]))
+            return lists[0][1] if lists else []
 
 
 def test_price_lists_come_in_several_shapes() -> None:
@@ -232,3 +236,30 @@ def test_a_table_that_cannot_be_read_and_a_good_name() -> None:
         checked_text(b"a\nb", "csv")
     assert checked_name("Price list (new).CSV") == ("Price list (new).CSV", "csv")
     assert checked_text(b"a\r\nb\rc", "txt") == "a\nb\nc"
+
+
+def test_a_file_is_worked_through_once_when_it_comes(monkeypatch: pytest.MonkeyPatch) -> None:
+    with running() as world:
+        me = world.visitor()
+        rows = "".join(f"Lamp {n},{n}\n" for n in range(1, 2_000))
+        assert upload(me, "item,price\n" + rows).json()["prices"] == 1_999
+        me.post("emails", {"from_name": "a", "subject": "b", "body": "c"})
+
+        def never(*_: object) -> None:
+            raise AssertionError("read again")
+
+        for name in ("_table", "_offers", "_usable", "injection_signs"):
+            monkeypatch.setattr(files, name, never)
+        monkeypatch.setattr("desk.rules.rule_verdict", never)
+        desk = me.desk()
+        assert (desk["files"][0]["lines"], desk["files"][0]["prices"]) == (2_000, 1_999)
+        assert me.work("website")["website"]["price_list"] == "prices.csv"
+
+
+def test_the_contents_of_files_are_not_read_with_the_desk() -> None:
+    with running() as world:
+        me = world.visitor()
+        me.post("files/sample")
+        with world.store.tx() as tx:
+            row = files.all_of(tx, str(tx.all("SELECT id FROM desks")[0]["id"]))[0]
+            assert not {"text", "usable"} & set(row.keys())

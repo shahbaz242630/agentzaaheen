@@ -150,7 +150,7 @@ def connect(tx: Tx, desk_id: str, name: str, now: datetime, *, is_on: bool) -> N
 
 
 def _price_list(tx: Tx, desk_id: str, now: datetime, *, is_on: bool) -> None:
-    priced = [row for row in files.all_of(tx, desk_id) if files.offers(row)]
+    priced = [row for row in files.all_of(tx, desk_id) if row["prices"]]
     if is_on:
         if not priced:
             files.add_sample(tx, desk_id, now)
@@ -202,7 +202,7 @@ def shown(tx: Tx, desk_id: str, settings: Settings, scout: dict[str, Any]) -> di
     row, used = _row(tx, desk_id), usage_of(tx, desk_id)
     team = {r["area"]: r for r in tx.all("SELECT * FROM team WHERE desk_id = ?", desk_id)}
     links = {r["id"]: r for r in tx.all("SELECT * FROM connections WHERE desk_id = ?", desk_id)}
-    has_prices = any(files.offers(file) for file in files.all_of(tx, desk_id))
+    has_prices = any(file["prices"] for file in files.all_of(tx, desk_id))
     why = ("reason", "quote", "file")
     return {
         "stage": row["stage"],

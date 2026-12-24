@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -73,7 +74,10 @@ class Guard:
         who = self._visitor(scope, headers)
         scope[VISITOR_KEY] = who
         refused = self._refusal(scope, headers, who)
-        body = b"" if refused else await _body(scope, receive)
+        try:
+            body = b"" if refused else await _body(scope, receive)
+        except ClientDisconnect:  # cut off half way: half a wish is no wish, so nothing is done
+            return
         if body is None:
             refused = (413, "file.too_large" if scope["path"] == UPLOAD_PATH else "request.too_large")
         if refused:
@@ -96,7 +100,11 @@ class Guard:
         if self._requests.wait(who):
             return 429, "request.too_many"
         self._requests.add(who)
-        if urlsplit(f"//{headers.get('host', '')}").hostname not in self._hosts:
+        try:
+            host = urlsplit(f"//{headers.get('host', '')}").hostname
+        except ValueError:  # such as "["
+            host = None
+        if host not in self._hosts:
             return 400, "request.wrong_host"
         if scope["method"] in {"GET", "HEAD"}:
             return None
@@ -114,7 +122,7 @@ async def _body(scope: Scope, receive: Receive) -> bytes | None:
     while True:
         message = await receive()
         if message["type"] != "http.request":
-            return b""  # the visitor left
+            raise ClientDisconnect
         parts.append(message.get("body", b""))
         size += len(parts[-1])
         if size > most:
