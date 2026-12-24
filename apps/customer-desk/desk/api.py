@@ -30,6 +30,7 @@ from starlette.types import ASGIApp
 from agentzaaheen.core.sdk.injection import injection_signs
 from desk import approvals, chat, files, lessons, platform, repository, rules, seed, setup, site, view
 from desk.agent import Agent
+from desk.checks import MAX_REPLY
 from desk.config import SecretMissingError, Settings, read_login
 from desk.content import Writer
 from desk.guard import VISITOR_KEY, Guard
@@ -113,7 +114,7 @@ class SwitchBody(_Body):
 class EditBody(_Body):
     """The reply in the owner's own words."""
 
-    body: str = Field(min_length=1, max_length=4_000)
+    body: str = Field(min_length=1, max_length=MAX_REPLY)
 
 
 class ApproveBody(_Body):

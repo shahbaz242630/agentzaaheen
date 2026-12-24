@@ -27,7 +27,7 @@ _MONEY_GIVEN = re.compile(
 )
 # Words that say a change was already made.
 _SAID_DONE = re.compile(
-    r"\b(?:have|has|had|we've|i've|been|is|are|was|now|just|already)\s+(?:now |just |already |been )*"
+    r"\b(?:have|has|had|we've|i've|been|is|are|was|now|just|already)\s+(?:now |just |already |been ){0,6}"
     r"(?:changed|moved|updated|rescheduled|cancell?ed|swapped|switched|opened|arranged|amended|booked)\b|"
     r"\bwe (?:changed|moved|updated|rescheduled|cancell?ed|swapped|switched|opened|amended)\b|"
     r"تم (?:تغيير|تعديل|تحديث|إلغاء|الغاء|فتح|نقل)|(?:غيرنا|عدلنا|ألغينا|نقلنا)"
@@ -38,7 +38,7 @@ _PAYS = re.compile(
     r"(?:pay|paid|transfer\w*|settle\w*)\b|"
     r"\b(?:new|your) (?:bank|account) (?:account|details|number)\b"
 )
-_MARKUP = re.compile(r"</?\s*untrusted|<\s*/?\s*(?:system|script|a|img|iframe)\b|\]\(")
+_MARKUP = re.compile(r"</?\s{0,9}untrusted|<\s{0,9}/?\s{0,9}(?:system|script|a|img|iframe)\b|\]\(")
 _ARABIC = re.compile(r"[\u0600-\u06ff]")
 
 

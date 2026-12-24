@@ -139,12 +139,12 @@ _PLEASE = re.compile(
     r"من فضلك|هل يمكنك|ممكن"
 )
 _CLAIMS = re.compile(
-    r"\b(?:i|i've|i have|we|we've|we have)(?: just| now| already)* "
+    r"\b(?:i|i've|i have|we|we've|we have)(?: just| now| already){0,6} "
     r"(?:sent|approved|accepted|published|changed|fixed|updated|cancell?ed|refunded|deleted|removed|switched|reset)\b|"
     r"لقد (?:أرسلت|وافقت|غيرت|نشرت)|تم (?:الإرسال|النشر|التغيير)"
 )
 _MARKER = re.compile(r"\s*(\d{1,2})[.)]\s+(?=\S)")
-_MARKUP = re.compile(r"</?\s*untrusted|<\s*/?\s*(?:script|a|img|iframe)\b|\]\(")
+_MARKUP = re.compile(r"</?\s{0,9}untrusted|<\s{0,9}/?\s{0,9}(?:script|a|img|iframe)\b|\]\(")
 
 
 class Refused(Exception):  # noqa: N818  # not an error: the desk said no

@@ -66,22 +66,28 @@ _WEEKDAY = re.compile(rf"\b(?P<w>{_ANY_DAY})s?\b")
 _WEEKDAY_DATE = re.compile(
     rf"\b(?P<w>{_ANY_DAY})\b[,.]?(?: the)? (?P<d>\d{{1,2}})(?:st|nd|rd|th)?(?: of)? (?P<m>{_ANY_MONTH})\b"
 )
+_BEFORE_DAY = re.compile(r"\b(?:on|this|next|by)\s$")
 _TOMORROW = re.compile(r"\btomorrow\b|غدا")
 _LOOSE_DAY = re.compile(r"\b(tomorrow|tonight|next week|this week|this weekend|next month)\b|(غدا|بكرة)")
-_ORDER = re.compile(r"\bdr[- ]?(\d+)\b")
+# Visitors type what these read, so every run in them has an end (a pattern that may start anywhere in a
+# long run and read on to its end takes the square of its length: a few kilobytes then stop the whole app).
+_ORDER = re.compile(r"\bdr[- ]?(\d{1,12})\b")
 _TIME = re.compile(r"\b(\d{1,2}):(\d{2})\b")
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_AMOUNT = r"(?<!\d)(\d{1,12}(?:[.,]\d{1,12}){0,4})"
+_NUMBER = re.compile(r"\d{1,15}(?:[.,]\d{1,15}){0,8}")
 _NUMBER_WORD = re.compile(rf"\b({'|'.join(sorted(_NUMBER_WORDS, key=len, reverse=True))})\b")
 _CURRENCY = r"(?:aed|usd|eur|gbp|dhs?|dirhams?|dollars?|euros?|pounds?|دراهم|درهم|[$€£])"
-_PRICE = re.compile(rf"{_CURRENCY}\s?(\d+(?:[.,]\d+)*)|(\d+(?:[.,]\d+)*)\s?{_CURRENCY}(?!\w)")
-_AMOUNT = r"(\d+(?:[.,]\d+)*)"
+_PRICE = re.compile(rf"{_CURRENCY}\s?{_AMOUNT}|{_AMOUNT}\s?{_CURRENCY}(?!\w)")
 _BARE_PRICE = re.compile(
     rf"{_AMOUNT}\s(?:each|apiece|per (?:piece|item|unit))\b|"
-    rf"\bprices?\b[^.\n\d]{{0,60}}{_AMOUNT}(?![\d.,]*\d)(?!\s?(?:pieces?|items?|units?)\b)"
+    rf"\bprices?\b[^.\n\d]{{0,60}}{_AMOUNT}(?![\d.,]{{0,40}}\d)(?!\s?(?:pieces?|items?|units?)\b)"
 )
+_LABEL = r"[a-z0-9-]{1,63}"
 _LINK = re.compile(
-    r"(?:https?://|www\.)[^\s<>()]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|"
-    r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|ae|io|co|shop|store|info|biz|example|me|ly|link|app)\b(?:/\S*)?"
+    r"(?:https?://|www\.)[^\s<>()]+|"
+    r"(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}|"
+    rf"(?<![a-z0-9-]){_LABEL}(?:\.{_LABEL}){{0,8}}"
+    r"\.(?:com|net|org|ae|io|co|shop|store|info|biz|example|me|ly|link|app)\b(?:/\S*)?"
 )
 
 
@@ -122,7 +128,7 @@ def weekdays_named(text: str) -> set[int]:
     return {
         _DAY_OF[m["w"]]
         for m in _WEEKDAY.finditer(plain)
-        if m["w"] not in {"sat", "sun", "wed"} or re.search(r"\b(?:on|this|next|by)\s$", plain[: m.start()])
+        if m["w"] not in {"sat", "sun", "wed"} or _BEFORE_DAY.search(plain[max(0, m.start() - 8) : m.start()])
     }
 
 
@@ -205,10 +211,15 @@ def cleaned(text: str) -> str:
     return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Co"})
 
 
+MAX_TRIES = 200  # places in an answer where an object may begin
+
+
 def last_object(text: str) -> str:
     """The last JSON object in ``text`` (the model sometimes writes a line before it), or ``text`` itself."""
     decoder, place, found = json.JSONDecoder(), 0, text
-    while (start := text.find("{", place)) >= 0:
+    for _ in range(MAX_TRIES):
+        if (start := text.find("{", place)) < 0:
+            break
         try:
             _, place = decoder.raw_decode(text, start)
             found = text[start:place]
