@@ -83,6 +83,7 @@ def test_the_note_goes_on_the_finding_that_names_the_source() -> None:
     full = cover_of("Shop", START, TODAY, _days(30, START))
     notes = notes_for([week, till, kiosk, full], ["Backend is fine", "Sales (till) are steady"])
     assert notes == [(cover_note(kiosk),), (cover_note(till),)]  # nobody named Kiosk; Till's longer read
+    assert notes_for([till, week], ["Till sales"]) == [(cover_note(till),)]  # whichever was read first
     assert cover_note(till) == (
         "Till had numbers for only 20 of the 30 days asked for, from 2026-05-22 to 2026-06-20. The first is "
         "from 2026-06-01 and the last from 2026-06-20."
