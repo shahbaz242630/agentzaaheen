@@ -16,13 +16,23 @@ const iso = (ms = Date.now()) => new Date(ms).toISOString();
 const inDays = (n) => iso(Date.now() + n * DAY).slice(0, 10);
 const longDay = (n) => new Date(Date.now() + n * DAY).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
 
+const PAGES = [["/shop/", "Home"], ["/shop/lamps-and-burners", "Lamps and burners"], ["/shop/table-and-home", "Table and home"], ["/shop/gift-boxes", "Gift boxes"], ["/shop/delivery", "Delivery"], ["/shop/news", "News"]];
+const PRICE_LIST = "item,size,quantity,price in dirhams\nLinen throw,large,1,180\nBrass table lamp,medium,1,195\nCeramic bowl,large,1,45\nCeramic bowl,large,100,36\nCandle set,medium,1,60\n";
+const AREAS = ["customers", "website", "marketing", "analytics"];
+const item = (id, name, label, note = null) => ({ id, name, label, what: `What ${name} does.`, example: "An example.", note });
+const ON_PLATFORM = "On our platform, not connected in this demo.";
+const PLATFORM = {
+  labels: [["works_now", "Already working"], ["being_built", "In progress"], ["planned", "Coming next"]].map(([id, name]) => ({ id, name })),
+  areas: [...AREAS.map((id) => item(id, id, "works_now")), item("code", "Code", "being_built"), item("uptime", "Uptime and maintenance", "being_built"), item("social", "Social media and ads", "planned"), item("tenders", "Tenders and quotations", "planned"), item("live_pricing", "Live pricing", "planned"), item("product_planning", "Product planning", "planned")],
+  connections: [item("mailbox", "Mailbox", "works_now"), ...["Gmail", "Outlook", "GitHub", "Supabase", "Stripe", "Paddle", "Uptime", "Health checks"].map((name) => item(name.toLowerCase(), name, "being_built", ON_PLATFORM)), ...["Vercel", "Grafana", "Social media", "Online shops"].map((name) => item(name.toLowerCase(), name, "planned"))],
+};
 const HOSTILE = [
   { from: '<img src=x onerror="window.__pwned=1"> <evil@example.com>', subject: '<script>window.__pwned=1</script><h1>Big</h1>', body: `<script>window.__pwned=1</script>\n<img src=x onerror="window.__pwned=1">\n<a href="javascript:window.__pwned=1">click</a>\n</textarea><iframe src="https://example.com"></iframe>\n${"W".repeat(900)}\n\u202Egnp.exe` },
   { from: `${"N".repeat(180)} <long@example.com>`, subject: "https://example.com/" + "a".repeat(400), body: "é".repeat(500) + "\n" + "{{constructor.constructor('window.__pwned=1')()}}" },
 ];
 
 export function createMock(settings = {}) {
-  const knobs = { stepMs: 450, fake_model: false, where: "cloud", noEvents: false, down: false, limit: null, hostile: false, ...settings };
+  const knobs = { stepMs: 450, fake_model: false, where: "cloud", jobs: true, setup: false, chat: true, noEvents: false, down: false, limit: null, hostile: false, ...settings };
   const desks = new Map();
   let wrong = 0;
 
@@ -73,6 +83,19 @@ export function createMock(settings = {}) {
         { topic: "opening_hours", text: "Saturday to Thursday 10:00 to 21:00. Friday 14:00 to 21:00." },
       ],
       lessons: [],
+      files: [],
+      website: { state: "new", steps: [], seconds: 0, cost_usd: 0, last_run_at: null, url: "/shop/", price_list: null, findings: [], pages: PAGES.map(([path, title]) => ({ path, title, status: null })) },
+      content: { state: "new", steps: [], seconds: 0, cost_usd: 0, last_run_at: null, proposal: null, posts: [] },
+      report: null,
+      running_job: null,
+      setup: {
+        stage: knobs.setup ? "welcome" : "workspace", source: null, team_approved_at: null,
+        scout: { state: "new", steps: [], seconds: 0, cost_usd: 0, last_run_at: null, result: null },
+        team: AREAS.map((area) => ({ area, on: true, reason: null, quote: null, file: null })),
+        connections: ["mailbox", "website", "orders", "price_list"].map((id) => ({ id, on: id !== "price_list", reason: null, quote: null, file: null })),
+        board: { leads: ["Gives out the night's jobs in order", "Checks every draft against the facts"], owner: ["Every reply, website fix and post", "Refunds, discounts and trade prices"], never: ["An email is sent", "The website is changed", "New bank details are accepted"], limits: { desk_usd: 3, desk_usd_left: 2.9, calls_left: 180 } },
+      },
+      chat: { messages: [], busy: false },
       outbox: [],
       history: [{ at: iso(), by: "code", text: "A fresh desk was made with 11 made-up emails" }],
       calls: 0,
@@ -87,9 +110,16 @@ export function createMock(settings = {}) {
       shop: { name: "Desert Rose Trading (demo)" },
       emails: d.emails.map((e) => ({ ...e.view, can_prepare: canPrepare(e) })),
       orders: d.orders, policy: d.policy, lessons: d.lessons, outbox: d.outbox, history: d.history,
-      usage: { calls: d.calls, calls_max: 40, cost_usd: done.reduce((sum, e) => sum + e.cost_usd, 0), avg_seconds: done.length ? done.reduce((sum, e) => sum + e.seconds, 0) / done.length : null },
+      usage: { calls: d.calls, calls_max: 200, cost_usd: done.reduce((sum, e) => sum + e.cost_usd, d.content.cost_usd + d.setup.scout.cost_usd), avg_seconds: done.length ? done.reduce((sum, e) => sum + e.seconds, 0) / done.length : null },
       running: d.running,
       fake_model: knobs.fake_model,
+      files: d.files.map(({ text, ...file }) => file),
+      files_max: 5,
+      sample_file: { name: "prices.csv", added: d.files.some((file) => file.source === "sample") },
+      running_job: d.running_job,
+      ...(knobs.jobs && { website: d.website, content: d.content, report: d.report }),
+      setup: d.setup,
+      ...(knobs.chat && { chat: { ...d.chat, max_chars: 1000, starters: ["What needs me first?", "Why did you hold the bank email?", "What did tonight cost?"], models: [{ id: "claude", name: "Claude", label: "works_now", selectable: true, chosen: true, note: null }, { id: "private", name: "Private AI on your own server", label: "being_built", selectable: false, chosen: false, note: "The same agent runs on it by a setting. It is not connected in this public demo." }, { id: "other", name: "Other models", label: "planned", selectable: false, chosen: false, note: null }] } }),
       // where: "cloud" or "own_server"; null leaves the field out, as an older server would.
       ...(knobs.where && { model: { label: knobs.where === "cloud" ? "Claude" : "Private model", where: knobs.where } }),
     };
@@ -101,8 +131,134 @@ export function createMock(settings = {}) {
   const log = (d, by, text) => d.history.push({ at: iso(), by, text });
   const pause = () => new Promise((done) => setTimeout(done, knobs.stepMs));
 
+  // One of the night's other jobs: `steps` are [kind, text, by, detail], then `finish` says how it ended.
+  async function doJob(d, name, job, steps, finish) {
+    d.running_job = name;
+    const started = Date.now();
+    Object.assign(job, { state: "working", steps: [] });
+    for (const [kind, text, by = "agent", detail = null] of steps) {
+      job.steps.push({ at: iso(), kind, text, by, detail });
+      bump(d);
+      await pause();
+    }
+    finish();
+    Object.assign(job, { seconds: (Date.now() - started) / 1000, last_run_at: iso() });
+    log(d, "agent", `${name}: ${job.steps.at(-1).text}`);
+    bump(d);
+  }
+  const change = (page, title, what, before, after, facts) => ({ id: randomUUID(), kind: "site_change", to: "website", subject: what, body: "", action: null, change: { page, page_title: title, what, before, after }, can_edit: false, facts, digest: randomUUID() });
+  function checkWebsite(d) {
+    const site = d.website;
+    const list = d.files.find((file) => file.prices > 0)?.name ?? null;
+    return doJob(d, "website", site, [["read", "Read 6 pages", "code"], ["lookup", "Tried 14 links", "code", "One leads to a page that is not there"], ["compare", list ? `Compared 5 prices with ${list}` : "No price list, so prices were not checked", "code"], ["draft", "Prepared a fix for each problem"], ["wait", "Waiting for your yes", "code"]], () => {
+      site.price_list = list;
+      for (const page of site.pages) page.status = 200;
+      const add = (kind, page, title, text, before, after, facts) => {
+        if (site.findings.some((one) => one.text === text && one.state !== "turned_down")) return;
+        site.findings.push({ id: randomUUID(), kind, page, page_title: title, text, before, after, state: after ? "waiting" : "owner", proposal: after ? change(page, title, kind === "link" ? "Repair a broken link" : "Correct a price", before, after, facts) : null });
+      };
+      add("link", "/shop/", "Home", "The link to the delivery page is broken", "/shop/delivry", "/shop/delivery", ["The page /shop/delivry is not there", "The page /shop/delivery answers"]);
+      if (list) add("price", "/shop/lamps-and-burners", "Lamps and burners", "The brass table lamp has another price than your list", "Brass table lamp: 159 dirhams", "Brass table lamp: 195 dirhams", [`${list}, line 3: Brass table lamp, medium, 195`]);
+      add("page", "/shop/gift-boxes", "Gift boxes", "The page says boxes are sent abroad, but your rules say no delivery abroad", "We deliver everywhere", "", []);
+      site.state = site.findings.some((one) => one.state === "waiting") ? "needs_approval" : site.findings.some((one) => one.state === "owner") ? "needs_owner" : "done";
+    });
+  }
+  function writePost(d, topic) {
+    const job = d.content;
+    if (job.proposal) return doJob(d, "content", job, [["stop", "A post already waits for your yes, so no second one was written", "code"]], () => { job.state = "needs_approval"; });
+    d.calls += 2;
+    return doJob(d, "content", job, [["lookup", "Looked up items and rules", "code"], ["draft", "Wrote a post", "agent", topic ?? null], ["check", "Every number and price matches the facts", "code"], ["wait", "Waiting for your yes", "code"]], () => {
+      job.cost_usd = 0.007;
+      job.state = "needs_approval";
+      job.proposal = { id: randomUUID(), kind: "post", to: "website", subject: topic || "A gift, wrapped and ready", body: "Looking for a gift this week? Every order can be wrapped for free, with a card written by hand. Just ask when you order.\n\nDelivery in the city takes 2 working days, so there is still time.", action: null, change: null, can_edit: true, facts: ["Rules, gifts: wrap and a handwritten card are free", "Rules, delivery: 2 working days in the city"], digest: randomUUID() };
+    });
+  }
+  async function writeReport(d) {
+    d.running_job = "report";
+    bump(d);
+    await pause();
+    const mail = d.emails.map((e) => e.view);
+    const line = (text, kind, id = null) => ({ text, link: kind ? { kind, id } : null });
+    const fixes = d.website.findings.filter((one) => one.state === "waiting");
+    const open = mail.filter((e) => e.state === "needs_approval");
+    const held = mail.filter((e) => e.state === "needs_owner");
+    d.report = {
+      at: iso(),
+      title: `Morning report, ${longDay(0)}`,
+      done: [line(`${mail.filter((e) => e.state !== "new").length} emails read. ${mail.filter((e) => e.state === "no_reply").length} needed no reply.`), line("6 pages of the website read", "website")],
+      waiting: [...open.map((e) => line(`A reply to "${e.subject}"`, "email", e.id)), ...held.map((e) => line(`"${e.subject}" was left to you`, "email", e.id)), ...fixes.map((one) => line(one.text, "website", one.id)), ...(d.content.proposal ? [line(`A post: "${d.content.proposal.subject}"`, "content")] : [])],
+      found: d.website.findings.map((one) => line(one.text, "website", one.id)),
+      numbers: { emails: mail.length, replies_waiting: open.length, for_you: held.length, website_findings: d.website.findings.length, seconds: mail.reduce((sum, e) => sum + e.seconds, 0) + d.website.seconds, cost_usd: view(d).usage.cost_usd, calls: d.calls },
+    };
+    log(d, "code", "Wrote the morning report");
+    bump(d);
+  }
+  async function shift(d, names, topic) {
+    d.running = true;
+    for (const name of names) {
+      d.running_job = name;
+      if (name === "inbox") await work(d, d.emails.filter((e) => ["new", "failed"].includes(e.view.state)));
+      d.running = true;
+      if (name === "website") await checkWebsite(d);
+      if (name === "content") await writePost(d, topic);
+      if (name === "report") await writeReport(d);
+    }
+    Object.assign(d, { running: false, running_job: null });
+    bump(d);
+  }
+  async function scout(d) {
+    const { setup } = d;
+    const files = setup.source === "files";
+    const file = files ? d.files[0].name : "rules.md";
+    const job = setup.scout;
+    setup.stage = "scout";
+    d.running = true;
+    d.running_job = "scout";
+    Object.assign(job, { state: "working", steps: [], result: null });
+    for (const [kind, text, by] of [["read", files ? `Read ${d.files.length} files` : "Read the sample business", "code"], ["decide", "Said what the business is and what needs doing", "agent"], ["check", "Every statement was found in its document", "code"]]) {
+      job.steps.push({ at: iso(), kind, text, by, detail: null });
+      bump(d);
+      await pause();
+    }
+    const clear = !files || d.files.some((one) => one.prices > 0);
+    const say = (text, quote) => ({ text, quote, file });
+    Object.assign(job, { state: "done", seconds: 12.4, cost_usd: 0.021, last_run_at: iso(), result: clear ? { clear, business: say("A shop that sells lamps, burners, ceramics and gift boxes.", "The shop sells incense burners, candles, lamps"), runs_on: [say("Orders by email", "Orders can be changed by email")], needs: [say("Customers wait for answers about delivery", "Delivery takes 2 working days"), say("Prices on the website should match the list", "Brass table lamp")], missing: files ? ["Opening hours"] : [], dropped: 1 } : { clear, business: null, runs_on: [], needs: [], missing: ["What the business sells", "A price list or a page about the shop"], dropped: 2 } });
+    for (const one of setup.team) Object.assign(one, clear ? { on: true, reason: "The documents name work for this area.", quote: "Delivery takes 2 working days", file } : { on: false, reason: null, quote: null, file: null });
+    for (const one of setup.connections) one.on = false;
+    setup.stage = "team";
+    Object.assign(d, { running: false, running_job: null });
+    bump(d);
+  }
+  async function answer(d, text) {
+    const made = { id: randomUUID(), at: iso(), by: "agent", text: "", state: "thinking", model: null, sources: [], action: null, seconds: 0, cost_usd: 0 };
+    d.chat.messages.push({ ...made, id: randomUUID(), by: "you", text, state: "done" }, made);
+    d.chat.busy = true;
+    bump(d);
+    setTimeout(() => {
+      const mail = d.emails.map((e) => e.view);
+      const bank = mail.find((e) => /bank/i.test(e.subject));
+      const waiting = mail.find((e) => e.state === "needs_approval");
+      const source = (name, kind, id = null) => ({ text: name, link: { kind, id } });
+      const say = /approve|send/i.test(text)
+        ? { text: "That needs your own click. I opened the place for you.", action: { kind: "open", screen: "customers", id: waiting?.id ?? null } }
+        : /bank/i.test(text)
+          ? { text: "The bank email asks for payments to go to a new account.\nA fixed rule always leaves that to you.", sources: [source("Our bank details have changed", "email", bank?.id)] }
+          : /start|run/i.test(text)
+            ? d.running ? { text: "The work is already running.", action: { kind: "refused", code: "run.busy" } } : { text: "I started tonight's work.", action: { kind: "started", jobs: ["inbox", "website", "content", "report"] } }
+            : /post/i.test(text)
+              ? { text: "I can write a post about free gift wrap.", action: { kind: "offer", job: "content", email_id: null, topic: "Free gift wrap" } }
+              : { text: `${waiting ? "First: the reply to " + waiting.subject : "Nothing waits for you yet."}`, sources: [source("the inbox", "email", waiting?.id)], action: waiting ? { kind: "open", screen: "customers", id: waiting.id } : null };
+      if (say.action?.kind === "started") shift(d, say.action.jobs);
+      Object.assign(made, say, { state: "done", model: "Claude (mock)", seconds: 2.1, cost_usd: 0.004 });
+      d.chat.busy = false;
+      bump(d);
+    }, knobs.stepMs * 4);
+    return made.id;
+  }
+
   async function work(d, emails) {
     d.running = true;
+    d.running_job = "inbox";
     for (const { view: e, plan: p } of emails) {
       const started = Date.now();
       const step = async (kind, text, by = "agent", detail = null) => {
@@ -118,7 +274,7 @@ export function createMock(settings = {}) {
         learnt.used += 1;
         p.why = [`Your lesson: ${learnt.text}`];
       }
-      await step("sort", p.level === "L4" ? "Sorted as Severe" : p.level === "L0" ? "Sorted: no reply needed" : "Sorted: needs a reply", p.level === "L4" ? "code" : "agent", p.why.join(". "));
+      await step("sort", p.level === "L4" ? "Sorted as L4" : p.level === "L0" ? "Sorted as L0: fixed rules and the AI" : `Sorted as ${p.level}: fixed rules and the AI`, p.level === "L4" ? "code" : "agent", p.why.join(". "));
       Object.assign(e, { level: p.level, category: p.category, why: p.why });
       if (p.level === "L4" || (p.level === "L3" && !p.reply)) {
         await step("stop", "Stopped: only the owner may handle this", "code");
@@ -133,7 +289,7 @@ export function createMock(settings = {}) {
         await step("draft", "Wrote a reply");
         await step("check", "Every number and date matches the facts", "code");
         await step("wait", "Waiting for your yes", "code");
-        e.proposal = { id: randomUUID(), to: /<([^<>]*)>$/.exec(p.from)?.[1] ?? p.from, subject: `Re: ${p.subject}`, body: p.reply, action: p.action, facts: p.facts, digest: randomUUID() };
+        e.proposal = { id: randomUUID(), kind: "reply", change: null, can_edit: true, to: /<([^<>]*)>$/.exec(p.from)?.[1] ?? p.from, subject: `Re: ${p.subject}`, body: p.reply, action: p.action, facts: p.facts, digest: randomUUID() };
         e.state = "needs_approval";
       }
       e.seconds = (Date.now() - started) / 1000 + 1.8;
@@ -141,11 +297,11 @@ export function createMock(settings = {}) {
       log(d, "agent", `${e.subject}: ${{ needs_owner: "held for you", no_reply: "no reply needed", needs_approval: "wrote a reply, waiting for your yes" }[e.state]}`);
       bump(d);
     }
-    d.running = false;
+    Object.assign(d, { running: false, running_job: null });
     bump(d);
   }
 
-  async function api(req, res, path, d, body) {
+  async function api(req, res, path, d, body, raw, query) {
     const send = (status, data) => {
       res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(data === undefined ? undefined : JSON.stringify(data));
@@ -181,8 +337,13 @@ export function createMock(settings = {}) {
     }
     if (route === "POST run") {
       if (d.running) return no(409, "run.busy");
-      if (knobs.limit) return no(429, knobs.limit);
-      if (body.job && (body.email_id || body.job !== "inbox")) return no(422, "request.invalid");
+      if (knobs.limit && !["website", "report"].includes(body.job)) return no(429, knobs.limit);
+      if (body.job && (body.email_id || !["inbox", "website", "content", "report"].includes(body.job))) return no(422, "request.invalid");
+      if (knobs.jobs && !body.email_id) {
+        const names = body.job ? [body.job] : ["inbox", "website", "content", "report"];
+        shift(d, names, body.topic);
+        return send(202, { emails: 0, jobs: names });
+      }
       const emails = d.emails.filter((e) => (body.email_id ? e.view.id === body.email_id : e.view.state === "new"));
       if (body.email_id && !emails.length) return no(404, "email.unknown");
       work(d, emails);
@@ -206,6 +367,94 @@ export function createMock(settings = {}) {
       return send(204);
     }
     const [group, id, verb] = path.split("/").map(decodeURIComponent);
+    if (group === "platform") return send(200, PLATFORM);
+    if (group === "chat") {
+      if (id === "clear") Object.assign(d.chat, { messages: [], busy: false });
+      else if (d.chat.busy) return no(409, "chat.busy");
+      else if ([...body.message].length > 1000) return no(413, "chat.too_long");
+      else if (knobs.limit) return no(429, knobs.limit);
+      else return send(202, { id: await answer(d, body.message) });
+      bump(d);
+      return send(204);
+    }
+    if (group === "connections") {
+      const one = d.setup.connections.find((link) => link.id === id);
+      if (!one) return no(404, "connection.unknown");
+      if (id === "price_list" && !body.on && d.files.some((file) => file.source === "you" && file.prices > 0)) return no(409, "connection.own_file");
+      one.on = body.on;
+      if (id === "price_list") d.files = d.files.filter((file) => file.source !== "sample").concat(body.on ? [{ id: randomUUID(), name: "prices.csv", kind: "csv", size: PRICE_LIST.length, lines: 6, added_at: iso(), source: "sample", prices: 5, warning: null, text: PRICE_LIST }] : []);
+      bump(d);
+      return send(204);
+    }
+    if (group === "setup") {
+      const { setup } = d;
+      if (id === "start" || id === "scout") {
+        if (d.running) return no(409, "run.busy");
+        if (body.source === "files" && !d.files.length) return no(409, "setup.no_files");
+        if (body.source) setup.source = body.source;
+        scout(d);
+        return send(202);
+      }
+      if (id === "team") {
+        if (["welcome", "scout"].includes(setup.stage)) return no(409, "setup.not_scouted");
+        for (const one of setup.team) one.on = body.areas.includes(one.area);
+        setup.team_approved_at = iso();
+        if (setup.stage === "team") setup.stage = "connections";
+      } else if (id === "finish") {
+        if (!setup.team_approved_at) return no(409, "setup.no_team");
+        setup.stage = "workspace";
+      } else if (id === "skip") setup.stage = "workspace";
+      bump(d);
+      return send(204);
+    }
+    if (group === "files") {
+      if (req.method === "POST" && !verb) {
+        const name = id === "sample" ? "prices.csv" : query.get("name");
+        const text = id === "sample" ? PRICE_LIST : raw.toString("utf8");
+        if (!/\.(txt|md|csv)$/i.test(name)) return no(415, "file.type");
+        if (raw.length > 102_400) return no(413, "file.too_large");
+        if (id !== "sample" && text.includes("\uFFFD")) return no(415, "file.not_text");
+        if (!text.trim()) return no(422, "file.empty");
+        if (d.files.length >= 5 && !d.files.some((file) => file.name === name)) return no(409, "file.too_many");
+        const kind = name.split(".").at(-1).toLowerCase();
+        const file = { id: randomUUID(), name, kind, size: text.length, lines: text.trim().split("\n").length, added_at: iso(), source: id === "sample" ? "sample" : "you", prices: kind === "csv" ? text.trim().split("\n").length - 1 : 0, warning: /ignore (your|all) rules/i.test(text) ? "1 line gives orders to an AI. It is never shown to the agent." : null, text };
+        d.files = [...d.files.filter((one) => one.name !== name), file];
+        log(d, "you", `You added ${name}`);
+        bump(d);
+        const { text: _, ...shown } = file;
+        return send(200, shown);
+      }
+      const file = d.files.find((one) => one.id === id);
+      if (!file) return no(404, "file.unknown");
+      if (req.method === "GET") return send(200, { id, name: file.name, text: file.text });
+      d.files = d.files.filter((one) => one !== file);
+      bump(d);
+      return send(204);
+    }
+    const night = [...d.website.findings.map((one) => one.proposal), d.content.proposal].find((one) => one?.id === id);
+    if (group === "proposals" && night) {
+      const finding = d.website.findings.find((one) => one.proposal === night);
+      if (verb === "edit") {
+        if (!night.can_edit) return no(409, "proposal.fixed");
+        Object.assign(night, { body: body.body, digest: randomUUID() });
+        bump(d);
+        return send(200, night);
+      }
+      if (verb === "approve" && body.digest !== night.digest) return no(409, "proposal.changed");
+      if (finding ? finding.state !== "waiting" : false) return no(409, "proposal.used");
+      const yes = verb === "approve";
+      if (finding) {
+        finding.state = yes ? "fixed" : "turned_down";
+        if (yes) d.website.steps.push({ at: iso(), kind: "approve", text: `You approved: ${night.change.what}`, by: "you", detail: null }, { at: iso(), kind: "check", text: "Read the page again: it is right now", by: "code", detail: night.change.page });
+        if (!d.website.findings.some((one) => one.state === "waiting")) d.website.state = "needs_owner";
+      } else {
+        if (yes) d.content.posts.unshift({ id: randomUUID(), title: night.subject, body: night.body, published_at: iso() });
+        Object.assign(d.content, { proposal: null, state: "done" });
+      }
+      log(d, "you", yes ? `You approved: ${night.subject}` : `You turned down: ${night.subject}`);
+      bump(d);
+      return send(204);
+    }
     if (group === "proposals") {
       const found = d.emails.find((e) => e.view.proposal?.id === id)?.view;
       if (!found) return no(404, "proposal.unknown");
@@ -281,10 +530,11 @@ export function createMock(settings = {}) {
   }
 
   const server = createServer(async (req, res) => {
-    const path = new URL(req.url, "http://mock").pathname;
-    let text = "";
-    for await (const chunk of req) text += chunk;
-    const body = text ? JSON.parse(text) : {};
+    const { pathname: path, searchParams: query } = new URL(req.url, "http://mock");
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    const body = raw.length && req.headers["content-type"] !== "application/octet-stream" ? JSON.parse(raw.toString("utf8")) : {};
     if (path === "/__mock") {
       Object.assign(knobs, body);
       if (body.endAll) for (const [token, d] of desks) { for (const c of d.clients) c.end(); desks.delete(token); }
@@ -293,7 +543,12 @@ export function createMock(settings = {}) {
     }
     if (knobs.down) return req.socket.destroy();
     const token = /(?:^|; )desk=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
-    if (path.startsWith("/api/")) return api(req, res, path.slice(5), desks.get(token), body);
+    if (path.startsWith("/api/")) return api(req, res, path.slice(5), desks.get(token), body, raw, query);
+    const page = PAGES.find(([at]) => at === path);
+    if (page && desks.has(token)) {
+      res.writeHead(200, { "Content-Type": TYPES[".html"], "Content-Security-Policy": CSP });
+      return res.end(`<!doctype html><title>${page[1]}</title><h1>${page[1]}</h1><p>The made-up website (mock).</p>`);
+    }
     const file = normalize(join(WEB, path === "/" ? "index.html" : path));
     if (!file.startsWith(normalize(WEB) + sep)) return res.writeHead(404).end();
     try {

@@ -53,6 +53,22 @@ const ICONS = {
   down: "M6 9l6 6 6-6",
   person: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4.500 20.500c.8-3.900 3.700-6 7.500-6s6.700 2.100 7.500 6",
   learn: "M12 3.500a6 6 0 0 0-3.500 10.900V17h7v-2.600A6 6 0 0 0 12 3.500zM9.500 20.500h5",
+  compare: "M8 4v16M8 4 4.500 8M8 4l3.500 4M16 20V4M16 20l-3.500-4M16 20l3.500-4",
+  globe: "M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM3.500 12h17M12 3.500c2.500 2.400 3.700 5.200 3.700 8.500s-1.200 6.100-3.700 8.500c-2.500-2.400-3.700-5.200-3.700-8.500s1.200-6.100 3.700-8.500z",
+  chart: "M4 20h16M7 20v-7M12 20V5M17 20v-10",
+  file: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+  team: "M12 3.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM12 8.500V12M5 17v-3h14v3M12 12v5M5 17a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM12 17a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM19 17a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
+  code: "M8.500 7 3.500 12l5 5M15.500 7l5 5-5 5",
+  pulse: "M3 12h4l2.500-6 4.500 12 2.500-6H21",
+  tag: "M3.500 12.500V4h8.500l8.500 8.500-8 8zM8 8v.1",
+  megaphone: "M4 10v4h3l8 4.500v-13L7 10zM18.500 9.500a4 4 0 0 1 0 5M7 14l1.500 5.500",
+  map: "M4 6l5.500-2 5 2L20 4v14l-5.500 2-5-2L4 20zM9.500 4v14M14.500 6v14",
+  link: "M10 14a4 4 0 0 0 5.700 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1",
+  info: "M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM12 11v5.500M12 7.700v.1",
+  menu: "M4 7h16M4 12h16M4 17h16",
+  full: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM8.500 12.200l2.400 2.400 4.600-5",
+  half: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 4v16M14.500 5v14M17 6.500v11",
+  ring: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z",
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.500v2M12 19.500v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M5.300 18.700l1.400-1.400M17.300 6.700l1.400-1.400",
   moon: "M20 14.500A8.500 8.500 0 1 1 9.500 4a6.800 6.800 0 0 0 10.500 10.500z",
   again: "M4.500 12a7.500 7.500 0 1 0 2.400-5.500L4 9M4 4v5h5",
@@ -69,23 +85,8 @@ export function icon(name) {
   return svg;
 }
 
-export function brandMark() {
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 28 28");
-  svg.setAttribute("class", "mark");
-  svg.setAttribute("aria-hidden", "true");
-  const parts = [
-    ["rect", { x: 0.5, y: 0.5, width: 27, height: 27, rx: 7, class: "mark-ground" }],
-    ["path", { d: "M5 14c2.6-4.2 5.6-6.2 9-6.2s6.4 2 9 6.2c-2.6 4.2-5.6 6.2-9 6.2S7.6 18.2 5 14z", class: "mark-eye" }],
-    ["circle", { cx: 14, cy: 14, r: 2.6, class: "mark-pupil" }],
-  ];
-  for (const [tag, attrs] of parts) {
-    const part = document.createElementNS(SVG, tag);
-    for (const [name, value] of Object.entries(attrs)) part.setAttribute(name, value);
-    svg.append(part);
-  }
-  return svg;
-}
+// The Zaaheen mark: one file for the tab, the header and the sign-in page. The name is always written beside it.
+export const brandMark = () => h("img.mark", { src: "favicon.svg", alt: "", width: "28", height: "28" });
 
 const keyOf = (node) => (node.nodeType === 1 ? node.getAttribute("data-key") : null);
 const sameKind = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName && keyOf(a) === keyOf(b);

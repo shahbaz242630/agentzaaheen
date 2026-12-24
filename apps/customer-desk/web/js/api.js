@@ -8,16 +8,17 @@ export class Problem extends Error {
   }
 }
 
-export async function call(path, { method = "GET", body } = {}) {
+export async function call(path, { method = "GET", body, raw } = {}) {
   const headers = { Accept: "application/json" };
   if (method !== "GET") headers["X-AgentZaaheen-Request"] = "1";
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (raw !== undefined) headers["Content-Type"] = "application/octet-stream";
+  else if (body !== undefined) headers["Content-Type"] = "application/json";
   let response;
   try {
     response = await fetch(`/api/${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
       credentials: "same-origin",
       cache: "no-store",
       signal: AbortSignal.timeout(20_000),
@@ -38,6 +39,8 @@ export async function call(path, { method = "GET", body } = {}) {
 }
 
 export const post = (path, body = {}) => call(path, { method: "POST", body });
+// The file itself is the body: the server, not the browser, judges whether it is plain text.
+export const upload = (path, raw) => call(path, { method: "POST", raw });
 export const part = encodeURIComponent;
 
 // Calls `changed` whenever the desk may have moved: at once on a server event, and by asking again

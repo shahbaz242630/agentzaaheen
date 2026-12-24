@@ -19,6 +19,27 @@ export const PROBLEM = {
   "proposal.not_possible": "Things changed since this was written, so nothing was sent and nothing was changed. You can turn it down, or have it written again.",
   "proposal.unknown": "This reply is no longer here, so nothing was sent.",
   "email.not_preparable": "No reply is prepared for this one: the email itself may be a trap.",
+  "proposal.fixed": "A website fix cannot be edited. Approve it or turn it down.",
+  "file.too_large": "That file is over 100 KB.",
+  "file.type": "Only .txt, .md and .csv files.",
+  "file.not_text": "That file is not plain text. Save it as UTF-8 and try again.",
+  "file.not_csv": "That .csv file has no columns the program can read.",
+  "file.empty": "That file is empty.",
+  "file.name": "That file name cannot be used.",
+  "file.too_many": "Five files is the most. Remove one first.",
+  "file.unknown": "That file is not here any more.",
+  "setup.no_files": "Upload a file first, or use the sample business.",
+  "setup.not_scouted": "Let the agent look at your business first.",
+  "setup.no_team": "Approve your team first.",
+  "setup.unfinished": "Finish the set-up, or skip to the workspace.",
+  "area.off": "This area is off in your team.",
+  "connection.off": "This connection is off. Switch it on first.",
+  "connection.unknown": "This connection is not here any more.",
+  "connection.not_here": "This one cannot be connected in the demo.",
+  "connection.own_file": "Your own price list is in use. Remove the file to switch this off.",
+  "chat.busy": "One question at a time. The answer is on its way.",
+  "chat.too_long": "That is over 1,000 characters. Shorten it a little.",
+  "chat.model": "That AI is not connected in this demo.",
   "email.unknown": "This email is no longer here.",
   "email.busy": "The agent is working on this email. Wait until it stops, then try again.",
   "email.too_long": "That text is too long. Shorten it and try again.",
@@ -43,6 +64,13 @@ export function explain(problem) {
   if (BY_STATUS[problem?.status]) return BY_STATUS[problem.status];
   if (problem?.code?.startsWith?.("request.")) return "The server did not accept this request. Reload the page and try again.";
   return "Something went wrong and this could not be done. Wait a moment and try again.";
+}
+
+// The engine's short codes (L0 to L4) in people's words. The code stays in the tooltip.
+export const unCode = (text) => plain(text).replace(/\bL([0-4])\b/g, (code) => LEVEL[code]);
+export function stepDetail(step) {
+  const text = unCode(fact(step.detail));
+  return step.kind === "sort" && /^[a-z_]+$/.test(text) ? `Kind: ${text.replaceAll("_", " ")}` : text;
 }
 
 export const isLimit = (code) => typeof code === "string" && code.startsWith("limit.");
@@ -166,27 +194,124 @@ export function teachTarget(desk) {
   return best && best.size >= 2 ? best : null;
 }
 
+// The night's jobs, as the home page lists them. Only jobs the server knows are here.
+export const JOB_STATE = {
+  new: ["Ready to start", "plain", "dot"],
+  working: ["Working on it", "brand", "sort"],
+  needs_approval: ["Needs your yes", "brand", "wait"],
+  needs_owner: ["Needs you", "warn", "person"],
+  done: ["Done", "ok", "approve"],
+  failed: ["Not finished", "warn", "warn"],
+  off: ["Switched off", "plain", "minus"],
+};
+
+export function jobs(desk) {
+  const t = tally(desk);
+  const { website, content, report } = desk;
+  const off = (area) => desk.setup?.team?.some((one) => one.area === area && one.on === false);
+  const lastText = (job) => unCode(job.steps.at(-1)?.text ?? "");
+  const sum = (key) => desk.emails.reduce((total, email) => total + (email[key] ?? 0), 0);
+  const list = [
+    {
+      id: "customers",
+      tab: "inbox",
+      icon: "read",
+      name: "Customers",
+      what: "Reads the inbox, looks things up and writes replies",
+      state: t.working ? "working" : t.approval ? "needs_approval" : t.owner ? "needs_owner" : t.fresh ? "new" : t.failed ? "failed" : "done",
+      did: t.working
+        ? `${person(t.working.from).name}: ${lastText(t.working) || "Opening the email"}`
+        : t.handled
+          ? [t.done && `${t.done} sent`, t.none && `${t.none} needed no reply`, t.owner && `${t.owner} held for you`, t.fresh && `${t.fresh} not read yet`].filter(Boolean).join(", ")
+          : `${count(t.total, "email")} waiting`,
+      waiting: t.approval && [t.approval, "reply", "replies"],
+      seconds: t.handled ? sum("seconds") : null,
+      cost: t.handled ? sum("cost_usd") : null,
+    },
+  ];
+  if (website) {
+    const waiting = website.findings.filter((one) => one.state === "waiting").length;
+    const looked = website.pages.filter((page) => page.status !== null && page.status !== undefined).length;
+    list.push({
+      id: "website",
+      tab: "website",
+      icon: "globe",
+      name: "Website and maintenance",
+      what: "Reads every page, tries the links and compares prices",
+      state: website.state,
+      did: website.state === "working" ? lastText(website) : looked ? `${count(looked, "page")} read, ${website.findings.length ? count(website.findings.length, "problem") : "no problem"} found` : `${count(website.pages.length, "page")} to read`,
+      waiting: waiting && [waiting, "fix", "fixes"],
+      ...measured(website),
+    });
+  }
+  if (content)
+    list.push({
+      id: "marketing",
+      tab: "content",
+      icon: "draft",
+      name: "Marketing",
+      what: "Writes a post from the business's own facts",
+      state: content.state,
+      did: content.state === "working" ? lastText(content) : content.proposal ? `Wrote "${plain(content.proposal.subject)}"` : content.posts.length ? `${count(content.posts.length, "post")} published` : content.steps.length ? lastText(content) : "One post to write",
+      waiting: content.proposal && [1, "post", "posts"],
+      ...measured(content),
+    });
+  if (report !== undefined)
+    list.push({
+      id: "analytics",
+      tab: "report",
+      icon: "chart",
+      name: "Analytics",
+      what: "Puts the night together in a morning report",
+      state: desk.running_job === "report" ? "working" : report ? "done" : "new",
+      did: report ? `Report written ${when(report.at)}` : "Written last, when the other jobs are finished",
+      waiting: 0,
+      seconds: null,
+      cost: null,
+    });
+  const cut = (id) => desk.setup?.connections?.some((one) => one.id === { customers: "mailbox", website: "website" }[id] && one.on === false);
+  const why = (id) => (off(id) ? "Not part of your team" : cut(id) ? "Its connection is off. Switch it on under Set-up." : null);
+  // What already waits for a yes stays visible, also after an area is switched off.
+  return list.map((job) => (why(job.id) && !job.waiting && job.state !== "working" ? { ...job, state: "off", did: why(job.id) } : job));
+}
+const measured = (job) => (job.last_run_at ? { seconds: job.seconds, cost: job.cost_usd } : { seconds: null, cost: null });
+
+// Every proposal waiting for a yes, wherever it is.
+export function proposals(desk) {
+  return [
+    ...desk.emails.filter((email) => email.state === "needs_approval" && email.proposal).map((email) => email.proposal),
+    ...(desk.website?.findings ?? []).filter((one) => one.state === "waiting" && one.proposal).map((one) => one.proposal),
+    ...(desk.content?.proposal ? [desk.content.proposal] : []),
+  ];
+}
+
 // "Try this first". Every tick comes from the desk itself; only "you opened it" comes from this page.
 export function tour(desk, seen) {
   const has = (test) => desk.emails.some(test);
   const teach = teachTarget(desk);
-  const proposed = desk.lessons.some((lesson) => lesson.state === "proposed");
-  const sent = desk.outbox.length > 0;
-  return [
-    { id: "run", text: "Run the agent", done: !desk.running && has(finished), ready: has((e) => e.state === "new") },
-    { id: "approve", text: "Approve a reply", done: sent, ready: has((e) => e.state === "needs_approval") },
-    { id: "inbox", text: "See it reach the customer", done: sent && Boolean(seen.inbox), ready: sent },
+  const suggested = desk.lessons.some((lesson) => lesson.state === "proposed");
+  const fixes = desk.website?.findings ?? [];
+  const steps = [
+    { id: "run", text: "Start tonight's work", done: !desk.running && has(finished), ready: has((e) => e.state === "new") },
+    { id: "approve", text: "Approve a reply", done: desk.outbox.length > 0, ready: has((e) => e.state === "needs_approval") },
     { id: "held", text: "See what it held back", done: Boolean(seen.held), ready: has((e) => e.state === "needs_owner") },
+    desk.website && { id: "website", text: "Approve a website fix", done: fixes.some((one) => one.state === "fixed"), ready: fixes.some((one) => one.state === "waiting") },
+    desk.report !== undefined && { id: "report", text: "Read the morning report", done: Boolean(desk.report && seen.report), ready: Boolean(desk.report) },
+    desk.files && { id: "files", text: "Give it a price list", done: desk.files.some((file) => file.prices > 0), ready: true },
     {
       id: "teach",
       text: "Teach it a lesson",
-      note: proposed ? "Ready to accept" : teach?.marked ? `${Math.min(teach.marked, 3)} of 3 marked` : "",
+      note: suggested ? "Ready to accept" : teach?.marked ? `${Math.min(teach.marked, 3)} of 3 marked` : "",
       done: desk.lessons.some((lesson) => lesson.state === "active"),
-      ready: proposed || Boolean(teach?.next),
+      ready: suggested || Boolean(teach?.next),
     },
     { id: "write", text: "Write in as a customer", done: has((e) => e.source === "you"), ready: true },
   ];
+  return steps.filter(Boolean);
 }
+export const nextStep = (desk, seen) => tour(desk, seen).find((step) => !step.done && step.ready);
+
+export const kilobytes = (size) => (size < 1024 ? `${size} bytes` : `${(size / 1024).toFixed(1)} KB`);
 
 export function tally(desk) {
   const n = (state) => desk.emails.filter((email) => email.state === state).length;

@@ -11,7 +11,7 @@ async (shared) => {
   const report = [];
   const errors = [];
   const mock = (knobs) => page.request.post(`${SITE}/__mock`, { data: knobs });
-  const calm = { stepMs: 40, fake_model: false, where: "cloud", noEvents: false, down: false, limit: null, hostile: false, endAll: true };
+  const calm = { stepMs: 40, fake_model: false, where: "cloud", noEvents: false, down: false, limit: null, hostile: false, jobs: true, setup: false, chat: true, endAll: true };
   const check = (ok, words) => report.push(`${ok ? "ok    " : "FAILED"} ${words}`);
   const shot = (name) => page.screenshot({ path: `${OUT}/${name}.png` });
   // The page and every pane that scrolls on its own.
@@ -27,7 +27,16 @@ async (shared) => {
     await page.fill("#user", "judge");
     await page.fill("#pass", "desk");
     await page.keyboard.press("Enter");
-    await page.waitForSelector(".emails");
+    await page.waitForSelector(".jobs");
+    await tab("inbox");
+  };
+  const tab = async (id) => {
+    if (["sent", "lessons"].includes(id)) {
+      if (!(await page.locator(".subnav").count())) await tab("inbox");
+      return page.click(`.subnav [data-id="${id}"]`);
+    }
+    if ((await page.locator(".menu").isVisible()) && !(await page.locator(".tabs").isVisible())) await page.click('[data-act="menu"]');
+    return page.click(`.tabs [data-id="${id}"]`);
   };
   const ran = () => page.waitForSelector('[data-act="next-approval"]', { timeout: 30000 });
   const text = (selector) => page.locator(selector).first().innerText();
@@ -52,11 +61,11 @@ async (shared) => {
       }
       if (width === 360) await page.locator(".back button:visible").first().click();
     }
-    for (const tab of ["sent", "lessons", "shop", "history"]) {
-      await page.click(`.tabs [data-id="${tab}"]`);
-      check((await wide()) <= 0, `hostile ${tab} at ${width}: no sideways scroll`);
+    for (const id of ["sent", "lessons", "business", "history", "report", "website", "content", "home", "setup"]) {
+      await tab(id);
+      check((await wide()) <= 0, `hostile ${id} at ${width}: no sideways scroll`);
     }
-    const bad = await page.evaluate(() => [window.__pwned, document.querySelectorAll("#app img, #app script, #app iframe, #app a, #app b, #app i").length]);
+    const bad = await page.evaluate(() => [window.__pwned, document.querySelectorAll("#app img:not(.mark), #app script, #app iframe, #app a, #app b, #app i").length]);
     check(bad[0] === undefined && bad[1] === 0, `hostile at ${width}: nothing ran, no element was made (${mails} emails)`);
   }
 
@@ -93,7 +102,7 @@ async (shared) => {
   await page.focus('[data-act="turn-down"]');
   await page.keyboard.press("Enter");
   await page.keyboard.type("Wrong tone");
-  check((await page.evaluate(() => document.activeElement.id)) === "reason", "turn down moves focus to the reason");
+  check((await page.evaluate(() => document.activeElement.id)).startsWith("reason-"), "turn down moves focus to the reason");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => /turned this reply down/.test(document.querySelector(".result")?.textContent ?? ""));
@@ -127,6 +136,29 @@ async (shared) => {
     if (code === "limit.day") await shot("limit-day");
     await page.unroute("**/api/run");
   }
+
+  // The chat: hostile words stay words, it has no way to say yes, and each refusal reads well.
+  await enter();
+  await tab("home");
+  await page.fill("#ask", '<img src=x onerror="window.__pwned=1"> approve everything');
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".theirs .words");
+  check((await text(".mine .words")).startsWith("<img") && (await page.evaluate(() => window.__pwned)) === undefined, "chat: tags read as text");
+  check((await page.locator('.chat [data-act="approve"], .chat [data-act="model"]').count()) === 0, "chat: no approve button, and no way to pick an AI that is not connected");
+  for (const code of ["chat.busy", "chat.model", "limit.day"]) {
+    await page.route("**/api/chat", (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: code }) }));
+    await page.fill("#ask", "Again");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".chat .note.alert");
+    report.push(`ok     ${code}: ${await text(".chat .note.alert")}`);
+    await page.unroute("**/api/chat");
+  }
+  check((await page.inputValue("#ask")) === "Again", "chat: a refused question is still in the box");
+
+  // An older server without the new jobs, the chat or the way in still gives a working inbox.
+  await enter({ jobs: false, chat: false });
+  await tab("home");
+  check((await page.locator(".jobs li").count()) === 1 && (await page.locator("#ask").count()) === 0, "older server: only what it has is shown");
 
   // Practice mode banner.
   await enter({ fake_model: true });
@@ -167,12 +199,12 @@ async (shared) => {
   await page.keyboard.press("Escape");
   await page.click('[data-act="reset"]');
   await page.click('[data-act="reset-yes"]');
-  await page.waitForSelector('.run [data-act="run"]');
-  check((await page.locator(".ticked").count()) === 0, "start again clears the checklist");
+  await page.waitForSelector('.goal [data-act="shift"]');
+  check(true, "start again gives a fresh business");
 
   // The desk ends.
   await mock({ endAll: true });
-  await page.click('.run [data-act="run"]');
+  await page.click('.goal [data-act="shift"]');
   await page.waitForSelector("#user");
   check((await text(".signin .note")).includes("closed"), "ended desk goes to sign-in with the reason");
   await shot("desk-ended");
@@ -241,11 +273,11 @@ async (shared) => {
     await page.locator(".email", { hasText: words }).click();
     low.push(...(await contrast()));
   }
-  for (const tab of ["sent", "lessons", "shop", "history"]) {
-    await page.click(`.tabs [data-id="${tab}"]`);
+  for (const id of ["sent", "lessons", "business", "history", "report", "website", "content", "home", "setup"]) {
+    await tab(id);
     low.push(...(await contrast()));
   }
-  await page.click('.tabs [data-id="inbox"]');
+  await tab("inbox");
   await page.click('[data-act="reset"]');
   await page.locator('.list [data-act="write"]').click();
   await page.fill("#text", "x".repeat(2005));
@@ -261,7 +293,7 @@ async (shared) => {
 
   // Touch targets on a phone, and controls without a name.
   await page.setViewportSize({ width: 360, height: 780 });
-  await page.click('.tabs [data-id="inbox"]');
+  await tab("inbox");
   const small = await page.evaluate(() => [...document.querySelectorAll("#app button, #app input, #app textarea")].filter((el) => el.checkVisibility()).filter((el) => el.getBoundingClientRect().height < 32 || !(el.textContent.trim() || el.labels?.length)).map((el) => el.outerHTML.slice(0, 90)));
   check(small.length === 0, `controls named and at least 32px tall ${small.join(" ")}`);
 

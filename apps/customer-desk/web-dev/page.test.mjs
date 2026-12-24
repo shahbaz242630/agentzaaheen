@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 
-import { PROBLEM, canTeach, explain, fact, isLong, modelWords, money, person, plain, seconds, teachTarget, tour, typingNotice, when } from "../web/js/words.js";
+import { PREVIEWS } from "../web/js/previews.js";
+import { PROBLEM, canTeach, explain, fact, isLong, jobs, modelWords, money, person, plain, seconds, teachTarget, stepDetail, tour, typingNotice, unCode, when } from "../web/js/words.js";
 import { createMock } from "./mock_server.mjs";
 
 const WEB = new URL("../web/", import.meta.url);
@@ -23,7 +24,7 @@ test("the page never turns text into HTML, and asks for nothing from outside", a
 });
 
 test("every error code of the contract has its own words", () => {
-  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "secret.missing", "server.error"])
+  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "proposal.fixed", "file.too_large", "file.type", "file.not_text", "file.not_csv", "file.empty", "file.name", "file.too_many", "file.unknown", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "setup.no_files", "setup.not_scouted", "setup.no_team", "setup.unfinished", "area.off", "connection.off", "connection.not_here", "connection.own_file", "chat.busy", "chat.too_long", "chat.model", "secret.missing", "server.error"])
     assert.equal(explain({ status: 400, code }), PROBLEM[code]);
   assert.match(explain({ status: 422, code: "something.new" }), /was not accepted/);
   assert.match(explain({ status: 400, code: "request.header" }), /Reload the page/);
@@ -38,6 +39,29 @@ test("where the AI runs is said only when known, and the typing notice agrees", 
   for (const model of [undefined, null, {}, { where: "elsewhere" }]) assert.equal(modelWords(model), null);
   for (const model of [undefined, { where: "own_server" }, { where: "elsewhere" }]) assert.equal(typingNotice(model), "Do not type real personal details.");
   assert.match(PROBLEM["limit.total"], /this month/);
+});
+
+test("a preview is a fixed example: it calls nothing, runs nothing and measures nothing", async () => {
+  const source = await readFile(new URL("js/previews.js", WEB), "utf8");
+  assert.doesNotMatch(source, /fetch|api\.js|setTimeout|setInterval|EventSource|s\.desk/);
+  assert.match(source, /Preview\. This part is not built yet; the content is an example\./);
+  assert.equal(PREVIEWS.length, 6);
+  for (const one of PREVIEWS) {
+    assert.ok(["being_built", "planned"].includes(one.status), one.id);
+    for (const item of one.items) {
+      assert.match(item.meta, /^Example: /, item.title);
+      assert.doesNotMatch(JSON.stringify(item), /%|\bseconds?\b|\bms\b|\$\d|\b(was|were) (sent|fixed|published|checked|restored)\b/i, item.title);
+    }
+  }
+});
+
+test("codes become words, and an older server shows only the jobs it has", () => {
+  assert.equal(unCode("Sorted as L3: fixed rules and the AI."), "Sorted as High: fixed rules and the AI.");
+  assert.equal(unCode("Lamp L20, model XL4"), "Lamp L20, model XL4");
+  assert.equal(stepDetail({ kind: "sort", detail: "how_to" }), "Kind: how to");
+  const usage = {};
+  assert.deepEqual(jobs({ ...desk([mail("1", "new")]), usage }).map((job) => job.id), ["customers"]);
+  assert.deepEqual(tour(desk([mail("1", "new")]), {}).map((step) => step.id), ["run", "approve", "held", "teach", "write"]);
 });
 
 test("senders, sums and open-ended fields read well", () => {
