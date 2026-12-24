@@ -14,6 +14,7 @@ import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
+from agentzaaheen.core.policy import publish_file
 from agentzaaheen.core.policy.publish_file import (
     MAX_FILE_CHARS,
     SAYS,
@@ -165,6 +166,22 @@ def test_whatever_the_title_the_header_holds_only_it_and_the_date(title: str) ->
 @pytest.mark.parametrize("parts", [[], [("", "x")], [("x", " \n ")], [("a", "b"), ("c", "")]])
 def test_nothing_to_publish_is_said(parts: list[tuple[str, str]]) -> None:
     assert build_file(parts, folder=FOLDER, day=DAY, review_id=REVIEW) == Refusal(FileCode.EMPTY)
+
+
+def test_each_plain_character_is_one_the_full_check_lets_through() -> None:
+    # A line of only plain ASCII skips the check of each character: a letter outside ASCII brings it back.
+    for char in map(chr, range(128)):
+        alone, beside = (_hidden(f"a{char}b{more}") for more in ("", "\u00e9"))
+        assert alone is beside, repr(char)
+    assert _hidden("a\x07b") is _hidden("a\x7fb") is True
+
+
+def _hidden(text: str) -> bool:
+    try:
+        publish_file._no_hidden(text, None)
+    except publish_file._RefusedError:
+        return True
+    return False
 
 
 def test_a_very_long_text_is_refused_and_a_hostile_one_is_checked_quickly() -> None:
