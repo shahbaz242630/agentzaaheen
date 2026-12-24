@@ -323,7 +323,7 @@ class Agent:
             else:
                 outcome, code = ModelOutcome.FAILED, checked
                 note("email_stopped", code=code)
-        triage = final_class(found, verdict, outcome=outcome, label=self._model.label, settings=seed.TRIAGE)
+        triage = final_class(found, verdict, outcome=outcome, label=self._model.label, settings=rules.TRIAGE)
         why = _why(found, verdict)
         how = "fixed rules alone settled it" if settled else "fixed rules and the AI"
         if second:

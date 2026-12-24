@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from desk import approvals, files, site
 from desk.site_reader import JOB, Page, count, read_page, settle
-from desk.store import Row, Tx
+from desk.store import Tx
 from desk.words import amount, item_words
 
 MAX_PAGES = 40
@@ -81,14 +81,13 @@ class Compared:
     unknown: int  # on the website, but in no list
 
 
-def compare_prices(seen: dict[str, Page], lists: Sequence[Row]) -> Compared:
+def compare_prices(seen: dict[str, Page], lists: Sequence[tuple[str, Sequence[files.Offer]]]) -> Compared:
     """Every price on the website against the owner's price lists."""
     known: dict[tuple[frozenset[str], str], list[files.Offer]] = {}
     names = []
-    for row in lists:
-        priced = files.offers(row)
+    for name, priced in lists:
         if priced:
-            names.append(str(row["name"]))
+            names.append(name)
         for offer in priced:
             known.setdefault((frozenset(item_words(offer.item)), offer.size), []).append(offer)
     problems, checked, unknown = [], 0, 0
@@ -135,7 +134,7 @@ def run(tx: Tx, desk_id: str, now: datetime) -> None:
         f"Followed every link: {_said(len(links), 'is', 'are')} broken.",
         by="code",
     )
-    prices = compare_prices(seen, files.all_of(tx, desk_id))
+    prices = compare_prices(seen, files.price_lists(tx, desk_id))
     if prices.names:
         wrong = len(prices.problems)
         result = f"{_said(wrong, 'does', 'do')} not match" if wrong else "all match"

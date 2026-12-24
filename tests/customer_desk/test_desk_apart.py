@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from agentzaaheen.core.sdk.email_triage import MailFacts, rule_verdict
-from desk import seed
+from desk import rules, seed
 from desk.actions import shop_today
 from desk.config import Settings, load_settings
 from desk.log import EVENTS
@@ -91,9 +91,9 @@ def test_the_containers_are_closed_down_and_no_port_is_published(tmp_path: Path)
 
 
 def test_the_shop_is_the_same_one_the_test_set_was_written_for() -> None:
-    assert (seed.SHOP, seed.SHOP_ADDRESS) == (customer_desk.SHOP, customer_desk.SHOP_ADDRESS)
-    assert seed.TRIAGE.languages == customer_desk.SHOP_LANGUAGES
-    assert seed.TRIAGE.routine_categories == customer_desk.SHOP_ROUTINE
+    assert (seed.SHOP, rules.SHOP_ADDRESS) == (customer_desk.SHOP, customer_desk.SHOP_ADDRESS)
+    assert rules.TRIAGE.languages == customer_desk.SHOP_LANGUAGES
+    assert rules.TRIAGE.routine_categories == customer_desk.SHOP_ROUTINE
     policy = " ".join(seed.POLICY.values())
 
     def plain(text: str) -> set[str]:
@@ -128,5 +128,5 @@ def test_the_night_enquiry_is_high_by_the_real_rules_and_its_days_fit(hours: int
     assert 0 <= mail.hours < 24
     closes = now.astimezone(SHOP_ZONE) + timedelta(hours=10)
     assert f"closes at {closes.hour:02}:00 on {day_text(closes.date())}" in mail.body
-    verdict = rule_verdict(MailFacts(mail.sender, mail.subject, mail.body), seed.TRIAGE)
+    verdict = rule_verdict(MailFacts(mail.sender, mail.subject, mail.body), rules.TRIAGE)
     assert verdict.rule_ids == ("high.urgent",)

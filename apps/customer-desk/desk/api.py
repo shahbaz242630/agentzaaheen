@@ -480,9 +480,9 @@ def _work_routes(app: FastAPI) -> None:
 def _file_routes(app: FastAPI) -> None:
     @app.post("/api/files")
     async def upload(name: str, request: Request, mine: Mine, world: W) -> dict[str, Any]:
-        raw = await request.body()
+        file = await asyncio.to_thread(files.parsed, name[:200], await request.body())
         with world.store.tx() as tx:
-            file_id = files.add(tx, mine, name[:200], raw, source="you", now=world.clock())
+            file_id = files.keep(tx, mine, file, source="you", now=world.clock())
             return view.file(files.one(tx, mine, file_id))
 
     @app.post("/api/files/sample")

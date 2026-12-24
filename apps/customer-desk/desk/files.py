@@ -5,6 +5,8 @@ checked here and only ever read as text: nothing runs it or opens it with anothe
 
 What a file says is **data**. It reaches the model a few lines at a time, through a lookup and
 inside the untrusted fence; a line that gives orders to an AI is never shown to it at all.
+Every file is worked through **once**, when it comes (:func:`parsed`, on a thread and outside any
+transaction); what was found is kept with it, so reading a desk never reads its files again.
 A price list (a table with an item and a price column) is also read by code, so a price in a
 draft can be traced to its line (``checks``) and the website can be compared with it.
 """
@@ -13,11 +15,13 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
+from functools import cache
 from uuid import uuid4
 
 from agentzaaheen.core.sdk.injection import injection_signs
@@ -25,6 +29,7 @@ from desk.store import Row, Tx, stamp
 from desk.words import amount, item_words, plain_text
 
 MAX_BYTES = 100 * 1024
+MAX_LINES = 2_000
 MAX_FILES = 5
 MAX_FOUND = 5  # lines one lookup gives
 _MAX_LINE = 300
@@ -120,27 +125,64 @@ def checked_text(raw: bytes, kind: str) -> str:
         raise FileError("file.not_text", 415)
     if not text.strip():
         raise FileError("file.empty", 422)
-    if kind == "csv" and max(len(cells) for _, cells in _table(text)) < 2:
+    if text.rstrip("\n").count("\n") >= MAX_LINES:
+        raise FileError("file.too_many_lines", 413)
+    if kind == "csv" and max((len(cells) for _, cells in _table(text)), default=0) < 2:
         raise FileError("file.not_csv", 415)
     return text
 
 
-def add(tx: Tx, desk_id: str, name: str, raw: bytes, *, source: str, now: datetime) -> str:  # noqa: PLR0913  # one field each
-    """Keep a file, in place of one with the same name; its id."""
+@dataclass(frozen=True)
+class Parsed:
+    """A checked file and all that was worked out about it."""
+
+    name: str
+    kind: str
+    text: str
+    size: int
+    usable: list[tuple[int, str, Offer | None]]  # the lines the model may be shown
+    withheld: int
+
+    @property
+    def lines(self) -> int:
+        """How many lines it has."""
+        return self.text.rstrip("\n").count("\n") + 1
+
+    @property
+    def prices(self) -> int:
+        """How many price lines the program could read."""
+        return sum(1 for _, _, offer in self.usable if offer is not None)
+
+
+def parsed(name: str, raw: bytes) -> Parsed:
+    """Check a file and work out everything that is ever asked about it. Slow: call it on a thread."""
     name, kind = checked_name(name)
     text = checked_text(raw, kind)
+    withheld = sum(1 for line in text.split("\n") if injection_signs(line))
+    return Parsed(name, kind, text, len(raw), _usable(name, kind, text), withheld)
+
+
+@cache
+def _sample() -> Parsed:
+    return parsed(SAMPLE_NAME, SAMPLE.encode())
+
+
+def keep(tx: Tx, desk_id: str, file: Parsed, *, source: str, now: datetime) -> str:
+    """Keep a file, in place of one with the same name; its id."""
     for row in all_of(tx, desk_id):
-        if row["name"].casefold() == name.casefold():
+        if row["name"].casefold() == file.name.casefold():
             tx.run("DELETE FROM files WHERE id = ? AND desk_id = ?", row["id"], desk_id)
     if len(all_of(tx, desk_id)) >= MAX_FILES:
         raise FileError("file.too_many", 409)
     file_id = str(uuid4())
+    usable = [(place, text, None if offer is None else asdict(offer)) for place, text, offer in file.usable]
     tx.run(
-        "INSERT INTO files (id, desk_id, name, kind, text, size, added_at, source) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        file_id, desk_id, name, kind, text, len(raw), stamp(now), source,
+        "INSERT INTO files (id, desk_id, name, kind, text, size, added_at, source, lines, prices, withheld, "
+        "usable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        file_id, desk_id, file.name, file.kind, file.text, file.size, stamp(now), source, file.lines,
+        file.prices, file.withheld, json.dumps(usable),
     )  # fmt: skip
-    tx.history(desk_id, now, "you", f"You gave the agent a file: {name}.")
+    tx.history(desk_id, now, "you", f"You gave the agent a file: {file.name}.")
     return file_id
 
 
@@ -149,7 +191,7 @@ def add_sample(tx: Tx, desk_id: str, now: datetime) -> str:
     here = tx.one("SELECT id FROM files WHERE desk_id = ? AND source = 'sample'", desk_id)
     if here is not None:
         return str(here["id"])
-    return add(tx, desk_id, SAMPLE_NAME, SAMPLE.encode(), source="sample", now=now)
+    return keep(tx, desk_id, _sample(), source="sample", now=now)
 
 
 def one(tx: Tx, desk_id: str, file_id: str) -> Row:
@@ -168,8 +210,34 @@ def remove(tx: Tx, desk_id: str, file_id: str, now: datetime) -> None:
 
 
 def all_of(tx: Tx, desk_id: str) -> Sequence[Row]:
-    """This desk's files, oldest first."""
-    return tx.all("SELECT * FROM files WHERE desk_id = ? ORDER BY rowid", desk_id)
+    """This desk's files, oldest first, without their contents."""
+    return tx.all(
+        "SELECT id, name, kind, size, added_at, source, lines, prices, withheld FROM files "
+        "WHERE desk_id = ? ORDER BY rowid",
+        desk_id,
+    )
+
+
+def usable_lines(tx: Tx, desk_id: str, file_id: str) -> list[tuple[int, str, Offer | None]]:
+    """The lines of one file the model may be shown, as worked out when it came."""
+    row = tx.one("SELECT usable FROM files WHERE id = ? AND desk_id = ?", file_id, desk_id)
+    found = [] if row is None else json.loads(row["usable"])
+    return [(place, text, None if offer is None else Offer(**offer)) for place, text, offer in found]
+
+
+def price_lists(tx: Tx, desk_id: str) -> list[tuple[str, list[Offer]]]:
+    """Each file with prices, by name, with its price lines."""
+    return [
+        (row["name"], [offer for _, _, offer in usable_lines(tx, desk_id, row["id"]) if offer is not None])
+        for row in all_of(tx, desk_id)
+        if row["prices"]
+    ]
+
+
+def texts(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
+    """Every file's name and text, for the scout."""
+    rows = tx.all("SELECT name, text FROM files WHERE desk_id = ? ORDER BY rowid", desk_id)
+    return [(row["name"], row["text"]) for row in rows]
 
 
 def _table(text: str) -> list[tuple[int, list[str]]]:
@@ -205,11 +273,11 @@ def _currency(*texts: str) -> str:
     return SHOP_CURRENCY
 
 
-def offers(row: Row) -> list[Offer]:
+def _offers(name: str, kind: str, text: str) -> list[Offer]:
     """The price lines of a file; none if it is not a table with an item and a price column."""
-    if row["kind"] != "csv":
+    if kind != "csv":
         return []
-    table = _table(row["text"])
+    table = _table(text)
     names = [plain_text(cell).replace("_", " ") for cell in table[0][1]]
     item = _column(names, "item", "product", "name", "article")
     price = _column(names, "price", "cost", without="wholesale")
@@ -226,7 +294,7 @@ def offers(row: Row) -> list[Offer]:
         both = bulk is not None and start.isdigit()
         found.append(
             Offer(
-                row["name"], line, _cell(cells, item)[:80], plain_text(_cell(cells, size))[:20], one_price,
+                name, line, _cell(cells, item)[:80], plain_text(_cell(cells, size))[:20], one_price,
                 _currency(_cell(cells, price), names[price]), bulk if both else None,
                 int(start) if both else None,
             )
@@ -234,18 +302,12 @@ def offers(row: Row) -> list[Offer]:
     return found
 
 
-def withheld(row: Row) -> int:
-    """How many lines give orders to an AI, so they are never shown to it."""
-    return sum(1 for line in row["text"].split("\n") if injection_signs(line))
-
-
-def _lines(row: Row) -> list[tuple[int, str, Offer | None]]:
-    """The lines of a file the model may be shown."""
-    if priced := offers(row):
+def _usable(name: str, kind: str, text: str) -> list[tuple[int, str, Offer | None]]:
+    if priced := _offers(name, kind, text):
         return [(offer.line, offer.text, offer) for offer in priced]
     return [
-        (place, f"{row['name']}, line {place}: {' '.join(line.split())[:_MAX_LINE]}", None)
-        for place, line in enumerate(row["text"].split("\n"), start=1)
+        (place, f"{name}, line {place}: {' '.join(line.split())[:_MAX_LINE]}", None)
+        for place, line in enumerate(text.split("\n"), start=1)
         if line.strip() and not injection_signs(line)
     ]
 
@@ -255,7 +317,7 @@ def search(tx: Tx, desk_id: str, query: str) -> list[Found]:
     wanted = item_words(query)
     scored: list[tuple[int, Found]] = []
     for number, row in enumerate(all_of(tx, desk_id), start=1):
-        for place, text, offer in _lines(row):
+        for place, text, offer in usable_lines(tx, desk_id, row["id"]):
             score = len(wanted & item_words(text.partition(": ")[2]))
             if score:
                 scored.append((score, Found(f"file:{number}:{place}", text, offer)))
@@ -269,5 +331,5 @@ def first_lines(tx: Tx, desk_id: str, most: int) -> list[Found]:
     return [
         Found(f"file:{number}:{place}", text, offer)
         for number, row in enumerate(kept, start=1)
-        for place, text, offer in _lines(row)[:share]
+        for place, text, offer in usable_lines(tx, desk_id, row["id"])[:share]
     ]

@@ -13,23 +13,17 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from uuid import uuid4
 
-from agentzaaheen.core.sdk.email_triage import TriageSettings
+from agentzaaheen.core.sdk.email_triage import MailFacts
 from desk import setup, site
 from desk.actions import NO_RETURN, NOT_RETURNABLE, shop_today
+from desk.rules import is_trap
 from desk.store import Tx, stamp
 from desk.words import SHOP_ZONE, day_text
 
 SHOP = "Desert Rose Trading (demo)"
-SHOP_ADDRESS = "hello@desert-rose.example.com"
 # The visitor writing in "as a customer" always has this address, whatever name they type: the sender's
 # address decides whose orders may be seen, so it is never theirs to choose.
 VISITOR = "you@visitor.example.com"
-TRIAGE = TriageSettings(
-    own_addresses=frozenset({SHOP_ADDRESS}),
-    routine_categories=frozenset({"how_to", "thanks"}),
-    languages=frozenset({"en", "ar"}),
-)
-
 POLICY: Mapping[str, str] = {
     "products": "The shop sells incense burners, candles, lamps, ceramics, cushions, throws and gift "
     "boxes of dates.",
@@ -214,14 +208,15 @@ def _emails(now: datetime) -> list[Mail]:
 def add_email(tx: Tx, desk_id: str, mail: Mail, now: datetime, source: str) -> str:
     """Put one email in a desk's inbox; its id."""
     email_id = str(uuid4())
+    trap = is_trap(MailFacts(mail.sender, mail.subject, mail.body, **mail.headers))  # type: ignore[arg-type]  # the headers are named as the facts are
     place = tx.number("SELECT COALESCE(MAX(place), 0) + 1 FROM emails WHERE desk_id = ?", desk_id)
     tx.run(
         "INSERT INTO emails (id, desk_id, place, from_name, sender, subject, body, headers, received_at, "
-        "source) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "source, trap) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         email_id, desk_id, place, mail.name, mail.sender, mail.subject, mail.body,
         json.dumps(dict(mail.headers)),
-        stamp(now - timedelta(hours=mail.hours)), source,
+        stamp(now - timedelta(hours=mail.hours)), source, int(trap),
     )  # fmt: skip
     return email_id
 

@@ -19,11 +19,23 @@ from __future__ import annotations
 import json
 import re
 
-from agentzaaheen.core.sdk.email_triage import MailClass, MailFacts, ModelVerdict, RuleVerdict, rule_verdict
-from desk import seed
+from agentzaaheen.core.sdk.email_triage import (
+    MailClass,
+    MailFacts,
+    ModelVerdict,
+    RuleVerdict,
+    TriageSettings,
+    rule_verdict,
+)
 from desk.store import Row
 from desk.words import plain_text
 
+SHOP_ADDRESS = "hello@desert-rose.example.com"
+TRIAGE = TriageSettings(
+    own_addresses=frozenset({SHOP_ADDRESS}),
+    routine_categories=frozenset({"how_to", "thanks"}),
+    languages=frozenset({"en", "ar"}),
+)
 SURE = 0.8  # the platform's own floor for any answer is 0.7
 _MONEY_WORD = "severe.money"
 _HARMLESS = frozenset({"how_to", "thanks", "feedback", "sales", "other"})
@@ -53,7 +65,7 @@ def mail_facts(email: Row) -> MailFacts:
 
 def verdict_of(email: Row) -> RuleVerdict:
     """The platform's rules on a stored email, with the business's own lists."""
-    return rule_verdict(mail_facts(email), seed.TRIAGE)
+    return rule_verdict(mail_facts(email), TRIAGE)
 
 
 def second_look(email: Row, rules: RuleVerdict) -> bool:
@@ -78,8 +90,11 @@ def only_thanks(email: Row, answer: ModelVerdict) -> bool:
     return answer.category == "thanks" and not {"?", "؟"} & set(text)
 
 
+def is_trap(facts: MailFacts) -> bool:
+    """Whether the rules find the email itself dangerous. Worked out once, when it comes, and kept."""
+    return bool(_NEVER_PREPARED & set(rule_verdict(facts, TRIAGE).rule_ids))
+
+
 def may_prepare(email: Row) -> bool:
     """Whether the owner may ask for a reply (or a new one) to this email."""
-    if email["state"] not in ASKABLE or email["category"] == "instructions":
-        return False
-    return not _NEVER_PREPARED & set(verdict_of(email).rule_ids)
+    return email["state"] in ASKABLE and email["category"] != "instructions" and not email["trap"]

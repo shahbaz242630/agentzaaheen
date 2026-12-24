@@ -129,7 +129,7 @@ def sample_documents(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
 
 def own_documents(tx: Tx, desk_id: str) -> list[tuple[str, str]]:
     """The visitor's own files, as they are."""
-    return [(row["name"], row["text"]) for row in files.all_of(tx, desk_id)]
+    return files.texts(tx, desk_id)
 
 
 @dataclass(frozen=True)
@@ -327,7 +327,7 @@ class Scout:
         clear, dropped, now = found.result["clear"], found.result["dropped"], self._clock()
         with self._store.tx() as tx:
             for row in files.all_of(tx, desk_id):  # a price list is seen by code, whatever the model said
-                prices = len(files.offers(row))
+                prices = row["prices"]
                 if prices and clear:
                     text = f"The program read {prices} prices in it."
                     found.connections = [one for one in found.connections if one["id"] != setup.PRICE_LIST]
