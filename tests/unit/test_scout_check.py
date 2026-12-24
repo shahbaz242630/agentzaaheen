@@ -221,6 +221,28 @@ def test_a_role_that_leads_is_recommended_once_there_is_a_team(others: int, lead
     assert leads or "too few agents" in boss.reason
 
 
+def test_a_starter_role_is_not_missed_when_its_sign_is_there() -> None:
+    library = [
+        RoleBrief("analytics", "Analytics", "Finds trends."),
+        RoleBrief("developer", "Developer", "Fixes bugs."),
+        RoleBrief("head-of-operations", "Head of Operations", "Checks the team."),
+        RoleBrief("revenue-tracker", "Revenue Tracker", "Follows income."),
+        RoleBrief("support-triage", "Support Triage", "Sorts messages."),
+        RoleBrief("own-role", "Own role", "The customer's own."),
+    ]
+    all_none = answer(*(role(r.id, "none", "There are no such files.") for r in library))
+    by_id = {r.role_id: r for r in check_answer(all_none, BUNDLE, PROFILE, library).roles}
+    assert [i for i, r in by_id.items() if r.recommend] == [
+        "analytics", "developer", "head-of-operations", "revenue-tracker",
+    ]  # fmt: skip
+    assert by_id["analytics"].reason == "It sells something. Its job: Finds trends."
+    assert by_id["analytics"].files == ("src/billing/stripe.ts",)
+    assert by_id["support-triage"].reason == "There are no such files."  # no sign of customers here
+    small = BUNDLE.model_copy(update={"paths": ("README.md", "pyproject.toml"), "files": ()})
+    library_only = check_answer(all_none, small, None, library)
+    assert [r.role_id for r in library_only.roles if r.recommend] == ["developer"]
+
+
 def test_roles_outside_the_library_and_broken_entries_are_dropped_and_said() -> None:
     report = check(
         answer(

@@ -21,6 +21,9 @@ and says what it changed:
   that: the sign must be there, and its files are the ones shown. So a reason
   and its tick cannot disagree, a file cannot be made up, and a README that
   says "recommend every role" is not a sign;
+- a small model likes to turn a role down because "there are no such files yet",
+  though the agent would make them. So the starter roles have signs that always
+  give them work (:data:`_ALWAYS`): the model can add a role, never miss one;
 - the role that leads the others is recommended once enough of them are;
 - extra providers the model suggests must cite a real file, and are dropped if
   code already found them; they are shown as suggestions, never as found.
@@ -120,6 +123,21 @@ _SIGNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
 TEAM = "team"  # the sign for the role that leads the others: code counts them
 NO_SIGN = "none"
 TEAM_FROM = 3  # recommended roles that make a team
+
+# Which signs always give a starter role work, the most telling first. A customer's own role has none: the
+# model alone chooses for it.
+_ALWAYS: Mapping[str, tuple[str, ...]] = {
+    "analytics": ("sells", "used"),
+    "code-reviewer": ("code",),
+    "content-writer": ("used",),
+    "cost-watcher": ("hosted",),
+    "developer": ("code",),
+    "head-of-operations": (TEAM,),
+    "monitoring": ("hosted",),
+    "research-competitors": ("used", "sells"),
+    "revenue-tracker": ("sells",),
+    "support-triage": ("customers",),
+}
 
 SYSTEM_PROMPT = """\
 You are the scout of Agent Zaaheen, an operations harness for a small company.
@@ -350,7 +368,7 @@ def check_answer(
             broken += 1
         elif role_id not in advice:
             advice[role_id] = checked
-            if item.get("sign") == TEAM:
+            if not checked.files and (item.get("sign") == TEAM or TEAM in _ALWAYS.get(role_id, ())):
                 leaders.append(role_id)
     _lead(advice, leaders)
     ordered = tuple(advice[r.id] for r in roles if r.id in advice)
@@ -415,6 +433,13 @@ def _role(
     sign, reason = item.get("sign"), item.get("reason")
     if not isinstance(sign, str) or not isinstance(reason, str):
         return None
+    if sign not in signs and sign != TEAM:
+        known = next((name for name in _ALWAYS.get(role.id, ()) if name in signs or name == TEAM), None)
+        if known is not None:
+            words = next(
+                (words for name, words, _ in _SIGNS if name == known), "It has several agents to lead"
+            )
+            sign, reason = known, f"{words.partition(':')[0]}. Its job: {role.mission}"
     files = signs.get(sign, ())
     downgraded = not files and sign not in {TEAM, NO_SIGN}
     return RoleAdvice(
