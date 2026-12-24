@@ -45,7 +45,6 @@
   --color-brand-soft: rgb(53 73 196 / 0.09);
   --color-brand-ink: #2a3ca8;
   --color-on-brand: #ffffff;
-  --color-mark: #eef1fb;
 
   /* Status: text-grade colours, a soft tint and a line for each */
   --color-ok: #12784a;
@@ -104,7 +103,6 @@ html[data-theme="dark"] {
   --color-brand-soft: rgb(159 176 255 / 0.12);
   --color-brand-ink: #b6c3ff;
   --color-on-brand: #0a0d18;
-  --color-mark: #151922;
 
   --color-ok: #4fc98d;
   --color-ok-soft: rgb(79 201 141 / 0.12);
