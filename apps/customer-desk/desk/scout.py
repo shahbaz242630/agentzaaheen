@@ -26,11 +26,12 @@ from agentzaaheen.core.llm_gateway.email_triage import fenced
 from agentzaaheen.core.sdk.injection import injection_signs
 from desk import files, repository, seed, setup
 from desk.config import Settings
-from desk.limits import LimitError
+from desk.limits import LimitError, who_of
 from desk.log import note
 from desk.model import Model, ModelError
 from desk.platform import LATER_AREAS, WORKING_AREAS, WORKING_CONNECTIONS
 from desk.store import Store, Tx
+from desk.turns import Turns
 from desk.words import cleaned, last_object, links_named, numbers_named, plain_text
 
 JOB = "scout"
@@ -173,7 +174,8 @@ def prepared(brought: Sequence[tuple[str, str]]) -> list[Document]:
     left = MAX_ALL
     for number, (name, whole) in enumerate(brought, start=1):
         lines = whole.split("\n")
-        used = [line for line in lines if not injection_signs(line)]
+        hidden = files.lines_with_signs(lines)
+        used = [line for place, line in enumerate(lines) if place not in hidden]
         kept = "\n".join(used)
         text = kept[: min(MAX_DOCUMENT, left)]
         left -= len(text)
@@ -293,7 +295,15 @@ def checked(look: Look, documents: Sequence[Document]) -> Findings:
 class Scout:
     """Looks at what one desk brought."""
 
-    def __init__(self, store: Store, model: Model, settings: Settings, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        store: Store,
+        model: Model,
+        settings: Settings,
+        clock: Callable[[], datetime],
+        reading: Turns | None = None,
+    ) -> None:
+        self._reading = reading or Turns(1)  # the same turns as for uploads: one long text at a time
         self._store, self._model, self._settings, self._clock = store, model, settings, clock
 
     def _step(self, desk_id: str, kind: str, text: str, by: str, detail: str | None = None) -> None:
@@ -308,8 +318,9 @@ class Scout:
             read = {"files": own_documents, "repository": repository.documents_of}.get(
                 source, sample_documents
             )
-            brought = read(tx, desk_id)
-        documents = await asyncio.to_thread(prepared, brought)  # files can be long
+            brought, who = read(tx, desk_id), who_of(tx, desk_id)
+        async with self._reading.turn(who, desk_id):
+            documents = await asyncio.to_thread(prepared, brought)
         with self._store.tx() as tx:
             for doc in documents:
                 part = " (the first part of it)" if doc.cut else ""

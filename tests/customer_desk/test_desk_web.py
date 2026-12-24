@@ -394,7 +394,7 @@ def test_live_events_follow_the_desk_and_end_with_the_session(monkeypatch: pytes
         assert pieces[1] == 'event: desk\ndata: {"version": 77}\n\n'
         assert set(pieces[2:]) == {": still here\n\n"}
         assert len(asyncio.run(follow({1: "DELETE FROM desks"}))) == 1
-        assert inner.streams == {}
+        assert inner.streams.open == {}
 
 
 def test_the_event_stream_answers_as_one(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -405,7 +405,7 @@ def test_the_event_stream_answers_as_one(monkeypatch: pytest.MonkeyPatch) -> Non
         assert answer.headers["content-type"].startswith("text/event-stream")
         assert answer.text.count("event: desk") == 1
         inner = parts(world)
-        inner.streams[inner.desks.find(me.http.cookies["__Host-desk"]) or ""] = 6
+        inner.streams.open["desk", inner.desks.find(me.http.cookies["__Host-desk"]) or ""] = 6
         assert me.http.get("/api/events").status_code == 429
 
 

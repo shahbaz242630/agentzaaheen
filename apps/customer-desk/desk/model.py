@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
@@ -22,6 +23,7 @@ from agentzaaheen.core.net.errors import NetError
 from desk.config import SecretMissingError, Settings
 from desk.host import ModelHost, Reply, Where
 from desk.limits import Budget, worst_case_micro
+from desk.turns import Turn, Turns
 
 CLOSE_SECONDS = 8.0  # Docker gives a stopping container ten
 MODEL_STOPPED = "model.stopped"  # the answer was cut off or declined
@@ -52,9 +54,12 @@ def text_bytes(system: str, messages: Sequence[Mapping[str, str]]) -> int:
 class Model:
     """Asks the chosen host for one desk at a time, within the limits."""
 
-    def __init__(self, settings: Settings, budget: Budget, host: ModelHost) -> None:
+    def __init__(
+        self, settings: Settings, budget: Budget, host: ModelHost, *, organisers: bool = False
+    ) -> None:
         self._settings, self._budget, self._host = settings, budget, host
-        self._slots = asyncio.Semaphore(settings.at_once(settings.calls_at_once))
+        kept = settings.organiser_calls if organisers else 0
+        self._turns = Turns(settings.at_once(settings.calls_at_once), kept=kept, each=settings.visitor_calls)
         self._open: dict[asyncio.Task[Answer], str] = {}  # the calls on their way, and whose they are
 
     @property
@@ -96,28 +101,29 @@ class Model:
         effort: str,
     ) -> Answer:
         """One question, one answer. Raises ``LimitError`` (nothing was sent) or :class:`ModelError`."""
-        await self._slots.acquire()  # dropped while it waits here: nothing was reserved or sent
+        who = self._budget.who(desk_id)
+        turn = await self._turns.take(who, desk_id)  # dropped while it waits: nothing was reserved or sent
         try:
             own = self._host.where == "own_server"
             worst = self._worst(text_bytes(system, messages), max_tokens)
             reservation = self._budget.reserve(desk_id, worst, own_server=own)
         except BaseException:
-            self._slots.release()
+            self._turns.give_back(turn)
             raise
         # No await until the task exists, so a reservation always has somebody who settles it.
         asked = self._host.ask(system, messages, max_tokens=max_tokens, effort=effort)
         call = asyncio.create_task(self._finish(asked, reservation, worst, own=own))
         self._open[call] = desk_id
-        call.add_done_callback(self._done)
+        call.add_done_callback(partial(self._done, turn))
         return await asyncio.shield(call)
 
     def open_calls(self, desk_id: str) -> int:
         """How many calls of this desk are on their way, those nobody waits for included."""
         return sum(1 for one in self._open.values() if one == desk_id)
 
-    def _done(self, call: asyncio.Task[Answer]) -> None:
+    def _done(self, turn: Turn, call: asyncio.Task[Answer]) -> None:
         self._open.pop(call, None)
-        self._slots.release()
+        self._turns.give_back(turn)
         if not call.cancelled():
             call.exception()  # seen here, so a call nobody waits for ends quietly
 

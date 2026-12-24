@@ -58,8 +58,8 @@ class Settings(BaseModel):
     desk_calls: int = Field(default=200, ge=1)
     visitor_usd: float = Field(default=10.0, gt=0)  # one address a day; an office may share one
     # Kept for the organisers' own login, inside the caps above. Only when the login file holds a second one.
-    organiser_day_usd: float = Field(default=10.0, ge=0)
-    organiser_month_usd: float = Field(default=40.0, ge=0)
+    organiser_day_usd: float = Field(default=30.0, ge=0)
+    organiser_month_usd: float = Field(default=110.0, ge=0)
     sort_max_tokens: int = Field(default=1_500, ge=256, le=8_000)
     answer_max_tokens: int = Field(default=3_000, ge=256, le=8_000)
     sort_effort: str = "low"
@@ -69,6 +69,8 @@ class Settings(BaseModel):
     # Work at once.
     emails_at_once: int = Field(default=3, ge=1, le=10)
     calls_at_once: int = Field(default=8, ge=1, le=50)
+    organiser_calls: int = Field(default=3, ge=0)  # of these, kept for the organisers; they may use all
+    visitor_calls: int = Field(default=3, ge=1)  # of these, the most for one address
 
     # Desks and typed text.
     desks_open: int = Field(default=200, ge=1)
@@ -84,7 +86,9 @@ class Settings(BaseModel):
 
     # Per visitor's address.
     visitor_desks: int = Field(default=8, ge=1)  # new ones a day
-    login_tries: int = Field(default=10, ge=1)
+    visitor_files: int = Field(default=20, ge=1)  # uploads an hour
+    visitor_streams: int = Field(default=12, ge=1)  # open pages that listen for changes
+    login_tries: int = Field(default=10, ge=1)  # per address and user name
     login_minutes: float = Field(default=10.0, gt=0)
     requests_per_minute: int = Field(default=900, ge=1)  # several judges may share one address
 

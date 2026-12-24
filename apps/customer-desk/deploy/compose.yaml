@@ -9,7 +9,7 @@
 # Before the first start, put three files next to this one in ./secrets (never in git):
 #   desk_claude_key   the Claude key made for this demo only (it has no limit of its own: the limits below are the guard)
 #   desk_login        two lines: the user name, then the password. Two more lines, if wanted: the organisers'
-#                     own name and password. A part of the day's and month's money is then kept for them.
+#                     own name and password. Most of the money, some calls and connections are then kept for them.
 #   desk_tunnel       the Cloudflare tunnel's token
 # They must be readable by the containers' user (uid 10002) and nobody else: chown 10002 and chmod 0400.
 # The tunnel's public host name points to http://app:8770 (set in Cloudflare).
@@ -86,8 +86,8 @@ configs:
       typed_emails: 30
       visitor_usd: 10
       visitor_desks: 8
-      organiser_day_usd: 10
-      organiser_month_usd: 40
+      organiser_day_usd: 30
+      organiser_month_usd: 110
 
 secrets:
   desk_claude_key:

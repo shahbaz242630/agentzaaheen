@@ -348,5 +348,5 @@ def test_the_counter_forgets_after_its_window_and_stays_small(monkeypatch: pytes
 
 def test_an_address_is_counted_as_one_visitor() -> None:
     assert visitor("203.0.113.9") == visitor("::ffff:203.0.113.9") == "203.0.113.9"
-    assert visitor("2001:db8:1:2::5") == visitor("2001:db8:1:2:ffff::9") != visitor("2001:db8:1:3::5")
+    assert visitor("2001:db8:1:200::5") == visitor("2001:db8:1:2ff:ffff::9") != visitor("2001:db8:1:300::5")
     assert visitor("not an address") == "unknown"

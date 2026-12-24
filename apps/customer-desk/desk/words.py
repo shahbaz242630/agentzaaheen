@@ -40,6 +40,8 @@ _SMALL_WORDS = frozenset(
 
 def plain_text(text: str) -> str:
     """One spelling for the same text: compatibility forms joined, invisible marks out, lower case."""
+    if text.isascii():  # nothing to join and no invisible mark: the same answer, much sooner
+        return text.lower()
     joined = unicodedata.normalize("NFKC", text)
     return "".join(c for c in joined if unicodedata.category(c) != "Cf").lower()
 

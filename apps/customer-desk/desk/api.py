@@ -12,6 +12,7 @@ import json
 import mimetypes
 import sqlite3
 import time
+from collections import Counter as Counts
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
@@ -36,7 +37,17 @@ from desk.config import SecretMissingError, Settings, read_logins
 from desk.content import Writer
 from desk.guard import VISITOR_KEY, Guard
 from desk.host import ModelHost, host_for
-from desk.limits import LIMIT_UNAVAILABLE, Budget, Counter, LimitError, total_micro
+from desk.limits import (
+    GUEST,
+    LIMIT_UNAVAILABLE,
+    ORGANISER,
+    Budget,
+    Counter,
+    LimitError,
+    Who,
+    total_micro,
+    who_of,
+)
 from desk.log import note
 from desk.model import Model
 from desk.repository import Repositories
@@ -45,14 +56,17 @@ from desk.scout import Scout
 from desk.sessions import COOKIE, Desks, DesksFullError, Login, ManyDesksError, role_of
 from desk.shift import ALL_JOBS, Job, Plan, RunJob, Shift
 from desk.store import Store
+from desk.turns import Turns
 from desk.words import cleaned
 
 SWEEP_SECONDS = 300.0
 EVENT_POLL_SECONDS = 0.4
 EVENT_BEAT_SECONDS = 15.0
 EVENT_STREAM_SECONDS = 600.0  # then the page's EventSource connects again
-STREAMS_PER_DESK, STREAMS_IN_ALL = 6, 400
+STREAMS_PER_DESK = 6
+STREAMS_IN_ALL = {GUEST: 400, ORGANISER: 100}  # apart, so visitors cannot take the organisers' part
 REPOSITORIES_PER_HOUR = 5  # one address
+FILES_WAITING = 3  # visitors' files; the next one is asked to come again
 
 # Windows may give .js as text/plain, which browsers refuse together with "nosniff".
 mimetypes.add_type("text/javascript", ".js")
@@ -151,6 +165,31 @@ class LessonBody(_Body):
     state: Literal["active", "off"]
 
 
+class Streams:
+    """The live streams that are open: by desk, by address and by login."""
+
+    def __init__(self, per_visitor: int) -> None:
+        self._per_visitor = per_visitor
+        self.open: Counts[tuple[str, str]] = Counts()
+
+    def enter(self, who: Who, desk_id: str) -> Callable[[], None] | None:
+        """Count one more and get what counts it off again; ``None`` when there are too many."""
+        most = {("desk", desk_id): STREAMS_PER_DESK, ("login", who.role): STREAMS_IN_ALL[who.role]}
+        if who.role == GUEST:
+            most["address", who.visitor] = self._per_visitor
+        if any(self.open[key] >= limit for key, limit in most.items()):
+            return None
+        self.open.update(most.keys())
+
+        def leave() -> None:
+            self.open.subtract(most.keys())
+            for key in most:
+                if not self.open[key]:
+                    del self.open[key]
+
+        return leave
+
+
 @dataclass(frozen=True)
 class World:
     """Everything a route needs, made once per app."""
@@ -165,9 +204,11 @@ class World:
     wrong: Counter
     clock: Callable[[], datetime]
     fake_model: bool
-    streams: dict[str, int]
+    streams: Streams
     repositories: Repositories | None
     asked: Counter  # how often an address brought a repository
+    files: Counter  # how often an address sent a file
+    reading: Turns  # long texts, one at a time for the whole app
 
 
 def _of(app: FastAPI) -> World:
@@ -192,6 +233,12 @@ def _mine(request: Request, world: W) -> str:
 Mine = Annotated[str, Depends(_mine)]
 
 
+def _who(world: World, desk_id: str) -> Who:
+    """Whose desk it is: every share is counted by the address that opened it."""
+    with world.store.tx() as tx:
+        return who_of(tx, desk_id)
+
+
 def _session_routes(app: FastAPI) -> None:
     @app.get("/api/health", status_code=204)
     async def health(world: W) -> None:
@@ -205,11 +252,12 @@ def _session_routes(app: FastAPI) -> None:
     @app.post("/api/session", status_code=204)
     async def sign_in(body: LoginBody, request: Request, response: Response, world: W) -> None:
         who = request.scope[VISITOR_KEY]
-        if wait := world.wrong.wait(who):
+        tried = f"{who}|{body.username}"  # so wrong tries at one login never shut out the other
+        if wait := world.wrong.wait(tried):
             raise HTTPException(429, "login.wait", headers={"Retry-After": str(wait)})
         role = role_of(world.login, body.username, body.password.get_secret_value())
         if role is None:
-            world.wrong.add(who)
+            world.wrong.add(tried)
             note("login_refused")
             raise HTTPException(401, "login.wrong")
         await sweep(world)
@@ -259,11 +307,11 @@ def _desk_routes(app: FastAPI) -> None:
 
     @app.get("/api/events")
     async def events(mine: Mine, request: Request, world: W) -> StreamingResponse:
-        if world.streams.get(mine, 0) >= STREAMS_PER_DESK or sum(world.streams.values()) >= STREAMS_IN_ALL:
+        leave = world.streams.enter(_who(world, mine), mine)  # counted here, before anything can wait
+        if leave is None:
             raise HTTPException(429, "request.too_many")
-        world.streams[mine] = world.streams.get(mine, 0) + 1  # counted here, before anything can wait
         pieces = versions(world, mine, request.cookies.get(COOKIE))
-        return _Events(pieces, partial(_stream_ended, world.streams, mine))
+        return _Events(pieces, leave)
 
     @app.post("/api/run", status_code=202)
     async def run(mine: Mine, world: W, body: RunBody | None = None) -> dict[str, Any]:
@@ -331,17 +379,19 @@ def _allowed(world: World, desk_id: str, jobs: tuple[Job, ...]) -> None:
         raise HTTPException(409, code)
 
 
-async def _repository(world: World, who: str, address: str | None) -> repository.Documents | None:
+async def _repository(world: World, who: Who, address: str | None) -> repository.Documents | None:
     """Read the public repository the visitor named, if they named one."""
     if address is None:
         return None
     name = repository.name_of(address)
     if world.repositories is None:
         raise HTTPException(503, "repository.unavailable")
-    if world.asked.wait(who):
+    if who.role != GUEST:
+        return await world.repositories.read(name)
+    if world.asked.wait(who.visitor):
         raise HTTPException(429, "request.too_many")
-    world.asked.add(who)
-    return await world.repositories.read(name)
+    world.asked.add(who.visitor)
+    return await world.repositories.read(name, organiser=False)
 
 
 def _setup_routes(app: FastAPI) -> None:
@@ -355,11 +405,11 @@ def _setup_routes(app: FastAPI) -> None:
         return {**platform.shown(), "repository": world.repositories is not None}
 
     @app.post("/api/setup/start", status_code=202)
-    async def start(body: StartBody, request: Request, mine: Mine, world: W) -> None:
+    async def start(body: StartBody, mine: Mine, world: W) -> None:
         if world.runner.running(mine):
             raise HTTPException(409, BusyError.code)
         world.model.check(mine)
-        documents = await _repository(world, request.scope[VISITOR_KEY], body.repository)
+        documents = await _repository(world, _who(world, mine), body.repository)
         if world.runner.running(mine):  # somebody was faster while GitHub answered
             raise HTTPException(409, BusyError.code)
         with world.store.tx() as tx:
@@ -498,10 +548,23 @@ def _work_routes(app: FastAPI) -> None:
             lessons.set_state(tx, mine, lesson_id, body.state, world.clock())
 
 
+def _count_file(world: World, visitor: str) -> None:
+    """Reading a file takes the processor for a moment, so an address may send only so many."""
+    if wait := world.files.wait(visitor):
+        raise HTTPException(429, "file.too_often", headers={"Retry-After": str(wait)})
+    if world.reading.waiting(GUEST) >= FILES_WAITING:
+        raise HTTPException(503, "file.busy", headers={"Retry-After": "2"})
+    world.files.add(visitor)
+
+
 def _file_routes(app: FastAPI) -> None:
     @app.post("/api/files")
     async def upload(name: str, request: Request, mine: Mine, world: W) -> dict[str, Any]:
-        file = await asyncio.to_thread(files.parsed, name[:200], await request.body())
+        raw, who = await request.body(), _who(world, mine)
+        if who.role == GUEST:
+            _count_file(world, who.visitor)
+        async with world.reading.turn(who, mine):
+            file = await asyncio.to_thread(files.parsed, name[:200], raw)
         with world.store.tx() as tx:
             file_id = files.keep(tx, mine, file, source="you", now=world.clock())
             return view.file(files.one(tx, mine, file_id))
@@ -643,12 +706,6 @@ async def versions(
         lived += EVENT_POLL_SECONDS
 
 
-def _stream_ended(streams: dict[str, int], desk_id: str) -> None:
-    streams[desk_id] -= 1
-    if not streams[desk_id]:
-        del streams[desk_id]
-
-
 class _Events(StreamingResponse):
     """A stream that is taken off the count however it ends, also before its first piece."""
 
@@ -750,13 +807,17 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store.recover()
         logins = login or partial(read_logins, settings)
-        budget = Budget(store, settings, clock, organisers=_has_organisers(logins))
-        model = Model(settings, budget, host or host_for(settings, key=key, transport=transport))
+        two = _has_organisers(logins)
+        budget = Budget(store, settings, clock, organisers=two)
+        model = Model(
+            settings, budget, host or host_for(settings, key=key, transport=transport), organisers=two
+        )
+        reading = Turns(1)
         agent = Agent(store, model, settings, clock, monotonic)
 
         shift = Shift(
             agent, Writer(store, model, settings, clock),
-            Scout(store, model, settings, clock), store,
+            Scout(store, model, settings, clock, reading), store,
             emails_at_once=settings.at_once(settings.emails_at_once), clock=clock, monotonic=monotonic,
         )  # fmt: skip
 
@@ -767,7 +828,7 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
         private = None
         if settings.model == "claude" and settings.private_url is not None:
             own = settings.model_copy(update={"model": "private"})
-            private = Model(own, budget, host_for(own))
+            private = Model(own, budget, host_for(own), organisers=two)
         doors = _ChatDoors(lambda: _of(app))
         talk = chat.Chat(
             store, settings, _chat_choices(settings, model, private, fake=fake_model), doors,
@@ -778,9 +839,11 @@ def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
             settings, store, model, Runner(shift, ended), talk,
             Desks(store, settings, clock), logins,
             Counter(settings.login_tries, settings.login_minutes * 60, monotonic),
-            clock, fake_model, {},
-            Repositories(clock, monotonic, github) if settings.public_repositories else None,
+            clock, fake_model, Streams(settings.visitor_streams),
+            Repositories(clock, monotonic, github, repository.KEPT_FOR_ORGANISERS if two else 0)
+            if settings.public_repositories else None,
             Counter(REPOSITORIES_PER_HOUR, 3_600.0, monotonic),
+            Counter(settings.visitor_files, 3_600.0, monotonic), reading,
         )  # fmt: skip
         app.state.world = world
 

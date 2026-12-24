@@ -99,7 +99,7 @@ class Budget:
         day = self._today()
         try:
             with self._store.tx() as tx:
-                who = _who(tx, desk_id)
+                who = who_of(tx, desk_id)
                 self._check(tx, desk_id, who, day, micro, own_server=own_server)
                 tx.run(
                     "INSERT INTO spend (desk_id, day, reserved_micro, note, visitor, role) "
@@ -131,6 +131,14 @@ class Budget:
             and tx.run("INSERT OR IGNORE INTO spend_warned (period, percent) VALUES (?, ?)", period, percent)
         ]
 
+    def who(self, desk_id: str) -> Who:
+        """Whose desk this is, so that calls can take turns."""
+        try:
+            with self._store.tx() as tx:
+                return who_of(tx, desk_id)
+        except sqlite3.Error:
+            raise LimitError(LIMIT_UNAVAILABLE) from None
+
     def settle(self, reservation: int, micro: int) -> None:
         """Replace a reservation by the call's real cost. If that fails, the reservation stays spent."""
         try:
@@ -147,7 +155,8 @@ class Budget:
         """Raise if a call of ``micro`` could not be made now (so a run is refused before it starts)."""
         try:
             with self._store.tx() as tx:
-                self._check(tx, desk_id, _who(tx, desk_id), self._today(), micro, own_server=own_server)
+                who = who_of(tx, desk_id)
+                self._check(tx, desk_id, who, self._today(), micro, own_server=own_server)
         except sqlite3.Error:
             raise LimitError(LIMIT_UNAVAILABLE) from None
 
@@ -189,7 +198,8 @@ class Who:
     role: str = GUEST
 
 
-def _who(tx: Tx, desk_id: str) -> Who:
+def who_of(tx: Tx, desk_id: str) -> Who:
+    """Whose desk this is."""
     row = tx.one("SELECT visitor, role FROM desks WHERE id = ?", desk_id)
     return Who() if row is None else Who(row["visitor"], row["role"])
 
@@ -222,7 +232,7 @@ def total_micro(store: Store) -> int:
 
 
 def visitor(address: str) -> str:
-    """The key a visitor is counted under: the address, or an IPv6 address's /64 (one home or office)."""
+    """The key a visitor is counted under: the address, or an IPv6 address's /56 (one home or office)."""
     try:
         found = ip_address(address.strip())
     except ValueError:
@@ -230,7 +240,7 @@ def visitor(address: str) -> str:
     if isinstance(found, IPv6Address):
         if found.ipv4_mapped is not None:
             return str(found.ipv4_mapped)
-        return str(IPv6Network((found, 64), strict=False))
+        return str(IPv6Network((found, 56), strict=False))
     return str(found)
 
 
