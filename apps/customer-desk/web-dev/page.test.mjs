@@ -1,0 +1,122 @@
+// Run: node --test "apps/customer-desk/web-dev/*.test.mjs"   (Node 22+, nothing to install)
+import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
+import { after, before, test } from "node:test";
+
+import { PROBLEM, canTeach, explain, fact, isLong, modelWords, money, person, plain, seconds, teachTarget, tour, typingNotice, when } from "../web/js/words.js";
+import { createMock } from "./mock_server.mjs";
+
+const WEB = new URL("../web/", import.meta.url);
+
+test("the page never turns text into HTML, and asks for nothing from outside", async () => {
+  const scripts = (await readdir(new URL("js/", WEB))).map((name) => `js/${name}`);
+  for (const name of ["index.html", "app.css", ...scripts]) {
+    const text = await readFile(new URL(name, WEB), "utf8");
+    assert.doesNotMatch(text, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|DOMParser|createContextualFragment/, name);
+    const outside = [...text.matchAll(/(?:https?:)?\/\/[\w.-]+\.[a-z]{2,}[^\s"'`)]*/g)].map((m) => m[0]).filter((url) => !url.startsWith("http://www.w3.org/2000/svg"));
+    assert.deepEqual(outside, [], name);
+    assert.doesNotMatch(text, /@import/, name);
+    for (const [, url] of text.matchAll(/url\(["']?([^"')]+)/g)) assert.match(url, /^fonts\/[\w-]+\.woff2$/, name);
+  }
+  const html = await readFile(new URL("index.html", WEB), "utf8");
+  assert.doesNotMatch(html, /<style|\sstyle=|\son\w+=|<script(?![^>]*\ssrc=)/i);
+});
+
+test("every error code of the contract has its own words", () => {
+  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "secret.missing", "server.error"])
+    assert.equal(explain({ status: 400, code }), PROBLEM[code]);
+  assert.match(explain({ status: 422, code: "something.new" }), /was not accepted/);
+  assert.match(explain({ status: 400, code: "request.header" }), /Reload the page/);
+  assert.match(explain({ status: 418, code: "brand.new" }), /Wait a moment/);
+  assert.match(explain({ status: 500, code: null }), /try again/);
+});
+
+test("where the AI runs is said only when known, and the typing notice agrees", () => {
+  assert.match(modelWords({ where: "cloud" }), /runs on Claude, in the cloud/);
+  assert.match(modelWords({ where: "own_server" }), /Nothing is sent to an AI company/);
+  assert.match(typingNotice({ where: "cloud" }), /Anthropic's Claude/);
+  for (const model of [undefined, null, {}, { where: "elsewhere" }]) assert.equal(modelWords(model), null);
+  for (const model of [undefined, { where: "own_server" }, { where: "elsewhere" }]) assert.equal(typingNotice(model), "Do not type real personal details.");
+  assert.match(PROBLEM["limit.total"], /this month/);
+});
+
+test("senders, sums and open-ended fields read well", () => {
+  assert.deepEqual(person("Noura <n@example.com>"), { name: "Noura", address: "n@example.com" });
+  assert.deepEqual(person("n@example.com"), { name: "n@example.com", address: "" });
+  assert.equal(person('<img src=x onerror="1"> <e@example.com>').address, "e@example.com");
+  assert.equal(person(null).name, "Unknown sender");
+  assert.equal(money(0.0084), "$0.008");
+  assert.equal(money(0.0002), "<$0.001");
+  assert.equal(money(undefined), "-");
+  assert.equal(seconds(4.21), "4.2 s");
+  assert.equal(seconds(null), "-");
+  assert.equal(plain({ name: "Order", value: 3 }), "Order: 3");
+  assert.equal(plain(null), "");
+  assert.equal(seconds(0), "<0.1 s");
+  assert.equal(fact("[policy:returns] 14 days."), "Policy on returns: 14 days.");
+  assert.equal(fact("[order:DR-1042] Sent."), "Order DR-1042: Sent.");
+  assert.equal(fact("prices.csv, line 4: 45"), "prices.csv, line 4: 45");
+  assert.equal(isLong("Hello"), false);
+  assert.equal(isLong("x".repeat(900)), true);
+  assert.equal(when("not a date"), "");
+});
+
+const mail = (id, state, more = {}) => ({ id, state, level: "L0", from: "Offers <o@example.com>", source: "sample", not_important: false, ...more });
+const desk = (emails, more = {}) => ({ emails, lessons: [], outbox: [], running: false, ...more });
+const ticked = (d, seen = {}) => tour(d, seen).filter((step) => step.done).map((step) => step.id);
+
+test("the checklist ticks from the desk, not from clicks", () => {
+  assert.deepEqual(ticked(desk([mail("1", "new")])), []);
+  assert.deepEqual(ticked(desk([mail("1", "no_reply")], { running: true })), []);
+  assert.deepEqual(ticked(desk([mail("1", "done"), mail("2", "new", { source: "you" })], { outbox: [{}], lessons: [{ state: "active" }] })), ["run", "approve", "teach", "write"]);
+  assert.deepEqual(ticked(desk([mail("1", "done")]), { inbox: true }), ["run"]);
+});
+
+test("important and severe emails are never offered for teaching", () => {
+  assert.equal(canTeach(mail("1", "no_reply")), true);
+  assert.equal(canTeach(mail("1", "no_reply", { level: "L3" })), false);
+  assert.equal(canTeach(mail("1", "needs_owner", { level: "L4" })), false);
+  assert.equal(teachTarget(desk([mail("1", "no_reply", { not_important: true }), mail("2", "no_reply")])).next, "2");
+  assert.equal(teachTarget(desk([mail("1", "no_reply")])), null);
+});
+
+let server;
+let base;
+before(async () => {
+  server = createMock({ stepMs: 1 });
+  await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => {
+  server.closeAllConnections();
+  server.close();
+});
+
+test("the mock keeps the contract the page is built on", async () => {
+  let cookie = "";
+  const ask = async (method, path, body, headers = { "X-AgentZaaheen-Request": "1" }) => {
+    const res = await fetch(`${base}/api/${path}`, { method, headers: { ...headers, cookie }, body: body && JSON.stringify(body) });
+    cookie = res.headers.get("set-cookie")?.split(";")[0] ?? cookie;
+    const text = await res.text();
+    return { status: res.status, data: text ? JSON.parse(text) : null };
+  };
+  assert.equal((await ask("GET", "desk")).status, 401);
+  assert.equal((await ask("POST", "session", { username: "judge", password: "no" })).data.detail, "login.wrong");
+  assert.equal((await ask("POST", "session", { username: "judge", password: "desk" }, {})).status, 403);
+  assert.equal((await ask("POST", "session", { username: "judge", password: "desk" })).status, 204);
+  assert.equal((await ask("POST", "run", {})).status, 202);
+  assert.equal((await ask("POST", "run", {})).data.detail, "run.busy");
+  let d;
+  do d = (await ask("GET", "desk")).data;
+  while (d.running);
+  const severe = d.emails.find((email) => email.level === "L4");
+  assert.equal(severe.state, "needs_owner");
+  assert.equal(severe.proposal, null);
+  const { proposal } = d.emails.find((email) => email.state === "needs_approval");
+  const edited = (await ask("POST", `proposals/${proposal.id}/edit`, { body: "New words" })).data;
+  assert.equal((await ask("POST", `proposals/${proposal.id}/approve`, { digest: proposal.digest })).data.detail, "proposal.changed");
+  assert.equal((await ask("POST", `proposals/${proposal.id}/approve`, { digest: edited.digest })).status, 204);
+  assert.equal((await ask("POST", `proposals/${proposal.id}/approve`, { digest: edited.digest })).data.detail, "proposal.used");
+  assert.equal((await ask("GET", "desk")).data.outbox[0].body, "New words");
+  for (const email of d.emails) assert.match(email.from, /@example\.com>$/);
+});
