@@ -18,6 +18,7 @@ from pydantic import SecretStr
 
 from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
 from desk.content import SYSTEM as CONTENT_SYSTEM
+from desk.scout import SYSTEM as SCOUT_SYSTEM
 from desk.seed import SHOP
 from desk.words import plain_text
 
@@ -66,7 +67,9 @@ class FakeClaude(httpx.AsyncBaseTransport):
         messages = body["messages"]
         sorting = body["system"][0]["text"] == SORT_SYSTEM
         system = body["system"][0]["text"]
-        if system == CONTENT_SYSTEM:
+        if system == SCOUT_SYSTEM:
+            answer = _looked(messages[0]["content"])
+        elif system == CONTENT_SYSTEM:
             answer = _POST
         else:
             answer = _sorted(messages[0]["content"]) if sorting else _next(messages)
@@ -75,6 +78,43 @@ class FakeClaude(httpx.AsyncBaseTransport):
         usage = {"input_tokens": sent // 4, "output_tokens": len(text) // 4}
         reply = {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
         return httpx.Response(200, json=reply)
+
+
+def _looked(documents: str) -> Mapping[str, object]:
+    """What the scripted scout says: it knows the sample business and nothing else."""
+    file = "about-the-business.md"
+    if f"Document {file}:" not in documents:
+        need = "The scripted model only knows the sample business."
+        return {"clear": False, "business": None, "runs_on": [], "needs": [], "areas": [], "connections": [],
+                "missing": [need]}  # fmt: skip
+
+    def said(text: str, quote: str, **more: str) -> dict[str, str]:
+        return {**more, "text": text, "quote": quote, "file": file}
+
+    night = said("Emails that come at night wait until the morning.", "nobody answers until the morning")
+    old = said("Prices on the website are sometimes old.", "prices on it are sometimes old")
+    news = said("The website has had no news for months.", "not written any news for the website")
+    hour = said("You lose an hour every morning finding out what happened.", "Every morning I spend an hour")
+    return {
+        "clear": True,
+        "business": said("You sell things for the home and gifts.", "We sell incense burners, candles"),
+        "runs_on": [
+            said("Customers reach you by email.", "Customers write by email"),
+            said("Orders are kept in one order book.", "keep them in one order book"),
+        ],
+        "needs": [night, old, news, hour],
+        "areas": [
+            {"area": "customers", **night}, {"area": "website", **old}, {"area": "marketing", **news},
+            {"area": "analytics", **hour},
+        ],
+        "connections": [
+            said("Customers write to you by email.", "Customers write by email", connection="mailbox"),
+            said("You have a website.", "Our website is changed by hand", connection="website"),
+            said("You keep an order book.", "keep them in one order book", connection="orders"),
+            said("You have a price list.", "The right prices are in a price list", connection="price_list"),
+        ],
+        "missing": ["Your price list, so I can check the prices on the website."],
+    }  # fmt: skip
 
 
 def _sorted(email: str) -> Mapping[str, object]:

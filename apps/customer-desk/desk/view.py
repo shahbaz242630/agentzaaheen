@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from desk import files, lessons, rules, seed, site
+from desk import files, lessons, rules, seed, setup, site
 from desk.config import MICRO, Settings
 from desk.limits import usage_of
 from desk.store import Row, Tx, strings
@@ -206,6 +206,7 @@ def desk(  # noqa: PLR0913  # what the page needs, each named
             "avg_seconds": round(sum(seconds) / len(seconds), 1) if seconds else None,
         },
         "model": model,
+        "setup": setup.shown(tx, desk_id, settings, _job(tx, desk_id, "scout")),
         "website": _website(tx, desk_id),
         "content": _content(tx, desk_id),
         "report": None if written is None else json.loads(written["data"]),

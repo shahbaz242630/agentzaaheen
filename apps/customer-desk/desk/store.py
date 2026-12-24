@@ -82,6 +82,20 @@ CREATE TABLE IF NOT EXISTS history (
     at TEXT NOT NULL, by TEXT NOT NULL, text TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS history_desk ON history (desk_id, id);
+CREATE TABLE IF NOT EXISTS setup (
+    desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL DEFAULT 'welcome'
+    CHECK (stage IN ('welcome', 'scout', 'team', 'connections', 'workspace')),
+    source TEXT, result TEXT, approved_at TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS team (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, area TEXT NOT NULL, is_on INTEGER NOT NULL,
+    reason TEXT, quote TEXT, file TEXT, PRIMARY KEY (desk_id, area)
+) STRICT;
+CREATE TABLE IF NOT EXISTS connections (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, id TEXT NOT NULL, is_on INTEGER NOT NULL,
+    reason TEXT, quote TEXT, file TEXT, PRIMARY KEY (desk_id, id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS jobs (
     desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, job TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'new', seconds REAL, cost_micro INTEGER NOT NULL DEFAULT 0, last_run_at TEXT,

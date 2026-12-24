@@ -37,7 +37,7 @@ from agentzaaheen.core.sdk.email_triage import (
     Triage,
     final_class,
 )
-from desk import approvals, files, lessons, rules, seed
+from desk import approvals, files, lessons, rules, seed, setup
 from desk.actions import Action, Order, label, order_of, shop_today
 from desk.checks import Fact, Grounds, draft_problem, fits
 from desk.config import Settings
@@ -466,6 +466,8 @@ class Agent:
                 line = "\n".join(f"[{fact.id}] {fact.text}" for fact in found)
                 if not found:
                     line = f"No {one.tool} {name}: {_MISSING[one.tool]}."
+                    if one.tool == "order" and not setup.is_on(tx, work.desk_id, "orders"):
+                        line = "The order book is not connected, so no order can be looked up."
                 fence = one.tool == "files" and bool(found)
                 lines.append(fenced("file", UUID(work.email["id"]), line) if fence else line)
                 tx.step(
@@ -477,6 +479,8 @@ class Agent:
     def _found(self, tx: Tx, work: _Work, tool: str, name: str) -> list[Fact]:
         if tool == "files":
             return [Fact(f.id, f.text, f.offer) for f in files.search(tx, work.desk_id, name)]
+        if tool == "order" and not setup.is_on(tx, work.desk_id, "orders"):
+            return []
         fact = self._order(tx, work, name) if tool == "order" else self._policy(name)
         return [] if fact is None else [fact]
 

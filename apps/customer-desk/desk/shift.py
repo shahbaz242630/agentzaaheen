@@ -13,14 +13,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from desk import report, site, site_check
+from desk import report, setup, site, site_check
 from desk.agent import Agent, Result
 from desk.content import Writer
 from desk.log import note
+from desk.scout import Scout
 from desk.store import Store, stamp
 
-type Job = Literal["inbox", "website", "content", "report"]
-ALL_JOBS: tuple[Job, ...] = ("inbox", "website", "content", "report")
+type RunJob = Literal["inbox", "website", "content", "report"]
+type Job = RunJob | Literal["scout"]
+ALL_JOBS: tuple[RunJob, ...] = ("inbox", "website", "content", "report")
 
 
 @dataclass(frozen=True)
@@ -40,13 +42,14 @@ class Shift:
         self,
         agent: Agent,
         writer: Writer,
+        scout: Scout,
         store: Store,
         *,
         emails_at_once: int,
         clock: Callable[[], datetime],
         monotonic: Callable[[], float],
     ) -> None:
-        self._agent, self._writer, self._store = agent, writer, store
+        self._agent, self._writer, self._scout, self._store = agent, writer, scout, store
         self._at_once, self._clock, self._monotonic = emails_at_once, clock, monotonic
         self.now: dict[str, Job] = {}  # desk -> the job it is at
 
@@ -55,6 +58,8 @@ class Shift:
         try:
             for job in plan.jobs:
                 self.now[desk_id] = job
+                if self._is_off(desk_id, job):
+                    continue
                 if job == "inbox":
                     await self._inbox(desk_id, plan)
                 else:
@@ -62,6 +67,16 @@ class Shift:
         finally:
             self.now.pop(desk_id, None)
         note("run_ended", emails=len(plan.emails), jobs=len(plan.jobs))
+
+    def _is_off(self, desk_id: str, job: Job) -> bool:
+        """Whether the owner's choices leave this job out; then a step says so."""
+        with self._store.tx() as tx:
+            code = setup.refusal(tx, desk_id, job)
+            if code is None:
+                return False
+            what = "this area is off in your team" if code == "area.off" else "its connection is off"
+            tx.job_step(desk_id, job, self._clock(), "stop", f"Left out: {what}.", by="code")
+        return True
 
     async def _job(self, desk_id: str, job: Job, plan: Plan) -> None:
         started = self._monotonic()
@@ -72,6 +87,8 @@ class Shift:
         try:
             if job == "content":
                 state, micro = await self._content(desk_id, plan)
+            elif job == "scout":
+                state, micro = await self._scout.look(desk_id)
             else:
                 with self._store.tx() as tx:
                     if job == "website":

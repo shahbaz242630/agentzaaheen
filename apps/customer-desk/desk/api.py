@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from starlette.types import ASGIApp
 
 from agentzaaheen.core.sdk.injection import injection_signs
-from desk import approvals, files, lessons, rules, seed, site, view
+from desk import approvals, files, lessons, platform, rules, seed, setup, site, view
 from desk.agent import Agent
 from desk.config import SecretMissingError, Settings, read_login
 from desk.content import Writer
@@ -38,8 +38,9 @@ from desk.limits import LIMIT_UNAVAILABLE, Budget, Counter, LimitError, total_mi
 from desk.log import note
 from desk.model import Model
 from desk.runner import BusyError, Runner
+from desk.scout import Scout
 from desk.sessions import COOKIE, Desks, DesksFullError, Login, login_ok
-from desk.shift import ALL_JOBS, Job, Plan, Shift
+from desk.shift import ALL_JOBS, Job, Plan, RunJob, Shift
 from desk.store import Store
 from desk.words import cleaned
 
@@ -52,6 +53,7 @@ STREAMS_PER_DESK = 6
 # Windows may give .js as text/plain, which browsers refuse together with "nosniff".
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("font/woff2", ".woff2")
 
 
 class _Body(BaseModel):
@@ -69,7 +71,7 @@ class RunBody(_Body):
     """The whole shift, one job, or one email."""
 
     email_id: str | None = Field(default=None, max_length=64)
-    job: Job | None = None
+    job: RunJob | None = None
     topic: str | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
@@ -79,6 +81,24 @@ class RunBody(_Body):
         if self.topic is not None and (self.job != "content" or injection_signs(self.topic)):
             raise ValueError("a topic is for the content job, in plain words")
         return self
+
+
+class StartBody(_Body):
+    """What the visitor brings."""
+
+    source: Literal["sample", "files"]
+
+
+class TeamBody(_Body):
+    """The areas the owner says yes to."""
+
+    areas: list[str] = Field(min_length=1, max_length=20)
+
+
+class SwitchBody(_Body):
+    """A connection on or off."""
+
+    on: bool
 
 
 class EditBody(_Body):
@@ -227,6 +247,7 @@ def _desk_routes(app: FastAPI) -> None:
             jobs = ("inbox",)
         elif wish.job is not None:
             jobs = (wish.job,)
+        _allowed(world, mine, jobs)
         ids = _emails_to_do(world, mine, wish.email_id) if "inbox" in jobs else []
         if {"inbox", "content"} & set(jobs):  # the website and the report need no model
             world.model.check(mine)
@@ -236,6 +257,73 @@ def _desk_routes(app: FastAPI) -> None:
         world.runner.start(mine, Plan(jobs, ids, topic=topic))
         _touch(world, mine)
         return {"emails": len(ids), "jobs": list(jobs)}
+
+
+def _allowed(world: World, desk_id: str, jobs: tuple[Job, ...]) -> None:
+    """Refuse a run in the middle of the journey, and a single job the owner's choices leave out."""
+    with world.store.tx() as tx:
+        if setup.unfinished(tx, desk_id):
+            raise HTTPException(409, "setup.unfinished")
+        code = setup.refusal(tx, desk_id, jobs[0]) if len(jobs) == 1 else None
+    if code is not None:
+        raise HTTPException(409, code)
+
+
+def _setup_routes(app: FastAPI) -> None:
+    def scout(world: World, desk_id: str) -> None:
+        world.runner.start(desk_id, Plan(("scout",)))
+        _touch(world, desk_id)
+
+    @app.get("/api/platform")
+    async def whole(mine: Mine) -> dict[str, object]:
+        del mine
+        return platform.shown()
+
+    @app.post("/api/setup/start", status_code=202)
+    async def start(body: StartBody, mine: Mine, world: W) -> None:
+        if world.runner.running(mine):
+            raise HTTPException(409, BusyError.code)
+        world.model.check(mine)
+        with world.store.tx() as tx:
+            setup.start(tx, mine, body.source, world.clock())
+        scout(world, mine)
+
+    @app.post("/api/setup/scout", status_code=202)
+    async def look_again(mine: Mine, world: W) -> None:
+        if world.runner.running(mine):
+            raise HTTPException(409, BusyError.code)
+        with world.store.tx() as tx:
+            setup.again(tx, mine)
+        world.model.check(mine)
+        scout(world, mine)
+
+    @app.post("/api/setup/team", status_code=204)
+    async def team(body: TeamBody, mine: Mine, world: W) -> None:
+        if world.runner.job(mine) == "scout":
+            raise HTTPException(409, BusyError.code)
+        with world.store.tx() as tx:
+            setup.approve_team(tx, mine, body.areas, world.clock())
+
+    @app.post("/api/setup/finish", status_code=204)
+    async def finish(mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            setup.finish(tx, mine, world.clock())
+
+    @app.post("/api/setup/skip", status_code=204)
+    async def skip(mine: Mine, world: W) -> None:
+        if world.runner.job(mine) == "scout":
+            await world.runner.stop(mine)
+        with world.store.tx() as tx:
+            tx.run(
+                "UPDATE jobs SET state = 'new' WHERE desk_id = ? AND job = 'scout' AND state = 'working'",
+                mine,
+            )
+            setup.skip(tx, mine, world.clock())
+
+    @app.post("/api/connections/{name}", status_code=204)
+    async def connect(name: str, body: SwitchBody, mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            setup.connect(tx, mine, name, world.clock(), is_on=body.on)
 
 
 def _emails_to_do(world: World, desk_id: str, wanted: str | None) -> list[str]:
@@ -320,6 +408,7 @@ def _work_routes(app: FastAPI) -> None:
             raise HTTPException(404, lessons.EMAIL_UNKNOWN)
         if not rules.may_prepare(email):
             raise HTTPException(409, "email.not_preparable")
+        _allowed(world, mine, ("inbox",))
         world.model.check(mine)
         world.runner.start(mine, Plan(("inbox",), [email_id], prepare=True))
         _touch(world, mine)
@@ -437,6 +526,10 @@ def _refusals(app: FastAPI) -> None:
     async def not_taught(_: Request, exc: lessons.LessonError) -> JSONResponse:
         return answer(_LESSON_STATUS.get(exc.code, 404), exc.code)
 
+    @app.exception_handler(setup.SetupError)
+    async def not_now(_: Request, exc: setup.SetupError) -> JSONResponse:
+        return answer(exc.status, exc.code)
+
     @app.exception_handler(files.FileError)
     async def not_taken(_: Request, exc: files.FileError) -> JSONResponse:
         return answer(exc.status, exc.code)
@@ -478,7 +571,8 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
         agent = Agent(store, model, settings, clock, monotonic)
 
         shift = Shift(
-            agent, Writer(store, model, settings, clock), store,
+            agent, Writer(store, model, settings, clock),
+            Scout(store, model, settings, clock), store,
             emails_at_once=settings.at_once(settings.emails_at_once), clock=clock, monotonic=monotonic,
         )  # fmt: skip
 
@@ -517,6 +611,7 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
     _work_routes(app)
     _file_routes(app)
     _shop_routes(app)
+    _setup_routes(app)
 
     @app.api_route("/api/{rest:path}", methods=["GET", "POST"], include_in_schema=False)
     async def unknown(rest: str) -> None:

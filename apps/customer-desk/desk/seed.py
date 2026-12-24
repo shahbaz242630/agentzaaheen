@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from uuid import uuid4
 
 from agentzaaheen.core.sdk.email_triage import TriageSettings
-from desk import site
+from desk import setup, site
 from desk.actions import NO_RETURN, NOT_RETURNABLE, shop_today
 from desk.store import Tx, stamp
 from desk.words import SHOP_ZONE, day_text
@@ -226,12 +226,13 @@ def add_email(tx: Tx, desk_id: str, mail: Mail, now: datetime, source: str) -> s
     return email_id
 
 
-JOBS = ("website", "content", "report")
+JOBS = ("scout", "website", "content", "report")
 
 
 def fill(tx: Tx, desk_id: str, now: datetime) -> None:
     """Fill an empty desk: orders, emails (oldest first, as they came), the website and the jobs."""
     site.fill(tx, desk_id)
+    setup.fill(tx, desk_id)
     for job in JOBS:
         tx.run("INSERT INTO jobs (desk_id, job) VALUES (?, ?)", desk_id, job)
     today = shop_today(now)

@@ -470,7 +470,7 @@ def test_the_whole_shift_runs_in_order_and_ends_with_a_true_report() -> None:
             None, "needs_approval", "failed"
         )  # fmt: skip  # this script only writes replies, so no post came
         done = desk["report"]
-        assert done["title"] == "Good afternoon. This is how your business stands."
+        assert done["title"] == "Your morning report"
         assert done["at"].startswith("2026-12-23")
         numbers = done["numbers"]
         states = [e["state"] for e in desk["emails"]]

@@ -13,10 +13,9 @@ from typing import Any
 from desk.config import MICRO
 from desk.limits import usage_of
 from desk.store import Row, Tx, stamp
-from desk.words import SHOP_ZONE
 
 JOB = "report"
-_NOON, _EVENING = 12, 18
+TITLE = "Your morning report"
 
 
 def _line(text: str, kind: str | None = None, to: str | None = None) -> dict[str, Any]:
@@ -25,12 +24,6 @@ def _line(text: str, kind: str | None = None, to: str | None = None) -> dict[str
 
 def _many(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
-
-
-def _title(now: datetime) -> str:
-    hour = now.astimezone(SHOP_ZONE).hour
-    part = "morning" if hour < _NOON else "afternoon" if hour < _EVENING else "evening"
-    return f"Good {part}. This is how your business stands."
 
 
 def _done(tx: Tx, desk_id: str, emails: list[Row]) -> list[dict[str, Any]]:
@@ -104,7 +97,7 @@ def write(tx: Tx, desk_id: str, now: datetime) -> None:
     waiting = _waiting(tx, desk_id, emails)
     data = {
         "at": stamp(now),
-        "title": _title(now),
+        "title": TITLE,
         "done": _done(tx, desk_id, emails),
         "waiting": waiting,
         "found": _found(tx, desk_id),
