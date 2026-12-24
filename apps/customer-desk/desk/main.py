@@ -45,7 +45,9 @@ def build(settings: Settings, *, fake_model: bool) -> ASGIApp:
     """The app for these settings. Raises ``SecretMissingError`` rather than start half set up."""
     login: Login | None = None
     if fake_model:
-        settings = settings.model_copy(update={"model": "claude"})  # what the stand-in speaks
+        settings = settings.model_copy(  # what the stand-in speaks, and no network at all
+            update={"model": "claude", "public_repositories": False}
+        )
         if not settings.login_file.exists():
             login = _demo_login
     elif settings.model == "claude":

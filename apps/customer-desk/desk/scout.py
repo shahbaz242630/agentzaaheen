@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agentzaaheen.core.llm_gateway.email_triage import fenced
 from agentzaaheen.core.sdk.injection import injection_signs
-from desk import files, seed, setup
+from desk import files, repository, seed, setup
 from desk.config import Settings
 from desk.limits import LimitError
 from desk.log import note
@@ -265,8 +265,12 @@ class Scout:
     def _documents(self, desk_id: str) -> list[Document]:
         """What was brought, with one step for each."""
         with self._store.tx() as tx:
-            own = tx.number("SELECT COUNT(*) FROM setup WHERE desk_id = ? AND source = 'files'", desk_id)
-            documents = prepared(own_documents(tx, desk_id) if own else sample_documents(tx, desk_id))
+            chosen = tx.one("SELECT source FROM setup WHERE desk_id = ?", desk_id)
+            source = "sample" if chosen is None else str(chosen["source"])
+            read = {"files": own_documents, "repository": repository.documents_of}.get(
+                source, sample_documents
+            )
+            documents = prepared(read(tx, desk_id))
             for doc in documents:
                 part = " (the first part of it)" if doc.cut else ""
                 hidden = None

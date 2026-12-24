@@ -102,6 +102,10 @@ CREATE TABLE IF NOT EXISTS chat (
     cost_micro INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX IF NOT EXISTS chat_desk ON chat (desk_id, place);
+CREATE TABLE IF NOT EXISTS brought (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, place INTEGER NOT NULL, name TEXT NOT NULL,
+    text TEXT NOT NULL, PRIMARY KEY (desk_id, place)
+) STRICT;
 CREATE TABLE IF NOT EXISTS team (
     desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, area TEXT NOT NULL, is_on INTEGER NOT NULL,
     reason TEXT, quote TEXT, file TEXT, PRIMARY KEY (desk_id, area)

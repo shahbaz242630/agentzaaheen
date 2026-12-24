@@ -260,7 +260,8 @@ def test_wrong_steps_are_refused() -> None:
         assert code(me.post("setup/team", {"areas": ["customers"]})) == (409, "setup.not_scouted")
         for areas in ([], ["uptime"], ["customers", "nope"]):
             assert me.post("setup/team", {"areas": areas}).status_code == 422
-        assert me.post("setup/start", {"source": "repository"}).status_code == 422
+        for wrong in ({"source": "repository"}, {"source": "sample", "repository": "a/b"}, {"source": "x"}):
+            assert me.post("setup/start", wrong).status_code == 422
         assert code(me.post("connections/nope", {"on": True})) == (404, "connection.unknown")
         for item in platform.CONNECTIONS:
             if item.label != "works_now":
