@@ -25,6 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentzaaheen.core.sdk.injection import injection_signs
@@ -671,6 +672,12 @@ def _refusals(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, __: RequestValidationError) -> JSONResponse:
         return answer(422, "request.invalid")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def refused(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        unread = exc.status_code == 400  # the framework's own words for a body that is no JSON
+        status, code = (422, "request.invalid") if unread else (exc.status_code, str(exc.detail))
+        return JSONResponse({"detail": code}, status_code=status, headers=exc.headers)
 
     @app.exception_handler(LimitError)
     async def limit(_: Request, exc: LimitError) -> JSONResponse:
