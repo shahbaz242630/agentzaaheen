@@ -1,7 +1,7 @@
 // Today: the conversation. It opens with how the night stands; then come the questions and answers, and
 // the things the owner opened, each as a card where it was opened. The chat's own text never says yes.
 import { h, icon } from "./dom.js";
-import { approval, beforeAfter, button, fold, problem, row, say, steps, tag } from "./parts.js";
+import { approval, beforeAfter, button, fold, problem, recipient, row, say, steps, tag } from "./parts.js";
 import { canTeach, capital, count, explain, gist, greeting, howMany, isLong, jobs, modelWords, money, person, plain, reasonsOf, seconds, shopName, spelled, stateOf, tally, typingNotice, unCode, waitingItems, when } from "./words.js";
 
 export const TYPED_MAX = 2000;
@@ -103,21 +103,21 @@ const prepare = (s, email, words, kind) => button(kind, "prepare", s.busy[email.
 const how = (s, email) => fold(s, `how-${email.id}`, "How I decided this", because(email), steps(email));
 
 function emailBody(s, email) {
-  const { name } = person(email.from);
+  const { name, address } = person(email.from);
   const time = when(email.received_at);
-  const wrote = (...more) => say(`wrote-${email.id}`, h("p", null, h("bdi", null, name), ` wrote ${/^\d\d:/.test(time) ? "at " : ""}${/^Y/.test(time) ? "y" + time.slice(1) : time}.`, email.state === "needs_approval" && " My answer is below."), quoted(s, email), more);
+  const wrote = (...more) => say(`wrote-${email.id}`, h("p", null, h("bdi", null, name), address && address !== name && [" (", h("bdi.address", null, address), ")"], ` wrote ${/^\d\d:/.test(time) ? "at " : ""}${/^Y/.test(time) ? "y" + time.slice(1) : time}.`, email.state === "needs_approval" && " My answer is below."), quoted(s, email), more);
   const trouble = problem(s, email.id);
   if (email.state === "needs_approval" && email.proposal)
     return [
       wrote(),
-      approval(s, email.proposal, { title: plain(email.proposal.subject), to: ["To ", h("bdi", null, name)], how: steps(email), again: email.can_prepare && prepare(s, email, "Write it again", "quiet.strong") }),
+      approval(s, email.proposal, { title: plain(email.proposal.subject), to: recipient(name, email.proposal.to), how: steps(email), again: email.can_prepare && prepare(s, email, "Write it again", "quiet.strong") }),
       trouble,
     ];
   if (email.state === "done") {
     const sent = s.desk.outbox.find((one) => one.email_id === email.id);
     const changed = email.steps.filter((step) => step.kind === "act");
     return [
-      sent && h("article.card.letter.over", { key: "sent" }, h("header", null, h("h2", { dir: "auto" }, plain(sent.subject)), h("p", null, "To ", h("bdi", null, name))), h("div.text", { dir: "auto" }, sent.body)),
+      sent && h("article.card.letter.over", { key: "sent" }, h("header", null, h("h2", { dir: "auto" }, plain(sent.subject)), h("p", null, recipient(name, sent.to))), h("div.text", { dir: "auto" }, sent.body)),
       say("sent-words", h("p.done", { tabindex: "-1" }, "Sent to ", h("bdi", null, name), "."), changed.map((step) => h("p", null, unCode(step.text))), button("more", "page", "See it in the customer's inbox", { id: "sent" })),
     ];
   }

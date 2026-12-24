@@ -79,7 +79,7 @@ export function approval(s, proposal, { title, to, how, again }) {
     choices = h(
       "div.act",
       { key: "buttons" },
-      button("btn", "approve", busy ? words[kind].yes[1] : words[kind].yes[0], { id, off: busy }),
+      button("btn", "approve", busy ? words[kind].yes[1] : words[kind].yes[0], { id, off: busy, "data-digest": proposal.digest }),
       (proposal.can_edit ?? kind !== "site_change") && button("quiet", "edit", "Change it", { id, off: busy }),
       button("quiet", "turn-down", "Turn it down", { id, off: busy }),
     );
@@ -102,5 +102,11 @@ export function approval(s, proposal, { title, to, how, again }) {
     h("div.choices", { key: "choices" }, choices, h("p.passkey", null, PASSKEY)),
   );
 }
+
+// Who a letter goes to: the name they wrote under, and always the real address. A name can say anything.
+export const recipient = (name, address) => {
+  const real = person(address).address || plain(address);
+  return ["To ", h("bdi", null, name || real), name && name !== real && [", ", h("bdi.address", null, real)]];
+};
 
 export const nameOf = (value) => person(value).name;

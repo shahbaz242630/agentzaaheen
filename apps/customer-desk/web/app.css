@@ -143,6 +143,7 @@ label { display: block; color: var(--soft); font-size: 0.9375rem; }
 .say { scroll-margin-top: 2rem; }
 .turn > :last-child { scroll-margin-bottom: 9rem; }
 .reason { font-size: 1.25rem; line-height: 1.45; font-weight: 600; }
+.address { color: var(--soft); }
 .done { color: var(--main); font-weight: 600; }
 blockquote { padding-inline-start: 1.125rem; border-inline-start: 1px solid var(--edge); color: var(--soft); white-space: pre-wrap; unicode-bidi: plaintext; }
 .practice { color: var(--trouble); font-weight: 500; }
@@ -236,6 +237,16 @@ li::marker { color: var(--edge); }
 .switches small { display: block; color: var(--soft); font-size: 0.9375rem; font-style: italic; }
 .switches li > div p + p { margin-top: 0.25rem; }
 .switches li > div p:not(:first-of-type) { color: var(--ink); }
+.lead-in { margin-bottom: -0.75rem; font-size: 1.125rem; }
+.suggested { overflow: hidden; }
+.suggested li { scroll-margin-top: 6rem; }
+.suggested li + li { border-top: 1px solid var(--line); }
+.suggested button, .suggested .still { display: flex; align-items: center; gap: 0.5rem 1.25rem; width: 100%; padding: 0.95rem 1.5rem; }
+.suggested button:hover { background: var(--side); }
+.suggested button:focus-visible { outline-offset: -3px; border-radius: 20px; }
+.suggested div:first-child { flex: 1; min-width: 0; }
+.suggested em { color: var(--main); font-style: normal; font-weight: 500; }
+.suggested small { display: block; color: var(--soft); font-size: 0.9375rem; font-style: italic; }
 .tagged { list-style: none !important; padding: 0 !important; }
 .tagged li { display: flex; justify-content: space-between; gap: 1rem; }
 .found, .board, .report, .sample { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; padding: 1.5rem 1.75rem; }
@@ -278,7 +289,7 @@ section > h2 + .card { margin-top: 0.75rem; }
   .door > main:not(.thread) { padding: 2.5rem 0; }
   .door > main:not(.thread) h1 { font-size: 2.125rem; }
   .door > .foot { flex-wrap: wrap; }
-  .door > .thread { padding: 2.5rem 0; }
+  .door > .thread { padding: 1rem 0; gap: 1.25rem; }
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .side { z-index: 3; height: auto; max-height: 100dvh; flex-flow: row wrap; align-items: center; gap: 0 1rem; padding: 0.6rem 1.1rem; }
   .side .name { padding: 0; }
@@ -304,6 +315,9 @@ section > h2 + .card { margin-top: 0.75rem; }
   .crew li, .switches li { flex-wrap: wrap; padding: 0.95rem 1.1rem; }
   .crew li > div, .switches li > div { flex-basis: 100%; }
   .crew li .quiet, .crew li .switch, .switches li .switch { margin-inline-start: auto; }
+  .suggested button, .suggested .still { flex-wrap: wrap; padding: 0.95rem 1.1rem; }
+  .suggested div:first-child { flex-basis: 100%; }
+  .suggested em { margin-inline-start: auto; }
   .found, .board, .report, .sample, .way { padding: 1.2rem; }
   .history li { grid-template-columns: minmax(0, 1fr) auto; gap: 0.1rem 1rem; padding: 0.85rem 1.1rem; }
   .history p { grid-column: 1 / -1; grid-row: 2; }

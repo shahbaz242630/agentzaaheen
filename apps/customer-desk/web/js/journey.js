@@ -3,13 +3,14 @@
 import { brandMark, h } from "./dom.js";
 import { filesPart } from "./pages.js";
 import { button, fold, problem, say, steps, tag, themeButton } from "./parts.js";
-import { boardPart, connectionsPart, teamSwitches } from "./team.js";
+import { previewPage } from "./previews.js";
+import { boardPart, connectionsPart, suggestedRows, teamSwitches } from "./team.js";
 import { modelWords, plain, unCode } from "./words.js";
 
 export function screenOf(s) {
   const stage = s.desk.setup?.stage;
   if (stage === "welcome") return s.way === "bring" ? "bring" : "welcome";
-  if (stage === "team") return s.way === "team" || s.way === "bring" ? s.way : "found";
+  if (stage === "team") return ["team", "bring", "preview"].includes(s.way) ? s.way : "found";
   if (stage === "connections") return s.way === "board" ? "board" : "connections";
   return stage === "scout" ? "scout" : null;
 }
@@ -78,20 +79,38 @@ const SCREENS = {
         main: main(s, "setup-start", "Use the sample business", "sample"),
         body: [result?.missing?.length > 0 && h("article.card.found", { key: "missing" }, h("section", null, h("h2", null, "This would help me"), missing(result.missing))), fold(s, "ways", "Bring something else", ways(s)), how(s, scout)],
       };
-    return {
-      title: "This is what I see.",
-      line: plain(result.business?.text),
-      main: main(s, "way", "Show me the team", "team"),
-      body: [h("article.card.found", { key: "found" }, list("What needs doing", result.needs), list("What it runs on", result.runs_on), result.missing?.length > 0 && h("section", null, h("h2", null, "What I could not find"), missing(result.missing))), how(s, scout)],
-    };
+    const seen = h("article.card.found", { key: "found" }, list("What needs doing", result.needs), list("What it runs on", result.runs_on), result.missing?.length > 0 && h("section", null, h("h2", null, "What I could not find"), missing(result.missing)));
+    // A business the demo has no working area for: first what I understood and would do, then the way on.
+    if (result.no_working_area) {
+      const would = suggestedRows(s);
+      return {
+        title: "This is what I see.",
+        line: plain(result.business?.text),
+        main: main(s, "setup-skip", "Go on with the sample business"),
+        second: button("quiet", "way", "Choose a team anyway", { id: "team" }),
+        body: [
+          would.length > 0 ? [h("h2.lead-in", { key: "would-title" }, "What I would do for it"), h("ul.card.suggested", { key: "would" }, would)] : seen,
+          say("no-area", h("p", null, plain(result.no_working_area))),
+          would.length > 0 && fold(s, "seen", "What else I found", seen),
+          how(s, scout),
+        ],
+      };
+    }
+    return { title: "This is what I see.", line: plain(result.business?.text), main: main(s, "way", "Show me the team", "team"), body: [seen, how(s, scout)] };
   },
   team: (s) => ({
-    title: "This is the team I suggest.",
-    line: "Each area is here for a reason. Switch off what you do not want. This is your first yes.",
+    title: s.desk.setup.scout.result?.no_working_area ? "Choose your team." : "This is the team I suggest.",
+    line: s.desk.setup.scout.result?.no_working_area
+      ? "These areas work in this demo. Switch on what you would like to see. This is your first yes."
+      : "Each area is here for a reason. Switch off what you do not want. This is your first yes.",
     main: button("btn", "setup-team", s.busy.setup ? "One moment…" : "Yes, this is my team", { off: s.busy.setup || !s.desk.setup.team.some((one) => s.team[one.area] ?? one.on) }),
-    body: h("ul.card.switches", { key: "team" }, teamSwitches(s, { reasons: true })),
+    body: [
+      h("ul.card.switches", { key: "team" }, teamSwitches(s, { reasons: true })),
+      s.desk.setup.suggested?.length > 0 && [h("h2.lead-in", { key: "also-title" }, "I would also suggest"), h("ul.card.suggested", { key: "also" }, suggestedRows(s))],
+    ],
     back: "found",
   }),
+  preview: () => ({}),
   connections: (s) => {
     const off = s.desk.setup.connections.some((one) => !one.on);
     return {
@@ -118,10 +137,12 @@ export function journeyView(s) {
       "main.thread",
       { key: `screen-${screen}` },
       s.lost && h("p.trouble", { role: "alert" }, "The connection is lost. I am trying again by myself."),
+      screen === "preview" ? previewPage(s) : [
       say("title", h("h1", { domId: "step-title", tabindex: "-1" }, title), h("p", { dir: "auto" }, line)),
       body,
       problem(s, "setup"),
       h("div.act", { key: "act" }, next, second, back && button("quiet", "way", "Back", { id: back })),
+      ],
     ),
     h("footer.foot", null, h("span", null, "Sample data. Desert Rose Trading is made up."), h("span", null, button("mode", "signout", "Sign out"), themeButton(s))),
   );

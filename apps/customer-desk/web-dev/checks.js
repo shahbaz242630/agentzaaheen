@@ -107,6 +107,40 @@ async (shared) => {
     await page.waitForFunction(() => /turned my reply down/.test(document.querySelector(".turn:last-of-type")?.textContent ?? ""));
     check(true, "turned down by keyboard");
 
+    // The real address is on the card, whatever the sender calls themselves.
+    await open("emails");
+    await page.click('[data-act="write"]');
+    await page.fill("#from", "huda.saleh@mail.example.com");
+    await page.fill("#subj", "Returns");
+    await page.fill("#text", "How many days do I have to send something back?");
+    await page.click('.write [type="submit"]');
+    await page.waitForSelector(".turn.last .choices", { timeout: 20000 });
+    const toLine = await last().locator(".letter header p").innerText();
+    check(toLine === "To huda.saleh@mail.example.com, visitor@example.com", `the card says where the reply really goes: ${toLine}`);
+    check((await last().locator(".say").first().innerText()).includes("visitor@example.com"), "the email shows the sender's real address");
+
+    // The text changes under the reader just before the click: that click is not a yes.
+    const card = await page.evaluate(() => { const b = [...document.querySelectorAll("button[data-digest]")].at(-1); return { id: b.dataset.id, digest: b.dataset.digest }; });
+    const change = (body) => own.request.post(`${SITE}/api/proposals/${card.id}/edit`, { headers: { "X-AgentZaaheen-Request": "1" }, data: { body } });
+    const press = () => page.evaluate(() => [...document.querySelectorAll("button[data-digest]")].at(-1).click());
+    const sent = async () => (await (await own.request.get(`${SITE}/api/desk`)).json()).outbox.length;
+    const before = await sent();
+    await change("Changed from another tab.");
+    await page.waitForFunction(() => /another tab/.test(document.querySelector(".turn.last .text")?.textContent ?? ""));
+    await press();
+    await page.waitForSelector(".turn.last .trouble");
+    check((await sent()) === before && (await last().locator(".trouble").innerText()).includes("just changed"), "a click right after the text changed sends nothing and says why");
+    // The digest comes from the button: one that belongs to an older text is refused.
+    await page.waitForTimeout(1100);
+    await page.evaluate((old) => { [...document.querySelectorAll("button[data-digest]")].at(-1).dataset.digest = old; }, card.digest);
+    await press();
+    await page.waitForFunction(() => /changed after you opened/.test(document.querySelector(".turn.last .trouble")?.textContent ?? ""));
+    check((await sent()) === before, "the button's own digest is what is approved: an older one is refused");
+    await page.waitForTimeout(1100);
+    await press();
+    await page.waitForSelector(".turn.last .done");
+    check((await sent()) === before + 1 && (await last().locator(".text").innerText()) === "Changed from another tab.", "after a second, the text on the card is what is sent");
+
     // What was left to the owner.
     await mail("bank details");
     check((await last().locator('[data-act="prepare"]').count()) === 0, "no prepared reply for the bank-details email here");
@@ -228,8 +262,31 @@ async (shared) => {
     await page.waitForSelector("form .trouble");
     report.push(`ok     login.wrong: ${await text("form .trouble")}`);
 
+    // Signing out leaves nothing typed behind; a demo that ran out keeps it for the same visitor.
+    for (const [how, kept] of [["signs out", ""], ["runs out", "My half-written email"]]) {
+      await enter();
+      await open("emails");
+      await page.click('[data-act="write"]');
+      await page.fill("#text", "My half-written email");
+      if (kept) {
+        await mock({ endAll: true });
+        await page.fill("#subj", "Hello");
+        await page.fill("#from", "Test");
+        await page.click('.write [type="submit"]');
+      } else await page.click('[data-act="signout"]');
+      await page.waitForSelector("#user");
+      await page.fill("#user", "judge");
+      await page.fill("#pass", "desk");
+      await page.keyboard.press("Enter");
+      await title("Shall I look after");
+      await open("emails");
+      await page.click('[data-act="write"]');
+      check((await page.inputValue("#text")) === kept, `a draft when the visitor ${how}: ${kept ? "kept" : "gone"}`);
+    }
+
     // Themes: the device decides first, then the visitor's choice, also with storage blocked.
     const theme = () => page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.documentElement).colorScheme].join());
+    await own.clearCookies();
     await page.emulateMedia({ colorScheme: "dark" });
     await page.reload();
     await page.waitForSelector("#user");

@@ -182,6 +182,7 @@ export function previewPage(s) {
     say("title", h("div.with-tag", null, h("h1", { domId: "preview-title", tabindex: "-1" }, one.name), tag(statusOf(s, one))), h("p", null, `${one.line}.`)),
     h("ul.card.rows.titles", { key: "items", "aria-label": one.list }, one.items.map((item, i) => row("preview-item", String(i), item.title, item.meta, "", { current: item === chosen }))),
     h("article.card.sample", { key: `item-${one.items.indexOf(chosen)}`, "aria-live": "polite" }, h("h2", null, chosen.title), chosen.blocks.map(block)),
-    button("more", "page", "Back to your team", { id: "team" }),
+    // On the way in there is no workspace to go back to yet.
+    s.way === "preview" ? button("btn", "preview-back", "Back") : button("more", "page", "Back to your team", { id: "team" }),
   ];
 }

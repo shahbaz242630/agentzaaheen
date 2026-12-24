@@ -26,6 +26,15 @@ export const teamSwitches = (s, { reasons = false } = {}) =>
     return h("li", { key: `area-${one.area}` }, h("div", null, h("strong", null, plain(area.name)), h("p", null, plain(area.what)), reasons && evidence(one)), !reasons && tag("works_now"), flip("team-flip", one.area, s.team[one.area] ?? one.on, plain(area.name), s.busy.setup));
   });
 
+// Areas the scout would also give work to, though they do not run in this demo yet. No switch: a row
+// opens the area's preview, and its tag says how far it is.
+export const suggestedRows = (s) =>
+  (s.desk.setup.suggested ?? []).map((one) => {
+    const area = areas(s).find((known) => known.id === one.area) ?? { name: plain(one.area).replaceAll("_", " ") };
+    const inside = [h("div", null, h("strong", null, plain(area.name)), evidence(one)), tag(one.label)];
+    return h("li", { key: `suggested-${one.area}` }, PREVIEWS.some((known) => known.id === one.area) ? h("button", { type: "button", act: "preview", id: one.area }, inside, h("em", null, "Preview")) : h("div.still", null, inside));
+  });
+
 export function teamPage(s) {
   const rest = areas(s).filter((one) => one.label !== "works_now");
   return [

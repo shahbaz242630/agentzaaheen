@@ -91,6 +91,7 @@ export function createMock(settings = {}) {
       setup: {
         stage: knobs.setup ? "welcome" : "workspace", source: null, team_approved_at: null,
         scout: { state: "new", steps: [], seconds: 0, cost_usd: 0, last_run_at: null, result: null },
+        suggested: [],
         team: AREAS.map((area) => ({ area, on: true, reason: null, quote: null, file: null })),
         connections: ["mailbox", "website", "orders", "price_list"].map((id) => ({ id, on: id !== "price_list", reason: null, quote: null, file: null })),
         board: { leads: ["Gives out the night's jobs in order", "Checks every draft against the facts"], owner: ["Every reply, website fix and post", "Refunds, discounts and trade prices"], never: ["An email is sent", "The website is changed", "New bank details are accepted"], limits: { desk_usd: 3, desk_usd_left: 2.9, calls_left: 180 } },
@@ -224,6 +225,15 @@ export function createMock(settings = {}) {
     const say = (text, quote) => ({ text, quote, file });
     Object.assign(job, { state: "done", seconds: 12.4, cost_usd: 0.021, last_run_at: iso(), result: clear ? { clear, business: say("A shop that sells lamps, burners, ceramics and gift boxes.", "The shop sells incense burners, candles, lamps"), runs_on: [say("Orders by email", "Orders can be changed by email")], needs: [say("Customers wait for answers about delivery", "Delivery takes 2 working days"), say("Prices on the website should match the list", "Brass table lamp")], missing: files ? ["Opening hours"] : [], dropped: 1 } : { clear, business: null, runs_on: [], needs: [], missing: ["What the business sells", "A price list or a page about the shop"], dropped: 2 } });
     for (const one of setup.team) Object.assign(one, clear ? { on: true, reason: "The documents name work for this area.", quote: "Delivery takes 2 working days", file } : { on: false, reason: null, quote: null, file: null });
+    // A software project: clear what it is, but nothing here for the four areas that work in the demo.
+    setup.suggested = clear ? [{ area: "tenders", label: "planned", reason: "Hotels ask for quotations at night, with a deadline.", quote: "Quotation for 200 ceramic bowls", file }] : [];
+    if (setup.source === "repository") {
+      for (const one of setup.team) Object.assign(one, { on: false, reason: "Nothing in what you brought points to this.", quote: null, file: null });
+      const from = (area, label, reason, quote, name) => ({ area, label, reason, quote, file: name });
+      setup.suggested = [from("code", "being_built", "Changes go in without anyone reading them first.", "All changes are pushed to main", "README.md"), from("uptime", "being_built", "The app must answer at all hours, and nobody watches it.", "Drivers use the app day and night", "README.md")];
+      const told = (text, quote) => ({ text, quote, file: "README.md" });
+      job.result = { clear: true, business: told("You build an app that plans routes for delivery drivers.", "Route planner for delivery drivers"), runs_on: [told("It runs on one small server.", "Deploy to the server with make deploy")], needs: [told("Changes go in without anyone reading them first.", "All changes are pushed to main")], missing: [], dropped: 0, no_working_area: "Nothing you brought is work for the parts that run in this demo. You can go on with the sample business to see them work." };
+    }
     for (const one of setup.connections) one.on = false;
     setup.stage = "team";
     Object.assign(d, { running: false, running_job: null });

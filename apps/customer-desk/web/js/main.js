@@ -17,6 +17,7 @@ const fresh = () => ({
   settled: {}, // proposal id -> "yes" or "no", as answered on this page
   open: {}, // what is unfolded
   preview: null,
+  previewFrom: null, // the step of the way in a preview was opened from
   previewItem: 0,
   ask: { topic: "", repository: "" },
   fileText: {}, // file id -> its text, while it is open
@@ -58,6 +59,7 @@ function render() {
   shell.append(view);
   const focused = document.activeElement;
   morph(app, shell);
+  noteCards();
   // An email that moved up the list keeps the keyboard's place.
   if (focused && focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
   if (focusNext) {
@@ -89,6 +91,20 @@ device.addEventListener("change", () => {
   wear(device.matches ? "dark" : "light");
   render();
 });
+
+// The text on a card may change just before a click (another tab, "Write it again"). So the page notes
+// when each card last changed under the reader; a yes in the second after that is not taken.
+const SETTLE_MS = 1000;
+const cards = new Map(); // the card's turn -> the digest last drawn there, and when it replaced another
+function noteCards() {
+  for (const button of document.querySelectorAll("button[data-digest]")) {
+    const turn = button.closest(".turn")?.id;
+    const { digest } = button.dataset;
+    const before = cards.get(turn);
+    if (before?.digest !== digest) cards.set(turn, { digest, changed: before ? performance.now() : -Infinity });
+  }
+}
+const justChanged = (button) => performance.now() - (cards.get(button.closest(".turn")?.id)?.changed ?? -Infinity) < SETTLE_MS;
 
 // Scrolls to something once it is on the page, clear of the box at the bottom.
 const NEXT = ".turn.last > :last-child"; // what comes after a thing is settled
@@ -157,7 +173,7 @@ async function readDesk() {
     stopFollowing ??= follow(refresh, () => Boolean(s.desk?.running || s.desk?.chat?.busy));
   } catch (problem) {
     if (s.phase === "signin") return;
-    if (problem.status === 401) end("Your demo has closed. It stays open for 24 hours. Sign in for a fresh one.");
+    if (problem.status === 401) end("Your demo has closed. It stays open for 24 hours. Sign in for a fresh one.", { keep: true });
     else if (s.phase === "boot") s.bootProblem = explain(problem);
     else {
       // A busy or broken server is a lost connection to the person looking at the page.
@@ -202,12 +218,14 @@ function took(before, desk) {
   for (const id of Object.keys(s.turning)) if (!waiting.has(id)) delete s.turning[id];
 }
 
-function end(words) {
+// `keep`: the demo ran out while somebody was writing, so what they wrote is still there when they are
+// back. Whoever signs out leaves nothing behind for the next person at this computer.
+function end(words, { keep = false } = {}) {
   stopFollowing?.();
   stopFollowing = null;
   clearTimeout(retry);
   const { compose } = s;
-  Object.assign(s, fresh(), { phase: "signin", ended: words, lost: false, compose });
+  Object.assign(s, fresh(), { phase: "signin", ended: words, lost: false, ...(keep && { compose }) });
   announce(words);
   focusOn("#user");
 }
@@ -244,7 +262,7 @@ async function change(where, work, busyKey = where) {
     ok = true;
   } catch (problem) {
     if (!(problem instanceof Problem)) throw problem;
-    if (problem.status === 401 && s.phase === "desk") end("Your demo has closed. It stays open for 24 hours. Sign in for a fresh one.");
+    if (problem.status === 401 && s.phase === "desk") end("Your demo has closed. It stays open for 24 hours. Sign in for a fresh one.", { keep: true });
     else {
       s.problems[where] = explain(problem);
       s.problemCodes[where] = problem.code;
@@ -295,6 +313,7 @@ async function setUp(work) {
   const before = s.desk.setup.stage;
   if (!(await change("setup", work)) || !s.desk?.setup) return;
   s.way = null;
+  s.previewFrom = null;
   s.team = {};
   s.open = {};
   if (s.desk.setup.stage === before) return render();
@@ -360,10 +379,21 @@ const ACTIONS = {
   job: (id) => run({ job: id }),
   "run-one": (id) => run({ email_id: id }),
   preview(id) {
-    goPage("preview");
+    // On the way in a preview is a look aside: Back returns to the step it was opened from.
+    if (inJourney(s.desk)) {
+      s.previewFrom = { way: s.way, id };
+      s.way = "preview";
+      window.scrollTo(0, 0);
+    } else goPage("preview");
     s.preview = id;
     s.previewItem = 0;
     focusOn("#preview-title");
+  },
+  "preview-back"() {
+    const { way, id } = s.previewFrom;
+    s.way = way;
+    bring(`[data-key="${CSS.escape(`suggested-${id}`)}"]`);
+    focusOn(`[data-act="preview"][data-id="${CSS.escape(id)}"]`);
   },
   "preview-item"(i) {
     s.previewItem = Number(i);
@@ -443,8 +473,15 @@ const ACTIONS = {
     s.compose = { from_name: name, subject, body };
     focusOn("#text");
   },
-  async approve(id) {
-    const { digest, kind } = proposalOf(id);
+  // A yes is to the exact text on the card: its digest comes from the button that was pressed.
+  async approve(id, button, event) {
+    if (event.detail > 1) return; // the second half of a double click is not a yes
+    if (justChanged(button)) {
+      s.problems[id] = "The text has just changed. Read it once more, then press again.";
+      return;
+    }
+    const { digest } = button.dataset;
+    const { kind } = proposalOf(id);
     if (!(await change(id, () => post(`proposals/${part(id)}/approve`, { digest })))) return;
     s.settled[id] = "yes";
     announce(kind === "site_change" ? "Approved. The page is changed." : kind === "post" ? "Published." : "Sent.");
@@ -606,7 +643,7 @@ document.addEventListener("click", (event) => {
   const target = event.target.closest("button[data-act]");
   if (!target || target.getAttribute("aria-disabled") === "true") return;
   const action = ACTIONS[target.dataset.act];
-  if (action) did(action(target.dataset.id));
+  if (action) did(action(target.dataset.id, target, event));
 });
 
 document.addEventListener("submit", (event) => {
