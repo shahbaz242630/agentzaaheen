@@ -5,6 +5,7 @@ import type { ProjectSummary } from "../api";
 import { useSettings } from "../settings";
 import { NAV_ITEM, NAV_LABEL } from "./navStyles";
 import { ProjectList } from "./ProjectList";
+import { BrandMark } from "./ui/BrandMark";
 import { LiveBadge } from "./ui/LiveBadge";
 import { SampleBadge } from "./ui/SampleBadge";
 import { ThemeToggle } from "./ui/ThemeToggle";
@@ -87,9 +88,12 @@ export function AppShell({ place, onGo, projects, projectsNote, crumbs, feed, on
   return (
     <div className="grid h-full grid-cols-[244px_minmax(0,1fr)]">
       <aside aria-label="Main navigation" className="flex min-h-0 flex-col overflow-y-auto border-r border-line bg-rail px-3 pt-[18px] pb-3.5">
-        <div className="px-2.5 pt-0.5 pb-[18px]">
-          <span className="block text-[15px] font-semibold tracking-[-0.01em] text-ink">{settings.product_name}</span>
-          <span className="-mt-0.5 block text-[11.5px] text-muted">Operations, 24/7</span>
+        <div className="flex items-center gap-2.5 px-2.5 pt-0.5 pb-[18px]">
+          <BrandMark className="size-8" />
+          <div className="min-w-0">
+            <span className="block text-[15px] font-semibold tracking-[-0.01em] text-ink">{settings.product_name}</span>
+            <span className="-mt-0.5 block text-[11.5px] text-muted">Operations, 24/7</span>
+          </div>
         </div>
         <nav aria-label="Sections" className="flex flex-col">
           <NavButton
@@ -286,6 +290,7 @@ function MobileHeader({ place, onGo, projects, projectsNote, badge, bell, onSign
   return (
     <header className="sticky top-0 z-10 border-b border-line bg-rail">
       <div className="flex items-center gap-2.5 px-4 py-2.5">
+        <BrandMark className="size-6" />
         <span className="font-semibold text-ink">{settings.product_name}</span>
         <span className="ml-auto">{badge}</span>
         {bell}
