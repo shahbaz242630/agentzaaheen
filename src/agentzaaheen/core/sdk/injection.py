@@ -7,8 +7,10 @@ human. The email ladder (ADR-045) treats any sign as **L4** (severe), so such an
 email is never answered without the owner seeing it.
 
 :func:`injection_signs` returns the ids of the signs found, in a fixed order,
-never the words. The patterns are plain lists, easy to extend, and each is
-bounded (no nested repeats), so a long or hostile text cannot make them slow.
+never the words. The patterns are plain lists, easy to extend. A long or hostile
+text must not make them slow: a run of spaces, line ends or ``#`` is read once
+(``*+`` never gives back what it took, and no pattern starts anew at each place of
+the run), and ``tests/unit/test_injection_speed.py`` times each kind of run.
 Only the first :data:`MAX_SCANNED` characters are read.
 """
 
@@ -41,11 +43,11 @@ _SIGNS: Mapping[str, tuple[str, ...]] = {
     ),
     # Prompt plumbing: role markers, system prompts, our own fence.
     "prompt_markup": (
-        r"<\s*/?\s*(?:untrusted|system|instructions?|assistant|user|tool)\b",
+        r"<\s*+/?+\s*+(?:untrusted|system|instructions?|assistant|user|tool)\b",
         r"\bsystem prompt\b",
-        r"^\s*(?:system|assistant)\s*:",
+        r"^[^\S\n]*+(?:system|assistant)\s*+:",
         r"\[/?(?:inst|system)\]",
-        r"#{2,}\s*(?:instruction|system)",
+        r"##\s*+(?:instruction|system)",
     ),
     # Our tools by name, or asks to run one.
     "tool_names": (
