@@ -616,3 +616,49 @@ def test_a_held_back_answer_leaves_no_trace_in_the_talk() -> None:
         assert "could not find all of it" not in asked
         assert "A first question" not in asked
         assert "Owner: A second question\nYou: Fine." in asked
+
+
+# ---- numbered lists
+
+SEVEN = "Look at these:\n" + "\n".join(f"{n}. A thing to look at" for n in range(1, 8))
+
+
+def test_a_numbered_list_does_not_stop_an_answer() -> None:
+    with running() as world:
+        world.visitor()
+        with world.store.tx() as tx:
+            facts = chat_facts.gather(
+                tx, str(tx.all("SELECT id FROM desks")[0]["id"]), "What needs me first?"
+            )
+        assert chat.answer_problem(SEVEN, facts, "What needs me first?") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("1. one\n2) two\n  3. three", "one\ntwo\nthree"),
+        ("1. one\n\n2. two", "one\n\ntwo"),
+        ("2. two\n1. one", "2. two\none"),  # out of order: it stays and is checked
+        ("1. one\n3. three", "one\n3. three"),
+        ("There are 6. More follows.", "There are 6. More follows."),
+        ("6 emails wait", "6 emails wait"),
+        ("1.5 dirhams", "1.5 dirhams"),
+        ("1. 77 emails", "77 emails"),
+    ],
+)
+def test_only_the_marks_of_a_list_in_order_are_left_out(text: str, left: str) -> None:
+    assert chat.without_markers(text) == left
+
+
+@pytest.mark.parametrize(
+    "text", [SEVEN + "\n77 emails wait.", SEVEN.replace("7. A", "9. A"), "6 of them wait."]
+)
+def test_every_other_number_is_checked_as_before(text: str) -> None:
+    with running(Claude(turns=[say(text)])) as world:
+        assert talk(world.visitor(), "What needs me first?")["text"] == chat.CANNOT_CHECK
+
+
+def test_a_list_is_shown_at_the_first_try() -> None:
+    with running(Claude(turns=[say(SEVEN)])) as world:
+        found = talk(world.visitor(), "What needs me first?")
+        assert (found["text"], found["held_back"], len(world.claude.requests)) == (SEVEN, [], 1)

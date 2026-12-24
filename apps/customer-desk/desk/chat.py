@@ -123,11 +123,11 @@ turn down, edit, change the website or an order, accept a lesson, switch or rese
 asks for one of these, "open" the place where their own click does it, and say so.
 
 "text": short, plain and friendly, in the owner's language (English or Arabic), at most {MAX_ANSWER}
-characters, no formatting. Use only numbers, times, days and prices that stand in the facts, written the
-same way. Count nothing yourself and work out nothing: the facts hold the counts, the times and the costs;
-without one, say it without a number. "used" holds the ids your answer rests on. If the facts do not say
-it, say that you do not know. Say what waits as it is: never say that you sent, approved or changed
-something."""
+characters, no formatting and no numbered list: name at most three things, in plain sentences. Use only
+numbers, times, days and prices that stand in the facts, written the same way. Count nothing yourself and
+work out nothing: the facts hold the counts, the times and the costs; without one, say it without a
+number. "used" holds the ids your answer rests on. If the facts do not say it, say that you do not know.
+Say what waits as it is: never say that you sent, approved or changed something."""
 
 # Words with which a person asks for work now, and the ways a question is still such a wish.
 _WORK = re.compile(
@@ -143,6 +143,7 @@ _CLAIMS = re.compile(
     r"(?:sent|approved|accepted|published|changed|fixed|updated|cancell?ed|refunded|deleted|removed|switched|reset)\b|"
     r"لقد (?:أرسلت|وافقت|غيرت|نشرت)|تم (?:الإرسال|النشر|التغيير)"
 )
+_MARKER = re.compile(r"\s*(\d{1,2})[.)]\s+(?=\S)")
 _MARKUP = re.compile(r"</?\s*untrusted|<\s*/?\s*(?:script|a|img|iframe)\b|\]\(")
 
 
@@ -184,12 +185,29 @@ def asks_for_work(message: str) -> bool:
     return bool(_WORK.search(plain)) and (not question or bool(_PLEASE.search(plain)))
 
 
+def without_markers(text: str) -> str:
+    """The text without the numbers that only count the lines of a list: "1.", "2." and on, in order.
+
+    A number anywhere else, or one out of order at the start of a line, stays and is checked.
+    """
+    lines, expected = [], 1
+    for line in text.split("\n"):
+        found = _MARKER.match(line)
+        if found is not None and int(found[1]) == expected:
+            lines.append(line[found.end() :])
+            expected += 1
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def answer_problem(  # noqa: PLR0911  # one return per check
     text: str, facts: Facts, message: str
 ) -> str | None:
     """Why this answer is not shown, in words the model can act on, or ``None``."""
     ground, plain = f"{facts.text}\n{message}", words.plain_text(text)
-    if len(text) > MAX_ANSWER:
+    whole, text = text, without_markers(text)
+    if len(whole) > MAX_ANSWER:
         return f"the text must have at most {MAX_ANSWER} characters"
     if _MARKUP.search(plain):
         return "the text must be plain, without tags"
