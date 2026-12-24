@@ -32,6 +32,9 @@ from agentzaaheen.core.registry.files import ItemError, read_text
 from agentzaaheen.core.sdk import ModelLevel
 
 Permission = Literal["read", "draft", "act"]
+# When a role usually works, from its job card's "Wakes on" row: every day; every day once the others are
+# done; or only when a person, a chain or another agent asks it.
+Starts = Literal["daily", "last", "asked"]
 
 ROLE_ID = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 REQUIRED = ("ROLE.md", "authority.md")
@@ -49,6 +52,7 @@ _MODEL = re.compile(r"^\|\s*\*\*Model\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
 _TITLE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 _MISSION = re.compile(r"^## Mission\s*\n+(.+?)\s*$", re.MULTILINE)
 _TOOLS = re.compile(r"^\|\s*\*\*Tools\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
+_WAKES = re.compile(r"^\|\s*\*\*Wakes on\*\*\s*\|([^|\n]*)\|", re.MULTILINE)
 TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")  # the gate's own tool-name shape
 MAX_ROLE_TOOLS = 20
 # Packs the system uses itself, never offered or given to a workspace as an agent: the Board reviewer's
@@ -72,6 +76,11 @@ class RolePack:
     def tools(self) -> frozenset[str]:
         """The tools its job card names (none if it names none)."""
         return tools_of(self.files.get("ROLE.md", ""))
+
+    @property
+    def starts(self) -> Starts:
+        """When it usually works, as its job card says."""
+        return starts_of(self.files.get("ROLE.md", ""))
 
 
 @dataclass(frozen=True)
@@ -213,6 +222,19 @@ def tools_of(card: str) -> frozenset[str]:
     words = (w.strip().strip("`").strip() for w in match.group(1).split(","))
     named = sorted(w for w in words if TOOL_NAME.fullmatch(w) and len(w) <= 80)
     return frozenset(named[:MAX_ROLE_TOOLS])
+
+
+def starts_of(card: str) -> Starts:
+    """What a setup suggests for the role: only a suggestion, the person sets the real schedule.
+
+    "Daily, after the team has run" is ``last``; "When it is handed a task" (no "daily") is ``asked``;
+    everything else, a card with no such row included, is ``daily``.
+    """
+    match = _WAKES.search(card)
+    words = match.group(1).strip().lower() if match else ""
+    if "daily" in words:
+        return "last" if "after the team" in words else "daily"
+    return "asked" if words.startswith("when ") else "daily"
 
 
 def _first(pattern: re.Pattern[str], text: str, default: str) -> str:

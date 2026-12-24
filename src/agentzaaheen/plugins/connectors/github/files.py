@@ -41,14 +41,13 @@ from pydantic import ValidationError
 from agentzaaheen.core.sdk import (
     MAX_CODE_BYTES,
     MAX_FILE_BYTES,
-    MAX_FILE_CHARS,
     MAX_LANGUAGES,
     MAX_MANIFEST_BYTES,
     MAX_PATHS,
-    MAX_TOTAL_CHARS,
     REPO_PATTERN,
     JsonReader,
     Language,
+    ReadingRoom,
     RepoBundle,
     RepoFile,
     RepoProfile,
@@ -108,16 +107,14 @@ class GitHubFiles:
 
     async def _read(self, paths: list[str], branch: str) -> list[RepoFile]:
         files: list[RepoFile] = []
-        room = MAX_TOTAL_CHARS
+        room = ReadingRoom()
         for path in paths:
-            if room <= 0:
-                break
+            if room.left(path) <= 0:
+                continue  # no room left for this kind of file
             text = await _text(self._http, self._repo, path, branch)
             if text is None:
                 continue  # not text (an image, a binary): skipped, not guessed
-            keep = min(MAX_FILE_CHARS, room)
-            files.append(RepoFile(path=path, text=text[:keep], cut=len(text) > keep))
-            room -= min(len(text), keep)
+            files.append(room.take(path, text))
         return files
 
 

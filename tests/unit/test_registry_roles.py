@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agentzaaheen.core.registry.roles import LINE_LIMITS, load_roles, version_of
+from agentzaaheen.core.registry.roles import LINE_LIMITS, load_roles, starts_of, version_of
 from agentzaaheen.core.sdk import ModelLevel
 
 CARD = """# Monitoring
@@ -180,3 +180,18 @@ def test_a_card_without_a_tools_row_names_no_tools(tmp_path: Path) -> None:
 def test_at_most_twenty_tools_are_read_from_a_card(tmp_path: Path) -> None:
     pack(tmp_path, "research", tools=", ".join(f"t.n{n:02d}" for n in range(30)))
     assert len(load_roles(tmp_path).packs[0].tools) == 20
+
+
+@pytest.mark.parametrize(
+    ("row", "starts"),
+    [
+        ("| **Wakes on** | Daily |", "daily"),
+        ("| **Wakes on** | When new messages arrive, and daily |", "daily"),
+        ("| **Wakes on** | Each new pull request |", "daily"),
+        ("| **Wakes on** | Daily, after the team has run; at once on an outage |", "last"),
+        ("| **Wakes on** | When somebody hands it a small task |", "asked"),
+        ("", "daily"),
+    ],
+)
+def test_when_a_role_usually_starts_comes_from_its_card(row: str, starts: str) -> None:
+    assert starts_of(f"# Any role\n\n| | |\n|---|---|\n{row}\n") == starts

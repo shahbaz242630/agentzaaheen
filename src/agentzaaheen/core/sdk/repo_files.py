@@ -14,6 +14,8 @@ through the Folder Bridge later, ADR-040):
   ``.env`` files, databases, backups, vendored folders).
 - :func:`pick_files`: which files the scout reads, in order, within
   :data:`MAX_FILES`.
+- :class:`ReadingRoom`: how much of each is kept. What the product is stands
+  in its documents, so they get more room than code does.
 - :func:`pick_documents`: which files say what the product is, for the
   project's knowledge (code picks them; nobody writes a list by hand).
 """
@@ -29,15 +31,17 @@ from typing import Annotated
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from agentzaaheen.core.sdk.code import REPO_PATTERN
-from agentzaaheen.core.sdk.docs import is_doc
+from agentzaaheen.core.sdk.docs import doc_words, is_doc
 
 _BRANCH = r"^[A-Za-z0-9._/-]{1,255}$"  # as in RepoHealth
 _PLAIN = re.compile(r"[^\x00-\x1f\x7f\\]{1,400}")
 
 MAX_PATHS = 5000  # paths kept in a bundle; more are counted, not listed
 MAX_FILES = 20  # files read
-MAX_FILE_CHARS = 3000  # characters kept from one file, so several fit
-MAX_TOTAL_CHARS = 16000  # characters kept from all files (about 4k tokens; the path list is extra)
+MAX_FILE_CHARS = 2000  # characters kept from one code or settings file, so several fit
+MAX_DOC_CHARS = 5000  # characters kept from one document: the product often comes after the contents
+MAX_DOCS_CHARS = 11000  # characters kept from all documents, so the code is always read too
+MAX_TOTAL_CHARS = 18000  # characters kept from all files (about 4.5k tokens; the path list is extra)
 MAX_FILE_BYTES = 200_000  # larger files are not read at all
 
 # ADR-040: secrets are refused by default, not just hidden. Matched against the file name.
@@ -51,7 +55,8 @@ _SECRET_FOLDERS = frozenset(
     {".git", ".ssh", ".aws", ".gnupg", "secrets", "keys", "certs", "node_modules", ".venv", "venv"}
 )
 
-# The order the scout reads in: what the project says it is, what it is built from, files whose names point
+# The order the scout reads in: what the project says it is (the README, then its product documents: a README
+# is often only how to start the code), what it is built from, files whose names point
 # to money or measuring (where the business roles are decided), how it ships, and last the guides for people
 # who change the code: they are long and say little about the product.
 _ABOUT = ("README", "README.*")
@@ -71,6 +76,7 @@ _MANIFEST_DEPTH = 2  # a manifest counts up to two folders down (apps/web/packag
 _FIRST_MANIFESTS = 3  # read before the rest, so a project of many packages leaves room for its other files
 _MAX_WORKFLOWS = 4
 _MAX_SIGNALS = 6
+_MAX_PRODUCT_DOCS = 3  # product documents read besides the README
 
 MAX_DOCUMENTS = 12  # product documents picked for a project's knowledge
 # Files whose names say they describe the product, wherever they are.
@@ -137,7 +143,7 @@ class RepoFile(_Shape):
     """One file the scout reads. ``text`` is untrusted; ``cut`` says the end was left off."""
 
     path: PlainPath
-    text: str = Field(max_length=MAX_FILE_CHARS)
+    text: str = Field(max_length=MAX_DOC_CHARS)
     cut: bool
 
 
@@ -177,6 +183,34 @@ class RepoBundle(_Shape):
         return tuple(p for p in cited if p not in listed)
 
 
+class ReadingRoom:
+    """How much of each file the scout keeps: a cap per file, per kind (document or code) and in all."""
+
+    def __init__(self) -> None:
+        self._room = MAX_TOTAL_CHARS
+        self._docs = MAX_DOCS_CHARS
+
+    def left(self, path: str) -> int:
+        """Characters the file at ``path`` may still take; ``0``: do not read it."""
+        if _is_text_doc(path):
+            return min(MAX_DOC_CHARS, self._docs, self._room)
+        return min(MAX_FILE_CHARS, self._room)
+
+    def take(self, path: str, text: str) -> RepoFile:
+        """The start of the file, as much as there is room for (a website page: its words only)."""
+        words = doc_words(path, text)
+        keep = self.left(path)
+        kept = words[:keep]
+        self._room -= len(kept)
+        if _is_text_doc(path):
+            self._docs -= len(kept)
+        return RepoFile(path=path, text=kept, cut=len(words) > keep)
+
+
+def _is_text_doc(path: str) -> bool:
+    return is_doc(path) or _named(path, _ABOUT)
+
+
 def is_secret_path(path: str) -> bool:
     """True if the file is never read or listed: a key, an ``.env`` file, a database, a vendored folder."""
     parts = PurePosixPath(path).parts
@@ -198,6 +232,7 @@ def pick_files(paths: Sequence[str]) -> list[str]:
                 picked.append(path)
 
     take(p for p in by_depth if p.count("/") == 0 and _named(p, _ABOUT))
+    take((p for p in pick_documents(paths) if p not in picked), _MAX_PRODUCT_DOCS)
     manifests = [p for p in by_depth if p.count("/") <= _MANIFEST_DEPTH and _named(p, _MANIFESTS)]
     take(manifests, _FIRST_MANIFESTS)
     take(

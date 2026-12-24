@@ -241,6 +241,8 @@ export const RoleChoice = z.strictObject({
   mission: z.string(),
   permission: z.enum(["read", "draft", "act"]),
   tools: z.array(z.string()).max(20), // what its job card names (F15); only these can ever be used
+  // When it usually works, from its job card ("last": after the others; "asked": only when asked).
+  starts: z.enum(["daily", "last", "asked"]).optional(),
 });
 export type RoleChoice = z.infer<typeof RoleChoice>;
 
@@ -1266,6 +1268,8 @@ export const ScoutView = z
     finished_at: time.nullable(),
     reason: code.nullable(),
     report: ScoutReport.nullable(),
+    // Which try the model is on while it thinks.
+    attempt: z.number().int().positive().nullable().optional(),
   })
   // Advice is shown only from a finished run; a run that is not done never carries any.
   .refine(({ state, report }) => (state === "done") === (report !== null), {

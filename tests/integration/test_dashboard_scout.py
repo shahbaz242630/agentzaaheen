@@ -299,6 +299,28 @@ def test_a_refused_ask_starts_nothing(verdict: ScoutVerdict, said: Asked) -> Non
     assert control.runs == {}
 
 
+def test_the_page_can_say_which_try_the_model_is_on() -> None:
+    control = Control()
+    seen: list[int | None] = []
+
+    class Watched(Model):
+        """Notes which try the scout says it is on, each time it is asked."""
+
+        async def chat(
+            self, messages: Sequence[Mapping[str, str]], *, max_tokens: int, temperature: float
+        ) -> str:
+            (run_id,) = control.runs
+            seen.extend([lab.laptop.attempt(run_id), lab.laptop.attempt(uuid4())])
+            return await super().chat(messages, max_tokens=max_tokens, temperature=temperature)
+
+    lab = scout(control, Watched(["not json", GOOD]))
+    ask_and_wait(lab)
+    assert only(control)["state"] == "done"
+    assert seen == [1, None, 2, None]
+    (run_id,) = control.runs
+    assert lab.laptop.attempt(run_id) is None  # finished: nothing to say
+
+
 def test_runs_in_two_workspaces_take_turns_on_the_model() -> None:
     control, model = Control(), Model()
     lab = scout(control, model, repos={"shop": REPO, "cafe": REPO})

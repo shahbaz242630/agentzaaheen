@@ -10,13 +10,14 @@ from pydantic import ValidationError
 from agentzaaheen.core.sdk import (
     MAX_FILE_CHARS,
     MAX_TOTAL_CHARS,
+    ReadingRoom,
     RepoBundle,
     RepoFile,
     is_secret_path,
     pick_documents,
     pick_files,
 )
-from agentzaaheen.core.sdk.repo_files import MAX_DOCUMENTS
+from agentzaaheen.core.sdk.repo_files import MAX_DOC_CHARS, MAX_DOCS_CHARS, MAX_DOCUMENTS
 
 NOW = datetime(2026, 10, 24, 9, 0, tzinfo=UTC)
 
@@ -110,7 +111,7 @@ def test_a_bundle_says_which_cited_paths_do_not_exist() -> None:
         {"total_files": 1},
         {"files": (RepoFile(path="other.md", text="", cut=False),)},
         {"paths": ("README.md", ".env"), "total_files": 2},
-        {"files": tuple(RepoFile(path="README.md", text="x" * MAX_FILE_CHARS, cut=True) for _ in range(6))},
+        {"files": tuple(RepoFile(path="README.md", text="x" * MAX_FILE_CHARS, cut=True) for _ in range(10))},
         {"files": (RepoFile.model_construct(path="README.md", text="x" * (MAX_TOTAL_CHARS + 1), cut=False),)},
         {"read_at": datetime(2026, 10, 24, 9, 0)},  # noqa: DTZ001  # a naive time on purpose
     ],
@@ -172,3 +173,37 @@ def test_a_websites_home_page_comes_first_and_empty_or_copied_pages_are_left_out
         "docs/audits/brd-coverage.md", "docs/plans/product.md", "My skills folder/platform-guide.md",
     ]  # fmt: skip
     assert pick_documents([*left_out, *reversed(telling)]) == tuple(telling)
+
+
+# ---- what the scout reads first, and how much of it
+
+
+def test_the_scout_reads_the_product_documents_right_after_the_readme() -> None:
+    paths = [
+        "package.json", "Shop_BRD_v1.0.md", "README.md", "docs/pricing.md", "docs/faq.md", "docs/vision.md",
+        "docs/handoffs/product.md", "secrets/product.md", "src/billing.ts",
+    ]  # fmt: skip
+    assert pick_files(paths) == [
+        "README.md", "Shop_BRD_v1.0.md", "docs/faq.md", "docs/pricing.md", "package.json", "src/billing.ts",
+    ]  # fmt: skip
+
+
+def test_documents_get_more_room_than_code_but_never_all_of_it() -> None:
+    room = ReadingRoom()
+    long = "w" * 50_000
+    kept = [room.take(p, long) for p in ("README.md", "brief.md", "faq.md")]
+    assert [len(f.text) for f in kept] == [MAX_DOC_CHARS, MAX_DOC_CHARS, MAX_DOCS_CHARS - 2 * MAX_DOC_CHARS]
+    assert all(f.cut for f in kept)
+    assert room.left("vision.md") == 0
+    code = []
+    while room.left("src/a.ts") > 0:
+        code.append(room.take("src/a.ts", long))
+    assert len(code[0].text) == MAX_FILE_CHARS
+    assert sum(len(f.text) for f in [*kept, *code]) == MAX_TOTAL_CHARS
+
+
+def test_a_website_page_is_read_as_words_not_code() -> None:
+    page = "---\nimport Hero from './Hero.astro';\n---\n<h1>Meal plans</h1>\n<p>For busy families.</p>"
+    kept = ReadingRoom().take("site/src/pages/index.astro", page)
+    assert kept.text == "# Meal plans\n\nFor busy families."
+    assert not kept.cut

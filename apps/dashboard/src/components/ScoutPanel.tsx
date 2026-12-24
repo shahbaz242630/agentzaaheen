@@ -8,13 +8,13 @@ import { ProjectSetup, ServicesFound } from "./ProjectSetup";
 import { BTN, BTN_PRIMARY, FIELD } from "./ui/AgentsKit";
 import { Panel } from "./ui/Panel";
 
-// How often the page asks how a running scout is doing. A run takes about 5 minutes on the server's CPU.
+// How often the page asks how a running scout is doing.
 export const POLL_MS = 5000;
 const LIBRARY_SHOWN = 8;
 
 const STAGE: Record<string, string> = {
   reading: "Reading the repository (read-only)…",
-  thinking: "The local model is thinking. This takes about 5 minutes on the server.",
+  thinking: "The local model is thinking. Without a graphics card one try takes about 10 to 15 minutes.",
   checking: "Code is checking the model's answer…",
 };
 
@@ -34,9 +34,11 @@ const REASON: Record<string, string> = {
     "The model's answer did not pass the checks, so code refused it, told the model why and asked twice more. Nothing was guessed.",
   "run.stop_all": "A stop switch is on for all agents, so the scout did not run.",
   "run.workspace_frozen": "A stop switch is on for this project, so the scout did not run.",
-  "run.time_budget": "The scout ran out of time (25 minutes). Please try again.",
+  "run.time_budget": "The scout ran out of time (45 minutes). Please try again.",
   "run.start_not_written": "The database did not answer. Is it running?",
   "scout.crashed": "The scout stopped on an error it did not expect. The dashboard log says where.",
+  "answer.cut_off":
+    "The model's answer was too long and its end was cut off, three times in a row. Nothing was guessed. Please try again.",
   "scout.interrupted": "The dashboard stopped while the scout was working, so that run was closed.",
   "scout.unreadable": "The saved advice no longer reads as advice (it was saved by an older version).",
   "source.unavailable": "GitHub or the model did not answer in time. Please try again in a few minutes.",
@@ -214,6 +216,8 @@ export function ScoutPanel({ slug, name, roles, given, busy, capMinor = null, on
           <LoaderCircle className="mt-0.5 size-4 shrink-0 text-brand motion-safe:animate-spin" strokeWidth={1.8} aria-hidden="true" />
           <span>
           {STAGE[scout.stage ?? "reading"] ?? STAGE.reading}
+          {(scout.attempt ?? 1) > 1 &&
+            ` This is try ${String(scout.attempt)} of 3: code refused the answer before it and told the model why.`}
           {scout.started_at !== null && ` Started ${ago(scout.started_at)}.`} You can leave this page; the scout keeps
           going.
           </span>

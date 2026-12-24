@@ -29,7 +29,7 @@ from agentzaaheen.core.sdk import get_logger, say
 from agentzaaheen.core.store import Database, ScoutRun, ScoutRuns, WorkspaceRow
 from agentzaaheen.core.store.scout import Stage
 
-STALE_AFTER = timedelta(minutes=30)  # a CPU scout run takes about 5 minutes; 30 means it stopped
+STALE_AFTER = timedelta(minutes=60)  # a run may take 45 minutes (its time budget); 60 means it stopped
 
 
 class ScoutVerdict(StrEnum):

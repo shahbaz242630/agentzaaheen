@@ -76,6 +76,13 @@ def kept_id(blob_id: str) -> str:
     return hashlib.sha1(f"cut {CUT_VERSION}\0{blob_id}".encode(), usedforsecurity=False).hexdigest()
 
 
+def doc_words(path: str, text: str) -> str:
+    """The document's words in reading order, for a reader with little room (a page without its code)."""
+    if not path.lower().endswith(".astro"):
+        return text
+    return re.sub(r"\n\s*\n+", "\n\n", _astro_text(text)).strip()
+
+
 def doc_pieces(path: str, text: str) -> list[DocPiece]:
     """``text`` (the file at ``path``) as titled passages, in order; none if it holds no words."""
     plain = _astro_text(text) if path.lower().endswith(".astro") else _markdown_text(text)

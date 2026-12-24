@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SetupOut } from "../api";
-import { ProjectSetup, ServicesFound, usualTask } from "./ProjectSetup";
+import { ProjectSetup, ServicesFound, firstPlans, usualTask } from "./ProjectSetup";
 
 const SETUP = "/api/workspaces/sage/setup";
 const OPEN: SetupOut = {
@@ -54,6 +54,25 @@ function show(extra: Partial<Parameters<typeof ProjectSetup>[0]> = {}) {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("when each agent works, before anyone changes it", () => {
+  const picked = (id: string, starts?: "daily" | "last" | "asked") => ({ id, title: id, mission: "Work.", ...(starts && { starts }) });
+
+  it("starts them one after another, the one that reads the others last, and waits for a task where the job does", () => {
+    const plans = firstPlans([picked("boss", "last"), picked("dev", "asked"), picked("writer", "daily"), picked("own-role")]);
+    expect(Object.entries(plans).map(([id, p]) => [id, p.byItself, p.time])).toEqual([
+      ["boss", true, "20:40"],
+      ["dev", false, "20:00"],
+      ["writer", true, "20:00"],
+      ["own-role", true, "20:20"],
+    ]);
+  });
+
+  it("never runs over into the next day", () => {
+    const plans = firstPlans(Array.from({ length: 30 }, (_, n) => picked(`a${String(n)}`)));
+    expect(plans.a29?.time).toBe("23:40");
+  });
 });
 
 describe("setting a project up with one approval", () => {
