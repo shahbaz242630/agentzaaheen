@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 
 import { PREVIEWS } from "../web/js/previews.js";
-import { PROBLEM, canTeach, explain, fact, gist, greeting, howMany, isLong, jobs, modelWords, money, person, plain, reasonsOf, seconds, stepDetail, typingNotice, unCode, waitingItems, when } from "../web/js/words.js";
+import { PROBLEM, canTeach, explain, fact, gist, greeting, howMany, isLong, jobs, modelWords, money, notYet, person, plain, reasonsOf, seconds, stepDetail, typingNotice, unCode, waitingItems, when } from "../web/js/words.js";
 import { createMock } from "./mock_server.mjs";
 
 const WEB = new URL("../web/", import.meta.url);
@@ -24,7 +24,7 @@ test("the page never turns text into HTML, and asks for nothing from outside", a
 });
 
 test("every error code of the contract has its own words", () => {
-  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "proposal.fixed", "file.too_large", "file.type", "file.not_text", "file.not_csv", "file.empty", "file.name", "file.too_many", "file.unknown", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "setup.no_files", "setup.not_scouted", "setup.no_team", "setup.unfinished", "area.off", "connection.off", "connection.not_here", "connection.own_file", "chat.busy", "chat.too_long", "chat.model", "secret.missing", "login.many", "limit.visitor", "email.not_waiting", "file.too_many_lines", "request.invalid", "repository.address", "repository.unknown", "repository.too_large", "repository.unavailable", "request.too_many", "server.error"])
+  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "proposal.fixed", "file.too_large", "file.type", "file.not_text", "file.not_csv", "file.empty", "file.name", "file.too_many", "file.unknown", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "setup.no_files", "setup.not_scouted", "setup.no_team", "setup.unfinished", "area.off", "connection.off", "connection.not_here", "connection.own_file", "chat.busy", "chat.too_long", "chat.model", "secret.missing", "login.many", "limit.visitor", "email.not_waiting", "file.too_many_lines", "file.too_often", "file.busy", "request.invalid", "repository.address", "repository.unknown", "repository.too_large", "repository.unavailable", "request.too_many", "server.error"])
     assert.equal(explain({ status: 400, code }), PROBLEM[code]);
   assert.match(explain({ status: 422, code: "something.new" }), /was not accepted/);
   assert.match(explain({ status: 400, code: "request.header" }), /Reload the page/);
@@ -87,6 +87,9 @@ test("senders, sums and open-ended fields read well", () => {
   assert.deepEqual([4, 8, 13, 20].map((hour) => greeting(new Date(2026, 11, 24, hour))), ["Good evening", "Good morning", "Good afternoon", "Good evening"]);
   assert.deepEqual(reasonsOf({ why: ["Rule: words about money.", "It asks you to pay into a new account."] }), ["It asks you to pay into a new account."]);
   assert.equal(howMany([{ yes: true }, { yes: true }, {}]), "Two things wait for your yes, and one I left to you.");
+  assert.match(notYet([{ label: "being_built" }]), /^We are building these parts now.*sample business/);
+  assert.match(notYet([{ label: "being_built" }, { label: "planned" }]), /^These parts are in progress or coming next/);
+  assert.match(notYet([]), /^The parts that work in this demo/);
   assert.equal(howMany([{}]), "Nothing needs your yes, and one I left to you.");
   assert.equal(isLong("x".repeat(900)), true);
   assert.equal(when("not a date"), "");

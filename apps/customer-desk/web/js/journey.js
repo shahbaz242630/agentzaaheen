@@ -5,7 +5,7 @@ import { filesPart } from "./pages.js";
 import { button, fold, problem, say, steps, tag, themeButton } from "./parts.js";
 import { previewPage } from "./previews.js";
 import { boardPart, connectionsPart, suggestedRows, teamSwitches } from "./team.js";
-import { modelWords, plain, unCode } from "./words.js";
+import { modelWords, notYet, plain, unCode } from "./words.js";
 
 export function screenOf(s) {
   const stage = s.desk.setup?.stage;
@@ -90,7 +90,7 @@ const SCREENS = {
         second: button("quiet", "way", "Choose a team anyway", { id: "team" }),
         body: [
           would.length > 0 ? [h("h2.lead-in", { key: "would-title" }, "What I would do for it"), h("ul.card.suggested", { key: "would" }, would)] : seen,
-          say("no-area", h("p", null, plain(result.no_working_area))),
+          say("no-area", h("p", null, notYet(s.desk.setup.suggested ?? []))),
           would.length > 0 && fold(s, "seen", "What else I found", seen),
           how(s, scout),
         ],

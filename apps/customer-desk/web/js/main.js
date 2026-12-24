@@ -20,6 +20,7 @@ const fresh = () => ({
   previewFrom: null, // the step of the way in a preview was opened from
   previewItem: 0,
   ask: { topic: "", repository: "" },
+  keptFile: null, // the chosen file, when the server was too busy to read it
   fileText: {}, // file id -> its text, while it is open
   way: null, // how far the visitor is inside a stage of the way in
   chat: { text: "", model: null },
@@ -336,7 +337,11 @@ async function ask(words) {
 
 async function addFile(file) {
   if (!file) return;
-  await change("files", () => upload(`files?name=${part(file.name)}`, file));
+  const ok = await change("files", () => upload(`files?name=${part(file.name)}`, file));
+  if (s.phase !== "desk") return;
+  s.keptFile = !ok && s.problemCodes.files === "file.busy" ? file : null;
+  if (s.keptFile) focusOn('[data-act="file-again"]');
+  render();
 }
 
 const ACTIONS = {
@@ -415,7 +420,11 @@ const ACTIONS = {
     focusOn("#ask");
     render();
   },
-  "sample-file": () => change("files", () => post("files/sample")),
+  "sample-file"() {
+    s.keptFile = null;
+    return change("files", () => post("files/sample"));
+  },
+  "file-again": () => addFile(s.keptFile),
   "file-remove": (id) => change(id, () => post(`files/${part(id)}/remove`)),
   async "file-open"(id) {
     if (s.fileText[id] !== undefined) {

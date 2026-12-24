@@ -31,6 +31,8 @@ export const PROBLEM = {
   "file.name": "That file name cannot be used.",
   "file.too_many_lines": "That file has more than 2,000 lines. Send a shorter one.",
   "file.too_many": "Five files is the most. Remove one first.",
+  "file.too_often": "That is as many files as one network may send in an hour. Try again later.",
+  "file.busy": "Other files are being read right now. Try again in a moment.",
   "file.unknown": "That file is not here any more.",
   "setup.no_files": "Upload a file first, or use the sample business.",
   "setup.not_scouted": "Let the agent look at your business first.",
@@ -296,6 +298,16 @@ export function proposals(desk) {
     ...(desk.website?.findings ?? []).filter((one) => one.state === "waiting" && one.proposal).map((one) => one.proposal),
     ...(desk.content?.proposal ? [desk.content.proposal] : []),
   ];
+}
+
+// For a business the demo has no working area for: what holds me back, then what I can do now.
+export function notYet(suggested) {
+  const why = suggested.length === 0
+    ? "The parts that work in this demo are for customers, a website, posts and reports, so I cannot start on this yet."
+    : suggested.every((one) => one.label === "being_built")
+      ? "We are building these parts now, so I cannot start on them yet."
+      : "These parts are in progress or coming next, so I cannot start on them yet.";
+  return `${why} What already works, I can show you with our sample business, Desert Rose Trading.`;
 }
 
 export const kilobytes = (size) => (size < 1024 ? `${size} bytes` : `${(size / 1024).toFixed(1)} KB`);

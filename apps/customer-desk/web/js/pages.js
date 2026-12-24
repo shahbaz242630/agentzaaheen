@@ -117,6 +117,8 @@ export function filesPart(s, { sample = true } = {}) {
       h("input.sr", { domId: "upload", type: "file", accept: ".txt,.md,.csv", disabled: full, act: "upload", value: "" }),
     ),
     problem(s, "files"),
+    // The server was busy, not the file wrong: it is still here, and one press sends it again.
+    s.keptFile && h("div.act", { key: "again" }, button("quiet.strong", "file-again", s.busy.files ? "One moment…" : `Try again with ${s.keptFile.name}`, { off: s.busy.files })),
     desk.files.length > 0 &&
       h(
         "ul.card.files",

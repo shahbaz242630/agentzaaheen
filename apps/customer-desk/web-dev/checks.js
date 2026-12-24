@@ -173,6 +173,17 @@ async (shared) => {
     await page.click('.write [type="submit"]');
     check((await text(".write [role=alert]")).includes("Shorten"), "over 2,000 characters is refused in words");
 
+    // Files: too often is said; when the server is busy the chosen file is kept, and sent on one press.
+    await open("files");
+    const choose = () => page.setInputFiles("#upload", { name: "kept.txt", mimeType: "text/plain", buffer: Buffer.from("Our lamps are made by hand.") });
+    check((await refuse("**/api/files?**", "file.too_often", choose)).includes("in an hour") && (await page.locator('[data-act="file-again"]').count()) === 0, "file.too_often in words");
+    check((await refuse("**/api/files?**", "file.busy", choose)).includes("in a moment"), "file.busy in words");
+    await page.waitForSelector('[data-act="file-again"]');
+    await shot("file-busy");
+    await page.click('[data-act="file-again"]');
+    await page.waitForSelector('.files:has-text("kept.txt")');
+    check((await page.locator('[data-act="file-again"]').count()) === 0 && (await page.locator("main .trouble").count()) === 0, "file.busy: Try again sends the same file, and the message goes");
+
     // Limits, and busy.
     for (const code of ["limit.desk", "limit.visitor", "limit.day", "limit.total", "run.busy"]) {
       await enter();
