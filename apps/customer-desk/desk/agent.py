@@ -172,6 +172,7 @@ class _Work:
     micro: int = 0
     earlier: float = 0.0  # seconds spent on it in an earlier try
     asked: bool = False  # the owner asked for this reply
+    thanks: bool = False  # a cleared thank-you that asks nothing: it may end without a reply
     facts: list[Fact] = field(default_factory=list)
     orders: list[Order] = field(default_factory=list)
     lookups: int = 0
@@ -324,7 +325,11 @@ class Agent:
         how = "fixed rules alone settled it" if settled else "fixed rules and the AI"
         if second:
             how = "a fixed rule saw a money word, and the AI did not clear it"
-            if verdict is not None and rules.ordinary(verdict):
+            if verdict is not None and not rules.ordinary(verdict):
+                said = f"{verdict.mail_class.value}, {verdict.category}, {verdict.confidence:.0%} sure"
+                why.append(f"The AI read it as {said}: not enough to bring it down.")
+            elif verdict is not None:
+                work.thanks = rules.only_thanks(email, verdict)
                 triage = replace(triage, mail_class=MailClass.L3, category=verdict.category)
                 how = "a fixed rule saw a money word, but the AI is sure it is an ordinary question"
                 why.append("So it is high priority instead of severe, and may get a draft for your yes.")
@@ -432,7 +437,7 @@ class Agent:
 
     def _leave(self, work: _Work, turn: Nothing | Owner, *, urgent: bool) -> Result:
         reason = cleaned(turn.reason)[:_SHORT]
-        if isinstance(turn, Nothing) and not urgent:
+        if isinstance(turn, Nothing) and (work.thanks or not urgent):
             return self._end(work, "no_reply", "decide", "Nobody needs to answer this.", "agent", reason)
         return self._end(work, "needs_owner", "decide", "This needs you.", "agent", reason)
 

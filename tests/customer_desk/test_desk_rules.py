@@ -91,7 +91,7 @@ def test_an_unproven_sender_an_attachment_or_another_reply_address_gets_no_secon
 @pytest.mark.parametrize(
     "answer",
     [
-        sort_as("L2", "how_to", 0.89),
+        sort_as("L2", "how_to", 0.79),
         sort_as("L3", "how_to", 0.99),
         sort_as("L4", "money", 0.99),
         sort_as("L1", "billing", 0.99),
@@ -115,6 +115,38 @@ def test_without_money_for_a_second_look_it_stays_severe(monkeypatch: pytest.Mon
     with running() as world:
         email = handled(world, world.visitor(), CHARGE)
         assert (email["level"], email["state"]) == ("L4", "needs_owner")
+
+
+NOTHING = {"next": "nothing", "reason": "a thank-you"}
+CARD = "It arrived, and the card with it made my day. Thank you!"
+
+
+@pytest.mark.parametrize(
+    ("body", "category", "state"),
+    [
+        (CARD, "thanks", "no_reply"),
+        (CARD + " Can I order two more?", "thanks", "needs_owner"),
+        (CARD, "feedback", "needs_owner"),
+        (CHARGE, "how_to", "needs_owner"),
+    ],
+)
+def test_only_a_thank_you_that_asks_nothing_may_end_without_a_reply(
+    body: str, category: str, state: str
+) -> None:
+    with running(Claude(sort=sort_as("L1", category, 0.8), turns=[NOTHING])) as world:
+        email = handled(world, world.visitor(), body)
+        assert (email["level"], email["state"]) == ("L3", state)
+
+
+def test_an_urgent_thank_you_without_a_money_word_still_goes_to_the_owner() -> None:
+    with running(Claude(sort=sort_as("L3", "thanks", 0.99), turns=[NOTHING])) as world:
+        assert handled(world, world.visitor(), "Thank you so much for the lamp!")["state"] == "needs_owner"
+
+
+def test_the_card_says_what_the_ai_answered_when_that_was_not_enough() -> None:
+    with running(Claude(sort=sort_as("L2", "billing", 0.95))) as world:
+        why = handled(world, world.visitor(), CHARGE)["why"]
+        assert why[-1] == "The AI read it as L2, billing, 95% sure: not enough to bring it down."
 
 
 def ask(me: Visitor, email: dict[str, Any]) -> httpx.Response:

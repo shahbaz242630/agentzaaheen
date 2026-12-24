@@ -6,7 +6,8 @@ shop. So when that word is the *only* severe sign, the sender is proven, and not
 text is about paying, getting money back, bank details or harm (:data:`_SERIOUS`), the model
 may read it. Only if it is sure (:data:`SURE`) that it is an ordinary email of a harmless kind
 does it go on, as **L3**: high priority, with a draft, and still nothing without the owner's
-yes. In any other case, a failed answer included, it stays L4.
+yes. The one that needs no draft is a thank-you that asks nothing (:func:`only_thanks`). In any
+other case, a failed answer included, it stays L4.
 
 **Prepare a reply.** The owner may ask for a draft on an email that was left to them. Never on
 one that gives orders to an AI, whose sender could not be proven, or that holds a card or
@@ -23,7 +24,7 @@ from desk import seed
 from desk.store import Row
 from desk.words import plain_text
 
-SURE = 0.9
+SURE = 0.8  # the platform's own floor for any answer is 0.7
 _MONEY_WORD = "severe.money"
 _HARMLESS = frozenset({"how_to", "thanks", "feedback", "sales", "other"})
 # Money that moves, or was moved, or somebody hurt: never a second look.
@@ -69,6 +70,12 @@ def ordinary(answer: ModelVerdict) -> bool:
     """Whether the model is sure that it read an ordinary email of a harmless kind."""
     low = answer.mail_class.rank <= MailClass.L2.rank
     return low and answer.confidence >= SURE and answer.category in _HARMLESS
+
+
+def only_thanks(email: Row, answer: ModelVerdict) -> bool:
+    """Whether a cleared email is a thank-you that asks nothing, so nobody has to answer it."""
+    text = plain_text(f"{email['subject']}\n{email['body']}")
+    return answer.category == "thanks" and not {"?", "؟"} & set(text)
 
 
 def may_prepare(email: Row) -> bool:
