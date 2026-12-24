@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from starlette.types import ASGIApp
 
 from agentzaaheen.core.sdk.injection import injection_signs
-from desk import approvals, chat, files, lessons, platform, rules, seed, setup, site, view
+from desk import approvals, chat, files, lessons, platform, repository, rules, seed, setup, site, view
 from desk.agent import Agent
 from desk.config import SecretMissingError, Settings, read_login
 from desk.content import Writer
@@ -37,6 +37,7 @@ from desk.host import ModelHost, host_for
 from desk.limits import LIMIT_UNAVAILABLE, Budget, Counter, LimitError, total_micro
 from desk.log import note
 from desk.model import Model
+from desk.repository import Repositories
 from desk.runner import BusyError, Runner
 from desk.scout import Scout
 from desk.sessions import COOKIE, Desks, DesksFullError, Login, login_ok
@@ -49,6 +50,7 @@ EVENT_POLL_SECONDS = 0.4
 EVENT_BEAT_SECONDS = 15.0
 EVENT_STREAM_SECONDS = 600.0  # then the page's EventSource connects again
 STREAMS_PER_DESK = 6
+REPOSITORIES_PER_HOUR = 5  # one desk
 
 # Windows may give .js as text/plain, which browsers refuse together with "nosniff".
 mimetypes.add_type("text/javascript", ".js")
@@ -86,7 +88,14 @@ class RunBody(_Body):
 class StartBody(_Body):
     """What the visitor brings."""
 
-    source: Literal["sample", "files"]
+    source: Literal["sample", "files", "repository"]
+    repository: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _named(self) -> Self:
+        if (self.source == "repository") != (self.repository is not None):
+            raise ValueError("a repository is named exactly when one is brought")
+        return self
 
 
 class TeamBody(_Body):
@@ -155,6 +164,8 @@ class World:
     clock: Callable[[], datetime]
     fake_model: bool
     streams: dict[str, int]
+    repositories: Repositories | None
+    asked: Counter  # how often a desk brought a repository
 
 
 def _of(app: FastAPI) -> World:
@@ -303,22 +314,40 @@ def _allowed(world: World, desk_id: str, jobs: tuple[Job, ...]) -> None:
         raise HTTPException(409, code)
 
 
+async def _repository(world: World, desk_id: str, address: str | None) -> repository.Documents | None:
+    """Read the public repository the visitor named, if they named one."""
+    if address is None:
+        return None
+    name = repository.name_of(address)
+    if world.repositories is None:
+        raise HTTPException(503, "repository.unavailable")
+    if world.asked.wait(desk_id):
+        raise HTTPException(429, "request.too_many")
+    world.asked.add(desk_id)
+    return await world.repositories.read(name)
+
+
 def _setup_routes(app: FastAPI) -> None:
     def scout(world: World, desk_id: str) -> None:
         world.runner.start(desk_id, Plan(("scout",)))
         _touch(world, desk_id)
 
     @app.get("/api/platform")
-    async def whole(mine: Mine) -> dict[str, object]:
+    async def whole(mine: Mine, world: W) -> dict[str, object]:
         del mine
-        return platform.shown()
+        return {**platform.shown(), "repository": world.repositories is not None}
 
     @app.post("/api/setup/start", status_code=202)
     async def start(body: StartBody, mine: Mine, world: W) -> None:
         if world.runner.running(mine):
             raise HTTPException(409, BusyError.code)
         world.model.check(mine)
+        documents = await _repository(world, mine, body.repository)
+        if world.runner.running(mine):  # somebody was faster while GitHub answered
+            raise HTTPException(409, BusyError.code)
         with world.store.tx() as tx:
+            if documents is not None:
+                repository.keep(tx, mine, documents)
             setup.start(tx, mine, body.source, world.clock())
         scout(world, mine)
 
@@ -619,6 +648,10 @@ def _refusals(app: FastAPI) -> None:
     async def not_now(_: Request, exc: setup.SetupError) -> JSONResponse:
         return answer(exc.status, exc.code)
 
+    @app.exception_handler(repository.RepositoryError)
+    async def not_read(_: Request, exc: repository.RepositoryError) -> JSONResponse:
+        return answer(exc.status, exc.code)
+
     @app.exception_handler(files.FileError)
     async def not_taken(_: Request, exc: files.FileError) -> JSONResponse:
         return answer(exc.status, exc.code)
@@ -646,6 +679,7 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
     key: Callable[[], SecretStr] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     host: ModelHost | None = None,
+    github: httpx.AsyncBaseTransport | None = None,
     fake_model: bool = False,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     monotonic: Callable[[], float] = time.monotonic,
@@ -684,6 +718,8 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
             Desks(store, settings, clock), login or partial(read_login, settings),
             Counter(settings.login_tries, settings.login_minutes * 60, monotonic),
             clock, fake_model, {},
+            Repositories(clock, monotonic, github) if settings.public_repositories else None,
+            Counter(REPOSITORIES_PER_HOUR, 3_600.0, monotonic),
         )  # fmt: skip
         app.state.world = world
 

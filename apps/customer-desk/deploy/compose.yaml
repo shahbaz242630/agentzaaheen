@@ -88,7 +88,7 @@ secrets:
 networks:
   inside: # the app and the tunnel only
     internal: true
-  out: # the app calls api.anthropic.com
+  out: # the app calls api.anthropic.com, and api.github.com for a public repository
   tunnel-out: # the tunnel calls Cloudflare
 
 volumes:

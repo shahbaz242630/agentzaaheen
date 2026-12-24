@@ -31,6 +31,8 @@ ENV PATH=/app/.venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 USER 10002:10002
+# The build fails here if a part the app needs did not reach the image.
+RUN python -c "import desk.main"
 EXPOSE 8770
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 \
     CMD ["python", "-m", "desk.main", "--health"]

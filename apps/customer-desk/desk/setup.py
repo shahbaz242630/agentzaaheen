@@ -79,7 +79,8 @@ def start(tx: Tx, desk_id: str, source: str, now: datetime) -> None:
         source,
         desk_id,
     )
-    brought = "the sample business" if source == "sample" else "your files"
+    names = {"sample": "the sample business", "files": "your files"}
+    brought = names.get(source, "a public repository")
     tx.history(desk_id, now, "you", f"You brought {brought}.")
 
 

@@ -38,7 +38,9 @@ from desk.store import Row, Store, Tx, stamp
 
 MAX_CHARS, MAX_ANSWER = 1_000, 1_500
 MAX_SHOWN, MAX_CONTEXT = 60, 10
-STARTERS = ("What needs me first?", "Why did you hold the bank email?", "What did tonight cost?")
+BEFORE = ("What is waiting tonight?", "What will you do tonight?", "Start the night's work")
+AFTER = ("What needs me first?", "Why did you hold the bank email?", "What did tonight cost?")
+_HELD = "Our new bank details"  # the sample email the second question is about
 CANNOT_CHECK = (
     "I wrote an answer, but could not find all of it on your desk, so I will not give it. "
     "Please ask in another way."
@@ -121,8 +123,10 @@ turn down, edit, change the website or an order, accept a lesson, switch or rese
 asks for one of these, "open" the place where their own click does it, and say so.
 
 "text": short, plain and friendly, in the owner's language (English or Arabic), at most {MAX_ANSWER}
-characters, no formatting. Use only numbers, times, days and prices that stand in the facts, written the
-same way. "used" holds the ids your answer rests on. If the facts do not say it, say that you do not know.
+characters, no formatting and no numbered list: name at most three things, in plain sentences. Use only
+numbers, times, days and prices that stand in the facts, written the same way. Count nothing yourself and
+work out nothing: the facts hold the counts, the times and the costs; without one, say it without a
+number. "used" holds the ids your answer rests on. If the facts do not say it, say that you do not know.
 Say what waits as it is: never say that you sent, approved or changed something."""
 
 # Words with which a person asks for work now, and the ways a question is still such a wish.
@@ -131,13 +135,15 @@ _WORK = re.compile(
     r"again|post)\b|شغل|ابدأ|ابدا|افحص|اكتب|تحقق|جهز|رد"
 )
 _PLEASE = re.compile(
-    r"\b(?:please|can you|could you|will you|would you|i want|i need|let's)\b|من فضلك|هل يمكنك|ممكن"
+    r"\bplease\b|\b(?:i want|i need|let's)\b|(?:^|[.,!?]\s*)(?:can|could|will|would) you\b|"
+    r"من فضلك|هل يمكنك|ممكن"
 )
 _CLAIMS = re.compile(
     r"\b(?:i|i've|i have|we|we've|we have)(?: just| now| already)* "
     r"(?:sent|approved|accepted|published|changed|fixed|updated|cancell?ed|refunded|deleted|removed|switched|reset)\b|"
     r"لقد (?:أرسلت|وافقت|غيرت|نشرت)|تم (?:الإرسال|النشر|التغيير)"
 )
+_MARKER = re.compile(r"\s*(\d{1,2})[.)]\s+(?=\S)")
 _MARKUP = re.compile(r"</?\s*untrusted|<\s*/?\s*(?:script|a|img|iframe)\b|\]\(")
 
 
@@ -179,12 +185,29 @@ def asks_for_work(message: str) -> bool:
     return bool(_WORK.search(plain)) and (not question or bool(_PLEASE.search(plain)))
 
 
+def without_markers(text: str) -> str:
+    """The text without the numbers that only count the lines of a list: "1.", "2." and on, in order.
+
+    A number anywhere else, or one out of order at the start of a line, stays and is checked.
+    """
+    lines, expected = [], 1
+    for line in text.split("\n"):
+        found = _MARKER.match(line)
+        if found is not None and int(found[1]) == expected:
+            lines.append(line[found.end() :])
+            expected += 1
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def answer_problem(  # noqa: PLR0911  # one return per check
     text: str, facts: Facts, message: str
 ) -> str | None:
     """Why this answer is not shown, in words the model can act on, or ``None``."""
     ground, plain = f"{facts.text}\n{message}", words.plain_text(text)
-    if len(text) > MAX_ANSWER:
+    whole, text = text, without_markers(text)
+    if len(whole) > MAX_ANSWER:
         return f"the text must have at most {MAX_ANSWER} characters"
     if _MARKUP.search(plain):
         return "the text must be plain, without tags"
@@ -310,6 +333,7 @@ class Chat:
         asked += f"The owner says now:\n{message}"
         talk: list[Mapping[str, str]] = [{"role": "user", "content": asked}]
         micro = 0
+        held: list[str] = []
         for _ in range(2):
             try:
                 reply = await model.ask(
@@ -331,6 +355,8 @@ class Chat:
                 if refused is None:
                     sources = [one.source for name in dict.fromkeys(said.used) if (one := facts.one(name))]
                     return text, sources, self._act(desk_id, said, facts, message), micro
+            held.append(str(refused))
+            self._hold(desk_id, answer_id, held)
             talk += [
                 {"role": "assistant", "content": reply.text[:4_000] or "(empty)"},
                 {
@@ -340,15 +366,24 @@ class Chat:
             ]
         return CANNOT_CHECK, [], None, micro
 
+    def _hold(self, desk_id: str, answer_id: str, reasons: list[str]) -> None:
+        """Keep why a try was not shown, for whoever looks into it."""
+        with self._store.tx() as tx:
+            tx.run(
+                "UPDATE chat SET held_back = ? WHERE id = ? AND desk_id = ?",
+                json.dumps(reasons), answer_id, desk_id,
+            )  # fmt: skip
+
     @staticmethod
     def _earlier(tx: Tx, desk_id: str, answer_id: str) -> str:
-        rows = tx.all(
-            "SELECT by, text FROM chat WHERE desk_id = ? AND state = 'done' AND id != ? "
-            "ORDER BY place DESC LIMIT ?",
-            desk_id, answer_id, MAX_CONTEXT + 1,
-        )  # fmt: skip
-        lines = [f"{'Owner' if row['by'] == 'you' else 'You'}: {row['text']}" for row in reversed(rows[1:])]
-        return "Earlier in this chat:\n" + "\n".join(lines) + "\n\n" if lines else ""
+        """The last questions with their answers. One without a good answer is left out, question and all."""
+        rows = tx.all("SELECT * FROM chat WHERE desk_id = ? ORDER BY place", desk_id)
+        lines: list[str] = []
+        for question, answer in zip(rows[::2], rows[1::2], strict=False):
+            if answer["state"] == "done" and answer["text"] != CANNOT_CHECK and answer["id"] != answer_id:
+                lines += [f"Owner: {question['text']}", f"You: {answer['text']}"]
+        shown = lines[-MAX_CONTEXT:]
+        return "Earlier in this chat:\n" + "\n".join(shown) + "\n\n" if shown else ""
 
     def _act(  # noqa: PLR0911  # one return per kind
         self, desk_id: str, said: Said, facts: Facts, message: str
@@ -402,9 +437,22 @@ def _message(row: Row) -> dict[str, Any]:
     return {
         **{key: row[key] for key in ("id", "at", "by", "text", "state", "model", "seconds")},
         "sources": json.loads(row["sources"]),
+        "held_back": json.loads(row["held_back"]),
         "action": None if row["action"] is None else json.loads(row["action"]),
         "cost_usd": row["cost_micro"] / 1_000_000,
     }
+
+
+def starters(tx: Tx, desk_id: str) -> tuple[str, ...]:
+    """Three questions that make sense on this desk now."""
+    if not tx.number("SELECT COUNT(*) FROM emails WHERE desk_id = ? AND level IS NOT NULL", desk_id):
+        return BEFORE
+    held = tx.number(
+        "SELECT COUNT(*) FROM emails WHERE desk_id = ? AND subject = ? AND state = 'needs_owner'",
+        desk_id,
+        _HELD,
+    )
+    return AFTER if held else (AFTER[0], "What did you find on the website?", AFTER[2])
 
 
 def shown(tx: Tx, desk_id: str, chat: Chat) -> dict[str, Any]:
@@ -415,7 +463,7 @@ def shown(tx: Tx, desk_id: str, chat: Chat) -> dict[str, Any]:
         "messages": [_message(row) for row in reversed(rows)],
         "busy": chat.busy(desk_id),
         "max_chars": MAX_CHARS,
-        "starters": list(STARTERS),
+        "starters": list(starters(tx, desk_id)),
         "models": [
             {
                 "id": one.id,

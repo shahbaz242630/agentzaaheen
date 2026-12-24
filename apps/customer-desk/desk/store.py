@@ -88,14 +88,24 @@ CREATE TABLE IF NOT EXISTS setup (
     CHECK (stage IN ('welcome', 'scout', 'team', 'connections', 'workspace')),
     source TEXT, result TEXT, approved_at TEXT
 ) STRICT;
+CREATE TABLE IF NOT EXISTS last_run (
+    desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE, jobs TEXT NOT NULL,
+    seconds REAL NOT NULL, cost_micro INTEGER NOT NULL, calls INTEGER NOT NULL, ended_at TEXT NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS chat (
     place INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
     desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, at TEXT NOT NULL,
-    by TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('thinking', 'done', 'failed')),
-    model TEXT, sources TEXT NOT NULL DEFAULT '[]', action TEXT, seconds REAL,
+    by TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL
+    CHECK (state IN ('thinking', 'done', 'failed')),
+    held_back TEXT NOT NULL DEFAULT '[]', model TEXT,
+    sources TEXT NOT NULL DEFAULT '[]', action TEXT, seconds REAL,
     cost_micro INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX IF NOT EXISTS chat_desk ON chat (desk_id, place);
+CREATE TABLE IF NOT EXISTS brought (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, place INTEGER NOT NULL, name TEXT NOT NULL,
+    text TEXT NOT NULL, PRIMARY KEY (desk_id, place)
+) STRICT;
 CREATE TABLE IF NOT EXISTS team (
     desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, area TEXT NOT NULL, is_on INTEGER NOT NULL,
     reason TEXT, quote TEXT, file TEXT, PRIMARY KEY (desk_id, area)

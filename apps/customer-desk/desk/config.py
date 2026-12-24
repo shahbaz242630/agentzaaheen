@@ -71,6 +71,9 @@ class Settings(BaseModel):
     typed_emails: int = Field(default=30, ge=0)
     typed_chars: int = Field(default=2_000, ge=1)
 
+    # Whether a visitor may bring a public GitHub repository (read only, api.github.com only).
+    public_repositories: bool = True
+
     # Per visitor's address.
     login_tries: int = Field(default=10, ge=1)
     login_minutes: float = Field(default=10.0, gt=0)

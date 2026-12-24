@@ -219,6 +219,7 @@ def running(
     clock: Clock | None = None,
     web: Path | None = None,
     keys: Callable[[], SecretStr] = key,
+    github: httpx.AsyncBaseTransport | None = None,
     **changes: Any,
 ) -> Iterator[World]:
     """The app, started; every browser shares its one event loop."""
@@ -226,7 +227,14 @@ def running(
     settings = Settings(site=SITE, web_folder=web or Path("no-such-folder"), **changes)
     kept = store or Store(":memory:")
     app = create_app(
-        settings, kept, login=login, key=keys, transport=claude, clock=clock, monotonic=clock.monotonic
+        settings,
+        kept,
+        login=login,
+        key=keys,
+        transport=claude,
+        clock=clock,
+        monotonic=clock.monotonic,
+        github=github,
     )
     with TestClient(app, base_url=SITE, headers=HEADERS) as first:
         world = World(claude, settings, kept, clock, app)
