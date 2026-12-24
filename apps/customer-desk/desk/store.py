@@ -30,7 +30,8 @@ type Value = str | int | float | None
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS desks (
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, ends_at TEXT NOT NULL,
-    typed INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1
+    typed INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1,
+    sealed INTEGER NOT NULL DEFAULT 0, price_list TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS emails (
     id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, place INTEGER NOT NULL,
@@ -55,10 +56,12 @@ CREATE TABLE IF NOT EXISTS orders (
 ) STRICT;
 CREATE TABLE IF NOT EXISTS proposals (
     id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
-    email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'reply' CHECK (kind IN ('reply', 'site_change', 'post')),
+    email_id TEXT REFERENCES emails(id) ON DELETE CASCADE, target TEXT, after TEXT,
     recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, action TEXT, action_order TEXT,
     facts TEXT NOT NULL, digest TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'approved', 'turned_down'))
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'approved', 'turned_down')),
+    CHECK ((kind = 'reply') = (email_id IS NOT NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS proposals_email ON proposals (desk_id, email_id);
 CREATE TABLE IF NOT EXISTS outbox (
@@ -79,6 +82,53 @@ CREATE TABLE IF NOT EXISTS history (
     at TEXT NOT NULL, by TEXT NOT NULL, text TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS history_desk ON history (desk_id, id);
+CREATE TABLE IF NOT EXISTS setup (
+    desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL DEFAULT 'welcome'
+    CHECK (stage IN ('welcome', 'scout', 'team', 'connections', 'workspace')),
+    source TEXT, result TEXT, approved_at TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS team (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, area TEXT NOT NULL, is_on INTEGER NOT NULL,
+    reason TEXT, quote TEXT, file TEXT, PRIMARY KEY (desk_id, area)
+) STRICT;
+CREATE TABLE IF NOT EXISTS connections (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, id TEXT NOT NULL, is_on INTEGER NOT NULL,
+    reason TEXT, quote TEXT, file TEXT, PRIMARY KEY (desk_id, id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS jobs (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, job TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new', seconds REAL, cost_micro INTEGER NOT NULL DEFAULT 0, last_run_at TEXT,
+    PRIMARY KEY (desk_id, job)
+) STRICT;
+CREATE TABLE IF NOT EXISTS job_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE,
+    job TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, by TEXT NOT NULL, detail TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS job_steps_desk ON job_steps (desk_id, job, id);
+CREATE TABLE IF NOT EXISTS reports (
+    desk_id TEXT PRIMARY KEY REFERENCES desks(id) ON DELETE CASCADE, data TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS site_pages (
+    desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, path TEXT NOT NULL, title TEXT NOT NULL,
+    place INTEGER NOT NULL, status INTEGER, PRIMARY KEY (desk_id, path)
+) STRICT;
+CREATE TABLE IF NOT EXISTS site_blocks (
+    id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, path TEXT NOT NULL,
+    place INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, size TEXT NOT NULL, price TEXT NOT NULL,
+    to_path TEXT NOT NULL, proposal_id TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS site_blocks_page ON site_blocks (desk_id, path, place);
+CREATE TABLE IF NOT EXISTS site_posts (
+    id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, title TEXT NOT NULL,
+    body TEXT NOT NULL, published_at TEXT NOT NULL, proposal_id TEXT NOT NULL UNIQUE, digest TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS findings (
+    id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+    path TEXT NOT NULL, page_title TEXT NOT NULL, block_id TEXT NOT NULL, text TEXT NOT NULL,
+    before TEXT NOT NULL, after TEXT, state TEXT NOT NULL
+    CHECK (state IN ('waiting', 'fixed', 'turned_down', 'owner')), proposal_id TEXT
+) STRICT;
 CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, name TEXT NOT NULL,
     kind TEXT NOT NULL, text TEXT NOT NULL, size INTEGER NOT NULL, added_at TEXT NOT NULL,
@@ -99,7 +149,7 @@ CREATE TABLE IF NOT EXISTS spend_warned (
 CREATE TRIGGER IF NOT EXISTS outbox_needs_approval BEFORE INSERT ON outbox
 WHEN NOT EXISTS (
     SELECT 1 FROM proposals p WHERE p.id = NEW.proposal_id AND p.desk_id = NEW.desk_id
-    AND p.email_id = NEW.email_id AND p.state = 'approved' AND p.digest = NEW.digest
+    AND p.email_id = NEW.email_id AND p.kind = 'reply' AND p.state = 'approved' AND p.digest = NEW.digest
     AND p.recipient = NEW.recipient AND p.subject = NEW.subject AND p.body = NEW.body)
 BEGIN SELECT RAISE(ABORT, 'send.not_approved'); END;
 CREATE TRIGGER IF NOT EXISTS outbox_is_final BEFORE UPDATE ON outbox
@@ -107,12 +157,54 @@ BEGIN SELECT RAISE(ABORT, 'send.final'); END;
 CREATE TRIGGER IF NOT EXISTS orders_need_approval BEFORE UPDATE ON orders
 WHEN NEW.proposal_id IS NULL OR NEW.proposal_id IS OLD.proposal_id OR NOT EXISTS (
     SELECT 1 FROM proposals p WHERE p.id = NEW.proposal_id AND p.desk_id = NEW.desk_id
-    AND p.state = 'approved' AND p.action_order = NEW.number
+    AND p.kind = 'reply' AND p.state = 'approved' AND p.action_order = NEW.number
     AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.proposal_id = p.id))
 BEGIN SELECT RAISE(ABORT, 'act.not_approved'); END;
 CREATE TRIGGER IF NOT EXISTS proposals_closed_stay_closed BEFORE UPDATE ON proposals
 WHEN OLD.state != 'open'
 BEGIN SELECT RAISE(ABORT, 'proposal.used'); END;
+
+-- The website: built once, then sealed. A sealed one changes only as an approved, unused proposal says,
+-- and goes only with its whole desk.
+CREATE TRIGGER IF NOT EXISTS seal_holds BEFORE UPDATE OF sealed ON desks WHEN NEW.sealed < OLD.sealed
+BEGIN SELECT RAISE(ABORT, 'site.sealed'); END;
+CREATE TRIGGER IF NOT EXISTS pages_are_final BEFORE INSERT ON site_pages
+WHEN (SELECT sealed FROM desks WHERE id = NEW.desk_id) = 1
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS page_words_are_final BEFORE UPDATE ON site_pages
+WHEN NEW.path IS NOT OLD.path OR NEW.title IS NOT OLD.title OR NEW.desk_id IS NOT OLD.desk_id
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS pages_stay BEFORE DELETE ON site_pages
+WHEN EXISTS (SELECT 1 FROM desks WHERE id = OLD.desk_id)
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS blocks_are_final BEFORE INSERT ON site_blocks
+WHEN (SELECT sealed FROM desks WHERE id = NEW.desk_id) = 1
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS blocks_need_approval BEFORE UPDATE ON site_blocks
+WHEN NEW.proposal_id IS NULL OR NEW.proposal_id IS OLD.proposal_id
+    OR NEW.id IS NOT OLD.id OR NEW.desk_id IS NOT OLD.desk_id OR NEW.path IS NOT OLD.path
+    OR NEW.place IS NOT OLD.place OR NEW.kind IS NOT OLD.kind OR NEW.text IS NOT OLD.text
+    OR NEW.size IS NOT OLD.size OR (NEW.price IS NOT OLD.price AND OLD.kind != 'product')
+    OR (NEW.to_path IS NOT OLD.to_path AND OLD.kind != 'link')
+    OR EXISTS (SELECT 1 FROM site_blocks b WHERE b.proposal_id = NEW.proposal_id)
+    OR NOT EXISTS (
+        SELECT 1 FROM proposals p WHERE p.id = NEW.proposal_id AND p.desk_id = NEW.desk_id
+        AND p.kind = 'site_change' AND p.state = 'approved' AND p.target = NEW.id
+        AND p.after = CASE OLD.kind WHEN 'product' THEN NEW.price ELSE NEW.to_path END)
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS blocks_stay BEFORE DELETE ON site_blocks
+WHEN EXISTS (SELECT 1 FROM desks WHERE id = OLD.desk_id)
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS posts_need_approval BEFORE INSERT ON site_posts
+WHEN NOT EXISTS (
+    SELECT 1 FROM proposals p WHERE p.id = NEW.proposal_id AND p.desk_id = NEW.desk_id AND p.kind = 'post'
+    AND p.state = 'approved' AND p.digest = NEW.digest AND p.subject = NEW.title AND p.body = NEW.body)
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS posts_are_final BEFORE UPDATE ON site_posts
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
+CREATE TRIGGER IF NOT EXISTS posts_stay BEFORE DELETE ON site_posts
+WHEN EXISTS (SELECT 1 FROM desks WHERE id = OLD.desk_id)
+BEGIN SELECT RAISE(ABORT, 'site.not_approved'); END;
 """
 
 
@@ -168,6 +260,24 @@ class Tx:
         )  # fmt: skip
         self.history(desk_id, at, by, f"{found['subject'][:80]}: {text}")
 
+    def job_step(  # noqa: PLR0913  # one field each
+        self,
+        desk_id: str,
+        job: str,
+        at: datetime,
+        kind: str,
+        text: str,
+        *,
+        by: str,
+        detail: str | None = None,
+    ) -> None:
+        """Add one visible step to a job (website, content, report), and the same line to the history."""
+        self.run(
+            "INSERT INTO job_steps (desk_id, job, at, kind, text, by, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            desk_id, job, stamp(at), kind, text, by, detail,
+        )  # fmt: skip
+        self.history(desk_id, at, by, f"{job.capitalize()}: {text}")
+
     def touch(self, desk_id: str) -> None:
         """Move the desk's version on, so its page reads it again."""
         self.run("UPDATE desks SET version = version + 1 WHERE id = ?", desk_id)
@@ -207,6 +317,7 @@ class Store:
         """After a restart no agent is at work: emails left half done go back to "new"."""
         with self.tx() as tx:
             tx.run("UPDATE emails SET state = 'new' WHERE state = 'working'")
+            tx.run("UPDATE jobs SET state = 'new' WHERE state = 'working'")
 
     def close(self) -> None:
         """Close the file."""

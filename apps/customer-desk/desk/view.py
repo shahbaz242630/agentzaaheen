@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from desk import files, lessons, rules, seed
+from desk import files, lessons, rules, seed, setup, site
 from desk.config import MICRO, Settings
 from desk.limits import usage_of
 from desk.store import Row, Tx, strings
@@ -17,12 +17,25 @@ _WAITING = frozenset({"working", "needs_approval", "needs_owner", "failed"})
 
 def proposal(row: Row) -> dict[str, Any]:
     """One proposal with the digest an approval must name."""
+    action = None if row["action"] is None else json.loads(row["action"])
+    change = None
+    if row["kind"] == "site_change" and action is not None:
+        change = {
+            "page": action["page"],
+            "page_title": action["title"],
+            "what": row["body"],
+            "before": action["before"],
+            "after": action["after"],
+        }
     return {
         "id": row["id"],
+        "kind": row["kind"],
+        "change": change,
+        "can_edit": row["kind"] != "site_change",
         "to": row["recipient"],
         "subject": row["subject"],
         "body": row["body"],
-        "action": None if row["action"] is None else json.loads(row["action"]),
+        "action": action if row["kind"] == "reply" else None,
         "facts": strings(row["facts"]),
         "digest": row["digest"],
     }
@@ -74,8 +87,65 @@ def one_email(tx: Tx, desk_id: str, email_id: str) -> dict[str, Any]:
     return email(row, [], None)
 
 
+def _job(tx: Tx, desk_id: str, job: str) -> dict[str, Any]:
+    row = tx.one("SELECT * FROM jobs WHERE desk_id = ? AND job = ?", desk_id, job)
+    if row is None:
+        raise LookupError(job)
+    steps = tx.all("SELECT * FROM job_steps WHERE desk_id = ? AND job = ? ORDER BY id", desk_id, job)
+    return {
+        "state": row["state"],
+        "steps": [_step(step) for step in steps],
+        "seconds": row["seconds"],
+        "cost_usd": row["cost_micro"] / MICRO,
+        "last_run_at": row["last_run_at"],
+    }
+
+
+def _website(tx: Tx, desk_id: str) -> dict[str, Any]:
+    offers = {
+        row["id"]: row
+        for row in tx.all(
+            "SELECT * FROM proposals WHERE desk_id = ? AND kind = 'site_change' AND state = 'open'", desk_id
+        )
+    }
+    used = tx.one("SELECT price_list FROM desks WHERE id = ?", desk_id)
+    return {
+        **_job(tx, desk_id, "website"),
+        "url": site.ROOT,
+        "pages": [{key: row[key] for key in ("path", "title", "status")} for row in site.pages(tx, desk_id)],
+        "price_list": None if used is None else used["price_list"],
+        "findings": [
+            {
+                **{key: row[key] for key in ("id", "kind", "page_title", "text", "before", "after", "state")},
+                "page": row["path"],
+                "proposal": proposal(offers[row["proposal_id"]]) if row["proposal_id"] in offers else None,
+            }
+            for row in tx.all("SELECT * FROM findings WHERE desk_id = ? ORDER BY rowid", desk_id)
+        ],
+    }
+
+
+def _content(tx: Tx, desk_id: str) -> dict[str, Any]:
+    offer = tx.one("SELECT * FROM proposals WHERE desk_id = ? AND kind = 'post' AND state = 'open'", desk_id)
+    return {
+        **_job(tx, desk_id, "content"),
+        "proposal": None if offer is None else proposal(offer),
+        "posts": [
+            {key: row[key] for key in ("id", "title", "body", "published_at")}
+            for row in site.posts(tx, desk_id)
+        ],
+    }
+
+
 def desk(  # noqa: PLR0913  # what the page needs, each named
-    tx: Tx, desk_id: str, settings: Settings, *, model: dict[str, str], running: bool, fake_model: bool
+    tx: Tx,
+    desk_id: str,
+    settings: Settings,
+    *,
+    model: dict[str, str],
+    running: bool,
+    job: str | None,
+    fake_model: bool,
 ) -> dict[str, Any]:
     """Everything on one desk.
 
@@ -86,7 +156,10 @@ def desk(  # noqa: PLR0913  # what the page needs, each named
     for row in tx.all("SELECT * FROM steps WHERE desk_id = ? ORDER BY id", desk_id):
         steps[row["email_id"]].append(_step(row))
     offers = {
-        r["email_id"]: r for r in tx.all("SELECT * FROM proposals WHERE desk_id = ? ORDER BY rowid", desk_id)
+        r["email_id"]: r
+        for r in tx.all(
+            "SELECT * FROM proposals WHERE desk_id = ? AND kind = 'reply' ORDER BY rowid", desk_id
+        )
     }
     # Python's sort keeps the newest-first order within each half.
     urgent_first = sorted(
@@ -97,6 +170,7 @@ def desk(  # noqa: PLR0913  # what the page needs, each named
     seconds = [e["seconds"] for e in emails if e["seconds"] is not None]
     used = usage_of(tx, desk_id)
     kept = files.all_of(tx, desk_id)
+    written = tx.one("SELECT data FROM reports WHERE desk_id = ?", desk_id)
     lines = tx.all("SELECT * FROM history WHERE desk_id = ? ORDER BY id DESC LIMIT ?", desk_id, MAX_HISTORY)
     return {
         "shop": seed.SHOP,
@@ -132,6 +206,11 @@ def desk(  # noqa: PLR0913  # what the page needs, each named
             "avg_seconds": round(sum(seconds) / len(seconds), 1) if seconds else None,
         },
         "model": model,
+        "setup": setup.shown(tx, desk_id, settings, _job(tx, desk_id, "scout")),
+        "website": _website(tx, desk_id),
+        "content": _content(tx, desk_id),
+        "report": None if written is None else json.loads(written["data"]),
         "running": running,
+        "running_job": job,
         "fake_model": fake_model,
     }

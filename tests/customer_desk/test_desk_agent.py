@@ -285,7 +285,7 @@ def test_one_run_at_a_time_and_only_on_new_emails() -> None:
         busy = me.post("run")
         assert (busy.status_code, busy.json()) == (409, {"detail": "run.busy"})
         me.finish()
-        assert me.post("run").json() == {"emails": 0}
+        assert me.post("run", {"job": "inbox"}).json() == {"emails": 0, "jobs": []}
         before = len(world.claude.requests)
         me.run(SAM)  # already handled: nothing happens
         assert len(world.claude.requests) == before

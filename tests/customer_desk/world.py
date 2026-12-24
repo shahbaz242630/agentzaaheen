@@ -176,9 +176,16 @@ class Visitor:
         return desk
 
     def run(self, subject: str | None = None) -> dict[str, Any]:
-        """Run the agent on one email (or all) and wait."""
-        body = {} if subject is None else {"email_id": self.email(subject)["id"]}
+        """Run the agent on one email (or the whole inbox) and wait."""
+        body = {"job": "inbox"} if subject is None else {"email_id": self.email(subject)["id"]}
         answer = self.post("run", body)
+        if answer.status_code != 202:
+            raise RuntimeError(answer.text)
+        return self.finish()
+
+    def work(self, job: str, **wish: str) -> dict[str, Any]:
+        """Run one job and wait."""
+        answer = self.post("run", {"job": job, **wish})
         if answer.status_code != 202:
             raise RuntimeError(answer.text)
         return self.finish()

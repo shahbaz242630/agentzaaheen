@@ -1,12 +1,11 @@
-"""Runs the agent over a desk's emails: one run per desk, a few emails side by side."""
+"""Keeps what is running: one shift per desk at a time."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable
 
-from desk.agent import Agent, Result
-from desk.log import note
+from desk.shift import Job, Plan, Shift
 
 
 class BusyError(Exception):
@@ -18,24 +17,23 @@ class BusyError(Exception):
 class Runner:
     """Keeps the running tasks. Must be used from one event loop."""
 
-    def __init__(self, agent: Agent, emails_at_once: int, ended: Callable[[str], None]) -> None:
-        self._agent, self._at_once, self._ended = agent, emails_at_once, ended
+    def __init__(self, shift: Shift, ended: Callable[[str], None]) -> None:
+        self._shift, self._ended = shift, ended
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
     def running(self, desk_id: str) -> bool:
         """Whether this desk's agent is at work."""
         return desk_id in self._tasks
 
-    def start(self, desk_id: str, email_ids: Sequence[str], *, prepare: bool = False) -> None:
-        """Start on these emails and return at once. Raises :class:`BusyError`.
+    def job(self, desk_id: str) -> Job | None:
+        """The job it is at."""
+        return self._shift.now.get(desk_id) if desk_id in self._tasks else None
 
-        ``prepare``: the owner asked for a reply to them.
-        """
+    def start(self, desk_id: str, plan: Plan) -> None:
+        """Start on a plan and return at once. Raises :class:`BusyError`."""
         if desk_id in self._tasks:
             raise BusyError(BusyError.code)
-        self._tasks[desk_id] = asyncio.create_task(
-            self._run(desk_id, email_ids, self._agent.prepare if prepare else self._agent.handle)
-        )
+        self._tasks[desk_id] = asyncio.create_task(self._run(desk_id, plan))
 
     async def stop(self, desk_id: str) -> None:
         """Stop a desk's run and wait until it no longer writes."""
@@ -50,30 +48,9 @@ class Runner:
         for desk_id in list(self._tasks):
             await self.stop(desk_id)
 
-    async def _run(
-        self, desk_id: str, email_ids: Sequence[str], work: Callable[[str, str], Awaitable[Result]]
-    ) -> None:
-        slots = asyncio.Semaphore(self._at_once)
-        limit_reached = False
-
-        async def one(email_id: str) -> None:
-            nonlocal limit_reached
-            async with slots:
-                if limit_reached:  # the rest stay "new"
-                    return
-                try:
-                    result = await work(desk_id, email_id)
-                except Exception as exc:  # noqa: BLE001 - one email's fault must not stop the others; it is logged and shown
-                    note("email_crashed", error=type(exc).__name__)
-                    self._agent.crashed(desk_id, email_id)
-                    return
-                limit_reached = limit_reached or result.state == "failed"
-
+    async def _run(self, desk_id: str, plan: Plan) -> None:
         try:
-            async with asyncio.TaskGroup() as group:
-                for email_id in email_ids:
-                    group.create_task(one(email_id))
+            await self._shift.run(desk_id, plan)
         finally:
             self._tasks.pop(desk_id, None)
         self._ended(desk_id)
-        note("run_ended", emails=len(email_ids))

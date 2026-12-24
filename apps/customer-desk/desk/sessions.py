@@ -83,16 +83,21 @@ class Desks:
         return None if row is None else str(row["id"])
 
     def reset(self, desk_id: str) -> None:
-        """Start again: the same desk with fresh contents. What it used of its limits stays used."""
+        """Start again: the same desk with fresh contents. What it used of its limits stays used.
+
+        The website is sealed and only goes with its desk, so the desk itself is made anew: same id,
+        same session, same end.
+        """
         with self._store.tx() as tx:
-            for table in (
-                "lessons",
-                "orders",
-                "history",
-                "files",
-                "emails",
-            ):  # steps, proposals, outbox go with emails
-                tx.run(f"DELETE FROM {table} WHERE desk_id = ?", desk_id)  # noqa: S608
+            old = tx.one("SELECT * FROM desks WHERE id = ?", desk_id)
+            if old is None:
+                return
+            tx.run("DELETE FROM desks WHERE id = ?", desk_id)
+            tx.run(
+                "INSERT INTO desks (id, token_hash, created_at, ends_at, typed, version) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                desk_id, old["token_hash"], old["created_at"], old["ends_at"], old["typed"], old["version"],
+            )  # fmt: skip
             self._fill(tx, desk_id, self._clock())
 
     def end(self, desk_id: str) -> None:

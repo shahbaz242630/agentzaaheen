@@ -64,7 +64,8 @@ class Guard:
                 started = True
                 headers = MutableHeaders(raw=message["headers"])
                 headers.update(HEADERS)
-                headers["Cache-Control"] = "no-store" if scope["path"].startswith("/api") else "no-cache"
+                private = scope["path"].startswith(("/api", "/shop"))
+                headers["Cache-Control"] = "no-store" if private else "no-cache"
                 message["headers"] = headers.raw
             await send(message)
 
