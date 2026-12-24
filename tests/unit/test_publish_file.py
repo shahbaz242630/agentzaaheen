@@ -169,7 +169,7 @@ def test_nothing_to_publish_is_said(parts: list[tuple[str, str]]) -> None:
 
 def test_a_very_long_text_is_refused_and_a_hostile_one_is_checked_quickly() -> None:
     assert refused("a" * MAX_FILE_CHARS) is FileCode.TOO_LONG
-    started = time.monotonic()
+    started = time.process_time()  # its own work only: other test runs beside it do not count
     for hostile in (
         "`" * 90_000,
         "[" * 90_000,
@@ -182,7 +182,7 @@ def test_a_very_long_text_is_refused_and_a_hostile_one_is_checked_quickly() -> N
         "<" * 90_000,
     ):
         build(hostile)
-    assert time.monotonic() - started < 4
+    assert time.process_time() - started < 4
 
 
 def test_every_reason_is_a_sentence_and_names_the_line() -> None:
