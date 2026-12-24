@@ -287,7 +287,7 @@ function follows(s, { action }) {
   if (action.kind === "offer")
     return action.email_id
       ? button("quiet.strong", "prepare", "Prepare the reply", { id: action.email_id, off: desk.running })
-      : button("quiet.strong", "offer", `Yes, start ${JOBS[action.job] ?? "it"}`, { id: JSON.stringify({ job: action.job, topic: action.topic }), off: desk.running || s.busy.run });
+      : button("quiet.strong", "offer", `Yes, start ${JOBS[action.job] ?? "it"}${action.topic ? ` about "${plain(action.topic)}"` : ""}`, { id: JSON.stringify({ job: action.job, topic: action.topic }), off: desk.running || s.busy.run });
   return action.kind === "refused" ? h("p.trouble", null, explain({ code: action.code })) : null;
 }
 
