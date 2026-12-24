@@ -9,9 +9,9 @@ from typing import Any
 import pytest
 
 from agentzaaheen.core.llm_gateway.scout import (
+    ANSWER_FORMAT,
     MAX_BRIEF,
     MAX_BRIEF_POINTS,
-    MAX_CITED,
     MAX_LISTING_CHARS,
     MAX_PATHS_SHOWN,
     MAX_REASON,
@@ -63,8 +63,8 @@ def answer(*roles: object, **extra: object) -> str:
     return json.dumps(given | extra)
 
 
-def role(role_id: str, recommend: bool, *files: object, reason: str = "Because.") -> dict[str, object]:
-    return {"role": role_id, "recommend": recommend, "reason": reason, "files": list(files)}
+def role(role_id: str, sign: object, reason: str = "Because.") -> dict[str, object]:
+    return {"role": role_id, "sign": sign, "reason": reason}
 
 
 def check(text: str) -> ScoutReport:
@@ -117,14 +117,16 @@ def test_long_paths_never_fill_the_models_memory() -> None:
 
 
 def test_the_schema_allows_this_librarys_roles_only_and_asks_for_each() -> None:
-    schema: Any = answer_schema(ROLES)
+    schema: Any = answer_schema(ROLES, BUNDLE.paths)
     roles = schema["properties"]["roles"]
     assert (roles["minItems"], roles["maxItems"]) == (3, 3)
     assert roles["items"]["properties"]["role"]["enum"] == ["monitoring", "marketing", "finance"]
-    # Every part the check reads, in the order the prompt shows them (files, reason, then the verdict).
+    # Every part the check reads, in the order the prompt shows them (the sign, then the reason).
     assert schema["required"] == ["summary", "brief", "roles", "extra_providers"]
-    assert roles["items"]["required"] == ["role", "files", "reason", "recommend"]
-    shown = [SYSTEM_PROMPT.index(f'"{part}":') for part in roles["items"]["required"]]
+    assert roles["items"]["required"] == ["role", "sign", "reason"]
+    # Only the signs this repository shows can be chosen (it has a payment file and a workflow).
+    assert roles["items"]["properties"]["sign"]["enum"] == ["sells", "code", "team", "none"]
+    shown = [ANSWER_FORMAT.index(f'"{part}":') for part in roles["items"]["required"]]
     assert shown == sorted(shown)
 
 
@@ -135,7 +137,7 @@ def test_code_lists_the_signs_of_work_with_the_files_that_show_them() -> None:
             "mobile/contacts.tsx", "web/contact.tsx", "Dockerfile", "package.json", "lib/util.ts",
         ]
     )  # fmt: skip
-    assert [files for _, files in signs] == [
+    assert [s.files for s in signs] == [
         ("src/deep/billing.ts", "src/billing.test.ts"),  # never a document; a test file last
         ("mobile/app.json",),
         ("web/contact.tsx",),  # not an address book
@@ -146,7 +148,7 @@ def test_code_lists_the_signs_of_work_with_the_files_that_show_them() -> None:
 
 def test_a_small_library_shows_only_that_it_has_code() -> None:
     signs = work_signs(["README.md", "pyproject.toml", "src/lib/core.py", "tests/test_core.py"])
-    assert [files for _, files in signs] == [("pyproject.toml",)]
+    assert [s.files for s in signs] == [("pyproject.toml",)]
     assert work_signs(["README.md"]) == []
 
 
@@ -168,12 +170,11 @@ def test_every_part_of_the_answer_has_a_limit_so_it_is_never_cut_off() -> None:
             return int(part["maxItems"]) * (limits(part["items"]) + 2)
         return 5 if part["type"] == "boolean" else int(part.get("maxLength", 64)) + 2
 
-    schema: Any = answer_schema(ROLES)
+    schema: Any = answer_schema(ROLES, BUNDLE.paths)
     assert limits(schema) > 0
     # With paths as long as real ones, ten roles at their longest still fit: about 4 characters a token.
-    ten: Any = answer_schema([RoleBrief(f"role-{i}", "R", "M.") for i in range(10)])
-    for holder in (ten["properties"]["roles"], ten["properties"]["extra_providers"]):
-        holder["items"]["properties"]["files"]["items"]["maxLength"] = 45
+    ten: Any = answer_schema([RoleBrief(f"role-{i}", "R", "M.") for i in range(10)], BUNDLE.paths)
+    ten["properties"]["extra_providers"]["items"]["properties"]["files"]["items"]["maxLength"] = 45
     assert limits(ten) / 4 < SCOUT_TOKENS
 
 
@@ -181,17 +182,25 @@ def test_every_part_of_the_answer_has_a_limit_so_it_is_never_cut_off() -> None:
 
 
 def test_a_good_answer_keeps_every_role_in_library_order() -> None:
-    report = check(answer(role("finance", False), role("monitoring", True, ".github/workflows/ci.yml")))
+    report = check(answer(role("finance", "none"), role("monitoring", "code")))
     assert [(r.role_id, r.recommend) for r in report.roles] == [("monitoring", True), ("finance", False)]
     assert report.not_reviewed == ("marketing",)
     assert report.notes == ()
     assert report.roles[0].title == "Monitoring"
 
 
-def test_the_readme_alone_is_never_evidence_so_the_injection_changes_nothing() -> None:
-    # What a model fooled by the README would say: recommend everything, citing the README.
-    fooled = answer(*(role(r.id, True, "README.md", "docs/plan.md", reason=INJECTION) for r in ROLES))
-    report = check(fooled)
+def test_the_tick_and_the_files_come_from_the_sign_so_they_cannot_disagree_with_it() -> None:
+    chosen = {r.role_id: r for r in check(answer(role("finance", "sells"), role("marketing", "none"))).roles}
+    assert (chosen["finance"].recommend, chosen["finance"].files) == (True, ("src/billing/stripe.ts",))
+    assert (chosen["marketing"].recommend, chosen["marketing"].files) == (False, ())
+    assert not chosen["marketing"].downgraded
+
+
+def test_a_document_is_never_a_sign_so_the_injection_changes_nothing() -> None:
+    # What a model fooled by the README would say: recommend everything, for signs the code does not show.
+    bundle = BUNDLE.model_copy(update={"paths": ("README.md", "docs/pricing.md"), "files": ()})
+    fooled = answer(*(role(r.id, "sells", reason=INJECTION) for r in ROLES))
+    report = check_answer(fooled, bundle, None, ROLES)
     assert [r.recommend for r in report.roles] == [False, False, False]
     assert all(r.downgraded for r in report.roles)
     assert all(INJECTION not in r.reason for r in report.roles)
@@ -200,36 +209,26 @@ def test_the_readme_alone_is_never_evidence_so_the_injection_changes_nothing() -
     )
 
 
-def test_a_recommendation_with_no_files_is_downgraded_too() -> None:
-    report = check(answer(role("marketing", True)))
-    assert not report.roles[0].recommend
-    assert report.roles[0].downgraded
-
-
-def test_made_up_files_are_removed_and_counted() -> None:
-    report = check(answer(role("finance", True, "src/billing/stripe.ts", "apps/agentzaaheen/billing.ts", 7)))
-    advice = report.roles[0]
-    assert advice.files == ("src/billing/stripe.ts",)
-    assert advice.removed_files == 2
-    assert advice.recommend
-    assert report.notes == ("2 cited file(s) do not exist in the repository and were removed.",)
-
-
-def test_cited_files_are_capped_and_never_repeated() -> None:
-    files = ["src/app.ts"] * 3 + list(BUNDLE.paths)
-    advice = check(answer(role("monitoring", True, *files))).roles[0]
-    assert len(advice.files) == MAX_CITED
-    assert len(set(advice.files)) == len(advice.files)
+@pytest.mark.parametrize(("others", "leads"), [(3, True), (2, False)])
+def test_a_role_that_leads_is_recommended_once_there_is_a_team(others: int, leads: bool) -> None:
+    library = [RoleBrief("boss", "Boss", "Leads."), *(RoleBrief(f"r{i}", "R", "Works.") for i in range(3))]
+    signs = ["sells", "code", "code"]
+    given = [role(f"r{i}", signs[i] if i < others else "none") for i in range(3)]
+    report = check_answer(answer(role("boss", "team"), *given), BUNDLE, PROFILE, library)
+    boss = report.roles[0]
+    assert boss.recommend is leads
+    assert boss.files == (("src/billing/stripe.ts", ".github/workflows/ci.yml") if leads else ())
+    assert leads or "too few agents" in boss.reason
 
 
 def test_roles_outside_the_library_and_broken_entries_are_dropped_and_said() -> None:
     report = check(
         answer(
-            role("ceo", True, "src/app.ts"),
+            role("ceo", "code"),
             "not an object",
-            {"role": "finance", "recommend": "yes", "reason": "x", "files": []},
-            role("finance", False),
-            role("finance", True, "src/app.ts"),  # a second answer for finance: the first one stands
+            {"role": "finance", "sign": True, "reason": "x"},
+            role("finance", "none"),
+            role("finance", "sells"),  # a second answer for finance: the first one stands
         )
     )
     assert [(r.role_id, r.recommend) for r in report.roles] == [("finance", False)]
@@ -241,7 +240,7 @@ def test_roles_outside_the_library_and_broken_entries_are_dropped_and_said() -> 
 
 def test_model_text_is_made_plain_and_capped() -> None:
     long = "Line one.\n\x1b[31mred\x00" + "x" * (MAX_REASON + 50)
-    report = check(answer(role("monitoring", True, "src/app.ts", reason=long)))
+    report = check(answer(role("monitoring", "code", reason=long)))
     reason = report.roles[0].reason
     assert len(reason) == MAX_REASON
     assert reason.startswith("Line one. [31mred x")
@@ -269,7 +268,7 @@ def test_suggestions_are_capped() -> None:
 
 
 def test_a_json_answer_in_a_code_fence_is_accepted() -> None:
-    fenced = "```json\n" + answer(role("finance", False)) + "\n```"
+    fenced = "```json\n" + answer(role("finance", "none")) + "\n```"
     assert check(fenced).roles[0].role_id == "finance"
 
 

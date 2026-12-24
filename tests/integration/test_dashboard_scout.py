@@ -63,13 +63,8 @@ GOOD = json.dumps(
     {
         "summary": "A shop.",
         "roles": [
-            {
-                "role": "monitoring",
-                "recommend": True,
-                "reason": "It has CI.",
-                "files": [".github/workflows/ci.yml"],
-            },
-            {"role": "marketing", "recommend": True, "reason": "README says so.", "files": ["README.md"]},
+            {"role": "monitoring", "sign": "code", "reason": "It has CI."},
+            {"role": "marketing", "sign": "used", "reason": "README says so."},
         ],
     }
 )
@@ -250,7 +245,7 @@ def test_a_run_reads_thinks_checks_and_saves_the_checked_advice() -> None:
     assert run["state"] == "done"
     roles = {r["role_id"]: r for r in run["result"]["roles"]}
     assert roles["monitoring"]["recommend"] is True
-    assert roles["marketing"]["recommend"] is False  # README alone: downgraded by code
+    assert roles["marketing"]["recommend"] is False  # no such sign in its files: downgraded by code
     assert "<untrusted>" in model.sent[0][1]["content"]
 
 

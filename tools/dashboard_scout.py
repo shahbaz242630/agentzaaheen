@@ -286,7 +286,7 @@ class _ScoutShape:
     @property
     def schema(self) -> Mapping[str, object]:
         """The answer's JSON Schema, for a model server that can be held to it."""
-        return answer_schema(self._roles)
+        return answer_schema(self._roles, self._bundle.paths)
 
     def check(self, answer: str) -> ScoutReport:
         """The report, checked by code; a :class:`ShapeRefusal` with our own words if it is unusable."""
