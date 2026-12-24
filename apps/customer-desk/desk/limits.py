@@ -8,6 +8,9 @@
   timeout, a cut line, a bad reply, a crash, a restart) keeps the full reservation;
 - a spend table that cannot be read or written, or a missing price, means no call.
 
+Two parts of the day and the month are kept apart (:class:`Budget`): no address may use more
+than its share, and what is kept for the organisers cannot be used up by anybody else.
+
 Rows of ``spend`` are never deleted: a new sign-in, a reset or an ended desk gives
 nothing back. The first time a day or a month passes 50% and 80% of its cap, one warning
 is logged.
@@ -30,10 +33,12 @@ from desk.store import Store, Tx
 
 LIMIT_DESK = "limit.desk"
 LIMIT_DAY = "limit.day"
+LIMIT_VISITOR = "limit.visitor"  # this address had its share of the day
 LIMIT_TOTAL = "limit.total"  # the month's cap; the code keeps its first name
 LIMIT_UNAVAILABLE = "limit.unavailable"
 OWN_SERVER = "own server"  # the note on a call that cost no API money
 _SPENT = "SELECT COALESCE(SUM(COALESCE(settled_micro, reserved_micro)), 0) FROM spend"
+GUEST, ORGANISER = "guest", "organiser"  # the first login in the file, and the second
 WARN_AT = (50, 80)  # percent of the day's and the month's cap
 _OVERHEAD_TOKENS = 1_000  # what the API adds around the text (roles, separators), generously
 
@@ -69,9 +74,16 @@ class DeskUsage:
 class Budget:
     """Reserve before a call, settle after it."""
 
-    def __init__(self, store: Store, settings: Settings, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self, store: Store, settings: Settings, clock: Callable[[], datetime], *, organisers: bool = False
+    ) -> None:
         self._store = store
         self._clock = clock
+        kept = (settings.organiser_day_usd, settings.organiser_month_usd) if organisers else (0.0, 0.0)
+        self._kept_day, self._kept_month = (int(usd * MICRO) for usd in kept)
+        if organisers and not (kept[0] < settings.day_usd and kept[1] < settings.month_usd):
+            raise ValueError("what is kept for the organisers must be less than the whole day and month")
+        self._visitor = int(settings.visitor_usd * MICRO)
         self._calls = settings.desk_calls
         self._desk, self._day, self._month = (
             int(usd * MICRO) for usd in (settings.desk_usd, settings.day_usd, settings.month_usd)
@@ -87,14 +99,13 @@ class Budget:
         day = self._today()
         try:
             with self._store.tx() as tx:
-                self._check(tx, desk_id, day, micro, own_server=own_server)
+                who = _who(tx, desk_id)
+                self._check(tx, desk_id, who, day, micro, own_server=own_server)
                 tx.run(
-                    "INSERT INTO spend (desk_id, day, reserved_micro, note) VALUES (?, ?, ?, ?)",
-                    desk_id,
-                    day,
-                    micro,
-                    OWN_SERVER if own_server else "",
-                )
+                    "INSERT INTO spend (desk_id, day, reserved_micro, note, visitor, role) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    desk_id, day, micro, OWN_SERVER if own_server else "", who.visitor, who.role,
+                )  # fmt: skip
                 reservation = tx.number("SELECT last_insert_rowid()")
                 passed = self._newly_passed(tx, day)
         except sqlite3.Error:
@@ -104,16 +115,21 @@ class Budget:
         return reservation
 
     def _newly_passed(self, tx: Tx, day: str) -> list[tuple[str, int]]:
-        """The shares of a cap passed for the first time, each remembered so it is told once."""
-        passed = []
-        for period, cap in ((day, self._day), (day[:7], self._month)):
-            spent = _spent_in(tx, period)
-            for percent in WARN_AT:
-                if spent * 100 >= cap * percent and tx.run(
-                    "INSERT OR IGNORE INTO spend_warned (period, percent) VALUES (?, ?)", period, percent
-                ):
-                    passed.append((period, percent))
-        return passed
+        """The shares of a cap passed for the first time, each remembered so it is told once.
+
+        Where something is kept for the organisers, the visitors' own part is watched as well.
+        """
+        watched = [(day, self._day, _spent_in(tx, day)), (day[:7], self._month, _spent_in(tx, day[:7]))]
+        if self._kept_day or self._kept_month:
+            for period, cap in ((day, self._day - self._kept_day), (day[:7], self._month - self._kept_month)):
+                watched.append((f"{period} visitors", cap, _spent_in(tx, period, GUEST)))
+        return [
+            (period, percent)
+            for period, cap, spent in watched
+            for percent in WARN_AT
+            if spent * 100 >= cap * percent
+            and tx.run("INSERT OR IGNORE INTO spend_warned (period, percent) VALUES (?, ?)", period, percent)
+        ]
 
     def settle(self, reservation: int, micro: int) -> None:
         """Replace a reservation by the call's real cost. If that fails, the reservation stays spent."""
@@ -131,30 +147,64 @@ class Budget:
         """Raise if a call of ``micro`` could not be made now (so a run is refused before it starts)."""
         try:
             with self._store.tx() as tx:
-                self._check(tx, desk_id, self._today(), micro, own_server=own_server)
+                self._check(tx, desk_id, _who(tx, desk_id), self._today(), micro, own_server=own_server)
         except sqlite3.Error:
             raise LimitError(LIMIT_UNAVAILABLE) from None
 
-    def _check(self, tx: Tx, desk_id: str, day: str, micro: int, *, own_server: bool) -> None:
+    def _check(  # noqa: PLR0913  # what a call is, each named
+        self, tx: Tx, desk_id: str, who: Who, day: str, micro: int, *, own_server: bool
+    ) -> None:
         used = usage_of(tx, desk_id)
         if used.calls >= self._calls:
             raise LimitError(LIMIT_DESK)
         if own_server:  # no API money, so no money cap to pass
             return
-        if _spent_in(tx, day[:7]) + micro > self._month:
+        if self._over(tx, who, day[:7], self._month, self._kept_month, micro):
             raise LimitError(LIMIT_TOTAL)
-        if _spent_in(tx, day) + micro > self._day:
+        if self._over(tx, who, day, self._day, self._kept_day, micro):
             raise LimitError(LIMIT_DAY)
+        if who.role == GUEST and who.visitor and _spent_by(tx, who.visitor, day) + micro > self._visitor:
+            raise LimitError(LIMIT_VISITOR)
         if used.micro + micro > self._desk:
             raise LimitError(LIMIT_DESK)
+
+    @staticmethod
+    def _over(  # noqa: PLR0913, PLR0917  # one cap, each part named
+        tx: Tx, who: Who, period: str, cap: int, kept: int, micro: int
+    ) -> bool:
+        """Whether a call would pass a cap. For visitors, what is still kept for the organisers is off it."""
+        if who.role == GUEST:
+            cap -= max(0, kept - _spent_in(tx, period, ORGANISER))
+        return _spent_in(tx, period) + micro > cap
 
     def _today(self) -> str:
         return self._clock().astimezone(UTC).date().isoformat()
 
 
-def _spent_in(tx: Tx, period: str) -> int:
-    """Spent or reserved in a day (``2026-12-24``) or a month (``2026-12``)."""
-    return tx.number(f"{_SPENT} WHERE substr(day, 1, ?) = ?", len(period), period)
+@dataclass(frozen=True)
+class Who:
+    """Whose desk it is: the visitor's address as it is kept, and which login they used."""
+
+    visitor: str = ""
+    role: str = GUEST
+
+
+def _who(tx: Tx, desk_id: str) -> Who:
+    row = tx.one("SELECT visitor, role FROM desks WHERE id = ?", desk_id)
+    return Who() if row is None else Who(row["visitor"], row["role"])
+
+
+def _spent_in(tx: Tx, period: str, role: str | None = None) -> int:
+    """Spent or reserved in a day (``2026-12-24``) or a month (``2026-12``), by everybody or by one role."""
+    spent = f"{_SPENT} WHERE substr(day, 1, ?) = ?"
+    if role is None:
+        return tx.number(spent, len(period), period)
+    return tx.number(f"{spent} AND role = ?", len(period), period, role)
+
+
+def _spent_by(tx: Tx, who: str, day: str) -> int:
+    """Spent or reserved on a day by one address."""
+    return tx.number(f"{_SPENT} WHERE visitor = ? AND day = ? AND role = ?", who, day, GUEST)
 
 
 def usage_of(tx: Tx, desk_id: str) -> DeskUsage:

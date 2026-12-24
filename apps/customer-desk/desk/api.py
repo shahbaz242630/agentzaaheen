@@ -25,13 +25,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentzaaheen.core.sdk.injection import injection_signs
 from desk import approvals, chat, files, lessons, platform, repository, rules, seed, setup, site, view
 from desk.agent import Agent
 from desk.checks import MAX_REPLY
-from desk.config import SecretMissingError, Settings, read_login
+from desk.config import SecretMissingError, Settings, read_logins
 from desk.content import Writer
 from desk.guard import VISITOR_KEY, Guard
 from desk.host import ModelHost, host_for
@@ -41,7 +41,7 @@ from desk.model import Model
 from desk.repository import Repositories
 from desk.runner import BusyError, Runner
 from desk.scout import Scout
-from desk.sessions import COOKIE, Desks, DesksFullError, Login, login_ok
+from desk.sessions import COOKIE, Desks, DesksFullError, Login, ManyDesksError, role_of
 from desk.shift import ALL_JOBS, Job, Plan, RunJob, Shift
 from desk.store import Store
 from desk.words import cleaned
@@ -50,8 +50,8 @@ SWEEP_SECONDS = 300.0
 EVENT_POLL_SECONDS = 0.4
 EVENT_BEAT_SECONDS = 15.0
 EVENT_STREAM_SECONDS = 600.0  # then the page's EventSource connects again
-STREAMS_PER_DESK = 6
-REPOSITORIES_PER_HOUR = 5  # one desk
+STREAMS_PER_DESK, STREAMS_IN_ALL = 6, 400
+REPOSITORIES_PER_HOUR = 5  # one address
 
 # Windows may give .js as text/plain, which browsers refuse together with "nosniff".
 mimetypes.add_type("text/javascript", ".js")
@@ -166,7 +166,7 @@ class World:
     fake_model: bool
     streams: dict[str, int]
     repositories: Repositories | None
-    asked: Counter  # how often a desk brought a repository
+    asked: Counter  # how often an address brought a repository
 
 
 def _of(app: FastAPI) -> World:
@@ -206,18 +206,23 @@ def _session_routes(app: FastAPI) -> None:
         who = request.scope[VISITOR_KEY]
         if wait := world.wrong.wait(who):
             raise HTTPException(429, "login.wait", headers={"Retry-After": str(wait)})
-        if not login_ok(world.login, body.username, body.password.get_secret_value()):
+        role = role_of(world.login, body.username, body.password.get_secret_value())
+        if role is None:
             world.wrong.add(who)
             note("login_refused")
             raise HTTPException(401, "login.wrong")
         await sweep(world)
-        before = world.desks.find(request.cookies.get(COOKIE))
-        if before is not None:
-            await _end_desk(world, before)
+        visitor = world.store.visitor_key(who)
         try:
-            token = world.desks.open()
+            world.desks.may_open(visitor, role)
+            before = world.desks.find(request.cookies.get(COOKIE)) or world.desks.longest_idle(role)
+        except ManyDesksError as exc:
+            raise HTTPException(429, exc.code) from None
         except DesksFullError as exc:
             raise HTTPException(503, exc.code) from None
+        if before is not None:
+            await _end_desk(world, before)
+        token = world.desks.open(visitor, role)
         seconds = int(world.settings.desk_hours * 3600)
         response.set_cookie(
             COOKIE, token, max_age=seconds, path="/", secure=True, httponly=True, samesite="strict"
@@ -248,20 +253,16 @@ def _desk_routes(app: FastAPI) -> None:
 
     @app.post("/api/desk/reset", status_code=204)
     async def reset(mine: Mine, world: W) -> None:
-        await world.chat.stop(mine)
-        await world.runner.stop(mine)
+        await _quiet(world, mine)
         world.desks.reset(mine)
 
     @app.get("/api/events")
     async def events(mine: Mine, request: Request, world: W) -> StreamingResponse:
-        if world.streams.get(mine, 0) >= STREAMS_PER_DESK:
+        if world.streams.get(mine, 0) >= STREAMS_PER_DESK or sum(world.streams.values()) >= STREAMS_IN_ALL:
             raise HTTPException(429, "request.too_many")
-        token = request.cookies.get(COOKIE)
-        return StreamingResponse(
-            versions(world, mine, token),
-            media_type="text/event-stream",
-            headers={"X-Accel-Buffering": "no"},
-        )
+        world.streams[mine] = world.streams.get(mine, 0) + 1  # counted here, before anything can wait
+        pieces = versions(world, mine, request.cookies.get(COOKIE))
+        return _Events(pieces, partial(_stream_ended, world.streams, mine))
 
     @app.post("/api/run", status_code=202)
     async def run(mine: Mine, world: W, body: RunBody | None = None) -> dict[str, Any]:
@@ -283,10 +284,24 @@ def start_run(world: World, desk_id: str, wish: RunBody) -> dict[str, Any]:
         world.model.check(desk_id)
     if jobs == ("inbox",) and not ids:
         return {"emails": 0, "jobs": []}
+    if not {"inbox", "content"} & set(jobs):
+        _count_free_run(world, desk_id)
     topic = cleaned(wish.topic or "").strip() or None
     world.runner.start(desk_id, Plan(jobs, ids, topic=topic))
     _touch(world, desk_id)
     return {"emails": len(ids), "jobs": list(jobs)}
+
+
+def _count_free_run(world: World, desk_id: str) -> None:
+    """Runs that cost no money are counted too, so nobody can fill the disk with them."""
+    with world.store.tx() as tx:
+        counted = tx.run(
+            "UPDATE desks SET free_runs = free_runs + 1 WHERE id = ? AND free_runs < ?",
+            desk_id,
+            world.settings.free_runs,
+        )
+    if counted != 1:
+        raise HTTPException(429, "limit.desk")
 
 
 def start_prepare(world: World, desk_id: str, email_id: str) -> None:
@@ -315,16 +330,16 @@ def _allowed(world: World, desk_id: str, jobs: tuple[Job, ...]) -> None:
         raise HTTPException(409, code)
 
 
-async def _repository(world: World, desk_id: str, address: str | None) -> repository.Documents | None:
+async def _repository(world: World, who: str, address: str | None) -> repository.Documents | None:
     """Read the public repository the visitor named, if they named one."""
     if address is None:
         return None
     name = repository.name_of(address)
     if world.repositories is None:
         raise HTTPException(503, "repository.unavailable")
-    if world.asked.wait(desk_id):
+    if world.asked.wait(who):
         raise HTTPException(429, "request.too_many")
-    world.asked.add(desk_id)
+    world.asked.add(who)
     return await world.repositories.read(name)
 
 
@@ -339,11 +354,11 @@ def _setup_routes(app: FastAPI) -> None:
         return {**platform.shown(), "repository": world.repositories is not None}
 
     @app.post("/api/setup/start", status_code=202)
-    async def start(body: StartBody, mine: Mine, world: W) -> None:
+    async def start(body: StartBody, request: Request, mine: Mine, world: W) -> None:
         if world.runner.running(mine):
             raise HTTPException(409, BusyError.code)
         world.model.check(mine)
-        documents = await _repository(world, mine, body.repository)
+        documents = await _repository(world, request.scope[VISITOR_KEY], body.repository)
         if world.runner.running(mine):  # somebody was faster while GitHub answered
             raise HTTPException(409, BusyError.code)
         with world.store.tx() as tx:
@@ -543,6 +558,8 @@ def _chat_routes(app: FastAPI) -> None:
         model = world.chat.model(body.model)
         if model is None:
             raise HTTPException(409, "chat.model")
+        if model.open_calls(mine) > world.settings.emails_at_once:  # cleared ones still being paid for
+            raise HTTPException(409, "chat.busy")
         model.check(mine)
         return {"id": world.chat.ask(mine, message, model)}
 
@@ -579,9 +596,15 @@ def _touch(world: World, desk_id: str) -> None:
         tx.touch(desk_id)
 
 
+async def _quiet(world: World, desk_id: str) -> None:
+    """Stop all work on a desk, also what another request starts while this one waits."""
+    while world.chat.busy(desk_id) or world.runner.running(desk_id):
+        await world.chat.stop(desk_id)
+        await world.runner.stop(desk_id)
+
+
 async def _end_desk(world: World, desk_id: str) -> None:
-    await world.chat.stop(desk_id)
-    await world.runner.stop(desk_id)
+    await _quiet(world, desk_id)
     world.desks.end(desk_id)
 
 
@@ -598,25 +621,41 @@ async def versions(
     world: World, desk_id: str, token: str | None, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 ) -> AsyncIterator[str]:
     """The live events: the desk's version now and at each change, until the session or the stream ends."""
-    world.streams[desk_id] = world.streams.get(desk_id, 0) + 1
-    try:
-        last, quiet, lived = -1, 0.0, 0.0
-        while lived < EVENT_STREAM_SECONDS and world.desks.find(token) == desk_id:
-            with world.store.tx() as tx:
-                version = tx.number("SELECT version FROM desks WHERE id = ?", desk_id)
-            if version != last:
-                last, quiet = version, 0.0
-                yield f"event: desk\ndata: {json.dumps({'version': version})}\n\n"
-            elif quiet >= EVENT_BEAT_SECONDS:
-                quiet = 0.0
-                yield ": still here\n\n"
-            await sleep(EVENT_POLL_SECONDS)
-            quiet += EVENT_POLL_SECONDS
-            lived += EVENT_POLL_SECONDS
-    finally:
-        world.streams[desk_id] -= 1
-        if not world.streams[desk_id]:
-            del world.streams[desk_id]
+    last, quiet, lived = -1, 0.0, 0.0
+    while lived < EVENT_STREAM_SECONDS:
+        version = world.desks.version(desk_id, token)
+        if version is None:
+            return
+        if version != last:
+            last, quiet = version, 0.0
+            yield f"event: desk\ndata: {json.dumps({'version': version})}\n\n"
+        elif quiet >= EVENT_BEAT_SECONDS:
+            quiet = 0.0
+            yield ": still here\n\n"
+        await sleep(EVENT_POLL_SECONDS)
+        quiet += EVENT_POLL_SECONDS
+        lived += EVENT_POLL_SECONDS
+
+
+def _stream_ended(streams: dict[str, int], desk_id: str) -> None:
+    streams[desk_id] -= 1
+    if not streams[desk_id]:
+        del streams[desk_id]
+
+
+class _Events(StreamingResponse):
+    """A stream that is taken off the count however it ends, also before its first piece."""
+
+    def __init__(self, pieces: AsyncIterator[str], ended: Callable[[], None]) -> None:
+        super().__init__(pieces, media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+        self._ended = ended
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Send the stream, then count it off."""
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._ended()
 
 
 _PROPOSAL_STATUS = {approvals.UNKNOWN: 404}
@@ -672,7 +711,15 @@ def _refusals(app: FastAPI) -> None:
         return answer(500, "server.error")  # the guard writes the log line
 
 
-def create_app(  # noqa: PLR0913  # each is a separate, explicit part
+def _has_organisers(login: Login) -> bool:
+    """Whether the login file holds a second login. A missing file is told at the first sign-in."""
+    try:
+        return len(login()) > 1
+    except SecretMissingError:
+        return False
+
+
+def create_app(  # noqa: PLR0913, PLR0915  # each is a separate, explicit part
     settings: Settings,
     store: Store,
     *,
@@ -690,7 +737,8 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store.recover()
-        budget = Budget(store, settings, clock)
+        logins = login or partial(read_logins, settings)
+        budget = Budget(store, settings, clock, organisers=_has_organisers(logins))
         model = Model(settings, budget, host or host_for(settings, key=key, transport=transport))
         agent = Agent(store, model, settings, clock, monotonic)
 
@@ -716,7 +764,7 @@ def create_app(  # noqa: PLR0913  # each is a separate, explicit part
 
         world = World(
             settings, store, model, Runner(shift, ended), talk,
-            Desks(store, settings, clock), login or partial(read_login, settings),
+            Desks(store, settings, clock), logins,
             Counter(settings.login_tries, settings.login_minutes * 60, monotonic),
             clock, fake_model, {},
             Repositories(clock, monotonic, github) if settings.public_repositories else None,

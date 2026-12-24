@@ -129,8 +129,8 @@ class Clock:
         self.ticks += timedelta(**delta).total_seconds()
 
 
-def login() -> tuple[SecretStr, SecretStr]:
-    return SecretStr(NAME), SecretStr(PASSWORD)
+def login() -> list[tuple[SecretStr, SecretStr]]:
+    return [(SecretStr(NAME), SecretStr(PASSWORD))]
 
 
 def key() -> SecretStr:
@@ -220,6 +220,7 @@ def running(
     web: Path | None = None,
     keys: Callable[[], SecretStr] = key,
     github: httpx.AsyncBaseTransport | None = None,
+    logins: Callable[[], list[tuple[SecretStr, SecretStr]]] = login,
     **changes: Any,
 ) -> Iterator[World]:
     """The app, started; every browser shares its one event loop."""
@@ -229,7 +230,7 @@ def running(
     app = create_app(
         settings,
         kept,
-        login=login,
+        login=logins,
         key=keys,
         transport=claude,
         clock=clock,

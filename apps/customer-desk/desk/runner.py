@@ -41,6 +41,11 @@ class Runner:
         if task is not None:
             task.cancel()
             await asyncio.wait([task])
+            self._forget(desk_id, task)
+
+    def _forget(self, desk_id: str, task: asyncio.Task[None] | None) -> None:
+        """Take this task off the list, and never one that was started after it."""
+        if self._tasks.get(desk_id) is task:
             self._tasks.pop(desk_id, None)
 
     async def aclose(self) -> None:
@@ -52,5 +57,5 @@ class Runner:
         try:
             await self._shift.run(desk_id, plan)
         finally:
-            self._tasks.pop(desk_id, None)
+            self._forget(desk_id, asyncio.current_task())
         self._ended(desk_id)

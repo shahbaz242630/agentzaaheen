@@ -36,7 +36,8 @@ class Settings(BaseModel):
     database: Path = Path("customer-desk.sqlite3")
     web_folder: Path = Path(__file__).resolve().parent.parent / "web"
 
-    # Secret files: the Claude key alone in one; the name and the password on two lines in the other.
+    # Secret files: the Claude key alone in one; in the other the name and the password on two lines,
+    # and on two more, if wanted, the organisers' own.
     key_file: Path = Path("/run/secrets/desk_claude_key")
     login_file: Path = Path("/run/secrets/desk_login")
 
@@ -55,6 +56,10 @@ class Settings(BaseModel):
     day_usd: float = Field(default=40.0, gt=0)  # days and months are counted in UTC
     month_usd: float = Field(default=150.0, gt=0)
     desk_calls: int = Field(default=200, ge=1)
+    visitor_usd: float = Field(default=10.0, gt=0)  # one address a day; an office may share one
+    # Kept for the organisers' own login, inside the caps above. Only when the login file holds a second one.
+    organiser_day_usd: float = Field(default=10.0, ge=0)
+    organiser_month_usd: float = Field(default=40.0, ge=0)
     sort_max_tokens: int = Field(default=1_500, ge=256, le=8_000)
     answer_max_tokens: int = Field(default=3_000, ge=256, le=8_000)
     sort_effort: str = "low"
@@ -67,7 +72,10 @@ class Settings(BaseModel):
 
     # Desks and typed text.
     desks_open: int = Field(default=200, ge=1)
+    organiser_desks: int = Field(default=50, ge=1)  # apart from desks_open
     desk_hours: float = Field(default=24.0, gt=0)
+    idle_minutes: float = Field(default=30.0, gt=0)  # a desk used since then is never ended for another
+    free_runs: int = Field(default=100, ge=1)  # website checks and reports, which cost no money
     typed_emails: int = Field(default=30, ge=0)
     typed_chars: int = Field(default=2_000, ge=1)
 
@@ -75,6 +83,7 @@ class Settings(BaseModel):
     public_repositories: bool = True
 
     # Per visitor's address.
+    visitor_desks: int = Field(default=8, ge=1)  # new ones a day
     login_tries: int = Field(default=10, ge=1)
     login_minutes: float = Field(default=10.0, gt=0)
     requests_per_minute: int = Field(default=900, ge=1)  # several judges may share one address
@@ -131,9 +140,10 @@ def read_host_key(settings: Settings) -> SecretStr:
     return SecretStr(_read(settings.private_key_file))
 
 
-def read_login(settings: Settings) -> tuple[SecretStr, SecretStr]:
-    """The shared user name and password: the first and second line of their file."""
+def read_logins(settings: Settings) -> list[tuple[SecretStr, SecretStr]]:
+    """The names and passwords, on a line each: the visitors' own, then perhaps the organisers'."""
     lines = [line.strip() for line in _read(settings.login_file).splitlines() if line.strip()]
-    if len(lines) != 2:
+    if len(lines) not in {2, 4} or len(set(lines[::2])) * 2 != len(lines):  # two logins have two names
         raise SecretMissingError(SecretMissingError.code)
-    return SecretStr(lines[0]), SecretStr(lines[1])
+    held = [SecretStr(line) for line in lines]
+    return list(zip(held[::2], held[1::2], strict=True))

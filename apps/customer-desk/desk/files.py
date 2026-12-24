@@ -142,6 +142,7 @@ class Parsed:
     size: int
     usable: list[tuple[int, str, Offer | None]]  # the lines the model may be shown
     withheld: int
+    words: str  # what a search looks in: the words of each usable line, a line each
 
     @property
     def lines(self) -> int:
@@ -159,7 +160,9 @@ def parsed(name: str, raw: bytes) -> Parsed:
     name, kind = checked_name(name)
     text = checked_text(raw, kind)
     withheld = sum(1 for line in text.split("\n") if injection_signs(line))
-    return Parsed(name, kind, text, len(raw), _usable(name, kind, text), withheld)
+    usable = _usable(name, kind, text)
+    words = "\n".join(" ".join(sorted(item_words(line.partition(": ")[2]))) for _, line, _ in usable)
+    return Parsed(name, kind, text, len(raw), usable, withheld, words)
 
 
 @cache
@@ -178,9 +181,9 @@ def keep(tx: Tx, desk_id: str, file: Parsed, *, source: str, now: datetime) -> s
     usable = [(place, text, None if offer is None else asdict(offer)) for place, text, offer in file.usable]
     tx.run(
         "INSERT INTO files (id, desk_id, name, kind, text, size, added_at, source, lines, prices, withheld, "
-        "usable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "usable, words) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         file_id, desk_id, file.name, file.kind, file.text, file.size, stamp(now), source, file.lines,
-        file.prices, file.withheld, json.dumps(usable),
+        file.prices, file.withheld, json.dumps(usable), file.words,
     )  # fmt: skip
     tx.history(desk_id, now, "you", f"You gave the agent a file: {file.name}.")
     return file_id
@@ -315,13 +318,19 @@ def _usable(name: str, kind: str, text: str) -> list[tuple[int, str, Offer | Non
 def search(tx: Tx, desk_id: str, query: str) -> list[Found]:
     """The lines of this desk's files that fit ``query`` best, at most :data:`MAX_FOUND`."""
     wanted = item_words(query)
-    scored: list[tuple[int, Found]] = []
+    scored: list[tuple[int, int, str, int]] = []
     for number, row in enumerate(all_of(tx, desk_id), start=1):
-        for place, text, offer in usable_lines(tx, desk_id, row["id"]):
-            score = len(wanted & item_words(text.partition(": ")[2]))
-            if score:
-                scored.append((score, Found(f"file:{number}:{place}", text, offer)))
-    return [found for _, found in sorted(scored, key=lambda pair: -pair[0])[:MAX_FOUND]]
+        kept = tx.one("SELECT words FROM files WHERE id = ?", row["id"])
+        for place, words in enumerate(kept["words"].split("\n") if kept else []):
+            if score := len(wanted.intersection(words.split())):
+                scored.append((-score, number, row["id"], place))
+    found, read = [], dict[str, list[tuple[int, str, Offer | None]]]()
+    for _, number, file_id, place in sorted(scored)[:MAX_FOUND]:
+        if file_id not in read:
+            read[file_id] = usable_lines(tx, desk_id, file_id)
+        line, text, offer = read[file_id][place]
+        found.append(Found(f"file:{number}:{line}", text, offer))
+    return found
 
 
 def first_lines(tx: Tx, desk_id: str, most: int) -> list[Found]:

@@ -16,7 +16,9 @@ One process uses the file; a lock keeps its threads apart, and each change is on
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
 from collections.abc import Iterator, Sequence
@@ -27,11 +29,15 @@ from pathlib import Path
 type Row = sqlite3.Row
 type Value = str | int | float | None
 
+MAX_HISTORY_KEPT, MAX_STEPS_KEPT = 1_000, 100  # the oldest go first
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS desks (
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, ends_at TEXT NOT NULL,
     typed INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1,
-    sealed INTEGER NOT NULL DEFAULT 0, price_list TEXT
+    sealed INTEGER NOT NULL DEFAULT 0, price_list TEXT, visitor TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'guest' CHECK (role IN ('guest', 'organiser')),
+    used_at TEXT NOT NULL DEFAULT '', free_runs INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE TABLE IF NOT EXISTS emails (
     id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, place INTEGER NOT NULL,
@@ -49,6 +55,7 @@ CREATE TABLE IF NOT EXISTS steps (
     text TEXT NOT NULL, by TEXT NOT NULL, detail TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS steps_desk ON steps (desk_id, id);
+CREATE INDEX IF NOT EXISTS steps_email ON steps (email_id, id);
 CREATE TABLE IF NOT EXISTS orders (
     desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, number TEXT NOT NULL, owner TEXT NOT NULL,
     customer TEXT NOT NULL, item TEXT NOT NULL, size TEXT NOT NULL, sizes TEXT NOT NULL,
@@ -152,16 +159,22 @@ CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY, desk_id TEXT NOT NULL REFERENCES desks(id) ON DELETE CASCADE, name TEXT NOT NULL,
     kind TEXT NOT NULL, text TEXT NOT NULL, size INTEGER NOT NULL, added_at TEXT NOT NULL,
     source TEXT NOT NULL, lines INTEGER NOT NULL, prices INTEGER NOT NULL, withheld INTEGER NOT NULL,
-    usable TEXT NOT NULL
+    usable TEXT NOT NULL, words TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS files_desk ON files (desk_id);
 CREATE TABLE IF NOT EXISTS spend (
     id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL, day TEXT NOT NULL,
     reserved_micro INTEGER NOT NULL CHECK (reserved_micro > 0 OR note = 'own server'),
-    settled_micro INTEGER CHECK (settled_micro >= 0), note TEXT NOT NULL DEFAULT ''
+    settled_micro INTEGER CHECK (settled_micro >= 0), note TEXT NOT NULL DEFAULT '',
+    visitor TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'guest'
 ) STRICT;
 CREATE INDEX IF NOT EXISTS spend_desk ON spend (desk_id);
 CREATE INDEX IF NOT EXISTS spend_day ON spend (day);
+CREATE INDEX IF NOT EXISTS spend_visitor ON spend (visitor, day);
+CREATE TABLE IF NOT EXISTS visits (
+    day TEXT NOT NULL, visitor TEXT NOT NULL, desks INTEGER NOT NULL, PRIMARY KEY (day, visitor)
+) STRICT;
+CREATE TABLE IF NOT EXISTS salt (value TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS spend_warned (
     period TEXT NOT NULL, percent INTEGER NOT NULL, PRIMARY KEY (period, percent)
 ) STRICT;
@@ -257,6 +270,11 @@ class Tx:
         self.run(
             "INSERT INTO history (desk_id, at, by, text) VALUES (?, ?, ?, ?)", desk_id, stamp(at), by, text
         )
+        self.run(
+            "DELETE FROM history WHERE desk_id = ? AND id <= "
+            "(SELECT id FROM history WHERE desk_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            desk_id, desk_id, MAX_HISTORY_KEPT,
+        )  # fmt: skip
         self.touch(desk_id)
 
     def step(  # noqa: PLR0913  # one field each
@@ -278,6 +296,11 @@ class Tx:
             "INSERT INTO steps (desk_id, email_id, at, kind, text, by, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
             desk_id, email_id, stamp(at), kind, text, by, detail,
         )  # fmt: skip
+        self.run(
+            "DELETE FROM steps WHERE email_id = ? AND id <= "
+            "(SELECT id FROM steps WHERE email_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            email_id, email_id, MAX_STEPS_KEPT,
+        )  # fmt: skip
         self.history(desk_id, at, by, f"{found['subject'][:80]}: {text}")
 
     def job_step(  # noqa: PLR0913  # one field each
@@ -295,6 +318,11 @@ class Tx:
         self.run(
             "INSERT INTO job_steps (desk_id, job, at, kind, text, by, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
             desk_id, job, stamp(at), kind, text, by, detail,
+        )  # fmt: skip
+        self.run(
+            "DELETE FROM job_steps WHERE desk_id = ? AND job = ? AND id <= "
+            "(SELECT id FROM job_steps WHERE desk_id = ? AND job = ? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            desk_id, job, desk_id, job, MAX_STEPS_KEPT,
         )  # fmt: skip
         self.history(desk_id, at, by, f"{job.capitalize()}: {text}")
 
@@ -314,6 +342,15 @@ class Store:
         for pragma in ("journal_mode = WAL", "synchronous = FULL", "foreign_keys = ON", "secure_delete = ON"):
             self._connection.execute(f"PRAGMA {pragma}")
         self._connection.executescript(_SCHEMA)
+        with self.tx() as tx:
+            if tx.one("SELECT value FROM salt") is None:
+                tx.run("INSERT INTO salt (value) VALUES (?)", secrets.token_hex(32))
+            row = tx.one("SELECT value FROM salt")
+            self._salt = "" if row is None else str(row["value"])
+
+    def visitor_key(self, address: str) -> str:
+        """What a visitor's address is kept as: never the address itself, but the same after a restart."""
+        return hashlib.sha256(f"{self._salt}|{address}".encode()).hexdigest()[:32]
 
     @contextmanager
     def tx(self) -> Iterator[Tx]:

@@ -25,7 +25,7 @@ from starlette.types import ASGIApp
 
 from agentzaaheen.core.net.errors import NetError
 from desk.api import create_app
-from desk.config import SecretMissingError, Settings, load_settings, read_host_key, read_key, read_login
+from desk.config import SecretMissingError, Settings, load_settings, read_host_key, read_key, read_logins
 from desk.fake_model import FakeClaude, fake_key
 from desk.host import host_for
 from desk.log import note
@@ -33,8 +33,8 @@ from desk.sessions import Login
 from desk.store import Store
 
 
-def _demo_login() -> tuple[SecretStr, SecretStr]:
-    return SecretStr("demo"), SecretStr("demo")
+def _demo_login() -> list[tuple[SecretStr, SecretStr]]:
+    return [(SecretStr("demo"), SecretStr("demo"))]
 
 
 def _is_local(settings: Settings) -> bool:
@@ -55,7 +55,7 @@ def build(settings: Settings, *, fake_model: bool) -> ASGIApp:
     elif settings.private_key_file is not None:
         read_host_key(settings)
     if login is None:
-        read_login(settings)
+        read_logins(settings)
     host = host_for(settings) if not fake_model else None  # a refused address stops the start
     if fake_model:
         store = Store(settings.database.with_suffix(".fake.sqlite3"))  # never mixed with real spend

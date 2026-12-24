@@ -277,6 +277,11 @@ class Chat:
         if task is not None:
             task.cancel()
             await asyncio.wait([task])
+            self._forget(desk_id, task)
+
+    def _forget(self, desk_id: str, task: asyncio.Task[None] | None) -> None:
+        """Take this task off the list, and never one that was started after it."""
+        if self._tasks.get(desk_id) is task:
             self._tasks.pop(desk_id, None)
 
     async def clear(self, desk_id: str) -> None:
@@ -312,7 +317,7 @@ class Chat:
                 state = "failed"
                 note("chat_crashed", error=type(exc).__name__)
         finally:
-            self._tasks.pop(desk_id, None)
+            self._forget(desk_id, asyncio.current_task())
         with self._store.tx() as tx:
             tx.run(
                 "UPDATE chat SET state = ?, text = ?, sources = ?, action = ?, seconds = ?, cost_micro = ? "
