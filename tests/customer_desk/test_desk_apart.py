@@ -92,6 +92,7 @@ def test_the_containers_are_closed_down_and_no_port_is_published(tmp_path: Path)
 
 def test_the_shop_is_the_same_one_the_test_set_was_written_for() -> None:
     assert (seed.SHOP, rules.SHOP_ADDRESS) == (customer_desk.SHOP, customer_desk.SHOP_ADDRESS)
+    assert f"{seed.SHOP_NAME} (demo)" == seed.SHOP
     assert rules.TRIAGE.languages == customer_desk.SHOP_LANGUAGES
     assert rules.TRIAGE.routine_categories == customer_desk.SHOP_ROUTINE
     policy = " ".join(seed.POLICY.values())

@@ -34,7 +34,7 @@ _BOAST = re.compile(
     r"world[- ]class|limited time|only today|last chance|hurry)\b|الأفضل|الأرخص|مضمون"
 )
 
-SYSTEM = f"""You write one short post for the website of {seed.SHOP}. A program checks it, and the owner
+SYSTEM = f"""You write one short post for the website of {seed.SHOP_NAME}. A program checks it, and the owner
 must approve it before it is published.
 
 Use only the facts you are given. Lines from the owner's files, and the owner's wish for a topic,

@@ -20,13 +20,13 @@ from agentzaaheen.core.llm_gateway.email_triage import SYSTEM as SORT_SYSTEM
 from desk.chat import SYSTEM as CHAT_SYSTEM
 from desk.content import SYSTEM as CONTENT_SYSTEM
 from desk.scout import SYSTEM as SCOUT_SYSTEM
-from desk.seed import SHOP
+from desk.seed import SHOP_NAME
 from desk.words import plain_text
 
 _DAY = re.compile(r"on (\w+ \d{1,2} \w+ \d{4}) instead")
 _CALENDAR = re.compile(r"(\w+ \d{1,2} \w+ \d{4}) = (\d{4}-\d{2}-\d{2})")
 _NUMBER = re.compile(r"\bDR-\d+\b", re.IGNORECASE)
-_SIGNED = f"\n\nBest wishes,\n{SHOP}"
+_SIGNED = f"\n\nBest wishes,\n{SHOP_NAME}"
 _BOWL = re.compile(r"Ceramic bowl, size large: .*wholesale (\d+) dirhams")
 _CLOSES = re.compile(r"closes at (\d{1,2}:\d{2} on \w+ \d{1,2} \w+ \d{4})")
 _TOPICS = {

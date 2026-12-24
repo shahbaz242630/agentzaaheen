@@ -20,6 +20,7 @@ MARKS_NEEDED = 3
 UNKNOWN = "lesson.unknown"
 EMAIL_UNKNOWN = "email.unknown"
 EMAIL_BUSY = "email.busy"
+EMAIL_NOT_YOURS = "email.not_waiting"  # it was not left to the owner
 
 
 class LessonError(Exception):
@@ -65,6 +66,17 @@ def mark(tx: Tx, desk_id: str, email_id: str, now: datetime) -> None:
         tx.run("UPDATE emails SET state = 'no_reply' WHERE id = ? AND desk_id = ?", email_id, desk_id)
     tx.history(desk_id, now, "you", f'You marked "{email["subject"][:80]}" as not important.')
     _maybe_propose(tx, desk_id, email["sender"].lower(), email["from_name"], now)
+
+
+def handled(tx: Tx, desk_id: str, email_id: str, now: datetime) -> None:
+    """The owner dealt with an email that was left to them. Nothing is sent, and it teaches nothing."""
+    email = tx.one("SELECT state FROM emails WHERE id = ? AND desk_id = ?", email_id, desk_id)
+    if email is None:
+        raise LessonError(EMAIL_UNKNOWN)
+    if email["state"] != "needs_owner":
+        raise LessonError(EMAIL_BUSY if email["state"] == "working" else EMAIL_NOT_YOURS)
+    tx.run("UPDATE emails SET state = 'handled' WHERE id = ? AND desk_id = ?", email_id, desk_id)
+    tx.step(desk_id, email_id, now, "decide", "You handled this one yourself. Nothing was sent.", by="you")
 
 
 def _maybe_propose(tx: Tx, desk_id: str, sender: str, name: str, now: datetime) -> None:

@@ -79,7 +79,7 @@ def test_a_question_is_answered_from_the_desk_with_its_sources() -> None:
         asked = claude.talks[-1][0]["content"]
         assert "[email:1] Email from Desert Clay Supplies" in asked
         assert "left to you, no reply written" in asked
-        assert "Rule: words about money." in asked
+        assert "It asks you to pay into a new bank account." in asked
         assert "1 left to you, no reply written; 9 not handled yet." in asked
 
 
@@ -521,7 +521,7 @@ def test_an_email_without_a_class_or_steps_can_be_told_about() -> None:
         talk(me, "Hello")
         asked = world.claude.talks[-1][0]["content"]
         assert "not handled yet; why: not sorted yet; last step: none" in asked
-        assert seed.SHOP not in chat.SYSTEM
+        assert seed.SHOP_NAME not in chat.SYSTEM
         assert LAYLA in asked
 
 

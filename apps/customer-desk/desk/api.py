@@ -482,6 +482,11 @@ def _work_routes(app: FastAPI) -> None:
     async def prepare(email_id: str, mine: Mine, world: W) -> None:
         start_prepare(world, mine, email_id)
 
+    @app.post("/api/emails/{email_id}/handled", status_code=204)
+    async def handled(email_id: str, mine: Mine, world: W) -> None:
+        with world.store.tx() as tx:
+            lessons.handled(tx, mine, email_id, world.clock())
+
     @app.post("/api/emails/{email_id}/not-important", status_code=204)
     async def not_important(email_id: str, mine: Mine, world: W) -> None:
         with world.store.tx() as tx:
@@ -660,7 +665,7 @@ class _Events(StreamingResponse):
 
 
 _PROPOSAL_STATUS = {approvals.UNKNOWN: 404}
-_LESSON_STATUS = {lessons.EMAIL_BUSY: 409}
+_LESSON_STATUS = {lessons.EMAIL_BUSY: 409, lessons.EMAIL_NOT_YOURS: 409}
 
 
 def _refusals(app: FastAPI) -> None:

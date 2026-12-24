@@ -25,7 +25,7 @@ def upload(me: Visitor, text: str | bytes, name: str = "prices.csv") -> Any:
 def test_the_words_the_score_was_measured_with_are_frozen() -> None:
     assert (
         hashlib.sha256(agent.SYSTEM.encode()).hexdigest()
-        == "488ac45b9c220f8f0e35df2aabc67b90c33776a4934c4897999c1b912e80707a"
+        == "d45a12fa68d314724f8c8d01494441662443b74462547e220da4ec3178412193"
     )
     assert agent.FILES_SYSTEM.startswith(agent.SYSTEM)
 
