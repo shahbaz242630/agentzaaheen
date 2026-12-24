@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 
 import { PREVIEWS } from "../web/js/previews.js";
-import { PROBLEM, canTeach, explain, fact, isLong, jobs, modelWords, money, person, plain, seconds, teachTarget, stepDetail, tour, typingNotice, unCode, when } from "../web/js/words.js";
+import { PROBLEM, canTeach, explain, fact, gist, isLong, jobs, modelWords, money, person, plain, seconds, stepDetail, typingNotice, unCode, waitingItems, when } from "../web/js/words.js";
 import { createMock } from "./mock_server.mjs";
 
 const WEB = new URL("../web/", import.meta.url);
@@ -24,7 +24,7 @@ test("the page never turns text into HTML, and asks for nothing from outside", a
 });
 
 test("every error code of the contract has its own words", () => {
-  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "proposal.fixed", "file.too_large", "file.type", "file.not_text", "file.not_csv", "file.empty", "file.name", "file.too_many", "file.unknown", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "setup.no_files", "setup.not_scouted", "setup.no_team", "setup.unfinished", "area.off", "connection.off", "connection.not_here", "connection.own_file", "chat.busy", "chat.too_long", "chat.model", "secret.missing", "server.error"])
+  for (const code of ["login.wrong", "login.wait", "run.busy", "limit.desk", "limit.day", "limit.total", "limit.unavailable", "login.needed", "login.full", "proposal.changed", "proposal.used", "proposal.not_possible", "proposal.unknown", "email.not_preparable", "proposal.fixed", "file.too_large", "file.type", "file.not_text", "file.not_csv", "file.empty", "file.name", "file.too_many", "file.unknown", "email.unknown", "email.busy", "email.too_long", "lesson.unknown", "desk.unavailable", "setup.no_files", "setup.not_scouted", "setup.no_team", "setup.unfinished", "area.off", "connection.off", "connection.not_here", "connection.own_file", "chat.busy", "chat.too_long", "chat.model", "secret.missing", "repository.address", "repository.unknown", "repository.too_large", "repository.unavailable", "request.too_many", "server.error"])
     assert.equal(explain({ status: 400, code }), PROBLEM[code]);
   assert.match(explain({ status: 422, code: "something.new" }), /was not accepted/);
   assert.match(explain({ status: 400, code: "request.header" }), /Reload the page/);
@@ -61,7 +61,6 @@ test("codes become words, and an older server shows only the jobs it has", () =>
   assert.equal(stepDetail({ kind: "sort", detail: "how_to" }), "Kind: how to");
   const usage = {};
   assert.deepEqual(jobs({ ...desk([mail("1", "new")]), usage }).map((job) => job.id), ["customers"]);
-  assert.deepEqual(tour(desk([mail("1", "new")]), {}).map((step) => step.id), ["run", "approve", "held", "teach", "write"]);
 });
 
 test("senders, sums and open-ended fields read well", () => {
@@ -81,27 +80,32 @@ test("senders, sums and open-ended fields read well", () => {
   assert.equal(fact("[order:DR-1042] Sent."), "Order DR-1042: Sent.");
   assert.equal(fact("prices.csv, line 4: 45"), "prices.csv, line 4: 45");
   assert.equal(isLong("Hello"), false);
+  assert.equal(gist("Hello,\n\nWe buy\nbowls.\n\nAnna"), "We buy bowls. Anna");
+  assert.equal(gist("Hi"), "Hi");
   assert.equal(isLong("x".repeat(900)), true);
   assert.equal(when("not a date"), "");
 });
 
 const mail = (id, state, more = {}) => ({ id, state, level: "L0", from: "Offers <o@example.com>", source: "sample", not_important: false, ...more });
 const desk = (emails, more = {}) => ({ emails, lessons: [], outbox: [], running: false, ...more });
-const ticked = (d, seen = {}) => tour(d, seen).filter((step) => step.done).map((step) => step.id);
 
-test("the checklist ticks from the desk, not from clicks", () => {
-  assert.deepEqual(ticked(desk([mail("1", "new")])), []);
-  assert.deepEqual(ticked(desk([mail("1", "no_reply")], { running: true })), []);
-  assert.deepEqual(ticked(desk([mail("1", "done"), mail("2", "new", { source: "you" })], { outbox: [{}], lessons: [{ state: "active" }] })), ["run", "approve", "teach", "write"]);
-  assert.deepEqual(ticked(desk([mail("1", "done")]), { inbox: true }), ["run"]);
+test("what waits is in one order: what needs a yes first, then what was left to the owner", () => {
+  const d = desk([mail("1", "needs_owner", { level: "L4", subject: "Bank" }), mail("2", "needs_approval", { subject: "Bowls" }), mail("3", "no_reply")], {
+    website: { findings: [{ id: "f", state: "waiting", text: "Price" }, { id: "g", state: "owner", text: "Text" }, { id: "h", state: "fixed", text: "Link" }], pages: [], steps: [] },
+    content: { proposal: { id: "p", subject: "Post" }, posts: [], steps: [] },
+    lessons: [{ id: "l", state: "proposed", text: "Offers" }, { id: "m", state: "active", text: "Old" }],
+  });
+  assert.deepEqual(waitingItems(d).map((item) => `${item.type}:${item.id}${item.yes ? "!" : ""}`), ["email:2!", "finding:f!", "post:p!", "lesson:l!", "email:1", "finding:g"]);
+});
+
+test("every screen's script can be loaded, so no name is missing", async () => {
+  for (const name of ["views.js", "talk.js", "pages.js", "team.js", "journey.js"]) assert.ok(Object.keys(await import(`../web/js/${name}`)).length > 0, name);
 });
 
 test("important and severe emails are never offered for teaching", () => {
   assert.equal(canTeach(mail("1", "no_reply")), true);
   assert.equal(canTeach(mail("1", "no_reply", { level: "L3" })), false);
   assert.equal(canTeach(mail("1", "needs_owner", { level: "L4" })), false);
-  assert.equal(teachTarget(desk([mail("1", "no_reply", { not_important: true }), mail("2", "no_reply")])).next, "2");
-  assert.equal(teachTarget(desk([mail("1", "no_reply")])), null);
 });
 
 let server;

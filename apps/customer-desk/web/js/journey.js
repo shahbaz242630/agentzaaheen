@@ -1,24 +1,11 @@
-// The way in: welcome, bring your business, scout, team, connections, Board, then the workspace.
-// The server keeps the stage; two screens (bring, board) and "found" are this page's own.
-import { filesPart } from "./areas.js";
-import { brandMark, h, icon } from "./dom.js";
-import { button, note, problem, tag, themeButton, trail, worked } from "./parts.js";
-import { modelWords, money, plain, unCode } from "./words.js";
+// The way in: welcome, bring your business, scout, team, connections, Board, then Today.
+// The server keeps the stage; "bring", "found" and "board" are steps of this page inside a stage.
+import { brandMark, h } from "./dom.js";
+import { filesPart } from "./pages.js";
+import { button, fold, problem, say, steps, tag, themeButton } from "./parts.js";
+import { boardPart, connectionsPart, teamSwitches } from "./team.js";
+import { modelWords, plain, unCode } from "./words.js";
 
-const AREAS = {
-  customers: ["read", "Customers", "Reads the inbox and writes replies"],
-  website: ["globe", "Website and maintenance", "Reads the pages, tries links, compares prices"],
-  marketing: ["draft", "Marketing", "Writes posts from your own facts"],
-  analytics: ["chart", "Analytics", "Writes the morning report"],
-};
-const LINKS = { mailbox: ["Mailbox", "Sample inbox"], website: ["Website", "The made-up website"], orders: ["Orders", "The sample order book"], price_list: ["Price list", "The sample list, or your own file"] };
-const SCOUT_STEPS = [
-  ["read", "Read what you brought"],
-  ["decide", "Say what the business is and what needs doing"],
-  ["check", "Check every statement against its document"],
-];
-
-// Which screen to show: the server's stage, and how far this page has gone inside it.
 export function screenOf(s) {
   const stage = s.desk.setup?.stage;
   if (stage === "welcome") return s.way === "bring" ? "bring" : "welcome";
@@ -28,83 +15,57 @@ export function screenOf(s) {
 }
 export const inJourney = (desk) => Boolean(desk.setup) && desk.setup.stage !== "workspace";
 
-const main = (s, act, words, id) => button("primary.big", act, s.busy.setup ? "One moment…" : words, { id, off: s.busy.setup }, "next");
-const flip = (act, id, on, name, off) => h("button.switch", { type: "button", act, id, role: "switch", "aria-checked": String(Boolean(on)), "aria-label": name, off }, h("span", { "aria-hidden": "true" }), on ? "On" : "Off");
-const evidence = (one) => [one.reason && h("p", { dir: "auto" }, unCode(one.reason)), one.quote && h("small.muted", { dir: "auto" }, `"${plain(one.quote)}"`, one.file && ` (${plain(one.file)})`)];
+const main = (s, act, words, id) => button("btn", act, s.busy.setup ? "One moment…" : words, { id, off: s.busy.setup });
+const list = (title, rows) => rows?.length > 0 && h("section", null, h("h2", null, title), h("ul", null, rows.map((one) => h("li", null, h("p", { dir: "auto" }, plain(one.text)), h("small", { dir: "auto" }, `"${plain(one.quote)}", ${plain(one.file)}`)))));
+const missing = (rows) => rows?.length > 0 && h("ul", null, rows.map((one) => h("li", { dir: "auto" }, plain(one))));
+const how = (s, scout) => fold(s, "scout", "How I found this", steps(scout), scout.result?.dropped > 0 && h("p.small", null, `${scout.result.dropped} left out, because I could not find the words in what you brought.`), !s.desk.fake_model && h("p.small", null, modelWords(s.desk.model)));
 
-export const teamPart = (s) =>
-  h(
-    "ul.panel.switches",
-    { key: "team" },
-    s.desk.setup.team.map((one) => {
-      const [, name, what] = AREAS[one.area] ?? ["dot", plain(one.area), ""];
-      return h("li", { key: `area-${one.area}` }, h("div", null, h("strong", null, name), h("small.muted", null, what), evidence(one)), flip("team-flip", one.area, s.team[one.area] ?? one.on, name));
-    }),
-  );
-
-export const connectionsPart = (s) => [
-  h(
-    "ul.panel.switches",
-    { key: "connections" },
-    s.desk.setup.connections.map((one) => {
-      const [name, what] = LINKS[one.id] ?? [plain(one.id), ""];
-      return h("li", { key: `link-${one.id}` }, h("div", null, h("strong", null, name), h("small.muted", null, what), evidence(one), problem(s, `link-${one.id}`)), flip("connection-flip", one.id, one.on, name, s.busy[`link-${one.id}`]));
-    }),
-  ),
-  s.platform &&
-    h(
-      "ul.panel.rows",
-      { key: "platform" },
-      s.platform.connections.filter((one) => one.label !== "works_now").map((one) => h("li", null, h("span", null, plain(one.name), one.note && h("small.muted", null, plain(one.note))), tag(one.label))),
-    ),
-];
-
-const listed = (title, rows) => rows?.length > 0 && h("section", null, h("h2", null, title), h("ul.reasons", null, rows.map((row) => h("li", { dir: "auto" }, plain(row)))));
-export function boardPart(s) {
-  const { board } = s.desk.setup;
-  return (
-    board &&
-    h(
-      "div.board",
-      { key: "board" },
-      listed("The Board leads", board.leads),
-      listed("You decide", board.owner),
-      listed("Never without you", board.never),
-      board.limits && h("p.muted", null, `Today the agent may still spend ${money(board.limits.desk_usd_left)} of ${money(board.limits.desk_usd)} on AI in this demo.`),
-    )
-  );
+function ways(s) {
+  const files = s.desk.files ?? [];
+  return [
+    s.desk.files &&
+      h(
+        "section.card.way",
+        { key: "own" },
+        h("h2", null, "Your own files"),
+        h("p", null, "A price list, notes, a page about your business. I speak about what you bring; the inbox, orders and website stay the made-up ones."),
+        filesPart(s, { sample: false }),
+        files.length > 0 && h("div.act", null, button("quiet.strong", "setup-start", "Look at my files", { id: "files", off: s.busy.setup })),
+      ),
+    s.platform?.repository
+      ? h(
+          "form.card.way",
+          { key: "repository", act: "bring-repository", novalidate: true },
+          h("h2", null, "A public GitHub project"),
+          h("p", null, "I read a few of its files, once. No sign-in, and private projects cannot be read."),
+          h("label", null, "Owner and name", h("input.line", { domId: "repository", autocomplete: "off", spellcheck: "false", autocapitalize: "none", placeholder: "owner/name", maxlength: "200", value: s.ask.repository, act: "typed", id: "ask.repository" })),
+          h("div.act", null, h("button.quiet.strong", { type: "submit", off: s.busy.setup }, s.busy.setup ? "One moment…" : "Look at this project")),
+        )
+      : h("section.card.way.later", { key: "repository" }, h("h2", null, "A public GitHub project"), tag("being_built")),
+  ];
 }
-
-const statements = (title, rows) => rows?.length > 0 && h("section", null, h("h2", null, title), h("ul.found", null, rows.map((row) => h("li", null, h("span", { dir: "auto" }, plain(row.text)), h("small.muted", { dir: "auto" }, `"${plain(row.quote)}" (${plain(row.file)})`)))));
-
-const bringBody = (s) => [
-  s.desk.files && filesPart(s, "Or your own files"),
-  s.desk.files?.length > 0 && h("p.muted", null, "With your own files the scout speaks about your files. The workspace keeps the made-up inbox, orders and website of Desert Rose Trading."),
-  s.desk.files?.length > 0 && button("big", "setup-start", s.busy.setup ? "One moment…" : "Scout my files", { id: "files", off: s.busy.setup }, "file"),
-];
 
 const SCREENS = {
   welcome: (s) => ({
-    title: "Welcome",
-    line: "Agent Zaaheen looks at your business, proposes a team for it and starts work when you say yes. It takes about a minute.",
-    main: main(s, "way", "Start", "bring"),
+    title: "Hello. I am Agent Zaaheen.",
+    line: "I look after your business while you sleep: one person, a team or a whole company. First I look at what you do, then I suggest a team, and I start when you say yes. It takes about a minute.",
+    main: main(s, "way", "Let us begin", "bring"),
   }),
   bring: (s) => ({
-    title: "Bring your business",
-    line: "The scout reads only what you bring here.",
+    title: "Which business shall I look after?",
+    line: "The quickest way is our sample business, Desert Rose Trading. It has an inbox, an order book and a website.",
     main: main(s, "setup-start", "Use the sample business", "sample"),
-    body: bringBody(s),
-    back: s.desk.setup.stage === "welcome" ? "welcome" : null,
+    body: fold(s, "ways", "Bring your own instead", ways(s)),
+    back: s.desk.setup.stage === "welcome" ? "welcome" : "found",
   }),
   scout: (s) => {
     const { scout } = s.desk.setup;
     const failed = scout.state === "failed";
     return {
-      title: failed ? "The scout could not finish" : "The scout is reading",
-      line: unCode(scout.steps.at(-1)?.text ?? "Opening what you brought"),
+      title: failed ? "I could not finish looking." : "I am looking at your business.",
+      line: failed ? unCode(scout.steps.at(-1)?.text ?? "Please try again.") : "I read what you brought, and I say only what I can find in it.",
       main: failed && main(s, "scout", "Try again"),
-      working: !failed,
-      body: [trail(scout, SCOUT_STEPS), h("p.muted", null, modelWords(s.desk.model))],
+      body: !failed && h("div.card.letter", { key: "looking" }, h("div.text", null, h("p", { "aria-live": "polite" }, h("span.pip", { "aria-hidden": "true" }), unCode(scout.steps.at(-1)?.text ?? "Opening it")))),
     };
   },
   found: (s) => {
@@ -112,70 +73,56 @@ const SCREENS = {
     const { result } = scout;
     if (!result?.clear)
       return {
-        title: "The scout could not tell",
-        line: "It did not find enough to say what the business is.",
+        title: "I cannot tell what this business does.",
+        line: "I would rather say so than guess.",
         main: main(s, "setup-start", "Use the sample business", "sample"),
-        body: [result?.missing?.length > 0 && note("warn", "What would help:", h("ul.reasons", null, result.missing.map((one) => h("li", { dir: "auto" }, plain(one))))), bringBody(s), worked(s, trail(scout, SCOUT_STEPS))],
+        body: [result?.missing?.length > 0 && h("article.card.found", { key: "missing" }, h("section", null, h("h2", null, "This would help me"), missing(result.missing))), fold(s, "ways", "Bring something else", ways(s)), how(s, scout)],
       };
     return {
-      title: "What the scout found",
+      title: "This is what I see.",
       line: plain(result.business?.text),
-      main: main(s, "way", "See your team", "team"),
-      body: [
-        statements("What needs doing", result.needs),
-        statements("What it runs on", result.runs_on),
-        result.missing?.length > 0 && note("warn", "It could not find:", h("ul.reasons", null, result.missing.map((one) => h("li", { dir: "auto" }, plain(one))))),
-        worked(s, trail(scout, SCOUT_STEPS), result.dropped > 0 && h("p.muted", null, `${result.dropped} left out, because the words could not be found in the documents.`)),
-      ],
+      main: main(s, "way", "Show me the team", "team"),
+      body: [h("article.card.found", { key: "found" }, list("What needs doing", result.needs), list("What it runs on", result.runs_on), result.missing?.length > 0 && h("section", null, h("h2", null, "What I could not find"), missing(result.missing))), how(s, scout)],
     };
   },
   team: (s) => ({
-    title: "Your team",
-    line: "Each area is here for a reason the scout found. This is your first yes.",
-    main: button("primary.big", "setup-team", s.busy.setup ? "One moment…" : "Approve this team", { off: s.busy.setup || !s.desk.setup.team.some((one) => s.team[one.area] ?? one.on) }, "approve"),
-    body: teamPart(s),
+    title: "This is the team I suggest.",
+    line: "Each area is here for a reason. Switch off what you do not want. This is your first yes.",
+    main: button("btn", "setup-team", s.busy.setup ? "One moment…" : "Yes, this is my team", { off: s.busy.setup || !s.desk.setup.team.some((one) => s.team[one.area] ?? one.on) }),
+    body: h("ul.card.switches", { key: "team" }, teamSwitches(s, { reasons: true })),
     back: "found",
   }),
   connections: (s) => {
     const off = s.desk.setup.connections.some((one) => !one.on);
     return {
-      title: "Connections",
-      line: "What your business runs on. In this demo these are samples, and nobody asks for a key or a password.",
-      main: off ? main(s, "connect-all", "Connect all and continue") : main(s, "way", "Continue", "board"),
-      body: [connectionsPart(s), off && button("", "way", "Continue with only these", { id: "board" })],
+      title: "What may I work with?",
+      line: "In this demo these are samples, and I never ask for a key or a password.",
+      main: off ? main(s, "connect-all", "Connect all four") : main(s, "way", "Go on", "board"),
+      second: off && s.desk.setup.connections.some((one) => one.on) && button("quiet", "way", "Only the ones that are on", { id: "board" }),
+      body: connectionsPart(s),
     };
   },
-  board: (s) => ({ title: "Your Board", line: "Who decides what, before anyone starts.", main: main(s, "setup-finish", "Go to the workspace"), body: boardPart(s), back: "connections" }),
+  board: (s) => ({ title: "You have the last word.", line: "This is who decides what. After this I am ready to start.", main: main(s, "setup-finish", "Open my workspace"), body: s.desk.setup.board && boardPart(s), back: "connections" }),
 };
 
 export function journeyView(s) {
   const screen = screenOf(s) ?? "welcome";
-  const { title, line, main: next, body, back, working } = SCREENS[screen](s);
+  const { title, line, main: next, second, body, back } = SCREENS[screen](s);
   return h(
-    "div.journey",
+    "div.door.wide",
     { key: "journey" },
-    h("header.top", { key: "top" }, h("div.logo", null, brandMark(), h("span", null, "Agent Zaaheen")), themeButton(s), h("div.top-actions", null, button("ghost", "signout", "Sign out"))),
-    s.lost && h("div.banner.alert", { key: "lost", role: "alert" }, icon("warn"), h("p", null, h("strong", null, "Connection lost."), " Trying again by itself.")),
-    (s.desk.fake_model || s.fakeModel) && h("div.banner.warn", { key: "fake", role: "note" }, icon("warn"), h("p", null, h("strong", null, "Practice mode: no AI model is connected."), " A stand-in with fixed answers is replying.")),
-    h(
-      "main.plain-page",
+    h("header", null, h("div.name", null, brandMark(), "Agent Zaaheen"), button("quiet", "setup-skip", "Skip", { off: s.busy.setup, "aria-label": "Skip to the workspace" })),
+    screen === "welcome"
+      ? h("main", { key: "screen-welcome" }, h("h1", { domId: "step-title", tabindex: "-1" }, title), h("p", null, line), problem(s, "setup"), h("div.act", null, next))
+      : h(
+      "main.thread",
       { key: `screen-${screen}` },
-      h("section.goal", null, h("h1", { domId: "step-title", tabindex: "-1" }, working && h("span.pip", { "aria-hidden": "true" }), title), h("p", { dir: "auto" }, line), next),
-      problem(s, "setup"),
+      s.lost && h("p.trouble", { role: "alert" }, "The connection is lost. I am trying again by myself."),
+      say("title", h("h1", { domId: "step-title", tabindex: "-1" }, title), h("p", { dir: "auto" }, line)),
       body,
-      h("footer.row", null, back && button("ghost", "way", "Back", { id: back }, "back"), button("ghost", "setup-skip", "Skip to the workspace", { off: s.busy.setup })),
+      problem(s, "setup"),
+      h("div.act", { key: "act" }, next, second, back && button("quiet", "way", "Back", { id: back })),
     ),
-  );
-}
-
-// The same three choices, later on, in the workspace.
-export function setupPage(s) {
-  const changed = s.desk.setup.team.some((one) => s.team[one.area] !== undefined && s.team[one.area] !== one.on);
-  return h(
-    "div.plain-page",
-    { key: "setup" },
-    h("section", null, h("h1", { domId: "team" }, "Your team"), h("p.muted", null, "An area that is off does no work tonight."), teamPart(s), changed && button("primary", "setup-team", s.busy.setup ? "One moment…" : "Approve this team", { off: s.busy.setup }, "approve"), problem(s, "setup")),
-    h("section", null, h("h2", { domId: "connections" }, "Connections"), connectionsPart(s)),
-    h("section", { domId: "board" }, h("h2", null, "Your Board"), boardPart(s)),
+    h("footer.foot", null, h("span", null, "Sample data. Desert Rose Trading is made up."), h("span", null, button("mode", "signout", "Sign out"), themeButton(s))),
   );
 }

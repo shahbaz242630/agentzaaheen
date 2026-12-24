@@ -1,36 +1,31 @@
 // The page's state, what each button does, and the refresh loop.
 import { Problem, call, follow, part, post, upload } from "./api.js";
 import { morph } from "./dom.js";
-import { EXAMPLES, TYPED_MAX } from "./inbox.js";
 import { inJourney, screenOf } from "./journey.js";
+import { EXAMPLES, TYPED_MAX, askFor } from "./talk.js";
 import { bootView, deskView, signInView } from "./views.js";
-import { explain, isLimit, person, proposals, stateOf, tally, teachTarget } from "./words.js";
+import { explain, isLimit, person, proposals, stateOf, waitingItems } from "./words.js";
 
 const app = document.getElementById("app");
 const say = document.getElementById("say");
-const narrow = window.matchMedia("(max-width: 47.99rem)");
 
 const fresh = () => ({
   desk: null,
-  tab: "home",
+  page: "today",
   menu: false, // phones fold the pages into a menu
+  opened: [], // what the owner opened in the conversation, in order: {key, type, id, words, title, after}
+  settled: {}, // proposal id -> "yes" or "no", as answered on this page
+  open: {}, // what is unfolded
   preview: null,
   previewItem: 0,
-  pane: "list", // phones show the list or one email, not both
-  selected: null,
-  follow: true, // the page moves with the agent until the visitor picks an email
-  composing: false,
-  ask: { topic: "" },
+  ask: { topic: "", repository: "" },
   fileText: {}, // file id -> its text, while it is open
   way: null, // how far the visitor is inside a stage of the way in
-  details: false, // "See how it worked" is open
-  chat: { text: "", model: null, models: false },
+  chat: { text: "", model: null },
   team: {}, // area -> on or off, before the team is approved
   compose: { from_name: "", subject: "", body: "" },
   edits: {}, // proposal id -> the text being typed
   turning: {}, // proposal id -> the reason being typed
-  whole: {}, // email id -> its full text is open beside the reply
-  justSent: null,
   confirmReset: false,
   busy: {},
   problems: {}, // where -> words
@@ -46,34 +41,8 @@ const s = {
   theme: document.documentElement.dataset.theme,
   lost: false,
   login: { username: "", password: "" },
-  seen: readSeen(),
   ...fresh(),
 };
-
-function readSeen() {
-  try {
-    return JSON.parse(sessionStorage.getItem("desk-seen")) ?? {};
-  } catch {
-    return {};
-  }
-}
-function see(what) {
-  if (s.seen[what]) return;
-  s.seen = { ...s.seen, [what]: true };
-  try {
-    sessionStorage.setItem("desk-seen", JSON.stringify(s.seen));
-  } catch {
-    // Storage switched off: the tick just does not survive a reload.
-  }
-}
-function forgetSeen() {
-  s.seen = {};
-  try {
-    sessionStorage.removeItem("desk-seen");
-  } catch {
-    // Same as above.
-  }
-}
 
 // ---------------------------------------------------------------- drawing
 
@@ -83,12 +52,6 @@ const focusOn = (selector) => {
 };
 
 function render() {
-  const email = s.desk?.emails.find((one) => one.id === s.selected);
-  const reading = s.phase === "desk" && s.tab === "inbox" && !s.composing && (!narrow.matches || s.pane === "detail");
-  // Only an email the visitor opened counts as seen, not one the page moved to by itself.
-  if (reading && !s.follow && email?.state === "needs_owner") see("held");
-  if (s.phase === "desk" && s.tab === "report" && s.desk.report) see("report");
-
   const view = s.phase === "desk" ? deskView(s) : s.phase === "signin" ? signInView(s) : bootView(s);
   const shell = document.createElement("div");
   shell.id = "app";
@@ -100,7 +63,13 @@ function render() {
   if (focusNext) {
     const target = document.querySelector(focusNext);
     focusNext = null;
-    target?.focus();
+    target?.focus({ preventScroll: Boolean(bringNext) });
+  }
+  if (bringNext) {
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const block = bringNext === NEXT ? "nearest" : "start";
+    document.querySelector(bringNext)?.scrollIntoView({ block, behavior: calm ? "auto" : "smooth" });
+    bringNext = null;
   }
 }
 
@@ -120,6 +89,13 @@ device.addEventListener("change", () => {
   wear(device.matches ? "dark" : "light");
   render();
 });
+
+// Scrolls to something once it is on the page, clear of the box at the bottom.
+const NEXT = ".turn.last > :last-child"; // what comes after a thing is settled
+let bringNext = null;
+const bring = (selector) => {
+  bringNext = selector;
+};
 
 function announce(words) {
   if (words && say.textContent !== words) say.textContent = words;
@@ -200,7 +176,7 @@ async function readPlatform() {
   asked = true;
   try {
     const platform = await call("platform");
-    s.platform = { areas: list(platform.areas), connections: list(platform.connections) };
+    s.platform = { areas: list(platform.areas), connections: list(platform.connections), repository: platform.repository === true };
     render();
   } catch {
     asked = s.phase !== "signin";
@@ -210,26 +186,16 @@ async function readPlatform() {
 // Moves from one reading of the desk to the next: what to select, and what to say aloud.
 function took(before, desk) {
   s.desk = desk;
-  const t = tally(desk);
   const last = desk.chat?.messages.at(-1);
   const old = before?.chat?.messages.at(-1);
-  if (last && (last.id !== old?.id || last.state !== old?.state)) requestAnimationFrame(() => document.getElementById("talk")?.scrollTo(0, 1e6));
-  if (!desk.emails.some((email) => email.id === s.selected)) s.selected = desk.emails[0]?.id ?? null;
-  // Several emails can be in work at once: stay with one until it is finished, then go to the next.
-  const current = desk.emails.find((email) => email.id === s.selected);
-  if (s.follow && desk.running && t.working && current?.state !== "working") s.selected = t.working.id;
-  if (before?.running && !desk.running) {
-    if (s.follow) {
-      const waiting = desk.emails.find((email) => email.state === "needs_approval");
-      if (waiting) s.selected = waiting.id;
-    }
-    announce(`The agent has stopped. ${proposals(desk).length} waiting for your yes, ${t.owner} emails held for you.`);
-  } else if (before) {
+  // A new question or answer is brought into view; anything else leaves the page where it is.
+  if (last && before && s.page === "today" && (last.id !== old?.id || last.state !== old?.state)) bring(`[data-key="chat-${last.id}"]`);
+  if (before?.running && !desk.running) announce(`I have stopped. ${proposals(desk).length} waiting for your yes.`);
+  else if (before)
     for (const email of desk.emails) {
       const was = before.emails.find((one) => one.id === email.id);
-      if (was?.state === "working" && email.state !== "working") announce(`${person(email.from).name}: ${stateOf(email)[0]}`);
+      if (was?.state === "working" && email.state !== "working") announce(`${person(email.from).name}: ${stateOf(email)}`);
     }
-  }
   // Text typed for a reply that is no longer waiting has nowhere to go.
   const waiting = new Set(proposals(desk).map((proposal) => proposal.id));
   for (const id of Object.keys(s.edits)) if (!waiting.has(id)) delete s.edits[id];
@@ -242,7 +208,6 @@ function end(words) {
   clearTimeout(retry);
   const { compose } = s;
   Object.assign(s, fresh(), { phase: "signin", ended: words, lost: false, compose });
-  forgetSeen();
   announce(words);
   focusOn("#user");
 }
@@ -293,23 +258,23 @@ async function change(where, work, busyKey = where) {
 }
 
 const on = (act, id) => `[data-act="${act}"][data-id="${CSS.escape(id)}"]`;
+const proposalOf = (id) => proposals(s.desk).find((proposal) => proposal.id === id);
 const emailOf = (id) => s.desk.emails.find((email) => email.id === id);
 
-function show(id, { focus = true } = {}) {
-  s.menu = false;
-  s.details = false;
-  s.tab = "inbox";
-  s.composing = false;
-  s.selected = id;
-  if (narrow.matches && s.pane !== "detail") {
-    s.pane = "detail";
-    history.pushState({ detail: true }, "");
-    window.scrollTo(0, 0);
-  }
-  if (focus) focusOn("#subject");
+// Everything opens in the conversation: as a card, under the words that asked for it.
+let turns = 0;
+function openItem(type, id, words) {
+  const known = waitingItems(s.desk).find((one) => one.type === type && one.id === id);
+  const email = type === "email" && emailOf(id);
+  const item = known ?? { type, id, title: email ? email.subject : "", who: email ? person(email.from).name : "", kind: "" };
+  turns += 1;
+  // The same thing opened again moves to the end; it is never on the page twice.
+  s.opened = s.opened.filter((one) => one.type !== type || one.id !== id);
+  s.opened.push({ key: turns, type, id, title: item.title, words: words ?? askFor(item), after: s.desk.chat?.messages.at(-1)?.id ?? null });
+  goPage("today", { top: false });
+  bring(`#turn-${turns}`);
+  focusOn(type === "write" ? "#from" : `#turn-${turns} [tabindex="-1"]`);
 }
-
-const proposalOf = (id) => proposals(s.desk).find((proposal) => proposal.id === id);
 
 // What to run: {} is the whole night, or one job, or one email. A server without the other jobs knows
 // no "job" at all; there the plain run is the inbox.
@@ -318,42 +283,11 @@ function run(what) {
   return change("run", () => post("run", body));
 }
 
-// Goes to the next thing that waits for a yes, in the order the night's jobs run.
-function nextApproval() {
-  const emails = s.desk.emails.filter((email) => email.state === "needs_approval");
-  s.follow = false;
-  const email = emails.find((one) => one.id !== s.selected) ?? emails[0];
-  if (email) show(email.id);
-  else if (s.desk.website?.findings.some((one) => one.state === "waiting")) goTab("website");
-  else if (s.desk.content?.proposal) goTab("content");
-  else goTab("inbox");
-}
-
-function goTab(tab) {
-  if (s.tab !== tab) window.scrollTo(0, 0);
-  s.tab = tab;
-  s.pane = "list";
+function goPage(page, { top = true } = {}) {
+  s.page = page;
   s.menu = false;
-  if (tab !== "sent") s.justSent = null;
-}
-
-function openComposer() {
-  s.menu = false;
-  s.tab = "inbox";
-  s.follow = false;
-  s.composing = true;
-  if (narrow.matches && s.pane !== "detail") {
-    s.pane = "detail";
-    history.pushState({ detail: true }, "");
-    window.scrollTo(0, 0);
-  }
-  focusOn("#compose-title");
-}
-
-function closeDetail() {
-  s.composing = false;
-  s.pane = "list";
-  focusOn(`.email[data-id="${CSS.escape(s.selected ?? "")}"]`);
+  s.confirmReset = false;
+  if (top) window.scrollTo(0, 0);
 }
 
 // One step of the way in. When the screen changes, reading starts at its title.
@@ -362,6 +296,7 @@ async function setUp(work) {
   if (!(await change("setup", work)) || !s.desk?.setup) return;
   s.way = null;
   s.team = {};
+  s.open = {};
   if (s.desk.setup.stage === before) return render();
   window.scrollTo(0, 0);
   focusOn(screenOf(s) ? "#step-title" : "main h1");
@@ -372,6 +307,7 @@ async function ask(words) {
   const text = words.trim();
   if (!text) return focusOn("#ask");
   const { model } = s.chat;
+  if (s.page !== "today") goPage("today", { top: false });
   if (await change("chat", () => post("chat", { message: text, ...(model && { model }) }))) {
     s.chat.text = "";
     focusOn("#ask");
@@ -384,26 +320,6 @@ async function addFile(file) {
   await change("files", () => upload(`files?name=${part(file.name)}`, file));
 }
 
-const TOUR = {
-  run: () => (tally(s.desk).fresh > 0 ? ACTIONS.shift() : goTab("home")),
-  approve: nextApproval,
-  website: () => goTab("website"),
-  report: () => goTab("report"),
-  files: () => goTab("business"),
-  held() {
-    const held = s.desk.emails.filter((email) => email.state === "needs_owner");
-    s.follow = false;
-    if (held.length) show((held.find((email) => email.level === "L4") ?? held[0]).id);
-  },
-  teach() {
-    const next = teachTarget(s.desk)?.next;
-    s.follow = false;
-    if (s.desk.lessons.length > 0 || !next) goTab("lessons");
-    else show(next);
-  },
-  write: openComposer,
-};
-
 const ACTIONS = {
   boot,
   theme() {
@@ -415,66 +331,46 @@ const ACTIONS = {
       // Storage blocked: the choice lasts until the page is closed.
     }
   },
-  tab: (id) => goTab(id),
+  page(id) {
+    goPage(id);
+    focusOn("main h1");
+  },
   menu() {
     s.menu = !s.menu;
   },
-  tour: (id) => TOUR[id]?.(),
-  // The whole night, watched from the home page.
+  fold(id) {
+    s.open[id] = !s.open[id];
+  },
+  item(what) {
+    const at = what.indexOf(":");
+    openItem(what.slice(0, at), what.slice(at + 1));
+  },
+  write: () => openItem("write", "write", "Let me write in as a customer"),
+  "close-write"() {
+    s.opened = s.opened.filter((one) => one.type !== "write");
+    focusOn("#ask");
+  },
+  // The whole night, watched from the conversation.
   shift() {
-    goTab("home");
-    s.follow = true;
+    goPage("today");
+    s.opened = [];
+    focusOn("main h1");
     return run({});
   },
   job: (id) => run({ job: id }),
-  run() {
-    goTab("inbox");
-    s.composing = false;
-    s.follow = true;
-    return run({ job: "inbox" });
-  },
   "run-one": (id) => run({ email_id: id }),
   preview(id) {
-    goTab("preview");
+    goPage("preview");
     s.preview = id;
     s.previewItem = 0;
-    window.scrollTo(0, 0);
     focusOn("#preview-title");
   },
   "preview-item"(i) {
     s.previewItem = Number(i);
   },
-  "follow-link"(link) {
-    const at = link.indexOf(":");
-    const [kind, id] = [link.slice(0, at), link.slice(at + 1)];
-    s.follow = false;
-    if (kind === "email" && emailOf(id)) show(id);
-    else goTab({ email: "inbox", website: "website", content: "content", files: "business", orders: "business", rules: "business", report: "report", history: "history" }[kind] ?? "home");
-  },
-  // Where the chat points to. It opens the place; the yes is pressed there.
-  go(to) {
-    const at = to.indexOf(":");
-    const [screen, id] = [to.slice(0, at), to.slice(at + 1)];
-    s.follow = false;
-    const email = s.desk.emails.find((one) => one.id === id || one.proposal?.id === id);
-    if (screen === "customers" && email) return show(email.id);
-    goTab({ customers: "inbox", orders: "business", files: "business", marketing: "content", team: "setup", connections: "setup", board: "setup" }[screen] ?? screen);
-    if (["connections", "board"].includes(screen)) focusOn(`#${screen}`);
-    return undefined;
-  },
-  "go-chat"() {
-    goTab("home");
-    focusOn("#ask");
-  },
-  details() {
-    s.details = !s.details;
-  },
-  models() {
-    s.chat.models = !s.chat.models;
-  },
   model(id) {
     s.chat.model = id;
-    s.chat.models = false;
+    s.open.models = false;
   },
   starter: (words) => ask(words),
   offer(what) {
@@ -482,24 +378,27 @@ const ACTIONS = {
     return run({ ...(job && { job: { customers: "inbox", marketing: "content", analytics: "report" }[job] ?? job }), ...(topic && { topic }) });
   },
   async "chat-clear"() {
-    await change("chat", () => post("chat/clear"));
+    if (await change("chat", () => post("chat/clear"))) {
+      s.opened = [];
+      s.open = {};
+    }
     focusOn("#ask");
     render();
   },
   "sample-file": () => change("files", () => post("files/sample")),
-  "file-remove": (id) => change(`file-${id}`, () => post(`files/${part(id)}/remove`)),
+  "file-remove": (id) => change(id, () => post(`files/${part(id)}/remove`)),
   async "file-open"(id) {
     if (s.fileText[id] !== undefined) {
       delete s.fileText[id];
       return;
     }
-    await change(`file-${id}`, async () => {
+    await change(id, async () => {
       s.fileText[id] = String((await call(`files/${part(id)}`)).text ?? "");
     });
   },
   way(where) {
     s.way = where;
-    s.details = false;
+    s.open = {};
     window.scrollTo(0, 0);
     focusOn("#step-title");
   },
@@ -508,9 +407,17 @@ const ACTIONS = {
   "setup-team": () => setUp(() => post("setup/team", { areas: s.desk.setup.team.filter((one) => s.team[one.area] ?? one.on).map((one) => one.area) })),
   "setup-finish": () => setUp(() => post("setup/finish")),
   "setup-skip": () => setUp(() => post("setup/skip")),
+  // On the way in the choice waits for the yes to the whole team; later each switch counts at once.
   "team-flip"(area) {
-    const one = s.desk.setup.team.find((row) => row.area === area);
-    s.team[area] = !(s.team[area] ?? one.on);
+    const { team } = s.desk.setup;
+    const on = !(s.team[area] ?? team.find((row) => row.area === area).on);
+    s.team[area] = on;
+    if (inJourney(s.desk)) return undefined;
+    const areas = team.filter((one) => s.team[one.area] ?? one.on).map((one) => one.area);
+    return change("setup", () => post("setup/team", { areas })).then(() => {
+      s.team = {};
+      render();
+    });
   },
   async "connect-all"() {
     const off = s.desk.setup.connections.filter((one) => !one.on);
@@ -527,51 +434,25 @@ const ACTIONS = {
   },
   async prepare(id) {
     if (!(await change(id, () => post(`emails/${part(id)}/prepare`)))) return;
-    // Stay on this email and watch it being written.
-    s.follow = false;
-    announce("The agent is writing a reply.");
-    focusOn("#subject");
+    if (s.page !== "today" || !s.opened.some((one) => one.id === id)) openItem("email", id);
+    announce("I am writing a reply.");
     render();
   },
-  watch() {
-    const working = tally(s.desk).working;
-    if (working) show(working.id);
-    s.follow = true;
-  },
-  open(id) {
-    s.follow = false;
-    show(id);
-  },
-  back() {
-    if (s.pane === "detail" && history.state?.detail) history.back();
-    else closeDetail();
-  },
-  write: openComposer,
   example(id) {
     const { name, subject, body } = EXAMPLES[id];
     s.compose = { from_name: name, subject, body };
     focusOn("#text");
   },
-  whole(id) {
-    s.whole[id] = !s.whole[id];
-  },
-  "next-approval": nextApproval,
   async approve(id) {
     const { digest, kind } = proposalOf(id);
-    const email = s.desk.emails.find((one) => one.proposal?.id === id);
-    s.follow = false;
     if (!(await change(id, () => post(`proposals/${part(id)}/approve`, { digest })))) return;
-    s.justSent = email?.id ?? null;
-    announce(kind === "site_change" ? "Approved. The page is changed." : kind === "post" ? "Published on the made-up website." : "Sent. The reply is in the customer's inbox.");
-    focusOn(email ? '[data-act="see-sent"]' : "main h1");
+    s.settled[id] = "yes";
+    announce(kind === "site_change" ? "Approved. The page is changed." : kind === "post" ? "Published." : "Sent.");
+    focusOn(`#turn-${s.opened.at(-1)?.key} .done`);
+    bring(NEXT);
     render();
   },
-  "see-sent"(id) {
-    goTab("sent");
-    s.justSent = id;
-  },
   edit(id) {
-    s.follow = false;
     s.edits[id] = proposalOf(id).body;
     focusOn(`#${CSS.escape(`edit-${id}`)}`);
   },
@@ -590,7 +471,6 @@ const ACTIONS = {
     focusOn(on("edit", id));
   },
   "turn-down"(id) {
-    s.follow = false;
     s.turning[id] = "";
     focusOn(`#${CSS.escape(`reason-${id}`)}`);
   },
@@ -600,24 +480,25 @@ const ACTIONS = {
   },
   async "turn-down-yes"(id) {
     const reason = (s.turning[id] ?? "").trim();
-    const email = s.desk.emails.some((one) => one.proposal?.id === id);
     if (!(await change(id, () => post(`proposals/${part(id)}/turn-down`, reason ? { reason } : {})))) return;
+    s.settled[id] = "no";
     announce("Turned down. Nothing was sent or changed.");
-    focusOn(email ? "#subject" : "main h1");
+    focusOn(`#turn-${s.opened.at(-1)?.key} .done`);
+    bring(NEXT);
     render();
   },
   async "not-important"(id) {
-    s.follow = false;
-    const lessons = s.desk.lessons.length;
     if (!(await change(id, () => post(`emails/${part(id)}/not-important`)))) return;
-    announce(s.desk?.lessons.length > lessons ? "The agent suggests a lesson. It is on the Lessons page." : "Marked not important.");
-    focusOn("#subject");
+    announce(s.desk?.lessons.some((one) => one.state === "proposed") ? "Marked. I suggest something to learn." : "Marked as not important.");
+    bring(NEXT);
     render();
   },
-  "lesson-on": (id) => change(`lesson-${id}`, () => post(`lessons/${part(id)}`, { state: "active" })),
-  "lesson-off": (id) => change(`lesson-${id}`, () => post(`lessons/${part(id)}`, { state: "off" })),
+  "lesson-on": (id) => change(id, () => post(`lessons/${part(id)}`, { state: "active" })),
+  "lesson-off": (id) => change(id, () => post(`lessons/${part(id)}`, { state: "off" })),
   reset() {
     s.confirmReset = true;
+    s.menu = false;
+    window.scrollTo(0, 0);
     delete s.problems.reset;
     focusOn('[data-act="reset-no"]');
   },
@@ -628,9 +509,8 @@ const ACTIONS = {
   async "reset-yes"() {
     if (!(await change("reset", () => post("desk/reset")))) return;
     const { desk } = s;
-    Object.assign(s, fresh(), { desk, selected: desk?.emails[0]?.id ?? null });
-    forgetSeen();
-    announce("Everything is fresh again.");
+    Object.assign(s, fresh(), { desk });
+      announce("Everything is fresh again.");
     focusOn(inJourney(desk) ? "#step-title" : "main h1");
     render();
   },
@@ -653,6 +533,11 @@ const FORMS = {
     const topic = s.ask.topic.trim();
     return run(topic ? { job: "content", topic } : { job: "content" });
   },
+  "bring-repository"() {
+    const repository = s.ask.repository.trim();
+    if (!repository) return focusOn("#repository");
+    return setUp(() => post("setup/start", { source: "repository", repository }));
+  },
   async login() {
     const { username, password } = s.login;
     if (!username.trim() || !password) {
@@ -664,8 +549,7 @@ const FORMS = {
       s.login = { username: "", password: "" };
       s.ended = null;
       s.phase = "boot";
-      forgetSeen();
-      await refresh();
+          await refresh();
     } else {
       focusOn("#pass");
       render();
@@ -690,9 +574,9 @@ const FORMS = {
     });
     if (!ok || s.phase !== "desk") return;
     s.compose = { from_name: "", subject: "", body: "" };
-    s.composing = false;
+    s.opened = s.opened.filter((one) => one.type !== "write");
     if (!made?.id) return;
-    show(made.id);
+    openItem("email", made.id, `Here is my email, as ${mail.from_name}`);
     render();
     // The desk may have started on it by itself; then there is nothing to ask for.
     if (emailOf(made.id)?.state !== "new") return;
@@ -748,14 +632,11 @@ document.addEventListener("drop", (event) => {
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   if (s.confirmReset) did(ACTIONS["reset-no"]());
-  else if (s.menu) did(ACTIONS.menu());
+  else if (s.menu || s.open.models) {
+    s.menu = false;
+    s.open.models = false;
+    render();
+  }
 });
-
-window.addEventListener("popstate", () => {
-  if (s.pane !== "detail") return;
-  closeDetail();
-  render();
-});
-narrow.addEventListener("change", () => s.phase === "desk" && render());
 
 boot();

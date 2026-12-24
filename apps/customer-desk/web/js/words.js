@@ -37,6 +37,11 @@ export const PROBLEM = {
   "connection.unknown": "This connection is not here any more.",
   "connection.not_here": "This one cannot be connected in the demo.",
   "connection.own_file": "Your own price list is in use. Remove the file to switch this off.",
+  "repository.address": "That is not the address of a GitHub repository. Type it as owner/name.",
+  "repository.unknown": "There is no public repository with that name.",
+  "repository.too_large": "That repository is too large for this demo. Try a smaller one, or use the sample business.",
+  "repository.unavailable": "GitHub did not answer. Try again in a moment, or use the sample business.",
+  "request.too_many": "That was asked too often. Wait a while and try again.",
   "chat.busy": "One question at a time. The answer is on its way.",
   "chat.too_long": "That is over 1,000 characters. Shorten it a little.",
   "chat.model": "That AI is not connected in this demo.",
@@ -89,18 +94,17 @@ export const typingNotice = (model) =>
 
 export const LEVEL = { L0: "No reply", L1: "Routine", L2: "Normal", L3: "High", L4: "Severe" };
 
-// state -> words, tone, icon. The tone is never the only sign.
 export const STATE = {
-  new: ["Not read yet", "plain", "dot"],
-  working: ["Working on it", "brand", "sort"],
-  no_reply: ["No reply needed", "plain", "minus"],
-  needs_approval: ["Needs your yes", "brand", "wait"],
-  needs_owner: ["Held for you", "alert", "stop"],
-  done: ["Sent", "ok", "approve"],
-  turned_down: ["Turned down", "plain", "minus"],
-  failed: ["Not finished", "warn", "warn"],
+  new: "New",
+  working: "Being read",
+  no_reply: "No answer needed",
+  needs_approval: "Reply ready",
+  needs_owner: "Left to you",
+  done: "Sent",
+  turned_down: "Turned down",
+  failed: "Not finished",
 };
-export const stateOf = (email) => STATE[email.state] ?? [String(email.state ?? "Unknown"), "plain", "dot"];
+export const stateOf = (email) => STATE[email.state] ?? plain(email.state);
 
 export const BY = { agent: "Agent", code: "Fixed rule", you: "You" };
 
@@ -134,6 +138,13 @@ export function fact(value) {
 
 // Beside a reply the customer's email is shortened, so the decision is on the screen without scrolling.
 export const isLong = (body) => body.split("\n").reduce((lines, line) => lines + 1 + Math.floor(line.length / 80), 0) > 4;
+
+// The first words that say something: without the greeting and the line breaks of an email.
+export function gist(body) {
+  const parts = body.split(/\n\s*\n/).map((one) => one.replace(/\s+/g, " ").trim()).filter(Boolean);
+  if (parts.length > 1 && parts[0].length < 30) parts.shift();
+  return parts.join(" ");
+}
 
 export const shopName = (shop) => (shop && typeof shop === "object" ? plain(shop.name) : plain(shop)) || "Demo shop";
 
@@ -178,103 +189,72 @@ export const finished = (email) => email.state !== "new" && email.state !== "wor
 export const canTeach = (email) =>
   !email.not_important && ["no_reply", "turned_down"].includes(email.state) && !["L3", "L4"].includes(email.level);
 
-// The sender the owner is most likely to teach about: the one with the most unneeded emails.
-export function teachTarget(desk) {
-  const groups = new Map();
-  for (const email of desk.emails) {
-    if (email.state !== "no_reply" && !email.not_important) continue;
-    const key = person(email.from).address || person(email.from).name;
-    const group = groups.get(key) ?? { sender: person(email.from).name, marked: 0, next: null, size: 0 };
-    group.size += 1;
-    if (email.not_important) group.marked += 1;
-    else if (canTeach(email)) group.next ??= email.id;
-    groups.set(key, group);
-  }
-  const best = [...groups.values()].sort((a, b) => b.marked - a.marked || b.size - a.size)[0];
-  return best && best.size >= 2 ? best : null;
-}
-
-// The night's jobs, as the home page lists them. Only jobs the server knows are here.
-export const JOB_STATE = {
-  new: ["Ready to start", "plain", "dot"],
-  working: ["Working on it", "brand", "sort"],
-  needs_approval: ["Needs your yes", "brand", "wait"],
-  needs_owner: ["Needs you", "warn", "person"],
-  done: ["Done", "ok", "approve"],
-  failed: ["Not finished", "warn", "warn"],
-  off: ["Switched off", "plain", "minus"],
-};
-
+// The night's jobs, in the order they run. Only jobs the server knows are here.
 export function jobs(desk) {
   const t = tally(desk);
   const { website, content, report } = desk;
-  const off = (area) => desk.setup?.team?.some((one) => one.area === area && one.on === false);
-  const lastText = (job) => unCode(job.steps.at(-1)?.text ?? "");
-  const sum = (key) => desk.emails.reduce((total, email) => total + (email[key] ?? 0), 0);
+  const inbox = desk.setup?.connections?.find((one) => one.id === "mailbox")?.on !== false;
+  const site = desk.setup?.connections?.find((one) => one.id === "website")?.on !== false;
+  const lastText = (job) => unCode(job.steps.at(-1)?.text ?? "") || "Starting";
   const list = [
     {
       id: "customers",
-      tab: "inbox",
-      icon: "read",
+      page: "emails",
       name: "Customers",
-      what: "Reads the inbox, looks things up and writes replies",
-      state: t.working ? "working" : t.approval ? "needs_approval" : t.owner ? "needs_owner" : t.fresh ? "new" : t.failed ? "failed" : "done",
+      connected: inbox,
+      working: Boolean(t.working),
       did: t.working
-        ? `${person(t.working.from).name}: ${lastText(t.working) || "Opening the email"}`
+        ? `${person(t.working.from).name}: ${lastText(t.working)}`
         : t.handled
-          ? [t.done && `${t.done} sent`, t.none && `${t.none} needed no reply`, t.owner && `${t.owner} held for you`, t.fresh && `${t.fresh} not read yet`].filter(Boolean).join(", ")
+          ? [`${count(t.handled, "email")} read`, t.none && `${t.none} needed no answer`, t.done && `${t.done} sent`, t.fresh && `${t.fresh} new`].filter(Boolean).join(", ")
           : `${count(t.total, "email")} waiting`,
-      waiting: t.approval && [t.approval, "reply", "replies"],
-      seconds: t.handled ? sum("seconds") : null,
-      cost: t.handled ? sum("cost_usd") : null,
+      waiting: t.approval ? count(t.approval, "reply", "replies") : "",
     },
   ];
   if (website) {
     const waiting = website.findings.filter((one) => one.state === "waiting").length;
-    const looked = website.pages.filter((page) => page.status !== null && page.status !== undefined).length;
+    const looked = website.pages.filter((page) => typeof page.status === "number").length;
     list.push({
       id: "website",
-      tab: "website",
-      icon: "globe",
-      name: "Website and maintenance",
-      what: "Reads every page, tries the links and compares prices",
-      state: website.state,
+      page: "website",
+      name: "Website",
+      connected: site,
+      working: website.state === "working",
       did: website.state === "working" ? lastText(website) : looked ? `${count(looked, "page")} read, ${website.findings.length ? count(website.findings.length, "problem") : "no problem"} found` : `${count(website.pages.length, "page")} to read`,
-      waiting: waiting && [waiting, "fix", "fixes"],
-      ...measured(website),
+      waiting: waiting ? count(waiting, "fix", "fixes") : "",
     });
   }
   if (content)
     list.push({
       id: "marketing",
-      tab: "content",
-      icon: "draft",
+      page: "posts",
       name: "Marketing",
-      what: "Writes a post from the business's own facts",
-      state: content.state,
-      did: content.state === "working" ? lastText(content) : content.proposal ? `Wrote "${plain(content.proposal.subject)}"` : content.posts.length ? `${count(content.posts.length, "post")} published` : content.steps.length ? lastText(content) : "One post to write",
-      waiting: content.proposal && [1, "post", "posts"],
-      ...measured(content),
+      connected: true,
+      working: content.state === "working",
+      did: content.state === "working" ? lastText(content) : content.proposal ? `"${plain(content.proposal.subject)}"` : content.posts.length ? `${count(content.posts.length, "post")} published` : "One post to write",
+      waiting: content.proposal ? "1 post" : "",
     });
   if (report !== undefined)
-    list.push({
-      id: "analytics",
-      tab: "report",
-      icon: "chart",
-      name: "Analytics",
-      what: "Puts the night together in a morning report",
-      state: desk.running_job === "report" ? "working" : report ? "done" : "new",
-      did: report ? `Report written ${when(report.at)}` : "Written last, when the other jobs are finished",
-      waiting: 0,
-      seconds: null,
-      cost: null,
-    });
-  const cut = (id) => desk.setup?.connections?.some((one) => one.id === { customers: "mailbox", website: "website" }[id] && one.on === false);
-  const why = (id) => (off(id) ? "Not part of your team" : cut(id) ? "Its connection is off. Switch it on under Set-up." : null);
-  // What already waits for a yes stays visible, also after an area is switched off.
-  return list.map((job) => (why(job.id) && !job.waiting && job.state !== "working" ? { ...job, state: "off", did: why(job.id) } : job));
+    list.push({ id: "analytics", page: "report", name: "Morning report", connected: true, working: desk.running_job === "report", did: report ? "Written and ready to read" : "Written last, when the rest is finished", waiting: report ? "Read" : "" });
+  const inTeam = (job) => desk.setup?.team?.find((one) => one.area === job.id)?.on !== false;
+  // What already waits stays visible, also after an area is switched off.
+  return list.map((job) => (job.waiting || job.working || (inTeam(job) && job.connected) ? job : { ...job, off: true, did: inTeam(job) ? "Its connection is off" : "Not in your team tonight" }));
 }
-const measured = (job) => (job.last_run_at ? { seconds: job.seconds, cost: job.cost_usd } : { seconds: null, cost: null });
+
+// Everything that waits for the owner, in the order to take it: what needs a yes, then what was left to them.
+export function waitingItems(desk) {
+  const mail = (state) => desk.emails.filter((email) => email.state === state);
+  const letter = (email, kind) => ({ type: "email", id: email.id, title: plain(email.subject) || "(no subject)", who: person(email.from).name, kind });
+  return [
+    ...mail("needs_approval").map((email) => ({ ...letter(email, "Reply"), yes: true })),
+    ...(desk.website?.findings ?? []).filter((one) => one.state === "waiting").map((one) => ({ type: "finding", id: one.id, title: unCode(one.text), who: "Website", kind: "Website fix", yes: true })),
+    ...(desk.content?.proposal ? [{ type: "post", id: desk.content.proposal.id, title: plain(desk.content.proposal.subject), who: "Marketing", kind: "Post", yes: true }] : []),
+    ...desk.lessons.filter((one) => one.state === "proposed").map((one) => ({ type: "lesson", id: one.id, title: unCode(one.text), who: "Something to learn", kind: "Lesson", yes: true })),
+    ...mail("needs_owner").map((email) => letter(email, "Left to you")),
+    ...mail("failed").map((email) => letter(email, "Not finished")),
+    ...(desk.website?.findings ?? []).filter((one) => one.state === "owner").map((one) => ({ type: "finding", id: one.id, title: unCode(one.text), who: "Website", kind: "Left to you" })),
+  ];
+}
 
 // Every proposal waiting for a yes, wherever it is.
 export function proposals(desk) {
@@ -284,32 +264,6 @@ export function proposals(desk) {
     ...(desk.content?.proposal ? [desk.content.proposal] : []),
   ];
 }
-
-// "Try this first". Every tick comes from the desk itself; only "you opened it" comes from this page.
-export function tour(desk, seen) {
-  const has = (test) => desk.emails.some(test);
-  const teach = teachTarget(desk);
-  const suggested = desk.lessons.some((lesson) => lesson.state === "proposed");
-  const fixes = desk.website?.findings ?? [];
-  const steps = [
-    { id: "run", text: "Start tonight's work", done: !desk.running && has(finished), ready: has((e) => e.state === "new") },
-    { id: "approve", text: "Approve a reply", done: desk.outbox.length > 0, ready: has((e) => e.state === "needs_approval") },
-    { id: "held", text: "See what it held back", done: Boolean(seen.held), ready: has((e) => e.state === "needs_owner") },
-    desk.website && { id: "website", text: "Approve a website fix", done: fixes.some((one) => one.state === "fixed"), ready: fixes.some((one) => one.state === "waiting") },
-    desk.report !== undefined && { id: "report", text: "Read the morning report", done: Boolean(desk.report && seen.report), ready: Boolean(desk.report) },
-    desk.files && { id: "files", text: "Give it a price list", done: desk.files.some((file) => file.prices > 0), ready: true },
-    {
-      id: "teach",
-      text: "Teach it a lesson",
-      note: suggested ? "Ready to accept" : teach?.marked ? `${Math.min(teach.marked, 3)} of 3 marked` : "",
-      done: desk.lessons.some((lesson) => lesson.state === "active"),
-      ready: suggested || Boolean(teach?.next),
-    },
-    { id: "write", text: "Write in as a customer", done: has((e) => e.source === "you"), ready: true },
-  ];
-  return steps.filter(Boolean);
-}
-export const nextStep = (desk, seen) => tour(desk, seen).find((step) => !step.done && step.ready);
 
 export const kilobytes = (size) => (size < 1024 ? `${size} bytes` : `${(size / 1024).toFixed(1)} KB`);
 

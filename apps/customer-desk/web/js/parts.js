@@ -1,173 +1,104 @@
-// The pieces every screen is made of: buttons, state marks, notes, the agent's steps and the approval card.
+// The pieces every screen is made of. The look is "Conversation first": the agent speaks, and work
+// arrives as cards inside what it says.
 import { h, icon } from "./dom.js";
-import { BY, count, dayWords, fact, modelWords, money, person, plain, seconds, stepDetail, unCode, when } from "./words.js";
+import { BY, dayWords, fact, money, person, plain, seconds, stepDetail, unCode, when } from "./words.js";
 
-const PASSKEY = "In a customer's own install this step needs a passkey.";
+const PASSKEY = "In a customer's own install, this step needs a passkey.";
 
-export const button = (kind, act, words, extra = {}, iconName) =>
-  h(`button.btn${kind ? `.${kind}` : ""}`, { type: "button", act, ...extra }, iconName && icon(iconName), words);
-export const chip = (tone, iconName, words) => h(`span.chip.${tone}`, null, icon(iconName), words);
-export const note = (tone, words, ...more) =>
-  h(`div.note.${tone}`, { role: tone === "alert" ? "alert" : null }, icon(tone === "plain" ? "check" : "warn"), h("div", null, h("p", null, words), more));
-export const problem = (s, where) => (s.problems[where] ? note("alert", s.problems[where]) : null);
-export const pageHead = (title, words, ...more) => h("header.page-head", null, h("h2", null, title), h("p", null, words), more);
-export const cssState = (state) => String(state).replace(/[^a-z_]/g, "-");
-const byClass = (by) => (by === "you" ? "you" : by === "code" ? "code" : "agent");
-export const whoDid = (by, at) => h(`small.by.${byClass(by)}`, { title: at ? when(at) : null }, BY[by] ?? plain(by));
+export const button = (kind, act, words, extra = {}) => h(`button.${kind || "quiet"}`, { type: "button", act, ...extra }, words);
+export const say = (key, ...inside) => h("div.say", { key }, inside);
+export const problem = (s, where) => s.problems[where] && h("p.trouble", { role: "alert", key: `trouble-${where}` }, s.problems[where]);
 
 // The three tags, the same everywhere: a word and a shape, never colour alone.
 const TAG = { works_now: ["Already working", "full"], being_built: ["In progress", "half"], planned: ["Coming next", "ring"] };
-export const tag = (status) => h(`span.status.${cssState(status)}`, null, icon(TAG[status][1]), TAG[status][0]);
+export const tag = (status) => TAG[status] && h(`span.tag.${status}`, null, icon(TAG[status][1]), TAG[status][0]);
 
-// Not in practice mode: the banner has just said that no AI is answering.
-export function modelLine(s) {
-  const words = modelWords(s.desk.model);
-  if (!words || s.desk.fake_model || s.fakeModel) return null;
-  const name = plain(s.desk.model.label);
-  return h("p.model", { key: "model" }, name && [h("bdi", null, name), ". "], words);
-}
-
-export const meter = (name, value) => h("div", null, h("dt", null, name), h("dd", null, value));
-
-// What the agent did, step by step. `job` is an email or one of the night's jobs: both have steps, time and cost.
-export function trail(job, expected) {
-  const steps = job.steps ?? [];
-  const working = job.state === "working";
-  return h(
-    "section.trail",
-    { key: "trail", "aria-label": "What the agent did" },
-    h(
-      "div.panel-head",
-      null,
-      h("h3", null, working ? "What the agent is doing" : steps.length ? "What the agent did" : "What the agent will do"),
-      !working && steps.length > 0 && h("p.cost", null, h("span", null, seconds(job.seconds)), h("span", null, money(job.cost_usd))),
-    ),
-    steps.length === 0
-      ? h("ol.steps.expected", { key: "expected" }, expected.map(([kind, words]) => h("li", null, h("span.node", null, icon(kind)), h("p", null, words))))
-      : h(
-          "ol.steps",
-          { key: "steps", class: working ? "live" : "" },
-          steps.map((step, i) =>
-            h(
-              "li",
-              { key: `step-${i}`, "data-kind": step.kind, class: working && i === steps.length - 1 ? "now" : "" },
-              h("span.node", null, icon(step.kind)),
-              h("div", null, h("p.did", null, h("span", { title: step.text }, unCode(step.text)), whoDid(step.by, step.at)), step.detail && h("p.more", null, stepDetail(step))),
-            ),
-          ),
-        ),
-    working && h("p.thinking", { key: "thinking" }, h("span.pip", { "aria-hidden": "true" }), "Working"),
+// Everything somebody may want to know but does not need: closed until they ask.
+export const fold = (s, id, words, ...inside) =>
+  h(
+    "div.fold",
+    { key: `fold-${id}` },
+    h("button.more", { type: "button", act: "fold", id, "aria-expanded": String(Boolean(s.open[id])) }, words),
+    s.open[id] && h("div.inside", null, inside),
   );
-}
+
+// A row that leads somewhere: a name, one soft line, and a word at the end.
+export const row = (act, id, name, line, end, extra = {}) =>
+  h("li", { key: `row-${act}-${id}`, class: extra.class ?? "" }, h("button.row", { type: "button", act, id, "aria-current": extra.current ? "true" : null }, h("strong", null, h("bdi", null, name)), h("span", { dir: "auto" }, line), end && (typeof end === "string" ? h("em", null, end) : end)));
+
+export const flip = (act, id, on, name, off) =>
+  h("button.switch", { type: "button", act, id, role: "switch", "aria-checked": String(Boolean(on)), "aria-label": name, off }, h("span", { "aria-hidden": "true" }), on ? "On" : "Off");
+
+export const themeButton = (s) => button("mode", "theme", s.theme === "dark" ? "Light mode" : "Dark mode");
+export const outside = (href, words) => /^\/(?!\/)/.test(plain(href)) && h("a.quiet", { href, target: "_blank", rel: "noopener" }, words, h("span.sr", null, " (opens in a new tab)"));
+
+// What was done, step by step, with who did it; time and cost come last and small.
+export const steps = (job) => [
+  h("ol.steps", null, (job.steps ?? []).map((step, i) => h("li", { key: `step-${i}` }, h("span", null, unCode(step.text)), step.detail && h("small", { dir: "auto" }, stepDetail(step)), h("small.by", { title: when(step.at) }, BY[step.by] ?? plain(step.by))))),
+  typeof job.seconds === "number" && job.state !== "working" && h("p.small", null, `${seconds(job.seconds)}, ${money(job.cost_usd)}`),
+];
+
+export const beforeAfter = (before, after) =>
+  h("dl.swap", null, h("div", null, h("dt", null, "Now"), h("dd", { dir: "auto" }, plain(before) || "Nothing")), h("div", null, h("dt", null, "After your yes"), h("dd", { dir: "auto" }, plain(after) || "Removed")));
 
 const actionWords = (action) => plain(action.label) || `${plain(action.kind).replaceAll("_", " ")}: order ${plain(action.order)}, ${dayWords(action.value)}`;
 
-// What each kind of approval is called, and what a yes does. Nothing else happens.
-function terms(proposal) {
-  if (proposal.kind === "site_change")
-    return {
-      title: plain(proposal.change?.what) || "A fix for the website",
-      envelope: [["Page", plain(proposal.change?.page_title) || plain(proposal.change?.page)]],
-      yes: ["Approve this fix", "Changing the page…", "approve"],
-      effects: [
-        ["act", "This one change is made on the made-up website"],
-        ["check", "The page is read again, to be sure it is right"],
-      ],
-    };
-  if (proposal.kind === "post")
-    return {
-      title: "Post ready for your yes",
-      envelope: [["Title", proposal.subject]],
-      yes: ["Approve and publish", "Publishing…", "send"],
-      effects: [["send", "The post appears on the made-up website, under News"]],
-    };
-  const to = person(proposal.to);
-  return {
-    title: "Reply ready for your yes",
-    envelope: [
-      ["To", to.address || to.name],
-      ["Subject", proposal.subject],
-    ],
-    yes: ["Approve and send", "Sending…", "send"],
-    effects: [["send", `This reply goes to ${to.address || to.name}`], proposal.action && ["act", actionWords(proposal.action)]].filter(Boolean),
-  };
+// What a yes does, in one sentence. Nothing else happens.
+export function effect(proposal) {
+  if (proposal.kind === "site_change") return "Your yes makes this one change on the website. Then I read the page again to be sure.";
+  if (proposal.kind === "post") return "Your yes puts it on the news page of the website.";
+  return proposal.action ? `Your yes also changes the order: ${actionWords(proposal.action)}.` : null;
 }
 
-export const beforeAfter = (before, after) =>
-  h(
-    "dl.swap",
-    null,
-    h("div.before", null, h("dt", null, "Now"), h("dd", { dir: "auto" }, plain(before) || "Nothing")),
-    h("div.after", null, h("dt", null, "After"), h("dd", { dir: "auto" }, plain(after) || "Removed")),
-  );
+const words = {
+  reply: { yes: ["Approve and send", "Sending…"] },
+  site_change: { yes: ["Approve this fix", "Changing the page…"] },
+  post: { yes: ["Approve and publish", "Publishing…"] },
+};
 
-export const facts = (proposal) =>
-  proposal.facts?.length > 0 &&
-  h("div.facts", { key: "facts" }, h("h4", null, "Facts it used"), h("ul", null, proposal.facts.map((one) => h("li", null, icon("approve"), h("span", null, fact(one))))));
-
-// The one moment that matters: exactly what will happen, the facts behind it, and a yes.
-export function approval(s, proposal, { again = null, main = true, showFacts = true } = {}) {
+// The card a yes is given on: the exact text, what a yes does, and one main button.
+export function approval(s, proposal, { title, to, how, again }) {
   const { id } = proposal;
-  const editing = s.edits[id];
-  const turning = s.turning[id];
-  const busy = s.busy[id];
-  const { title, envelope, yes, effects } = terms(proposal);
-  const words =
-    editing === undefined
-      ? h("div.letter", { key: "text", dir: "auto" }, proposal.body)
-      : h(
-          "div.editing",
-          { key: "editing" },
-          h("label", { for: `edit-${id}` }, "Change the text"),
-          h("textarea", { domId: `edit-${id}`, dir: "auto", rows: "9", value: editing, act: "typed", id: `edits.${id}` }),
-        );
+  const kind = words[proposal.kind] ? proposal.kind : "reply";
+  const [editing, turning, busy] = [s.edits[id], s.turning[id], s.busy[id]];
+  const does = effect(proposal);
   let choices;
   if (turning !== undefined)
     choices = h(
-      "div.turning",
+      "div.ask-why",
       { key: "turning" },
-      h("label", { for: `reason-${id}` }, "Why turn it down? (optional)"),
-      h("input", { domId: `reason-${id}`, dir: "auto", maxlength: "300", value: turning, act: "typed", id: `turning.${id}` }),
-      h("div.row", null, button("danger", "turn-down-yes", busy ? "Turning down…" : "Turn it down", { id, off: busy }), button("", "turn-down-no", "Go back", { id })),
+      h("label", { for: `reason-${id}` }, "Why not? You may leave this empty."),
+      h("input.line", { domId: `reason-${id}`, dir: "auto", maxlength: "300", value: turning, act: "typed", id: `turning.${id}` }),
+      h("div.act", null, button("btn", "turn-down-yes", busy ? "One moment…" : "Turn it down", { id, off: busy }), button("quiet", "turn-down-no", "Go back", { id })),
     );
-  else if (editing !== undefined)
-    choices = h("div.row", { key: "saving" }, button("primary", "edit-save", busy ? "Saving…" : "Save my changes", { id, off: busy || !editing.trim() }), button("", "edit-cancel", "Cancel", { id }));
+  else if (editing !== undefined) choices = h("div.act.choices", { key: "saving" }, button("btn", "edit-save", busy ? "Saving…" : "Save my words", { id, off: busy || !editing.trim() }), button("quiet", "edit-cancel", "Go back", { id }));
   else
     choices = h(
-      "div.row",
+      "div.act.choices",
       { key: "choices" },
-      button(main ? "primary.big" : "big", "approve", busy ? yes[1] : yes[0], { id, off: busy }, yes[2]),
-      (proposal.can_edit ?? proposal.kind !== "site_change") && button("", "edit", "Edit", { id, off: busy }, "draft"),
-      button("", "turn-down", "Turn down", { id, off: busy }),
-      again,
+      button("btn", "approve", busy ? words[kind].yes[1] : words[kind].yes[0], { id, off: busy }),
+      (proposal.can_edit ?? kind !== "site_change") && button("quiet", "edit", "Change it", { id, off: busy }),
+      button("quiet", "turn-down", "Turn it down", { id, off: busy }),
     );
   return h(
-    "section.panel.reply",
+    "article.card.letter",
     { key: `card-${id}`, "aria-labelledby": `title-${id}` },
+    h("header", null, h("h2", { domId: `title-${id}`, tabindex: "-1", dir: "auto" }, title), to && h("p", null, to)),
+    kind === "site_change"
+      ? beforeAfter(proposal.change?.before, proposal.change?.after)
+      : editing === undefined
+        ? h("div.text", { key: "text", dir: "auto" }, proposal.body)
+        : h("div.editing", { key: "editing" }, h("label.sr", { for: `edit-${id}` }, "Your words"), h("textarea", { domId: `edit-${id}`, dir: "auto", rows: "9", value: editing, act: "typed", id: `edits.${id}` })),
     h(
-      "header",
-      null,
-      h("h3", { domId: `title-${id}` }, title),
-      h("dl.envelope", null, envelope.map(([name, value]) => h("div", null, h("dt", null, name), h("dd", null, h("bdi", null, value))))),
+      "div.why",
+      { key: "why" },
+      does && h("p", null, does),
+      fold(s, `how-${id}`, "How I wrote this", proposal.facts?.length > 0 && [h("p", null, "I used these facts:"), h("ul", null, proposal.facts.map((one) => h("li", { dir: "auto" }, fact(one))))], how, again),
     ),
-    h("div.evidence", { key: "evidence" }, proposal.kind === "site_change" ? beforeAfter(proposal.change?.before, proposal.change?.after) : words, showFacts && facts(proposal)),
-    h(
-      "footer.decide",
-      { key: "decide" },
-      problem(s, id),
-      h("div.effect", { key: "effect" }, h("h4", null, "When you approve"), h("ul", null, effects.map(([kind, does]) => h("li", null, icon(kind), h("span", null, does))))),
-      choices,
-      h("p.passkey", null, PASSKEY),
-    ),
+    problem(s, id),
+    choices,
+    h("p.passkey", null, PASSKEY),
   );
 }
 
-// Steps, time, cost and facts: one link, closed until somebody asks.
-export const worked = (s, ...inside) => [
-  button("link", "details", s.details ? "Hide how it worked" : "See how it worked", { "aria-expanded": String(s.details), "aria-controls": "worked" }),
-  s.details && h("div.worked", { domId: "worked", key: "worked" }, inside),
-];
-
-export const waits = (n, one, many) => `${count(n, one, many)} ${n === 1 ? "waits" : "wait"} for your yes`;
-
-export const themeButton = (s) => button("ghost.theme", "theme", s.theme === "dark" ? "Light mode" : "Dark mode", {}, s.theme === "dark" ? "sun" : "moon");
+export const nameOf = (value) => person(value).name;

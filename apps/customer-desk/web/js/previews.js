@@ -1,15 +1,14 @@
 // Preview screens for the parts that are not built yet. Fixed example content and one template: nothing
 // here calls the server, runs, measures, or claims to have done anything. To replace a preview with the
 // real thing, delete its entry below and add the page.
-import { h, icon } from "./dom.js";
-import { button, tag } from "./parts.js";
+import { h } from "./dom.js";
+import { button, row, say, tag } from "./parts.js";
 
 // status: "being_built" (we are working on it) or "planned" (nobody has started).
 // A block is [heading, text] or [heading, [lines]] or [heading, { now, after }].
 export const PREVIEWS = [
   {
     id: "uptime",
-    icon: "pulse",
     status: "being_built",
     name: "Uptime and maintenance",
     line: "Would notice when a site or service stops, and say what to do",
@@ -48,7 +47,6 @@ export const PREVIEWS = [
   },
   {
     id: "code",
-    icon: "code",
     status: "being_built",
     name: "Code",
     line: "Would review changes to your app and explain failed builds",
@@ -59,7 +57,7 @@ export const PREVIEWS = [
         meta: "Example: one remark",
         blocks: [
           ["What the change does", "Customers would see the delivery day before they pay, not after."],
-          ["What the review would say", "The day is worked out with the clock of the visitor's computer. A visitor abroad could see the wrong day. Use the shop's own time."],
+          ["What the review would say", "The day is worked out with the clock of the visitor's computer. A visitor abroad could see the wrong day. Use the time where the business is."],
           ["Suggested change", { now: "day = today(visitor) + 2", after: "day = today(shop) + 2" }],
           ["Your part", "Read the remark. Only you, or your developer, would accept the change."],
         ],
@@ -79,7 +77,6 @@ export const PREVIEWS = [
   },
   {
     id: "tenders",
-    icon: "file",
     status: "planned",
     name: "Tenders and quotations",
     line: "Would read a request at night and have an offer ready by morning",
@@ -101,7 +98,6 @@ export const PREVIEWS = [
   },
   {
     id: "live_pricing",
-    icon: "tag",
     status: "planned",
     name: "Live pricing",
     line: "Would keep the prices on your website in step with your costs",
@@ -123,7 +119,6 @@ export const PREVIEWS = [
   },
   {
     id: "social",
-    icon: "megaphone",
     status: "planned",
     name: "Social media and ads",
     line: "Would plan posts and ads, and spend nothing without your yes",
@@ -133,7 +128,7 @@ export const PREVIEWS = [
         title: "Monday: how a clay burner is made",
         meta: "Example: post",
         blocks: [
-          ["The words", "Every clay burner in our shop is shaped by hand, so no two are the same. Which one is yours?"],
+          ["The words", "Every clay burner we sell is shaped by hand, so no two are the same. Which one is yours?"],
           ["Picture it would ask for", "A close photo of the potter's hands. It would use your own pictures only."],
           ["Your part", "Change the words, choose the picture, then say yes."],
         ],
@@ -144,7 +139,6 @@ export const PREVIEWS = [
   },
   {
     id: "product_planning",
-    icon: "map",
     status: "planned",
     name: "Product planning",
     line: "Would turn what customers ask for into a short plan",
@@ -166,54 +160,28 @@ export const PREVIEWS = [
   },
 ];
 
-// The label comes from the server's own table when it sends one; the entry's status is the fallback.
-const known = (s, one) => s.platform?.areas?.find((item) => item.id === one.id);
-const statusOf = (s, one) => known(s, one)?.label ?? one.status;
-
-export const previewList = (s) =>
-  h(
-    "ul.panel.rows",
-    null,
-    PREVIEWS.map((one) => h("li", { key: `more-${one.id}` }, h("span", null, button("link", "preview", one.name, { id: one.id }), h("small.muted", null, one.line)), tag(statusOf(s, one)))),
-  );
+const statusOf = (s, one) => s.platform?.areas?.find((item) => item.id === one.id)?.label ?? one.status;
 
 const block = ([heading, body]) =>
   h(
     "section",
     null,
-    h("h4", null, heading),
+    h("h3", null, heading),
     Array.isArray(body)
-      ? h("ul.reasons", null, body.map((line) => h("li", null, line)))
+      ? h("ul", null, body.map((line) => h("li", null, line)))
       : typeof body === "string"
         ? h("p", null, body)
-        : h("dl.swap", null, h("div.before", null, h("dt", null, "Now"), h("dd", null, body.now)), h("div.after", null, h("dt", null, "Suggested"), h("dd", null, body.after))),
+        : h("dl.swap", null, h("div", null, h("dt", null, "Now"), h("dd", null, body.now)), h("div", null, h("dt", null, "Suggested"), h("dd", null, body.after))),
   );
 
 export function previewPage(s) {
   const one = PREVIEWS.find((preview) => preview.id === s.preview) ?? PREVIEWS[0];
   const chosen = one.items[s.previewItem] ?? one.items[0];
-  return h(
-    "div.plain-page.preview",
-    { key: `preview-${one.id}` },
-    h("p.preview-line", { role: "note" }, icon("info"), "Preview. This part is not built yet; the content is an example."),
-    h("header.preview-head", null, h("div", null, h("h1", { domId: "preview-title", tabindex: "-1" }, one.name), h("p", null, `${one.line}.`)), tag(statusOf(s, one))),
-    h(
-      "div.split",
-      null,
-      h(
-        "section.panel.list",
-        { "aria-label": one.list },
-        h("div.panel-head", null, h("h2", null, one.list)),
-        h(
-          "ul.emails",
-          null,
-          one.items.map((item, i) =>
-            h("li", null, h("button.email", { type: "button", act: "preview-item", id: String(i), "aria-current": item === chosen ? "true" : null }, h("span.who", null, item.title), h("span.subject", null, item.meta))),
-          ),
-        ),
-      ),
-      h("article.panel.sample-sheet", { key: `item-${one.items.indexOf(chosen)}`, "aria-live": "polite" }, h("h3", null, chosen.title), chosen.blocks.map(block)),
-    ),
-    h("nav.others", { "aria-label": "Other previews" }, button("ghost", "tab", "Back to tonight's work", { id: "home" }, "back"), PREVIEWS.filter((other) => other !== one).map((other) => button("small", "preview", other.name, { id: other.id }))),
-  );
+  return [
+    h("p.preview-line", { role: "note", key: "line" }, "Preview. This part is not built yet; the content is an example."),
+    say("title", h("div.with-tag", null, h("h1", { domId: "preview-title", tabindex: "-1" }, one.name), tag(statusOf(s, one))), h("p", null, `${one.line}.`)),
+    h("ul.card.rows.titles", { key: "items", "aria-label": one.list }, one.items.map((item, i) => row("preview-item", String(i), item.title, item.meta, "", { current: item === chosen }))),
+    h("article.card.sample", { key: `item-${one.items.indexOf(chosen)}`, "aria-live": "polite" }, h("h2", null, chosen.title), chosen.blocks.map(block)),
+    button("more", "page", "Back to your team", { id: "team" }),
+  ];
 }

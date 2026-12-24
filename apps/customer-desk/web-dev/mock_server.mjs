@@ -23,7 +23,7 @@ const item = (id, name, label, note = null) => ({ id, name, label, what: `What $
 const ON_PLATFORM = "On our platform, not connected in this demo.";
 const PLATFORM = {
   labels: [["works_now", "Already working"], ["being_built", "In progress"], ["planned", "Coming next"]].map(([id, name]) => ({ id, name })),
-  areas: [...AREAS.map((id) => item(id, id, "works_now")), item("code", "Code", "being_built"), item("uptime", "Uptime and maintenance", "being_built"), item("social", "Social media and ads", "planned"), item("tenders", "Tenders and quotations", "planned"), item("live_pricing", "Live pricing", "planned"), item("product_planning", "Product planning", "planned")],
+  areas: [["customers", "Customers", "Reads and sorts every email, looks facts up and writes replies for your yes."], ["website", "Website", "Reads your website, follows its links and compares its prices with your list."], ["marketing", "Marketing", "Writes a short post from your own facts, never from guesses."], ["analytics", "Analytics", "Writes the morning report: what was done, what waits, what it cost."]].map(([id, name, what]) => ({ ...item(id, name, "works_now"), what })).concat([ item("code", "Code", "being_built"), item("uptime", "Uptime and maintenance", "being_built"), item("social", "Social media and ads", "planned"), item("tenders", "Tenders and quotations", "planned"), item("live_pricing", "Live pricing", "planned"), item("product_planning", "Product planning", "planned")]),
   connections: [item("mailbox", "Mailbox", "works_now"), ...["Gmail", "Outlook", "GitHub", "Supabase", "Stripe", "Paddle", "Uptime", "Health checks"].map((name) => item(name.toLowerCase(), name, "being_built", ON_PLATFORM)), ...["Vercel", "Grafana", "Social media", "Online shops"].map((name) => item(name.toLowerCase(), name, "planned"))],
 };
 const HOSTILE = [
@@ -367,7 +367,7 @@ export function createMock(settings = {}) {
       return send(204);
     }
     const [group, id, verb] = path.split("/").map(decodeURIComponent);
-    if (group === "platform") return send(200, PLATFORM);
+    if (group === "platform") return send(200, { ...PLATFORM, repository: true });
     if (group === "chat") {
       if (id === "clear") Object.assign(d.chat, { messages: [], busy: false });
       else if (d.chat.busy) return no(409, "chat.busy");
@@ -391,6 +391,7 @@ export function createMock(settings = {}) {
       if (id === "start" || id === "scout") {
         if (d.running) return no(409, "run.busy");
         if (body.source === "files" && !d.files.length) return no(409, "setup.no_files");
+        if (body.source === "repository" && !/^[\w-]+\/[\w.-]+$/.test(body.repository)) return no(422, "repository.address");
         if (body.source) setup.source = body.source;
         scout(d);
         return send(202);

@@ -96,8 +96,7 @@ ALLOWED: tuple[str, ...] = (
     "apps/customer-desk/web/favicon.svg",
     "apps/customer-desk/web/js/*.js",
     "apps/customer-desk/web/fonts/*.woff2",
-    "apps/customer-desk/web/fonts/ibm-plex-mono-OFL.txt",
-    "apps/customer-desk/web/fonts/schibsted-grotesk-OFL.txt",
+    "apps/customer-desk/web/fonts/karla-OFL.txt",
     "apps/customer-desk/web-dev/*.js",
     "apps/customer-desk/web-dev/*.mjs",
     # Project and tool configuration
